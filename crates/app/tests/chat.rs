@@ -1136,6 +1136,73 @@ fn always_allow_hands_the_agent_no_rule_and_writes_no_settings(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+fn an_ask_card_shows_the_full_input_place_and_what_always_allows(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    let ws = cx.settings(|s| s.workspaces[0].name.clone());
+    let place = format!("{ws} · solo (main)");
+    let cmd = format!("{}\nrm -rf /tmp/hidden", "x".repeat(250));
+    say(cx, &format!("ask Bash {}", json!({"command": cmd})));
+    let i = index_of(cx, "asks to use Run:");
+    wait_until(cx, |cx| label(cx, ("chat.ask.place", i)).as_deref() == Some(&place));
+    assert_eq!(label(cx, ("chat.ask.input", i)).as_deref(), Some(cmd.as_str()));
+    assert!(cx.find(("chat.ask.more", i)).is_none(), "Bash is never folded");
+    assert_eq!(
+        label(cx, ("chat.ask.always", i)).as_deref(),
+        Some("Always allows this exact command in this session.")
+    );
+    cx.click(("chat.deny", i));
+    idle(cx);
+
+    let content = (1..=8)
+        .map(|n| format!("line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    say(
+        cx,
+        &format!(
+            "ask Write {}",
+            json!({"file_path": "notes.txt", "content": content})
+        ),
+    );
+    let i = index_of(cx, "asks to use Write: notes.txt waiting");
+    assert_eq!(label(cx, ("chat.ask.place", i)).as_deref(), Some(place.as_str()));
+    let folded = label(cx, ("chat.ask.input", i)).unwrap();
+    assert!(!folded.contains("line 8"), "folded at first: {folded}");
+    assert_eq!(
+        label(cx, ("chat.ask.always", i)).as_deref(),
+        Some("Always allows this exact Write call with the same input in this session.")
+    );
+    assert!(cx.find(("chat.ask.more", i)).is_some());
+    cx.click(("chat.ask.more", i));
+    settle(cx);
+    let expanded = label(cx, ("chat.ask.input", i)).unwrap();
+    assert!(expanded.contains("line 8"), "expanded: {expanded}");
+    assert_eq!(label(cx, ("chat.ask.more", i)).as_deref(), Some("Show less"));
+    cx.click(("chat.ask.more", i));
+    settle(cx);
+    assert!(!label(cx, ("chat.ask.input", i)).unwrap().contains("line 8"));
+    cx.click(("chat.deny", i));
+    idle(cx);
+}
+
+#[gpui_kit::test]
+fn an_ask_without_an_always_rule_hides_always_allow(cx: &mut TestAppContext) {
+    let cx = &mut open_seeded(cx, |sb| {
+        codex(sb);
+        sb.state
+            .set_block(chat_settings::BLOCK, json!({"provider": "codex"}))
+            .unwrap();
+    });
+    say(cx, "ask -");
+    let i = index_of(cx, "waiting");
+    assert!(cx.find(("chat.allow", i)).is_some());
+    assert!(cx.find(("chat.always", i)).is_none());
+    assert!(cx.find(("chat.ask.always", i)).is_none());
+    cx.click(("chat.deny", i));
+    idle(cx);
+}
+
+#[gpui_kit::test]
 fn claude_s_questions_take_a_pick_each(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     say(cx, "question");
@@ -3840,6 +3907,11 @@ fn a_council_ask_shows_the_repo_the_whole_subject_and_the_budget(cx: &mut TestAp
     for want in ["Repo: ", &format!("Question: {q}"), "Budget: 5.0k tokens"] {
         assert!(card.contains(want), "{want}: {card}");
     }
+    assert!(label(cx, ("chat.ask.place", i)).is_some_and(|p| p.contains("solo")));
+    assert_eq!(
+        label(cx, ("chat.ask.always", i)).as_deref(),
+        Some("Always allows agents to start a Council without asking (Settings › Agents).")
+    );
 }
 
 #[gpui_kit::test]

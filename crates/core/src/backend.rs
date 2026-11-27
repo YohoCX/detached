@@ -539,6 +539,8 @@ pub struct Ask {
     pub tool: Tool,
     /// What an "Always" rule matches, built by the backend from the whole call; None takes no rule.
     pub key: Option<String>,
+    /// What an "Always" answer would allow, for the card; None when `key` is None.
+    pub always: Option<String>,
     /// The options' names.
     pub options: Vec<String>,
     /// Questions for the user, answered by `Answer::Answers`.

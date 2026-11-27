@@ -1237,14 +1237,11 @@ impl Client {
             "AskUserQuestion" => list(&input["questions"], question),
             _ => vec![],
         };
-        let key = match name.as_str() {
-            "AskUserQuestion" => None,
-            "Bash" => Some(json!([name, input["command"]]).to_string()),
-            _ => Some(canonical(json!([name, input]))),
-        };
+        let (key, always) = always_rule(&name, &input);
         let ask = Ask {
             tool: tool(&id, &name, &input),
             key,
+            always,
             options: vec![],
             questions,
         };
@@ -1293,6 +1290,23 @@ fn text(v: &Value) -> String {
 fn canonical(mut v: Value) -> String {
     v.sort_all_objects();
     v.to_string()
+}
+
+fn always_rule(name: &str, input: &Value) -> (Option<String>, Option<String>) {
+    match name {
+        "AskUserQuestion" => (None, None),
+        "Bash" if input["command"].is_string() => (
+            Some(json!([name, input["command"]]).to_string()),
+            Some("this exact command in this session".into()),
+        ),
+        _ => (
+            Some(canonical(json!([name, input]))),
+            Some(format!(
+                "this exact {} call with the same input in this session",
+                backend::tool_label(name)
+            )),
+        ),
+    }
 }
 
 fn list<T>(v: &Value, f: fn(&Value) -> T) -> Vec<T> {

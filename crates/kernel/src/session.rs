@@ -113,6 +113,8 @@ pub enum Item {
         id: String,
         tool: Tool,
         answer: Answer,
+        /// What an "Always" answer would allow, for the card; None when Always takes no rule.
+        always: Option<String>,
         /// Questions for the user, answered by `answer_questions`.
         questions: Vec<Question>,
     },
@@ -975,6 +977,7 @@ impl Session {
     pub(crate) fn ask_council(
         &mut self,
         tool: Tool,
+        always: Option<String>,
         reply: backend::Reply,
         cx: &mut Context<Self>,
     ) {
@@ -987,6 +990,7 @@ impl Session {
             id,
             tool,
             answer: Answer::Waiting,
+            always,
             questions: vec![],
         });
         cx.notify();
@@ -1168,6 +1172,7 @@ impl Session {
                 let backend::Ask {
                     tool,
                     key,
+                    always,
                     questions,
                     ..
                 } = *ask;
@@ -1186,6 +1191,7 @@ impl Session {
                     id,
                     tool,
                     answer,
+                    always,
                     questions,
                 });
             }

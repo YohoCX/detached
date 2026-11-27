@@ -222,7 +222,7 @@ fn always_sends_no_rule_and_covers_the_whole_call_alone(cx: &mut TestAppContext)
             s.update(cx, |s, cx| s.answer(&id, Answer::Always, cx)).unwrap();
         }
         wait_until(cx, |cx| s.read(cx).state == State::Idle);
-        let Item::Ask { tool, .. } = s.read_with(cx, |s, _| {
+        let Item::Ask { tool, always, .. } = s.read_with(cx, |s, _| {
             s.items
                 .iter()
                 .find(|i| matches!(i, Item::Ask { id: ask_id, .. } if *ask_id == id))
@@ -231,13 +231,23 @@ fn always_sends_no_rule_and_covers_the_whole_call_alone(cx: &mut TestAppContext)
         }) else {
             unreachable!()
         };
-        (answer, tool.title.unwrap_or_default(), said(&s, from, cx))
+        (
+            answer,
+            tool.title.unwrap_or_default(),
+            always,
+            said(&s, from, cx),
+        )
     };
     let bash = |command: &str| format!("Bash {}", json!({ "command": command }));
-    let (answer, title, said) = ask(&bash("echo a\nb"), cx);
+    let (answer, title, always, said) = ask(&bash("echo a\nb"), cx);
     assert_eq!(
-        (answer, title.as_str(), said.as_str()),
-        (Answer::Waiting, "echo a", "picked allow")
+        (answer, title.as_str(), always.as_deref(), said.as_str()),
+        (
+            Answer::Waiting,
+            "echo a",
+            Some("this exact command in this session"),
+            "picked allow"
+        )
     );
     assert!(!Path::new(&f.repo).join(".claude").exists());
     assert_eq!(ask(&bash("echo a\nb"), cx).0, Answer::Always);
@@ -246,8 +256,12 @@ fn always_sends_no_rule_and_covers_the_whole_call_alone(cx: &mut TestAppContext)
     let long = "x".repeat(250);
     ask(&bash(&format!("{long}1")), cx);
     assert_eq!(ask(&bash(&format!("{long}2")), cx).0, Answer::Waiting);
-    let (_, title, _) = ask(r#"Probe {"x": 1}"#, cx);
+    let (_, title, always, _) = ask(r#"Probe {"x": 1}"#, cx);
     assert_eq!(title, "");
+    assert_eq!(
+        always.as_deref(),
+        Some("this exact Probe call with the same input in this session")
+    );
     assert_eq!(ask(r#"Probe {"x": 2}"#, cx).0, Answer::Waiting);
     assert!(!Path::new(&f.repo).join(".claude").exists());
 }

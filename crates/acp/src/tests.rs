@@ -696,6 +696,10 @@ fn a_bare_ask_takes_its_call_s_title_and_input_and_the_host_s_own_tool_is_allowe
         ask.key,
         Some(json!(["execute", "Run make", {"command": "make"}]).to_string())
     );
+    assert_eq!(
+        ask.always.as_deref(),
+        Some("this exact Run call with the same input in this session")
+    );
     reply.send(Answer::Reject);
     assert_eq!(said(&rx), "picked reject_once");
     open.prompt(&"host-ask".into()).unwrap();
@@ -1621,4 +1625,28 @@ fn a_replayed_resource_or_file_text_is_a_chip_and_a_file_uri_encodes_every_reser
     assert_eq!(chunk(as_text), chip(ChipKind::Link));
     let typed = ContentBlock::Text(TextContent::new("hello"));
     assert_eq!(chunk(typed), Some(Update::User("hello".into())));
+}
+
+#[test]
+fn always_rule_requires_raw_input_and_names_the_tool() {
+    let bare = Tool {
+        kind: Some("edit".into()),
+        title: Some("Write notes.txt".into()),
+        input: None,
+        ..Tool::default()
+    };
+    assert_eq!(always_rule(&bare), (None, None));
+
+    let full = Tool {
+        kind: Some("edit".into()),
+        title: Some("Write notes.txt".into()),
+        input: Some(json!({"file_path": "notes.txt"})),
+        ..Tool::default()
+    };
+    let (key, always) = always_rule(&full);
+    assert!(key.is_some());
+    assert_eq!(
+        always.as_deref(),
+        Some("this exact Edit call with the same input in this session")
+    );
 }

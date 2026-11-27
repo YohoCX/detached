@@ -729,3 +729,29 @@ fn the_cli_gets_a_prompt_s_parts_as_content_blocks() {
     let (said, _) = until(&s.1, |_, e| matches!(e, Event::Ended(..)));
     assert_eq!(said, "text,image:image/png,text");
 }
+
+#[test]
+fn always_rule_names_what_it_allows_for_each_tool() {
+    let (key, always) = always_rule("Bash", &json!({"command": "echo a\nb", "timeout": 1000}));
+    assert_eq!(key, Some(json!(["Bash", "echo a\nb"]).to_string()));
+    assert_eq!(always.as_deref(), Some("this exact command in this session"));
+
+    let (key, always) = always_rule("Bash", &json!({"timeout": 1000}));
+    assert_eq!(key, Some(r#"["Bash",{"timeout":1000}]"#.into()));
+    assert_eq!(
+        always.as_deref(),
+        Some("this exact Run call with the same input in this session")
+    );
+
+    let (key, always) = always_rule("Write", &json!({"b": 2, "a": 1}));
+    assert_eq!(key, Some(r#"["Write",{"a":1,"b":2}]"#.into()));
+    assert_eq!(
+        always.as_deref(),
+        Some("this exact Write call with the same input in this session")
+    );
+
+    assert_eq!(
+        always_rule("AskUserQuestion", &json!({"questions": []})),
+        (None, None)
+    );
+}

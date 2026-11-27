@@ -656,7 +656,7 @@ impl Demux {
                 {
                     return reply.send(Answer::Allow);
                 }
-                ask.key = key(&ask.tool);
+                (ask.key, ask.always) = always_rule(&ask.tool);
                 (id, backend::Event::Ask(ask, reply))
             }
             Event::Ended(id, r, config) => {
@@ -1035,6 +1035,7 @@ impl Adapter {
                                 tool(r.tool_call.tool_call_id.to_string(), r.tool_call.fields);
                             let ask = Ask {
                                 key: None,
+                                always: None,
                                 tool,
                                 options: r.options.iter().map(|o| o.name.clone()).collect(),
                                 questions: vec![],
@@ -1415,10 +1416,15 @@ fn stop(s: agent_client_protocol::v1::schema::StopReason) -> StopReason {
     }
 }
 
-/// An ask's rule key: its kind, title and whole raw input; an ask without raw input takes none.
-fn key(t: &Tool) -> Option<String> {
-    let input = t.input.as_ref()?;
-    Some(json!([t.kind, t.title, input]).to_string())
+/// An ask's rule key and card description; an ask without raw input takes none.
+fn always_rule(t: &Tool) -> (Option<String>, Option<String>) {
+    let Some(input) = t.input.as_ref() else {
+        return (None, None);
+    };
+    let key = json!([t.kind, t.title, input]).to_string();
+    let label = t.kind.as_deref().map_or("tool", backend::tool_label);
+    let always = format!("this exact {label} call with the same input in this session");
+    (Some(key), Some(always))
 }
 
 /// A JSON enum value's name.
