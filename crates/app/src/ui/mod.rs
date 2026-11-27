@@ -167,9 +167,11 @@ pub fn signal_pill(signal: Signal, label: impl Into<SharedString>, cx: &App) -> 
         .child(label.into())
 }
 
-/// The bar on a selected row's leading edge, painted inside so it takes no width.
+/// A selected row's thin ring all round, painted inside so it takes no width.
 pub fn marker(cx: &App) -> BoxShadow {
-    BoxShadow::new(space::XXS, px(0.), theme(cx).selected_ring).inset()
+    BoxShadow::new(px(0.), px(0.), theme(cx).selected_ring)
+        .spread_radius(px(1.5))
+        .inset()
 }
 
 /// `content` in a glass box `width` wide over a scrim that tints the window: `top` down as a
