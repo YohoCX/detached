@@ -23,11 +23,32 @@ struct Visible(bool);
 
 impl Global for Visible {}
 
-/// The repos whose status loads, each with the calls the next load answers.
+/// The repos whose status loads, their queued waiters and monotonic order per repo key.
 #[derive(Default)]
-struct Loading(HashMap<String, Vec<oneshot::Sender<()>>>);
+struct Loading {
+    waiters: HashMap<String, Vec<oneshot::Sender<()>>>,
+    seq: u64,
+    latest: HashMap<String, u64>,
+}
 
 impl Global for Loading {}
+
+pub(crate) fn bump_status(cx: &mut App, key: &str) -> u64 {
+    let loading = cx.default_global::<Loading>();
+    loading.seq += 1;
+    let seq = loading.seq;
+    loading.latest.insert(key.to_string(), seq);
+    seq
+}
+
+pub(crate) fn accept_status(cx: &mut App, key: &str, seq: u64) -> bool {
+    let latest = &mut cx.default_global::<Loading>().latest;
+    if latest.get(key).is_some_and(|&cur| cur > seq) {
+        return false;
+    }
+    latest.insert(key.to_string(), seq);
+    true
+}
 
 /// How many times the window lost focus, and whether it is away now.
 #[derive(Default)]
@@ -61,19 +82,22 @@ pub(crate) fn init(cx: &mut App) {
 }
 
 /// `repo`'s status is stale. It loads once at a time, and once more after a load that calls came
-/// in during; the task ends with the load that saw this call.
+/// in during; a load begun before a later call is dropped, and the task ends with the load that
+/// saw this call.
 pub fn status(cx: &mut App, repo: &str) -> Task<()> {
     let (tx, rx) = oneshot::channel();
     let key = Workspace::get(cx).path_key(repo).to_string();
-    let loading = &mut cx.default_global::<Loading>().0;
-    if let Some(waiting) = loading.get_mut(&key) {
+    bump_status(cx, &key);
+    let waiters = &mut cx.default_global::<Loading>().waiters;
+    if let Some(waiting) = waiters.get_mut(&key) {
         waiting.push(tx);
     } else {
-        loading.insert(key.clone(), vec![tx]);
+        waiters.insert(key.clone(), vec![tx]);
         let repo = repo.to_string();
         cx.spawn(async move |cx| {
+            let mut pending = Vec::new();
             loop {
-                let (waiting, load) = cx.update(|cx| {
+                let load = cx.update(|cx| {
                     let Away(n, away) = *cx.default_global::<Away>();
                     let loaded = &mut cx.default_global::<Loaded>().0;
                     // A load while away may miss what no watch sees, so it counts as old.
@@ -82,21 +106,23 @@ pub fn status(cx: &mut App, repo: &str) -> Task<()> {
                     } else {
                         loaded.insert(key.clone(), n);
                     }
-                    let waiting = cx.global_mut::<Loading>().0.get_mut(&key).map(mem::take);
-                    let load =
-                        Workspace::global(cx).update(cx, |w, cx| w.refresh(repo.clone(), cx));
-                    (waiting, load)
+                    if let Some(waiting) = cx.global_mut::<Loading>().waiters.get_mut(&key) {
+                        pending.append(waiting);
+                    }
+                    Workspace::global(cx).update(cx, |w, cx| w.refresh(repo.clone(), cx))
                 });
-                load.await;
-                waiting.into_iter().flatten().for_each(|tx| _ = tx.send(()));
+                let applied = load.await;
                 let done = cx.update(|cx| {
-                    let loading = &mut cx.global_mut::<Loading>().0;
-                    let done = loading.get(&key).is_none_or(Vec::is_empty);
+                    let waiters = &mut cx.global_mut::<Loading>().waiters;
+                    let done = waiters.get(&key).is_none_or(Vec::is_empty);
                     if done {
-                        loading.remove(&key);
+                        waiters.remove(&key);
                     }
                     done
                 });
+                if applied || done {
+                    pending.drain(..).for_each(|tx| _ = tx.send(()));
+                }
                 if done {
                     return;
                 }
@@ -437,5 +463,21 @@ mod tests {
         });
         wait_until(cx, |cx| !rescanning(cx));
         assert!(!cx.read(|cx| cx.global::<Rescan>().again));
+    }
+
+    #[gpui::test]
+    fn older_status_loads_are_rejected_and_other_repos_stay_independent(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let a1 = bump_status(cx, "/a");
+            let b1 = bump_status(cx, "/b");
+            let a2 = bump_status(cx, "/a");
+            assert!(!accept_status(cx, "/a", a1));
+            assert!(accept_status(cx, "/a", a2));
+            assert!(accept_status(cx, "/b", b1));
+            // An alias resolving to the canonical key supersedes older loads on it.
+            let alias = bump_status(cx, "/alias");
+            assert!(accept_status(cx, "/b", alias));
+            assert!(!accept_status(cx, "/b", b1));
+        });
     }
 }
