@@ -9,7 +9,7 @@ use gpui_kit::{
     Subscription, Window, deferred, div, prelude::FluentBuilder, px,
 };
 
-use super::{glass, pressable, radius, text, theme};
+use super::{glass, pressable, radius, space, text, theme};
 
 type Items = Box<dyn Fn(&App) -> Vec<SharedString>>;
 
@@ -151,7 +151,7 @@ impl Render for Suggest {
                 .test_support()
                 .aria_label(item.clone())
                 .h(px(26.))
-                .px(px(10.))
+                .px(space::MD)
                 .rounded(radius::ITEM)
                 .map(|r| match self.hi == Some(i) {
                     true => r.bg(t.selected),
@@ -197,8 +197,8 @@ impl Render for Suggest {
                         .top_full()
                         .left_0()
                         .w_full()
-                        .mt(px(4.))
-                        .p(px(4.))
+                        .mt(space::XS)
+                        .p(space::XS)
                         .max_h(px(240.))
                         .overflow_y_scroll()
                         .track_scroll(&self.scroll)

@@ -232,7 +232,7 @@ impl JobLog {
         let t = theme(cx);
         let l = &self.parser.lines[i];
         let text: String = l.spans.iter().map(|s| s.text.as_str()).collect();
-        let spans = l.spans.iter().enumerate().map(|(k, s)| span(k, s, t));
+        let spans = l.spans.iter().enumerate().map(|(k, s)| span(k, s, &t));
         div()
             .id(("line", i))
             .test_support()

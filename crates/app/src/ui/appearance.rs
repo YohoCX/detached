@@ -11,7 +11,7 @@ use kernel::activity::Activity;
 use kernel::blocking;
 
 use super::page::{button, card, item, labeled, layout};
-use super::theme::{Mode, Theme};
+use super::theme::{Mode, Theme, space};
 use super::{Icon, radius, segmented, text, theme};
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
@@ -56,8 +56,8 @@ impl Appearance {
                         .flex_1()
                         .flex()
                         .flex_col()
-                        .gap(px(6.))
-                        .p(px(10.))
+                        .gap(space::SM)
+                        .p(space::MD)
                         .rounded_t(radius::KBD)
                         .bg(o.panel_bg)
                         .child(bar(0.4, 6.).bg(o.accent))
@@ -75,11 +75,11 @@ impl Appearance {
             .aria_toggled(on.into())
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(space::MD)
             .min_w_0()
-            .pt(px(8.))
-            .px(px(8.))
-            .pb(px(12.))
+            .pt(space::MD)
+            .px(space::MD)
+            .pb(space::LG)
             .rounded(radius::FIELD)
             .border_1()
             .border_color(if on { t.selected_ring } else { t.line })
@@ -93,8 +93,8 @@ impl Appearance {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .px(px(4.))
+                    .gap(space::SM)
+                    .px(space::XS)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name)
                     .when(on, |d| {
@@ -121,10 +121,10 @@ impl Render for Appearance {
         let themes = div()
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(space::MD)
             .child(
                 div()
-                    .px(px(2.))
+                    .px(space::XXS)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Theme"),
             )
@@ -136,7 +136,7 @@ impl Render for Appearance {
                     .aria_label("Theme")
                     .grid()
                     .grid_cols(3)
-                    .gap(px(12.))
+                    .gap(space::LG)
                     .children(swatches),
             );
         let modes = [

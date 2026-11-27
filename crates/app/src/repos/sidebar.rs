@@ -381,8 +381,8 @@ impl Sidebar {
             })
             .child(slot().text_color(t.muted).child(chevron(open)))
             .child(name_of(name.to_string()))
-            .children((changes > 0).then(|| changed(changes, t)))
-            .children(failed.map(|e| failure(e, t)))
+            .children((changes > 0).then(|| changed(changes, &t)))
+            .children(failed.map(|e| failure(e, &t)))
     }
 
     fn repo(&self, ix: usize, r: &RepoRow, cx: &mut Context<Self>) -> impl IntoElement {
@@ -422,7 +422,7 @@ impl Sidebar {
         let branch = match status {
             Some(Err(e)) => {
                 said.push(e.clone());
-                Some(failure(e.clone(), t).into_any_element())
+                Some(failure(e.clone(), &t).into_any_element())
             }
             Some(Ok(st)) => {
                 let head = st.head.as_deref().map_or("?", |h| &h[..h.len().min(8)]);
@@ -462,7 +462,7 @@ impl Sidebar {
             .children(branch)
             .children(
                 st.filter(|s| !s.changes.is_empty())
-                    .map(|s| changed(s.changes.len(), t)),
+                    .map(|s| changed(s.changes.len(), &t)),
             )
             .children((!ab.is_empty()).then(|| div().flex_none().child(ab.join(" "))));
         let one = |kind| {

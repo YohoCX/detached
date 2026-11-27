@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime};
 
+use gpui_kit::component::highlighter::ThemeStyle;
 use gpui_kit::component::{Theme as Kit, ThemeMode};
 use gpui_kit::{App, BoxShadow, Global, Hsla, Pixels, SharedString, Window, px, rgba};
 use serde::{Deserialize, Serialize};
@@ -18,8 +19,9 @@ use kernel::blocking;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 
-pub const DEFAULT: &str = "Indigo";
-const BUNDLED: [&str; 5] = [
+pub const DEFAULT: &str = "Stillness";
+const BUNDLED: [&str; 6] = [
+    include_str!("../../themes/stillness.json"),
     include_str!("../../themes/indigo.json"),
     include_str!("../../themes/slate.json"),
     include_str!("../../themes/fleet.json"),
@@ -41,12 +43,25 @@ const MODE: &str = "theme.mode";
 /// How often the themes folder is looked at for edits.
 const POLL: Duration = Duration::from_millis(500);
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Syntax {
+    pub keyword: Hsla,
+    pub string: Hsla,
+    pub type_: Hsla,
+    pub function: Hsla,
+    pub number: Hsla,
+    pub comment: Hsla,
+    pub constant: Hsla,
+}
+
 macro_rules! tokens {
     ($($color:ident),* ; $($shadow:ident),* ; $($list:ident: $n:literal),* ; $($derived:ident),*) => {
+        #[derive(Clone)]
         pub struct Theme {
             $(pub $color: Hsla,)*
             $(pub $shadow: Vec<BoxShadow>,)*
             $(pub $list: [Hsla; $n],)*
+            pub syntax: Syntax,
             $(pub $derived: Hsla,)*
         }
 
@@ -55,6 +70,7 @@ macro_rules! tokens {
                 $($color: color(m, stringify!($color))?,)*
                 $($shadow: shadows(m, stringify!($shadow))?,)*
                 $($list: colors(m, stringify!($list))?,)*
+                syntax: syntax(m)?,
                 $($derived: Hsla::default(),)*
             })
         }
@@ -62,18 +78,29 @@ macro_rules! tokens {
 }
 
 tokens!(
-    ground, panel, panel_line, code, fg, muted, line, accent, accent_fg, primary, primary_fg,
-    hover, selected, selected_ring, selected_inactive, hit, popup, scrim, input, error, warning,
-    success, added, modified, deleted, conflict, untracked,
-    // Monaco's cursor line and text selection.
+    ground, panel, panel_line, code, card, card_hover, card_inset, fg, muted, line, accent,
+    accent_fg, primary, primary_fg, hover, selected, selected_ring, selected_inactive, hit, popup,
+    scrim, input, error, warning, success, wait, wait_dot, wait_bg, ready, ready_dot, ready_bg,
+    fail, fail_dot, fail_bg, added, added_bg, modified, deleted, deleted_bg, conflict, untracked,
     line_highlight, text_selection;
     panel_shadow, shadow;
-    // The 16 terminal colors, for job logs and the terminal; the log graph's lanes.
     ansi: 16, lanes: 8;
-    // Not in theme files: `derive` makes them from the colors above.
     window_bg, panel_bg, header_bg, popover_bg, popover_selected, segment_bg, panel_edge, active_bg,
     tab_active, tab_unfocused, user_bg, code_block_bg
 );
+
+pub mod space {
+    use gpui_kit::{Pixels, px};
+
+    pub const XXS: Pixels = px(2.);
+    pub const XS: Pixels = px(4.);
+    pub const SM: Pixels = px(6.);
+    pub const MD: Pixels = px(8.);
+    pub const LG: Pixels = px(12.);
+    pub const XL: Pixels = px(16.);
+    pub const XXL: Pixels = px(24.);
+    pub const PAGE: Pixels = px(32.);
+}
 
 /// The gap between panes and around the window.
 pub const GAP: Pixels = px(10.);
@@ -138,13 +165,10 @@ pub mod radius {
     pub const PALETTE: Pixels = px(18.);
     pub const GLASS: Pixels = px(16.);
     pub const MENU: Pixels = px(12.);
-    pub const PANEL: Pixels = px(14.);
-    /// The palette's query field, account rows.
+    pub const PANEL: Pixels = px(12.);
     pub const FIELD: Pixels = px(12.);
-    /// Strip buttons, top bar widgets, sidebar rows.
     pub const WIDGET: Pixels = px(10.);
-    /// Inputs and list items.
-    pub const ITEM: Pixels = px(9.);
+    pub const ITEM: Pixels = px(8.);
     pub const ICON_BUTTON: Pixels = px(8.);
     pub const SEGMENT: Pixels = px(7.);
     pub const KBD: Pixels = px(6.);
@@ -238,6 +262,23 @@ fn shadows(m: &Map<String, Value>, key: &str) -> Result<Vec<BoxShadow>, String> 
         .collect()
 }
 
+fn syntax(m: &Map<String, Value>) -> Result<Syntax, String> {
+    let s = m
+        .get("syntax")
+        .and_then(Value::as_object)
+        .ok_or("syntax is not an object")?;
+    let c = |k| color(s, k).map_err(|e| format!("syntax.{e}"));
+    Ok(Syntax {
+        keyword: c("keyword")?,
+        string: c("string")?,
+        type_: c("type")?,
+        function: c("function")?,
+        number: c("number")?,
+        comment: c("comment")?,
+        constant: c("constant")?,
+    })
+}
+
 /// A theme file's light and dark tokens over those of the theme it extends.
 fn pair(v: &Value, bases: &BTreeMap<String, Value>) -> Result<(Theme, Theme), String> {
     // Existing custom themes keep Fleet as their base.
@@ -248,7 +289,18 @@ fn pair(v: &Value, bases: &BTreeMap<String, Value>) -> Result<(Theme, Theme), St
     let side = |mode: &str| {
         let mut m = base[mode].as_object().cloned().unwrap_or_default();
         if let Some(own) = v[mode].as_object() {
-            m.extend(own.clone());
+            for (k, val) in own {
+                if k == "syntax"
+                    && let (Some(base_syn), Some(own_syn)) = (
+                        m.get_mut("syntax").and_then(Value::as_object_mut),
+                        val.as_object(),
+                    )
+                {
+                    base_syn.extend(own_syn.clone());
+                } else {
+                    m.insert(k.clone(), val.clone());
+                }
+            }
         }
         parse(&m)
             .map(|t| t.derive(mode == "dark"))
@@ -359,22 +411,22 @@ fn find(dir: &Path, name: &str, last: Option<&Path>) -> (Vec<String>, Found) {
     (names, theme)
 }
 
-static FALLBACK: LazyLock<(Theme, Theme)> = LazyLock::new(|| {
+static FALLBACK: LazyLock<(Arc<Theme>, Arc<Theme>)> = LazyLock::new(|| {
     let bases = bundled();
-    pair(&bases[DEFAULT], &bases).expect("the bundled default theme parses")
+    let (l, d) = pair(&bases[DEFAULT], &bases).expect("the bundled default theme parses");
+    (Arc::new(l), Arc::new(d))
 });
 
-/// The theme in use, leaked so `theme` can hand out `&'static`: one pair, a few KB, per change.
 struct Active {
     name: String,
     names: Vec<String>,
-    light: &'static Theme,
-    dark: &'static Theme,
-    /// The theme's families, or the system's it found at start.
+    light: Arc<Theme>,
+    dark: Arc<Theme>,
+    /// Single preview slot; replacing or clearing drops the previous tokens.
+    preview: Option<(Arc<Theme>, Arc<Theme>)>,
     font: SharedString,
     mono: SharedString,
     system: (SharedString, SharedString),
-    /// Why the chosen theme did not load, when it didn't.
     error: Option<String>,
 }
 
@@ -396,7 +448,7 @@ pub fn init(config_dir: &Path, cx: &mut App) {
     let mut seen = (name.clone(), stamp(&dir));
     let (names, found) = find(&dir, &name, None);
     let mut last = found.as_ref().ok().and_then(|f| f.file.clone());
-    let (light, dark) = (&FALLBACK.0, &FALLBACK.1);
+    let (light, dark) = (Arc::clone(&FALLBACK.0), Arc::clone(&FALLBACK.1));
     let k = Kit::global(cx);
     let system = (k.font_family.clone(), k.mono_font_family.clone());
     cx.set_global(Active {
@@ -404,6 +456,7 @@ pub fn init(config_dir: &Path, cx: &mut App) {
         names,
         light,
         dark,
+        preview: None,
         font: system.0.clone(),
         mono: system.1.clone(),
         system,
@@ -450,7 +503,7 @@ fn apply(name: String, found: Found, cx: &mut App) {
     match found {
         Ok(l) => {
             let a = cx.global_mut::<Active>();
-            (a.light, a.dark) = (Box::leak(Box::new(l.light)), Box::leak(Box::new(l.dark)));
+            (a.light, a.dark) = (Arc::new(l.light), Arc::new(l.dark));
             a.font = l.font.unwrap_or(a.system.0.clone());
             a.mono = l.mono.unwrap_or(a.system.1.clone());
             a.name = name;
@@ -464,6 +517,40 @@ fn apply(name: String, found: Found, cx: &mut App) {
             Activity::global(cx).update(cx, |a, cx| a.say(text, true, cx));
         }
     }
+}
+
+/// Installs a live preview in the single preview slot, dropping any previous preview.
+pub fn preview(light: Theme, dark: Theme, cx: &mut App) {
+    if !cx.has_global::<Active>() {
+        let system = cx
+            .try_global::<Kit>()
+            .map(|k| (k.font_family.clone(), k.mono_font_family.clone()))
+            .unwrap_or_default();
+        cx.set_global(Active {
+            name: DEFAULT.into(),
+            names: vec![DEFAULT.into()],
+            light: Arc::clone(&FALLBACK.0),
+            dark: Arc::clone(&FALLBACK.1),
+            preview: None,
+            font: system.0.clone(),
+            mono: system.1.clone(),
+            system,
+            error: None,
+        });
+    }
+    cx.global_mut::<Active>().preview = Some((Arc::new(light), Arc::new(dark)));
+    sync_kit(cx);
+    cx.refresh_windows();
+}
+
+/// Drops the active preview and restores the selected theme.
+pub fn clear_preview(cx: &mut App) {
+    if !cx.has_global::<Active>() {
+        return;
+    }
+    cx.global_mut::<Active>().preview = None;
+    sync_kit(cx);
+    cx.refresh_windows();
 }
 
 /// Makes the user's themes folder, with a copy of the default to edit when it has none.
@@ -562,13 +649,16 @@ pub fn is_dark(cx: &App) -> bool {
 }
 
 /// The tokens for the appearance the kit's theme last synced to.
-pub fn theme(cx: &App) -> &'static Theme {
+pub fn theme(cx: &App) -> Arc<Theme> {
     let dark = is_dark(cx);
     let (light, night) = match cx.try_global::<Active>() {
-        Some(a) => (a.light, a.dark),
+        Some(a) => match &a.preview {
+            Some((l, d)) => (l, d),
+            None => (&a.light, &a.dark),
+        },
         None => (&FALLBACK.0, &FALLBACK.1),
     };
-    if dark { night } else { light }
+    Arc::clone(if dark { night } else { light })
 }
 
 impl Theme {
@@ -649,9 +739,39 @@ fn sync_kit(cx: &mut App) {
         k.warning = t.warning;
         k.success = t.success;
         let mut code = (*k.highlight_theme).clone();
+        code.style.editor_foreground = Some(t.fg);
         code.style.editor_background = Some(t.code);
         code.style.editor_gutter_background = Some(t.code);
         code.style.editor_active_line = Some(t.line_highlight);
+        let token = |c: Hsla| -> Option<ThemeStyle> {
+            serde_json::from_value(serde_json::json!({ "color": c })).ok()
+        };
+        let s = t.syntax;
+        let syn = &mut code.style.syntax;
+        syn.keyword = token(s.keyword);
+        syn.preproc = token(s.keyword);
+        syn.tag = token(s.keyword);
+        syn.string = token(s.string);
+        syn.string_escape = token(s.constant);
+        syn.string_regex = token(s.string);
+        syn.string_special = token(s.string);
+        syn.string_special_symbol = token(s.constant);
+        syn.type_ = token(s.type_);
+        syn.constructor = token(s.type_);
+        syn.enum_ = token(s.type_);
+        syn.function = token(s.function);
+        syn.number = token(s.number);
+        syn.boolean = token(s.constant);
+        syn.constant = token(s.constant);
+        syn.attribute = token(s.constant);
+        syn.comment = token(s.comment);
+        syn.comment_doc = token(s.comment);
+        syn.variable = token(t.fg);
+        syn.property = token(t.fg);
+        syn.operator = token(t.muted);
+        syn.punctuation = token(t.muted);
+        syn.punctuation_bracket = token(t.muted);
+        syn.punctuation_delimiter = token(t.muted);
         k.highlight_theme = Arc::new(code);
     });
 }
@@ -691,6 +811,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_theme_extends_a_single_syntax_token() {
+        let v = serde_json::json!({
+            "extends": "Stillness",
+            "dark": {"syntax": {"keyword": "#ff0000"}}
+        });
+        let (light, dark) = pair(&v, &bundled()).unwrap();
+        let (base_l, base_d) = pair(&bundled()["Stillness"], &bundled()).unwrap();
+        assert_eq!(light.syntax, base_l.syntax);
+        assert_eq!(dark.syntax.keyword, hex("#ff0000").unwrap());
+        assert_eq!(dark.syntax.string, base_d.syntax.string);
+    }
+
     /// WCAG's contrast ratio of two opaque colors.
     fn contrast(a: Hsla, b: Hsla) -> f32 {
         let lum = |c: Hsla| {
@@ -713,7 +846,7 @@ mod tests {
 
     #[test]
     fn the_surfaces_step_apart_from_the_authored_colors() {
-        let (light, dark) = pair(&bundled()[DEFAULT], &bundled()).unwrap();
+        let (light, dark) = pair(&bundled()["Indigo"], &bundled()).unwrap();
         let surfaces = |t: &Theme| {
             [
                 t.window_bg,
@@ -742,6 +875,12 @@ mod tests {
                 "#2b2c40", "#0f0f13",
             ]
         );
+        let (sl, sd) = pair(&bundled()[DEFAULT], &bundled()).unwrap();
+        for t in [&sl, &sd] {
+            assert_ne!(t.card, t.panel_bg);
+            assert_ne!(t.card_hover, t.card);
+            assert_ne!(t.card_inset, t.card);
+        }
     }
 
     #[test]
@@ -778,7 +917,9 @@ mod tests {
                     ("panel_bg", pb),
                     ("header_bg", t.header_bg),
                     ("code", pb.blend(t.code)),
-                    ("card", pb.blend(t.hover)),
+                    ("card", pb.blend(t.card)),
+                    ("card_hover", pb.blend(t.card_hover)),
+                    ("card_inset", pb.blend(t.card_inset)),
                     ("input", pb.blend(t.input)),
                     ("active_bg", t.active_bg),
                     ("selected_inactive", pb.blend(t.selected_inactive)),
@@ -805,6 +946,9 @@ mod tests {
                     ("error", t.error),
                     ("warning", t.warning),
                     ("success", t.success),
+                    ("wait", t.wait),
+                    ("ready", t.ready),
+                    ("fail", t.fail),
                     ("added", t.added),
                     ("modified", t.modified),
                     ("deleted", t.deleted),
@@ -822,6 +966,83 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[gpui_kit::test]
+    fn preview_and_reload_drop_previous_tokens_and_sync_syntax(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let bases = bundled();
+        let make = |kw: &str| {
+            let v = serde_json::json!({
+                "extends": "Stillness",
+                "light": {"syntax": {"keyword": kw}},
+                "dark": {"syntax": {"keyword": kw}},
+            });
+            pair(&v, &bases).unwrap()
+        };
+        let (l1, d1) = make("#112233");
+        let (l2, d2) = make("#445566");
+        let (l3, d3) = make("#778899");
+        let (l4, d4) = make("#aabbcc");
+
+        let w1 = cx.update(|cx| {
+            preview(l1, d1, cx);
+            let cur = theme(cx);
+            let kw = Kit::global(cx)
+                .highlight_theme
+                .style
+                .syntax
+                .style("keyword")
+                .and_then(|s| s.color)
+                .unwrap();
+            assert_eq!(hex_of(kw), "#112233");
+            Arc::downgrade(&cur)
+        });
+        assert!(w1.upgrade().is_some());
+
+        let w2 = cx.update(|cx| {
+            preview(l2, d2, cx);
+            let cur = theme(cx);
+            let kw = Kit::global(cx)
+                .highlight_theme
+                .style
+                .syntax
+                .style("keyword")
+                .and_then(|s| s.color)
+                .unwrap();
+            assert_eq!(hex_of(kw), "#445566");
+            Arc::downgrade(&cur)
+        });
+        assert!(w1.upgrade().is_none(), "replaced preview must not leak");
+        assert!(w2.upgrade().is_some());
+
+        cx.update(clear_preview);
+        assert!(w2.upgrade().is_none(), "cleared preview must not leak");
+
+        let w3 = cx.update(|cx| {
+            let loaded = Loaded {
+                light: l3,
+                dark: d3,
+                font: None,
+                mono: None,
+                file: None,
+            };
+            apply("One".into(), Ok(loaded), cx);
+            Arc::downgrade(&theme(cx))
+        });
+        assert!(w3.upgrade().is_some());
+
+        cx.update(|cx| {
+            let loaded = Loaded {
+                light: l4,
+                dark: d4,
+                font: None,
+                mono: None,
+                file: None,
+            };
+            apply("Two".into(), Ok(loaded), cx);
+        });
+        assert!(w3.upgrade().is_none(), "reloaded theme must not leak");
     }
 }
 

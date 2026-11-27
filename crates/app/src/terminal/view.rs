@@ -32,7 +32,7 @@ impl Render for Session {
         let rows = rows(
             &mut self.term.lock(),
             self.focus.is_focused(window),
-            theme(cx),
+            &theme(cx),
         );
         let this = cx.entity();
         let measure =

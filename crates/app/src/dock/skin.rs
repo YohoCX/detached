@@ -286,6 +286,7 @@ impl TabGroupRenderer for Group {
                 let fit = self.1.clone();
                 let drag_fit = fit.clone();
                 let drag_title = title.clone();
+                let ring = t.selected_ring;
                 div()
                     .id(l.id.clone())
                     .test_support()
@@ -341,7 +342,7 @@ impl TabGroupRenderer for Group {
                         cx.new(|_| Preview(drag_title.clone()))
                     })
                     .drag_over::<panes::Drag>(move |d, _, _, _| {
-                        d.border_l_1().border_color(t.selected_ring)
+                        d.border_l_1().border_color(ring)
                     })
                     .on_drop(move |drag: &panes::Drag, w, cx| {
                         panes::drop_tab(drag, node, Some(ix), None, w, cx)
@@ -425,7 +426,10 @@ impl TabGroupRenderer for Group {
             .gap(px(4.))
             .h(px(32.))
             .px(px(8.))
-            .drag_over::<DragDoc>(move |d, _, _, _| d.bg(t.hover))
+            .drag_over::<DragDoc>({
+                let hover = t.hover;
+                move |d, _, _, _| d.bg(hover)
+            })
             .on_drop(move |d: &DragDoc, window, cx| {
                 super::drop_doc(d.doc.clone(), Some(node), window, cx)
             })

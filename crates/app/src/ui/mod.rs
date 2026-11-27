@@ -8,6 +8,7 @@ pub mod graph;
 pub mod grip;
 pub mod icon;
 pub mod menu;
+pub mod overlay;
 pub mod page;
 pub mod popup;
 pub mod segmented;
@@ -33,20 +34,23 @@ pub use disabled::disabled;
 pub use grip::{Edge, pane};
 pub use icon::{Icon, spinner};
 pub use menu::Menu;
+pub use overlay::{Layer, Overlay};
 pub use popup::{DrawnMenu, popup};
 pub use segmented::{segmented, segmented_tips};
 pub use step::step;
 pub use suggest::Suggest;
-pub use theme::{GAP, TAB_TITLE, radius, text, theme};
+pub use theme::{GAP, TAB_TITLE, radius, space, text, theme};
 
 use crate::util::{self, Status, fuzzy};
 use theme::control;
 
-/// How long motion takes: hover and press, popups and tabs, panes and dialogs.
+/// How long motion takes: popovers, peeks, sheets and slower panel fades.
 pub mod motion {
     use std::time::Duration;
 
     pub const FAST: Duration = Duration::from_millis(120);
+    pub const PEEK: Duration = Duration::from_millis(140);
+    pub const SHEET: Duration = Duration::from_millis(160);
     pub const BASE: Duration = Duration::from_millis(180);
     pub const SLOW: Duration = Duration::from_millis(260);
 }
@@ -91,9 +95,81 @@ pub fn band<E: Styled>(e: E, cx: &App) -> E {
     e.bg(t.panel_bg).border_b_1().border_color(t.line)
 }
 
+/// A borderless tonal card: a step of background tone, no outline or stripe.
+pub fn card<E: Styled>(e: E, cx: &App) -> E {
+    e.bg(theme(cx).card).rounded(radius::PANEL)
+}
+
+/// An interactive tonal card that steps to `card_hover` on hover.
+pub fn card_button(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
+    let t = theme(cx);
+    pressable(id)
+        .bg(t.card)
+        .rounded(radius::PANEL)
+        .hover(|s| s.bg(t.card_hover))
+}
+
+/// An inset surface inside a tonal card.
+pub fn card_inset<E: Styled>(e: E, cx: &App) -> E {
+    e.bg(theme(cx).card_inset).rounded(radius::ITEM)
+}
+
+/// State signal: amber waits, green ready, red failed, or monochrome neutral/working.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signal {
+    Wait,
+    Ready,
+    Fail,
+    Neutral,
+    Pulse,
+}
+
+/// A 6px signal dot; `Pulse` adds a subtle monochrome halo for active work.
+pub fn signal_dot(signal: Signal, cx: &App) -> Div {
+    let t = theme(cx);
+    let color = match signal {
+        Signal::Wait => t.wait_dot,
+        Signal::Ready => t.ready_dot,
+        Signal::Fail => t.fail_dot,
+        Signal::Neutral => t.muted,
+        Signal::Pulse => t.fg,
+    };
+    dot(color).when(signal == Signal::Pulse, |d| {
+        d.shadow(vec![
+            BoxShadow::new(px(0.), px(0.), t.selected).spread_radius(px(3.)),
+        ])
+    })
+}
+
+/// A compact pill with a leading signal dot and label.
+pub fn signal_pill(signal: Signal, label: impl Into<SharedString>, cx: &App) -> Div {
+    let t = theme(cx);
+    let (bg, fg) = match signal {
+        Signal::Wait => (t.wait_bg, t.wait),
+        Signal::Ready => (t.ready_bg, t.ready),
+        Signal::Fail => (t.fail_bg, t.fail),
+        Signal::Neutral | Signal::Pulse => (t.hover, t.muted),
+    };
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(space::XS)
+        .h(px(20.))
+        .px(space::MD)
+        .rounded(radius::PILL)
+        .bg(bg)
+        .text_color(fg)
+        .text_size(text::LABEL)
+        .font_weight(FontWeight::SEMIBOLD)
+        .whitespace_nowrap()
+        .child(signal_dot(signal, cx))
+        .child(label.into())
+}
+
 /// The bar on a selected row's leading edge, painted inside so it takes no width.
 pub fn marker(cx: &App) -> BoxShadow {
-    BoxShadow::new(px(2.), px(0.), theme(cx).selected_ring).inset()
+    BoxShadow::new(space::XXS, px(0.), theme(cx).selected_ring).inset()
 }
 
 /// `content` in a glass box `width` wide over a scrim that tints the window: `top` down as a
@@ -139,15 +215,25 @@ pub fn modal(
     )
 }
 
-/// A key chord in a small outlined chip.
+/// A key chord in a small mono chip.
 pub fn kbd(chord: impl Into<SharedString>, cx: &App) -> Div {
+    let t = theme(cx);
     div()
+        .flex()
         .flex_none()
-        .px(px(5.))
+        .items_center()
+        .justify_center()
+        .min_w(px(18.))
+        .h(px(18.))
+        .px(space::XS)
         .border_1()
-        .border_color(theme(cx).line)
+        .border_color(t.line)
+        .bg(t.card)
         .rounded(radius::KBD)
+        .font_family(theme::mono(cx))
         .text_size(text::LABEL)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(t.muted)
         .child(chord.into())
 }
 
@@ -167,7 +253,7 @@ pub fn icon_button(id: impl Into<ElementId>, icon: impl IntoElement, cx: &App) -
     let ring = BoxShadow::new(px(0.), px(0.), t.selected_ring).spread_radius(px(1.));
     pressable(id)
         .justify_center()
-        .gap(px(4.))
+        .gap(space::XS)
         .h(control::HEIGHT)
         .min_w(control::HEIGHT)
         .px(control::GAP)
@@ -210,8 +296,8 @@ pub fn quiet_button(
 ) -> Stateful<Div> {
     let t = theme(cx);
     pill(id, label)
-        .px(px(8.))
-        .rounded(radius::ICON_BUTTON)
+        .px(space::MD)
+        .rounded(radius::ITEM)
         .border_color(transparent_black())
         .text_color(t.muted)
         .hover(|s| s.bg(t.hover).text_color(t.fg))
@@ -283,7 +369,7 @@ pub fn hover_button(
     titled(icon_button(id, icon, cx), title)
         .h(px(18.))
         .min_w(px(18.))
-        .px(px(2.))
+        .px(space::XXS)
         .rounded(radius::LETTER)
         .invisible()
         .group_hover(HOVER, |s| s.visible())
@@ -293,7 +379,7 @@ pub fn hover_button(
 /// its `HOVER` group is hovered.
 // Visibility, not display: a group hover that changes layout can flip between prepaint and paint.
 pub fn hover_slot(marks: impl IntoElement, actions: impl IntoElement, ground: Hsla) -> Div {
-    let group = || div().flex().flex_none().items_center().gap(px(4.));
+    let group = || div().flex().flex_none().items_center().gap(space::XS);
     group()
         .relative()
         .child(group().group_hover(HOVER, |s| s.invisible()).child(marks))
@@ -303,7 +389,7 @@ pub fn hover_slot(marks: impl IntoElement, actions: impl IntoElement, ground: Hs
                 .top_0()
                 .bottom_0()
                 .right_0()
-                .pl(px(4.))
+                .pl(space::XS)
                 .bg(ground)
                 .invisible()
                 .group_hover(HOVER, |s| s.visible())
@@ -313,18 +399,18 @@ pub fn hover_slot(marks: impl IntoElement, actions: impl IntoElement, ground: Hs
 
 /// A 6px dot, such as a chat's state.
 pub fn dot(color: Hsla) -> Div {
-    div().flex_none().size(px(6.)).rounded_full().bg(color)
+    div().flex_none().size(space::SM).rounded_full().bg(color)
 }
 
 /// A small filled label, such as MERGING.
 pub fn badge(label: impl Into<SharedString>, color: Hsla, cx: &App) -> Div {
     div()
         .flex_none()
-        .px(px(5.))
+        .px(space::XS)
         .rounded(radius::BADGE)
         .bg(color)
         .text_color(theme(cx).accent_fg)
-        .text_size(px(10.))
+        .text_size(text::LETTER)
         .font_weight(FontWeight::SEMIBOLD)
         .child(label.into())
 }
@@ -336,8 +422,8 @@ pub fn row(id: impl Into<ElementId>, selected: bool, cx: &App) -> Stateful<Div> 
         .id(id)
         .flex()
         .items_center()
-        .gap(px(8.))
-        .px(px(10.))
+        .gap(space::MD)
+        .px(space::MD)
         .rounded(radius::ITEM)
         .map(|r| match selected {
             true => r.bg(t.active_bg).shadow(vec![marker(cx)]),
@@ -382,7 +468,7 @@ pub fn status(s: Status, cx: &App) -> Div {
 pub fn input(state: &Entity<InputState>, cx: &App) -> Input {
     // `Input::h` sizes only multi-line inputs.
     Styled::h(Input::new(state), px(32.))
-        .px(px(9.))
+        .px(space::MD)
         .rounded(radius::ITEM)
         .bg(theme(cx).input)
 }

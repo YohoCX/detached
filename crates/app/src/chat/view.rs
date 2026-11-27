@@ -2928,14 +2928,16 @@ impl Render for ChatView {
                                 true => t.selected_ring,
                                 false => t.line,
                             })
-                            .drag_over::<ExternalPaths>(move |d, _, _, _| {
-                                d.border_color(t.selected_ring).bg(t.hover)
+                            .drag_over::<ExternalPaths>({
+                                let (ring, hover) = (t.selected_ring, t.hover);
+                                move |d, _, _, _| d.border_color(ring).bg(hover)
                             })
                             .on_drop(cx.listener(|this, p: &ExternalPaths, _, cx| {
                                 this.attach(p.paths().to_vec(), cx)
                             }))
-                            .drag_over::<DragFile>(move |d, _, _, _| {
-                                d.border_color(t.selected_ring).bg(t.hover)
+                            .drag_over::<DragFile>({
+                                let (ring, hover) = (t.selected_ring, t.hover);
+                                move |d, _, _, _| d.border_color(ring).bg(hover)
                             })
                             .on_drop(cx.listener(|this, f: &DragFile, _, cx| {
                                 this.attach(vec![f.0.clone()], cx)
