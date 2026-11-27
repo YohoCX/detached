@@ -1,5 +1,8 @@
 //! A tab's file or diff.
 
+use std::path::PathBuf;
+
+use detached_core::drafts::Draft;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyView, App, AppContext, Context, Div, Entity, FontWeight, Global, InteractiveElement,
@@ -254,6 +257,29 @@ impl DocKind for ViewerDocs {
             return false;
         };
         matches!(&v.read(cx).shown, Some(Shown::File(f)) if f.read(cx).unsaved(cx))
+    }
+
+    fn draft(&self, view: &AnyView, cx: &App) -> Option<(PathBuf, Draft)> {
+        let v = view.clone().downcast::<Viewer>().ok()?;
+        match &v.read(cx).shown {
+            Some(Shown::File(f)) => f.read(cx).draft(cx),
+            _ => None,
+        }
+    }
+
+    fn discard(&self, view: &AnyView, cx: &mut App) -> Task<()> {
+        let file = view
+            .clone()
+            .downcast::<Viewer>()
+            .ok()
+            .and_then(|v| match &v.read(cx).shown {
+                Some(Shown::File(file)) => Some(file.clone()),
+                _ => None,
+            });
+        file.map_or_else(
+            || Task::ready(()),
+            |f| f.update(cx, |f, cx| f.discard(cx)),
+        )
     }
 
     fn save(&self, view: &AnyView, _: &mut Window, cx: &mut App) -> Task<bool> {

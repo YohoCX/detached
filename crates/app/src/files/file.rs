@@ -1,6 +1,9 @@
 //! A file in the working tree or at a ref, or what it is when it is not text.
 
+use std::path::{Path, PathBuf};
+
 use detached_core::api;
+use detached_core::drafts::{self, Draft};
 use detached_core::types::Content;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -113,9 +116,24 @@ impl FileView {
         self.code.read(cx).unsaved()
     }
 
+    pub(super) fn draft(&self, cx: &App) -> Option<(PathBuf, Draft)> {
+        if self.read_only || self.loc.rev.is_some() {
+            return None;
+        }
+        let draft = self.code.read(cx).draft(cx)?;
+        Some((Path::new(&self.loc.repo).join(&self.loc.path), draft))
+    }
+
+    pub(super) fn discard(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        if self.read_only || self.loc.rev.is_some() {
+            return Task::ready(());
+        }
+        self.code.update(cx, |c, cx| c.discard(cx))
+    }
+
     pub(super) fn save(&mut self, cx: &mut Context<Self>) -> Task<bool> {
         let repo = self.loc.repo.clone();
-        let file = std::path::Path::new(&repo).join(&self.loc.path);
+        let file = Path::new(&repo).join(&self.loc.path);
         let saved = self.code.update(cx, |c, cx| c.save(file, cx));
         cx.spawn(async move |_, cx| {
             let ok = saved.await;
@@ -143,7 +161,10 @@ impl FileView {
         self.restored = None;
         self.reveal = true;
         // Until the new text lands, keys would edit the old one.
-        self.code.update(cx, |c, cx| c.set_editable(false, cx));
+        self.code.update(cx, |c, cx| {
+            c.set_editable(false, cx);
+            c.set_file(None);
+        });
         self.load(window, cx);
         cx.notify();
     }
@@ -152,12 +173,18 @@ impl FileView {
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let core = kernel::core(cx).clone();
         let l = self.loc.clone();
+        let editable = l.rev.is_none() && !self.read_only;
         let read = blocking::run(cx, move || {
-            api::read_file(&core, &l.repo, l.rev.as_deref(), &l.path).map_err(|e| e.to_string())
+            let content = api::read_file(&core, &l.repo, l.rev.as_deref(), &l.path)
+                .map_err(|e| e.to_string());
+            let draft = editable
+                .then(|| drafts::load(&core.data_dir, &Path::new(&l.repo).join(&l.path)))
+                .flatten();
+            (content, draft)
         });
         self._load = cx.spawn_in(window, async move |this, cx| {
-            let content = read.await;
-            this.update_in(cx, |v, window, cx| v.loaded(content, window, cx))
+            let (content, draft) = read.await;
+            this.update_in(cx, |v, window, cx| v.loaded(content, draft, window, cx))
                 .ok();
         });
     }
@@ -165,24 +192,32 @@ impl FileView {
     fn loaded(
         &mut self,
         content: Result<Content, String>,
+        draft: Option<Draft>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let reveal = std::mem::take(&mut self.reveal);
+        let editable = self.loc.rev.is_none() && !self.read_only;
         let (text, conflicted) = match content {
-            Ok(Content::Text { text }) => (text, false),
-            Ok(Content::Conflicted { text }) => (text, true),
+            Ok(Content::Text { text }) => (Some(text), false),
+            Ok(Content::Conflicted { text }) => (Some(text), true),
             _ if self.code.read(cx).unsaved() => return,
+            Ok(Content::Missing) if editable && draft.is_some() => (None, false),
             Ok(c) => return self.placeholder(describe(&c), cx),
             Err(e) => return self.placeholder(e, cx),
         };
         let (path, line) = (&self.loc.path, self.loc.line.unwrap_or(1));
         let shown = reveal && crate::dock::is_doc_view_shown(self.viewer, cx);
         let restored = self.restored.take();
-        let editable = self.loc.rev.is_none() && !self.read_only;
+        let file = editable.then(|| Path::new(&self.loc.repo).join(&self.loc.path));
         self.code.update(cx, |c, cx| {
             c.set_editable(editable, cx);
-            c.set(path, &text, !reveal, window, cx);
+            c.set_file(file);
+            if let Some(draft) = draft.filter(|_| editable && !c.unsaved()) {
+                c.set_draft(path, text.as_deref(), draft, window, cx);
+            } else if let Some(text) = &text {
+                c.set(path, text, !reveal, window, cx);
+            }
             if let Some(at) = restored {
                 c.restore(at, cx);
             } else if reveal {
@@ -193,9 +228,14 @@ impl FileView {
         if !self.is_markdown() || reveal {
             self.preview = None;
         }
-        if let Some(p) = &self.preview {
+        if let (Some(p), Some(text)) = (&self.preview, text) {
             p.update(cx, |m, cx| m.set_text(text.into(), cx));
-        } else if reveal && restored.is_none() && self.is_markdown() && self.loc.line.is_none() {
+        } else if reveal
+            && restored.is_none()
+            && !self.code.read(cx).unsaved()
+            && self.is_markdown()
+            && self.loc.line.is_none()
+        {
             let on = ui_state::get("viewer.mdPreview", cx).unwrap_or(true);
             self.set_preview(on, shown, window, cx);
         }

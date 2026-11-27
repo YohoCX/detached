@@ -9,6 +9,7 @@ mod claude;
 pub mod council;
 pub mod crash;
 pub mod docs;
+pub mod drafts;
 pub mod env;
 pub mod error;
 pub mod forge;

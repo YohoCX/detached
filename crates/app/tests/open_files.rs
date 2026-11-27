@@ -3,7 +3,8 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use common::*;
-use detached_app::files;
+use detached_app::{dock, files, shell};
+use detached_core::drafts;
 use detached_core::os::canonical;
 use detached_core::sessions;
 use gpui_kit::test::TestWindowExt;
@@ -211,4 +212,152 @@ fn a_change_on_disk_reloads_a_clean_buffer_and_is_offered_to_a_changed_one(
     assert!(cx.find("code.changed").is_none());
     assert_eq!(editor_text(cx).as_deref(), Some("Ythird"));
     assert!(changed(cx, &file));
+}
+
+#[gpui_kit::test]
+fn closing_the_window_asks_and_saves_or_discards(outer: &mut TestAppContext) {
+    let mut first = TestAppContext::single();
+    let TestApp { mut cx, sb } = open_app(&mut first);
+    let file = sb.path("notes.txt");
+    std::fs::write(&file, "text").unwrap();
+    open(&mut cx, &file);
+    wait_until(&mut cx, |cx| editor_text(cx).as_deref() == Some("text"));
+    cx.input("X");
+    wait_until(&mut cx, |cx| changed(cx, &file));
+
+    assert!(!cx.simulate_close());
+    settle(&cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    settle(&cx);
+    assert!(!cx.cx.read(|cx| cx.windows().is_empty()));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "text");
+
+    assert!(!cx.simulate_close());
+    settle(&cx);
+    cx.simulate_prompt_answer("Save");
+    wait_until(&mut cx, |cx| cx.cx.read(|cx| cx.windows().is_empty()));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "Xtext");
+    drop(cx);
+    first.quit();
+
+    let mut second = TestAppContext::single();
+    let TestApp { mut cx, sb } = open_app(&mut second);
+    let file = sb.path("discard.txt");
+    std::fs::write(&file, "orig").unwrap();
+    open(&mut cx, &file);
+    wait_until(&mut cx, |cx| editor_text(cx).as_deref() == Some("orig"));
+    cx.input("X");
+    wait_until(&mut cx, |cx| changed(cx, &file));
+    assert!(!cx.simulate_close());
+    settle(&cx);
+    cx.simulate_prompt_answer("Discard");
+    wait_until(&mut cx, |cx| cx.cx.read(|cx| cx.windows().is_empty()));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "orig");
+    drop(cx);
+    second.quit();
+
+    let mut reopened = boot_app(outer, &sb);
+    wait_until(&mut reopened, |cx| editor_text(cx).as_deref() == Some("orig"));
+    assert!(!changed(&mut reopened, &file));
+}
+
+#[gpui_kit::test]
+fn an_unprompted_quit_keeps_drafts_across_restarts_and_save_or_discard_clears_them(
+    outer: &mut TestAppContext,
+) {
+    let mut first = TestAppContext::single();
+    let TestApp { mut cx, sb } = open_app_with(&mut first, |sb| {
+        let r = repo(sb, "api");
+        write(&r, [("a.txt", "repo text\n")]);
+    });
+    let repo_file = sb.path("repos").join("api").join("a.txt");
+    let repo_dirty = |cx: &mut VisualTestContext| {
+        cx.find("doc.file.a.txt")
+            .and_then(|t| t.label().map(|l| l.ends_with('•')))
+            == Some(true)
+    };
+    open(&mut cx, &repo_file);
+    wait_until(&mut cx, |cx| {
+        editor_text(cx).as_deref() == Some("repo text\n")
+    });
+    cx.input("R");
+    wait_until(&mut cx, repo_dirty);
+
+    let loose = sb.path("notes.txt");
+    std::fs::write(&loose, "loose text").unwrap();
+    open(&mut cx, &loose);
+    wait_until(&mut cx, |cx| {
+        editor_text(cx).as_deref() == Some("loose text")
+    });
+    cx.input("L");
+    wait_until(&mut cx, |cx| changed(cx, &loose));
+
+    drop(cx);
+    first.quit();
+    assert_eq!(std::fs::read_to_string(&repo_file).unwrap(), "repo text\n");
+    assert_eq!(std::fs::read_to_string(&loose).unwrap(), "loose text");
+
+    std::fs::write(&loose, "loose on disk").unwrap();
+    let mut second = TestAppContext::single();
+    let mut cx = boot_app(&mut second, &sb);
+    wait_until(&mut cx, |cx| {
+        editor_text(cx).as_deref() == Some("Lloose text")
+    });
+    assert!(changed(&mut cx, &loose));
+    assert!(cx.find("code.changed").is_some());
+    cx.press("secondary-s");
+    wait_until(&mut cx, |cx| !changed(cx, &loose));
+    assert_eq!(std::fs::read_to_string(&loose).unwrap(), "Lloose text");
+    assert_eq!(drafts::load(&sb.state.data_dir, &loose), None);
+
+    cx.click("doc.file.a.txt");
+    wait_until(&mut cx, |cx| {
+        editor_text(cx).as_deref() == Some("Rrepo text\n")
+    });
+    assert!(repo_dirty(&mut cx));
+
+    cx.cx.update(dock::quit);
+    settle(&cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Discard");
+    wait_until(&mut cx, |_| {
+        drafts::load(&sb.state.data_dir, &repo_file).is_none()
+    });
+    assert!(!repo_dirty(&mut cx));
+    drop(cx);
+    second.quit();
+
+    let mut third = boot_app(outer, &sb);
+    wait_until(&mut third, |cx| {
+        editor_text(cx).as_deref() == Some("repo text\n")
+    });
+    assert!(!repo_dirty(&mut third));
+    third.click(loose_id(&loose));
+    wait_until(&mut third, |cx| {
+        editor_text(cx).as_deref() == Some("Lloose text")
+    });
+    assert!(!changed(&mut third, &loose));
+}
+
+#[gpui_kit::test]
+fn an_unprompted_window_close_keeps_drafts_for_the_next_window(outer: &mut TestAppContext) {
+    let TestApp { mut cx, sb } = open_app(outer);
+    let file = sb.path("host.txt");
+    std::fs::write(&file, "before").unwrap();
+    open(&mut cx, &file);
+    wait_until(&mut cx, |cx| editor_text(cx).as_deref() == Some("before"));
+    cx.input("X");
+    wait_until(&mut cx, |cx| changed(cx, &file));
+
+    cx.update(|w, _| w.remove_window());
+    settle(&cx);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "before");
+
+    let w = cx.cx.update(shell::open).unwrap();
+    let mut next = VisualTestContext::from_window(w, &cx.cx);
+    wait_until(&mut next, |cx| {
+        editor_text(cx).as_deref() == Some("Xbefore")
+    });
+    assert!(changed(&mut next, &file));
 }

@@ -9,7 +9,7 @@ use std::time::Duration;
 use detached_core::error::Error;
 use detached_core::state::Cancel;
 use detached_core::update::{self, Install, Progress, Release};
-use gpui::{App, AppContext, Context, Entity, Global};
+use gpui::{App, AppContext, Context, Entity, Global, Task};
 use tempfile::TempPath;
 
 use crate::blocking;
@@ -204,25 +204,36 @@ impl Update {
         }
     }
 
-    /// Installs the ready package and quits, for the new version to start.
-    pub fn restart(&mut self, cx: &mut Context<Self>) {
+    /// Installs the ready package; returns whether it succeeded and the app should quit.
+    pub fn apply_ready(&mut self, cx: &mut Context<Self>) -> Task<bool> {
         if self.state != State::Ready {
-            return;
+            return Task::ready(false);
         }
         let (Some(install), Some(package)) = (self.install.clone(), self.package.take()) else {
-            return;
+            return Task::ready(false);
         };
         self.state = State::Installing;
         cx.notify();
         let applied = blocking::run(cx, move || install.apply(&package));
         cx.spawn(async move |this, cx| match applied.await {
-            Ok(()) => cx.update(|cx| cx.quit()),
+            Ok(()) => true,
             Err(e) => {
                 this.update(cx, |u, cx| {
                     u.state = State::Failed(e.to_string());
                     cx.notify();
                 })
                 .ok();
+                false
+            }
+        })
+    }
+
+    /// Installs the ready package and quits, for the new version to start.
+    pub fn restart(&mut self, cx: &mut Context<Self>) {
+        let applied = self.apply_ready(cx);
+        cx.spawn(async move |_, cx| {
+            if applied.await {
+                cx.update(|cx| cx.quit());
             }
         })
         .detach();
