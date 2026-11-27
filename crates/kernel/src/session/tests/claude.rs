@@ -217,12 +217,18 @@ fn always_sends_no_rule_and_covers_the_whole_call_alone(cx: &mut TestAppContext)
         let from = s.read_with(cx, |s, _| s.items.len());
         s.update(cx, |s, cx| s.prompt(format!("ask {input}"), cx));
         wait_until(cx, |cx| asked(&s, from, cx).is_some());
-        let (at, answer) = cx.read(|cx| asked(&s, from, cx)).unwrap();
+        let (id, answer) = cx.read(|cx| asked(&s, from, cx)).unwrap();
         if answer == Answer::Waiting {
-            s.update(cx, |s, cx| s.answer(at, Answer::Always, cx));
+            s.update(cx, |s, cx| s.answer(&id, Answer::Always, cx)).unwrap();
         }
         wait_until(cx, |cx| s.read(cx).state == State::Idle);
-        let Item::Ask { tool, .. } = s.read_with(cx, |s, _| s.items[at].clone()) else {
+        let Item::Ask { tool, .. } = s.read_with(cx, |s, _| {
+            s.items
+                .iter()
+                .find(|i| matches!(i, Item::Ask { id: ask_id, .. } if *ask_id == id))
+                .cloned()
+                .unwrap()
+        }) else {
             unreachable!()
         };
         (answer, tool.title.unwrap_or_default(), said(&s, from, cx))
@@ -252,8 +258,14 @@ fn a_question_is_answered_with_its_picks(cx: &mut TestAppContext) {
     let s = open(&f, Kind::Chat, cx);
     s.update(cx, |s, cx| s.prompt("question".into(), cx));
     wait_until(cx, |cx| asked(&s, 0, cx).is_some());
-    let (at, _) = cx.read(|cx| asked(&s, 0, cx)).unwrap();
-    let Item::Ask { questions, .. } = s.read_with(cx, |s, _| s.items[at].clone()) else {
+    let (id, _) = cx.read(|cx| asked(&s, 0, cx)).unwrap();
+    let Item::Ask { questions, .. } = s.read_with(cx, |s, _| {
+        s.items
+            .iter()
+            .find(|i| matches!(i, Item::Ask { id: ask_id, .. } if *ask_id == id))
+            .cloned()
+            .unwrap()
+    }) else {
         unreachable!()
     };
     let labels: Vec<&str> = questions[0]
@@ -265,8 +277,13 @@ fn a_question_is_answered_with_its_picks(cx: &mut TestAppContext) {
         (questions[0].question.as_str(), labels),
         ("Which one?", vec!["Left", "Right"])
     );
+    assert!(s.update(cx, |s, cx| s.answer(&id, Answer::Once, cx)).is_err());
+    assert!(s.update(cx, |s, cx| s.answer(&id, Answer::Always, cx)).is_err());
+    assert_eq!(cx.read(|cx| asked(&s, 0, cx)).unwrap().1, Answer::Waiting);
     let picked = [("Which one?".to_string(), "Right".to_string())].into();
-    s.update(cx, |s, cx| s.answer_questions(at, picked, cx));
+    s.update(cx, |s, cx| s.answer_questions(&id, picked, cx)).unwrap();
+    assert!(s.update(cx, |s, cx| s.answer_questions(&id, BTreeMap::new(), cx)).is_err());
+    assert!(s.update(cx, |s, cx| s.answer(&id, Answer::Rejected, cx)).is_err());
     wait_until(cx, |cx| s.read(cx).state == State::Idle);
     assert_eq!(said(&s, 0, cx), r#"answered {"Which one?":"Right"}"#);
 }
@@ -382,8 +399,8 @@ fn a_resumed_session_shows_its_past_as_its_turns_did(cx: &mut TestAppContext) {
         s.prompt(r#"ask Bash {"command": "echo hi"}"#.into(), cx)
     });
     wait_until(cx, |cx| asked(&s, 0, cx).is_some());
-    let (at, _) = cx.read(|cx| asked(&s, 0, cx)).unwrap();
-    s.update(cx, |s, cx| s.answer(at, Answer::Once, cx));
+    let (id, _) = cx.read(|cx| asked(&s, 0, cx)).unwrap();
+    s.update(cx, |s, cx| s.answer(&id, Answer::Once, cx)).unwrap();
     wait_until(cx, |cx| s.read(cx).state == State::Idle);
     let (id, live) = s.read_with(cx, |s, _| {
         let past: Vec<_> = s

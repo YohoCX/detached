@@ -199,29 +199,29 @@ fn always_rules_are_suspended_in_a_woken_turn(cx: &mut TestAppContext) {
     let (a, x) = open(&f, "default", "say here", cx);
     let (b, y) = open(&f, "default", "fake: say ready\nfake-wake: ask", cx);
     b.update(cx, |s, cx| s.prompt("ask".into(), cx));
-    let at = waiting(&b, 0, cx);
-    b.update(cx, |s, cx| s.answer(at, Answer::Always, cx));
+    let id = waiting(&b, 0, cx);
+    b.update(cx, |s, cx| s.answer(&id, Answer::Always, cx)).unwrap();
     settled(&[&b], cx);
     assert_eq!(asked(&b, "ask", cx), Answer::Always, "the rule holds");
     group(&[&x, &y], &[&y], cx);
     let from = b.read_with(cx, |s, _| s.items.len());
     turn(&a, &send(&y, "go"), cx);
-    let at = waiting(&b, from, cx);
+    let id = waiting(&b, from, cx);
     assert!(b.read_with(cx, |s, _| s.items[from..].contains(&Item::Woken)));
-    b.update(cx, |s, cx| s.answer(at, Answer::Once, cx));
+    b.update(cx, |s, cx| s.answer(&id, Answer::Once, cx)).unwrap();
     settled(&[&a, &b], cx);
     assert_eq!(asked(&b, "ask", cx), Answer::Always, "and holds after it");
 }
 
-/// The index of the first waiting ask from `from` on, once there is one.
-fn waiting(s: &Entity<Session>, from: usize, cx: &mut TestAppContext) -> usize {
+/// The id of the first waiting ask from `from` on, once there is one.
+fn waiting(s: &Entity<Session>, from: usize, cx: &mut TestAppContext) -> String {
     let at = |cx: &App| {
-        let items = s.read(cx).items.iter().enumerate().skip(from);
-        items.into_iter().find_map(|(i, it)| match it {
+        s.read(cx).items.iter().skip(from).find_map(|it| match it {
             Item::Ask {
+                id,
                 answer: Answer::Waiting,
                 ..
-            } => Some(i),
+            } => Some(id.clone()),
             _ => None,
         })
     };
@@ -260,9 +260,9 @@ fn a_receiver_in_auto_is_woken_asking_and_auto_is_back_after_the_turn(cx: &mut T
     group(&[&x, &y], &[&y], cx);
     let from = b.read_with(cx, |s, _| s.items.len());
     turn(&a, &send(&y, "go"), cx);
-    let at = waiting(&b, from, cx);
+    let id = waiting(&b, from, cx);
     assert_eq!(cx.read(mode).as_deref(), Some("ask"));
-    b.update(cx, |s, cx| s.answer(at, Answer::Once, cx));
+    b.update(cx, |s, cx| s.answer(&id, Answer::Once, cx)).unwrap();
     settled(&[&a, &b], cx);
     wait_until(cx, |cx| mode(cx).as_deref() == Some("auto"));
     assert_eq!(turn(&b, "fake: model", cx), "default auto");
@@ -294,9 +294,9 @@ fn back_to_back_woken_turns_both_ask_and_a_model_picked_meanwhile_waits_for_thei
     b.update(cx, |s, _| s.set(Setting::Model("haiku".into())))
         .unwrap();
     turn(&a, &send(&y, "two"), cx);
-    b.update(cx, |s, cx| s.answer(first, Answer::Once, cx));
-    let second = waiting(&b, first + 1, cx);
-    b.update(cx, |s, cx| s.answer(second, Answer::Once, cx));
+    b.update(cx, |s, cx| s.answer(&first, Answer::Once, cx)).unwrap();
+    let second = waiting(&b, from, cx);
+    b.update(cx, |s, cx| s.answer(&second, Answer::Once, cx)).unwrap();
     settled(&[&a, &b], cx);
     let ran = b.read_with(cx, |s, _| {
         let said = s.items[from..]

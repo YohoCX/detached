@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use detached_core::adapters::{CLAUDE, Provider};
 use detached_core::backend::{Kind, Model, Part, Prompt, Setting, SlashCommand, Spec, StopReason};
 use detached_core::chat_settings::{Choices, Preset};
+use detached_core::error::{Error, Result};
 use detached_core::trust::{self, Project};
 use detached_core::types::RepoInfo;
 use gpui_kit::{App, Context, Entity, Subscription, Task};
@@ -391,21 +392,37 @@ impl Chat {
         cx.notify();
     }
 
-    pub fn answer(&self, at: (usize, usize), answer: Answer, cx: &mut Context<Self>) {
-        if let Some(s) = self.sessions.get(at.0) {
-            s.update(cx, |s, cx| s.answer(at.1, answer, cx));
-        }
+    pub fn answer(&self, id: &str, answer: Answer, cx: &mut Context<Self>) -> Result<()> {
+        let Some(s) = self.ask_session(id, cx) else {
+            return Err(Error::Other("The ask is no longer waiting.".into()));
+        };
+        s.update(cx, |s, cx| s.answer(id, answer, cx))
     }
 
     pub fn answer_questions(
         &self,
-        at: (usize, usize),
+        id: &str,
         answers: BTreeMap<String, String>,
         cx: &mut Context<Self>,
-    ) {
-        if let Some(s) = self.sessions.get(at.0) {
-            s.update(cx, |s, cx| s.answer_questions(at.1, answers, cx));
-        }
+    ) -> Result<()> {
+        let Some(s) = self.ask_session(id, cx) else {
+            return Err(Error::Other("The ask is no longer waiting.".into()));
+        };
+        s.update(cx, |s, cx| s.answer_questions(id, answers, cx))
+    }
+
+    fn ask_session(&self, id: &str, cx: &App) -> Option<Entity<Session>> {
+        self.sessions
+            .iter()
+            .rev()
+            .find(|s| {
+                s.read(cx)
+                    .items
+                    .iter()
+                    .rev()
+                    .any(|i| matches!(i, Item::Ask { id: ask_id, .. } if ask_id == id))
+            })
+            .cloned()
     }
 
     /// Runs `f` on the session at `at.0` with item `at.1`: going back to before a turn.

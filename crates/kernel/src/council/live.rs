@@ -546,7 +546,7 @@ impl Council {
         let read = self.live[i].read;
         let (state, id, tokens, failure, items, pulse, text) = {
             let s = s.read(cx);
-            let new: Vec<(usize, Item)> = s.items.iter().cloned().enumerate().skip(read).collect();
+            let new: Vec<Item> = s.items.iter().skip(read).cloned().collect();
             let text = s.items.iter().rev().find_map(|i| match i {
                 Item::Text(t) => Some(t.clone()),
                 _ => None,
@@ -575,15 +575,16 @@ impl Council {
             self.pointer(name, &id, cx);
         }
         let mut ended = false;
-        for (at, item) in items {
+        for item in items {
             match item {
                 Item::Act(a) => self.act(name, a, cx),
                 Item::Ask {
+                    id,
                     tool,
                     answer: Answer::Waiting,
                     ..
                 } => {
-                    s.update(cx, |s, cx| s.answer(at, Answer::Rejected, cx));
+                    let _ = s.update(cx, |s, cx| s.answer(&id, Answer::Rejected, cx));
                     let title = tool.title.unwrap_or_default();
                     let text = format!("Denied a permission request: {title}");
                     self.emit(

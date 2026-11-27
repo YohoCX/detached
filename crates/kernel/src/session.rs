@@ -110,6 +110,7 @@ pub enum Item {
     Thought(String),
     Tool(Tool),
     Ask {
+        id: String,
         tool: Tool,
         answer: Answer,
         /// Questions for the user, answered by `answer_questions`.
@@ -199,8 +200,8 @@ pub struct Session {
     /// Settings picked while the session starts or woken turns run, applied once it has or they
     /// ended.
     picked: Vec<Setting>,
-    /// Waiting asks by item, with their keys; dropped before `open`, so their answers go out first.
-    replies: HashMap<usize, (backend::Reply, Option<String>)>,
+    /// Waiting asks by id, with their keys; dropped before `open`, so their answers go out first.
+    replies: HashMap<String, (backend::Reply, Option<String>)>,
     /// Dropped, it closes on its backend.
     open: Option<Box<dyn backend::Session>>,
     /// The trust files' fingerprint the session started on.
@@ -929,14 +930,23 @@ impl Session {
         self.drop_replies();
     }
 
-    /// Answers the permission request at `item`; `Always` also allows its key from now on,
+    /// Answers the permission request `id`; `Always` also allows its key from now on,
     /// without the agent hearing more than an allow.
-    pub fn answer(&mut self, item: usize, answer: Answer, cx: &mut Context<Self>) {
-        let Some((reply, key)) = self.replies.remove(&item) else {
-            return;
+    pub fn answer(&mut self, id: &str, answer: Answer, cx: &mut Context<Self>) -> Result<()> {
+        if answer == Answer::Waiting {
+            return Err(Error::Other("An ask cannot be answered as waiting.".into()));
+        }
+        if !self.replies.contains_key(id) {
+            return Err(Error::Other("The ask is no longer waiting.".into()));
+        }
+        let Some(Item::Ask { answer: a, questions, .. }) = ask_mut(&mut self.items, id) else {
+            return Err(Error::Other("The ask is no longer waiting.".into()));
         };
-        let Some(Item::Ask { answer: a, .. }) = self.items.get_mut(item) else {
-            return;
+        if !questions.is_empty() && matches!(answer, Answer::Once | Answer::Always) {
+            return Err(Error::Other("This ask takes answers to its questions.".into()));
+        }
+        let Some((reply, key)) = self.replies.remove(id) else {
+            return Err(Error::Other("The ask is no longer waiting.".into()));
         };
         *a = answer;
         if answer == Answer::Always {
@@ -948,6 +958,7 @@ impl Session {
             Answer::Waiting | Answer::Gone => backend::Answer::Cancel,
         });
         cx.notify();
+        Ok(())
     }
 
     /// When the running turn began; the turn a Council launch belongs to.
@@ -970,8 +981,10 @@ impl Session {
         if self.cancelled {
             return;
         }
-        self.replies.insert(self.items.len(), (reply, None));
+        let id = backend::random();
+        self.replies.insert(id.clone(), (reply, None));
         self.items.push(Item::Ask {
+            id,
             tool,
             answer: Answer::Waiting,
             questions: vec![],
@@ -979,21 +992,29 @@ impl Session {
         cx.notify();
     }
 
-    /// Answers the ask at `item` with one string per question.
+    /// Answers the ask `id` with one string per question.
     pub fn answer_questions(
         &mut self,
-        item: usize,
+        id: &str,
         answers: BTreeMap<String, String>,
         cx: &mut Context<Self>,
-    ) {
-        let Some((reply, _)) = self.replies.remove(&item) else {
-            return;
-        };
-        if let Some(Item::Ask { answer, .. }) = self.items.get_mut(item) {
-            *answer = Answer::Once;
+    ) -> Result<()> {
+        if !self.replies.contains_key(id) {
+            return Err(Error::Other("The ask is no longer waiting.".into()));
         }
+        let Some(Item::Ask { answer, questions, .. }) = ask_mut(&mut self.items, id) else {
+            return Err(Error::Other("The ask is no longer waiting.".into()));
+        };
+        if questions.is_empty() {
+            return Err(Error::Other("This ask has no questions.".into()));
+        }
+        let Some((reply, _)) = self.replies.remove(id) else {
+            return Err(Error::Other("The ask is no longer waiting.".into()));
+        };
+        *answer = Answer::Once;
         reply.send(backend::Answer::Answers(answers));
         cx.notify();
+        Ok(())
     }
 
     /// Switches the model, effort or mode, at once or, while the session starts or woken turns
@@ -1150,6 +1171,7 @@ impl Session {
                     questions,
                     ..
                 } = *ask;
+                let id = backend::random();
                 // A dropped reply answers `cancelled`.
                 let answer = if self.cancelled {
                     Answer::Gone
@@ -1157,10 +1179,11 @@ impl Session {
                     reply.send(backend::Answer::Allow);
                     Answer::Always
                 } else {
-                    self.replies.insert(self.items.len(), (reply, key));
+                    self.replies.insert(id.clone(), (reply, key));
                     Answer::Waiting
                 };
                 self.items.push(Item::Ask {
+                    id,
                     tool,
                     answer,
                     questions,
@@ -1446,8 +1469,14 @@ impl Session {
     }
 
     fn drop_replies(&mut self) {
-        for (i, _) in self.replies.drain() {
-            if let Some(Item::Ask { answer, .. }) = self.items.get_mut(i) {
+        if self.replies.is_empty() {
+            return;
+        }
+        let ids: HashSet<String> = self.replies.drain().map(|(id, _)| id).collect();
+        for item in self.items.iter_mut().rev() {
+            if let Item::Ask { id, answer, .. } = item
+                && ids.contains(id)
+            {
                 *answer = Answer::Gone;
             }
         }
@@ -1470,6 +1499,13 @@ impl Session {
         self._tasks.retain(|t| !t.is_ready());
         self._tasks.push(cx.spawn(f));
     }
+}
+
+fn ask_mut<'a>(items: &'a mut [Item], id: &str) -> Option<&'a mut Item> {
+    items
+        .iter_mut()
+        .rev()
+        .find(|i| matches!(i, Item::Ask { id: ask_id, .. } if ask_id == id))
 }
 
 fn record(

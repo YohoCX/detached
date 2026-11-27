@@ -186,8 +186,6 @@ fn byte_size(n: usize) -> String {
 /// An item by its session's place in the chat and its own in the session.
 type At = (usize, usize);
 
-type AskKey = (EntityId, usize);
-
 #[derive(Default)]
 struct Choice {
     options: Vec<usize>,
@@ -215,7 +213,7 @@ pub struct ChatView {
     outputs: HashSet<String>,
     /// Each whole text laid out, with the text it was laid out from.
     texts: HashMap<(EntityId, usize), (String, Entity<Markdown>)>,
-    picked: HashMap<AskKey, Vec<Choice>>,
+    picked: HashMap<String, Vec<Choice>>,
     changed_files: HashSet<At>,
     /// The past conversations of the provider it names.
     past: (&'static str, Interest<Vec<Past>>),
@@ -1724,10 +1722,11 @@ impl ChatView {
             }
             Item::PastTurn(config) => self.end(i, at, true, None, config, cx),
             Item::Ask {
+                id,
                 tool,
                 answer,
                 questions,
-            } => self.ask(i, at, tool, *answer, questions, cx),
+            } => self.ask(i, id, tool, *answer, questions, cx),
             Item::Changes { .. } | Item::Docs { .. } => unreachable!(),
             Item::Note(text) => self
                 .row(i, text.clone())
@@ -1869,7 +1868,7 @@ impl ChatView {
     fn ask(
         &self,
         i: usize,
-        at: At,
+        id: &str,
         tool: &Tool,
         answer: Answer,
         questions: &[Question],
@@ -1905,18 +1904,18 @@ impl ChatView {
             .map(|l| div().text_size(text::SMALL).text_color(t.muted).child(l));
         let detail = title_of(tool, asking);
         let open = answer == Answer::Waiting;
-        let key = (self.session.read(cx).sessions[at.0].entity_id(), at.1);
-        let choices = self.picked.get(&key);
-        let button = |id: &'static str, label: &'static str, primary: bool, answer: Answer| {
-            let session = self.session.clone();
+        let choices = self.picked.get(id);
+        let button = |btn: &'static str, label: &'static str, primary: bool, answer: Answer| {
+            let (session, ask_id) = (self.session.clone(), id.to_string());
             let b = match primary {
-                true => ui::primary_button((id, i), label, cx),
-                false => ui::button((id, i), label, cx),
+                true => ui::primary_button((btn, i), label, cx),
+                false => ui::button((btn, i), label, cx),
             };
-            b.test_support()
-                .on_click(move |_, _, cx| session.update(cx, |s, cx| s.answer(at, answer, cx)))
+            b.test_support().on_click(move |_, _, cx| {
+                let _ = session.update(cx, |s, cx| s.answer(&ask_id, answer, cx));
+            })
         };
-        let complete = open && self.answers(key, questions, cx).is_some();
+        let complete = open && self.answers(id, questions, cx).is_some();
         let rows = questions.iter().enumerate().map(|(q, question)| {
             let choice = choices.and_then(|choices| choices.get(q));
             let input = choice
@@ -1924,7 +1923,7 @@ impl ChatView {
                 .map(|(input, _)| input);
             let options = question.options.iter().enumerate().map(|(o, c)| {
                 let on = choice.is_some_and(|c| c.options.contains(&o));
-                let (me, multi) = (self.me.clone(), question.multi);
+                let (me, multi, ask_id) = (self.me.clone(), question.multi, id.to_string());
                 ui::row(
                     SharedString::from(format!("chat.option.{i}.{q}.{o}")),
                     on,
@@ -1936,7 +1935,7 @@ impl ChatView {
                 .items_start()
                 .when(open, |b| {
                     b.on_click(move |_, _, cx| {
-                        me.update(cx, |v, cx| v.pick(key, q, o, multi, cx)).ok();
+                        me.update(cx, |v, cx| v.pick(&ask_id, q, o, multi, cx)).ok();
                     })
                 })
                 .child(
@@ -1951,7 +1950,7 @@ impl ChatView {
                         .child(c.description.clone()),
                 )
             });
-            let me = self.me.clone();
+            let (me, ask_id) = (self.me.clone(), id.to_string());
             let other = open.then(|| {
                 let multi = question.multi;
                 Button::new(SharedString::from(format!("chat.other.{i}.{q}")))
@@ -1965,19 +1964,19 @@ impl ChatView {
                     .hover(|s| s.bg(t.hover))
                     .child("Other…")
                     .on_click(move |_, window, cx| {
-                        me.update(cx, |this, cx| this.edit_other(key, q, multi, window, cx))
+                        me.update(cx, |this, cx| this.edit_other(&ask_id, q, multi, window, cx))
                             .ok();
                     })
             });
             let field = input.filter(|_| open).map(|input| {
-                let (me, input_state) = (self.me.clone(), input.clone());
+                let (me, input_state, ask_id) = (self.me.clone(), input.clone(), id.to_string());
                 div()
                     .id(SharedString::from(format!("chat.other.input.{i}.{q}")))
                     .test_support()
                     .capture_action(move |_: &Enter, window, cx| {
                         cx.stop_propagation();
                         if !input_state.read(cx).value().trim().is_empty() {
-                            me.update(cx, |this, cx| this.submit_questions(at, window, cx))
+                            me.update(cx, |this, cx| this.submit_questions(&ask_id, window, cx))
                                 .ok();
                         }
                     })
@@ -2018,12 +2017,13 @@ impl ChatView {
                     Answer::Rejected,
                 )),
                 true if council => {
-                    let session = self.session.clone();
+                    let (session, ask_id) = (self.session.clone(), id.to_string());
                     let always = ui::button(("chat.council.always", i), "Always", cx)
                         .test_support()
                         .on_click(move |_, _, cx| {
-                            let (session, saved) = (
+                            let (session, ask_id, saved) = (
                                 session.clone(),
+                                ask_id.clone(),
                                 kernel::agents::set_council(cx, CouncilStart::Free),
                             );
                             cx.spawn(async move |cx| {
@@ -2032,7 +2032,7 @@ impl ChatView {
                                 } else {
                                     Answer::Once
                                 };
-                                session.update(cx, |s, cx| s.answer(at, a, cx));
+                                let _ = session.update(cx, |s, cx| s.answer(&ask_id, a, cx));
                             })
                             .detach();
                         });
@@ -2050,14 +2050,16 @@ impl ChatView {
                     .child(button("chat.always", "Always allow", false, Answer::Always))
                     .child(button("chat.deny", "Deny", false, Answer::Rejected)),
                 false => {
-                    let me = self.me.clone();
+                    let (me, ask_id) = (self.me.clone(), id.to_string());
                     b.when(complete, |b| {
                         b.child(
                             ui::primary_button(("chat.allow", i), "Answer", cx)
                                 .test_support()
                                 .on_click(move |_, window, cx| {
-                                    me.update(cx, |this, cx| this.submit_questions(at, window, cx))
-                                        .ok();
+                                    me.update(cx, |this, cx| {
+                                        this.submit_questions(&ask_id, window, cx)
+                                    })
+                                    .ok();
                                 }),
                         )
                     })
@@ -2107,15 +2109,15 @@ impl ChatView {
             .into_any_element()
     }
 
-    fn choice(&mut self, key: AskKey, q: usize) -> &mut Choice {
-        let choices = self.picked.entry(key).or_default();
+    fn choice(&mut self, key: &str, q: usize) -> &mut Choice {
+        let choices = self.picked.entry(key.to_string()).or_default();
         if choices.len() <= q {
             choices.resize_with(q + 1, Choice::default);
         }
         &mut choices[q]
     }
 
-    fn pick(&mut self, key: AskKey, q: usize, o: usize, multi: bool, cx: &mut Context<Self>) {
+    fn pick(&mut self, key: &str, q: usize, o: usize, multi: bool, cx: &mut Context<Self>) {
         let choice = self.choice(key, q);
         match choice.options.iter().position(|x| *x == o) {
             Some(at) if multi => _ = choice.options.remove(at),
@@ -2130,7 +2132,7 @@ impl ChatView {
 
     fn edit_other(
         &mut self,
-        key: AskKey,
+        key: &str,
         q: usize,
         multi: bool,
         window: &mut Window,
@@ -2155,11 +2157,11 @@ impl ChatView {
 
     fn answers(
         &self,
-        key: AskKey,
+        key: &str,
         questions: &[Question],
         cx: &App,
     ) -> Option<BTreeMap<String, String>> {
-        let choices = self.picked.get(&key)?;
+        let choices = self.picked.get(key)?;
         questions
             .iter()
             .enumerate()
@@ -2185,19 +2187,23 @@ impl ChatView {
             .collect()
     }
 
-    fn submit_questions(&mut self, at: At, window: &mut Window, cx: &mut Context<Self>) {
-        let s = &self.session.read(cx).sessions[at.0];
-        let Some(Item::Ask {
-            questions,
-            answer: Answer::Waiting,
-            ..
-        }) = s.read(cx).items.get(at.1)
-        else {
-            return;
+    fn submit_questions(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let answers = {
+            let app: &App = cx;
+            self.session.read(app).sessions.iter().rev().find_map(|s| {
+                s.read(app).items.iter().rev().find_map(|i| match i {
+                    Item::Ask {
+                        id: ask_id,
+                        questions,
+                        answer: Answer::Waiting,
+                        ..
+                    } if ask_id == id => self.answers(id, questions, app),
+                    _ => None,
+                })
+            })
         };
-        if let Some(answers) = self.answers((s.entity_id(), at.1), questions, cx) {
-            self.session
-                .update(cx, |s, cx| s.answer_questions(at, answers, cx));
+        if let Some(answers) = answers {
+            let _ = self.session.update(cx, |s, cx| s.answer_questions(id, answers, cx));
             self.focus(window, cx);
         }
     }

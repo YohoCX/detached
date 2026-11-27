@@ -570,16 +570,11 @@ fn chunks_go_on_with_their_message_and_a_break_starts_the_next(cx: &mut TestAppC
 }
 
 /// The first ask from item `from` on.
-fn asked(s: &Entity<Session>, from: usize, cx: &App) -> Option<(usize, Answer)> {
-    s.read(cx)
-        .items
-        .iter()
-        .enumerate()
-        .skip(from)
-        .find_map(|(at, i)| match i {
-            Item::Ask { answer, .. } => Some((at, *answer)),
-            _ => None,
-        })
+fn asked(s: &Entity<Session>, from: usize, cx: &App) -> Option<(String, Answer)> {
+    s.read(cx).items.iter().skip(from).find_map(|i| match i {
+        Item::Ask { id, answer, .. } => Some((id.clone(), *answer)),
+        _ => None,
+    })
 }
 
 fn cancel_ends_the_turn_even_before_its_prompt_went_out_and_answers_its_asks(
@@ -853,9 +848,9 @@ fn always_allow_stays_a_host_rule(fake: Fake, cx: &mut TestAppContext) {
         let from = s.read_with(cx, |s, _| s.items.len());
         s.update(cx, |s, cx| s.prompt(prompt.into(), cx));
         wait_until(cx, |cx| asked(&s, from, cx).is_some());
-        let (at, answer) = cx.read(|cx| asked(&s, from, cx)).unwrap();
+        let (id, answer) = cx.read(|cx| asked(&s, from, cx)).unwrap();
         if answer == Answer::Waiting {
-            s.update(cx, |s, cx| s.answer(at, Answer::Always, cx));
+            s.update(cx, |s, cx| s.answer(&id, Answer::Always, cx)).unwrap();
         }
         wait_until(cx, |cx| s.read(cx).state == State::Idle);
         (answer, said(&s, from, cx))
@@ -876,6 +871,59 @@ fn always_allow_stays_a_host_rule(fake: Fake, cx: &mut TestAppContext) {
         assert_eq!(ask("ask -", cx).0, Answer::Waiting);
         assert_eq!(ask("ask -", cx).0, Answer::Waiting);
     }
+}
+
+#[gpui::test]
+fn two_asks_in_one_acp_session_have_own_ids_and_stale_or_duplicate_answers_are_refused(
+    cx: &mut TestAppContext,
+) {
+    let f = boot(cx, &[]);
+    let s = open(&f, Kind::Chat, cx);
+    let asks = |s: &Entity<Session>, cx: &App| -> Vec<(String, Answer)> {
+        s.read(cx)
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Ask { id, answer, .. } => Some((id.clone(), *answer)),
+                _ => None,
+            })
+            .collect()
+    };
+    s.update(cx, |s, cx| s.prompt("ask-two".into(), cx));
+    wait_until(cx, |cx| asks(&s, cx).len() == 2);
+    let both = cx.read(|cx| asks(&s, cx));
+    let (first, second) = (both[0].0.clone(), both[1].0.clone());
+    assert!(!first.is_empty() && !second.is_empty() && first != second);
+    assert_eq!((both[0].1, both[1].1), (Answer::Waiting, Answer::Waiting));
+
+    assert!(s.update(cx, |s, cx| s.answer(&second, Answer::Rejected, cx)).is_ok());
+    assert_eq!(
+        cx.read(|cx| asks(&s, cx)),
+        vec![
+            (first.clone(), Answer::Waiting),
+            (second.clone(), Answer::Rejected),
+        ]
+    );
+    assert!(s.update(cx, |s, cx| s.answer(&second, Answer::Once, cx)).is_err());
+    assert!(s.update(cx, |s, cx| s.answer_questions(&first, BTreeMap::new(), cx)).is_err());
+    assert!(s.update(cx, |s, cx| s.answer(&first, Answer::Waiting, cx)).is_err());
+    assert_eq!(cx.read(|cx| asks(&s, cx))[0].1, Answer::Waiting);
+
+    assert!(s.update(cx, |s, cx| s.answer(&first, Answer::Once, cx)).is_ok());
+    wait_until(cx, |cx| s.read(cx).state == State::Idle);
+    assert_eq!(said(&s, 0, cx), "picked allow_once reject_once");
+    s.update(cx, |s, cx| s.end(cx));
+
+    let next = open(&f, Kind::Chat, cx);
+    next.update(cx, |s, cx| s.prompt("ask".into(), cx));
+    wait_until(cx, |cx| asked(&next, 0, cx).is_some());
+    let (fresh, _) = cx.read(|cx| asked(&next, 0, cx)).unwrap();
+    assert_ne!(fresh, first);
+    assert!(next.update(cx, |s, cx| s.answer(&first, Answer::Once, cx)).is_err());
+    assert_eq!(cx.read(|cx| asked(&next, 0, cx)).unwrap().1, Answer::Waiting);
+    assert!(next.update(cx, |s, cx| s.answer(&fresh, Answer::Once, cx)).is_ok());
+    wait_until(cx, |cx| next.read(cx).state == State::Idle);
+    assert_eq!(said(&next, 0, cx), "picked allow_once");
 }
 
 /// A skill with one SKILL.md in `dir`.

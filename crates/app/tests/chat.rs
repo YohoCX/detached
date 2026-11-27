@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 use kernel::doc::Doc;
 use kernel::repo::Repo;
-use kernel::session::{Item, State as Run};
+use kernel::session::{Answer, Item, State as Run};
 use serde_json::json;
 
 /// A turn that runs until it is stopped.
@@ -1194,6 +1194,50 @@ fn a_question_skipped_goes_back_unanswered(cx: &mut TestAppContext) {
     cx.click(("chat.deny", i));
     wait_for_item(cx, "answered null");
     assert!(items(cx)[i].ends_with("denied"));
+}
+
+#[gpui_kit::test]
+fn an_ask_id_from_before_chat_end_is_refused_and_leaves_a_new_ask_waiting(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open(cx);
+    let solo = cx.sb.solo().display().to_string();
+    let waiting_id = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let chat = chat::find(&solo, 0, cx)?;
+            let session = chat.read(cx).current()?;
+            session.read(cx).items.iter().find_map(|i| match i {
+                Item::Ask {
+                    id,
+                    answer: Answer::Waiting,
+                    ..
+                } => Some(id.clone()),
+                _ => None,
+            })
+        })
+    };
+    say(cx, "ask");
+    wait_until(cx, |cx| waiting_id(cx).is_some());
+    let first = waiting_id(cx).unwrap();
+    cx.update(|_, cx| {
+        let chat = chat::find(&solo, 0, cx).unwrap();
+        chat.update(cx, |c, cx| c.end(cx));
+    });
+    say(cx, "ask");
+    wait_until(cx, |cx| waiting_id(cx).is_some());
+    let second = waiting_id(cx).unwrap();
+    assert_ne!(first, second);
+    cx.update(|_, cx| {
+        let chat = chat::find(&solo, 0, cx).unwrap();
+        assert!(chat.update(cx, |c, cx| c.answer(&first, Answer::Once, cx)).is_err());
+    });
+    assert_eq!(waiting_id(cx).as_deref(), Some(second.as_str()));
+    cx.update(|_, cx| {
+        let chat = chat::find(&solo, 0, cx).unwrap();
+        assert!(chat.update(cx, |c, cx| c.answer(&second, Answer::Once, cx)).is_ok());
+        assert!(chat.update(cx, |c, cx| c.answer(&second, Answer::Rejected, cx)).is_err());
+    });
+    wait_for_item(cx, "picked allow");
 }
 
 #[gpui_kit::test]
