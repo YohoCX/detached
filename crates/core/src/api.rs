@@ -100,17 +100,17 @@ pub fn repo_status(s: &AppState, repo: &str) -> Result<RepoStatus> {
 
 /// The worktree as a tree behind a private ref, for an agent's turn.
 pub fn snapshot(s: &AppState, repo: &str) -> Result<String> {
-    snapshot::snapshot(&s.env(), Path::new(repo))
+    snapshot::snapshot(s, Path::new(repo))
 }
 
 /// What going back to `to` changes, `end` being the tree at the end of that turn.
 pub fn plan_restore(s: &AppState, repo: &str, to: &str, end: &str) -> Result<Restore> {
-    snapshot::plan(&s.env(), Path::new(repo), to, end)
+    snapshot::plan(s, Path::new(repo), to, end)
 }
 
 /// Returns the tree after it, to undo against; None when the worktree changed since the plan.
 pub fn restore(s: &AppState, repo: &str, r: &Restore) -> Result<Option<String>> {
-    snapshot::apply(&s.env(), Path::new(repo), r)
+    snapshot::apply(s, Path::new(repo), r)
 }
 
 pub fn list_branches(s: &AppState, repo: &str) -> Result<Branches> {
