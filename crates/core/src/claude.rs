@@ -53,7 +53,6 @@ const DENIED: &[&str] = &[
 /// The `ConfigChange` sources answered `block`: the CLI keeps what it loaded, and the turn's end
 /// re-hash ends the session. Commands and agents reload through `skills`.
 const BLOCKED: &[&str] = &["project_settings", "local_settings", "skills"];
-const MODES: &[&str] = &["default", "acceptEdits", "plan", "auto", "dontAsk"];
 const SERVER: &str = "detached-host";
 const CONNECTORS: &str = "ENABLE_CLAUDEAI_MCP_SERVERS";
 /// The per-session plugin's name; its skills are `detached:<name>`.
@@ -316,6 +315,7 @@ fn start_in(
     env: Vec<(String, OsString)>,
 ) -> Result<Live> {
     let p = spec.provider;
+    start_mode(spec)?;
     let (cli, has) = match &spec.wsl {
         Some(d) => distro_cli(d, &env)?,
         None => {
@@ -356,7 +356,7 @@ fn start_in(
     let history = resume.map(|id| place(spec, env.clone()).read(id, false));
     let (pass, off) = skills(spec, &env);
     let plugin = plugin(core, &id, &pass)?;
-    let mut flags = flags(spec, &id, resume.is_some(), off);
+    let mut flags = flags(spec, &id, resume.is_some(), off)?;
     if let Some(dir) = &plugin {
         flags.extend(["--plugin-dir".into(), mounted(spec, dir.path())]);
     }
@@ -431,7 +431,7 @@ fn start_in(
         select(
             "mode",
             &mode,
-            MODES.iter().map(|m| p.canonical_mode(m)).collect(),
+            p.modes.iter().map(|m| m.mode.as_str().to_string()).collect(),
         ),
         select(
             "model",
@@ -554,11 +554,22 @@ fn sources(spec: &Spec) -> &'static str {
     }
 }
 
+fn start_mode(spec: &Spec) -> Result<&'static str> {
+    if let Some(m) = spec.provider.mode(&spec.mode) {
+        return Ok(m.wire);
+    }
+    let full = spec.kind != Kind::Untrusted && (spec.kind != Kind::Chat || spec.trusted);
+    if full && let Some(wire) = spec.provider.wire_mode(&spec.mode) {
+        return Ok(wire);
+    }
+    Err(Error::Other(format!("This claude offers no mode {}", spec.mode)))
+}
+
 /// `spec` as flags, all of them again on a resume: the CLI keeps none of them. `off` are the skills
 /// it would read itself that must not load.
-fn flags(spec: &Spec, id: &str, resume: bool, off: BTreeSet<String>) -> Vec<String> {
+fn flags(spec: &Spec, id: &str, resume: bool, off: BTreeSet<String>) -> Result<Vec<String>> {
     let mut a: Vec<String> = BASE.iter().map(|s| s.to_string()).collect();
-    let mode = spec.provider.wire_mode(&spec.mode).unwrap_or(&spec.mode);
+    let mode = start_mode(spec)?;
     a.extend(
         [
             "--permission-mode",
@@ -612,7 +623,7 @@ fn flags(spec: &Spec, id: &str, resume: bool, off: BTreeSet<String>) -> Vec<Stri
     }
     let flag = if resume { "--resume" } else { "--session-id" };
     a.extend([flag.into(), id.into()]);
-    a
+    Ok(a)
 }
 
 /// `p` as a rule's absolute path: `//` and the real path, missing parts kept, since the CLI
@@ -781,10 +792,11 @@ impl backend::Session for Live {
                 ("effort", e, body)
             }
             Setting::Mode(m) => {
-                let wire = adapters::CLAUDE.wire_mode(&m).unwrap_or(&m).to_string();
-                let canonical = adapters::CLAUDE.canonical_mode(&wire);
-                let body = json!({"subtype": "set_permission_mode", "mode": wire});
-                ("mode", canonical, body)
+                let Some(mode) = adapters::CLAUDE.mode(&m) else {
+                    return Err(Error::Other(format!("This claude offers no mode {m}")));
+                };
+                let body = json!({"subtype": "set_permission_mode", "mode": mode.wire});
+                ("mode", mode.mode.as_str().into(), body)
             }
         };
         st.setting_seq += 1;
