@@ -1024,6 +1024,39 @@ pub(super) fn confirm_close(
     confirm_unsaved(changed, |_, w, cx| stop(w, cx), w, cx);
 }
 
+/// Asks before quitting while chats are live; calls `then` on Quit.
+pub(super) fn confirm_live_quit(
+    live: Vec<String>,
+    then: impl FnOnce(&mut Window, &mut App) + 'static,
+    w: &mut Window,
+    cx: &mut App,
+) {
+    if live.is_empty() {
+        return then(w, cx);
+    }
+    if cx.default_global::<Panes>().asking {
+        return;
+    }
+    cx.default_global::<Panes>().asking = true;
+    let prompt = w.prompt(
+        PromptLevel::Warning,
+        "Quit Detached and end live chats?",
+        Some(&live.join("\n")),
+        &["Quit", "Cancel"],
+        cx,
+    );
+    w.spawn(cx, async move |cx| {
+        let quit = matches!(prompt.await, Ok(0));
+        let _ = cx.update(|w, cx| {
+            cx.default_global::<Panes>().asking = false;
+            if quit {
+                then(w, cx);
+            }
+        });
+    })
+    .detach();
+}
+
 /// Asks to save or discard the changes of `tabs`, then runs `then(discarded)`;
 /// Cancel or a failed save stops.
 pub(super) fn confirm_unsaved(

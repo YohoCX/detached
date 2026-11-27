@@ -243,6 +243,14 @@ pub fn start(
         cmd.env(k, v);
     }
     cmd.env("PATH", &env.path);
+    if let Some(display) = &env.display {
+        for (k, v) in display.vars() {
+            match v {
+                Some(v) => cmd.env(k, v),
+                None => cmd.env_remove(k),
+            }
+        }
+    }
     for (k, v) in env.vars.iter().chain(values.iter()) {
         cmd.env(k, v);
     }

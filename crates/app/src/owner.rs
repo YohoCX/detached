@@ -1,29 +1,56 @@
 //! The owner socket's end in the app: `detached-cli` in a terminal tab reads with the owner's view
-//! and asks for `env run`, once per tab; a second `detached` hands it files to open.
+//! and asks for `env run`, once per tab; a second `detached` hands it files to open or asks it to
+//! show its window on the launcher's display.
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc as reply;
 
 use detached_core::error::{Error, Result};
 use detached_core::os;
-use detached_core::owner::{self, Ask, Server, Tabs};
+use detached_core::owner::{self, Ask, Bound, DisplayEnv, Server, Tabs};
 use detached_core::secrets;
 use futures::channel::mpsc;
 use futures::future::Shared;
 use futures::{FutureExt, StreamExt};
-use gpui_kit::{App, Global, PromptLevel, Task, Window};
+use gpui_kit::{App, Global, GraphicalEnvironment, PromptLevel, Task, Window, WindowingRequest};
 use kernel::activity::Activity;
 use kernel::blocking;
 use serde_json::Value;
+
+#[derive(Clone)]
+struct Windowing {
+    is_windowed: Rc<dyn Fn(&App) -> bool>,
+    request: Rc<dyn Fn(WindowingRequest, &mut App) -> Task<Result<()>>>,
+}
+
+impl Default for Windowing {
+    fn default() -> Self {
+        Self {
+            is_windowed: Rc::new(|cx| cx.graphical_environment().is_some()),
+            request: Rc::new(|req, cx| {
+                let task = cx.request_windowing(req);
+                cx.spawn(async move |_| task.await.map_err(|e| Error::Other(e.to_string())))
+            }),
+        }
+    }
+}
+
+type Transition = Shared<Task<std::result::Result<(), String>>>;
 
 struct Owner {
     socket: PathBuf,
     tabs: Arc<Tabs>,
     /// Each tab's answer to `env run`, asked once and shared while it waits.
     allowed: HashMap<u64, Shared<Task<std::result::Result<(), &'static str>>>>,
+    /// Serializes windowing transitions (`Show` and returning to headless).
+    transition: Option<Transition>,
+    /// Coalesces concurrent `Show` asks into one window open.
+    showing: Option<Transition>,
+    windowing: Windowing,
     _server: Option<Server>,
 }
 
@@ -31,12 +58,11 @@ impl Global for Owner {}
 
 type Request = (Option<u64>, Ask, reply::Sender<Result<Value>>);
 
-/// Opens the socket; `query` answers `detached-cli q`. Resolves once it listens.
-pub fn start(
+fn setup(
+    socket: PathBuf,
     query: impl Fn(&str, &mut App) -> Task<Result<Value>> + 'static,
     cx: &mut App,
-) -> Task<Result<()>> {
-    let socket = owner::socket(&kernel::core(cx).data_dir);
+) -> (Arc<Tabs>, owner::Handler) {
     let tabs = Arc::new(Tabs::default());
     let (tx, mut rx) = mpsc::unbounded::<Request>();
     let closing = || Error::Other("Detached is closing.".into());
@@ -46,9 +72,12 @@ pub fn start(
         answer.recv().map_err(|_| closing())?
     });
     cx.set_global(Owner {
-        socket: socket.clone(),
+        socket,
         tabs: tabs.clone(),
         allowed: HashMap::new(),
+        transition: None,
+        showing: None,
+        windowing: Windowing::default(),
         _server: None,
     });
     cx.spawn(async move |cx| {
@@ -60,6 +89,10 @@ pub fn start(
                     crate::files::open_paths(cx, paths);
                     Task::ready(Ok(Value::Null))
                 }
+                (_, Ask::Show(display)) => {
+                    let shown = show(display, cx);
+                    cx.spawn(async move |_| shown.await.map(|()| Value::Null))
+                }
                 (None, Ask::Env(_)) => Task::ready(Err(Error::Other(owner::REFUSED.into()))),
             });
             cx.spawn(async move |_| send.send(answer.await).ok())
@@ -67,6 +100,28 @@ pub fn start(
         }
     })
     .detach();
+    (tabs, handle)
+}
+
+/// Serves an already-bound owner socket; `query` answers `detached-cli q`.
+pub fn attach(
+    bound: Bound,
+    query: impl Fn(&str, &mut App) -> Task<Result<Value>> + 'static,
+    cx: &mut App,
+) -> Result<()> {
+    let (tabs, handle) = setup(bound.path().to_path_buf(), query, cx);
+    let server = bound.serve(tabs, handle)?;
+    cx.global_mut::<Owner>()._server = Some(server);
+    Ok(())
+}
+
+/// Opens the socket; `query` answers `detached-cli q`. Resolves once it listens.
+pub fn start(
+    query: impl Fn(&str, &mut App) -> Task<Result<Value>> + 'static,
+    cx: &mut App,
+) -> Task<Result<()>> {
+    let socket = owner::socket(&kernel::core(cx).data_dir);
+    let (tabs, handle) = setup(socket.clone(), query, cx);
     let serving = blocking::run(cx, move || owner::serve(&socket, tabs, handle));
     cx.spawn(async move |cx| {
         let server = serving.await.inspect_err(|e| {
@@ -87,6 +142,177 @@ pub fn start(
         cx.update_global::<Owner, _>(|o, _| o._server = Some(server));
         Ok(())
     })
+}
+
+/// The launcher's graphical session, sent with `Ask::Show`.
+pub fn current_display() -> DisplayEnv {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        let env = GraphicalEnvironment::detect();
+        let text = |v: Option<std::ffi::OsString>| v.and_then(|s| s.into_string().ok());
+        DisplayEnv {
+            wayland_display: text(env.wayland_display),
+            x11_display: text(env.x11_display),
+            xdg_runtime_dir: text(env.xdg_runtime_dir),
+            activation_token: std::env::var("XDG_ACTIVATION_TOKEN")
+                .ok()
+                .filter(|s| !s.is_empty()),
+            session_id: None,
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        DisplayEnv {
+            session_id: GraphicalEnvironment::detect().session_id,
+            ..DisplayEnv::default()
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "windows")))]
+    {
+        DisplayEnv::default()
+    }
+}
+
+fn into_graphical(env: DisplayEnv) -> GraphicalEnvironment {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        GraphicalEnvironment {
+            wayland_display: env.wayland_display.map(Into::into),
+            x11_display: env.x11_display.map(Into::into),
+            xdg_runtime_dir: env.xdg_runtime_dir.map(Into::into),
+            activation_token: env.activation_token,
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        GraphicalEnvironment {
+            session_id: env.session_id,
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "windows")))]
+    {
+        let _ = env;
+        GraphicalEnvironment
+    }
+}
+
+/// Syncs core's child-process display variables with GPUI's current graphical session.
+pub fn sync_display(cx: &App) {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        let display = cx.graphical_environment().map(|env| {
+            let text = |v: Option<std::ffi::OsString>| v.and_then(|s| s.into_string().ok());
+            DisplayEnv {
+                wayland_display: text(env.wayland_display),
+                x11_display: text(env.x11_display),
+                xdg_runtime_dir: text(env.xdg_runtime_dir),
+                activation_token: None,
+                session_id: None,
+            }
+        });
+        kernel::core(cx).set_display(display);
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = cx;
+    }
+}
+
+fn activate_open(cx: &mut App) -> bool {
+    let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
+        return false;
+    };
+    let _ = window.update(cx, |_, w, _| w.activate_window());
+    cx.activate(true);
+    true
+}
+
+/// Activates an open window, or attaches to `display` and opens one.
+pub fn show(display: DisplayEnv, cx: &mut App) -> Task<Result<()>> {
+    if activate_open(cx) {
+        return Task::ready(Ok(()));
+    }
+    if let Some(in_flight) = cx.try_global::<Owner>().and_then(|o| o.showing.clone()) {
+        return cx.spawn(async move |_| in_flight.await.map_err(Error::Other));
+    }
+    let (prev, windowing) = match cx.try_global::<Owner>() {
+        Some(o) => (o.transition.clone(), o.windowing.clone()),
+        None => (None, Windowing::default()),
+    };
+    let task = cx
+        .spawn(async move |cx| {
+            if let Some(prev) = prev {
+                let _ = prev.await;
+            }
+            let result = if cx.update(activate_open) {
+                Ok(())
+            } else {
+                let windowed = cx.update(|cx| (windowing.is_windowed)(cx));
+                let switched = if windowed {
+                    Ok(())
+                } else {
+                    let req = WindowingRequest::Windowed(into_graphical(display));
+                    let switch = cx.update(|cx| (windowing.request)(req, cx));
+                    switch.await.map_err(|e| e.to_string())
+                };
+                switched.and_then(|()| {
+                    cx.update(|cx| {
+                        sync_display(cx);
+                        crate::shell::open(cx).map_err(|e| e.to_string())?;
+                        cx.activate(true);
+                        Ok(())
+                    })
+                })
+            };
+            cx.update(|cx| {
+                if cx.has_global::<Owner>() {
+                    cx.global_mut::<Owner>().showing = None;
+                }
+            });
+            result
+        })
+        .shared();
+    if cx.has_global::<Owner>() {
+        let o = cx.global_mut::<Owner>();
+        o.transition = Some(task.clone());
+        o.showing = Some(task.clone());
+    }
+    cx.spawn(async move |_| task.await.map_err(Error::Other))
+}
+
+/// Detaches from the display server once the last window closes on a windowless host.
+pub fn go_headless(cx: &mut App) {
+    let (prev, windowing) = match cx.try_global::<Owner>() {
+        Some(o) => (o.transition.clone(), o.windowing.clone()),
+        None => (None, Windowing::default()),
+    };
+    let task = cx
+        .spawn(async move |cx| {
+            if let Some(prev) = prev {
+                let _ = prev.await;
+            }
+            let switch = cx.update(|cx| {
+                if !cx.windows().is_empty() || !(windowing.is_windowed)(cx) {
+                    return None;
+                }
+                kernel::core(cx).set_display(None);
+                Some((windowing.request)(WindowingRequest::Headless, cx))
+            });
+            if let Some(switch) = switch
+                && let Err(e) = switch.await
+            {
+                eprintln!("detached: {e}");
+            }
+            Ok(())
+        })
+        .shared();
+    if cx.has_global::<Owner>() {
+        cx.global_mut::<Owner>().transition = Some(task.clone());
+    }
+    cx.spawn(async move |_| {
+        let _ = task.await;
+    })
+    .detach();
 }
 
 /// The socket a new shell is told, once `start` ran.
@@ -146,4 +372,171 @@ fn ask(tab: u64, profile: &str, cx: &mut App) -> Task<std::result::Result<(), &'
         }
         answer
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::collections::BTreeMap;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use detached_core::git::testutil::Sandbox;
+    use futures::channel::oneshot;
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+
+    fn boot_windowless(cx: &mut TestAppContext) -> (tempfile::TempDir, PathBuf) {
+        let Sandbox { dir, state } = Sandbox::new();
+        let data = state.data_dir.clone();
+        cx.executor().allow_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+            crate::actions::init(cx);
+            kernel::ui_state::init(dir.path(), cx);
+            crate::keymap::bind(&BTreeMap::new(), cx);
+            kernel::init(Arc::new(state), cx);
+            crate::register(cx);
+        });
+        (dir, data)
+    }
+
+    fn send_show(cx: &mut TestAppContext, data: &Path) -> Result<()> {
+        let data = data.to_path_buf();
+        let run = std::thread::spawn(move || owner::show(&data, DisplayEnv::default()));
+        let start = Instant::now();
+        while !run.is_finished() {
+            assert!(start.elapsed() < Duration::from_secs(10), "show timed out");
+            let tick = cx.executor().timer(Duration::from_millis(10));
+            cx.foreground_executor().block_test(tick);
+        }
+        run.join().unwrap()
+    }
+
+    fn install_fake_windowing(
+        cx: &mut TestAppContext,
+        fail: Option<&'static str>,
+    ) -> (Rc<Cell<bool>>, Rc<RefCell<Vec<&'static str>>>) {
+        let windowed = Rc::new(Cell::new(false));
+        let log = Rc::new(RefCell::new(vec![]));
+        let (w_read, w_set, log_set) = (windowed.clone(), windowed.clone(), log.clone());
+        cx.update(|cx| {
+            cx.global_mut::<Owner>().windowing = Windowing {
+                is_windowed: Rc::new(move |_| w_read.get()),
+                request: Rc::new(move |req, _| {
+                    let kind = match req {
+                        WindowingRequest::Headless => "headless",
+                        WindowingRequest::Windowed(_) => "windowed",
+                    };
+                    log_set.borrow_mut().push(kind);
+                    if let Some(msg) = fail {
+                        return Task::ready(Err(Error::Other(msg.into())));
+                    }
+                    w_set.set(matches!(req, WindowingRequest::Windowed(_)));
+                    Task::ready(Ok(()))
+                }),
+            };
+        });
+        (windowed, log)
+    }
+
+    #[gpui_kit::test]
+    fn a_windowless_host_shows_on_ask_activates_when_open_and_returns_headless(
+        cx: &mut TestAppContext,
+    ) {
+        let (_dir, data) = boot_windowless(cx);
+        let bound = owner::bind(&owner::socket(&data)).unwrap();
+        cx.update(|cx| {
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    go_headless(cx);
+                }
+            })
+            .detach();
+            attach(bound, |_, _| Task::ready(Ok(Value::Null)), cx).unwrap();
+        });
+        let (windowed, log) = install_fake_windowing(cx, None);
+        assert!(cx.update(|cx| cx.windows().is_empty()));
+
+        send_show(cx, &data).unwrap();
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+        assert!(windowed.get());
+        assert_eq!(&*log.borrow(), &["windowed"]);
+
+        send_show(cx, &data).unwrap();
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+        assert_eq!(&*log.borrow(), &["windowed"]);
+
+        let w = cx.update(|cx| cx.windows()[0]);
+        cx.update_window(w, |_, w, _| w.remove_window()).unwrap();
+        cx.run_until_parked();
+        assert!(cx.update(|cx| cx.windows().is_empty()));
+        assert!(!windowed.get());
+        assert_eq!(&*log.borrow(), &["windowed", "headless"]);
+
+        send_show(cx, &data).unwrap();
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+        assert!(windowed.get());
+        assert_eq!(&*log.borrow(), &["windowed", "headless", "windowed"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_windowing_switch_returns_the_error_and_opens_no_window(cx: &mut TestAppContext) {
+        let (_dir, data) = boot_windowless(cx);
+        let bound = owner::bind(&owner::socket(&data)).unwrap();
+        cx.update(|cx| attach(bound, |_, _| Task::ready(Ok(Value::Null)), cx).unwrap());
+        let (windowed, log) = install_fake_windowing(cx, Some("cannot reach display"));
+
+        let err = send_show(cx, &data).unwrap_err().to_string();
+        assert!(err.contains("cannot reach display"), "{err}");
+        assert!(!windowed.get());
+        assert!(cx.update(|cx| cx.windows().is_empty()));
+        assert_eq!(&*log.borrow(), &["windowed"]);
+    }
+
+    #[gpui_kit::test]
+    fn concurrent_shows_while_headless_open_only_one_window(cx: &mut TestAppContext) {
+        let (_dir, data) = boot_windowless(cx);
+        let bound = owner::bind(&owner::socket(&data)).unwrap();
+        cx.update(|cx| attach(bound, |_, _| Task::ready(Ok(Value::Null)), cx).unwrap());
+
+        let (tx, rx) = oneshot::channel::<()>();
+        let rx = Rc::new(RefCell::new(Some(rx)));
+        let windowed = Rc::new(Cell::new(false));
+        let calls = Rc::new(Cell::new(0));
+        let (w_read, w_set, calls_set) = (windowed.clone(), windowed.clone(), calls.clone());
+        cx.update(|cx| {
+            cx.global_mut::<Owner>().windowing = Windowing {
+                is_windowed: Rc::new(move |_| w_read.get()),
+                request: Rc::new(move |req, cx| {
+                    calls_set.set(calls_set.get() + 1);
+                    let wait = rx.borrow_mut().take();
+                    let w_set = w_set.clone();
+                    cx.spawn(async move |_| {
+                        if let Some(wait) = wait {
+                            let _ = wait.await;
+                        }
+                        w_set.set(matches!(req, WindowingRequest::Windowed(_)));
+                        Ok(())
+                    })
+                }),
+            };
+        });
+
+        let (a, b) = cx.update(|cx| {
+            (
+                show(DisplayEnv::default(), cx),
+                show(DisplayEnv::default(), cx),
+            )
+        });
+        cx.run_until_parked();
+        assert_eq!(calls.get(), 1);
+        tx.send(()).unwrap();
+        cx.foreground_executor().block_test(a).unwrap();
+        cx.foreground_executor().block_test(b).unwrap();
+        assert_eq!(calls.get(), 1);
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+    }
 }

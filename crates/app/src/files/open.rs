@@ -34,7 +34,14 @@ pub fn url_paths(urls: &[String]) -> Vec<PathBuf> {
 pub fn listen(mut urls: mpsc::UnboundedReceiver<Vec<String>>, cx: &mut App) {
     cx.spawn(async move |cx| {
         while let Some(urls) = urls.next().await {
-            cx.update(|cx| open_paths(cx, url_paths(&urls)));
+            let paths = url_paths(&urls);
+            if paths.is_empty() {
+                continue;
+            }
+            let shown = cx.update(|cx| crate::owner::show(Default::default(), cx));
+            if shown.await.is_ok() {
+                cx.update(|cx| open_paths(cx, paths));
+            }
         }
     })
     .detach();

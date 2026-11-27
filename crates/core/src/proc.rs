@@ -34,6 +34,8 @@ pub const ALLOWED: &[&str] = &[
     "XDG_DATA_HOME",
     "XDG_CACHE_HOME",
     "XDG_RUNTIME_DIR",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
     "USERPROFILE",
     "USERNAME",
     "HOMEDRIVE",
@@ -66,9 +68,16 @@ pub fn env(extra: &[&str], get: impl Fn(&str) -> Option<OsString>) -> Vec<(Strin
 pub fn parent(env: &Env) -> impl Fn(&str) -> Option<OsString> + '_ {
     move |k| match k {
         "PATH" => Some(env.path.clone().into()),
-        _ => (env.vars.iter().find(|(n, _)| n == k))
-            .map(|(_, v)| v.into())
-            .or_else(|| std::env::var_os(k)),
+        _ => {
+            if let Some(display) = &env.display
+                && let Some((_, v)) = display.vars().into_iter().find(|(n, _)| *n == k)
+            {
+                return v.map(Into::into);
+            }
+            (env.vars.iter().find(|(n, _)| n == k))
+                .map(|(_, v)| v.into())
+                .or_else(|| std::env::var_os(k))
+        }
     }
 }
 
@@ -336,6 +345,30 @@ mod tests {
         assert_eq!(get("PATH").unwrap(), "/login/bin");
         assert_eq!(get("HOME").unwrap(), "/sandbox/home");
         assert_eq!(get("DETACHED_NEVER_SET_ANYWHERE"), None);
+    }
+
+    #[test]
+    fn display_env_overrides_display_variables_for_agents() {
+        let env = Env {
+            path: "/bin".into(),
+            vars: vec![("DISPLAY".into(), ":99".into())],
+            display: Some(crate::owner::DisplayEnv {
+                wayland_display: Some("wayland-1".into()),
+                x11_display: None,
+                xdg_runtime_dir: Some("/run/user/1000".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let get = parent(&env);
+        assert_eq!(get("WAYLAND_DISPLAY").unwrap(), "wayland-1");
+        assert_eq!(get("XDG_RUNTIME_DIR").unwrap(), "/run/user/1000");
+        assert_eq!(get("DISPLAY"), None);
+        let built = super::env(&[], get);
+        let find = |k: &str| built.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_os_str());
+        assert_eq!(find("WAYLAND_DISPLAY"), Some(std::ffi::OsStr::new("wayland-1")));
+        assert_eq!(find("XDG_RUNTIME_DIR"), Some(std::ffi::OsStr::new("/run/user/1000")));
+        assert_eq!(find("DISPLAY"), None);
     }
 
     #[test]

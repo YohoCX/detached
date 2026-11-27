@@ -78,6 +78,10 @@ impl AppState {
         self.env.read().unwrap().clone()
     }
 
+    pub fn set_display(&self, display: Option<crate::owner::DisplayEnv>) {
+        self.env.write().unwrap().display = display;
+    }
+
     /// Runs `f` as the operation `id`, which `ops.cancel(id)` cancels meanwhile.
     pub fn op<T>(&self, id: u64, f: impl FnOnce(&Cancel) -> T) -> T {
         let cancel = self.ops.start(id);

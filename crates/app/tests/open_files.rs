@@ -361,3 +361,34 @@ fn an_unprompted_window_close_keeps_drafts_for_the_next_window(outer: &mut TestA
     });
     assert!(changed(&mut next, &file));
 }
+
+#[gpui_kit::test]
+fn explicit_quit_asks_about_live_chats_before_touching_unsaved_edits(cx: &mut TestAppContext) {
+    let cx = &mut open_app(cx);
+    let file = opened(cx, "notes.txt", "before");
+    cx.input("X");
+    wait_until(cx, |cx| changed(cx, &file));
+    cx.update(|_, cx| {
+        let talked = detached_app::chat::session("/x/api", 0, cx);
+        talked.update(cx, |s, _| s.topic = Some("fix the login".into()));
+    });
+
+    cx.cx.update(dock::quit);
+    settle(cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    settle(cx);
+    assert!(!cx.has_pending_prompt());
+    assert!(changed(cx, &file));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "before");
+
+    cx.cx.update(dock::quit);
+    settle(cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Quit");
+    settle(cx);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Save");
+    wait_until(cx, |cx| !changed(cx, &file));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "Xbefore");
+}
