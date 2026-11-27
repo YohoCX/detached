@@ -103,6 +103,10 @@ pub const ACTIONS: &[Action] = &[
     a("panel.projectTab", "Project", Group::View),
     a("panel.events", "Events", Group::View),
     a("panel.repositories", "Repositories", Group::View),
+    a("needs.jump", "Needs you", Group::Navigate),
+    a("panel.overview", "Overview", Group::View),
+    a("panel.review", "Review", Group::View),
+    a("panel.rightRail", "Show or Hide Right Rail", Group::View),
 ];
 
 pub fn find(id: &str) -> Option<&'static Action> {

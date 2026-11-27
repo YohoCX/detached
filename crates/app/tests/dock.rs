@@ -254,6 +254,7 @@ fn former_zone_apps_open_as_center_tabs_from_new_tab_and_the_palette(cx: &mut Te
             }
         });
     };
+    app.click("sessions.row.main");
     for (label, _, id, kind) in tools {
         app.click("pane.new");
         pick_menu_item(app, label);
@@ -276,6 +277,7 @@ fn new_tab_opens_directly_for_a_single_checkout(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         repo(sb, "only");
     });
+    cx.click("sessions.row.main");
     cx.click("pane.new");
     pick_menu_item(cx, "Log");
     assert!(cx.find("palette").is_none());
@@ -425,6 +427,8 @@ fn open_documents_come_back_after_a_restart_and_close_on_their_button(cx: &mut T
     );
     choose_chat_checkout(cx, &solo);
     let again = reopen(cx);
+    in_window(cx, again, |w, cx| w.click("sessions.row.main", cx));
+    settle(cx);
     in_window(cx, again, |w, _| {
         assert_eq!(
             w.find("doc.chat").checked(),
@@ -642,6 +646,8 @@ fn a_workspace_switch_hides_its_tabs_shows_the_other_s_and_a_restart_keeps_both(
         Some(file(&app, "README.md"))
     );
     let again = reopen(cx);
+    in_window(cx, again, |w, cx| w.click("sessions.row.main", cx));
+    settle(cx);
     assert!(in_window(cx, again, |w, _| w
         .try_find("doc.file.README.md")
         .is_some()));

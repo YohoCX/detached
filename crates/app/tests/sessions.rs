@@ -303,8 +303,9 @@ fn the_list_switches_the_tree_go_to_file_and_find_to_the_session_members(cx: &mu
     assert_eq!(main.label(), Some("Main checkouts"));
     assert_eq!(named.label(), Some("Renewal"));
     assert!(main.bounds().top() < named.bounds().top());
-    assert!(in_list(cx, sessions::MAIN));
     cx.click("sessions.row.main");
+    cx.press("secondary-2");
+    assert!(in_list(cx, sessions::MAIN));
     wait_until(cx, |cx| root(cx, 1).as_deref() == Some("web"));
     assert_eq!(root(cx, 0).as_deref(), Some("api"));
     let expanded =
@@ -406,6 +407,7 @@ fn adopts_one_worktree_per_repo_and_keeps_the_name_editable(cx: &mut TestAppCont
     let list = sessions::list(&cx.sb.state, &ws).unwrap().sets;
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].members.len(), 1);
+    cx.press("secondary-2");
     cx.click("sessions.rename");
     cx.input("Next release");
     cx.click("sessions.submit");
@@ -916,6 +918,7 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
     wait_until(&mut app, |cx| {
         cx.workspace(|w, _| w.session_name() == "Banner copy")
     });
+    app.press("secondary-2");
 
     session_menu(&mut app, "Add repository…");
     wait_until(&mut app, |cx| {
@@ -1116,6 +1119,7 @@ fn a_terminal_moves_live_and_restarts_in_its_pane_and_worktree(cx: &mut TestAppC
     });
     let mut again = VisualTestContext::from_window(again, &app.cx.cx);
     wait_until(&mut again, |cx| terminal(cx).is_some_and(|new| new != id));
+    again.click("sessions.row.main");
     assert_ne!(at(&mut again), moved);
     let restored_id = terminal(&mut again).unwrap();
     let tab = again
@@ -1309,6 +1313,7 @@ fn a_live_layout_keeps_an_unavailable_document_as_a_closable_tab(cx: &mut TestAp
             )],
         );
     });
+    app.click("sessions.row.main");
     wait_until(app, |cx| {
         label(cx, "dock.missing").is_some_and(|label| label.contains("memento.txt"))
     });
@@ -1541,6 +1546,8 @@ fn the_live_columns_list_a_session_without_its_ready_repos_and_fold_to_the_rail(
             .collect::<Vec<_>>()
     });
     assert_eq!(repos.len(), 11);
+    app.click("sessions.row.main");
+    app.press("secondary-2");
     for path in &repos {
         let row = SharedString::from(format!("sessions.member.{path}"));
         assert!(app.find(row).is_none(), "the explorer lists {path}");
@@ -1563,7 +1570,7 @@ fn the_live_columns_list_a_session_without_its_ready_repos_and_fold_to_the_rail(
         w.bounds_changed(cx);
     });
     wait_until(app, |app| app.find("sessions").is_none());
-    assert_eq!(bounds(app, "shell.rail").size.width, px(36.));
+    assert_eq!(bounds(app, "shell.rail").size.width, px(44.));
     assert!(app.find("session.explorer").is_none());
     assert!(app.find("sessions.rows").is_none());
     app.press("secondary-2");
@@ -1594,6 +1601,7 @@ fn revealing_a_background_document_restores_its_session_and_existing_tab(cx: &mu
     });
     let ws = workspace(&app.sb);
     app.click(SharedString::from(format!("sessions.row.{named}")));
+    app.press("secondary-2");
     let doc = Doc::File(Location {
         repo: app.sb.path("api-topic").display().to_string(),
         path: "api-topic.txt".into(),
@@ -1680,6 +1688,7 @@ fn overview_follows_a_chat_permission_only_in_its_own_session(cx: &mut TestAppCo
     let web_tab = SharedString::from(format!("sessions.row.{}", web.id));
     let activity = SharedString::from(format!("overview.chat.{repo}.0"));
     app.click(api_tab.clone());
+    app.press("secondary-2");
     wait_until(app, |app| in_list(app, &api.id));
     app.update(|_, cx| {
         detached_app::chat::ask(repo.clone(), "wait overview-allow; ask".into(), cx)

@@ -131,7 +131,22 @@ pub mod segment {
 pub mod rail {
     use gpui_kit::{Pixels, px};
 
-    pub const WIDTH: Pixels = px(36.);
+    pub const WIDTH: Pixels = px(44.);
+    pub const LEFT: f32 = 220.;
+    pub const LEFT_MIN: f32 = 188.;
+    pub const LEFT_MAX: f32 = 360.;
+    pub const RIGHT: f32 = 340.;
+    pub const RIGHT_MIN: f32 = 260.;
+    pub const RIGHT_MAX: f32 = 480.;
+    pub const TITLEBAR: Pixels = px(38.);
+    pub const TITLEBAR_MAC_PL: Pixels = px(80.);
+    pub const ROW: Pixels = px(29.);
+    pub const SLIM_ICON: Pixels = px(30.);
+    pub const METER: Pixels = px(4.);
+    pub const DISPATCH: Pixels = px(600.);
+    pub const TIME: Pixels = px(24.);
+    pub const NARROW: Pixels = px(1100.);
+    pub const TWO_COL: Pixels = px(640.);
     pub const PAD: Pixels = px(8.);
     pub const GAP: Pixels = px(4.);
     pub const CONTROL: Pixels = super::control::HEIGHT;

@@ -755,6 +755,9 @@ fn select(cx: &mut TestApp, repo: &str) -> String {
 }
 
 fn switch_branch(cx: &mut VisualTestContext) {
+    if cx.find("session.overview").is_none() {
+        cx.click("sessions.row.main");
+    }
     let index = cx.workspace(|w, _| {
         w.session_repos()
             .iter()

@@ -951,7 +951,7 @@ impl Session {
     }
 
     /// When the running turn began; the turn a Council launch belongs to.
-    pub(crate) fn turn_at(&self) -> Option<Instant> {
+    pub fn turn_at(&self) -> Option<Instant> {
         self.turn.as_ref().map(|t| t.0)
     }
 

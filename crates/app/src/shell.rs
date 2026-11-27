@@ -1,24 +1,36 @@
-//! The window: the title bar with each vertical's widgets, the dock, the status bar.
+//! The Stillness three-zone window: title bar, left rail (full or slim), center (Overview or
+//! session dock), right rail (Working now, Events, Processes), overlay layer and notices.
 
+mod data;
+mod overview;
+mod rails;
+
+use std::collections::{HashMap, HashSet};
+
+use detached_core::docs::Docs;
+use detached_core::plugins::Plugin;
 use gpui_kit::base::{Root, TestSupportExt};
 use gpui_kit::component::TitleBar;
 use gpui_kit::{
-    AnyView, AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, FontWeight, Global,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, StatefulInteractiveElement,
-    Styled, Subscription, TitlebarOptions, Window, WindowBounds, WindowDecorations, WindowOptions,
-    div, point, prelude::FluentBuilder, px, relative, size,
+    AnyView, AnyWindowHandle, App, AppContext, Context, Entity, EntityId, FocusHandle, FontWeight,
+    Global, InteractiveElement, IntoElement, ParentElement, Pixels, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, Window, WindowBounds,
+    WindowDecorations, WindowOptions, div, point, prelude::FluentBuilder, px, relative, size,
 };
+use kernel::activity::Activity;
+use kernel::council::{self, Rounds, fixes, live};
+use kernel::doc::Doc;
+use kernel::resource::Interest;
+use kernel::workspace::{Event, Workspace};
+use kernel::{invalidate, proc, session, ui_state};
 
-use crate::dock;
-use crate::files::{ExplorerMode, explorer_mode};
+use crate::actions::{self, Group, Registration};
 use crate::notices::Notices;
 use crate::status_bar::StatusBar;
 use crate::ui::grip::{Pane, Size};
-use crate::ui::theme::rail;
-use crate::ui::{self, GAP, Icon, text, theme};
-use crate::{actions, keymap};
-use kernel::workspace::{Event, Workspace};
-use kernel::{invalidate, ui_state};
+use crate::ui::theme::{mono, rail, segment};
+use crate::ui::{self, Signal, radius, space, text, theme};
+use crate::{chat, dock, keymap, sessions};
 
 const MAC: bool = cfg!(target_os = "macos");
 
@@ -33,6 +45,12 @@ pub enum TopBar {
     Right,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellView {
+    Overview,
+    Session,
+}
+
 type View = fn(&mut Window, &mut App) -> AnyView;
 
 /// The views each window builds, as the features registered them.
@@ -43,6 +61,22 @@ struct Slots {
 }
 
 impl Global for Slots {}
+
+/// Registers shell navigation actions before the window opens.
+pub fn register(cx: &mut App) -> Vec<Registration> {
+    vec![
+        actions::register(cx, "needs.jump", "Needs you", Group::Navigate, jump_waiting),
+        actions::register(cx, "panel.overview", "Overview", Group::View, show_overview),
+        actions::register(cx, "panel.review", "Review", Group::View, open_review),
+        actions::register(
+            cx,
+            "panel.rightRail",
+            "Show or Hide Right Rail",
+            Group::View,
+            |w, cx| toggle_side(Side::Right, w, cx),
+        ),
+    ]
+}
 
 /// Adds a view to the title bar's `slot`, placed by `order` in it.
 pub fn top_bar(cx: &mut App, slot: TopBar, order: i32, view: View) {
@@ -88,6 +122,7 @@ pub fn open(cx: &mut App) -> gpui_kit::Result<AnyWindowHandle> {
 pub(crate) enum Side {
     Sessions,
     Explorer,
+    Right,
 }
 
 impl Side {
@@ -95,13 +130,22 @@ impl Side {
         match self {
             Self::Sessions => "session.list",
             Self::Explorer => "session.explorer",
+            Self::Right => "shell.right",
         }
     }
 
     fn limits(self) -> (f32, f32, f32) {
         match self {
-            Self::Sessions => (248., 208., 480.),
+            Self::Sessions => (rail::LEFT, rail::LEFT_MIN, rail::LEFT_MAX),
             Self::Explorer => (288., 248., 520.),
+            Self::Right => (rail::RIGHT, rail::RIGHT_MIN, rail::RIGHT_MAX),
+        }
+    }
+
+    fn edge(self) -> ui::Edge {
+        match self {
+            Self::Right => ui::Edge::Left,
+            Self::Sessions | Self::Explorer => ui::Edge::Right,
         }
     }
 
@@ -124,36 +168,104 @@ impl Side {
     fn pane(self, size: &Entity<Size>, width: Option<Pixels>) -> Pane {
         let (default, min, max) = self.limits();
         // A zero-width pane still receives drag events after folding.
-        ui::pane(self.size_key(), ui::Edge::Right, default, min, max)
+        ui::pane(self.size_key(), self.edge(), default, min, max)
             .with_size(size.clone(), width.unwrap_or_default(), width.is_some())
             .h_full()
     }
 
-    fn key(self, width: Pixels) -> &'static str {
-        match (self, width < px(1100.)) {
-            (Self::Sessions, false) => "session.list.open",
-            (Self::Sessions, true) => "session.list.open.narrow",
-            (Self::Explorer, false) => "session.explorer.open",
-            (Self::Explorer, true) => "session.explorer.open.narrow",
+    fn key_for(self, width: Pixels, overview: bool) -> &'static str {
+        let narrow = width < rail::NARROW;
+        match (self, overview, narrow) {
+            (Self::Sessions, true, false) => "shell.left.overview",
+            (Self::Sessions, true, true) => "shell.left.overview.narrow",
+            (Self::Sessions, false, false) => "session.list.open",
+            (Self::Sessions, false, true) => "session.list.open.narrow",
+            (Self::Explorer, _, false) => "session.explorer.open",
+            (Self::Explorer, _, true) => "session.explorer.open.narrow",
+            (Self::Right, true, false) => "shell.right.open",
+            (Self::Right, true, true) => "shell.right.open.narrow",
+            (Self::Right, false, false) => "shell.right.session",
+            (Self::Right, false, true) => "shell.right.session.narrow",
         }
     }
 }
 
-const SIDES: [Side; 2] = [Side::Sessions, Side::Explorer];
+const SIDES: [Side; 3] = [Side::Sessions, Side::Explorer, Side::Right];
 
 fn shell(window: &Window, cx: &App) -> Option<Entity<Shell>> {
     let root = window.root::<Root>()??;
     root.read(cx).view().clone().downcast().ok()
 }
 
-fn window_columns(window: &Window, cx: &App, minimum: Pixels) -> [Option<Pixels>; 2] {
-    shell(window, cx).map_or([None; 2], |shell| {
+pub(crate) fn show_overview(window: &mut Window, cx: &mut App) {
+    sessions::provision::dismiss_new(cx);
+    if let Some(shell) = shell(window, cx) {
+        shell.update(cx, |s, cx| {
+            s.view = ShellView::Overview;
+            cx.notify();
+        });
+    }
+    window.refresh();
+}
+
+pub(crate) fn enter_session(window: &mut Window, cx: &mut App) {
+    if let Some(shell) = shell(window, cx)
+        && shell.read(cx).view != ShellView::Session
+    {
+        shell.update(cx, |s, cx| {
+            s.view = ShellView::Session;
+            cx.notify();
+        });
+    }
+}
+
+fn jump_waiting(window: &mut Window, cx: &mut App) {
+    let Some(shell) = shell(window, cx) else {
+        return;
+    };
+    let (view, waiting) = {
+        let s = shell.read(cx);
+        let (stale, fixes) = s.loaded_signals(cx);
+        (s.view, data::waiting_items(cx, &stale, &fixes))
+    };
+    let Some(first) = waiting.first() else {
+        Activity::global(cx).update(cx, |a, cx| a.say("Nothing waiting for you", false, cx));
+        return;
+    };
+    if view != ShellView::Overview {
+        show_overview(window, cx);
+    } else {
+        overview::open_waiting(first, window, cx);
+    }
+}
+
+fn open_review(window: &mut Window, cx: &mut App) {
+    let Some(shell) = shell(window, cx) else {
+        return;
+    };
+    let ready = {
+        let s = shell.read(cx);
+        let (stale, fixes) = s.loaded_signals(cx);
+        let waiting = data::waiting_items(cx, &stale, &fixes);
+        data::mission_cards(cx, &waiting).0
+    };
+    if let Some(card) = ready.first() {
+        sessions::select(&card.session_id, window, cx);
+        dock::open_doc(Doc::SessionOverview, true, window, cx);
+    } else {
+        show_overview(window, cx);
+        Activity::global(cx).update(cx, |a, cx| a.say("No missions ready to review", false, cx));
+    }
+}
+
+fn window_columns(window: &Window, cx: &App, minimum: Pixels) -> [Option<Pixels>; 3] {
+    shell(window, cx).map_or([None; 3], |shell| {
         shell.read(cx).columns(window, cx, minimum)
     })
 }
 
 pub(crate) fn explorer_fold_gain(window: &Window, cx: &App, minimum: Pixels) -> Option<Pixels> {
-    window_columns(window, cx, minimum)[Side::Explorer as usize]
+    window_columns(window, cx, minimum)[Side::Explorer as usize].map(|w| w + space::MD)
 }
 
 pub(crate) fn side_open(side: Side, window: &Window, cx: &App) -> bool {
@@ -161,7 +273,16 @@ pub(crate) fn side_open(side: Side, window: &Window, cx: &App) -> bool {
 }
 
 pub(crate) fn set_side(side: Side, open: bool, window: &mut Window, cx: &mut App) {
-    ui_state::set(side.key(window.viewport_size().width), open, cx);
+    let overview = shell(window, cx).is_some_and(|s| {
+        let s = s.read(cx);
+        let creating = sessions::provision::page(cx).is_some();
+        match side {
+            Side::Sessions => s.view == ShellView::Overview || creating,
+            Side::Right => s.view == ShellView::Overview,
+            Side::Explorer => false,
+        }
+    });
+    ui_state::set(side.key_for(window.viewport_size().width, overview), open, cx);
     if let Some(shell) = shell(window, cx) {
         let size = shell.read(cx).side_sizes[side as usize].clone();
         size.update(cx, |size, _| size.fit_to_room = open);
@@ -173,65 +294,22 @@ pub(crate) fn toggle_side(side: Side, window: &mut Window, cx: &mut App) {
     set_side(side, !side_open(side, window, cx), window, cx);
 }
 
-fn activity_rail(sessions_open: bool, explorer_folded: bool, cx: &App) -> impl IntoElement + use<> {
-    let sessions = ui::titled_action(
-        ui::icon_button("sessions.fold", Icon::PanelLeft.size(rail::ICON), cx),
-        if sessions_open {
-            "Hide sessions"
-        } else {
-            "Show sessions"
-        },
-        "panel.sessions",
-    )
-    .test_support()
-    .on_click(|_, w, cx| actions::dispatch(w, cx, "panel.sessions"));
-    let slots = [
-        Some(sessions.into_any_element()),
-        explorer_folded.then(|| explorer_fold_button(cx).into_any_element()),
-        Some(div().flex_1().into_any_element()),
-        Some(crate::sessions::archive_button(cx).into_any_element()),
-        Some(settings_button(cx).into_any_element()),
-    ];
-    div()
-        .id("shell.rail")
-        .test_support()
-        .w(rail::WIDTH)
-        .flex_none()
-        .flex()
-        .flex_col()
-        .items_center()
-        .py(rail::PAD)
-        .gap(rail::GAP)
-        .bg(theme(cx).window_bg)
-        .children(slots.into_iter().flatten())
-}
-
-fn explorer_fold_button(cx: &App) -> impl IntoElement + use<> {
-    let (icon, title, action) = match explorer_mode(cx) {
-        ExplorerMode::Files => (Icon::Folder, "Show files", Some("panel.project")),
-        ExplorerMode::Changes => (Icon::Changes, "Show changes", Some("panel.changes")),
-        ExplorerMode::Chats => (Icon::Chat, "Show chats", None),
-    };
-    let button = ui::icon_button("explorer.fold", icon.size(rail::ICON), cx);
-    if let Some(action) = action {
-        ui::titled_action(button, title, action)
-    } else {
-        ui::titled(button, title)
-    }
-    .test_support()
-    .on_click(|_, w, cx| toggle_side(Side::Explorer, w, cx))
-}
-
 pub struct Shell {
+    view: ShellView,
     workspaces: Vec<AnyView>,
     branches: Vec<AnyView>,
-    sessions: Entity<crate::sessions::List>,
     explorer: AnyView,
-    side_sizes: [Entity<Size>; 2],
+    side_sizes: [Entity<Size>; 3],
     center: Vec<AnyView>,
     search: Vec<AnyView>,
     right: Vec<AnyView>,
     overlays: Vec<AnyView>,
+    overlay_layer: Entity<ui::Overlay>,
+    overview_state: Entity<overview::OverviewState>,
+    plugins: (Option<String>, Interest<Vec<Plugin>>),
+    docs: HashMap<String, Interest<Docs>>,
+    rounds: HashMap<String, Interest<Rounds>>,
+    observed: HashMap<EntityId, Subscription>,
     status: Entity<StatusBar>,
     notices: Entity<Notices>,
     focus: FocusHandle,
@@ -248,15 +326,29 @@ impl Shell {
         window.focus(&focus, cx);
         dock::new_window(window, cx);
         let side_sizes = SIDES.map(|side| cx.new(|cx| side.load_size(cx)));
+        let overview_state = cx.new(|_| overview::OverviewState::default());
+        let overlay_layer = cx.new(ui::Overlay::new);
+        let ws_id = Workspace::get(cx).id().map(str::to_owned);
+        let plugins_interest = Interest::view(kernel::plugins::list(cx, ws_id.as_deref()), cx);
         window.on_window_should_close(cx, dock::confirm_window_close);
         let mut subscriptions = vec![
             // The app's chords need focus inside the shell's key context.
             cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx)),
             cx.observe(&workspace, |_, _, cx| cx.notify()),
-            cx.subscribe_in(&workspace, window, |_, w, e: &Event, window, cx| {
+            cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
+            cx.observe(&overview_state, |_, _, cx| cx.notify()),
+            chat::observe_open(cx),
+            proc::observe_runs(cx),
+            live::observe_runs(cx),
+            fixes::observe_runs(cx),
+            cx.subscribe_in(&workspace, window, |this, w, e: &Event, window, cx| {
                 if let (Event::Shown { keep }, Some(doc)) = (e, w.read(cx).shown().cloned()) {
+                    this.view = ShellView::Session;
                     dock::open_doc(doc, *keep, window, cx);
-                } else if matches!(e, Event::Switched | Event::SessionChanged) {
+                } else if matches!(e, Event::SessionChanged) {
+                    this.view = ShellView::Session;
+                    dock::restore(window, cx);
+                } else if matches!(e, Event::Switched) {
                     dock::restore(window, cx);
                 }
             }),
@@ -289,15 +381,21 @@ impl Shell {
         };
         let (center, right) = (bar(TopBar::Center), bar(TopBar::Right));
         Shell {
+            view: ShellView::Overview,
             workspaces: bar(TopBar::Workspace),
             branches: bar(TopBar::Branch),
             search: bar(TopBar::Search),
-            sessions: cx.new(crate::sessions::List::new),
             explorer: crate::files::explorer(window, cx),
             side_sizes,
             center,
             right,
             overlays: overlays.iter().map(|view| view(window, cx)).collect(),
+            overlay_layer,
+            overview_state,
+            plugins: (ws_id, plugins_interest),
+            docs: HashMap::new(),
+            rounds: HashMap::new(),
+            observed: HashMap::new(),
             status: cx.new(StatusBar::new),
             notices: cx.new(Notices::new),
             focus,
@@ -305,25 +403,163 @@ impl Shell {
         }
     }
 
-    fn columns(&self, window: &Window, cx: &App, minimum: Pixels) -> [Option<Pixels>; 2] {
-        let [list_size, files_size] = &self.side_sizes;
-        let width = window.viewport_size().width;
-        let prefers = |side: Side| ui_state::get(side.key(width), cx).unwrap_or(width >= px(1100.));
-        let creating = crate::sessions::provision::page(cx).is_some();
-        let room = width - rail::WIDTH - minimum - (GAP + px(1.)) * 2.;
-        let list = prefers(Side::Sessions)
-            .then_some(room)
-            .and_then(|room| Side::Sessions.open_width(list_size.read(cx), room));
-        let files = (!creating && prefers(Side::Explorer))
-            .then_some(room - list.unwrap_or_default())
-            .and_then(|room| Side::Explorer.open_width(files_size.read(cx), room));
-        [list, files]
+    fn sync_watchers(&mut self, cx: &mut Context<Self>) {
+        let ws = Workspace::get(cx).id().map(str::to_owned);
+        if self.plugins.0 != ws {
+            self.plugins = (
+                ws.clone(),
+                Interest::view(kernel::plugins::list(cx, ws.as_deref()), cx),
+            );
+        }
+        let repos = data::workspace_repos(cx);
+        let active_paths: HashSet<String> = repos.iter().map(|(p, ..)| p.clone()).collect();
+        self.docs.retain(|p, _| active_paths.contains(p));
+        self.rounds.retain(|p, _| active_paths.contains(p));
+        for path in active_paths {
+            self.docs
+                .entry(path.clone())
+                .or_insert_with(|| Interest::view(kernel::docs::get(cx, &path), cx));
+            self.rounds
+                .entry(path.clone())
+                .or_insert_with(|| Interest::view(council::rounds(cx, &path), cx));
+        }
+
+        let mut seen = HashSet::new();
+        for (_, _, c) in chat::open(cx) {
+            self.watch(&c, &mut seen, cx);
+        }
+        for s in session::all(cx) {
+            self.watch(&s, &mut seen, cx);
+        }
+        for p in proc::all(cx) {
+            self.watch(&p, &mut seen, cx);
+        }
+        for c in live::all(cx) {
+            self.watch(&c, &mut seen, cx);
+        }
+        for f in fixes::all(cx) {
+            self.watch(&f, &mut seen, cx);
+        }
+        self.observed.retain(|id, _| seen.contains(id));
     }
 
-    fn title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn watch<T: 'static>(
+        &mut self,
+        entity: &Entity<T>,
+        seen: &mut HashSet<EntityId>,
+        cx: &mut Context<Self>,
+    ) {
+        let id = entity.entity_id();
+        seen.insert(id);
+        self.observed
+            .entry(id)
+            .or_insert_with(|| cx.observe(entity, |_, _, cx| cx.notify()));
+    }
+
+    fn loaded_signals(&self, cx: &App) -> (Vec<data::StaleDoc>, Vec<data::ReadyFix>) {
+        let repos = data::workspace_repos(cx);
+        let ignored = &self.overview_state.read(cx).ignored_docs;
+        let stale = data::collect_stale_docs(&repos, &self.docs, ignored, cx);
+        let fixes = data::collect_ready_fixes(&repos, &self.rounds, cx);
+        (stale, fixes)
+    }
+
+    fn columns(&self, window: &Window, cx: &App, minimum: Pixels) -> [Option<Pixels>; 3] {
+        let [list_size, files_size, right_size] = &self.side_sizes;
+        let width = window.viewport_size().width;
+        let creating = sessions::provision::page(cx).is_some();
+        let overview = self.view == ShellView::Overview;
+        let wide = width >= rail::NARROW;
+
+        let prefers_left = ui_state::get(Side::Sessions.key_for(width, overview || creating), cx)
+            .unwrap_or((overview || creating) && wide);
+        let prefers_explorer = !overview
+            && !creating
+            && ui_state::get(Side::Explorer.key_for(width, false), cx).unwrap_or(wide);
+        let prefers_right = !creating
+            && ui_state::get(Side::Right.key_for(width, overview), cx)
+                .unwrap_or(overview && wide);
+
+        // Reserve outer padding, left gap and the center panel's 1px left+right border.
+        let left_room = width - minimum - space::MD * 3. - px(2.);
+        let list = prefers_left
+            .then_some(left_room)
+            .and_then(|room| Side::Sessions.open_width(list_size.read(cx), room));
+        let left_used = list.unwrap_or(rail::WIDTH);
+        let files = prefers_explorer
+            .then_some(left_room - left_used - space::MD)
+            .and_then(|room| Side::Explorer.open_width(files_size.read(cx), room));
+        let files_used = files.map_or(px(0.), |w| w + space::MD);
+        let right = prefers_right
+            .then_some(left_room - left_used - files_used - space::MD)
+            .and_then(|room| Side::Right.open_width(right_size.read(cx), room));
+        [list, files, right]
+    }
+
+    fn title_bar(&self, waiting_count: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
+        let host = data::remote_host(cx).map(|h| {
+            let dot = if h.connected {
+                Signal::Ready
+            } else {
+                Signal::Fail
+            };
+            div()
+                .id("title.host")
+                .test_support()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(space::SM)
+                .h(segment::HEIGHT)
+                .px(space::MD)
+                .rounded(radius::PILL)
+                .border_1()
+                .border_color(t.line)
+                .bg(t.panel_bg)
+                .font_family(mono(cx))
+                .text_size(text::LABEL)
+                .text_color(t.muted)
+                .child(ui::signal_dot(dot, cx))
+                .child(format!("{} · {}", h.name, h.transport))
+        });
+
+        let jump_chord = keymap::chord_for("needs.jump", cx);
+        let needs_label = if waiting_count > 0 {
+            format!("Needs you · {waiting_count}")
+        } else {
+            "Needs you".into()
+        };
+        let needs = ui::pressable("title.needs")
+            .test_support()
+            .role(Role::Button)
+            .aria_label(needs_label.clone())
+            .h(segment::HEIGHT)
+            .px(space::MD)
+            .gap(space::SM)
+            .rounded(radius::ITEM)
+            .text_size(text::SMALL)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(if waiting_count > 0 { t.fg } else { t.muted })
+            .hover(|s| s.bg(t.hover).text_color(t.fg))
+            .on_click(|_, w, cx| actions::dispatch(w, cx, "needs.jump"))
+            .when(waiting_count > 0, |b| b.child(ui::signal_dot(Signal::Wait, cx)))
+            .child(needs_label)
+            .when(!jump_chord.is_empty(), |b| b.child(ui::kbd(jump_chord, cx)));
+
+        let new_chord = keymap::chord_for("session.new", cx);
+        let new_mission = ui::primary_button("title.newMission", "New mission", cx)
+            .test_support()
+            .role(Role::Button)
+            .aria_label("New mission")
+            .h(segment::HEIGHT)
+            .px(space::LG)
+            .gap(space::SM)
+            .on_click(|_, w, cx| actions::dispatch(w, cx, "session.new"))
+            .when(!new_chord.is_empty(), |b| b.child(kbd_primary(new_chord, cx)));
+
         TitleBar::new()
-            .h(px(40.))
+            .h(rail::TITLEBAR)
             .pl_0()
             .bg(t.window_bg)
             .border_b_1()
@@ -335,55 +571,129 @@ impl Shell {
                     .min_w_0()
                     .h_full()
                     .items_center()
-                    .gap(px(6.))
-                    .px(px(8.))
-                    .when(MAC, |b| b.pl(px(80.)))
+                    .gap(space::SM)
+                    .px(space::LG)
+                    .when(MAC, |b| b.pl(rail::TITLEBAR_MAC_PL))
                     .child(
                         div()
                             .flex()
                             .items_center()
+                            .gap(space::SM)
                             .min_w_0()
-                            .w(px(if MAC { 156. } else { 234. }))
-                            .children(self.workspaces.iter().cloned()),
+                            .children(self.workspaces.iter().cloned())
+                            .children(host),
                     )
                     .children(self.branches.iter().cloned())
                     .children(self.center.iter().cloned())
                     .child(div().flex_1())
                     .children(self.search.iter().cloned())
                     .child(div().flex_1())
-                    .children(self.right.iter().cloned()),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(space::SM)
+                            .child(needs)
+                            .children(self.right.iter().cloned())
+                            .child(new_mission),
+                    ),
             )
     }
 }
 
-fn settings_button(cx: &App) -> impl IntoElement + use<> {
-    ui::titled_action(
-        ui::icon_button("rail.settings", Icon::Gear.size(rail::ICON), cx),
-        "Settings",
-        "app.settings",
-    )
-    .test_support()
-    .on_click(|_, window, cx| actions::dispatch(window, cx, "app.settings"))
+fn kbd_primary(chord: impl Into<SharedString>, cx: &App) -> gpui_kit::Div {
+    let t = theme(cx);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .px(space::XS)
+        .rounded(radius::KBD)
+        .border_1()
+        .border_color(t.primary_fg.opacity(0.28))
+        .bg(t.primary_fg.opacity(0.16))
+        .font_family(mono(cx))
+        .text_size(text::LABEL)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(t.primary_fg)
+        .child(chord.into())
 }
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dock = dock::area(window, cx);
-        let creating = crate::sessions::provision::page(cx).is_some();
-        let [list, files] = self.columns(window, cx, dock::minimum_width(cx));
-        let [list_size, files_size] = &self.side_sizes;
+        self.sync_watchers(cx);
+        let creating = sessions::provision::page(cx).is_some();
+        let [list, files, right_col] = self.columns(window, cx, dock::minimum_width(cx));
+        let [list_size, files_size, right_size] = &self.side_sizes;
         let t = theme(cx);
-        let explorer = |cx: &App| {
+        let (stale_docs, ready_fixes) = self.loaded_signals(cx);
+
+        // Avoid borrowing `Chat` entities when in Session view with both rails collapsed.
+        let need_full = self.view == ShellView::Overview || list.is_some() || right_col.is_some();
+        let (waiting, waiting_count, ready_cards, working_cards, ready_count, turns) = if need_full
+        {
+            let waiting = data::waiting_items(cx, &stale_docs, &ready_fixes);
+            let count = waiting.len();
+            let (ready, working) = data::mission_cards(cx, &waiting);
+            let ready_count = ready.len();
+            let turns = data::live_turns(cx);
+            (waiting, count, ready, working, ready_count, turns)
+        } else {
+            let count = data::waiting_count(cx, &stale_docs, &ready_fixes);
+            let ready_count = data::ready_count(cx);
+            (vec![], count, vec![], vec![], ready_count, vec![])
+        };
+
+        let slim_zone = list.is_none().then(|| {
+            div()
+                .flex_none()
+                .h_full()
+                .mr(space::MD)
+                .child(rails::slim_left(
+                    self.view,
+                    waiting_count,
+                    ready_count,
+                    !creating && files.is_none(),
+                    cx,
+                ))
+        });
+
+        let left_pane = Side::Sessions
+            .pane(list_size, list)
+            .when(list.is_some(), |pane| {
+                let plugins = self
+                    .plugins
+                    .1
+                    .loaded(cx)
+                    .and_then(|r| r.value.as_deref())
+                    .unwrap_or_default();
+                let quota = data::quota_rows(cx);
+                let chats_count = chat::tabs(cx).len();
+                pane.mr(space::MD).child(rails::full_left(
+                    rails::LeftData {
+                        view: self.view,
+                        waiting: &waiting,
+                        waiting_count,
+                        ready_count,
+                        chats_count,
+                        plugins,
+                        quota: &quota,
+                    },
+                    cx,
+                ))
+            });
+
+        let explorer = (!creating && self.view == ShellView::Session).then(|| {
             Side::Explorer
                 .pane(files_size, files)
                 .when(files.is_some(), |pane| {
-                    pane.child(
+                    pane.mr(space::MD).child(
                         div()
                             .id("session.explorer")
                             .test_support()
                             .size_full()
-                            .py(GAP)
-                            .pl(GAP)
                             .child(
                                 ui::panel(div(), cx)
                                     .size_full()
@@ -392,7 +702,32 @@ impl Render for Shell {
                             ),
                     )
                 })
+        });
+
+        let center_body: gpui_kit::AnyElement = if self.view == ShellView::Overview {
+            let center_w = window.viewport_size().width
+                - list.unwrap_or(rail::WIDTH)
+                - right_col.unwrap_or_default();
+            overview::render(
+                &waiting,
+                &ready_cards,
+                &working_cards,
+                turns.len(),
+                center_w >= rail::TWO_COL,
+                &self.overview_state,
+                cx,
+            )
+        } else {
+            let dock = dock::area(window, cx);
+            div().flex_1().min_h_0().min_w_0().child(dock).into_any_element()
         };
+
+        let right_zone = Side::Right
+            .pane(right_size, right_col)
+            .when(right_col.is_some(), |pane| {
+                pane.ml(space::MD).child(rails::right_rail(&turns, cx))
+            });
+
         div()
             .key_context(keymap::CONTEXT)
             .track_focus(&self.focus)
@@ -411,23 +746,16 @@ impl Render for Shell {
             .text_size(text::BODY)
             .line_height(relative(1.4))
             .font_weight(FontWeight::NORMAL)
-            .child(self.title_bar(cx))
+            .child(self.title_bar(waiting_count, cx))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(activity_rail(
-                        list.is_some(),
-                        !creating && files.is_none(),
-                        cx,
-                    ))
-                    .child(
-                        Side::Sessions
-                            .pane(list_size, list)
-                            .children(list.map(|_| self.sessions.clone())),
-                    )
-                    .when(!creating, |row| row.child(explorer(cx)))
+                    .p(space::MD)
+                    .children(slim_zone)
+                    .child(left_pane)
+                    .children(explorer)
                     .child(
                         div()
                             .id("shell.center")
@@ -437,12 +765,14 @@ impl Render for Shell {
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
-                            .map(|d| ui::panel(d, cx).m(GAP).overflow_hidden())
-                            .child(div().flex_1().min_h_0().min_w_0().child(dock))
+                            .map(|d| ui::panel(d, cx).overflow_hidden())
+                            .child(center_body)
                             .child(self.status.clone()),
-                    ),
+                    )
+                    .child(right_zone),
             )
             .children(self.overlays.iter().cloned())
+            .child(self.overlay_layer.clone())
             .child(self.notices.clone())
     }
 }

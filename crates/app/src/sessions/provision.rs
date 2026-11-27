@@ -78,7 +78,7 @@ pub(crate) fn page(cx: &App) -> Option<AnyView> {
     sheet.read(cx).page_mode().then(|| sheet.into())
 }
 
-pub(super) fn provisional(cx: &App) -> Option<String> {
+pub(crate) fn provisional(cx: &App) -> Option<String> {
     let sheet = sheet(cx)?;
     let s = sheet.read(cx);
     if s.page_mode() {
@@ -103,6 +103,7 @@ fn sheet(cx: &App) -> Option<Entity<Sheet>> {
 }
 
 pub fn new(window: &mut Window, cx: &mut App) {
+    crate::shell::enter_session(window, cx);
     if sheet(cx).is_some_and(|sheet| sheet.read(cx).new_form()) {
         return;
     }
@@ -296,7 +297,7 @@ pub fn resume(set: Workset, window: &mut Window, cx: &mut App) {
     }
 }
 
-pub(super) fn recover(set: Workset, window: &mut Window, cx: &mut App) {
+pub(crate) fn recover(set: Workset, window: &mut Window, cx: &mut App) {
     if let Some((ws, sheet)) = Workspace::get(cx).id().map(String::from).zip(sheet(cx)) {
         sheet.update(cx, |s, cx| {
             if !s.busy {

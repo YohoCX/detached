@@ -1402,6 +1402,9 @@ fn explorer_double_click_and_enter_keep_their_file_tabs(cx: &mut TestAppContext)
 fn open_tree(cx: &mut TestApp, repo: &str) {
     let repo = cx.sb.repo(repo);
     make_current(cx, &repo);
+    if cx.find("tree.files").is_none() {
+        cx.click("sessions.row.main");
+    }
     cx.click("tree.files");
     wait_until(cx, |cx| !tree(cx).is_empty());
 }
@@ -1591,6 +1594,7 @@ fn the_changes_switch_counts_only_the_current_sessions_changes(cx: &mut TestAppC
         let ws = &sb.state.get_settings().workspaces[0].id;
         id = sessions::adopt(&sb.state, ws, "Work", &trees).unwrap().id;
     });
+    app.click("sessions.row.main");
     assert_changes_count(&mut app, "3");
     app.workspace(|w, cx| w.switch_session(&id, cx));
     assert_changes_count(&mut app, "2");
@@ -1625,6 +1629,7 @@ fn checkout_aliases_count_once_in_the_changes_badge_and_overview(cx: &mut TestAp
         let alias = repo.join("../app").display().to_string();
         detached_core::api::add_folder(&sb.state, None, alias).unwrap();
     });
+    cx.click("sessions.row.main");
     cx.workspace(|w, _| {
         let repos = w.session_repos();
         assert_eq!(repos.len(), 2);
@@ -1898,6 +1903,7 @@ fn the_session_pane_opens_the_compare_tool(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
     let lib = cx.sb.repo("lib");
     make_current(cx, &lib);
+    cx.click("sessions.row.main");
     cx.click("pane.new");
     let item = (0usize..16)
         .map(|n| ("menu.item", n))
@@ -1918,6 +1924,7 @@ fn a_change_row_spans_the_explorer(cx: &mut TestAppContext) {
         let repo = repo(sb, "app");
         write(&repo, [("dirty.txt", "dirty\n")]);
     });
+    cx.click("sessions.row.main");
     cx.click("tree.changes");
     wait_until(cx, |cx| cx.find(("tree.change", 0usize)).is_some());
     let (rows, row) = (

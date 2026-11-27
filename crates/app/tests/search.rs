@@ -329,6 +329,7 @@ fn search_everywhere_lists_files_then_branches_then_actions_and_enter_on_a_branc
 fn find_action_runs_the_chosen_one_and_reopens_at_the_top(cx: &mut TestAppContext) {
     let (mut app, _) = open(cx);
     let cx = &mut app;
+    cx.click("sessions.row.main");
     cx.click("tree.changes");
     assert_eq!(cx.find("tree.changes").unwrap().checked(), Some(true));
     cx.press("secondary-shift-a");
