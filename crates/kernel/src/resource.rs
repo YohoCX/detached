@@ -126,6 +126,17 @@ pub fn find<T: Send + 'static>(cx: &App, key: &str) -> Option<Entity<Resource<T>
         .and_then(|entry| entry.entity.upgrade()?.downcast().ok())
 }
 
+pub fn find_named<T: Send + 'static>(
+    cx: &App,
+    scope: &ScopeId,
+    key: &str,
+) -> Option<Entity<Resource<T>>> {
+    cx.try_global::<Resources>()?
+        .0
+        .get(&(Some(scope.clone()), key.into()))
+        .and_then(|entry| entry.entity.upgrade()?.downcast().ok())
+}
+
 /// The resource under `key`, made by `make` the first time.
 pub fn get<T: Send + 'static>(
     cx: &mut App,
@@ -226,6 +237,7 @@ pub(crate) fn input(cx: &mut App, input: Input<'_>) {
                     Input::Scoped(id, _) => scope.as_ref() == Some(id),
                     Input::Reconnected(route) => scope.as_ref() == Some(route.id()),
                     Input::Activated => true,
+                    Input::Reset(On::MrRemote(_)) => scope.as_ref().is_none_or(ScopeId::is_local),
                     Input::On(_) | Input::Reset(_) => scope.is_none(),
                 })
                 .filter_map(|(_, entry)| Some((entry.entity.upgrade()?, entry.apply)))
@@ -357,7 +369,7 @@ impl<T: Send + 'static> Resource<T> {
                 if self
                     .on
                     .iter()
-                    .any(|on| matches!(on, On::Head(_)) && inputs.contains(on))
+                    .any(|on| matches!(on, On::Head(_) | On::MrRemote(_)) && inputs.contains(on))
                 {
                     (self.value, self.error, self.at) = (None, None, None);
                     cx.notify();

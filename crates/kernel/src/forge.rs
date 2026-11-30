@@ -2,16 +2,15 @@
 
 use std::time::Duration;
 
-use detached_core::api;
-use detached_core::error::Result;
-use detached_core::state::AppState;
-use detached_core::types::{ForgeHosts, MergeRequest, MrFilter, Pipeline, PipelineStatus};
+use detached_core::types::{ForgeHosts, MergeRequest, MrFilter, Pipeline, PipelineStatus, Project, Stage};
 use gpui::{App, Entity};
+use serde::{Deserialize, Serialize};
 
+use crate::calls::{ForgeRead, ForgeView, MrDetail, PipelineHosts, Scope};
 use crate::resource::{self, On, Policy, Resource};
+use crate::workspace::Workspace;
 
-/// A repo's MRs, or why they cannot load.
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Listed {
     Mrs(Vec<MergeRequest>),
     Setup(String),
@@ -40,80 +39,96 @@ pub fn active(s: &PipelineStatus) -> bool {
     matches!(s, PipelineStatus::Pending | PipelineStatus::Running)
 }
 
-/// `repo`'s MRs by `filter`.
-pub fn mrs(cx: &mut App, repo: &str, filter: MrFilter) -> Entity<Resource<Listed>> {
+pub fn mrs(cx: &mut App, scope: Scope, repo: &str, filter: MrFilter) -> Entity<Resource<Listed>> {
     let key = format!("mrs\0{repo}\0{filter:?}");
-    let remote = On::MrRemote(repo.into());
+    let on = vec![On::MrRemote(repo.into())];
     let repo = repo.to_string();
-    resource::get(cx, key, || {
-        Resource::new(MRS, move |cx| {
-            let (core, repo, filter) = (crate::core(cx).clone(), repo.clone(), filter.clone());
-            move || {
-                Ok(match setup_problem(&api::forge_hosts(&core, &repo)?) {
-                    Some(s) => Listed::Setup(s),
-                    None => Listed::Mrs(api::list_mrs(&core, &repo, filter)?),
-                })
-            }
+    resource::named(cx, scope, key, MRS, on, move |scope, cx| {
+        scope.forge_read(cx, repo.clone(), ForgeRead::Mrs(filter.clone()), |view| match view {
+            ForgeView::Mrs(list) => Some(list),
+            _ => None,
         })
-        .on(remote)
     })
 }
 
-/// The MR of `repo`'s branch; `branch` names the branch and its upstream, so each has its own.
 pub fn current_mr(
     cx: &mut App,
+    scope: Scope,
     repo: &str,
     branch: &str,
 ) -> Entity<Resource<Option<MergeRequest>>> {
     let key = format!("mr\0{repo}\0{branch}");
-    resource::get(cx, key, || {
-        from_core(MR, repo, api::current_mr)
-            .on(On::MrRemote(repo.into()))
-            .on(On::Fetched(repo.into()))
+    let on = vec![On::MrRemote(repo.into()), On::Fetched(repo.into())];
+    let repo = repo.to_string();
+    resource::named(cx, scope, key, MR, on, move |scope, cx| {
+        scope.forge_read(cx, repo.clone(), ForgeRead::CurrentMr, |view| match view {
+            ForgeView::CurrentMr(mr) => Some(mr),
+            _ => None,
+        })
     })
 }
 
-/// Already-created pipeline resource for `repo`, if any; never starts a network load.
-pub fn loaded_pipelines(cx: &App, repo: &str) -> Option<Entity<Resource<Vec<Pipeline>>>> {
-    resource::find(cx, &format!("pipelines\0{repo}\0None\0false"))
+pub fn mr(cx: &mut App, scope: Scope, repo: &str, number: u64) -> Entity<Resource<MrDetail>> {
+    let key = format!("mr-detail\0{repo}\0{number}");
+    let on = vec![On::MrRemote(repo.into())];
+    let repo = repo.to_string();
+    let policy = Policy { fresh_for: None, poll: None };
+    resource::named_for_view(cx, scope, key, policy, on, move |scope, cx| {
+        scope.forge_read(cx, repo.clone(), ForgeRead::Mr(number), |view| match view {
+            ForgeView::Mr(detail) => Some(detail),
+            _ => None,
+        })
+    })
 }
 
-/// `repo`'s pipelines, every branch's with `all`, or MR `mr`'s; a moved head reloads them.
+pub fn loaded_pipelines(cx: &App, repo: &str) -> Option<Entity<Resource<Vec<Pipeline>>>> {
+    resource::find_named(cx, Workspace::get(cx).scope().id(), &format!("pipelines\0{repo}\0None\0false"))
+}
+
 pub fn pipelines(
     cx: &mut App,
+    scope: Scope,
     repo: &str,
     mr: Option<u64>,
     all: bool,
 ) -> Entity<Resource<Vec<Pipeline>>> {
     let all = mr.is_none() && all;
     let key = format!("pipelines\0{repo}\0{mr:?}\0{all}");
-    let r = repo.to_string();
-    resource::get(cx, key, || {
-        let load = move |cx: &App| {
-            let (core, repo) = (crate::core(cx).clone(), r.clone());
-            move || match mr {
-                Some(n) => api::mr_pipelines(&core, &repo, n),
-                None => api::list_pipelines(&core, &repo, all),
-            }
-        };
-        let list = Resource::new(PIPELINES, load).on(On::Head(repo.into()));
-        if mr.is_some() {
-            list.on(On::MrRemote(repo.into()))
-        } else {
-            list
-        }
+    let on = vec![On::Head(repo.into()), On::MrRemote(repo.into())];
+    let repo = repo.to_string();
+    resource::named(cx, scope, key, PIPELINES, on, move |scope, cx| {
+        scope.forge_read(cx, repo.clone(), ForgeRead::Pipelines { mr, all }, |view| match view {
+            ForgeView::Pipelines(list) => Some(list),
+            _ => None,
+        })
     })
 }
 
-fn from_core<T: Send + 'static>(
-    policy: Policy<T>,
-    repo: &str,
-    f: fn(&AppState, &str) -> Result<T>,
-) -> Resource<T> {
+pub fn pipeline_hosts(cx: &mut App, scope: Scope, repo: &str) -> Entity<Resource<PipelineHosts>> {
+    let key = format!("pipeline-hosts\0{repo}");
+    let on = vec![On::MrRemote(repo.into())];
     let repo = repo.to_string();
-    Resource::new(policy, move |cx| {
-        let (core, repo) = (crate::core(cx).clone(), repo.clone());
-        move || f(&core, &repo)
+    let policy = Policy { fresh_for: Some(FRESH), poll: None };
+    resource::named_for_view(cx, scope, key, policy, on, move |scope, cx| {
+        scope.forge_read(cx, repo.clone(), ForgeRead::PipelineHosts, |view| match view {
+            ForgeView::PipelineHosts(hosts) => Some(hosts),
+            _ => None,
+        })
+    })
+}
+
+pub fn jobs(
+    cx: &mut App,
+    scope: Scope,
+    repo: &str,
+    project: &Project,
+    pipeline: u64,
+) -> Entity<Resource<Vec<Stage>>> {
+    let key = format!("pipeline-jobs\0{repo}\0{}\0{}\0{pipeline}", project.host, project.path);
+    let (repo, project) = (repo.to_string(), project.clone());
+    let policy = Policy { fresh_for: None, poll: None };
+    resource::named_for_view(cx, scope, key, policy, vec![], move |scope, cx| {
+        scope.pipeline_jobs(cx, repo.clone(), project.clone(), pipeline)
     })
 }
 
@@ -143,13 +158,17 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    use detached_core::api;
     use detached_core::git::testutil::Sandbox;
-    use detached_core::types::{AccountInput, HostAccount, Provider};
-    use detached_forge_fake::{Forge, Kind, Mr, MrState, Project, Seed};
+    use detached_core::types::{AccountInput, HostAccount, MrAction, Provider};
+    use detached_forge_fake::{
+        Forge, Job, Kind, Mr, MrState, Pipeline as FakePipeline, Project, Seed, Status,
+    };
     use gpui::TestAppContext;
     use serde_json::json;
 
     use super::*;
+    use crate::remote::{LinkState, Remote};
     use crate::resource::Interest;
     use crate::workspace::Workspace;
     use crate::{invalidate, wait_until};
@@ -256,7 +275,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn mrs_load_without_a_view_and_a_fetch_refreshes_the_branch_mr(cx: &mut TestAppContext) {
+    fn forge_reads_match_on_loopback_and_fetch_refreshes_the_branch_mr(cx: &mut TestAppContext) {
         let sb = Sandbox::new();
         let forge = Forge::start().unwrap();
         let repo = sb.path("repos/app");
@@ -284,7 +303,7 @@ mod tests {
             source_branch: "feature".into(),
             target_branch: "main".into(),
             base_sha: sha.clone(),
-            head_sha: sha,
+            head_sha: sha.clone(),
             source: None,
         };
         let mut seed = Seed {
@@ -294,7 +313,20 @@ mod tests {
                 path: "group/app".into(),
                 default_branch: "main".into(),
                 mrs: vec![mr],
-                pipelines: vec![],
+                pipelines: vec![FakePipeline {
+                    id: 20,
+                    r#ref: "feature".into(),
+                    sha,
+                    status: Status::Success,
+                    jobs: vec![Job {
+                        id: 21,
+                        name: "build".into(),
+                        stage: "test".into(),
+                        status: Status::Running,
+                        log: "one λ\n".into(),
+                    }],
+                    source: None,
+                }],
                 issues: vec![],
                 git: None,
             }],
@@ -309,6 +341,9 @@ mod tests {
             token: Some("gitlab-token".into()),
         };
         api::save_account(&sb.state, account).unwrap();
+        let path = repo.to_str().unwrap();
+        api::mr_action(&sb.state, path, 1, &MrAction::Comment { body: "Review note".into() })
+            .unwrap();
         let Sandbox { dir: _dir, state } = sb;
         let folder = repo.parent().unwrap().display().to_string();
         state.add_folder(None, folder).unwrap();
@@ -316,7 +351,8 @@ mod tests {
         wait_until(cx, |cx| Workspace::get(cx).current().is_some());
         let mrs = cx.update(|cx| {
             let current = Workspace::get(cx).current().unwrap().to_string();
-            Interest::new(super::mrs(cx, &current, MrFilter::Open), cx)
+            let scope = Workspace::get(cx).scope().clone();
+            Interest::new(super::mrs(cx, scope, &current, MrFilter::Open), cx)
         });
         settle(cx, &mrs);
         cx.read(|cx| match &mrs.read(cx).value {
@@ -324,13 +360,61 @@ mod tests {
             Some(Listed::Setup(s)) => panic!("{s}"),
             None => panic!("{:?}", mrs.read(cx).error),
         });
-        let path = repo.to_str().unwrap();
-        let chip = cx.update(|cx| Interest::new(current_mr(cx, path, "feature"), cx));
+        let chip = cx.update(|cx| {
+            let scope = Workspace::get(cx).scope().clone();
+            Interest::new(current_mr(cx, scope, path, "feature"), cx)
+        });
         settle(cx, &chip);
         assert_eq!(
             cx.read(|cx| chip.read(cx).value.as_ref()?.as_ref().map(|mr| mr.number)),
             Some(1)
         );
+        let mut client = cx.new_app();
+        let _client = crate::boot(&mut client);
+        let local = cx.read(|cx| Workspace::get(cx).scope().clone());
+        let remote = cx.read(|host| {
+            client.update(|cx| {
+                Remote::loopback("home".into(), local.id().workspace.clone(), host, cx)
+            })
+        });
+        wait_until(&mut client, |cx| remote.read(cx).state() == &LinkState::Online);
+        let scope = client.read(|cx| remote.read(cx).scope().clone());
+        let read = |cx: &mut TestAppContext, scope: &Scope, cursor| {
+            let (list, detail, pipes) = cx.update(|cx| (
+                Interest::new(super::mrs(cx, scope.clone(), path, MrFilter::Open), cx),
+                Interest::new(super::mr(cx, scope.clone(), path, 1), cx),
+                Interest::new(super::pipelines(cx, scope.clone(), path, Some(1), false), cx),
+            ));
+            settle(cx, &list);
+            settle(cx, &detail);
+            settle(cx, &pipes);
+            let (list, mr, threads, pipeline) = cx.read(|cx| {
+                let detail = detail.read(cx).value.as_ref().unwrap();
+                (
+                    list.read(cx).value.clone().unwrap(),
+                    detail.mr.clone(),
+                    detail.threads.clone(),
+                    pipes.read(cx).value.as_ref().unwrap()[0].clone(),
+                )
+            });
+            let jobs = cx.update(|cx| {
+                Interest::new(super::jobs(cx, scope.clone(), path, &pipeline.project, pipeline.id), cx)
+            });
+            settle(cx, &jobs);
+            let stages = cx.read(|cx| jobs.read(cx).value.clone().unwrap());
+            let log = cx.read(|cx| scope.job_log(cx, path.into(), pipeline.project.clone(), 21, cursor));
+            let chunk = cx.foreground_executor().block_test(log).unwrap();
+            (list, mr, threads, pipeline, stages, chunk)
+        };
+        let home = read(cx, &local, 0);
+        let mirror = read(&mut client, &scope, 0);
+        assert_eq!(home, mirror);
+        assert_eq!(home.2[0].notes[0].body, "Review note");
+        assert_eq!((home.5.text.as_str(), home.5.next, home.5.complete), ("one λ\n", 7, false));
+        forge.append(Kind::Gitlab, "group/app", 21, "two\n", Some(Status::Success));
+        let next = read(&mut client, &scope, mirror.5.next).5;
+        assert_eq!((next.text.as_str(), next.next, next.complete), ("two\n", 11, true));
+
         seed.projects[0].mrs.clear();
         forge.reset(seed);
         cx.update(|cx| {

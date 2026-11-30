@@ -531,13 +531,14 @@ impl Forge for GitLab {
             .map(drop)
     }
 
-    fn job_log(&self, p: &Project, id: u64, offset: u64) -> Result<JobLogChunk> {
+    fn job_log(&self, p: &Project, id: u64, offset: u64, limit: usize) -> Result<JobLogChunk> {
         let st = s(&self.api.get(&format!("{}/jobs/{id}", pr(p)))?["status"]);
         let log = self.api.log(&format!("{}/jobs/{id}/trace", pr(p)))?;
         Ok(chunk(
             &log,
             offset,
             !ACTIVE.contains(&st.as_str()) && st != "canceling",
+            limit,
         ))
     }
 

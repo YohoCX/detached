@@ -156,7 +156,10 @@ impl DocKind for JobDocs {
     /// A job with a new name.
     fn same(&self, a: &Doc, b: &Doc) -> bool {
         match (a, b) {
-            (Doc::Job { repo, id, .. }, Doc::Job { repo: r, id: i, .. }) => (repo, id) == (r, i),
+            (
+                Doc::Job { repo, project, id, .. },
+                Doc::Job { repo: r, project: p, id: i, .. },
+            ) => (repo, project, id) == (r, p, i),
             _ => a == b,
         }
     }

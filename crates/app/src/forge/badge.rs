@@ -10,6 +10,7 @@ use super::{color, glyph, name, pipelines::Session};
 use crate::actions::{self, Group, Registration};
 use crate::dock;
 use crate::ui::{self, radius, space, theme};
+use kernel::calls::ScopeId;
 use kernel::forge;
 use kernel::repo::Repo;
 use kernel::resource::Interest;
@@ -17,6 +18,7 @@ use kernel::workspace::Workspace;
 
 /// The current branch's latest pipeline; a click opens Pipelines. It also runs `pipeline.run`.
 pub struct PipelineBadge {
+    scope: ScopeId,
     repo: Option<String>,
     latest: Option<Interest<Vec<Pipeline>>>,
     _run: Registration,
@@ -31,6 +33,9 @@ impl PipelineBadge {
             "Run Pipeline…",
             Group::Vcs,
             |window, cx| {
+                if !Workspace::get(cx).scope().id().is_local() {
+                    return;
+                }
                 cx.default_global::<Session>().run = true;
                 dock::open("pipelines", window, cx);
             },
@@ -40,6 +45,7 @@ impl PipelineBadge {
             cx.notify();
         })];
         let mut this = PipelineBadge {
+            scope: Workspace::get(cx).scope().id().clone(),
             repo: None,
             latest: None,
             _run: run,
@@ -50,6 +56,7 @@ impl PipelineBadge {
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
+        let scope = Workspace::get(cx).scope().clone();
         let repo = Workspace::get(cx)
             .session_current()
             .filter(|r| {
@@ -58,12 +65,12 @@ impl PipelineBadge {
                     .is_some_and(|st| st.upstream.is_some())
             })
             .map(String::from);
-        if repo != self.repo {
+        if scope.id() != &self.scope || repo != self.repo {
+            self.scope = scope.id().clone();
             self.repo = repo;
-            self.latest = self
-                .repo
-                .as_ref()
-                .map(|repo| Interest::shared_view(forge::pipelines(cx, repo, None, false), cx));
+            self.latest = self.repo.as_ref().map(|repo| {
+                Interest::shared_view(forge::pipelines(cx, scope, repo, None, false), cx)
+            });
         }
     }
 }

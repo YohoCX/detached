@@ -1,7 +1,6 @@
 use std::ops::Range;
 use std::time::Duration;
 
-use detached_core::api;
 use detached_core::types::{Job, JobLogChunk, Project, Step};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -11,19 +10,23 @@ use gpui_kit::{
 };
 
 use super::ansi::{Color, LogParser, Span, visible};
-use super::pipelines::{Seen, job_key, status};
-use super::{core, glyph, labeled, note};
+use super::pipelines::status;
+use super::{glyph, labeled, note};
 use crate::ui::theme::{Theme, mono};
 use crate::ui::{self, Icon, text, theme};
-use kernel::blocking;
+use kernel::calls::Scope;
 use kernel::doc::Doc;
+use kernel::forge;
+use kernel::workspace::Workspace;
 
 const MB: usize = 1 << 20;
 
 /// A job's log, followed while the job runs.
 pub struct JobLog {
+    scope: Scope,
     repo: String,
     project: Project,
+    pipeline: Option<u64>,
     id: u64,
     name: String,
     parser: LogParser,
@@ -49,6 +52,7 @@ impl JobLog {
         let Doc::Job {
             repo,
             project,
+            pipeline,
             id,
             name,
         } = doc
@@ -56,8 +60,10 @@ impl JobLog {
             unreachable!("the shell's pages are MRs and job logs")
         };
         let mut this = JobLog {
+            scope: Workspace::get(cx).scope().clone(),
             repo,
             project,
+            pipeline,
             id,
             name,
             parser: LogParser::default(),
@@ -77,35 +83,62 @@ impl JobLog {
     }
 
     pub(super) fn start(&mut self, cx: &mut Context<Self>) {
-        let key = job_key(&self.project, self.id);
-        let known = cx.try_global::<Seen>().and_then(|s| s.0.get(&key).cloned());
         (self.parser, self.rows, self.widest) = (LogParser::default(), vec![], 0);
         (self.following, self.cut, self.error) = (true, false, None);
         (self.scroll, self.stick, self.offset) = (UniformListScrollHandle::new(), true, px(0.));
-        self.job = known.as_ref().map(|k| k.0.clone());
-        let pipeline = known.map(|k| k.1);
-        let (core, repo, project, id) =
-            (core(cx), self.repo.clone(), self.project.clone(), self.id);
+        let (scope, repo, project, id) = (
+            self.scope.clone(),
+            self.repo.clone(),
+            self.project.clone(),
+            self.id,
+        );
+        let pipeline = self.pipeline;
+        self.job = pipeline.and_then(|pipeline| {
+            let jobs = forge::jobs(cx, scope.clone(), &repo, &project, pipeline);
+            jobs.read(cx)
+                .value
+                .as_ref()?
+                .iter()
+                .flat_map(|stage| &stage.jobs)
+                .find(|job| job.id == id)
+                .cloned()
+        });
         cx.notify();
         self._fetch = cx.spawn(async move |this, cx| {
             let (mut offset, mut raw) = (0, String::new());
             loop {
-                let (c, r, p) = (core.clone(), repo.clone(), project.clone());
-                let log = move || api::job_log(&c, &r, &p, id, offset);
-                let chunk = match cx.update(|cx| blocking::run(cx, log)).await {
+                if !scope.is_connected() {
+                    cx.background_executor().timer(Duration::from_secs(3)).await;
+                    continue;
+                }
+                let log = cx.update(|cx| {
+                    scope.job_log(cx, repo.clone(), project.clone(), id, offset)
+                });
+                let chunk = match log.await {
                     Ok(chunk) => chunk,
                     Err(e) => {
-                        let fail = |this: &mut Self, cx: &mut Context<Self>| {
-                            (this.error, this.following) = (Some(e.to_string()), false);
-                            cx.notify();
-                        };
-                        this.update(cx, fail).ok();
-                        return;
+                        if scope.is_connected() {
+                            this.update(cx, |this, cx| {
+                                (this.error, this.following) = (Some(e.to_string()), false);
+                                cx.notify();
+                            })
+                            .ok();
+                        }
+                        if scope.id().is_local() {
+                            return;
+                        }
+                        cx.background_executor().timer(Duration::from_secs(3)).await;
+                        continue;
                     }
                 };
                 offset = chunk.next;
                 raw += &chunk.text;
                 let cut = offset > 20 * MB as u64;
+                if cut && chunk.more {
+                    let from = raw.ceil_char_boundary(raw.len().saturating_sub(MB));
+                    raw.drain(..from);
+                    continue;
+                }
                 let Ok(live) = this.update(cx, |this, cx| {
                     this.parse(&chunk, cut.then_some(raw.as_str()), cx)
                 }) else {
@@ -114,10 +147,14 @@ impl JobLog {
                 if cut {
                     return;
                 }
+                if chunk.more {
+                    continue;
+                }
                 if let Some(pipeline) = pipeline.filter(|_| !live || chunk.complete) {
-                    let (c, r, p) = (core.clone(), repo.clone(), project.clone());
-                    let jobs = move || api::pipeline_jobs(&c, &r, &p, pipeline);
-                    let stages = cx.update(|cx| blocking::run(cx, jobs)).await;
+                    let jobs = cx.update(|cx| {
+                        scope.pipeline_jobs(cx, repo.clone(), project.clone(), pipeline)
+                    });
+                    let stages = jobs.await;
                     let mut jobs = stages.into_iter().flatten().flat_map(|s| s.jobs);
                     if let Some(j) = jobs.find(|j| j.id == id) {
                         let set = |this: &mut Self, cx: &mut Context<Self>| {
@@ -144,8 +181,9 @@ impl JobLog {
         });
     }
 
-    /// Parses a chunk, or past 20 MB only the last ~1 MB of `raw`; says whether the log is live.
+    // Past the display limit, keep only the final complete lines.
     fn parse(&mut self, chunk: &JobLogChunk, raw: Option<&str>, cx: &mut Context<Self>) -> bool {
+        self.error = None;
         if let Some(raw) = raw {
             let from = raw.len().saturating_sub(MB);
             let line = raw.as_bytes()[from..].iter().position(|&b| b == b'\n');
@@ -157,7 +195,7 @@ impl JobLog {
             self.parser.push(&chunk.text, chunk.complete);
             self.following = !chunk.complete;
         }
-        if raw.is_some() || !chunk.text.is_empty() {
+        if raw.is_some() || !chunk.text.is_empty() || chunk.complete {
             self.show();
         }
         cx.notify();
@@ -317,7 +355,7 @@ impl Render for JobLog {
         }
         let t = theme(cx);
         let github = self.job.as_ref().filter(|j| self.following && !j.live_log);
-        let body = if let Some(e) = &self.error {
+        let body = if let Some(e) = self.error.as_ref().filter(|_| self.rows.is_empty()) {
             note("job.error", e.clone(), t.error)
         } else if let Some(j) = github {
             self.steps(&j.steps, cx)
@@ -336,6 +374,12 @@ impl Render for JobLog {
             .flex_col()
             .size_full()
             .child(self.header(cx))
+            .children(
+                self.error
+                    .as_ref()
+                    .filter(|_| !self.rows.is_empty())
+                    .map(|e| note("job.error", e.clone(), t.error)),
+            )
             .child(body)
     }
 }

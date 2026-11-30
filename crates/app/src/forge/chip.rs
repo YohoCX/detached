@@ -16,6 +16,7 @@ use crate::actions::{self, Group, Registration};
 use crate::ui::{self, Icon, text, theme};
 use kernel::activity::Activity;
 use kernel::blocking;
+use kernel::calls::ScopeId;
 use kernel::forge::{self, setup_problem};
 use kernel::repo::Repo;
 use kernel::resource::Interest;
@@ -34,6 +35,7 @@ struct Form {
 
 /// The Create Merge Request form and its action.
 pub struct MrChip {
+    scope: ScopeId,
     repo: Option<String>,
     /// None without a branch with an upstream.
     key: Option<String>,
@@ -61,6 +63,7 @@ impl MrChip {
         );
         let subscriptions = vec![Workspace::observe(cx, |this, cx| this.sync(cx))];
         let mut this = MrChip {
+            scope: Workspace::get(cx).scope().id().clone(),
             repo: None,
             key: None,
             mr: None,
@@ -74,19 +77,21 @@ impl MrChip {
 
     /// A new key reloads and drops the form.
     fn sync(&mut self, cx: &mut Context<Self>) {
+        let scope = Workspace::get(cx).scope().clone();
         let repo = Workspace::get(cx).current().map(String::from);
         let key = repo.as_deref().and_then(|r| {
             let st = Repo::get(cx, r)?.status()?;
             let (branch, upstream) = (st.branch.as_ref()?, st.upstream.as_ref()?);
             Some(format!("{branch}\0{upstream}"))
         });
-        if (&repo, &key) != (&self.repo, &self.key) {
+        if scope.id() != &self.scope || (&repo, &key) != (&self.repo, &self.key) {
+            self.scope = scope.id().clone();
             (self.repo, self.key, self.form) = (repo, key, None);
             self.mr = self
                 .repo
                 .as_ref()
                 .zip(self.key.as_ref())
-                .map(|(repo, key)| Interest::view(forge::current_mr(cx, repo, key), cx));
+                .map(|(repo, key)| Interest::view(forge::current_mr(cx, scope, repo, key), cx));
             cx.notify();
         }
     }
@@ -97,15 +102,18 @@ impl MrChip {
     }
 
     fn open_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let (Some(repo), Some(Some(mr))) = (self.repo.clone(), self.mr(cx)) {
+            return show_mr(cx, window, repo, mr.number);
+        }
+        if !self.scope.is_local() {
+            return;
+        }
         let (Some(repo), Some(_)) = (self.repo.clone(), &self.key) else {
             let text = "Create Merge Request needs a branch with an upstream";
             return Activity::global(cx).update(cx, |a, cx| a.say(text, false, cx));
         };
-        if let Some(Some(m)) = self.mr(cx) {
-            return show_mr(cx, window, repo, m.number);
-        }
         let (core, r) = (core(cx), repo.clone());
-        // A repo off any forge gets a hint, not an error.
+        let scope = self.scope.clone();
         let new = blocking::run(cx, move || {
             match setup_problem(&api::forge_hosts(&core, &r)?) {
                 Some(s) => Ok(Err(s)),
@@ -114,15 +122,22 @@ impl MrChip {
         });
         cx.spawn_in(window, async move |this, cx| {
             let new = new.await;
-            this.update_in(cx, |this, window, cx| match new {
-                // Not the key: new_mr reads the branch on disk, which the status may catch up with later.
-                Ok(Ok(new)) if this.repo.as_ref() == Some(&repo) => {
-                    this.form = Some(Form::new(new, window, cx));
-                    cx.notify();
+            this.update_in(cx, |this, window, cx| {
+                if this.scope != scope || this.repo.as_ref() != Some(&repo) {
+                    return;
                 }
-                Ok(Ok(_)) => {}
-                Ok(Err(hint)) => Activity::global(cx).update(cx, |a, cx| a.say(hint, false, cx)),
-                Err(e) => Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx)),
+                match new {
+                    Ok(Ok(new)) => {
+                        this.form = Some(Form::new(new, window, cx));
+                        cx.notify();
+                    }
+                    Ok(Err(hint)) => {
+                        Activity::global(cx).update(cx, |a, cx| a.say(hint, false, cx))
+                    }
+                    Err(e) => {
+                        Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx))
+                    }
+                }
             })
             .ok();
         })
@@ -135,6 +150,9 @@ impl MrChip {
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.scope.is_local() {
+            return;
+        }
         let (Some(repo), Some(f)) = (self.repo.clone(), self.form.as_mut()) else {
             return;
         };
@@ -148,10 +166,14 @@ impl MrChip {
         (f.busy, f.error) = (true, None);
         cx.notify();
         let (core, r) = (core(cx), repo.clone());
+        let scope = self.scope.clone();
         let done = blocking::run(cx, move || api::create_mr(&core, &r, &input));
         cx.spawn_in(window, async move |this, cx| {
             let done = done.await;
             this.update_in(cx, |this, window, cx| {
+                if this.scope != scope || this.repo.as_ref() != Some(&repo) {
+                    return;
+                }
                 match done {
                     Ok(m) => {
                         this.form = None;

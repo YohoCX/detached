@@ -103,6 +103,15 @@ impl DiffView {
     }
 
     pub fn new(doc: DiffDoc, options: DiffOptions, cx: &mut Context<Self>) -> Self {
+        Self::in_scope(Workspace::get(cx).scope().clone(), doc, options, cx)
+    }
+
+    pub(crate) fn in_scope(
+        scope: Scope,
+        doc: DiffDoc,
+        options: DiffOptions,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let split = options
             .side_by_side
             .unwrap_or_else(|| ui_state::get("viewer.sideBySide", cx).unwrap_or(true));
@@ -127,7 +136,6 @@ impl DiffView {
             actions::register(cx, "diff.prev", "Previous Change", Group::Diff, step(false)),
             actions::register(cx, "editor.gotoLine", "Go to Line", Group::Navigate, goto),
         ];
-        let scope = Workspace::get(cx).scope().clone();
         let mut view = DiffView {
             doc,
             scope,

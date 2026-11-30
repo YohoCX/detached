@@ -22,6 +22,8 @@ pub enum DocRef {
     Job {
         repo: String,
         project: Project,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pipeline: Option<u64>,
         id: u64,
         name: String,
     },
@@ -60,6 +62,8 @@ pub enum Doc {
     Job {
         repo: String,
         project: Project,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pipeline: Option<u64>,
         id: u64,
         name: String,
     },
@@ -176,11 +180,13 @@ impl From<Location> for Doc {
             Some(DocRef::Job {
                 repo,
                 project,
+                pipeline,
                 id,
                 name,
             }) => Doc::Job {
                 repo,
                 project,
+                pipeline,
                 id,
                 name,
             },

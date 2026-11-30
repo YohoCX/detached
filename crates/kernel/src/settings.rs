@@ -10,7 +10,6 @@ use gpui::{App, AppContext, Entity, Global};
 use crate::activity::{Activity, Level, Notice};
 use crate::blocking;
 use crate::calls::{Machine, ScopeId};
-use crate::resource::{self, Input, On};
 use crate::workspace::Workspace;
 
 pub struct Settings {
@@ -209,7 +208,7 @@ pub(crate) fn refresh(cx: &mut App) {
                 cx.notify();
             });
             for repo in remotes {
-                resource::input(cx, Input::Reset(On::MrRemote(repo)));
+                crate::invalidate::mr_remote(cx, repo);
             }
             refresh(cx);
         })

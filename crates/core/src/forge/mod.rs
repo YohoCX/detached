@@ -87,7 +87,7 @@ pub trait Forge: Sync {
     fn jobs(&self, p: &Project, id: u64) -> Result<Vec<Stage>>;
     fn pipeline_action(&self, p: &Project, id: u64, a: PipelineAction) -> Result<()>;
     fn job_action(&self, p: &Project, id: u64, a: JobAction) -> Result<()>;
-    fn job_log(&self, p: &Project, id: u64, offset: u64) -> Result<JobLogChunk>;
+    fn job_log(&self, p: &Project, id: u64, offset: u64, limit: usize) -> Result<JobLogChunk>;
     fn workflows(&self, p: &Project) -> Result<Vec<Workflow>>;
     fn run(&self, input: &RunPipeline) -> Result<Pipeline>;
 }
@@ -417,7 +417,18 @@ pub fn job_log(
     id: u64,
     offset: u64,
 ) -> Result<JobLogChunk> {
-    forge_for(state, repo, project)?.job_log(project, id, offset)
+    job_log_page(state, repo, project, id, offset, usize::MAX)
+}
+
+pub fn job_log_page(
+    state: &AppState,
+    repo: &Path,
+    project: &Project,
+    id: u64,
+    offset: u64,
+    limit: usize,
+) -> Result<JobLogChunk> {
+    forge_for(state, repo, project)?.job_log(project, id, offset, limit)
 }
 
 pub fn workflows(state: &AppState, repo: &Path, project: &Project) -> Result<Vec<Workflow>> {
@@ -506,15 +517,26 @@ fn each<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> Result<R> + Sync) -> Re
 }
 
 /// The log from `offset`. A running log may end inside a UTF-8 sequence, which the next call reads.
-fn chunk(log: &[u8], offset: u64, complete: bool) -> JobLogChunk {
+fn chunk(log: &[u8], offset: u64, complete: bool, limit: usize) -> JobLogChunk {
     let rest = log.get(offset as usize..).unwrap_or_default();
-    let n = match std::str::from_utf8(rest) {
-        Err(e) if e.error_len().is_none() && !complete => e.valid_up_to(),
-        _ => rest.len(),
-    };
+    let mut n = rest.len().min(limit);
+    let more = n < rest.len();
+    if more {
+        let from = n.saturating_sub(3);
+        if let Some(i) = (from..=n).rev().find(|&i| rest[i] & 0xc0 != 0x80) {
+            n = i;
+        }
+    }
+    if !complete
+        && let Some(last) = rest[..n].utf8_chunks().last()
+        && std::str::from_utf8(last.invalid()).is_err_and(|e| e.error_len().is_none())
+    {
+        n -= last.invalid().len();
+    }
     JobLogChunk {
         text: String::from_utf8_lossy(&rest[..n]).into(),
         next: offset + n as u64,
-        complete,
+        complete: complete && !more,
+        more,
     }
 }

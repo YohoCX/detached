@@ -22,12 +22,14 @@ use crate::remote::{self, Connection, Gate, Ticket, Version, within};
 use crate::workspace::Workspace;
 
 mod files;
+mod forge;
 mod git;
 mod history;
 mod repos;
 pub use detached_core::git::diff::TextWrite;
 pub use detached_core::types::Folders;
 pub use files::{FileData, FileRead, FileSettingsEdit, FileSource, OpenedFile};
+pub use forge::{ForgeRead, ForgeView, MrComparison, MrDetail, PipelineHosts};
 pub use git::{SyncOp, WorktreeEdit, WorktreeRecipe};
 pub use history::{CommitComparison, CommitView, EMPTY_TREE, FindMatch};
 pub use repos::{BranchEdit, BranchResult, WorkspaceEdit};
@@ -86,6 +88,7 @@ pub enum Call {
         paths: Vec<PathBuf>,
         places: Vec<(String, String)>,
     },
+    Forge { repo: String, read: ForgeRead },
     SessionsForMr { number: u64 },
     Folders { path: Option<String> },
     Branches { repo: String },
@@ -130,6 +133,7 @@ impl Call {
             | Self::FilePatch(_)
             | Self::CompareFiles { .. }
             | Self::ResolveFiles { .. }
+            | Self::Forge { .. }
             | Self::SessionsForMr { .. }
             | Self::Folders { .. }
             | Self::Branches { .. }
@@ -579,6 +583,7 @@ enum Reply {
     ComparedFiles(detached_core::types::CompareBase, Vec<detached_core::types::FileChange>),
     OpenedFiles(Vec<OpenedFile>),
     AvailableFiles(Vec<Location>),
+    Forge(Box<ForgeView>),
     SessionsForMr(Vec<String>),
     Folders(Folders),
     Branches(detached_core::types::Branches),
@@ -863,6 +868,7 @@ fn dispatch(
                     files.retain(crate::nav::file_available);
                     Ok(Reply::AvailableFiles(files))
                 }
+                Call::Forge { repo, read } => forge::read(&core, &repo, read),
                 Call::SessionsForMr { number } => {
                     Ok(Reply::SessionsForMr(api::sessions_for_mr(&core, &sessions, number, id)))
                 }

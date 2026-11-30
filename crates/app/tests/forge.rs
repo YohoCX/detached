@@ -1287,3 +1287,138 @@ fn the_live_frame_opens_failed_pipelines_and_merge_requests(cx: &mut TestAppCont
     cx.click(("mr", 1u64));
     assert_eq!(shown_mr(cx), Some(1));
 }
+
+#[gpui_kit::test]
+fn loopback_forge_uses_host_credentials_and_resumes_a_live_job_log(cx: &mut TestAppContext) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use detached_forge_fake::{Job, Mr, MrState, Project, Seed};
+    use futures::StreamExt;
+    use futures::channel::mpsc;
+    use kernel::calls::{Pipe, serve};
+    use kernel::remote::{LinkState, Remote};
+
+    let host = cx.new_app();
+    let sb = Sandbox::new();
+    let forge = forge(&sb, Seed { user: "tester".into(), projects: vec![] });
+    let mut app = open_app_with(cx, |sb| {
+        let repo = repo(sb, "project");
+        let origin = format!("{}/group/app.git", forge.gitlab());
+        sb.git(&repo, &["remote", "add", "origin", &origin]);
+    });
+    let path = app.sb.path("repos/project").canonicalize().unwrap();
+    let repo = path.display().to_string();
+    let base = sb.git(&path, &["rev-parse", "HEAD"]);
+    let head = sb.commit(&path, "feature.txt", "remote feature\n", "host feature");
+    let cx = &mut app;
+    forge.reset(Seed {
+        user: "tester".into(),
+        projects: vec![Project {
+            forge: Kind::Gitlab,
+            path: "group/app".into(),
+            default_branch: "main".into(),
+            mrs: vec![Mr {
+                number: 1,
+                title: "Host feature".into(),
+                description: "Review this change".into(),
+                author: "tester".into(),
+                state: MrState::Open,
+                draft: false,
+                source_branch: "feature".into(),
+                target_branch: "main".into(),
+                base_sha: base,
+                head_sha: head.clone(),
+                source: None,
+            }],
+            pipelines: vec![Pipeline {
+                id: 100,
+                r#ref: "feature".into(),
+                sha: head,
+                status: Status::Running,
+                jobs: vec![Job {
+                    id: 101,
+                    name: "build".into(),
+                    stage: "build".into(),
+                    status: Status::Running,
+                    log: "host λ\n".into(),
+                }],
+                source: Some("merge_request_event".into()),
+            }],
+            issues: vec![],
+            git: None,
+        }],
+    });
+    api::mr_action(&sb.state, &repo, 1, &MrAction::Comment { body: "Host thread".into() })
+        .unwrap();
+    let (workspace, _) = api::add_folder_in(&sb.state, None, repo.clone()).unwrap();
+    let Sandbox { dir: _host, state } = sb;
+    host.update(|cx| kernel::init(Arc::new(state), cx));
+
+    let (tx, mut pipes) = mpsc::unbounded();
+    let served = Rc::new(RefCell::new(Vec::new()));
+    let routes = served.clone();
+    let _server = host.update(|cx| {
+        cx.spawn(async move |cx| {
+            while let Some(pipe) = pipes.next().await {
+                routes.borrow_mut().push(cx.update(|cx| serve(cx, pipe)));
+            }
+        })
+    });
+    let remote = cx.update(|_, cx| {
+        Remote::connect("home".into(), workspace, move || {
+            let (client, host) = Pipe::pair();
+            tx.unbounded_send(host).unwrap();
+            std::future::ready(Ok(client))
+        }, cx)
+    });
+    let online = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    };
+    wait_until(cx, online);
+
+    show(cx, "project");
+    open_tab(cx, "tool.MRs");
+    wait_until(cx, |cx| cx.find("mrs.setup").is_some());
+    let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
+    cx.workspace(|w, cx| {
+        w.switch_scope(&scope, cx);
+        w.set_current(Some(repo.clone()), cx);
+    });
+
+    open_tab(cx, "tool.MRs");
+    let row = ("mr", 1u64);
+    wait_until(cx, |cx| label(cx, row).is_some_and(|s| s.contains("Host feature")));
+    cx.click(row);
+    wait_until(cx, |cx| label(cx, "mr.title").as_deref() == Some("Host feature"));
+    assert_eq!(
+        label_in(cx, ("thread", 0usize), ("note", 0usize)).as_deref(),
+        Some("Host thread")
+    );
+    click_in(cx, "mr.tabs", 1usize);
+    wait_until(cx, |cx| label(cx, ("commit", 0usize)).is_some_and(|s| s.ends_with("host feature")));
+    click_in(cx, "mr.tabs", 3usize);
+    let pipeline = ("pipeline", 100u64);
+    wait_until(cx, |cx| cx.find(pipeline).is_some());
+    click_in(cx, pipeline, "toggle");
+    let job = ("job", 101u64);
+    wait_until(cx, |cx| cx.find(job).is_some());
+    click_in(cx, job, "open");
+    wait_until(cx, |cx| label(cx, line(0)).as_deref() == Some("host λ"));
+    assert!(cx.find("job.following").is_some());
+    cx.click("job.open");
+    assert_eq!(cx.opened_url(), Some(format!("{}/group/app/-/jobs/101", forge.gitlab())));
+
+    drop(served.borrow_mut().remove(0));
+    wait_until(cx, |cx| !online(cx));
+    assert_eq!(label(cx, line(0)).as_deref(), Some("host λ"));
+    forge.append(Kind::Gitlab, "group/app", 101, "resumed\n", Some(Status::Success));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    wait_until(cx, online);
+    cx.executor().advance_clock(Duration::from_secs(3));
+    wait_until(cx, |cx| label(cx, line(1)).as_deref() == Some("resumed"));
+    assert_eq!(label(cx, line(0)).as_deref(), Some("host λ"));
+    assert!(cx.find(line(2)).is_none());
+    assert!(cx.find("job.following").is_none());
+}

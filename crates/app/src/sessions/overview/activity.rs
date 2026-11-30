@@ -19,6 +19,7 @@ use kernel::repo::Repo;
 use kernel::resource::{Interest, Resource};
 use kernel::session::{Session, State};
 use kernel::waiting::Waiting;
+use kernel::calls::ScopeId;
 use kernel::workspace::Workspace;
 use kernel::{forge, proc, workset};
 
@@ -48,6 +49,7 @@ struct Base {
 }
 
 struct TrackedBranch {
+    scope: ScopeId,
     key: (String, Option<String>),
     mr: Interest<Option<MergeRequest>>,
     latest: Interest<Vec<Pipeline>>,
@@ -297,11 +299,15 @@ impl MonitoredRepo {
             let (branch, upstream) = (status.branch.as_ref()?, status.upstream.as_ref()?);
             Some((format!("{branch}\0{upstream}"), status.head.clone()))
         })();
-        if self.branch.as_ref().map(|b| &b.key) != key.as_ref() {
+        let scope = Workspace::get(cx).scope().clone();
+        if self.branch.as_ref().map(|b| (&b.scope, &b.key))
+            != key.as_ref().map(|key| (scope.id(), key))
+        {
             self.branch = key.map(|key| {
-                let mr = forge::current_mr(cx, &repo.path, &key.0);
-                let latest = forge::pipelines(cx, &repo.path, None, false);
+                let mr = forge::current_mr(cx, scope.clone(), &repo.path, &key.0);
+                let latest = forge::pipelines(cx, scope.clone(), &repo.path, None, false);
                 TrackedBranch {
+                    scope: scope.id().clone(),
                     key,
                     mr: Interest::view(mr, cx),
                     latest: Interest::shared_view(latest, cx),
@@ -317,7 +323,7 @@ impl MonitoredRepo {
             {
                 let (number, project, head) =
                     (mr.number, mr.target_project.clone(), mr.head_sha.clone());
-                let resource = forge::pipelines(cx, &repo.path, Some(number), false);
+                let resource = forge::pipelines(cx, scope, &repo.path, Some(number), false);
                 let list = if self.pipelines.as_ref().is_some_and(|p| p.number == number) {
                     Interest::view(resource, cx)
                 } else {

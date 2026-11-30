@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::time::Instant;
 
 use detached_core::api;
 use detached_core::error::Result;
@@ -23,6 +22,7 @@ use crate::settings;
 use crate::ui::{self, Icon, Menu, radius, text, theme};
 use crate::util;
 use kernel::blocking;
+use kernel::calls::{PipelineHosts, Scope};
 use kernel::doc::{DocRef, Location};
 use kernel::forge::{self, setup_problem};
 use kernel::nav;
@@ -39,19 +39,6 @@ pub(super) struct Session {
 
 impl Global for Session {}
 
-/// Jobs Pipelines listed, with their pipeline id, by `job_key`: the job log's status and steps.
-#[derive(Default)]
-pub(super) struct Seen(pub HashMap<String, (Job, u64)>);
-
-impl Global for Seen {}
-
-pub(super) fn job_key(p: &Project, id: u64) -> String {
-    format!("{}/{}#{id}", p.host, p.path)
-}
-
-/// An expanded pipeline's stages; None while loading.
-type Jobs = Option<std::result::Result<Vec<Stage>, String>>;
-
 struct RunForm {
     project: Project,
     github: bool,
@@ -66,28 +53,25 @@ struct RunForm {
 pub struct Pipelines {
     read_only: bool,
     /// The MR page's repo; None follows the current one.
-    fixed: Option<String>,
+    fixed: Option<(Scope, String)>,
     mr: Option<u64>,
     repo: Option<String>,
-    key: String,
+    scope: Scope,
+    all_branches: bool,
     list: Option<Interest<Vec<Pipeline>>>,
-    /// When the list last loaded, to refresh the expanded pipelines after each load.
-    at: Option<Instant>,
+    hosts: Option<Interest<PipelineHosts>>,
     /// The last action's error.
     note: Option<String>,
     busy: bool,
-    github: HashSet<String>,
-    /// Why the repo has no forge to list or run pipelines on.
-    setup: Option<String>,
     run: Option<RunForm>,
-    stages: HashMap<u64, Jobs>,
+    stages: HashMap<u64, (Project, Interest<Vec<Stage>>)>,
     _list: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Pipelines {
     pub fn new(
-        repo: Option<String>,
+        repo: Option<(Scope, String)>,
         mr: Option<u64>,
         read_only: bool,
         window: &mut Window,
@@ -105,13 +89,12 @@ impl Pipelines {
             fixed: repo,
             mr,
             repo: None,
-            key: String::new(),
+            scope: Workspace::get(cx).scope().clone(),
+            all_branches: false,
             list: None,
-            at: None,
+            hosts: None,
             note: None,
             busy: false,
-            github: HashSet::new(),
-            setup: None,
             run: None,
             stages: HashMap::new(),
             _list: None,
@@ -126,54 +109,57 @@ impl Pipelines {
         self.mr.is_none() && cx.try_global::<Session>().is_some_and(|s| s.all)
     }
 
-    /// Follows the repo and the scope: a new key collapses all.
+    fn read_only(&self) -> bool {
+        self.read_only || !self.scope.id().is_local()
+    }
+
     fn sync(&mut self, cx: &mut Context<Self>) {
-        let current = Workspace::get(cx).current().map(String::from);
-        let repo = self.fixed.clone().or(current);
-        let at = repo.as_deref().unwrap_or_default();
-        let key = format!("pipes {at} {} {}", self.mr.unwrap_or(0), self.all(cx));
-        if repo != self.repo {
-            (self.run, self.setup) = (None, None);
-            self.github.clear();
-            if let Some(r) = repo.clone() {
-                self.load_hosts(r, cx);
-            }
+        let w = Workspace::get(cx);
+        let (scope, repo) = match &self.fixed {
+            Some((scope, repo)) => (scope.clone(), Some(repo.clone())),
+            None => (w.scope().clone(), w.current().map(String::from)),
+        };
+        let changed = scope.id() != self.scope.id() || repo != self.repo;
+        let all = self.all(cx);
+        if !changed && all == self.all_branches {
+            return;
         }
-        if key != self.key {
-            self.stages.clear();
-            (self.repo, self.key, self.at) = (repo, key, None);
-            self.watch(cx);
+        (self.repo, self.scope, self.all_branches) = (repo, scope, all);
+        self.stages.clear();
+        if changed {
+            (self.run, self.note) = (None, None);
+            self.busy = false;
+            self.hosts = self.repo.as_deref().map(|repo| {
+                Interest::shared_view(forge::pipeline_hosts(cx, self.scope.clone(), repo), cx)
+            });
         }
+        self.watch(cx);
+        cx.notify();
     }
 
     fn watch(&mut self, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else {
+        let Some(repo) = self.repo.as_deref() else {
             (self.list, self._list) = (None, None);
             return;
         };
-        let all = self.all(cx);
-        let list = forge::pipelines(cx, &repo, self.mr, all);
+        let list = forge::pipelines(cx, self.scope.clone(), repo, self.mr, self.all_branches);
         self._list = Some(cx.observe(&list, |this, list, cx| this.landed(list, cx)));
         self.list = Some(Interest::shared_view(list, cx));
     }
 
-    /// After each load of the list, the expanded pipelines still listed load their jobs again.
     fn landed(&mut self, list: Entity<Resource<Vec<Pipeline>>>, cx: &mut Context<Self>) {
         let list = list.read(cx);
-        if list.at == self.at {
+        if list.loading() || list.error.is_some() {
             return;
         }
-        self.at = list.at;
-        let Some(list) = list.value.clone().filter(|_| list.error.is_none()) else {
+        let Some(list) = list.value.as_ref() else {
             return;
         };
-        self.stages.retain(|id, _| list.iter().any(|p| p.id == *id));
-        let open: Vec<_> = list
-            .into_iter()
-            .filter(|p| self.stages.contains_key(&p.id))
-            .collect();
-        for p in open {
-            self.jobs(p, cx);
+        self.stages.retain(|id, (project, _)| {
+            list.iter().any(|p| p.id == *id && &p.project == project)
+        });
+        for (_, jobs) in self.stages.values() {
+            jobs.refresh(cx);
         }
     }
 
@@ -183,57 +169,12 @@ impl Pipelines {
         }
     }
 
-    fn load_hosts(&mut self, repo: String, cx: &mut Context<Self>) {
-        let (core, r) = (core(cx), repo.clone());
-        let hosts = blocking::run(cx, move || hosts(&core, &r));
-        cx.spawn(async move |this, cx| {
-            let Ok((github, setup)) = hosts.await else {
-                return;
-            };
-            this.update(cx, |this, cx| {
-                if this.repo.as_ref() == Some(&repo) {
-                    (this.github, this.setup) = (github, setup);
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn jobs(&mut self, p: Pipeline, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else {
-            return;
-        };
-        let (key, core, project, id) = (self.key.clone(), core(cx), p.project.clone(), p.id);
-        let stages = blocking::run(cx, move || {
-            api::pipeline_jobs(&core, &repo, &project, id).map_err(|e| e.to_string())
-        });
-        cx.spawn(async move |this, cx| {
-            let stages = stages.await;
-            this.update(cx, |this, cx| {
-                if let Ok(stages) = &stages {
-                    let seen = &mut cx.default_global::<Seen>().0;
-                    for j in stages.iter().flat_map(|s| &s.jobs) {
-                        seen.insert(job_key(&p.project, j.id), (j.clone(), id));
-                    }
-                }
-                if this.key == key
-                    && let Some(s) = this.stages.get_mut(&id)
-                {
-                    *s = Some(stages);
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     fn toggle(&mut self, p: &Pipeline, cx: &mut Context<Self>) {
-        if self.stages.remove(&p.id).is_none() {
-            self.stages.insert(p.id, None);
-            self.jobs(p.clone(), cx);
+        if self.stages.remove(&p.id).is_none()
+            && let Some(repo) = self.repo.as_deref()
+        {
+            let jobs = forge::jobs(cx, self.scope.clone(), repo, &p.project, p.id);
+            self.stages.insert(p.id, (p.project.clone(), Interest::view(jobs, cx)));
         }
         cx.notify();
     }
@@ -245,7 +186,7 @@ impl Pipelines {
         then: fn(&mut Self),
         cx: &mut Context<Self>,
     ) {
-        if self.read_only {
+        if self.read_only() {
             return;
         }
         let Some(repo) = self.repo.clone() else {
@@ -254,10 +195,14 @@ impl Pipelines {
         (self.busy, self.note) = (true, None);
         cx.notify();
         let core = core(cx);
+        let (scope, target) = (self.scope.id().clone(), repo.clone());
         let done = blocking::run(cx, move || f(&core, &repo));
         cx.spawn(async move |this, cx| {
             let r = done.await;
             this.update(cx, |this, cx| {
+                if this.scope.id() != &scope || this.repo.as_ref() != Some(&target) {
+                    return;
+                }
                 this.busy = false;
                 match r {
                     Ok(()) => then(this),
@@ -271,7 +216,9 @@ impl Pipelines {
     }
 
     fn take_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.read_only && self.mr.is_none() && cx.try_global::<Session>().is_some_and(|s| s.run)
+        if !self.read_only()
+            && self.mr.is_none()
+            && cx.try_global::<Session>().is_some_and(|s| s.run)
         {
             cx.global_mut::<Session>().run = false;
             self.open_run(window, cx);
@@ -279,6 +226,9 @@ impl Pipelines {
     }
 
     fn open_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.read_only() {
+            return;
+        }
         let Some(repo) = self.repo.clone() else {
             return;
         };
@@ -289,6 +239,7 @@ impl Pipelines {
         let st = Repo::get(cx, &repo).and_then(Repo::status);
         let branch = st.and_then(|s| s.branch.clone()).unwrap_or_default();
         let (core, r) = (core(cx), repo.clone());
+        let scope = self.scope.id().clone();
         let form = blocking::run(cx, move || -> Result<_> {
             let (github, setup) = hosts(&core, &r)?;
             let project = match (listed, setup) {
@@ -308,7 +259,7 @@ impl Pipelines {
             let form = form.await;
             cx.update(|window, cx| {
                 this.update(cx, |this, cx| {
-                    if this.repo.as_ref() != Some(&repo) {
+                    if this.scope.id() != &scope || this.repo.as_ref() != Some(&repo) {
                         return;
                     }
                     match form {
@@ -472,7 +423,7 @@ impl Pipelines {
                     })
                     .child(note),
             )
-            .when(self.mr.is_none(), |d| {
+            .when(self.mr.is_none() && !self.read_only(), |d| {
                 let off = off || self.busy;
                 let run = ui::button("pipelines.run", "Run Pipeline…", cx)
                     .when(off, |b| b.opacity(0.5))
@@ -600,7 +551,12 @@ impl Pipelines {
             took.unwrap_or_default()
         );
         let failed = p.status == PipelineStatus::Failed;
-        let retry_failed = self.github.contains(&p.project.host) && p.retryable && failed;
+        let github = self
+            .hosts
+            .as_ref()
+            .and_then(|hosts| hosts.read(cx).value.as_ref())
+            .is_some_and(|hosts| hosts.github.contains(&p.project.host));
+        let retry_failed = github && p.retryable && failed;
         let button = |id, label, a: PipelineAction| {
             let (project, n) = (p.project.clone(), p.id);
             let run = move |this: &mut Self, cx: &mut Context<Self>| {
@@ -656,17 +612,17 @@ impl Pipelines {
                     )
                     .child(div().min_w_0().truncate().text_color(t.muted).child(meta)),
             )
-            .when(!self.read_only && retry_failed, |d| {
+            .when(!self.read_only() && retry_failed, |d| {
                 d.child(button(
                     "retry-failed",
                     "Retry Failed",
                     PipelineAction::RetryFailed,
                 ))
             })
-            .when(!self.read_only && p.retryable, |d| {
+            .when(!self.read_only() && p.retryable, |d| {
                 d.child(button("retry", "Retry", PipelineAction::Retry))
             })
-            .when(!self.read_only && p.cancellable, |d| {
+            .when(!self.read_only() && p.cancellable, |d| {
                 d.child(button("cancel", "Cancel", PipelineAction::Cancel))
             })
     }
@@ -678,6 +634,7 @@ impl Pipelines {
         let doc = DocRef::Job {
             repo: repo.clone(),
             project: p.project.clone(),
+            pipeline: Some(p.id),
             id: j.id,
             name: j.name.clone(),
         };
@@ -688,6 +645,7 @@ impl Pipelines {
             line: None,
             doc: Some(doc),
         };
+        let scope = self.scope.id().clone();
         let button = |id, label, a: JobAction| {
             let (project, n) = (p.project.clone(), j.id);
             let run = move |this: &mut Self, cx: &mut Context<Self>| {
@@ -719,8 +677,10 @@ impl Pipelines {
                     .gap(ui::space::MD)
                     .px(ui::space::XS)
                     .on_click(move |_, w, cx| {
-                        nav::visit(cx, &loc);
-                        crate::dock::open_companion(loc.clone().into(), true, w, cx);
+                        if Workspace::get(cx).scope().id() == &scope {
+                            nav::visit(cx, &loc);
+                            crate::dock::open_companion(loc.clone().into(), true, w, cx);
+                        }
                     })
                     .child(status(&j.status, cx))
                     .child(div().min_w_0().truncate().child(j.name.clone()))
@@ -739,18 +699,23 @@ impl Pipelines {
                     })
                     .child(div().text_color(t.muted).child(duration)),
             )
-            .when(!self.read_only && j.playable, |d| {
+            .when(!self.read_only() && j.playable, |d| {
                 d.child(button("play", "Play", JobAction::Play))
             })
-            .when(!self.read_only && j.retryable, |d| {
+            .when(!self.read_only() && j.retryable, |d| {
                 d.child(button("retry", "Retry", JobAction::Retry))
             })
-            .when(!self.read_only && j.cancellable, |d| {
+            .when(!self.read_only() && j.cancellable, |d| {
                 d.child(button("cancel", "Cancel", JobAction::Cancel))
             })
     }
 
-    fn expanded(&self, p: &Pipeline, jobs: &Jobs, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn expanded(
+        &self,
+        p: &Pipeline,
+        jobs: &Resource<Vec<Stage>>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let t = theme(cx);
         let sub = || {
             div()
@@ -761,20 +726,24 @@ impl Pipelines {
                 .pl(ui::space::PAGE)
                 .text_size(text::SMALL)
         };
-        let rows: Vec<AnyElement> = match jobs {
-            None => vec![
-                sub()
-                    .text_color(t.muted)
-                    .child("Loading…")
-                    .into_any_element(),
-            ],
-            Some(Err(e)) => vec![
+        let error = jobs
+            .error
+            .as_ref()
+            .filter(|_| self.scope.is_connected() || jobs.value.is_none());
+        let rows: Vec<AnyElement> = match (&jobs.value, error) {
+            (_, Some(e)) => vec![
                 sub()
                     .text_color(t.error)
                     .child(e.clone())
                     .into_any_element(),
             ],
-            Some(Ok(stages)) => stages
+            (None, None) => vec![
+                sub()
+                    .text_color(t.muted)
+                    .child("Loading…")
+                    .into_any_element(),
+            ],
+            (Some(stages), None) => stages
                 .iter()
                 .enumerate()
                 .flat_map(|(i, g)| {
@@ -810,12 +779,16 @@ impl Render for Pipelines {
         if self.repo.is_none() {
             return note("pipelines.note", "No repository", t.muted);
         }
-        let setup = self.setup.clone().filter(|_| list.is_none());
+        let setup = self
+            .hosts
+            .as_ref()
+            .filter(|_| list.is_none())
+            .and_then(|hosts| hosts.read(cx).value.as_ref()?.setup.clone());
         let body = match (&list, error.clone(), setup.clone()) {
-            (None, _, Some(s)) if self.read_only => note("pipelines.setup", &s, t.muted),
+            (None, _, Some(s)) if self.read_only() => note("pipelines.setup", &s, t.muted),
             (None, _, Some(s)) => setup_note("pipelines.setup", "pipelines.settings", s, cx),
             (None, Some(e), None) => {
-                let settings = !self.read_only && e.ends_with("in Settings");
+                let settings = !self.read_only() && e.ends_with("in Settings");
                 div()
                     .id("pipelines.error")
                     .test_support()
@@ -846,7 +819,7 @@ impl Render for Pipelines {
                     let jobs = self
                         .stages
                         .get(&p.id)
-                        .map(|j| self.expanded(p, j, cx).into_any_element());
+                        .map(|(_, j)| self.expanded(p, j.read(cx), cx).into_any_element());
                     std::iter::once(row).chain(jobs)
                 }))
                 .into_any_element(),

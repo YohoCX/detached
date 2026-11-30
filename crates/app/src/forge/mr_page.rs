@@ -7,7 +7,7 @@ use detached_core::api;
 use detached_core::error::{Error, Result};
 use detached_core::state::AppState;
 use detached_core::types::{
-    self, CommitSummary, FileChange, Hunk, MergeRequest, MrAction, MrState, Side,
+    self, FileChange, Hunk, MergeRequest, MrAction, MrState, Side,
 };
 use futures::channel::oneshot;
 use gpui_kit::base::TestSupportExt;
@@ -31,7 +31,11 @@ use crate::ui::{self, Edge, Icon, radius, text, theme};
 use crate::util::{ago, ago_text, base_name, dir_name, status_of, when};
 use kernel::activity::Activity;
 use kernel::blocking;
+use kernel::calls::{ForgeRead, ForgeView, MrComparison, MrDetail, Scope};
+use kernel::forge;
+use kernel::resource::Interest;
 use kernel::settings::Settings;
+use kernel::workspace::Workspace;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -55,22 +59,15 @@ enum Refs {
     Unresolved,
     Loading { _task: Task<()> },
     Failed(String),
-    Ready(Ready),
+    Ready(MrComparison),
 }
 
-struct Ready {
-    base: String,
-    head: String,
-    /// The local head is not the MR's, so line comments would land on the wrong lines.
-    moved: bool,
-    commits: Vec<CommitSummary>,
-    files: Vec<FileChange>,
-}
-
-/// A merge request's page. It loads on open and after Refresh or an action, never on a timer.
 pub struct MrPage {
     pub(super) read_only: bool,
     repo: String,
+    scope: Scope,
+    detail: Interest<MrDetail>,
+    _detail: Subscription,
     remote: Option<String>,
     number: u64,
     tab: Tab,
@@ -103,7 +100,9 @@ pub struct MrPage {
 
 impl MrPage {
     pub(super) fn matches_remote(&self, cx: &App) -> bool {
-        Settings::get(cx).mr_remotes.get(&self.repo) == self.remote.as_ref()
+        let remote = Settings::in_scope(cx, self.scope.id())
+            .and_then(|s| s.mr_remotes.get(&self.repo));
+        remote == self.remote.as_ref()
     }
 
     /// None until the MR loads.
@@ -129,10 +128,39 @@ impl MrPage {
         let hint = "Review comment, required to request changes";
         let review = cx.new(|cx| TextareaState::new(window, cx).rows(2).placeholder(hint));
         let typed = cx.subscribe(&review, |_, _, _: &InputEvent, cx| cx.notify());
-        let remote = Settings::get(cx).mr_remotes.get(&repo).cloned();
-        let mut this = MrPage {
-            read_only,
+        let scope = Workspace::get(cx).scope().clone();
+        let remote = Settings::in_scope(cx, scope.id())
+            .and_then(|s| s.mr_remotes.get(&repo))
+            .cloned();
+        let detail = forge::mr(cx, scope.clone(), &repo, number);
+        let subscription = cx.observe(&detail, |this, entity, cx| {
+            let detail = entity.read(cx);
+            if detail.value.is_none() && detail.error.is_none() && this.mr.is_some() {
+                this.mr = None;
+                this.refs = Refs::Unresolved;
+                this.merge = MergeWidget::default();
+                this.threads.clear();
+                (this.file, this.diff, this.draft) = (None, None, None);
+            }
+            if !detail.loading() {
+                let error = detail.error.clone();
+                if let Some(MrDetail { mr, threads }) =
+                    detail.value.clone().filter(|_| error.is_none())
+                {
+                    this.set(mr, threads, cx);
+                } else if error.is_some() && (this.mr.is_none() || this.scope.is_connected()) {
+                    this.error = error;
+                    this.merge = MergeWidget::default();
+                }
+            }
+            cx.notify();
+        });
+        MrPage {
+            read_only: read_only || !scope.id().is_local(),
             repo,
+            scope,
+            detail: Interest::new(detail, cx),
+            _detail: subscription,
             remote,
             number,
             tab: Tab::Overview,
@@ -156,35 +184,14 @@ impl MrPage {
             draft: None,
             _hunks: Task::ready(()),
             _review: typed,
-        };
-        this.load(cx).detach();
-        this
+        }
     }
 
-    fn load(&mut self, cx: &mut Context<Self>) -> Task<()> {
-        let (core, repo, n) = (core(cx), self.repo.clone(), self.number);
-        let (c, r) = (core.clone(), repo.clone());
-        let mr = blocking::run(cx, move || api::get_mr(&c, &r, n));
-        let threads = blocking::run(cx, move || api::mr_threads(&core, &repo, n));
-        cx.spawn(async move |this, cx| {
-            let (mr, threads) = futures::join!(mr, threads);
-            this.update(cx, |this, cx| {
-                match mr.and_then(|m| Ok((m, threads?))) {
-                    Ok((m, t)) => this.set(m, t, cx),
-                    Err(e) => {
-                        this.error = Some(e.to_string());
-                        this.merge = MergeWidget::default();
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-    }
-
-    /// Takes a load; thread views stay with their thread, so an open reply survives it.
     fn set(&mut self, m: MergeRequest, threads: Vec<types::Thread>, cx: &mut Context<Self>) {
-        if self.mr.as_ref().map(|o| &o.head_sha) != Some(&m.head_sha) {
+        let changed = self.mr.as_ref().is_none_or(|old| {
+            (&old.base_sha, &old.head_sha) != (&m.base_sha, &m.head_sha)
+        });
+        if changed || (!self.scope.id().is_local() && matches!(self.refs, Refs::Failed(_))) {
             self.refs = Refs::Unresolved;
         }
         let old = mem::take(&mut self.threads);
@@ -207,30 +214,32 @@ impl MrPage {
         self.mr = Some(m);
     }
 
-    /// Reloads; Commits and Changes resolve again once it is done.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         self.refs = Refs::Unresolved;
-        self.load(cx).detach();
+        self.detail.refresh(cx);
     }
 
-    /// Starts resolving when Commits or Changes shows and nothing is resolved yet.
     fn resolve(&mut self, cx: &mut Context<Self>) {
         let wanted = matches!(self.tab, Tab::Commits | Tab::Changes);
         let wanted = wanted && matches!(self.refs, Refs::Unresolved);
         let Some(m) = self.mr.clone().filter(|_| wanted) else {
             return;
         };
-        let (core, repo) = (core(cx), self.repo.clone());
-        let read_only = self.read_only;
+        let (scope, repo) = (self.scope.clone(), self.repo.clone());
+        let core = (!self.read_only).then(|| core(cx));
         let task = cx.spawn(async move |this, cx| {
-            let r = resolve(core, repo, m, read_only, cx).await;
+            let r = resolve(scope, core, repo, m, cx).await;
             this.update(cx, |this, cx| this.resolved(r, cx)).ok();
         });
         self.refs = Refs::Loading { _task: task };
         cx.notify();
     }
 
-    fn resolved(&mut self, r: Result<(Ready, Option<MergeRequest>)>, cx: &mut Context<Self>) {
+    fn resolved(
+        &mut self,
+        r: Result<(MrComparison, Option<MergeRequest>)>,
+        cx: &mut Context<Self>,
+    ) {
         let ready = match r {
             Ok((ready, reloaded)) => {
                 if let Some(m) = reloaded {
@@ -258,7 +267,8 @@ impl MrPage {
 
     fn select(&mut self, sha: String, cx: &mut Context<Self>) {
         let (repo, shas) = (self.repo.clone(), vec![sha.clone()]);
-        let details = cx.new(|cx| CommitDetails::new(repo, shas, cx));
+        let scope = self.scope.clone();
+        let details = cx.new(|cx| CommitDetails::in_scope(scope, repo, shas, false, cx));
         self.commit = Some((sha, details));
         cx.notify();
     }
@@ -274,12 +284,23 @@ impl MrPage {
         self.hunks = Rc::default();
         self._hunks = Task::ready(());
         if !is_gitlab(m) {
-            let (core, repo, base, head) =
-                (core(cx), self.repo.clone(), r.base.clone(), r.head.clone());
-            let (path, orig) = (f.path.clone(), f.orig_path.clone());
-            let ranges = blocking::run(cx, move || {
-                api::hunk_ranges(&core, &repo, &base, &head, &path, orig.as_deref())
-            });
+            let doc = DiffDoc {
+                repo: self.repo.clone(),
+                path: f.path.clone(),
+                orig_path: f.orig_path.clone(),
+                left: Side::Rev {
+                    rev: r.base.clone(),
+                },
+                right: Side::Rev {
+                    rev: r.head.clone(),
+                },
+            };
+            let ranges = self
+                .scope
+                .forge_read(cx, self.repo.clone(), ForgeRead::Hunks(doc), |view| match view {
+                    ForgeView::Hunks(hunks) => Some(hunks),
+                    _ => None,
+                });
             let hunks = self.hunks.clone();
             self._hunks = cx.spawn(async move |_, cx| match ranges.await {
                 Ok(h) => *hunks.borrow_mut() = h,
@@ -329,7 +350,8 @@ impl MrPage {
             on_add,
             commentable,
         };
-        self.diff = Some(cx.new(|cx| DiffView::new(doc, options, cx)));
+        let scope = self.scope.clone();
+        self.diff = Some(cx.new(|cx| DiffView::in_scope(scope, doc, options, cx)));
         self.annotate(cx);
     }
 
@@ -389,8 +411,7 @@ impl MrPage {
         cx.notify();
     }
 
-    /// Runs `a`, busy meanwhile, keeps its error as the failure, then reloads; resolves with
-    /// whether `a` succeeded once the reload is done.
+    /// Returns whether the action succeeded and refreshes the detail.
     pub(super) fn act(&mut self, a: MrAction, cx: &mut Context<Self>) -> Task<bool> {
         if self.read_only {
             return Task::ready(false);
@@ -402,13 +423,12 @@ impl MrPage {
         cx.spawn(async move |this, cx| {
             let r = done.await;
             let ok = r.is_ok();
-            let load = this.update(cx, |this, cx| {
+            this.update(cx, |this, cx| {
                 (this.busy, this.failure) = (false, r.err().map(|e| e.to_string()));
-                this.load(cx)
-            });
-            if let Ok(load) = load {
-                load.await;
-            }
+                this.detail.refresh(cx);
+                cx.notify();
+            })
+            .ok();
             ok
         })
     }
@@ -434,7 +454,7 @@ impl MrPage {
         if self.tab == Tab::Overview {
             self.merge = MergeWidget::default();
         }
-        let (repo, n) = (Some(self.repo.clone()), Some(self.number));
+        let (repo, n) = (Some((self.scope.clone(), self.repo.clone())), Some(self.number));
         self.tab = tab;
         self.pipelines = (tab == Tab::Pipelines)
             .then(|| cx.new(|cx| Pipelines::new(repo, n, self.read_only, window, cx)));
@@ -771,7 +791,7 @@ impl MrPage {
             )
     }
 
-    fn commits(&self, r: &Ready, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn commits(&self, r: &MrComparison, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
         let rows = r.commits.iter().enumerate().map(|(i, c)| {
             let on = self.commit.as_ref().is_some_and(|x| x.0 == c.sha);
@@ -820,7 +840,7 @@ impl MrPage {
         )
     }
 
-    fn changes(&self, r: &Ready, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn changes(&self, r: &MrComparison, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
         let count = |f: &FileChange| {
             let on = |v: &Entity<Thread>| v.read(cx).thread().is_some_and(|t| on_file(t, f));
@@ -1020,30 +1040,30 @@ fn views(
 /// Commits and files between the MR's base and head, fetching them when they are not local, and
 /// the MR again when the fetched head is not the one it had.
 async fn resolve(
-    core: Arc<AppState>,
+    scope: Scope,
+    core: Option<Arc<AppState>>,
     repo: String,
     m: MergeRequest,
-    read_only: bool,
     cx: &mut AsyncApp,
-) -> Result<(Ready, Option<MergeRequest>)> {
-    let (c, r, base, head) = (
-        core.clone(),
-        repo.clone(),
-        m.base_sha.clone(),
-        m.head_sha.clone(),
-    );
-    let remote = cx.update(|cx| {
-        blocking::run(cx, move || -> Result<_> {
-            if read_only || api::merge_base(&c, &r, &base, &head).is_ok() {
-                return Ok(None);
-            }
-            let remote = api::forge_hosts(&c, &r)?.mr_remote;
-            let none = || Error::Other("No MR remote; choose one in Settings".into());
-            remote.map(Some).ok_or_else(none)
-        })
-    });
+) -> Result<(MrComparison, Option<MergeRequest>)> {
     let mut head = m.head_sha.clone();
-    if let Some(remote) = remote.await? {
+    let remote = if let Some(core) = core {
+        let (r, base, head) = (repo.clone(), m.base_sha.clone(), head.clone());
+        cx.update(|cx| {
+            blocking::run(cx, move || {
+                if api::merge_base(&core, &r, &base, &head).is_ok() {
+                    return Ok(None);
+                }
+                let remote = api::forge_hosts(&core, &r)?.mr_remote;
+                let none = || Error::Other("No MR remote; choose one in Settings".into());
+                remote.map(Some).ok_or_else(none)
+            })
+        })
+        .await?
+    } else {
+        None
+    };
+    if let Some(remote) = remote {
         let (r, n, target) = (repo.clone(), m.number, m.target_branch.clone());
         let head_ref = match is_gitlab(&m) {
             true => format!("refs/merge-requests/{n}/head"),
@@ -1062,34 +1082,14 @@ async fn resolve(
         });
         head = rx.await.map_err(|_| Error::Cancelled)??;
     }
-    let done = cx.update(|cx| {
-        blocking::run(cx, move || -> Result<_> {
-            let reloaded = match head != m.head_sha {
-                true => Some(api::get_mr(&core, &repo, m.number)?),
-                false => None,
-            };
-            let m = reloaded.as_ref().unwrap_or(&m);
-            let base = match is_gitlab(m) {
-                true => m.base_sha.clone(),
-                false => api::merge_base(&core, &repo, &m.base_sha, &head)?,
-            };
-            let rev = |r: &String| Side::Rev { rev: r.clone() };
-            let commits = api::range_log(&core, &repo, &base, &head)?;
-            let mut files = api::list_changes(&core, &repo, &rev(&base), &rev(&head))?;
-            // Case-insensitive, then by bytes for a stable order.
-            files.sort_by_cached_key(|f| (f.path.to_lowercase(), f.path.clone()));
-            let moved = head != m.head_sha;
-            let ready = Ready {
-                base,
-                head,
-                moved,
-                commits,
-                files,
-            };
-            Ok((ready, reloaded))
+    cx.update(|cx| {
+        let read = ForgeRead::Comparison { mr: Box::new(m), head };
+        scope.forge_read(cx, repo, read, |view| match view {
+            ForgeView::Comparison(ready, reloaded) => Some((ready, reloaded)),
+            _ => None,
         })
-    });
-    done.await
+    })
+    .await
 }
 
 /// A thread still on `f`, under its new or old name.

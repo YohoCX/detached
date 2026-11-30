@@ -32,6 +32,7 @@ PLAN-AGENT-HOST §12 defines the layout.
 - docs/crates/kernel/src/autofetch.md — background Git fetch, interval setting and repository errors — read when changing automatic fetch scope, scheduling or refreshes.
 - docs/crates/kernel/src/calls.md — scoped calls, ordered log streaming and loopback framing — read when adding a named call or changing request cancellation.
 - docs/crates/kernel/src/council/live.md — crates/kernel/src/council/live.rs — read when changing Council scheduling, participant shutdown, or the order of run teardown.
+- docs/crates/kernel/src/forge.md — scoped merge requests, discussions, pipelines, jobs and logs — read when changing how forge views load or poll.
 - docs/crates/kernel/src/host.md — crates/kernel/src/host.rs, crates/kernel/src/host, crates/kernel/src/workset/assembly.rs — read when adding a GraphQL field, changing a session's scope, assembling a session, running a check through `detached_act`, or debugging a refused query.
 - docs/crates/kernel/src/inbox.md — crates/kernel/src/inbox.rs, crates/kernel/src/inbox, crates/app/src/sessions/overview/room.rs — read when changing messages between sessions, worker reports, groups, wake and its cap, a group's Stop or `watch`, or debugging a session woken too often, never, or in the wrong mode.
 - docs/crates/kernel/src/remote.md — crates/kernel/src/remote.rs, crates/kernel/src/activity.rs — read when adding a remote mirror, changing reconnect or handling host operation progress and cancellation.

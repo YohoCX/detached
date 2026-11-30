@@ -172,7 +172,7 @@ pub(crate) fn query_in(
         });
         let (mut value, needs, mut read) = first.await.map_err(Error::Other)?;
         if !needs.is_empty() {
-            let held = cx.update(|cx| hold(cx, &needs));
+            let held = cx.update(|cx| hold(cx, &scope, &needs));
             let until = cx.background_executor().now() + WAIT;
             while !cx.update(|cx| ready(cx, &scope, &held, &needs))
                 && cx.background_executor().now() < until
@@ -201,13 +201,14 @@ struct Held {
     processes: Vec<(String, Interest<Vec<Entry>>)>,
 }
 
-fn hold(cx: &mut App, needs: &[Need]) -> Held {
+fn hold(cx: &mut App, scope: &ScopeId, needs: &[Need]) -> Held {
     let mut held = Held::default();
     for n in needs {
         match n {
             Need::Mrs(repo, open) if !held.mrs.iter().any(|(r, o, _)| r == repo && o == open) => {
                 let filter = if *open { MrFilter::Open } else { MrFilter::All };
-                let i = Interest::new(forge::mrs(cx, repo, filter), cx);
+                let route = crate::calls::Scope::local(scope.workspace.clone());
+                let i = Interest::new(forge::mrs(cx, route, repo, filter), cx);
                 held.mrs.push((repo.clone(), *open, i));
             }
             Need::Skills(repo) if !held.skills.iter().any(|(r, _)| r == repo) => {

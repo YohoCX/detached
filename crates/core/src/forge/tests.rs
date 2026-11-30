@@ -702,11 +702,29 @@ fn gitlab_job_log_reads_from_offset_and_completes_when_finished() {
 #[test]
 fn log_chunks_keep_a_split_utf8_sequence_for_the_next_call() {
     let log = "ok é".as_bytes();
-    let c = chunk(&log[..4], 1, false);
+    let c = chunk(&log[..4], 1, false, usize::MAX);
     assert_eq!((c.text.as_str(), c.next), ("k ", 3));
-    let c = chunk(log, c.next, true);
+    let c = chunk(log, c.next, true, usize::MAX);
     assert_eq!((c.text.as_str(), c.next, c.complete), ("é", 5, true));
-    assert_eq!(chunk(log, 9, true).text, "");
+    assert_eq!(chunk(log, 9, true, usize::MAX).text, "");
+}
+
+#[test]
+fn job_log_pages_use_raw_byte_offsets_and_keep_utf8_characters_whole() {
+    let log = b"a\xff\xe2\x82\xac\n";
+    let first = chunk(log, 0, true, 4);
+    assert_eq!(
+        (first.text.as_str(), first.next, first.more, first.complete),
+        ("a�", 2, true, false)
+    );
+    let next = chunk(log, first.next, true, 4);
+    assert_eq!(
+        (next.text.as_str(), next.next, next.more, next.complete),
+        ("€\n", 6, false, true)
+    );
+
+    let live = chunk(&log[..4], 0, false, 4);
+    assert_eq!((live.text.as_str(), live.next, live.more), ("a�", 2, false));
 }
 
 #[test]
