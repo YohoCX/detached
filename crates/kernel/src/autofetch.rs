@@ -167,6 +167,7 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
+    use crate::resource::{self, Interest, On, Policy};
     use crate::wait_until;
 
     fn advance(cx: &TestAppContext, seconds: u64) {
@@ -197,6 +198,22 @@ mod tests {
         wait_until(cx, |cx| {
             !crate::invalidate::rescanning(cx) && crate::settings::loaded(cx)
         });
+        let fetched = cx.update(|cx| {
+            let scope = Workspace::get(cx).scope().clone();
+            let repo = path.clone();
+            let resource = resource::named(
+                cx,
+                scope,
+                "fetch status".into(),
+                Policy {
+                    fresh_for: None,
+                    poll: None,
+                },
+                vec![On::Fetched(path.clone())],
+                move |scope, cx| scope.status(cx, repo.clone()),
+            );
+            Interest::new(resource, cx)
+        });
         let behind = |cx: &App| Repo::get(cx, &path)?.status().map(|s| s.behind);
         assert_eq!(cx.read(behind), Some(0));
         cx.update(|cx| set_manual_batch(true, cx));
@@ -208,6 +225,9 @@ mod tests {
         assert!(cx.read(|cx| cx.global::<AutoFetch>().batch.is_none()));
         advance(cx, 1);
         wait_until(cx, |cx| behind(cx) == Some(1));
+        wait_until(cx, |cx| {
+            fetched.read(cx).value.as_ref().is_some_and(|s| s.behind == 1)
+        });
         assert_eq!(
             api::repo_status(&state, other.to_str().unwrap())
                 .unwrap()

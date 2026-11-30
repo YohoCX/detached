@@ -7,7 +7,7 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 
 ## Public API
 
-- `Call` — serde variants for repository status, logs and host operation cancellation.
+- `Call` — serde variants for repository status, working line counts, logs and host operation cancellation.
 - `Machine` and `ScopeId` — identifies a local or host workspace. `ScopeId::ui_key` gives it a
   persistent client key.
 - `Scope` — clonable workspace identity and route captured when a query starts.
@@ -15,6 +15,7 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 - `Scope::remote(machine, workspace, open)` — constructs a byte-pipe route.
 - `Scope::loopback(machine, workspace, host)` — constructs a route to a kernel in the same process.
 - `Scope::status(cx, repo)` — returns a task for the repository status or an error.
+- `Scope::working_line_counts(cx, repo)` — returns a task for the per-file Git diff counts.
 - `Scope::log(cx, repo, query, on_batch)` — returns a cancellation handle and a task for the log's
   truncation flag. Calls `on_batch` on the client's app context.
 - `Pipe` — bounded send and receive channels of complete byte frames.
@@ -28,7 +29,7 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
    A route from `Remote::scope()` includes the current subscription ticket.
 2. The serving kernel allocates its own core operation ID and dispatches the call on a blocking
    worker. The machine selects the client's route and the workspace travels with the request.
-   Status and log use the supplied repository path.
+   Status, working line counts and log use the supplied repository path.
 3. The dispatcher forwards ordered Git log chunks, then returns a typed status, log result or
    refusal. The client delivers ready chunks at most once per `blocking::FRAME` and resolves the
    task after the last batch.

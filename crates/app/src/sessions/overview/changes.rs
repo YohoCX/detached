@@ -15,6 +15,7 @@ use gpui_kit::{
 use kernel::workspace::{Event, Workspace};
 use kernel::{
     blocking,
+    calls::Machine,
     diff_notes::Review,
     doc::Doc,
     repo::{Repo, working_line_counts},
@@ -31,6 +32,7 @@ use super::sync_line;
 pub(super) struct WorkingChanges {
     focus: FocusHandle,
     workspace: Option<String>,
+    machine: Machine,
     session: String,
     active: bool,
     repo_filter: Option<String>,
@@ -75,6 +77,7 @@ impl WorkingChanges {
         let mut this = Self {
             focus: cx.focus_handle(),
             workspace: workspace.id().map(str::to_owned),
+            machine: workspace.scope().id().machine.clone(),
             session: workspace.session_id().into(),
             active: false,
             repo_filter: None,
@@ -97,7 +100,9 @@ impl WorkingChanges {
 
     fn sync(&mut self, refreshed: Option<&str>, cx: &mut Context<Self>) {
         let work = Workspace::get(cx);
-        let active = work.id() == self.workspace.as_deref() && work.session_id() == self.session;
+        let active = work.scope().id().machine == self.machine
+            && work.id() == self.workspace.as_deref()
+            && work.session_id() == self.session;
         if !active {
             if self.active {
                 self.active = false;

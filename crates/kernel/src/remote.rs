@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::activity::{Activity, Op};
 use crate::calls::{Pipe, Request, Scope, ScopeId, closed};
+use crate::invalidate::{self, Interests, WatchSet};
+use crate::resource::{self, Input, On};
 use crate::settings::Settings;
 use crate::workspace::{ProjectionChanged, Workspace};
 
@@ -33,7 +35,7 @@ pub struct Version {
 impl Version {
     pub fn current() -> Self {
         Self {
-            protocol: 1,
+            protocol: 2,
             build: env!("CARGO_PKG_VERSION").into(),
         }
     }
@@ -225,6 +227,7 @@ async fn follow(this: WeakEntity<Remote>, scope: Scope, cx: &mut AsyncApp) {
                 ticket,
                 seq: 0,
                 body: snapshot @ Body::Snapshot(_),
+                ..
             }) => (ticket, snapshot),
             Ok(_) => continue,
             Err(host) => {
@@ -239,6 +242,7 @@ async fn follow(this: WeakEntity<Remote>, scope: Scope, cx: &mut AsyncApp) {
             .update(cx, |remote, cx| {
                 apply(&scope, &ticket, snapshot, true, cx);
                 *remote.gate.borrow_mut() = Some(Connection::new(ticket.clone()));
+                resource::input(cx, Input::Reconnected(&scope));
                 remote.last_seen = Some(cx.background_executor().now());
                 remote.set_state(LinkState::Online, cx);
             })
@@ -257,29 +261,55 @@ async fn receive(
     ticket: &Ticket,
     cx: &mut AsyncApp,
 ) -> Result<()> {
+    let (mut tx, mut interests) = mpsc::channel(0);
+    let _interests = cx.update(|cx| {
+        cx.observe_global::<Interests>(move |_| {
+            let _ = tx.try_send(());
+        })
+    });
+    let mut watches = WatchSet::new();
     let mut seq = 0;
     loop {
         within(cx, SILENCE, pipe.send(&seq)).await?;
-        let body = within(cx, SILENCE, async {
+        let (body, invalidations) = within(cx, SILENCE, async {
             loop {
+                let want = cx.update(|cx| invalidate::held_watches(scope.id(), cx));
+                if want != watches {
+                    pipe.send(&Control::Watch { watches: want.clone() }).await?;
+                    watches = want;
+                }
+                let received = select(Box::pin(pipe.recv()), interests.next()).await;
+                let Either::Left((frame, _)) = received else {
+                    continue;
+                };
                 let Frame {
                     ticket: next,
                     seq: n,
                     body,
-                } = pipe.recv().await?;
+                    invalidations,
+                } = frame?;
                 if next != *ticket || n <= seq {
                     continue;
                 }
                 if n != seq + 1 {
                     return Err(protocol());
                 }
-                return Ok(body);
+                return Ok((body, invalidations));
             }
         })
         .await?;
         seq += 1;
         this.update(cx, |remote, cx| {
             apply(scope, ticket, body, false, cx);
+            for input in &invalidations {
+                if let On::Status(repo) = input {
+                    let key = Workspace::get(cx).path_key_in(scope.id(), repo).to_owned();
+                    invalidate::bump_status(cx, scope.id(), &key);
+                }
+            }
+            if !invalidations.is_empty() {
+                resource::input(cx, Input::Scoped(scope.id(), &invalidations));
+            }
             remote.last_seen = Some(cx.background_executor().now());
         })
         .map_err(|_| closed())?;
@@ -436,6 +466,15 @@ struct Frame {
     ticket: Ticket,
     seq: u64,
     body: Body,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    invalidations: BTreeSet<On>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum Control {
+    Ack(u64),
+    Watch { watches: WatchSet },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -516,7 +555,8 @@ pub(crate) async fn subscribe(
         return Ok(());
     }
     let scope = ScopeId::local(workspace);
-    let (sub, mut dirty, _watch) = cx.update(|cx| {
+    let pending = Rc::new(RefCell::new(BTreeSet::<On>::new()));
+    let (sub, mut dirty, watch_client, _watch) = cx.update(|cx| {
         let (tx, dirty) = mpsc::channel(0);
         let tx = Rc::new(RefCell::new(tx));
         let changed = {
@@ -525,7 +565,8 @@ pub(crate) async fn subscribe(
             cx.subscribe(
                 &Workspace::global(cx),
                 move |_, event: &ProjectionChanged, _| {
-                    if event.0 == scope {
+                    let (ProjectionChanged::Listing(id) | ProjectionChanged::Status(id)) = event;
+                    if id == &scope {
                         let _ = tx.borrow_mut().try_send(());
                     }
                 },
@@ -537,25 +578,75 @@ pub(crate) async fn subscribe(
                 let _ = tx.borrow_mut().try_send(());
             })
         };
+        let signal = tx.clone();
         let ops = cx.observe(&Activity::global(cx), move |_, _| {
-            let _ = tx.borrow_mut().try_send(());
+            let _ = signal.borrow_mut().try_send(());
         });
-        (Subscription::new(scope.clone(), cx), dirty, (changed, settings, ops))
+        let queue = pending.clone();
+        let watch_client = invalidate::watch_client(
+            scope.clone(),
+            move |on| {
+                if queue.borrow_mut().insert(on) {
+                    let _ = tx.borrow_mut().try_send(());
+                }
+            },
+            cx,
+        );
+        (
+            Subscription::new(scope.clone(), cx),
+            dirty,
+            watch_client,
+            (changed, settings, ops),
+        )
     });
     let capture = || cx.update(|cx| Snapshot::capture(&scope, cx)).ok_or_else(protocol);
+    let watch = |watches: WatchSet| {
+        pending
+            .borrow_mut()
+            .retain(|on| on.watch().is_some_and(|path| watches.contains(&path)));
+        cx.update(|cx| {
+            let active = !watches.is_empty();
+            invalidate::set_watches(&watch_client, watches, cx);
+            if active {
+                invalidate::watch(cx);
+            }
+        });
+    };
+    let result = feed(&mut pipe, &sub.ticket, &mut dirty, &pending, capture, watch, cx).await;
+    cx.update(|_| drop((sub, watch_client)));
+    result
+}
+
+async fn feed(
+    pipe: &mut Pipe,
+    ticket: &Ticket,
+    dirty: &mut mpsc::Receiver<()>,
+    pending: &RefCell<BTreeSet<On>>,
+    capture: impl Fn() -> Result<Snapshot>,
+    watch: impl Fn(WatchSet),
+    cx: &AsyncApp,
+) -> Result<()> {
     let mut last = capture()?;
     let mut seq = 0;
     let mut body = Body::Snapshot(last.clone());
     loop {
         let frame = Frame {
-            ticket: sub.ticket.clone(),
+            ticket: ticket.clone(),
             seq,
             body,
+            invalidations: std::mem::take(&mut *pending.borrow_mut()),
         };
         within(cx, SILENCE, pipe.send(&frame)).await?;
-        if within(cx, SILENCE, pipe.recv::<u64>()).await? != seq {
-            return Err(protocol());
-        }
+        within(cx, SILENCE, async {
+            loop {
+                match pipe.recv().await? {
+                    Control::Ack(n) if n == seq => return Ok(()),
+                    Control::Ack(_) => return Err(protocol()),
+                    Control::Watch { watches } => watch(watches),
+                }
+            }
+        })
+        .await?;
         seq += 1;
         let pulse_at = cx.background_executor().now() + HEARTBEAT;
         let next = async {
@@ -570,6 +661,9 @@ pub(crate) async fn subscribe(
                 let current = capture()?;
                 let patch = current.patch(&last);
                 if patch.is_empty() {
+                    if !pending.borrow().is_empty() {
+                        return Ok(Body::Pulse);
+                    }
                     continue;
                 }
                 last = current;
@@ -581,10 +675,14 @@ pub(crate) async fn subscribe(
             }
         };
         pin_mut!(next);
-        body = match select(pipe.rx.next(), next).await {
-            Either::Left((None, _)) => return Err(closed()),
-            Either::Left(_) => return Err(protocol()),
-            Either::Right((body, _)) => body?,
+        body = loop {
+            match select(Box::pin(pipe.recv()), next.as_mut()).await {
+                Either::Left((control, _)) => match control? {
+                    Control::Watch { watches } => watch(watches),
+                    Control::Ack(_) => return Err(protocol()),
+                },
+                Either::Right((body, _)) => break body?,
+            }
         };
     }
 }
@@ -656,6 +754,7 @@ mod tests {
             ticket: ticket.clone(),
             seq: 0,
             body: Body::Snapshot(snapshot),
+            invalidations: BTreeSet::new(),
         })
         .await
         .unwrap();
@@ -698,6 +797,7 @@ mod tests {
                 statuses: [(REPO.to_string(), value.map(|s| Err(s.into())))].into(),
                 ..Patch::default()
             }),
+            invalidations: BTreeSet::new(),
         };
         foreground.block_test(async {
             feed.send(&status(&ticket("old", 1), 1, Some("old boot")))
@@ -843,6 +943,7 @@ mod tests {
                 ticket,
                 seq: 0,
                 body: Body::Snapshot(_),
+                ..
             } = reader.recv().await.unwrap()
             else {
                 panic!("expected first snapshot");
@@ -861,7 +962,7 @@ mod tests {
         foreground.block_test(reader.send(&0u64)).unwrap();
         tick(cx, crate::blocking::FRAME);
         let frame = foreground.block_test(reader.recv()).unwrap();
-        assert!(matches!(frame, Frame { ticket, seq: 1, body: Body::Snapshot(snapshot) }
+        assert!(matches!(frame, Frame { ticket, seq: 1, body: Body::Snapshot(snapshot), .. }
             if ticket == first && snapshot.statuses.get(&path) == Some(&Err("63".into()))));
         assert!(matches!(reader.rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
     }

@@ -1,14 +1,17 @@
 //! Values loaded through core and kept for the session, each reloaded by its policy while an
 //! interest holds it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use detached_core::error::Result;
 use gpui::{AnyEntity, App, AppContext, Context, Entity, Global, Subscription, Task};
+use serde::{Deserialize, Serialize};
 
 use crate::blocking;
+use crate::calls::{Scope, ScopeId};
+use crate::invalidate::{self, WatchPath};
 
 pub struct Policy<T> {
     /// Window activation reloads a value older than this; None leaves it to its other inputs.
@@ -22,7 +25,7 @@ pub struct Policy<T> {
 pub type When<T> = fn(Option<&T>) -> bool;
 
 /// What else marks a resource stale.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum On {
     ChatHistory,
     Fetched(String),
@@ -33,10 +36,27 @@ pub enum On {
     Head(String),
     /// The watcher saw a git ref change.
     Refs(String),
+    File(String),
+    /// A first read may have finished before the host installed its watch.
+    RepoWatched(String),
 }
 
-type Job<T> = Box<dyn FnOnce() -> std::result::Result<T, String> + Send>;
-type Load<T> = Box<dyn Fn(&App) -> Job<T>>;
+impl On {
+    pub(crate) fn watch(&self) -> Option<WatchPath> {
+        match self {
+            Self::Status(path)
+            | Self::Head(path)
+            | Self::Refs(path)
+            | Self::Fetched(path)
+            | Self::MrRemote(path)
+            | Self::RepoWatched(path) => Some(WatchPath::Repo(path.clone())),
+            Self::File(path) => Some(WatchPath::File(path.clone())),
+            Self::ChatHistory => None,
+        }
+    }
+}
+
+type Load<T> = Box<dyn Fn(Option<&Scope>, &App) -> Task<Result<T>>>;
 
 pub struct Resource<T> {
     pub value: Option<T>,
@@ -49,6 +69,7 @@ pub struct Resource<T> {
     /// The loads that must have ended for the last refresh to be served: a load already running
     /// when it came read before it.
     due: u64,
+    scope: Option<Scope>,
     policy: Policy<T>,
     on: Vec<On>,
     load: Load<T>,
@@ -68,20 +89,24 @@ pub struct Interest<T> {
     /// The loads that must have ended for this interest's own load.
     due: u64,
     _held: Rc<()>,
+    _watch: Option<Entity<()>>,
     _redraw: Option<Subscription>,
 }
 
 /// What reaches every resource.
-pub(crate) enum Input {
+pub(crate) enum Input<'a> {
     Activated,
     On(On),
     Reset(On),
+    Scoped(&'a ScopeId, &'a BTreeSet<On>),
+    Reconnected(&'a Scope),
 }
 
-type Apply = fn(AnyEntity, &Input, &mut App);
+type Apply = fn(AnyEntity, &Input<'_>, &mut App);
+type Key = (Option<ScopeId>, String);
 
 #[derive(Default)]
-struct Resources(HashMap<String, (AnyEntity, Apply)>);
+struct Resources(HashMap<Key, (AnyEntity, Apply)>);
 
 impl Global for Resources {}
 
@@ -89,7 +114,7 @@ impl Global for Resources {}
 pub fn find<T: Send + 'static>(cx: &App, key: &str) -> Option<Entity<Resource<T>>> {
     cx.try_global::<Resources>()?
         .0
-        .get(key)
+        .get(&(None, key.into()))
         .and_then(|(e, _)| e.clone().downcast().ok())
 }
 
@@ -97,6 +122,32 @@ pub fn find<T: Send + 'static>(cx: &App, key: &str) -> Option<Entity<Resource<T>
 pub fn get<T: Send + 'static>(
     cx: &mut App,
     key: String,
+    make: impl FnOnce() -> Resource<T>,
+) -> Entity<Resource<T>> {
+    get_key(cx, (None, key), make)
+}
+
+/// Shares a resource and its named call loader within the captured workspace.
+pub fn named<T: Send + 'static>(
+    cx: &mut App,
+    scope: Scope,
+    key: String,
+    policy: Policy<T>,
+    on: Vec<On>,
+    load: impl Fn(&Scope, &App) -> Task<Result<T>> + 'static,
+) -> Entity<Resource<T>> {
+    get_key(cx, (Some(scope.id().clone()), key), || {
+        let task = move |scope: Option<&Scope>, cx: &App| load(scope.expect("named scope"), cx);
+        let mut resource = Resource::with_task(policy, Box::new(task));
+        resource.scope = Some(scope);
+        resource.on = on;
+        resource
+    })
+}
+
+fn get_key<T: Send + 'static>(
+    cx: &mut App,
+    key: Key,
     make: impl FnOnce() -> Resource<T>,
 ) -> Entity<Resource<T>> {
     if let Some((e, _)) = cx.default_global::<Resources>().0.get(&key) {
@@ -113,10 +164,20 @@ pub fn get<T: Send + 'static>(
     e
 }
 
-pub(crate) fn input(cx: &mut App, input: Input) {
+pub(crate) fn input(cx: &mut App, input: Input<'_>) {
     let all: Vec<_> = cx
         .try_global::<Resources>()
-        .map_or(vec![], |r| r.0.values().cloned().collect());
+        .map_or(vec![], |r| {
+            r.0.iter()
+                .filter(|((scope, _), _)| match &input {
+                    Input::Scoped(id, _) => scope.as_ref() == Some(id),
+                    Input::Reconnected(route) => scope.as_ref() == Some(route.id()),
+                    Input::Activated => true,
+                    Input::On(_) | Input::Reset(_) => scope.is_none(),
+                })
+                .map(|(_, entry)| entry.clone())
+                .collect()
+        });
     for (e, apply) in all {
         apply(e, &input, cx);
     }
@@ -127,18 +188,20 @@ impl<T: Send + 'static> Resource<T> {
     where
         F: FnOnce() -> Result<T> + Send + 'static,
     {
+        Self::with_task(policy, Box::new(move |_, cx| blocking::run(cx, load(cx))))
+    }
+
+    fn with_task(policy: Policy<T>, load: Load<T>) -> Self {
         Resource {
             value: None,
             error: None,
             at: None,
             loads: 0,
             due: 0,
+            scope: None,
             policy,
             on: Vec::new(),
-            load: Box::new(move |cx| {
-                let f = load(cx);
-                Box::new(move || f().map_err(|e| e.to_string()))
-            }),
+            load,
             loading: None,
             again: false,
             edited: false,
@@ -178,7 +241,7 @@ impl<T: Send + 'static> Resource<T> {
             return;
         }
         self.due = self.loads + 1;
-        let done = blocking::run(cx, (self.load)(cx));
+        let done = (self.load)(self.scope.as_ref(), cx);
         self.loading = Some(cx.spawn(async move |this, cx| {
             let r = done.await;
             this.update(cx, |this, cx| {
@@ -189,7 +252,7 @@ impl<T: Send + 'static> Resource<T> {
                     match r {
                         Ok(_) if this.edited => {}
                         Ok(v) => (this.value, this.error) = (Some(v), None),
-                        Err(e) => this.error = Some(e),
+                        Err(e) => this.error = Some(e.to_string()),
                     }
                 }
                 this.edited = false;
@@ -214,7 +277,7 @@ impl<T: Send + 'static> Resource<T> {
         cx.notify();
     }
 
-    fn input(&mut self, input: &Input, cx: &mut Context<Self>) {
+    fn input(&mut self, input: &Input<'_>, cx: &mut Context<Self>) {
         let stale = match input {
             Input::Activated => self.stale(cx),
             Input::On(on) => self.on.contains(on),
@@ -225,6 +288,33 @@ impl<T: Send + 'static> Resource<T> {
                 (self.value, self.error, self.at) = (None, None, None);
                 self.discard_load = self.loading();
                 cx.notify();
+                true
+            }
+            Input::Scoped(_, inputs) => {
+                let changed = |on: &On| {
+                    inputs.contains(on)
+                        || on.watch().is_some_and(|path| match path {
+                            WatchPath::Repo(repo) => inputs.contains(&On::RepoWatched(repo)),
+                            WatchPath::File(_) => false,
+                        })
+                };
+                if !self.on.iter().any(changed) {
+                    return;
+                }
+                if self
+                    .on
+                    .iter()
+                    .any(|on| matches!(on, On::Head(_)) && inputs.contains(on))
+                {
+                    (self.value, self.error, self.at) = (None, None, None);
+                    cx.notify();
+                }
+                self.discard_load = self.loading();
+                true
+            }
+            Input::Reconnected(scope) => {
+                self.scope = Some((*scope).clone());
+                self.discard_load = self.loading();
                 true
             }
         };
@@ -269,17 +359,22 @@ impl<T: Send + 'static> Interest<T> {
     }
 
     fn attach(resource: Entity<Resource<T>>, refresh: bool, cx: &mut App) -> Self {
-        let (held, due) = resource.update(cx, |r, cx| {
+        let (held, due, watch) = resource.update(cx, |r, cx| {
+            let watch = r.scope.as_ref().and_then(|scope| {
+                let paths: BTreeSet<_> = r.on.iter().filter_map(On::watch).collect();
+                (!paths.is_empty()).then(|| invalidate::hold(scope.id().clone(), paths, cx))
+            });
             if refresh || !r.held() || r.stale(cx) {
                 r.refresh(cx);
             }
             r.poll(cx);
-            (r.held.clone(), r.due)
+            (r.held.clone(), r.due, watch)
         });
         Interest {
             resource,
             due,
             _held: held,
+            _watch: watch,
             _redraw: None,
         }
     }
@@ -329,6 +424,7 @@ impl<T: Send + 'static> Interest<T> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 
@@ -382,6 +478,54 @@ mod tests {
         cx.executor().advance_clock(Duration::from_secs(secs));
         settle(cx, r);
         value(cx, r) != before
+    }
+
+    #[gpui::test]
+    fn scoped_invalidations_discard_running_reads_and_leave_other_workspaces_alone(
+        cx: &mut TestAppContext,
+    ) {
+        let _dir = crate::boot(cx);
+        let counter = Rc::new(Cell::new(1));
+        let make = |id: &str, cx: &mut App| {
+            let n = counter.clone();
+            named(
+                cx,
+                Scope::local(id.into()),
+                "same key".into(),
+                Policy {
+                    fresh_for: None,
+                    poll: None,
+                },
+                vec![On::Status("/same".into())],
+                move |_, _| Task::ready(Ok(n.get())),
+            )
+        };
+        let (a, b) = cx.update(|cx| (make("a", cx), make("b", cx)));
+        assert_ne!(a, b);
+        let held = interest(cx, &a);
+        let _b = interest(cx, &b);
+        let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = seen.clone();
+        let _watch =
+            cx.update(|cx| cx.observe(&a, move |a, cx| log.borrow_mut().push(a.read(cx).value)));
+        let id = ScopeId::local("a".into());
+        let changes = [On::Status("/same".into())].into();
+        cx.update(|cx| {
+            counter.set(2);
+            held.refresh(cx);
+            counter.set(3);
+            input(cx, Input::Scoped(&id, &changes));
+        });
+        settle(cx, &a);
+        assert_eq!(value(cx, &a), Some(3));
+        assert_eq!(value(cx, &b), Some(1));
+        assert!(!seen.borrow().contains(&Some(2)));
+        drop(held);
+        cx.update(|cx| {
+            counter.set(4);
+            input(cx, Input::Scoped(&id, &changes));
+        });
+        assert_eq!(value(cx, &a), Some(3));
     }
 
     #[gpui::test]

@@ -24,8 +24,9 @@ controls the interval, and the repository row shows fetch errors.
    pull or automatic round is in progress (`crates/kernel/src/autofetch.rs:68`).
 2. The round takes up to four repositories at a time from the local backing workspace, sharing one
    fetch across linked worktrees. Git fetches all remotes with the configured credentials.
-3. The completion refreshes the captured workspace's affected checkouts and held branch MR
-   resources. Failures appear on the repo row and a later successful fetch clears them.
+3. The completion refreshes the captured workspace's affected checkouts, reloads held branch MR
+   resources and publishes `On::Fetched` to named resources in that scope and to interested
+   mirror clients. Failures appear on the repo row and a later successful fetch clears them.
 
 ## Gotchas
 
@@ -37,6 +38,6 @@ controls the interval, and the repository row shows fetch errors.
 
 - `crates/core/src/git/pull.rs` covers the default, settings persistence, the shared lock and Git refs.
 - `crates/kernel/src/autofetch.rs` uses GPUI's clock to cover skipped ticks, workspace scope, disabling
-  and enabling, and repo-local errors.
+  and enabling, repo-local errors and the refresh of a held scoped resource.
 - `crates/kernel/src/forge.rs` covers reloading the branch MR on fetch completion.
 - `crates/app/tests/repos.rs` covers turning auto-fetch off from Git Settings.

@@ -33,7 +33,10 @@ pub enum Event {
     SessionChanged,
 }
 
-pub(crate) struct ProjectionChanged(pub(crate) ScopeId);
+pub(crate) enum ProjectionChanged {
+    Listing(ScopeId),
+    Status(ScopeId),
+}
 
 type Held = (Entity<Repo>, Subscription);
 
@@ -315,7 +318,7 @@ impl Workspace {
         source.restore_selection(cx);
         source.apply_repos(cx);
         if scope.is_local() {
-            cx.emit(ProjectionChanged(scope.clone()));
+            cx.emit(ProjectionChanged::Listing(scope.clone()));
         }
         for repo in &source.session_repos {
             if Some(&repo.path) == source.current.as_ref()
@@ -356,7 +359,7 @@ impl Workspace {
             source.sessions.push(session);
         }
         source.apply_repos(cx);
-        cx.emit(ProjectionChanged(scope.clone()));
+        cx.emit(ProjectionChanged::Listing(scope.clone()));
         if select && visible {
             self.switch_session_in(&scope, &id, cx);
         } else if source.session == id && !visible {
@@ -605,11 +608,14 @@ impl Workspace {
                 cx.emit(Event::Status(path.into()));
             }
             if scope.is_local() {
-                crate::invalidate::status_loaded(cx, path, moved);
+                crate::invalidate::status_loaded(cx, scope, path, moved);
             }
         }
         if scope.is_local() {
-            cx.emit(ProjectionChanged(scope.clone()));
+            if !seen.contains(key) {
+                crate::invalidate::status_loaded(cx, scope, key, moved);
+            }
+            cx.emit(ProjectionChanged::Status(scope.clone()));
         }
         true
     }
@@ -646,7 +652,7 @@ impl Workspace {
         };
         let session = source.session.clone();
         source.apply_listing(list, sessions, complete, cx);
-        cx.emit(ProjectionChanged(id.clone()));
+        cx.emit(ProjectionChanged::Listing(id.clone()));
         if select && self.active != id {
             self.activate(id, cx);
         } else if self.active == id {

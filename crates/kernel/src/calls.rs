@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use detached_core::error::{Error, Result};
-use detached_core::types::{LogEvent, LogQuery, LogRow, RepoStatus};
+use detached_core::types::{LogEvent, LogQuery, LogRow, RepoStatus, WorkingLineCounts};
 use detached_core::{api, state::AppState};
 use futures::channel::{mpsc, oneshot};
 use futures::future::{AbortHandle, AbortRegistration, Abortable, Either, LocalBoxFuture, select};
@@ -26,6 +26,7 @@ const ACK_TIMEOUT: Duration = Duration::from_secs(12);
 #[serde(rename_all = "camelCase")]
 pub enum Call {
     Status { repo: String },
+    WorkingLineCounts { repo: String },
     Log { repo: String, query: LogQuery },
     CancelOp { op: u64 },
     #[cfg(test)]
@@ -42,7 +43,7 @@ pub enum WriteOutcome<T> {
 impl Call {
     fn is_write(&self) -> bool {
         match self {
-            Self::Status { .. } | Self::Log { .. } => false,
+            Self::Status { .. } | Self::WorkingLineCounts { .. } | Self::Log { .. } => false,
             Self::CancelOp { .. } => true,
             #[cfg(test)]
             Self::TestWrite => true,
@@ -184,13 +185,29 @@ impl Scope {
     }
 
     pub fn status(&self, cx: &App, repo: String) -> Task<Result<RepoStatus>> {
-        let (query, reply) = self.invoke(cx, Call::Status { repo }, |_, _| {});
+        self.query(cx, Call::Status { repo }, |reply| match reply {
+            Reply::Status(status) => Ok(status),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn working_line_counts(&self, cx: &App, repo: String) -> Task<Result<WorkingLineCounts>> {
+        self.query(cx, Call::WorkingLineCounts { repo }, |reply| match reply {
+            Reply::WorkingLineCounts(counts) => Ok(counts),
+            _ => Err(invalid()),
+        })
+    }
+
+    fn query<T: 'static>(
+        &self,
+        cx: &App,
+        call: Call,
+        result: impl FnOnce(Reply) -> Result<T> + 'static,
+    ) -> Task<Result<T>> {
+        let (query, reply) = self.invoke(cx, call, |_, _| {});
         cx.spawn(async move |_| {
             let _query = query;
-            match reply.await? {
-                Reply::Status(status) => Ok(status),
-                _ => Err(invalid()),
-            }
+            result(reply.await?)
         })
     }
 
@@ -370,6 +387,7 @@ struct Response {
 enum Reply {
     Rows(Vec<LogRow>),
     Status(RepoStatus),
+    WorkingLineCounts(WorkingLineCounts),
     Log { truncated: bool },
     Written,
     Cancelled,
@@ -573,6 +591,9 @@ fn dispatch(cx: &App, call: Call, cancelled: bool) -> (QueryId, impl Stream<Item
         } else {
             match call {
                 Call::Status { repo } => api::repo_status(&core, &repo).map(Reply::Status),
+                Call::WorkingLineCounts { repo } => {
+                    api::working_line_counts(&core, &repo).map(Reply::WorkingLineCounts)
+                }
                 Call::Log { repo, query } => log(&core, &repo, &query, id, tx, stop),
                 _ => unreachable!("a query call was checked before dispatch"),
             }

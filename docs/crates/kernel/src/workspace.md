@@ -41,8 +41,9 @@ use the same scope to keep their state with the workspace that owns it.
 
 - Repo identity includes machine, workspace and checkout path or alias. Status invalidations
   and live session holds use that identity even when another workspace is visible.
-- The local workspace selection, watcher, settings snapshot and automatic fetch stay on the
-  local backing source during a host switch.
+- The local workspace selection, settings snapshot and automatic fetch stay on the local backing
+  source during a host switch. Host watch interests travel over the subscription and use the
+  host kernel's watcher.
 - Host settings revisions are per machine and host boot. A fresh subscription can apply a
   lower revision after the host restarts.
 - Existing local workspace, session and dock keys retain their format. The first local listing

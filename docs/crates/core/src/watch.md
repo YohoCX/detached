@@ -6,64 +6,62 @@ covers:
 # core::watch
 
 ## Purpose
-Watches every listed repo's git directories and the active scope's worktrees through `notify`.
+Watches listed Git directories, worktrees and explicitly held files through `notify`.
 The kernel's `invalidate` turns batches of changes into status loads and watch errors into notices.
 
 ## Public API
-- `Batch` (`crates/core/src/watch.rs:26`) holds changed repo paths, the subset whose refs moved,
-  and watch errors.
-- `Watcher::new(on_batch)` (`crates/core/src/watch.rs:77`) starts a thread named `watch` that
+- `Batch` holds changed repo paths, the subset whose refs moved, changed file paths and errors.
+- `Watcher::new(on_batch)` (`crates/core/src/watch.rs:76`) starts a thread named `watch` that
   calls `on_batch` with changes or errors.
-- `Watcher::set(repos, worktrees)` replaces the set of listed Git directories and active worktrees
-  and rereads their excludes. The kernel calls it through `blocking::run` (`crates/core/src/watch.rs:96`).
+- `Watcher::set_with_files(repos, worktrees, files)` replaces the watched paths and rereads
+  worktree excludes. The kernel calls it through `blocking::run`. `set(repos, worktrees)`
+  supplies an empty set of files.
 
 ## Flow
-1. The kernel starts one watcher at launch. `follow` applies one set at a time and checks the
-   local backing workspace and session after each update. Git directory watches include the
-   checkouts held by the waiting index. Worktree file watches follow the local session's checkouts
-   (`crates/kernel/src/invalidate.rs`).
-2. `set` resolves each repo's `Dirs` (`crates/core/src/watch.rs:349`): the git directory, the
+1. Each serving kernel uses one watcher. `follow` combines local workspace and waiting-index
+   watches with the repo and file interests from each connected client. Dropping a subscription
+   removes its contribution. Each filesystem path remains watched while another source needs it.
+2. `set` resolves each repo's `Dirs` (`crates/core/src/watch.rs:412`): the Git directory, the
    common directory (through `.git` file `gitdir:` and `commondir`) and `refs`. It watches the git
    and common directories non-recursively and `refs` recursively. `apply`
-   (`crates/core/src/watch.rs:146`) adds and removes the watches that differ and queues errors.
-3. When the selected roots or their `info/exclude` rules change, `walk` updates filesystem
-   subscriptions (`crates/core/src/watch.rs:176`).
-4. `run` (`crates/core/src/watch.rs:427`) takes the first event, gathers everything else that
+   (`crates/core/src/watch.rs:160`) adds and removes the watches that differ and queues errors.
+3. When worktree roots or their `info/exclude` rules change, `walk` updates the worktree
+   subscriptions. Each explicit file adds a watch on its nearest existing parent directory.
+   The watcher combines these subscriptions with Git watches before applying the difference.
+4. `run` (`crates/core/src/watch.rs:490`) takes the first event, gathers everything else that
    comes within `BATCH` (100 ms) and hands the lot to `Inner::mark`
-   (`crates/core/src/watch.rs:199`).
-5. `State::mark` (`crates/core/src/watch.rs:283`) marks a repo for `HEAD` or `index` in its git
+   (`crates/core/src/watch.rs:237`).
+5. `State::mark` marks a repo for `HEAD` or `index` in its Git
    directory, and marks its repo and refs for `packed-refs` or any non-`.lock` path under `refs`.
-   Other paths mark the deepest matching active worktree, using that worktree's ignore rules.
-6. The kernel's `changed` calls `invalidate::status` for each repo. Ref changes also refresh held
-   Council rounds and loaded branch names. Each batch of new watch errors produces one warning,
-   and repeated errors are suppressed for the life of the watcher (`crates/kernel/src/invalidate.rs:432`).
-7. Window activation sets the watcher again (`crates/kernel/src/invalidate.rs:292`), which
+   Other paths mark the deepest matching active worktree using its ignore rules. Explicit file
+   watches match the file and moves of its parent directories independently of those rules.
+6. The kernel routes repo changes through `invalidate::status_in` in each affected scope. Ref and
+   file changes publish scoped invalidations. Ref changes also refresh loaded local branch names
+   and held Council rounds. Repeated watch errors are suppressed for the life of the watcher.
+7. Window activation sets the watcher again (`crates/kernel/src/invalidate.rs:332`), which
    rereads the excludes. A watch the OS dropped while the set still lists it stays gone: `apply`
-   changes nothing when the sets match (`crates/core/src/watch.rs:146`).
+   changes nothing when the sets match.
 
 ## Gotchas
 - macOS subscribes recursively to the outermost active roots. Linux shares a directory budget
   across roots (10,000 entries, 50 in tests) and skips trees that exceed the remaining budget.
   Windows uses its recursive workspace folder watches so worktree directories can still be moved.
   A standalone worktree outside these folders refreshes on activation or rescan
-  (`crates/core/src/watch.rs:176`).
-- `Access` events are skipped (`crates/core/src/watch.rs:199`): inotify reports reads, and core's
+  (`crates/core/src/watch.rs:190`).
+- `Access` events are skipped because inotify reports reads and core's
   own status opens `HEAD`. A status run must not mark its repo again.
-- `X.lock` under `refs` is skipped: git writes the lock and renames it over the ref
-  (`crates/core/src/watch.rs:283`). `index.lock` matches neither rule.
-- Detached's own files mark nothing (`crates/core/src/watch.rs:267`): `detached/` in the git or
+- Git writes `X.lock` under `refs` and renames it over the ref. The watcher skips lock events.
+- Repo watches skip Detached's own files. These are `detached/` in the Git or
   common directory, and `.detached/<kind>/.detached-trash` in the worktree. Paths with a `.git`
   component inside the worktree are skipped too.
 - Ignore rules follow git: the global excludes, `info/exclude`, and each directory's `.gitignore`,
-  read lazily and cached; the deepest rule wins (`crates/core/src/watch.rs:393`). A changed
+  read lazily and cached. The deepest rule wins. A changed
   `.gitignore` clears the cache; a changed `info/exclude` is only seen on the next `set`.
 - A rescan event (the OS dropped events) marks every repo near its paths, or all repos when it has
-  none, unless git ignores the path (`crates/core/src/watch.rs:248`).
-- Linux: a removed or renamed path drops its watches, since inotify drops them
-  (`crates/core/src/watch.rs:283`); a new directory or a `.gitignore` change queues one background
-  walk (`crates/core/src/watch.rs:199`). `setup` keeps walks and `set` from interleaving.
-- Windows reports a directory modified when a child changes; such directory events are ignored
-  (`crates/core/src/watch.rs:283`).
+  none, unless Git ignores the path.
+- On Linux, inotify drops watches on removed or renamed paths. A new directory or a `.gitignore`
+  change queues one background walk. `setup` keeps walks and `set` from interleaving.
+- The watcher skips directory modification events that Windows emits when a child changes.
 - Paths are canonical, and on Windows lose the `\\?\` prefix (`crates/core/src/watch.rs`), to
   match the paths events carry.
 - macOS restarts its FSEvents stream when subscriptions change. A change during that gap may
@@ -93,6 +91,11 @@ commits in a `control` repo and waits for its ref, so each check sees exactly wh
   worktree removal under live watches, for Windows.
 - A missing watch path delivers an error without a change event. Kernel tests cover warning
   deduplication, and `crates/app/tests/repos.rs` checks that the warning appears in the window.
+- `an_explicit_file_watch_reports_ignored_saves_and_shares_the_worktree_watch` covers atomic
+  replacement of an ignored file and retention of an overlapping worktree watch.
 
-The kernel's path from event to status: `the_watcher_follows_the_current_repo_and_a_commit_anywhere`
-and `a_branch_made_outside_shows_in_the_branch_list` in `crates/kernel/src/workspace.rs:473`.
+The kernel's path from event to status is covered by
+`the_watcher_follows_the_current_repo_and_a_commit_anywhere` and
+`a_branch_made_outside_shows_in_the_branch_list` in `crates/kernel/src/workspace.rs`.
+`host_edits_reload_two_clients_and_closing_one_preserves_the_other_watch` in
+`crates/kernel/src/invalidate.rs` covers the loopback host, reconnect and watcher cleanup.

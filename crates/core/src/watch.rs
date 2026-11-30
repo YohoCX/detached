@@ -1,5 +1,4 @@
-//! Watches the repos' git directories and active worktrees, and reports in batches which
-//! repos changed.
+//! Watches Git directories, worktrees and individual files, and reports changes in batches.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -21,11 +20,11 @@ const BATCH: Duration = Duration::from_millis(100);
 /// Linux's directory budget. A worktree that does not fit is skipped.
 const CAP: usize = if cfg!(test) { 50 } else { 10_000 };
 
-/// The repos a batch of events changed, by path, and those among them whose refs moved.
 #[derive(Debug, Default)]
 pub struct Batch {
     pub repos: BTreeSet<String>,
     pub refs: BTreeSet<String>,
+    pub files: BTreeSet<String>,
     pub errors: BTreeSet<String>,
 }
 
@@ -45,10 +44,10 @@ type Watches = HashMap<PathBuf, RecursiveMode>;
 struct State {
     repos: Vec<Dirs>,
     current: Vec<Current>,
-    /// The git directories' watches; on Windows the folders' and those outside every folder.
     git: Watches,
-    /// Working tree watches outside the Windows folder watches.
     work: Watches,
+    files: Vec<(String, PathBuf)>,
+    watched: Watches,
     /// A walk of the worktrees is queued.
     walking: bool,
 }
@@ -94,6 +93,10 @@ impl Watcher {
 
     /// Watches `repos` and the listed working trees, and reads their excludes again.
     pub fn set(&self, repos: &[RepoInfo], worktrees: &[String]) {
+        self.set_with_files(repos, worktrees, &BTreeSet::new());
+    }
+
+    pub fn set_with_files(&self, repos: &[RepoInfo], worktrees: &[String], files: &BTreeSet<String>) {
         let inner = &self.0;
         let _setup = inner.setup.lock().unwrap();
         let dirs: Vec<Dirs> = repos.iter().filter_map(Dirs::of).collect();
@@ -126,17 +129,28 @@ impl Watcher {
                 Current::new(path, &d.common)
             })
             .collect();
-        let old = inner.state.lock().unwrap().git.clone();
-        let git = inner.apply(&old, git);
+        let files = files
+            .iter()
+            .filter_map(|file| {
+                let path = Path::new(file);
+                let parent = path.parent()?;
+                let (anchor, real) = parent
+                    .ancestors()
+                    .find_map(|p| canon(p).map(|real| (p, real)))?;
+                Some((file.clone(), real.join(path.strip_prefix(anchor).ok()?)))
+            })
+            .collect();
         let mut s = inner.state.lock().unwrap();
         let changed = s.current.len() != current.len()
             || s.current.iter().zip(&current).any(|(before, after)| {
                 before.root != after.root || before.exclude != after.exclude
             });
-        (s.repos, s.git, s.current) = (dirs, git, current);
+        (s.repos, s.git, s.current, s.files) = (dirs, git, current, files);
         drop(s);
         if changed {
             inner.walk();
+        } else {
+            inner.subscribe(&mut inner.state.lock().unwrap());
         }
     }
 }
@@ -174,11 +188,14 @@ impl Inner {
     }
 
     fn walk(&self) {
-        let (roots, old) = {
-            let state = self.state.lock().unwrap();
-            let roots: Vec<_> = state.current.iter().map(|c| c.root.clone()).collect();
-            (roots, state.work.clone())
-        };
+        let roots: Vec<_> = self
+            .state
+            .lock()
+            .unwrap()
+            .current
+            .iter()
+            .map(|c| c.root.clone())
+            .collect();
         let mut want = Watches::new();
         if cfg!(target_os = "linux") {
             for root in roots {
@@ -192,14 +209,36 @@ impl Inner {
                 }
             }
         }
-        let work = self.apply(&old, want);
-        self.state.lock().unwrap().work = work;
+        let mut state = self.state.lock().unwrap();
+        state.work = want;
+        self.subscribe(&mut state);
+    }
+
+    fn subscribe(&self, state: &mut State) {
+        let mut want = state.git.clone();
+        let mut add = |path: PathBuf, mode| {
+            if mode == RecursiveMode::Recursive {
+                want.insert(path, mode);
+            } else {
+                want.entry(path).or_insert(mode);
+            }
+        };
+        for (path, mode) in &state.work {
+            add(path.clone(), *mode);
+        }
+        for (_, path) in &state.files {
+            if let Some(parent) = path.ancestors().skip(1).find(|p| p.is_dir()) {
+                add(parent.to_path_buf(), RecursiveMode::NonRecursive);
+            }
+        }
+        state.watched = self.apply(&state.watched, want);
     }
 
     fn mark(self: &Arc<Self>, events: Vec<notify::Result<Event>>) -> Batch {
         let mut b = Batch::default();
         let mut s = self.state.lock().unwrap();
         let mut again = false;
+        let mut files_moved = false;
         for event in events {
             let e = match event {
                 Ok(e) => e,
@@ -215,10 +254,19 @@ impl Inner {
                 } else {
                     &e.paths
                 };
-                paths.iter().for_each(|p| s.dropped(p, &mut b));
+                for p in paths {
+                    files_moved |= s.mark_files(p, true, &mut b);
+                    s.dropped(p, &mut b);
+                }
             } else if !matches!(e.kind, EventKind::Access(_)) {
-                // inotify reports reads, and core's own status opens HEAD.
+                let moved = matches!(
+                    e.kind,
+                    EventKind::Create(_)
+                        | EventKind::Remove(_)
+                        | EventKind::Modify(ModifyKind::Name(_))
+                );
                 for p in &e.paths {
+                    files_moved |= s.mark_files(p, moved, &mut b);
                     again |= s.mark(p, e.kind, &mut b);
                 }
             }
@@ -232,11 +280,27 @@ impl Inner {
                 inner.walk();
             });
         }
+        drop(s);
+        if files_moved {
+            let _setup = self.setup.lock().unwrap();
+            self.subscribe(&mut self.state.lock().unwrap());
+        }
         b
     }
 }
 
 impl State {
+    fn mark_files(&self, path: &Path, moved: bool, batch: &mut Batch) -> bool {
+        let mut rearm = false;
+        for (file, wanted) in &self.files {
+            if wanted == path || moved && wanted.starts_with(path) {
+                batch.files.insert(file.clone());
+                rearm |= wanted != path;
+            }
+        }
+        rearm
+    }
+
     fn working_tree(&mut self, path: &Path) -> Option<&mut Current> {
         self.current
             .iter_mut()
@@ -281,9 +345,6 @@ impl State {
 
     /// True when an ignore file or a new directory needs another worktree walk.
     fn mark(&mut self, p: &Path, kind: EventKind, b: &mut Batch) -> bool {
-        if self.detached(p) {
-            return false;
-        }
         let Some(name) = p.file_name().map(|n| n.to_string_lossy()) else {
             return false;
         };
@@ -294,8 +355,10 @@ impl State {
         // inotify drops the watch of a directory that went, so one made again there is new; it may
         // exist again by now.
         if cfg!(target_os = "linux") && gone {
-            self.git.retain(|k, _| !k.starts_with(p));
-            self.work.retain(|k, _| !k.starts_with(p));
+            self.watched.retain(|k, _| !k.starts_with(p));
+        }
+        if self.detached(p) {
+            return false;
         }
         let dir = p.is_dir();
         // Windows reports a directory modified when a child changes, and the child too.
@@ -339,7 +402,7 @@ impl State {
             return false;
         }
         b.repos.insert(c.repo.clone());
-        ignores || (dir && !self.work.contains_key(p))
+        ignores || (dir && !self.watched.contains_key(p))
     }
 }
 
@@ -436,7 +499,7 @@ fn run(rx: Receiver<notify::Result<Event>>, inner: Weak<Inner>, on_batch: impl F
         };
         let batch = inner.mark(events);
         drop(inner);
-        if !batch.repos.is_empty() || !batch.errors.is_empty() {
+        if !batch.repos.is_empty() || !batch.files.is_empty() || !batch.errors.is_empty() {
             on_batch(batch);
         }
     }
@@ -538,6 +601,7 @@ mod tests {
                 let b = self.rx.recv_timeout(left).expect("no batch in time");
                 all.repos.extend(b.repos);
                 all.refs.extend(b.refs);
+                all.files.extend(b.files);
             }
             all
         }
@@ -565,6 +629,35 @@ mod tests {
 
     fn set(names: &[&str], t: &T) -> BTreeSet<String> {
         names.iter().map(|n| t.path(n)).collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_explicit_file_watch_reports_ignored_saves_and_shares_the_worktree_watch() {
+        let t = T::new(&["a"]);
+        fs::write(t.dir("a").join(".gitignore"), "*.log\n").unwrap();
+        t.write("a", "view.log");
+        let file = t.dir("a").join("view.log");
+        let files = [file.display().to_string()].into();
+        let repos = discover(&[t.sb.path("ws").display().to_string()], &[]);
+        let trees = [t.path("a")];
+        t.w.set_with_files(&repos, &trees, &files);
+        t.after(|| {});
+
+        let b = t.after(|| {
+            t.write("a", "ignored.log");
+            fs::rename(t.dir("a").join("ignored.log"), &file).unwrap();
+        });
+        assert!(b.repos.is_empty());
+        assert_eq!(b.files, files);
+
+        t.w.set(&repos, &trees);
+        let b = t.after(|| {
+            t.write("a", "view.log");
+            t.write("a", "f");
+        });
+        assert!(b.files.is_empty());
+        assert_eq!(b.repos, set(&["a"], &t));
     }
 
     #[test]

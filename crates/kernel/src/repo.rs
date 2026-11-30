@@ -16,33 +16,19 @@ use crate::workspace::Workspace;
 const FADE: Duration = Duration::from_secs(6);
 
 pub fn working_line_counts(cx: &mut App, repo: &str) -> Entity<Resource<WorkingLineCounts>> {
-    let scope = Workspace::get(cx).scope().id().clone();
+    let scope = Workspace::get(cx).scope().clone();
     let path = repo.to_owned();
-    let key = format!("working-line-counts\0{}", serde_json::json!([scope, repo]));
-    resource::get(cx, key, || {
-        let local = scope.is_local();
-        let resource = Resource::new(
-            Policy {
-                fresh_for: None,
-                poll: None,
-            },
-            move |cx| {
-                let core = local.then(|| crate::core(cx).clone());
-                let path = path.clone();
-                move || {
-                    let core = core.ok_or_else(|| {
-                        detached_core::error::Error::Other("Host line counts unavailable".into())
-                    })?;
-                    api::working_line_counts(&core, &path)
-                }
-            },
-        );
-        if local {
-            resource.on(On::Status(repo.into()))
-        } else {
-            resource
-        }
-    })
+    resource::named(
+        cx,
+        scope,
+        format!("working-line-counts\0{repo}"),
+        Policy {
+            fresh_for: None,
+            poll: None,
+        },
+        vec![On::Status(repo.into())],
+        move |scope, cx| scope.working_line_counts(cx, path.clone()),
+    )
 }
 
 /// A sync's result.
