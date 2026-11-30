@@ -1,8 +1,6 @@
 //! The Env profiles page: each profile's variable names, and a form that sets its values. Values go
 //! to the env store and never come back to the page.
 
-use std::path::Path;
-
 use detached_core::secrets::{self, Profiles, Scope};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::InputState;
@@ -11,9 +9,11 @@ use gpui_kit::{
     ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
     div, px,
 };
-use kernel::blocking;
+use kernel::calls::ScopeId;
 use kernel::resource::Interest;
+use kernel::secrets::EnvEdit;
 use kernel::settings::Settings;
+use kernel::workspace::Workspace;
 
 use crate::ui::{
     self,
@@ -22,17 +22,19 @@ use crate::ui::{
 };
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
-    let checkout = crate::dock::bound_repo(cx);
-    cx.new(|cx| Page {
-        layers: checkout
-            .as_ref()
-            .map(|p| Interest::view(kernel::secrets::overrides(cx, p), cx)),
-        checkout,
-        scope: None,
-        form: None,
-        busy: false,
-        error: None,
-        _settings: cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
+    cx.new(|cx| {
+        let mut page = Page {
+            target: (Workspace::get(cx).scope().id().clone(), None),
+            layers: None,
+            scope: None,
+            form: None,
+            busy: false,
+            error: None,
+            _workspace: Workspace::observe(cx, |this: &mut Page, cx| this.follow(cx)),
+            _settings: cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
+        };
+        page.follow(cx);
+        page
     })
     .into()
 }
@@ -45,19 +47,38 @@ struct Form {
 }
 
 struct Page {
-    checkout: Option<String>,
+    target: (ScopeId, Option<String>),
     scope: Option<Scope>,
     layers: Option<Interest<[Profiles; 2]>>,
     form: Option<Form>,
     busy: bool,
     error: Option<String>,
+    _workspace: Subscription,
     _settings: Subscription,
 }
 
 impl Page {
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        let scope = Workspace::get(cx).scope().clone();
+        let target = (scope.id().clone(), crate::dock::bound_repo(cx));
+        if self.target != target {
+            self.layers = target
+                .1
+                .as_deref()
+                .map(|checkout| {
+                    Interest::view(kernel::secrets::overrides_in(cx, scope, checkout), cx)
+                });
+            self.target = target;
+            (self.scope, self.form, self.error) = (None, None, None);
+        }
+        cx.notify();
+    }
+
     fn profiles(&self, cx: &App) -> Profiles {
         match self.scope {
-            None => Settings::get(cx).block(secrets::BLOCK).unwrap_or_default(),
+            None => Settings::in_scope(cx, &self.target.0)
+                .and_then(|s| s.block(secrets::BLOCK))
+                .unwrap_or_default(),
             Some(scope) => self
                 .layers
                 .as_ref()
@@ -122,44 +143,53 @@ impl Page {
             .map(|(n, v)| (text(n).trim().to_string(), text(v)))
             .filter(|(n, _)| !n.is_empty())
             .collect();
-        let core = kernel::core(cx).clone();
-        let scope = self.scope.zip(self.checkout.clone());
-        self.run(cx, move || match scope {
-            Some((scope, path)) => {
-                secrets::save_override(&core, Path::new(&path), scope, &profile, &vars)
-            }
-            None => secrets::save(&core, &profile, &vars),
-        });
+        let edit = match self.scope.zip(self.target.1.clone()) {
+            Some((scope, checkout)) => EnvEdit::SaveOverride {
+                checkout,
+                scope,
+                profile,
+                vars,
+            },
+            None => EnvEdit::SaveProfile { profile, vars },
+        };
+        self.run(cx, edit);
     }
 
     fn remove(&mut self, profile: String, cx: &mut Context<Self>) {
-        let core = kernel::core(cx).clone();
-        let scope = self.scope.zip(self.checkout.clone());
-        self.run(cx, move || match scope {
-            Some((scope, path)) => {
-                secrets::save_override(&core, Path::new(&path), scope, &profile, &[])
-            }
-            None => secrets::remove(&core, &profile),
-        });
+        let edit = match self.scope.zip(self.target.1.clone()) {
+            Some((scope, checkout)) => EnvEdit::SaveOverride {
+                checkout,
+                scope,
+                profile,
+                vars: vec![],
+            },
+            None => EnvEdit::RemoveProfile(profile),
+        };
+        self.run(cx, edit);
     }
 
-    fn run(
-        &mut self,
-        cx: &mut Context<Self>,
-        f: impl FnOnce() -> detached_core::error::Result<()> + Send + 'static,
-    ) {
+    fn run(&mut self, cx: &mut Context<Self>, edit: EnvEdit) {
+        let scope = Workspace::get(cx).scope();
+        if self.busy || scope.id() != &self.target.0 || crate::dock::bound_repo(cx) != self.target.1
+        {
+            return;
+        }
+        let done = scope.edit_env(cx, edit);
+        let target = self.target.clone();
+        let layers = self.layers.as_ref().map(|i| i.resource().clone());
         self.busy = true;
-        let done = blocking::run(cx, f);
         cx.spawn(async move |this, cx| {
             let done = done.await;
+            if let Some(layers) = layers {
+                let _ = layers.update(cx, |layers, cx| layers.refresh(cx));
+            }
             this.update(cx, |this, cx| {
                 this.busy = false;
-                if let Some(layers) = &this.layers {
-                    layers.refresh(cx);
-                }
-                match done {
-                    Ok(()) => (this.form, this.error) = (None, None),
-                    Err(e) => this.error = Some(e.to_string()),
+                if this.target == target {
+                    match done {
+                        Ok(()) => (this.form, this.error) = (None, None),
+                        Err(e) => this.error = Some(e.to_string()),
+                    }
                 }
                 cx.notify();
             })
@@ -196,10 +226,10 @@ impl Page {
                 None,
                 cx,
             )
-            .child(button("env.add", "Add variable", true, cx, |p, w, cx| {
+            .child(button("env.add", "Add variable", !self.busy, cx, |p, w, cx| {
                 p.add(w, cx)
             }))
-            .child(button("env.cancel", "Cancel", true, cx, |p, _, cx| {
+            .child(button("env.cancel", "Cancel", !self.busy, cx, |p, _, cx| {
                 (p.form, p.error) = (None, None);
                 cx.notify();
             }))
@@ -230,13 +260,13 @@ impl Render for Page {
         let about = "Variables for processes, and for `detached-cli env run <profile>` once you \
                      allow it.";
         let new = self.form.is_none().then(|| {
-            button("env.new", "New profile", true, cx, |p, w, cx| {
+            button("env.new", "New profile", !self.busy, cx, |p, w, cx| {
                 p.edit(None, w, cx)
             })
             .into_any_element()
         });
         let mut page = layout("settings.env", "Env profiles", about, new, cx);
-        if let Some(path) = &self.checkout {
+        if let Some(path) = &self.target.1 {
             let scopes = div().flex().gap(ui::space::SM);
             let scopes = [
                 ("env.scope.global", "Global", None),
@@ -287,7 +317,7 @@ impl Render for Page {
                         .text_size(text::SMALL)
                         .truncate(),
                 )
-                .child(button(id("edit"), "Edit", true, cx, move |p, w, cx| {
+                .child(button(id("edit"), "Edit", !self.busy, cx, move |p, w, cx| {
                     p.edit(Some(edit.clone()), w, cx)
                 }))
                 .child(button(

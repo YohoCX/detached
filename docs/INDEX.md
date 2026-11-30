@@ -39,5 +39,6 @@ PLAN-AGENT-HOST §12 defines the layout.
 - docs/crates/kernel/src/resource.md — crates/kernel/src/resource.rs — read when adding or changing a kernel Resource or Interest, or debugging a value that reloads too often or never (reload on status or head change, window activation, polling, stale data, Refresh button).
 - docs/crates/kernel/src/session/plan_loop.md — crates/kernel/src/session/plan_loop.rs, crates/core/src/sessions/plan_loop.rs — read when changing plan dispatch, step reports, retry, startup recovery, commit verification, gate recording or generated STATE.
 - docs/crates/kernel/src/session/work.md — crates/kernel/src/session/work.rs — read when changing worker dispatch, its launch policy, checkout scope or final report.
+- docs/crates/kernel/src/sharing.md — repository sharing and Council settings — read when changing how sharing loads, how an item is accepted or moved, or where Council settings are saved.
 - docs/crates/kernel/src/waiting.md — crates/kernel/src/waiting.rs, crates/app/src/waiting.rs, crates/app/src/shell — read when changing Needs you, the Dock badge or waiting-first chat and session lists.
 - docs/crates/kernel/src/workspace.md — workspace selection, repository and settings projections, navigation and dock identity — read when switching machines or applying a scoped status or settings snapshot.

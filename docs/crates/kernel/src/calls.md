@@ -44,6 +44,10 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
   MR on the selected kernel, with a named fetch for missing refs.
 - `Scope::read_settings`, `edit_settings` and `verify_account` — load account and Git page data,
   save account or Git options, and validate credentials on the selected kernel.
+- `Scope::env_overrides` and `edit_env` — read repository and checkout variable names and
+  change profiles or overrides on the selected kernel. The settings snapshot carries global names.
+- `Scope::read_sharing` and `edit_sharing` — load repository sharing and apply item, default,
+  acceptance or Council edits on the selected kernel.
 - `Pipe` — bounded send and receive channels of complete byte frames.
 - `Pipe::pair()` — creates two connected ends.
 - `serve(cx, pipe)` — serves one named request or one workspace subscription on the owning kernel.
@@ -72,6 +76,9 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
    invalidations. An MR fetch runs as a cancellable Activity operation on that kernel.
 8. Account and Git writes run against the selected kernel's core. Account replies carry metadata
    and verification results. The host settings subscription publishes the revision after a save.
+9. Env and Sharing reads resolve paths on the serving kernel. Repository sharing writes
+   invalidate status there. Item moves and acceptance check the current content against the
+   hash sent by the editor.
 
 ## Gotchas
 
@@ -81,6 +88,8 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 - An early cancellation skips the Git call and returns `Error::Cancelled`. A dropped pipe or
   expired subscription cancels a query and releases the receiver. A status read inside Git can finish.
 - `Remote::connect` and `Remote::loopback` provide the subscription and readiness gate for workspace calls.
+- Env write requests carry supplied values. Replies, settings snapshots and credential store
+  refusals keep them out of view data and diagnostics.
 
 ## Tests
 
@@ -95,3 +104,5 @@ an inactive host workspace.
 Quick Open and branch creation when Git resolves the same path to different repositories.
 `crates/kernel/src/calls/files.rs` covers historical trees, lazy ignored folders, text, images,
 patches, comparisons and checkout selection.
+`crates/kernel/src/secrets.rs` and `crates/kernel/src/sharing.rs` cover loopback env and sharing
+edits, host worktree resolution, locked credentials and stale item acceptance.

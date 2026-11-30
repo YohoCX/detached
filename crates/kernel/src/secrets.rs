@@ -1,24 +1,197 @@
-use std::path::Path;
 use std::time::Duration;
 
-use detached_core::secrets::{self, Profiles};
+use detached_core::error::Result;
+use detached_core::secrets::{self, Profiles, Scope as EnvScope};
+use detached_core::state::AppState;
 use gpui::{App, Entity};
+use serde::{Deserialize, Serialize};
 
+use crate::calls::Scope;
 use crate::resource::{self, Policy, Resource};
+use crate::workspace::Workspace;
+
+#[derive(Serialize, Deserialize)]
+pub enum EnvEdit {
+    SaveProfile {
+        profile: String,
+        vars: Vec<(String, String)>,
+    },
+    RemoveProfile(String),
+    SaveOverride {
+        checkout: String,
+        scope: EnvScope,
+        profile: String,
+        vars: Vec<(String, String)>,
+    },
+}
+
+pub(crate) fn edit(core: &AppState, edit: EnvEdit) -> Result<()> {
+    match edit {
+        EnvEdit::SaveProfile { profile, vars } => secrets::save(core, &profile, &vars),
+        EnvEdit::RemoveProfile(profile) => secrets::remove(core, &profile),
+        EnvEdit::SaveOverride {
+            checkout,
+            scope,
+            profile,
+            vars,
+        } => secrets::save_override(core, checkout.as_ref(), scope, &profile, &vars),
+    }
+}
 
 pub fn overrides(cx: &mut App, checkout: &str) -> Entity<Resource<[Profiles; 2]>> {
+    let scope = Scope::local(Workspace::get(cx).local_id().workspace.clone());
+    overrides_in(cx, scope, checkout)
+}
+
+pub fn overrides_in(cx: &mut App, scope: Scope, checkout: &str) -> Entity<Resource<[Profiles; 2]>> {
     let checkout = checkout.to_owned();
-    resource::get(cx, format!("env-overrides:{checkout}"), || {
-        Resource::new(
-            Policy {
-                fresh_for: Some(Duration::from_secs(30)),
-                poll: None,
-            },
-            move |cx| {
-                let core = crate::core(cx).clone();
-                let checkout = checkout.clone();
-                move || secrets::overrides(&core, Path::new(&checkout))
+    resource::named_for_view(
+        cx,
+        scope,
+        format!("env-overrides:{checkout}"),
+        Policy {
+            fresh_for: Some(Duration::from_secs(30)),
+            poll: None,
+        },
+        vec![],
+        move |scope, cx| scope.env_overrides(cx, checkout.clone()),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use detached_core::accounts::store::{MemoryStore, TokenStore};
+    use detached_core::error::Error;
+    use detached_core::git::testutil::Sandbox;
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::remote::{LinkState, Remote};
+    use crate::settings::Settings;
+
+    const VALUE: &str = "fixture-secret-809";
+
+    #[derive(Default)]
+    struct Keyring {
+        locked: AtomicBool,
+        store: MemoryStore,
+    }
+
+    impl TokenStore for Keyring {
+        fn get(&self, id: &str) -> Result<Option<String>> {
+            if self.locked.load(Ordering::Relaxed) {
+                return Err(Error::Other(format!("backend details with {VALUE}")));
+            }
+            self.store.get(id)
+        }
+
+        fn set(&self, id: &str, token: &str) -> Result<()> {
+            self.store.set(id, token)
+        }
+
+        fn delete(&self, id: &str) -> Result<()> {
+            self.store.delete(id)
+        }
+    }
+
+    #[gpui::test]
+    fn env_edits_and_override_reads_resolve_on_the_host(cx: &mut TestAppContext) {
+        let _client = crate::boot(cx);
+        let host = cx.new_app();
+        let mut sb = Sandbox::new();
+        let repo = sb.clone_pair("repo");
+        let tree = sb.path("linked");
+        let tree_path = tree.display().to_string();
+        let repo_path = repo.display().to_string();
+        sb.git(&repo, &["worktree", "add", "-qb", "side", &tree_path]);
+        let (workspace, _) = detached_core::api::add_folder_in(&sb.state, None, repo_path.clone())
+            .unwrap();
+        let keyring = Arc::new(Keyring::default());
+        sb.state.tokens = keyring.clone();
+        let Sandbox { dir: _host, state } = sb;
+        let core = Arc::new(state);
+        host.update(|cx| crate::init(core.clone(), cx));
+        let remote = host.read(|server| {
+            cx.update(|cx| Remote::loopback("home".into(), workspace, server, cx))
+        });
+        crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+        let scope = cx.read(|cx| remote.read(cx).scope().clone());
+        let executor = cx.foreground_executor().clone();
+        let write = |cx: &mut TestAppContext, edit| {
+            executor.block_test(cx.update(|cx| scope.edit_env(cx, edit)))
+        };
+        let read = |cx: &mut TestAppContext, path: String| {
+            executor.block_test(cx.update(|cx| scope.env_overrides(cx, path)))
+        };
+        let save = |layer, name: &str, value: &str| EnvEdit::SaveOverride {
+            checkout: tree_path.clone(),
+            scope: layer,
+            profile: "dev".into(),
+            vars: vec![(name.into(), value.into())],
+        };
+
+        write(
+            cx,
+            EnvEdit::SaveProfile {
+                profile: "dev".into(),
+                vars: vec![("TOKEN".into(), VALUE.into())],
             },
         )
-    })
+        .unwrap();
+        crate::wait_until(cx, |cx| {
+            Settings::in_scope(cx, scope.id())
+                .and_then(|s| s.block::<Profiles>(secrets::BLOCK))
+                .is_some_and(|p| p.get("dev").is_some_and(|names| names == &["TOKEN"]))
+        });
+        write(cx, save(EnvScope::Repository, "API", "repo")).unwrap();
+        write(cx, save(EnvScope::Worktree, "PORT", "9100")).unwrap();
+
+        let [repository, checkout] = read(cx, tree_path.clone()).unwrap();
+        assert_eq!(repository["dev"], ["API"]);
+        assert_eq!(checkout["dev"], ["PORT"]);
+        assert_eq!(read(cx, repo_path).unwrap(), [repository, Profiles::new()]);
+        assert_eq!(
+            secrets::values_for(&core, "dev", &tree).unwrap(),
+            [
+                ("API".into(), "repo".into()),
+                ("PORT".into(), "9100".into()),
+                ("TOKEN".into(), VALUE.into()),
+            ]
+        );
+        cx.read(|cx| {
+            assert!(secrets::profiles(crate::core(cx)).is_empty());
+            let settings = serde_json::to_string(Settings::in_scope(cx, scope.id()).unwrap())
+                .unwrap();
+            assert!(!settings.contains(VALUE));
+        });
+
+        keyring.locked.store(true, Ordering::Relaxed);
+        for error in [
+            read(cx, tree_path.clone()).unwrap_err(),
+            write(cx, save(EnvScope::Worktree, "PORT", "9200")).unwrap_err(),
+            write(cx, EnvEdit::RemoveProfile("dev".into())).unwrap_err(),
+        ] {
+            let error = error.to_string();
+            assert!(error.contains("unlocked"));
+            assert!(!error.contains(VALUE));
+        }
+        keyring.locked.store(false, Ordering::Relaxed);
+        assert_eq!(secrets::values_for(&core, "dev", &tree).unwrap()[1].1, "9100");
+        write(
+            cx,
+            EnvEdit::SaveOverride {
+                checkout: tree_path.clone(),
+                scope: EnvScope::Worktree,
+                profile: "dev".into(),
+                vars: vec![],
+            },
+        )
+        .unwrap();
+        assert!(read(cx, tree_path).unwrap()[1].is_empty());
+        write(cx, EnvEdit::RemoveProfile("dev".into())).unwrap();
+        assert!(secrets::profiles(&core).is_empty());
+    }
 }

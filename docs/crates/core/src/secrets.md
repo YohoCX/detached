@@ -23,7 +23,9 @@ A session provider can populate a checkout's override as part of worktree setup.
 ## Flow
 
 1. Settings › Env profiles edits the global profile or the selected repository or checkout
-   layer. The editor shows names and takes new values through masked fields.
+   layer on the selected machine. Global names come from that machine's settings snapshot.
+   Named calls save and remove profiles and read and write checkout layers on the serving kernel.
+   The editor shows names and takes new values through masked fields.
 2. In a defined process or an authorized terminal, the store applies global values, values
    shared by the repository's checkouts, and then values for the checkout
    (`crates/core/src/secrets.rs:171`). Terminal requests use the tab's starting checkout.
@@ -37,8 +39,13 @@ A session provider can populate a checkout's override as part of worktree setup.
   is keyed by its canonical path. Repository values therefore follow linked worktrees.
 - Values and scoped profile metadata live in the encrypted store. Global variable names
   stay in the settings block. Provider JSON stdout stays out of session progress and logs.
+- A credential store access failure asks the user to check that the store is running and
+  unlocked. Refusals omit raw keyring and decrypted JSON errors.
 
 ## Tests
 
 Core tests in `crates/core/src/secrets.rs` check encryption, the key-missing error, and
-scope precedence. Session tests cover provider-created overrides and their removal.
+scope precedence. They also cover refusal of malformed encrypted data without disclosing it.
+`crates/kernel/src/secrets.rs` covers host routing, linked worktree layers, and locked credentials
+with a fake store. `crates/app/tests/settings.rs` exercises the Env page across a machine switch.
+Session tests cover provider-created overrides and their removal.

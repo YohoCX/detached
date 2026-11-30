@@ -1,7 +1,5 @@
-use detached_core::council::marks::{self, Council, Mark};
-use detached_core::error::Result;
-use detached_core::state::AppState;
-use detached_core::store::{self, Kind, RepoStore, Scope};
+use detached_core::council::marks::{self, Council};
+use detached_core::store::{self, Kind, Scope};
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::component::input::InputState;
 use gpui_kit::component::tooltip::Tooltip;
@@ -10,11 +8,11 @@ use gpui_kit::{
     IntoElement, ParentElement, Render, Role, SharedString, Stateful, StatefulInteractiveElement,
     Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
+use kernel::calls::{Machine, ScopeId};
 use kernel::resource::Interest;
 use kernel::settings::Settings;
-use kernel::sharing::Sharing;
+use kernel::sharing::{RepoEdit, Sharing, SharingEdit, TrustEdit, TrustTarget};
 use kernel::workspace::Workspace;
-use kernel::{blocking, invalidate};
 
 use crate::ui::page::{
     Tone, button, card, danger, error, item, labeled, layout, muted, path, primary, refresh, state,
@@ -24,17 +22,13 @@ use crate::ui::{self, DrawnMenu, text, theme};
 
 pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
-        let council: Council = Settings::get(cx).block(marks::BLOCK).unwrap_or_default();
-        let limits = [
-            council.cap.to_string(),
-            council.stall.to_string(),
-            council.tool.to_string(),
-        ];
+        let scope = Workspace::get(cx).scope().id().clone();
         let mut page = Page {
             email: cx.new(|cx| InputState::new(window, cx).placeholder("Email address")),
-            limits: limits
+            limits: limits(&council(cx, &scope))
                 .map(|value| cx.new(|cx| InputState::new(window, cx).default_value(value))),
-            repo: None,
+            form_machine: scope.machine.clone(),
+            target: (scope, None),
             data: None,
             busy: false,
             error: None,
@@ -51,63 +45,70 @@ pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
 struct Page {
     email: Entity<InputState>,
     limits: [Entity<InputState>; 3],
-    repo: Option<String>,
+    form_machine: Machine,
+    target: (ScopeId, Option<String>),
     data: Option<Interest<Sharing>>,
     busy: bool,
-    /// The card whose action failed, and why.
     error: Option<(&'static str, String)>,
-    /// The identity whose Remove waits for its confirm.
     removing: Option<String>,
     _workspace: Subscription,
     _settings: Subscription,
 }
 
+fn council(cx: &App, scope: &ScopeId) -> Council {
+    Settings::in_scope(cx, scope)
+        .and_then(|s| s.block(marks::BLOCK))
+        .unwrap_or_default()
+}
+
+fn limits(p: &Council) -> [String; 3] {
+    [p.cap.to_string(), p.stall.to_string(), p.tool.to_string()]
+}
+
 impl Page {
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let repo = Workspace::get(cx).current().map(String::from);
-        if self.repo != repo {
-            self.repo = repo.clone();
-            self.error = None;
-            self.data = repo.map(|r| Interest::view(kernel::sharing::get(cx, &r), cx));
-            cx.notify();
+        let work = Workspace::get(cx);
+        let scope = work.scope().clone();
+        let target = (scope.id().clone(), work.current().map(String::from));
+        if self.target != target {
+            self.data = target
+                .1
+                .as_deref()
+                .map(|repo| Interest::view(kernel::sharing::get(cx, scope, repo), cx));
+            self.target = target;
+            (self.error, self.removing) = (None, None);
         }
+        cx.notify();
     }
 
-    fn run(
-        &mut self,
-        at: &'static str,
-        cx: &mut Context<Self>,
-        f: impl FnOnce(&RepoStore, &AppState) -> Result<()> + Send + 'static,
-    ) {
-        let Some(repo) = self.repo.clone() else {
+    fn edit_repo(&mut self, at: &'static str, cx: &mut Context<Self>, edit: RepoEdit) {
+        let Some(repo) = self.target.1.clone() else {
             return;
         };
-        self.write(at, cx, move |core| {
-            f(&RepoStore::open(core, repo.as_ref())?, core)
-        });
+        self.write(at, cx, SharingEdit::Repo { repo, edit });
     }
 
-    fn write(
-        &mut self,
-        at: &'static str,
-        cx: &mut Context<Self>,
-        f: impl FnOnce(&AppState) -> Result<()> + Send + 'static,
-    ) {
-        let changed = self.repo.clone();
-        let core = kernel::core(cx).clone();
+    fn write(&mut self, at: &'static str, cx: &mut Context<Self>, edit: SharingEdit) {
+        let work = Workspace::get(cx);
+        let scope = work.scope();
+        if self.busy || scope.id() != &self.target.0 || work.current() != self.target.1.as_deref()
+        {
+            return;
+        }
+        let done = scope.edit_sharing(cx, edit);
+        let target = self.target.clone();
+        let data = self.data.as_ref().map(|i| i.resource().clone());
         self.busy = true;
         self.error = None;
-        let done = blocking::run(cx, move || f(&core));
         cx.spawn(async move |this, cx| {
             let result = done.await;
+            if let Some(data) = data {
+                let _ = data.update(cx, |data, cx| data.refresh(cx));
+            }
             this.update(cx, |this, cx| {
                 this.busy = false;
-                this.error = result.err().map(|e| (at, e.to_string()));
-                if let Some(data) = &this.data {
-                    data.refresh(cx);
-                }
-                if let Some(repo) = &changed {
-                    invalidate::status(cx, repo).detach();
+                if this.target == target {
+                    this.error = result.err().map(|e| (at, e.to_string()));
                 }
                 cx.notify();
             })
@@ -122,7 +123,6 @@ impl Page {
         cx.notify();
     }
 
-    /// The error of card `at`, for its foot.
     fn error(&self, at: &str, cx: &App) -> Option<AnyElement> {
         let (_, e) = self.error.as_ref().filter(|e| e.0 == at)?;
         Some(error(
@@ -150,7 +150,11 @@ impl Page {
         };
         let marks = if workspace { &p.workspaces } else { &p.repos };
         let mark = marks.iter().find(|m| m.name == name);
-        let name = name.to_string();
+        let target = if workspace {
+            TrustTarget::Workspace(name.into())
+        } else {
+            TrustTarget::Repo(name.into())
+        };
         let id = if workspace {
             format!("workspace.{name}")
         } else {
@@ -164,8 +168,7 @@ impl Page {
         });
         if let Some(mark) = mark {
             let forks = mark.forks;
-            let forks_name = name.clone();
-            let remote_name = name.clone();
+            let forks_target = target.clone();
             let selected = mark.remote.as_deref().unwrap_or("origin");
             let label = format!("Own remote · {selected}");
             let options = std::iter::once(("Default (origin)".to_string(), None))
@@ -173,11 +176,20 @@ impl Page {
             let me = cx.weak_entity();
             let menu = options.fold(DrawnMenu::default(), |menu, (label, remote)| {
                 let on = remote == mark.remote;
-                let (me, name) = (me.clone(), remote_name.clone());
+                let (me, target) = (me.clone(), target.clone());
+                let shown = self.target.clone();
                 menu.item(label, move |_, cx| {
-                    let (name, remote) = (name.clone(), remote.clone());
                     _ = me.update(cx, |this, cx| {
-                        this.edit_mark(name, workspace, cx, |mark| mark.remote = remote)
+                        if this.target == shown {
+                            this.write(
+                                "marks",
+                                cx,
+                                SharingEdit::Trust {
+                                    target: target.clone(),
+                                    edit: TrustEdit::Remote(remote.clone()),
+                                },
+                            );
+                        }
                     });
                 })
                 .checked(on)
@@ -196,8 +208,14 @@ impl Page {
             )
             .when(!self.busy, |toggle| {
                 toggle.on_click(cx.listener(move |this, _, _, cx| {
-                    let name = forks_name.clone();
-                    this.edit_mark(name, workspace, cx, move |mark| mark.forks = !forks);
+                    this.write(
+                        "marks",
+                        cx,
+                        SharingEdit::Trust {
+                            target: forks_target.clone(),
+                            edit: TrustEdit::Forks(!forks),
+                        },
+                    );
                 }))
             });
             row = row
@@ -215,47 +233,23 @@ impl Page {
                         .child(forks),
                 );
         }
+        let trusted = mark.is_some();
         row.child(button(
             id(""),
-            if mark.is_some() {
-                "Stop trusting"
-            } else {
-                "Trust"
-            },
+            if trusted { "Stop trusting" } else { "Trust" },
             !self.busy,
             cx,
             move |this, _, cx| {
-                let name = name.clone();
-                this.write("marks", cx, move |core| {
-                    marks::change(core, |p| {
-                        let marks = mark_list(p, workspace);
-                        match marks.iter().position(|m| m.name == name) {
-                            Some(i) => _ = marks.remove(i),
-                            None => marks.push(Mark {
-                                name,
-                                ..Mark::default()
-                            }),
-                        }
-                    })
-                });
+                this.write(
+                    "marks",
+                    cx,
+                    SharingEdit::Trust {
+                        target: target.clone(),
+                        edit: TrustEdit::Trusted(!trusted),
+                    },
+                );
             },
         ))
-    }
-
-    fn edit_mark(
-        &mut self,
-        name: String,
-        workspace: bool,
-        cx: &mut Context<Self>,
-        edit: impl FnOnce(&mut Mark) + Send + 'static,
-    ) {
-        self.write("marks", cx, move |core| {
-            marks::change(core, |p| {
-                if let Some(mark) = mark_list(p, workspace).iter_mut().find(|m| m.name == name) {
-                    edit(mark);
-                }
-            })
-        });
     }
 
     fn marks(
@@ -265,10 +259,10 @@ impl Page {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<ObservedElement<Stateful<Div>>> {
-        let repo = self.repo.as_ref()?;
-        let workspaces: Vec<_> = Settings::get(cx)
-            .workspaces
-            .iter()
+        let repo = self.target.1.as_ref()?;
+        let workspaces: Vec<_> = Settings::in_scope(cx, &self.target.0)
+            .into_iter()
+            .flat_map(|s| &s.workspaces)
             .filter(|w| {
                 w.folders
                     .iter()
@@ -282,7 +276,7 @@ impl Page {
             rows.push(self.mark((name, true), p, remotes, window, cx));
         }
         for b in p.branches.iter().filter(|b| b.repo == *repo) {
-            let (r, branch) = (b.repo.clone(), b.branch.clone());
+            let (repo, branch) = (b.repo.clone(), b.branch.clone());
             let at = format!("Trusted by you at {}", &b.head[..b.head.len().min(8)]);
             rows.push(
                 item(format!("Branch {}", b.branch), Some(at.into()), cx)
@@ -293,30 +287,24 @@ impl Page {
                         !self.busy,
                         cx,
                         move |this, _, cx| {
-                            let (r, branch) = (r.clone(), branch.clone());
-                            this.write("marks", cx, move |core| {
-                                marks::change(core, |p| {
-                                    p.branches.retain(|b| !(b.repo == r && b.branch == branch))
-                                })
-                            })
+                            this.write(
+                                "marks",
+                                cx,
+                                SharingEdit::RemoveBranch {
+                                    repo: repo.clone(),
+                                    branch: branch.clone(),
+                                },
+                            );
                         },
                     )),
             );
         }
         let about = "A trusted subject runs councils unsandboxed, anything else a sandboxed \
-                     read-only review. Kept on this machine.";
+                     read-only review. These settings apply on the selected machine.";
         let rows = rows.into_iter().map(IntoElement::into_any_element);
         let rows = rows.chain(self.error("marks", cx));
         let trust = card(Some("Council trust"), Some(about.into()), rows, cx);
         Some(trust.id("sharing.marks").test_support())
-    }
-}
-
-fn mark_list(p: &mut Council, workspace: bool) -> &mut Vec<Mark> {
-    if workspace {
-        &mut p.workspaces
-    } else {
-        &mut p.repos
     }
 }
 
@@ -349,20 +337,7 @@ impl Page {
             cx,
             |this, _, cx| {
                 let email = this.email.read(cx).value().trim().to_string();
-                if !email
-                    .split_once('@')
-                    .is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && !b.contains('@'))
-                    || email.chars().any(char::is_whitespace)
-                {
-                    return this.fail("identities", "Enter a commit email address.", cx);
-                }
-                this.write("identities", cx, move |core| {
-                    marks::change(core, |p| {
-                        if !p.identities.contains(&email) {
-                            p.identities.push(email);
-                        }
-                    })
-                });
+                this.write("identities", cx, SharingEdit::AddIdentity(email));
             },
         ));
         let rows = p.identities.iter().enumerate().map(|(i, email)| {
@@ -395,11 +370,8 @@ impl Page {
                 "Remove",
                 cx,
                 move |this, _, cx| {
-                    let email = email.clone();
                     this.removing = None;
-                    this.write("identities", cx, move |core| {
-                        marks::change(core, |p| p.identities.retain(|e| *e != email))
-                    });
+                    this.write("identities", cx, SharingEdit::RemoveIdentity(email.clone()));
                 },
             ))
         });
@@ -440,11 +412,7 @@ impl Page {
                     tool.trim().parse::<u64>(),
                 ) {
                     (Ok(cap), Ok(stall), Ok(tool)) => {
-                        this.write("limits", cx, move |core| {
-                            marks::change(core, |p| {
-                                (p.cap, p.stall, p.tool) = (cap, stall, tool);
-                            })
-                        });
+                        this.write("limits", cx, SharingEdit::Limits { cap, stall, tool });
                     }
                     _ => this.fail(
                         "limits",
@@ -464,7 +432,9 @@ impl Page {
     }
 
     fn accepted(&self, cx: &Context<Self>) -> impl IntoElement {
-        let items = store::accepted_items(Settings::get(cx));
+        let items = Settings::in_scope(cx, &self.target.0)
+            .map(store::accepted_items)
+            .unwrap_or_default();
         let empty = items
             .is_empty()
             .then(|| item(muted("No accepted items.", cx), None, cx));
@@ -480,8 +450,7 @@ impl Page {
                 !self.busy,
                 cx,
                 move |this, _, cx| {
-                    let path = item_path.clone();
-                    this.write("accepted", cx, move |core| store::revoke(core, &path));
+                    this.write("accepted", cx, SharingEdit::Revoke(item_path.clone()));
                 },
             ))
         });
@@ -505,7 +474,14 @@ impl Render for Page {
                 }
             })
         });
-        let p: Council = Settings::get(cx).block(marks::BLOCK).unwrap_or_default();
+        let p = council(cx, &self.target.0);
+        if self.form_machine != self.target.0.machine {
+            self.form_machine = self.target.0.machine.clone();
+            self.email.update(cx, |input, cx| input.set_value("", window, cx));
+            for (input, value) in self.limits.iter().zip(limits(&p)) {
+                input.update(cx, |input, cx| input.set_value(value, window, cx));
+            }
+        }
         let mut page = layout("settings.sharing", "Sharing", about, refresh, cx);
         let resource = self.data.as_ref().map(|d| d.read(cx));
         if let Some(error) = resource.and_then(|r| r.error.clone()) {
@@ -535,7 +511,7 @@ impl Render for Page {
         };
         let store = item(
             "Local items",
-            Some("Outside git, on this machine".into()),
+            Some("Outside git, on the selected machine".into()),
             cx,
         )
         .child(path("sharing.local", local, cx));
@@ -550,10 +526,8 @@ impl Render for Page {
                 !self.busy,
                 |t| {
                     t.on_click(cx.listener(move |this, _, _, cx| {
-                        this.run("defaults", cx, move |store, core| {
-                            let to = if shared { Scope::Local } else { Scope::Shared };
-                            store.set_default(core, kind, to)
-                        })
+                        let to = if shared { Scope::Local } else { Scope::Shared };
+                        this.edit_repo("defaults", cx, RepoEdit::Default(kind, to));
                     }))
                 },
             ))
@@ -607,8 +581,7 @@ impl Render for Page {
                         !self.busy,
                         cx,
                         move |this, _, cx| {
-                            let item = accept.clone();
-                            this.run("items", cx, move |store, core| store.accept(core, &item));
+                            this.edit_repo("items", cx, RepoEdit::Accept(accept.clone()));
                         },
                     ));
             }
@@ -624,8 +597,7 @@ impl Render for Page {
                     !self.busy && it.trusted,
                     cx,
                     move |this, _, cx| {
-                        let item = it.clone();
-                        this.run("items", cx, move |store, core| store.move_item(core, &item));
+                        this.edit_repo("items", cx, RepoEdit::Move(it.clone()));
                     },
                 ));
             }

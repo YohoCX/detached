@@ -368,3 +368,53 @@ fn the_files_page_edits_the_selected_hosts_rules(cx: &mut TestAppContext) {
             .is_empty()
     );
 }
+
+#[gpui_kit::test]
+fn env_profiles_follow_the_selected_machine(cx: &mut TestAppContext) {
+    use detached_core::{api, secrets};
+    use kernel::remote::{LinkState, Remote};
+    use std::sync::Arc;
+
+    let host = cx.new_app();
+    let sb = Sandbox::new();
+    let repo = repo(&sb, "host");
+    let (workspace, _) = api::add_folder_in(&sb.state, None, repo.display().to_string()).unwrap();
+    secrets::save(
+        &sb.state,
+        "host-dev",
+        &[("TOKEN".into(), "host-secret".into())],
+    )
+    .unwrap();
+    let Sandbox { dir: _host_dir, state } = sb;
+    let core = Arc::new(state);
+    host.update(|cx| kernel::init(core.clone(), cx));
+
+    let cx = &mut open_app(cx);
+    let remote = host.read(|server| {
+        cx.update(|_, cx| Remote::loopback("home".into(), workspace, server, cx))
+    });
+    wait_until(cx, |cx| cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online));
+    let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
+    cx.update(|_, cx| settings::open(cx, "env"));
+    assert!(cx.find("env.profile.host-dev").is_none());
+    cx.workspace(|w, cx| w.switch_scope(&scope, cx));
+    wait_until(cx, |cx| cx.find("env.profile.host-dev").is_some());
+
+    cx.click("env.new");
+    cx.click("env.name");
+    cx.input("remote-dev");
+    cx.click("env.var.0.name");
+    cx.input("PORT");
+    cx.click("env.var.0.value");
+    cx.input("9100");
+    cx.click("env.save");
+    wait_until(cx, |cx| cx.find("env.profile.remote-dev").is_some());
+    assert_eq!(
+        secrets::values(&core, "remote-dev").unwrap(),
+        [("PORT".into(), "9100".into())]
+    );
+    let local = cx.update(|_, cx| kernel::workspace::Workspace::get(cx).local_id().clone());
+    cx.workspace(|w, cx| w.switch_scope(&local, cx));
+    wait_until(cx, |cx| cx.find("env.profile.remote-dev").is_none());
+    assert!(cx.find("env.profile.host-dev").is_none());
+}
