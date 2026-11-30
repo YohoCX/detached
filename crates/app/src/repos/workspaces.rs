@@ -1,6 +1,5 @@
 //! The top bar's workspace switcher and its popup: switch, rename, delete, create.
 
-use detached_core::api;
 use detached_core::settings;
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -12,8 +11,9 @@ use gpui_kit::{
     prelude::FluentBuilder, px,
 };
 
-use super::{caret, core_then, widget};
+use super::{State, caret, select_workspace, widget, workspace_then};
 use crate::ui::{self, Icon, radius, text, theme};
+use kernel::calls::{Scope, ScopeId, WorkspaceEdit};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 
@@ -23,7 +23,14 @@ pub fn workspaces(cx: &mut App) -> AnyView {
         open: None,
         _subs: [
             cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
-            cx.observe(&Workspace::global(cx), |_, _, cx| cx.notify()),
+            Workspace::observe(cx, |this: &mut Workspaces, cx| {
+                if this.open.as_ref().is_some_and(|open| {
+                    open.scope.id() != Workspace::get(cx).scope().id()
+                }) {
+                    this.open = None;
+                }
+                cx.notify();
+            }),
         ],
     })
     .into()
@@ -35,6 +42,7 @@ struct Workspaces {
 }
 
 struct Open {
+    scope: Scope,
     /// The popup's; it takes Escape wherever focus is inside.
     focus: FocusHandle,
     new: Entity<InputState>,
@@ -54,8 +62,10 @@ struct Rename {
 impl Workspaces {
     fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open.take().is_none() {
+            let scope = Workspace::get(cx).scope().clone();
+            let target = scope.clone();
             let new = cx.new(|cx| InputState::new(window, cx).placeholder("New workspace"));
-            let sub = cx.subscribe_in(&new, window, |_, new, e: &InputEvent, window, cx| {
+            let sub = cx.subscribe_in(&new, window, move |_, new, e: &InputEvent, window, cx| {
                 let InputEvent::PressEnter { .. } = e else {
                     return;
                 };
@@ -65,16 +75,22 @@ impl Workspaces {
                 }
                 new.update(cx, |s, cx| s.set_value("", window, cx));
                 let this = cx.weak_entity();
-                let made = core_then(
+                let route = target.clone();
+                workspace_then(
+                    &target,
+                    WorkspaceEdit::Save { name, from: None },
                     cx,
-                    move |core| api::save_workspace(core, name, None),
-                    move |id, cx| _ = this.update(cx, |this, cx| this.switch(id, cx)),
-                );
-                made.detach();
+                    move |id, cx| {
+                        if let Some(id) = id {
+                            _ = this.update(cx, |this, cx| this.switch(&route, id, cx));
+                        }
+                    },
+                ).detach();
             });
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
             self.open = Some(Open {
+                scope,
                 focus,
                 new,
                 rename: None,
@@ -96,23 +112,27 @@ impl Workspaces {
         cx.notify();
     }
 
-    fn switch(&mut self, id: String, cx: &mut Context<Self>) {
+    fn switch(&mut self, scope: &Scope, id: String, cx: &mut Context<Self>) {
+        if Workspace::get(cx).scope().id() != scope.id() {
+            return;
+        }
         self.open = None;
-        switch(id, cx);
+        select_workspace(scope, id, cx);
         cx.notify();
     }
 
     /// Refused while a docked terminal of it runs; otherwise its tabs close with it.
     fn delete(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(open) = &mut self.open {
-            open.deleting = None;
-        }
+        let Some(open) = &mut self.open else { return };
+        open.deleting = None;
+        let scope = open.scope.clone();
+        let removed = ScopeId { workspace: id.clone(), ..scope.id().clone() };
         cx.notify();
-        let tabs = crate::dock::tabs_of(&id, cx);
+        let tabs = crate::dock::tabs_in(&removed, cx);
         let terminals: Vec<_> = (tabs.iter())
             .filter(|t| {
                 matches!(t.read(cx).doc, kernel::doc::Doc::Terminal { id, .. }
-                if !t.read(cx).archived() && crate::terminal::docked(id, cx))
+                if removed.is_local() && !t.read(cx).archived() && crate::terminal::docked(id, cx))
             })
             .map(|t| t.read(cx).title(cx).to_string())
             .collect();
@@ -120,13 +140,20 @@ impl Workspaces {
             let said = format!("Close its terminal tabs first: {}", terminals.join(", "));
             return super::say(said, true, cx);
         }
+        let fallback = Settings::in_scope(cx, scope.id()).and_then(|s| {
+            s.workspaces.iter().find(|w| w.id != id).map(|w| w.id.clone())
+        }).unwrap_or_default();
         let window = window.window_handle();
-        let gone = move |core: &_| api::remove_workspace(core, id.clone()).map(|()| id);
-        core_then(cx, gone, move |id, cx| {
+        let this = cx.weak_entity();
+        let route = scope.clone();
+        workspace_then(&scope, WorkspaceEdit::Remove(id), cx, move |_, cx| {
             _ = window.update(cx, |_, window, cx| {
-                crate::dock::forget_workspace(&id, window, cx)
+                crate::dock::forget_workspace_in(&removed, window, cx)
             });
-            kernel::invalidate::rescan(cx);
+            if !removed.is_local() && Workspace::get(cx).scope().id() == &removed {
+                _ = this.update(cx, |this, cx| this.switch(&route, fallback, cx));
+            }
+            State::global(cx).update(cx, |state, _| state.hosts.remove(&removed));
         })
         .detach();
     }
@@ -134,8 +161,9 @@ impl Workspaces {
     fn rename(&mut self, from: String, window: &mut Window, cx: &mut Context<Self>) {
         self.commit(window, cx);
         let Some(open) = &mut self.open else { return };
-        let all = &Settings::get(cx).workspaces;
-        let name = all.iter().find(|w| w.id == from).map(|w| w.name.clone());
+        let name = Settings::in_scope(cx, open.scope.id()).and_then(|s| {
+            s.workspaces.iter().find(|w| w.id == from).map(|w| w.name.clone())
+        });
         let input =
             cx.new(|cx| InputState::new(window, cx).default_value(name.unwrap_or_default()));
         input.update(cx, |s, cx| {
@@ -166,14 +194,11 @@ impl Workspaces {
             window.focus(&open.focus, cx);
         }
         let to = input.read(cx).value().trim().to_string();
-        let was = Settings::get(cx).workspaces.iter().find(|w| w.id == from);
+        let was = Settings::in_scope(cx, open.scope.id())
+            .and_then(|s| s.workspaces.iter().find(|w| w.id == from));
         if !to.is_empty() && was.is_some_and(|w| w.name != to) {
-            core_then(
-                cx,
-                move |core| api::save_workspace(core, to, Some(from)),
-                |_, _| {},
-            )
-            .detach();
+            let edit = WorkspaceEdit::Save { name: to, from: Some(from) };
+            workspace_then(&open.scope, edit, cx, |_, _| {}).detach();
         }
         cx.notify();
     }
@@ -197,6 +222,7 @@ impl Workspaces {
         let tip = SharedString::from(w.folders.join("\n"));
         let n = w.folders.len();
         let (id, rename, remove) = (w.id.clone(), w.id.clone(), w.id.clone());
+        let scope = Workspace::get(cx).scope().clone();
         div()
             .id(("workspaces.row", i))
             .test_support()
@@ -216,7 +242,7 @@ impl Workspaces {
             .aria_description(tip.clone())
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             // GPUI clicks a focused element on Space and Enter.
-            .on_click(cx.listener(move |this, _, _, cx| this.switch(id.clone(), cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.switch(&scope, id.clone(), cx)))
             .child(
                 div()
                     .flex()
@@ -312,7 +338,9 @@ impl Workspaces {
     }
 
     fn popup(&self, open: &Open, cx: &mut Context<Self>) -> AnyElement {
-        let workspaces = Settings::get(cx).workspaces.clone();
+        let workspaces = Settings::in_scope(cx, open.scope.id())
+            .map(|s| s.workspaces.clone())
+            .unwrap_or_default();
         div()
             .id("workspaces.popup")
             .test_support()
@@ -374,7 +402,8 @@ fn hover_button(
 
 impl Render for Workspaces {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if Settings::get(cx).workspaces.is_empty() {
+        let w = Workspace::get(cx);
+        if w.scope().id().is_local() && Settings::get(cx).workspaces.is_empty() {
             return div().into_any_element();
         }
         let label = Workspace::get(cx)
@@ -405,9 +434,4 @@ impl Render for Workspaces {
         };
         ui::popup("workspaces", trigger, content, close, window, cx).into_any_element()
     }
-}
-
-/// Makes workspace `id` the window's.
-fn switch(id: String, cx: &mut App) {
-    Workspace::global(cx).update(cx, |w, cx| w.switch(id, cx));
 }

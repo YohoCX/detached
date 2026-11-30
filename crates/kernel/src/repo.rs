@@ -2,12 +2,10 @@
 
 use std::time::Duration;
 
-use detached_core::api;
 use detached_core::types::{RepoStatus, WorkingLineCounts};
 use gpui::{App, Context, Entity};
 
 use crate::activity::Activity;
-use crate::blocking;
 use crate::calls::ScopeId;
 use crate::resource::{self, On, Policy, Resource};
 use crate::workspace::Workspace;
@@ -135,11 +133,10 @@ impl Repo {
     }
 
     pub fn load_branch_names(&mut self, cx: &mut Context<Self>) {
-        if !self.scope.is_local() {
+        let Some(scope) = Workspace::get(cx).scope_in(&self.scope) else {
             return;
-        }
-        let (core, repo) = (crate::core(cx).clone(), self.path.clone());
-        let branches = blocking::run(cx, move || api::list_branches(&core, &repo));
+        };
+        let branches = scope.branches(cx, self.path.clone());
         cx.spawn(async move |this, cx| {
             let branches = branches.await;
             this.update(cx, |r, cx| match branches {

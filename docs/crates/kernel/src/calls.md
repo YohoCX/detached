@@ -7,7 +7,7 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 
 ## Public API
 
-- `Call` — serde variants for repository status, working line counts, logs and host operation cancellation.
+- `Call` — serde variants for repository queries, logs, scoped edits and host operation cancellation.
 - `Machine` and `ScopeId` — identifies a local or host workspace. `ScopeId::ui_key` gives it a
   persistent client key.
 - `Scope` — clonable workspace identity and route captured when a query starts.
@@ -16,6 +16,12 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 - `Scope::loopback(machine, workspace, host)` — constructs a route to a kernel in the same process.
 - `Scope::status(cx, repo)` — returns a task for the repository status or an error.
 - `Scope::working_line_counts(cx, repo)` — returns a task for the per-file Git diff counts.
+- `Scope::folders(cx, path)` — lists the target machine's subfolders at an absolute path or its home.
+- `Scope::branches(cx, repo)` — returns the local and remote-tracking branches of a checkout.
+- `Scope::edit_workspace(cx, edit)` — applies a `WorkspaceEdit`, returning the ID for a workspace save
+  or when adding a folder through the default workspace.
+- `Scope::edit_branch(cx, repo, edit)` — applies a `BranchEdit` and returns a `BranchResult` with the
+  checkout or delete details when applicable.
 - `Scope::log(cx, repo, query, on_batch)` — returns a cancellation handle and a task for the log's
   truncation flag. Calls `on_batch` on the client's app context.
 - `Pipe` — bounded send and receive channels of complete byte frames.
@@ -30,13 +36,14 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 2. The serving kernel allocates its own core operation ID and dispatches the call on a blocking
    worker. The machine selects the client's route and the workspace travels with the request.
    Status, working line counts and log use the supplied repository path.
-3. The dispatcher forwards ordered Git log chunks, then returns a typed status, log result or
-   refusal. The client delivers ready chunks at most once per `blocking::FRAME` and resolves the
+3. The dispatcher forwards ordered Git log chunks, then returns a typed result or refusal.
+   The client delivers ready chunks at most once per `blocking::FRAME` and resolves the
    task after the last batch.
 4. Dropping the query handle marks a call cancelled before it is sent or sends a cancellation
    frame with the request ID. The host cancels its operation and wakes any blocked log sender.
-5. A write requires a live subscription. The host runs accepted work independently of the
-   reply task, whose client can resolve to `WriteOutcome::Unknown` on loss or timeout.
+5. A remote write requires a live subscription. The host acknowledges acceptance separately
+   from the result, then runs the work independently of the reply task. A drop before the result
+   leaves the client with an unknown outcome. Repository edits refresh the host's scoped projection.
 
 ## Gotchas
 
@@ -52,4 +59,5 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 `crates/kernel/src/calls.rs` covers distinct host and client repos in two headless kernels,
 ordered Git log batches, final results and refusals, early cancellation, cancellation by request
 ID, malformed frames, and write retention and host-op cancellation after a lost acknowledgment.
-The owner's kernel test gate runs these tests.
+`crates/kernel/src/calls/repos.rs` covers folder browsing, workspace edits and checkout through an
+inactive host workspace. The owner's kernel test gate runs these tests.

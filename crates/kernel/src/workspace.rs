@@ -368,7 +368,7 @@ impl Workspace {
         if self.active == scope {
             cx.notify();
         }
-        if self.local == scope && crate::invalidate::rescanning(cx) {
+        if crate::invalidate::rescanning(cx) {
             crate::invalidate::relist(cx);
         }
     }
@@ -644,22 +644,14 @@ impl Workspace {
             }
             self.local = id.clone();
         }
-        let source = self.sources.entry(id.clone()).or_insert_with(|| Source::new(scope));
+        let source = self
+            .sources
+            .entry(id.clone())
+            .or_insert_with(|| Source::new(scope));
         source.report_problems(sessions.as_ref(), cx);
-        let (sessions, complete) = match sessions {
-            Some(Ok(Listing { sets, problems })) => (Some(sets), problems.is_empty()),
-            _ => (None, false),
-        };
-        let session = source.session.clone();
-        source.apply_listing(list, sessions, complete, cx);
-        cx.emit(ProjectionChanged::Listing(id.clone()));
+        self.listed_backing(id.clone(), list, sessions.and_then(Result::ok), cx);
         if select && self.active != id {
             self.activate(id, cx);
-        } else if self.active == id {
-            if session != source.session {
-                cx.emit(Event::SessionChanged);
-            }
-            cx.notify();
         }
         if let Some((scope, session, doc, keep)) = self.reveal.take()
             && self.active == scope
@@ -671,6 +663,42 @@ impl Workspace {
                     }
                 })
             });
+        }
+    }
+
+    pub(crate) fn listed_backing(
+        &mut self,
+        id: ScopeId,
+        list: RepoList,
+        sessions: Option<Listing>,
+        cx: &mut Context<Self>,
+    ) {
+        let source = self
+            .sources
+            .entry(id.clone())
+            .or_insert_with(|| Source::new(Scope::local(id.workspace.clone())));
+        let session = source.session.clone();
+        let complete = sessions.as_ref().is_some_and(|s| s.problems.is_empty());
+        source.apply_listing(list, sessions.map(|s| s.sets), complete, cx);
+        cx.emit(ProjectionChanged::Listing(id.clone()));
+        if self.active == id {
+            if session != source.session {
+                cx.emit(Event::SessionChanged);
+            }
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn clear_removed(&mut self, ids: &HashSet<String>, cx: &mut Context<Self>) {
+        for (id, source) in &mut self.sources {
+            if id.is_local()
+                && (!id.workspace.is_empty() || self.local != *id)
+                && !ids.contains(&id.workspace)
+                && (!source.repos.is_empty() || !source.sessions.is_empty())
+            {
+                source.apply_listing(RepoList::new(vec![]), Some(vec![]), true, cx);
+                cx.emit(ProjectionChanged::Listing(id.clone()));
+            }
         }
     }
 }

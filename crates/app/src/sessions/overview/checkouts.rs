@@ -104,7 +104,7 @@ impl Overview {
                 ui::primary_button("overview.addFolder", "Add a folder…", cx),
                 "Add a folder",
             )
-            .on_click(|_, _, cx| repos::add_folders(cx))
+            .on_click(|_, window, cx| repos::add_folders(window, cx))
         });
         let mut summary = Vec::new();
         if rows.iter().all(|row| row.status().is_some()) {

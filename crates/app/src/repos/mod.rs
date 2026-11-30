@@ -2,6 +2,7 @@
 
 mod api;
 mod branches;
+mod folders;
 mod pages;
 mod sidebar;
 mod sync;
@@ -9,16 +10,12 @@ mod workspaces;
 
 use std::collections::HashMap;
 
-use detached_core::api as core;
-use detached_core::error::Result;
-use detached_core::state::AppState;
-use detached_core::types::RepoInfo;
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, AppContext, Div, Entity, FontWeight, Global, InteractiveElement, ParentElement,
-    PathPromptOptions, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, Task, div,
-    prelude::FluentBuilder, px,
+    PathPromptOptions, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, div, prelude::FluentBuilder, px,
 };
 
 pub use api::*;
@@ -34,18 +31,18 @@ use crate::shell::{self, TopBar};
 use crate::ui::{self, Icon, radius, theme};
 use branches::Intent;
 use kernel::activity::Activity;
-use kernel::blocking;
-use kernel::invalidate;
+use kernel::calls::{Scope, ScopeId, WorkspaceEdit};
+use kernel::remote::{LinkState, Remote};
 use kernel::workspace::Workspace;
 pub(crate) use sync::pull as pull_repo;
 use sync::{Bulk, Kind};
 
-/// What this vertical keeps beside the kernel: the bulk sync, recent branches, the branches
-/// popup's intent.
 struct State {
     sync: Option<Bulk>,
     /// Per repo, newest first; in memory only.
-    recent: HashMap<String, Vec<String>>,
+    recent: HashMap<(ScopeId, String), Vec<String>>,
+    hosts: HashMap<ScopeId, Entity<Remote>>,
+    selection: Option<Subscription>,
     branches: Option<Intent>,
     _actions: Vec<Registration>,
 }
@@ -63,6 +60,8 @@ impl State {
         let state = cx.new(|cx| State {
             sync: None,
             recent: HashMap::new(),
+            hosts: HashMap::new(),
+            selection: None,
             branches: None,
             _actions: register_actions(cx),
         });
@@ -145,53 +144,17 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
     ]
 }
 
-/// Runs a settings command on workspace `ws`, then reloads the repos it returns; its error is
-/// said in red.
-pub(crate) fn settings_call(
-    cx: &mut App,
-    ws: Option<String>,
-    f: impl FnOnce(&AppState) -> Result<Vec<RepoInfo>> + Send + 'static,
-) -> Task<()> {
-    core_then(
-        cx,
-        move |core| f(core).map(invalidate::RepoList::new),
-        move |list, cx| invalidate::listed(cx, ws, list),
-    )
-}
-
-/// Runs `f` on core's threads, then `then` with its value; its error is said in red.
-pub(crate) fn core_then<T: Send + 'static>(
-    cx: &mut App,
-    f: impl FnOnce(&AppState) -> Result<T> + Send + 'static,
-    then: impl FnOnce(T, &mut App) + 'static,
-) -> Task<()> {
-    let core = kernel::core(cx).clone();
-    let done = blocking::run(cx, move || f(&core));
-    cx.spawn(async move |cx| {
-        let r = done.await;
-        cx.update(|cx| match r {
-            Ok(v) => then(v, cx),
-            Err(e) => say(e.to_string(), true, cx),
-        })
-    })
-}
-
-/// The current workspace's id.
-fn current(cx: &App) -> Option<String> {
-    Workspace::get(cx).id().map(String::from)
-}
-
-/// Adds the folder `path` to the current workspace.
+/// Adds a local file's repository to the local workspace.
 pub(crate) fn add_folder(path: String, cx: &mut App) -> Task<()> {
-    let ws = current(cx);
-    let to = ws.clone();
-    settings_call(cx, to, move |core| core::add_folder(core, ws, path))
+    let scope = Scope::local(Workspace::get(cx).local_id().workspace.clone());
+    workspace_then(&scope, WorkspaceEdit::AddFolder(path), cx, |_, _| {})
 }
 
-/// Picks folders and adds them in order to the current workspace; the first folder ever creates
-/// the workspace.
-pub(crate) fn add_folders(cx: &mut App) {
-    let workspace = current(cx);
+pub(crate) fn add_folders(window: &mut Window, cx: &mut App) {
+    let scope = Workspace::get(cx).scope().clone();
+    if !scope.id().is_local() {
+        return folders::open(scope, window, cx);
+    }
     let picked = cx.prompt_for_paths(PathPromptOptions {
         files: false,
         directories: true,
@@ -199,33 +162,75 @@ pub(crate) fn add_folders(cx: &mut App) {
         prompt: None,
     });
     cx.spawn(async move |cx| {
+        let mut scope = scope;
         let paths = match picked.await {
             Ok(Ok(Some(paths))) => paths,
             Ok(Err(e)) => return cx.update(|cx| say(e.to_string(), true, cx)),
             _ => return,
         };
         for path in paths {
-            let (ws, path) = (workspace.clone(), path.to_string_lossy().into_owned());
-            let added = cx.update(|cx| {
-                let to = ws.clone();
-                settings_call(cx, to, move |core| core::add_folder(core, ws, path))
-            });
-            added.await;
+            let edit = WorkspaceEdit::AddFolder(path.to_string_lossy().into_owned());
+            let done = cx.update(|cx| scope.edit_workspace(cx, edit));
+            match done.await {
+                Ok(Some(id)) => scope = Scope::local(id),
+                Ok(None) => {}
+                Err(error) => cx.update(|cx| say(error.to_string(), true, cx)),
+            }
         }
     })
     .detach();
 }
 
-/// Runs `f` on core's threads; its error is said in red.
-pub(crate) fn run_core(cx: &mut App, f: impl FnOnce(&AppState) -> Result<()> + Send + 'static) {
-    let core = kernel::core(cx).clone();
-    let done = blocking::run(cx, move || f(&core));
+fn workspace_then(
+    scope: &Scope,
+    edit: WorkspaceEdit,
+    cx: &App,
+    then: impl FnOnce(Option<String>, &mut App) + 'static,
+) -> Task<()> {
+    let done = scope.edit_workspace(cx, edit);
     cx.spawn(async move |cx| {
-        if let Err(e) = done.await {
-            cx.update(|cx| say(e.to_string(), true, cx));
-        }
+        let result = done.await;
+        cx.update(|cx| match result {
+            Ok(id) => then(id, cx),
+            Err(error) => say(error.to_string(), true, cx),
+        });
     })
-    .detach();
+}
+
+fn select_workspace(scope: &Scope, workspace: String, cx: &mut App) {
+    let from = scope.id().clone();
+    if Workspace::get(cx).scope().id() != &from || workspace == from.workspace {
+        return;
+    }
+    let state = State::global(cx);
+    if from.is_local() {
+        state.update(cx, |s, _| s.selection = None);
+        return switch_workspace(&ScopeId::local(workspace), cx);
+    }
+    let remote = Remote::workspace(scope, workspace, cx);
+    let target = remote.read(cx).scope().id().clone();
+    let selection = if remote.read(cx).state() == &LinkState::Online {
+        switch_workspace(&target, cx);
+        None
+    } else {
+        let target = target.clone();
+        Some(cx.observe(&remote, move |remote, cx| {
+            if remote.read(cx).state() == &LinkState::Online {
+                State::global(cx).update(cx, |s, _| s.selection = None);
+                if Workspace::get(cx).scope().id() == &from {
+                    switch_workspace(&target, cx);
+                }
+            }
+        }))
+    };
+    state.update(cx, |s, _| {
+        s.hosts.insert(target, remote);
+        s.selection = selection;
+    });
+}
+
+fn switch_workspace(id: &ScopeId, cx: &mut App) {
+    Workspace::global(cx).update(cx, |w, cx| w.switch_scope(id, cx));
 }
 
 fn say(text: String, error: bool, cx: &mut App) {

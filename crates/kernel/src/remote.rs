@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -35,7 +35,7 @@ pub struct Version {
 impl Version {
     pub fn current() -> Self {
         Self {
-            protocol: 2,
+            protocol: 3,
             build: env!("CARGO_PKG_VERSION").into(),
         }
     }
@@ -107,6 +107,10 @@ impl Remote {
 
     pub fn loopback(host: String, workspace: String, server: &App, cx: &mut App) -> Entity<Self> {
         Self::start(Scope::loopback(host, workspace, server), cx)
+    }
+
+    pub fn workspace(scope: &Scope, workspace: String, cx: &mut App) -> Entity<Self> {
+        Self::start(scope.for_workspace(workspace), cx)
     }
 
     fn start(scope: Scope, cx: &mut App) -> Entity<Self> {
@@ -305,6 +309,9 @@ async fn receive(
                 if let On::Status(repo) = input {
                     let key = Workspace::get(cx).path_key_in(scope.id(), repo).to_owned();
                     invalidate::bump_status(cx, scope.id(), &key);
+                }
+                if let On::Refs(repo) = input {
+                    invalidate::refs(cx, scope.id(), repo);
                 }
             }
             if !invalidations.is_empty() {
@@ -543,6 +550,16 @@ pub(crate) fn host_connection(ticket: &Ticket, scope: &ScopeId, cx: &App) -> Opt
     (id == scope && connection.ticket == *ticket).then(|| connection.clone())
 }
 
+pub(crate) fn subscribed(cx: &App) -> HashSet<ScopeId> {
+    cx.try_global::<Host>().map_or_else(HashSet::new, |host| {
+        host.subscribers
+            .borrow()
+            .values()
+            .map(|(scope, _)| scope.clone())
+            .collect()
+    })
+}
+
 pub(crate) async fn subscribe(
     mut pipe: Pipe,
     workspace: String,
@@ -612,7 +629,30 @@ pub(crate) async fn subscribe(
             }
         });
     };
-    let result = feed(&mut pipe, &sub.ticket, &mut dirty, &pending, capture, watch, cx).await;
+    let result = async {
+        within(cx, DIAL, async {
+            while capture().is_err() {
+                dirty.next().await.ok_or_else(closed)?;
+            }
+            Ok(())
+        })
+        .await?;
+        cx.update(|cx| {
+            let workspace = Workspace::get(cx);
+            if workspace.local_id() != &scope {
+                let repos: Vec<_> = workspace
+                    .listed_repos_in(&scope)
+                    .map(|r| r.path.clone())
+                    .collect();
+                for repo in repos {
+                    invalidate::status_in(cx, &scope, &repo).detach();
+                }
+            }
+            invalidate::watch(cx);
+        });
+        feed(&mut pipe, &sub.ticket, &mut dirty, &pending, capture, watch, cx).await
+    }
+    .await;
     cx.update(|_| drop((sub, watch_client)));
     result
 }

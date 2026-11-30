@@ -1,0 +1,287 @@
+use detached_core::api;
+use detached_core::error::{Error, Result};
+use detached_core::types::{Branches, CheckoutResult, CheckoutTarget, DeleteResult, Folders};
+use gpui::{App, Task};
+use serde::{Deserialize, Serialize};
+
+use super::{Call, Reply, Scope, ScopeId, WriteOutcome, invalid};
+use crate::activity::Activity;
+use crate::blocking;
+use crate::invalidate::{self, RepoList};
+use crate::workspace::Workspace;
+
+#[derive(Clone, Serialize, Deserialize)]
+pub enum WorkspaceEdit {
+    AddFolder(String),
+    RemoveFolder(String),
+    ExcludeRepo(String),
+    IncludeRepo {
+        workspace: String,
+        path: String,
+    },
+    Save {
+        name: String,
+        from: Option<String>,
+    },
+    Remove(String),
+    Refresh,
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum BranchEdit {
+    Checkout(CheckoutTarget),
+    Create {
+        name: String,
+        start: String,
+        checkout: bool,
+    },
+    Delete {
+        name: String,
+        force: bool,
+    },
+    SetUpstream {
+        branch: String,
+        upstream: Option<String>,
+    },
+    DeleteRemote {
+        remote: String,
+        name: String,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum BranchResult {
+    Done,
+    CheckedOut(CheckoutResult),
+    Created(Option<std::result::Result<CheckoutResult, String>>),
+    Deleted(DeleteResult),
+}
+
+impl Scope {
+    pub fn folders(&self, cx: &App, path: Option<String>) -> Task<Result<Folders>> {
+        self.query(cx, Call::Folders { path }, |reply| match reply {
+            Reply::Folders(folders) => Ok(folders),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn branches(&self, cx: &App, repo: String) -> Task<Result<Branches>> {
+        self.query(cx, Call::Branches { repo }, |reply| match reply {
+            Reply::Branches(branches) => Ok(branches),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn edit_workspace(&self, cx: &App, edit: WorkspaceEdit) -> Task<Result<Option<String>>> {
+        self.edit(cx, Call::EditWorkspace(edit), |reply| match reply {
+            Reply::WorkspaceEdited(id) => Ok(id),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn edit_branch(&self, cx: &App, repo: String, edit: BranchEdit) -> Task<Result<BranchResult>> {
+        self.edit(cx, Call::EditBranch { repo, edit }, |reply| match reply {
+            Reply::BranchEdited(result) => Ok(result),
+            _ => Err(invalid()),
+        })
+    }
+
+    fn edit<T: 'static>(
+        &self,
+        cx: &App,
+        call: Call,
+        decode: impl FnOnce(Reply) -> Result<T> + 'static,
+    ) -> Task<Result<T>> {
+        let done = self.write_call(cx, None, call, decode);
+        cx.spawn(async move |_| match done.await {
+            WriteOutcome::Confirmed(value) => Ok(value),
+            WriteOutcome::Refused(error) => Err(error),
+            WriteOutcome::Unknown => {
+                Err(Error::Other("The host did not confirm the outcome".into()))
+            }
+        })
+    }
+}
+
+pub(super) fn edit_workspace(
+    edit: WorkspaceEdit,
+    scope: &ScopeId,
+    cx: &mut App,
+) -> Task<Result<Reply>> {
+    if matches!(edit, WorkspaceEdit::Refresh) {
+        invalidate::rescan(cx);
+        return Task::ready(Ok(Reply::WorkspaceEdited(None)));
+    }
+    let core = crate::core(cx).clone();
+    let id = match &edit {
+        WorkspaceEdit::IncludeRepo { workspace, .. } => workspace.clone(),
+        _ => scope.workspace.clone(),
+    };
+    let workspace = (!id.is_empty()).then(|| id.clone());
+    let done = blocking::run(cx, move || {
+        let repos = match edit {
+            WorkspaceEdit::AddFolder(path) => {
+                let existing = (!id.is_empty()).then_some(id);
+                let first = existing.is_none();
+                let (id, repos) = api::add_folder_in(&core, existing, path)?;
+                return Ok((first.then_some(id), Some(RepoList::new(repos))));
+            }
+            WorkspaceEdit::RemoveFolder(path) => api::remove_folder(&core, id, path)?,
+            WorkspaceEdit::ExcludeRepo(path) => api::exclude_repo(&core, id, path)?,
+            WorkspaceEdit::IncludeRepo { path, .. } => api::include_repo(&core, id, path)?,
+            WorkspaceEdit::Save { name, from } => {
+                return api::save_workspace(&core, name, from).map(|id| (Some(id), None));
+            }
+            WorkspaceEdit::Remove(id) => {
+                return api::remove_workspace(&core, id).map(|()| (None, None));
+            }
+            WorkspaceEdit::Refresh => unreachable!(),
+        };
+        Ok((None, Some(RepoList::new(repos))))
+    });
+    cx.spawn(async move |cx| {
+        let (id, list) = done.await?;
+        cx.update(|cx| {
+            if let Some(list) = list {
+                invalidate::listed(cx, workspace, list);
+            } else {
+                invalidate::rescan(cx);
+            }
+        });
+        Ok(Reply::WorkspaceEdited(id))
+    })
+}
+
+pub(super) fn edit_branch(
+    repo: String,
+    edit: BranchEdit,
+    scope: &ScopeId,
+    cx: &mut App,
+) -> Task<Result<Reply>> {
+    let scope = scope.clone();
+    let path = repo.clone();
+    let done = if let BranchEdit::DeleteRemote { remote, name } = edit {
+        Activity::global(cx).update(cx, |activity, cx| {
+            activity.run_op_in(
+                scope.clone(),
+                &repo,
+                &format!("Delete {remote}/{name}"),
+                move |core, id, progress| {
+                    api::delete_remote_branch(core, &path, &remote, &name, id, progress)
+                        .map(|()| BranchResult::Done)
+                },
+                cx,
+            )
+        })
+    } else {
+        let core = crate::core(cx).clone();
+        blocking::run(cx, move || match edit {
+            BranchEdit::Checkout(target) => {
+                api::checkout(&core, &path, &target).map(BranchResult::CheckedOut)
+            }
+            BranchEdit::Create {
+                name,
+                start,
+                checkout,
+            } => {
+                api::create_branch(&core, &path, &name, &start, false)?;
+                Ok(BranchResult::Created(checkout.then(|| {
+                    api::checkout(&core, &path, &CheckoutTarget::Local { name })
+                        .map_err(|error| error.to_string())
+                })))
+            }
+            BranchEdit::Delete { name, force } => {
+                api::delete_branch(&core, &path, &name, force).map(BranchResult::Deleted)
+            }
+            BranchEdit::SetUpstream { branch, upstream } => {
+                api::set_upstream(&core, &path, &branch, upstream.as_deref())
+                    .map(|()| BranchResult::Done)
+            }
+            BranchEdit::DeleteRemote { .. } => unreachable!(),
+        })
+    };
+    cx.spawn(async move |cx| {
+        let result = done.await;
+        let refreshed = cx.update(|cx| {
+            invalidate::refs(cx, &scope, &repo);
+            if Workspace::get(cx).repo_in(&scope, &repo).is_some() {
+                invalidate::status_in(cx, &scope, &repo)
+            } else {
+                Task::ready(())
+            }
+        });
+        refreshed.await;
+        result.map(Reply::BranchEdited)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use detached_core::git::testutil::Sandbox;
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::remote::{LinkState, Remote};
+    use crate::repo::Repo;
+
+    #[gpui::test]
+    fn an_inactive_host_workspace_can_be_edited_and_checked_out(cx: &mut TestAppContext) {
+        let _client = crate::boot(cx);
+        let mut host = cx.new_app();
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("project").to_str().unwrap().to_owned();
+        let home = detached_core::os::canonical(&sb.path("home")).unwrap();
+        let first = api::save_workspace(&sb.state, "First".into(), None).unwrap();
+        let second = api::save_workspace(&sb.state, "Second".into(), None).unwrap();
+        let Sandbox { dir: _host, state } = sb;
+        let core = Arc::new(state);
+        host.update(|cx| crate::init(core.clone(), cx));
+        crate::wait_until(&mut host, |cx| !invalidate::rescanning(cx));
+
+        let remote = host.read(|server| {
+            cx.update(|cx| Remote::loopback("host".into(), first.clone(), server, cx))
+        });
+        let sibling = cx.update(|cx| {
+            let scope = remote.read(cx).scope().clone();
+            Remote::workspace(&scope, second.clone(), cx)
+        });
+        crate::wait_until(cx, |cx| sibling.read(cx).state() == &LinkState::Online);
+        let scope = cx.read(|cx| sibling.read(cx).scope().clone());
+        let foreground = cx.foreground_executor().clone();
+        let folders = cx.read(|cx| scope.folders(cx, None));
+        assert_eq!(
+            std::path::Path::new(&foreground.block_test(folders).unwrap().path),
+            home
+        );
+        let add = cx.read(|cx| scope.edit_workspace(cx, WorkspaceEdit::AddFolder(repo.clone())));
+        foreground.block_test(add).unwrap();
+        crate::wait_until(cx, |cx| Repo::get_in(cx, scope.id(), &repo).is_some());
+
+        let create = cx.read(|cx| {
+            scope.edit_branch(
+                cx,
+                repo.clone(),
+                BranchEdit::Create {
+                    name: "topic".into(),
+                    start: "HEAD".into(),
+                    checkout: true,
+                },
+            )
+        });
+        assert!(matches!(
+            foreground.block_test(create).unwrap(),
+            BranchResult::Created(Some(Ok(CheckoutResult::Switched { .. })))
+        ));
+        crate::wait_until(cx, |cx| {
+            Repo::get_in(cx, scope.id(), &repo)
+                .and_then(Repo::status)
+                .and_then(|s| s.branch.as_deref()) == Some("topic")
+        });
+        assert_eq!(api::list_repos(&core, &second)[0].path, repo);
+        assert!(api::list_repos(&core, &first).is_empty());
+        host.read(|cx| assert_eq!(Workspace::get(cx).id(), Some(first.as_str())));
+        cx.read(|cx| assert!(api::get_settings(crate::core(cx)).workspaces.is_empty()));
+    }
+}

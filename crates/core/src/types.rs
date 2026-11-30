@@ -5,6 +5,13 @@ use serde::{Deserialize, Serialize};
 /// Tracked changes by destination path. Binary files have no line counts.
 pub type WorkingLineCounts = std::collections::HashMap<String, Option<(usize, usize)>>;
 
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Folders {
+    pub path: String,
+    pub parent: Option<String>,
+    pub children: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RepoInfo {

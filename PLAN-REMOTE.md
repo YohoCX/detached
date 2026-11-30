@@ -1,6 +1,6 @@
 # Detached — remote development plan
 
-**Status (2026-11-30): full desktop access ships in 0.8.0. RM1–RM4 are implemented on loopback. Spikes A and B gate the real network path.**
+**Status (2026-11-30): full desktop access ships in 0.8.0. RM1–RM5 are implemented on loopback. Spikes A and B gate the real network path.**
 
 Decisions: [scope](docs/decisions/2026-11-30-remote-scope.md), [relay](docs/decisions/2026-11-30-remote-relay.md),
 [full access](docs/decisions/2026-11-30-remote-full-access.md), [transport](docs/decisions/2026-11-27-remote-transport.md),
@@ -126,7 +126,7 @@ App tests use the headless harness. Use loopback first and local fakes for any a
   that returns a scoped task and keeps `Interest` and refresh policy. Host watches cover the union of repo/file
   interests, emit invalidations and preserve F6 status order. Done when a host edit reloads interested mirrors
   and closing one client preserves the other's watch. Needs RM3.
-- **RM5 Repos and branches.** App `repos/{mod,api,sidebar,branches}.rs` and named calls. Route workspace/folder
+- **RM5 Repos and branches.** App `repos/` and named calls. Route workspace/folder
   changes, host folder browsing, branch actions and checkout. Done when two sandboxes show only the host changed
   and checkout notices still arrive. Needs RM4.
 - **RM6 Git operations.** App `repos/sync.rs`, `settings/worktrees.rs`; kernel `activity.rs`. Name fetch,

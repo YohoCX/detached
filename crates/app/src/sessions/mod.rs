@@ -105,7 +105,7 @@ pub(crate) fn more(window: &mut Window, cx: &mut App) -> impl IntoElement + use<
         });
     }
     if main {
-        menu = menu.item("Add a folder…", |_, cx| crate::repos::add_folders(cx));
+        menu = menu.item("Add a folder…", crate::repos::add_folders);
     } else {
         menu = menu.item("Rename session…", |w, cx| {
             actions::dispatch(w, cx, "session.rename")

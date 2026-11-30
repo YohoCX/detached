@@ -36,6 +36,14 @@ pub fn add_folder(s: &AppState, workspace: Option<String>, path: String) -> Resu
     s.add_folder(workspace, path)
 }
 
+pub fn add_folder_in(
+    s: &AppState,
+    workspace: Option<String>,
+    path: String,
+) -> Result<(String, Vec<RepoInfo>)> {
+    s.add_folder_in(workspace, path)
+}
+
 pub fn remove_folder(s: &AppState, workspace: String, path: String) -> Result<Vec<RepoInfo>> {
     s.remove_folder(workspace, path)
 }
@@ -91,6 +99,37 @@ pub fn keymap_overrides(s: &AppState) -> BTreeMap<String, String> {
 
 pub fn open_folder(path: &str) -> Result<()> {
     os::open_path(Path::new(path))
+}
+
+pub fn browse_folders(s: &AppState, path: Option<String>) -> Result<Folders> {
+    let path = path.map(PathBuf::from).or_else(|| {
+        s.env()
+            .vars
+            .into_iter()
+            .find_map(|(key, value)| (key == "HOME").then(|| PathBuf::from(value)))
+            .or_else(std::env::home_dir)
+    });
+    let path = path
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| Error::Other("Choose an absolute folder path".into()))?;
+    let path = os::canonical(&path)?;
+    let mut children = std::fs::read_dir(&path)?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .filter_map(|path| path.into_os_string().into_string().ok())
+        .collect::<Vec<_>>();
+    children.sort_unstable();
+    let parent = path.parent().and_then(Path::to_str).map(str::to_owned);
+    let path = path
+        .into_os_string()
+        .into_string()
+        .map_err(|_| Error::Other("The folder path is not valid UTF-8".into()))?;
+    Ok(Folders {
+        path,
+        parent,
+        children,
+    })
 }
 
 /// Also drops the repo's cached quick-open lists: a status refresh follows every change.
@@ -525,4 +564,30 @@ pub fn find_in_files(
     s.op(query_id, |c| {
         find::find(&s.env(), repos, rev, query, query_id, c, events)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::testutil::Sandbox;
+
+    #[test]
+    fn folder_browsing_starts_at_the_hosts_home_and_lists_directories() {
+        let sb = Sandbox::new();
+        std::fs::create_dir(sb.path("home/child")).unwrap();
+        std::fs::write(sb.path("home/file.txt"), "file").unwrap();
+        let home = os::canonical(&sb.path("home")).unwrap();
+
+        let folders = browse_folders(&sb.state, None).unwrap();
+        assert_eq!(Path::new(&folders.path), home);
+        assert_eq!(folders.parent.as_deref().map(Path::new), home.parent());
+        assert_eq!(folders.children, [home.join("child").to_str().unwrap()]);
+        assert!(browse_folders(&sb.state, Some("home".into())).is_err());
+        assert!(
+            browse_folders(&sb.state, Some(folders.children[0].clone()))
+                .unwrap()
+                .children
+                .is_empty()
+        );
+    }
 }

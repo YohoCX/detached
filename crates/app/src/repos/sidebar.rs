@@ -5,9 +5,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use detached_core::api;
-use detached_core::error;
 use detached_core::settings;
-use detached_core::state::AppState;
 use detached_core::types::{InProgress, RepoInfo};
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::component::Sizable;
@@ -22,13 +20,14 @@ use gpui_kit::{
 
 use super::branches::{self, Intent};
 use super::sync::{Kind, sync_one, sync_repos};
-use super::{State, add_folders, run_core, settings_call};
+use super::{State, add_folders, say, workspace_then};
 use crate::dock;
 use crate::ui::tree::{chevron, nest, slot};
 use crate::ui::{self, Icon, Menu, radius, text, theme, theme::Theme};
 use crate::util::{folder_name, in_folder};
 use kernel::activity::Activity;
-use kernel::invalidate;
+use kernel::blocking;
+use kernel::calls::{Scope, ScopeId, WorkspaceEdit};
 use kernel::repo::Repo;
 use kernel::settings::Settings;
 use kernel::ui_state;
@@ -222,6 +221,7 @@ pub fn sidebar(window: &mut Window, cx: &mut App) -> AnyView {
 }
 
 struct Sidebar {
+    scope: ScopeId,
     collapsed: BTreeSet<String>,
     /// The rows shown before the last unfold, by `key`; the ones it added fade in until `fade`
     /// ends.
@@ -234,12 +234,22 @@ struct Sidebar {
 impl Sidebar {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter"));
+        let scope = Workspace::get(cx).scope().id().clone();
         Sidebar {
-            collapsed: ui_state::get(COLLAPSED, cx).unwrap_or_default(),
+            collapsed: ui_state::get(&collapse_key(&scope), cx).unwrap_or_default(),
+            scope,
             before: None,
             fade: None,
             _subs: [
-                Workspace::observe(cx, |_, cx| cx.notify()),
+                Workspace::observe(cx, |this: &mut Sidebar, cx| {
+                    let id = Workspace::get(cx).scope().id();
+                    if &this.scope != id {
+                        this.collapsed = ui_state::get(&collapse_key(id), cx).unwrap_or_default();
+                        this.scope = id.clone();
+                        this.before = None;
+                    }
+                    cx.notify();
+                }),
                 cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
                 cx.subscribe(&filter, |_, _, _: &InputEvent, cx| cx.notify()),
             ],
@@ -250,8 +260,8 @@ impl Sidebar {
     fn shown(&self, cx: &App) -> Vec<Row> {
         let filter = self.filter.read(cx).value();
         let w = Workspace::get(cx);
-        let mut all = Settings::get(cx).workspaces.iter();
-        let ws = all.find(|x| Some(x.id.as_str()) == w.id());
+        let ws = Settings::in_scope(cx, w.scope().id())
+            .and_then(|s| s.workspaces.iter().find(|x| Some(x.id.as_str()) == w.id()));
         rows(w.repos(), ws, &self.collapsed, &filter)
     }
 
@@ -266,7 +276,7 @@ impl Sidebar {
         } else {
             self.collapsed.insert(key);
         }
-        ui_state::set(COLLAPSED, &self.collapsed, cx);
+        ui_state::set(&collapse_key(&self.scope), &self.collapsed, cx);
         cx.notify();
     }
 
@@ -274,7 +284,7 @@ impl Sidebar {
     fn row(&self, ix: usize, row: &Row, cx: &mut Context<Self>) -> AnyElement {
         let item = div().w_full();
         let item = match row {
-            Row::Folder { workspace, folder } => item.child(self.folder(ix, workspace, folder, cx)),
+            Row::Folder { folder, .. } => item.child(self.folder(ix, folder, cx)),
             // Folders only exist under a folder row.
             Row::Dir { path, name, depth } => item.child(self.dir(ix, path, name, depth + 1, cx)),
             Row::Repo(r) => item.child(self.repo(ix, r, cx)),
@@ -291,22 +301,21 @@ impl Sidebar {
     fn folder(
         &self,
         ix: usize,
-        workspace: &str,
         folder: &str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let open = !self.collapsed.contains(folder);
         let this = cx.weak_entity();
-        let (ws, path) = (workspace.to_string(), folder.to_string());
+        let scope = Workspace::get(cx).scope().clone();
+        let path = folder.to_string();
+        let remove = edit(scope, WorkspaceEdit::RemoveFolder(path.clone()));
+        let menu_remove = remove.clone();
         let (key, tip) = (path.clone(), SharedString::from(path.clone()));
         let menu = move |e: &ClickEvent, window: &mut Window, cx: &mut App| {
             if e.is_secondary() {
                 folder_menu(this.clone(), &path, open, cx)
                     .separator()
-                    .item(
-                        "Remove Folder",
-                        in_workspace(api::remove_folder, &ws, &path),
-                    )
+                    .item("Remove Folder", menu_remove.clone())
                     .show(e.position(), window, cx);
             }
         };
@@ -318,7 +327,7 @@ impl Sidebar {
                 .on_click(move |_, _, cx| crate::chat::new_chat(chat.clone(), cx)),
             ui::hover_button("remove", Icon::Minus.size(px(12.)), "Remove folder", cx)
                 .test_support()
-                .on_click(click(in_workspace(api::remove_folder, workspace, folder))),
+                .on_click(click(remove)),
         ]);
         line(ix, 0)
             .group(ui::HOVER)
@@ -472,6 +481,7 @@ impl Sidebar {
             let r = path.clone();
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| sync_one(kind, r.clone(), cx)
         };
+        let scope = Workspace::get(cx).scope().clone();
         let actions = div().flex().gap(ui::space::XXS).children([
             ui::hover_button("fetch", Icon::Fetch.size(px(12.)), "Fetch", cx)
                 .test_support()
@@ -481,10 +491,10 @@ impl Sidebar {
                 .on_click(one(Kind::Pull)),
             ui::hover_button("remove", Icon::Close.size(px(12.)), "Remove from list", cx)
                 .test_support()
-                .on_click(click(remove_repo(&r.workspace, &r.repo.path, r.solo))),
+                .on_click(click(remove_repo(scope.clone(), &r.repo.path, r.solo))),
         ]);
 
-        let (ws, solo, select) = (r.workspace.clone(), r.solo, path.clone());
+        let (solo, select) = (r.solo, path.clone());
         let name = match (selected, r.worktree) {
             (true, _) => name_of(name.clone()).font_weight(FontWeight::SEMIBOLD),
             (false, true) => name_of(name.clone()).text_color(t.muted),
@@ -505,7 +515,7 @@ impl Sidebar {
             .on_aux_click(move |e, window, cx| {
                 if e.is_secondary() {
                     select_repo(&path, cx);
-                    repo_menu(&ws, &path, solo).show(e.position(), window, cx);
+                    repo_menu(scope.clone(), &path, solo).show(e.position(), window, cx);
                 }
             })
             .child(slot().children(toggle))
@@ -522,7 +532,10 @@ impl Render for Sidebar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let filter = self.filter.read(cx).value();
         let rows = Rc::new(self.shown(cx));
-        let refresh = |_: &ClickEvent, _: &mut Window, cx: &mut App| invalidate::rescan(cx);
+        let refresh = |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            let scope = Workspace::get(cx).scope().clone();
+            workspace_then(&scope, WorkspaceEdit::Refresh, cx, |_, _| {}).detach();
+        };
         let t = theme(cx);
         let toolbar = ui::band(div(), cx)
             .flex()
@@ -553,7 +566,7 @@ impl Render for Sidebar {
             .child(
                 ui::titled(ui::icon_button("sidebar.add", Icon::Plus, cx), "Add folder")
                     .test_support()
-                    .on_click(|_, _, cx| add_folders(cx)),
+                    .on_click(|_, window, cx| add_folders(window, cx)),
             )
             .child(
                 ui::titled(
@@ -578,7 +591,7 @@ impl Render for Sidebar {
                 .child(
                     ui::primary_button("sidebar.addFolder", "Add folder…", cx)
                         .test_support()
-                        .on_click(|_, _, cx| add_folders(cx)),
+                        .on_click(|_, window, cx| add_folders(window, cx)),
                 )
                 .into_any_element()
         };
@@ -685,6 +698,7 @@ fn empty(text: &'static str, cx: &App) -> ObservedElement<Stateful<Div>> {
 
 /// The menu of an added folder or one in the tree.
 fn folder_menu(this: WeakEntity<Sidebar>, path: &str, open: bool, cx: &mut App) -> Menu {
+    let local = Workspace::get(cx).scope().id().is_local();
     let idle = State::global(cx).read(cx).sync.is_none();
     let repos: Vec<_> = Workspace::get(cx)
         .repos()
@@ -709,7 +723,7 @@ fn folder_menu(this: WeakEntity<Sidebar>, path: &str, open: bool, cx: &mut App) 
             this.update(cx, |this, cx| this.toggle(key.clone(), cx))
                 .ok();
         })
-        .item(format!("Open in {FILE_MANAGER}"), open_folder(path))
+        .item_if(local, format!("Open in {FILE_MANAGER}"), open_folder(path))
         .item("Copy Path", copy_path(path))
 }
 
@@ -726,7 +740,12 @@ fn open_folder(path: &str) -> impl Fn(&mut Window, &mut App) + 'static {
     let path = path.to_string();
     move |_, cx| {
         let path = path.clone();
-        run_core(cx, move |_| api::open_folder(&path))
+        let done = blocking::run(cx, move || api::open_folder(&path));
+        cx.spawn(async move |cx| {
+            if let Err(error) = done.await {
+                cx.update(|cx| say(error.to_string(), true, cx));
+            }
+        }).detach();
     }
 }
 
@@ -739,34 +758,34 @@ fn copy_path(path: &str) -> impl Fn(&mut Window, &mut App) + 'static {
     }
 }
 
-/// Runs the settings command `f` on a workspace and a path.
-fn in_workspace(
-    f: fn(&AppState, String, String) -> error::Result<Vec<RepoInfo>>,
-    workspace: &str,
-    path: &str,
-) -> impl Fn(&mut Window, &mut App) + 'static {
-    let (ws, path) = (workspace.to_string(), path.to_string());
+fn edit(scope: Scope, edit: WorkspaceEdit) -> impl Fn(&mut Window, &mut App) + Clone + 'static {
     move |_, cx| {
-        let (ws, path) = (ws.clone(), path.clone());
-        settings_call(cx, Some(ws.clone()), move |core| f(core, ws, path)).detach();
+        workspace_then(&scope, edit.clone(), cx, |_, _| {}).detach();
     }
 }
 
-/// Remove from List: a solo repo takes its folder with it.
+fn collapse_key(id: &ScopeId) -> String {
+    if id.is_local() {
+        COLLAPSED.into()
+    } else {
+        id.ui_key(COLLAPSED, &[])
+    }
+}
+
 fn remove_repo(
-    workspace: &str,
+    scope: Scope,
     repo: &str,
     solo: bool,
 ) -> impl Fn(&mut Window, &mut App) + 'static {
-    let f = if solo {
-        api::remove_folder
+    let action = if solo {
+        WorkspaceEdit::RemoveFolder(repo.into())
     } else {
-        api::exclude_repo
+        WorkspaceEdit::ExcludeRepo(repo.into())
     };
-    in_workspace(f, workspace, repo)
+    edit(scope, action)
 }
 
-fn repo_menu(workspace: &str, repo: &str, solo: bool) -> Menu {
+fn repo_menu(scope: Scope, repo: &str, solo: bool) -> Menu {
     let r = repo.to_string();
     let compare = move |window: &mut Window, cx: &mut App| {
         let r = r.clone();
@@ -783,9 +802,12 @@ fn repo_menu(workspace: &str, repo: &str, solo: bool) -> Menu {
     };
     let branches = |intent| {
         let r = repo.to_string();
+        let scope = scope.id().clone();
         move |_: &mut Window, cx: &mut App| {
-            select_repo(&r, cx);
-            branches::open(Some(intent), cx);
+            if Workspace::get(cx).scope().id() == &scope {
+                select_repo(&r, cx);
+                branches::open(Some(intent), cx);
+            }
         }
     };
     let chat = repo.to_string();
@@ -808,10 +830,10 @@ fn repo_menu(workspace: &str, repo: &str, solo: bool) -> Menu {
             }
         })
         .separator()
-        .item(format!("Open in {FILE_MANAGER}"), open_folder(repo))
+        .item_if(scope.id().is_local(), format!("Open in {FILE_MANAGER}"), open_folder(repo))
         .item("Copy Path", copy_path(repo))
         .separator()
-        .item("Remove from List", remove_repo(workspace, repo, solo))
+        .item("Remove from List", remove_repo(scope, repo, solo))
 }
 
 #[cfg(test)]

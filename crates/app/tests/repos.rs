@@ -3,6 +3,7 @@ mod common;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use common::*;
@@ -16,6 +17,7 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, Pixels, Role, TestAppContext, VisualTestContext, point, px, size};
 use kernel::activity::{Activity, Level, Message, Notice};
 use kernel::doc::Doc;
+use kernel::remote::{LinkState, Remote};
 use kernel::repo::Repo;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
@@ -799,6 +801,79 @@ fn switch_branch(cx: &mut VisualTestContext) {
 
 fn current_branch(cx: &mut VisualTestContext) -> Option<String> {
     cx.update(|_, cx| Repo::current(cx)?.status()?.branch.clone())
+}
+
+#[gpui_kit::test]
+fn a_host_folder_and_checkout_change_only_the_host_and_show_a_notice(cx: &mut TestAppContext) {
+    let host = cx.new_app();
+    let sandbox = Sandbox::new();
+    let host_repo = sandbox.root().join("home/project");
+    std::fs::create_dir(&host_repo).unwrap();
+    sandbox.git(&host_repo, &["init", "-q"]);
+    sandbox.commit(&host_repo, "README.md", "host\n", "initial");
+    sandbox.git(&host_repo, &["branch", "topic"]);
+    let home = api::save_workspace(&sandbox.state, "Home".into(), None).unwrap();
+    let Sandbox { dir: _host, state } = sandbox;
+    let core = Arc::new(state);
+    host.update(|cx| kernel::init(core.clone(), cx));
+
+    let cx = &mut open_app_with(cx, |sb| {
+        repo(sb, "project");
+    });
+    let local = cx.update(|_, cx| Workspace::get(cx).local_id().clone());
+    let remote = host.read(|server| {
+        cx.update(|_, cx| Remote::loopback("host".into(), home.clone(), server, cx))
+    });
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+    let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
+    cx.workspace(|w, cx| w.switch_scope(&scope, cx));
+    cx.click("workspaces");
+    cx.click("workspaces.new");
+    cx.input("Remote work");
+    cx.press("enter");
+    wait_until(cx, |cx| label(cx, "workspaces") == "Remote work");
+    let work = cx.workspace(|w, _| w.id().unwrap().to_owned());
+
+    open_repositories(cx);
+    cx.click("sidebar.add");
+    let host_path = path(&host_repo);
+    wait_until(cx, |cx| cx.find(host_path.clone()).is_some());
+    cx.click(host_path.clone());
+    wait_until(cx, |cx| cx.find("repos.addHostFolder").is_some());
+    cx.click("repos.addHostFolder");
+    wait_until(cx, |cx| paths(cx) == [host_path.as_str()]);
+    let project = row(cx, &host_path).id;
+    cx.click(project);
+
+    cx.update(|window, cx| actions::dispatch(window, cx, "vcs.checkout"));
+    wait_until(cx, |cx| {
+        cx.find("branches.query")
+            .is_some_and(|query| query.focused() == Some(true))
+    });
+    search(cx, "topic", "topic");
+    cx.press("enter");
+    wait_until(cx, |cx| current_branch(cx).as_deref() == Some("topic"));
+    wait_until(cx, |cx| {
+        cx.activity(|activity, _| {
+            activity.notices.iter().any(|n| {
+                n.title == "Checked out topic" && n.level == Level::Info
+            })
+        })
+    });
+
+    assert!(api::list_repos(&core, &home).is_empty());
+    assert_eq!(api::list_repos(&core, &work)[0].path, host_path);
+    assert_eq!(
+        api::repo_status(&core, &host_path).unwrap().branch.as_deref(),
+        Some("topic")
+    );
+    assert_eq!(cx.settings(|s| s.workspaces.len()), 1);
+    assert_eq!(branch_of(cx, "project"), "main");
+    host.read(|cx| assert_eq!(Workspace::get(cx).id(), Some(home.as_str())));
+    cx.workspace(|w, cx| w.switch_scope(&local, cx));
+    wait_until(cx, |cx| label(cx, "workspaces") == "Default");
 }
 
 /// Labels of the rows with ids `(id, 0..)`, and whether each is selected.

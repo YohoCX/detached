@@ -8,6 +8,7 @@ mod tabs;
 pub use doc::{DocKind, DocTab, ViewPosition, doc_kind, register_doc};
 pub(crate) use tabs::CATEGORIES;
 pub use tabs::tabs_of;
+pub(crate) use tabs::tabs_in;
 
 use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
@@ -105,6 +106,16 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
 /// Closes workspace `id`'s tabs.
 pub fn forget_workspace(id: &str, window: &mut Window, cx: &mut App) {
     tabs::forget(id, window, cx);
+}
+
+pub(crate) fn forget_workspace_in(id: &kernel::calls::ScopeId, window: &mut Window, cx: &mut App) {
+    if id.is_local() {
+        forget_workspace(&id.workspace, window, cx);
+    } else {
+        for tab in tabs_in(id, cx) {
+            remove_doc(tab, window, cx);
+        }
+    }
 }
 
 struct Tab {

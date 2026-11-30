@@ -24,7 +24,7 @@ use gpui_kit::{
     prelude::FluentBuilder, px,
 };
 
-use super::{say, settings_call};
+use super::{say, workspace_then};
 use crate::settings::{Group, register_page};
 use crate::ui::page::{
     Opt, Pick, Tone, button, card, danger, error, item, labeled, layout, muted, path, primary,
@@ -32,6 +32,8 @@ use crate::ui::page::{
 };
 use crate::ui::{self, radius, text, theme, theme::mono};
 use kernel::blocking;
+use kernel::calls::WorkspaceEdit;
+use kernel::settings::Settings as Snapshot;
 use kernel::workspace::Workspace;
 
 #[derive(Clone, Copy)]
@@ -68,6 +70,12 @@ fn page(kind: Kind, window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| Page {
         kind,
         _model: cx.observe(&model, |_, _, cx| cx.notify()),
+        _membership: matches!(kind, Kind::Repository).then(|| {
+            Subscription::join(
+                cx.observe(&Snapshot::global(cx), |_, _, cx| cx.notify()),
+                Workspace::observe(cx, |_, cx| cx.notify()),
+            )
+        }),
         model,
     })
     .into()
@@ -77,6 +85,7 @@ struct Page {
     kind: Kind,
     model: Entity<Model>,
     _model: Subscription,
+    _membership: Option<Subscription>,
 }
 
 impl Render for Page {
@@ -677,7 +686,9 @@ impl Model {
     }
 
     fn removed_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let workspaces = &self.data.settings.workspaces;
+        let scope = Workspace::get(cx).scope().clone();
+        let workspaces = Snapshot::in_scope(cx, scope.id())
+            .map_or(&[][..], |s| s.workspaces.as_slice());
         let several = workspaces.len() > 1;
         let excluded = workspaces.iter().flat_map(|w| {
             w.excluded_repos
@@ -688,6 +699,7 @@ impl Model {
             .enumerate()
             .map(|(i, (ws, id, path_))| {
                 let (w, p) = (id, path_.clone());
+                let scope = scope.clone();
                 item(path("path", path_.clone(), cx), None, cx)
                     .id(("settings.excluded", i))
                     .test_support()
@@ -698,16 +710,12 @@ impl Model {
                         "Restore",
                         true,
                         cx,
-                        move |_, window, cx| {
-                            let (w, p) = (w.clone(), p.clone());
-                            let restored = settings_call(cx, Some(w.clone()), |core| {
-                                api::include_repo(core, w, p)
-                            });
-                            cx.spawn_in(window, async move |this, cx| {
-                                restored.await;
-                                this.update_in(cx, |this, window, cx| this.reload(window, cx))
-                            })
-                            .detach();
+                        move |_, _, cx| {
+                            let edit = WorkspaceEdit::IncludeRepo {
+                                workspace: w.clone(),
+                                path: p.clone(),
+                            };
+                            workspace_then(&scope, edit, cx, |_, _| {}).detach();
                         },
                     ))
                     .into_any_element()

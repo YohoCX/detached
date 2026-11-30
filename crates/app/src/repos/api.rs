@@ -1,6 +1,6 @@
 //! What other verticals call to check out.
 
-use detached_core::api;
+use detached_core::error::{Error, Result};
 use detached_core::types::CheckoutResult;
 use gpui_kit::{App, Task};
 
@@ -8,56 +8,79 @@ pub use detached_core::types::CheckoutTarget;
 
 use super::State;
 use kernel::activity::{Activity, Level, Notice};
-use kernel::blocking;
+use kernel::calls::{BranchEdit, BranchResult, Scope, ScopeId};
 use kernel::invalidate;
 use kernel::repo::Repo;
+use kernel::workspace::Workspace;
 
 /// Smart checkout with its dialogs and notices; the task ends after the repo's status refresh.
 pub fn checkout(cx: &mut App, repo: &str, target: CheckoutTarget) -> Task<()> {
-    let from = Repo::get(cx, repo).and_then(|r| r.status()?.branch.clone());
-    let core = kernel::core(cx).clone();
+    let scope = Workspace::get(cx).scope().clone();
+    checkout_in(cx, &scope, repo, target)
+}
+
+pub(crate) fn checkout_in(
+    cx: &mut App,
+    scope: &Scope,
+    repo: &str,
+    target: CheckoutTarget,
+) -> Task<()> {
+    let from = branch_before(cx, scope.id(), repo);
     let (name, rev) = match &target {
         CheckoutTarget::Rev { sha } => (sha.get(..10).unwrap_or(sha).to_string(), true),
         CheckoutTarget::Local { name } | CheckoutTarget::Remote { name, .. } => {
             (name.clone(), false)
         }
     };
-    let activity = Activity::global(cx);
-    activity.update(cx, |a, cx| {
-        a.say(format!("Checking out {name}…"), false, cx)
-    });
-    let (repo, r) = (repo.to_string(), repo.to_string());
-    let done = blocking::run(cx, move || api::checkout(&core, &r, &target));
+    super::say(format!("Checking out {name}…"), false, cx);
+    let repo = repo.to_string();
+    let done = scope.edit_branch(cx, repo.clone(), BranchEdit::Checkout(target));
+    let scope = scope.id().clone();
     cx.spawn(async move |cx| {
-        let result = done.await;
-        let refreshed = cx.update(|cx| invalidate::status(cx, &repo));
-        let n = match result {
-            Err(e) => Notice {
-                level: Level::Error,
-                title: format!("Checkout of {name} failed"),
-                body: Some(e.to_string()),
-                ..Notice::default()
-            },
-            Ok(r) => {
-                use CheckoutResult::{Carried, Switched};
-                if !rev && matches!(r, Switched { .. } | Carried { .. }) {
-                    cx.update(|cx| {
-                        State::global(cx).update(cx, |s, _| {
-                            let list = s.recent.entry(repo.clone()).or_default();
-                            *list = recent(list, &name, from.as_deref());
-                        })
-                    });
-                }
-                let n = checkout_notice(&repo, &name, r);
-                activity.update(cx, |a, cx| {
-                    a.say(n.title.clone(), n.level == Level::Error, cx)
-                });
-                n
-            }
-        };
-        activity.update(cx, |a, cx| a.notify(n, cx));
-        refreshed.await;
+        let result = done.await.and_then(|reply| match reply {
+            BranchResult::CheckedOut(result) => Ok(result),
+            _ => Err(Error::Other("Invalid checkout result".into())),
+        });
+        cx.update(|cx| finish_checkout(cx, &scope, &repo, &name, from, rev, result));
+        if !scope.is_local() {
+            cx.update(|cx| invalidate::status_in(cx, &scope, &repo)).await;
+        }
     })
+}
+
+pub(super) fn branch_before(cx: &App, scope: &ScopeId, repo: &str) -> Option<String> {
+    Repo::get_in(cx, scope, repo).and_then(|r| r.status()?.branch.clone())
+}
+
+pub(super) fn finish_checkout(
+    cx: &mut App,
+    scope: &ScopeId,
+    repo: &str,
+    name: &str,
+    from: Option<String>,
+    rev: bool,
+    result: Result<CheckoutResult>,
+) {
+    use CheckoutResult::{Carried, Switched};
+    if !rev && matches!(result, Ok(Switched { .. } | Carried { .. })) {
+        State::global(cx).update(cx, |s, _| {
+            let list = s.recent.entry((scope.clone(), repo.to_owned())).or_default();
+            *list = recent(list, name, from.as_deref());
+        });
+    }
+    let notice = match result {
+        Ok(result) => checkout_notice(repo, name, result),
+        Err(error) => Notice {
+            level: Level::Error,
+            title: format!("Checkout of {name} failed"),
+            body: Some(error.to_string()),
+            ..Notice::default()
+        },
+    };
+    Activity::global(cx).update(cx, |activity, cx| {
+        activity.say(notice.title.clone(), notice.level == Level::Error, cx);
+        activity.notify(notice, cx);
+    });
 }
 
 /// `name` first, then the branch left, then the rest; at most 6.

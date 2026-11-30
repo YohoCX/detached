@@ -369,18 +369,34 @@ impl AppState {
     /// Adds to workspace `id`, by default the first one, made as Default when there is none, so a
     /// first folder needs no setup.
     pub fn add_folder(&self, id: Option<String>, path: String) -> Result<Vec<RepoInfo>> {
-        let mut first = String::new();
-        self.update_field("workspaces", |s| {
-            if s.workspaces.is_empty() {
+        self.add_folder_in(id, path).map(|(_, repos)| repos)
+    }
+
+    pub(crate) fn add_folder_in(
+        &self,
+        id: Option<String>,
+        path: String,
+    ) -> Result<(String, Vec<RepoInfo>)> {
+        let mut index = 0;
+        let settings = self.update(|s| {
+            if let Some(id) = id {
+                index = s
+                    .workspaces
+                    .iter()
+                    .position(|w| w.id == id)
+                    .ok_or_else(|| Error::Other(format!("No workspace {id}")))?;
+            } else if s.workspaces.is_empty() {
                 s.workspaces.push(Workspace::new("Default".into()));
             }
-            first = s.workspaces[0].id.clone();
-        })?;
-        self.in_workspace(&id.unwrap_or(first), |w| {
+            s.recovery.invalid.remove("workspaces");
+            let w = &mut s.workspaces[index];
             if !w.folders.contains(&path) {
                 w.folders.push(path);
             }
-        })
+            Ok(())
+        })?;
+        let w = &settings.workspaces[index];
+        Ok((w.id.clone(), self.repos_of(w)))
     }
 
     pub fn remove_folder(&self, id: String, path: String) -> Result<Vec<RepoInfo>> {
@@ -513,6 +529,18 @@ mod tests {
         };
         s.save(dir.path()).unwrap();
         assert_eq!(Settings::load(dir.path()), s);
+    }
+
+    #[test]
+    fn adding_to_a_missing_workspace_leaves_settings_alone() {
+        let sb = crate::git::testutil::Sandbox::new();
+        assert!(
+            sb.state
+                .add_folder(Some("missing".into()), "/project".into())
+                .is_err()
+        );
+        assert!(sb.state.get_settings().workspaces.is_empty());
+        assert_eq!(sb.state.revision(), 0);
     }
 
     #[test]

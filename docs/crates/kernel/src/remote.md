@@ -9,6 +9,8 @@ sessions, repository status, settings and running operations to the existing ker
 
 - `Remote::connect(host, workspace, open, cx)` — starts a subscription over a byte-pipe opener.
 - `Remote::loopback(host, workspace, server, cx)` — subscribes to another GPUI kernel in process.
+- `Remote::workspace(scope, workspace, cx)` — uses a host route to subscribe to another workspace
+  on the same machine.
 - `Remote::scope()` — captures a route that opens calls against the current subscription.
 - `Remote::state()` and `LinkState` — expose connecting, online, reconnecting, down and incompatible.
 - `Remote::last_seen()` — returns the client's monotonic time of the last accepted frame.
@@ -18,8 +20,8 @@ sessions, repository status, settings and running operations to the existing ker
 
 ## Flow
 
-1. The client subscribes by workspace ID. The host reads its loaded backing workspace and sends
-   its version and a snapshot under a ticket carrying the boot and subscription IDs.
+1. The client subscribes by workspace ID. The host sends its version and waits for the backing
+   workspace listing, then sends a snapshot under a ticket carrying the boot and subscription IDs.
 2. The client checks both versions, applies the snapshot on the GPUI context, then enables calls.
    Snapshots install the scoped route and preserve existing repo entities for retained paths.
 3. The host batches changes per frame and waits for each state frame's acknowledgment. Dirtiness

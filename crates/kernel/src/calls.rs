@@ -17,6 +17,10 @@ use crate::activity::Activity;
 use crate::blocking::{self, QueryId};
 use crate::remote::{self, Connection, Gate, Ticket, Version, within};
 
+mod repos;
+pub use detached_core::types::Folders;
+pub use repos::{BranchEdit, BranchResult, WorkspaceEdit};
+
 const BUFFER: usize = 4;
 const MAX_FRAME: usize = 32 * 1024 * 1024;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -28,6 +32,10 @@ pub enum Call {
     Status { repo: String },
     WorkingLineCounts { repo: String },
     Log { repo: String, query: LogQuery },
+    Folders { path: Option<String> },
+    Branches { repo: String },
+    EditWorkspace(WorkspaceEdit),
+    EditBranch { repo: String, edit: BranchEdit },
     CancelOp { op: u64 },
     #[cfg(test)]
     TestWrite,
@@ -43,8 +51,12 @@ pub enum WriteOutcome<T> {
 impl Call {
     fn is_write(&self) -> bool {
         match self {
-            Self::Status { .. } | Self::WorkingLineCounts { .. } | Self::Log { .. } => false,
-            Self::CancelOp { .. } => true,
+            Self::Status { .. }
+            | Self::WorkingLineCounts { .. }
+            | Self::Log { .. }
+            | Self::Folders { .. }
+            | Self::Branches { .. } => false,
+            Self::EditWorkspace(_) | Self::EditBranch { .. } | Self::CancelOp { .. } => true,
             #[cfg(test)]
             Self::TestWrite => true,
         }
@@ -159,6 +171,13 @@ impl Scope {
     pub(crate) fn with_gate(mut self, gate: Gate) -> Self {
         self.gate = Some(gate);
         self
+    }
+
+    pub(crate) fn for_workspace(&self, workspace: String) -> Self {
+        let mut scope = self.clone();
+        scope.id.workspace = workspace;
+        scope.gate = None;
+        scope
     }
 
     pub(crate) async fn open(&self) -> Result<Pipe> {
@@ -287,8 +306,33 @@ impl Scope {
     }
 
     fn write(&self, cx: &App, boot: &str, call: Call) -> Task<WriteOutcome<()>> {
+        self.write_call(cx, Some(boot), call, |reply| match reply {
+            Reply::Written => Ok(()),
+            _ => Err(invalid()),
+        })
+    }
+
+    fn write_call<T: 'static>(
+        &self,
+        cx: &App,
+        boot: Option<&str>,
+        call: Call,
+        result: impl FnOnce(Reply) -> Result<T> + 'static,
+    ) -> Task<WriteOutcome<T>> {
+        if self.id.is_local() && boot.is_none() {
+            let scope = self.id.clone();
+            return cx.spawn(async move |cx| {
+                let done = cx.update(|cx| dispatch_write(call, &scope, cx));
+                match done.await.and_then(result) {
+                    Ok(value) => WriteOutcome::Confirmed(value),
+                    Err(error) => WriteOutcome::Refused(error),
+                }
+            });
+        }
         let connection = match self.connection() {
-            Ok(Some(connection)) if connection.ticket.boot == boot => connection,
+            Ok(Some(connection)) if boot.is_none_or(|boot| connection.ticket.boot == boot) => {
+                connection
+            }
             _ => return Task::ready(WriteOutcome::Refused(offline())),
         };
         let scope = self.clone();
@@ -300,14 +344,21 @@ impl Scope {
             };
             let id = request_id();
             let request = scope.request(id, call, false, Some(&connection));
-            let send = within(cx, ACK_TIMEOUT, async {
-                pipe.send(&request).await?;
-                response(id, pipe.recv().await?)
-            });
-            match until_disconnect(Some(&connection), send).await {
-                Ok(Ok(Reply::Written)) => WriteOutcome::Confirmed(()),
+            let run = async {
+                let first = within(cx, ACK_TIMEOUT, async {
+                    pipe.send(&request).await?;
+                    response(id, pipe.recv().await?)
+                })
+                .await?;
+                match first {
+                    Reply::Accepted => response(id, pipe.recv().await?),
+                    reply => Ok(reply),
+                }
+            };
+            match until_disconnect(Some(&connection), run).await {
                 Ok(Ok(Reply::Refused(message))) => WriteOutcome::Refused(Error::Other(message)),
                 Ok(Ok(Reply::Cancelled)) => WriteOutcome::Refused(Error::Cancelled),
+                Ok(Ok(reply)) => result(reply).map_or(WriteOutcome::Unknown, WriteOutcome::Confirmed),
                 _ => WriteOutcome::Unknown,
             }
         })
@@ -389,6 +440,11 @@ enum Reply {
     Status(RepoStatus),
     WorkingLineCounts(WorkingLineCounts),
     Log { truncated: bool },
+    Folders(Folders),
+    Branches(detached_core::types::Branches),
+    WorkspaceEdited(Option<String>),
+    BranchEdited(BranchResult),
+    Accepted,
     Written,
     Cancelled,
     Refused(String),
@@ -499,10 +555,13 @@ pub fn serve(cx: &App, mut pipe: Pipe) -> Task<Result<()>> {
             })
             .detach();
             let send = async {
-                let reply = wait
-                    .await
-                    .map_err(|_| closed())?
-                    .map_or_else(Reply::from, |()| Reply::Written);
+                tx.send(encode(&Response {
+                    id,
+                    reply: Reply::Accepted,
+                })?)
+                .await
+                .map_err(|_| closed())?;
+                let reply = wait.await.map_err(|_| closed())?.unwrap_or_else(Reply::from);
                 tx.send(encode(&Response { id, reply })?)
                     .await
                     .map_err(|_| closed())
@@ -548,8 +607,10 @@ pub fn serve(cx: &App, mut pipe: Pipe) -> Task<Result<()>> {
     })
 }
 
-fn dispatch_write(call: Call, scope: &ScopeId, cx: &mut App) -> Task<Result<()>> {
+fn dispatch_write(call: Call, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>> {
     match call {
+        Call::EditWorkspace(edit) => repos::edit_workspace(edit, scope, cx),
+        Call::EditBranch { repo, edit } => repos::edit_branch(repo, edit, scope, cx),
         Call::CancelOp { op } => {
             if Activity::global(cx)
                 .read(cx)
@@ -557,13 +618,16 @@ fn dispatch_write(call: Call, scope: &ScopeId, cx: &mut App) -> Task<Result<()>>
                 .any(|current| current.id == op)
             {
                 Activity::cancel_op(op, cx);
-                Task::ready(Ok(()))
+                Task::ready(Ok(Reply::Written))
             } else {
                 Task::ready(Err(Error::Other("host operation has ended".into())))
             }
         }
         #[cfg(test)]
-        Call::TestWrite => tests::test_write(cx, scope),
+        Call::TestWrite => {
+            let done = tests::test_write(cx, scope);
+            cx.spawn(async move |_| done.await.map(|()| Reply::Written))
+        }
         _ => unreachable!("a write call was checked before dispatch"),
     }
 }
@@ -595,6 +659,8 @@ fn dispatch(cx: &App, call: Call, cancelled: bool) -> (QueryId, impl Stream<Item
                     api::working_line_counts(&core, &repo).map(Reply::WorkingLineCounts)
                 }
                 Call::Log { repo, query } => log(&core, &repo, &query, id, tx, stop),
+                Call::Folders { path } => api::browse_folders(&core, path).map(Reply::Folders),
+                Call::Branches { repo } => api::list_branches(&core, &repo).map(Reply::Branches),
                 _ => unreachable!("a query call was checked before dispatch"),
             }
         };

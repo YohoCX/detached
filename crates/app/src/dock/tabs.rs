@@ -2,6 +2,7 @@ use gpui_kit::{App, Entity, Window};
 
 use super::DocTab;
 use crate::actions::{self, Group, Registration};
+use kernel::calls::ScopeId;
 use kernel::workspace::Workspace;
 
 pub(crate) const CATEGORIES: [(&str, &str); 3] =
@@ -31,13 +32,17 @@ pub(super) fn register(cx: &mut App) -> Vec<Registration> {
 
 /// Workspace `id`'s open tabs.
 pub fn tabs_of(id: &str, cx: &App) -> Vec<Entity<DocTab>> {
+    tabs_in(&ScopeId::local(id.into()), cx)
+}
+
+pub(crate) fn tabs_in(id: &ScopeId, cx: &App) -> Vec<Entity<DocTab>> {
     let all = super::areas(cx)
         .into_iter()
         .flat_map(|area| super::docs(area.read(cx)))
         .map(|(_, t)| t);
     all.filter(|t| {
         let tab = t.read(cx);
-        tab.machine.is_local() && tab.workspace.as_deref() == Some(id)
+        tab.machine == id.machine && tab.workspace.as_deref() == Some(id.workspace.as_str())
     })
     .collect()
 }

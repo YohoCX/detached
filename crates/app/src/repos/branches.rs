@@ -3,9 +3,7 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use detached_core::api;
-use detached_core::error::Result;
-use detached_core::state::AppState;
+use detached_core::error::Error;
 use detached_core::types::{CommitSummary, DeleteResult, LocalBranch, RemoteBranch};
 use gpui_kit::base::{ElementExt, ObservedElement, TestSupportExt};
 use gpui_kit::component::checkbox::Checkbox;
@@ -21,11 +19,12 @@ use gpui_kit::{
     prelude::FluentBuilder, px, transparent_black, uniform_list,
 };
 
-use super::{CheckoutTarget, State, caret, checkout, say, sync, widget};
+use super::api::{branch_before, checkout_in, finish_checkout};
+use super::{CheckoutTarget, State, caret, say, sync, widget};
 use crate::ui::{self, Icon, radius, text, theme, theme::mono};
 use crate::util::fuzzy;
 use kernel::activity::{Activity, Level, Notice};
-use kernel::blocking;
+use kernel::calls::{BranchEdit, BranchResult, Scope};
 use kernel::invalidate;
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
@@ -51,7 +50,14 @@ pub fn branches(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
         let state = State::global(cx);
         let _subscriptions = vec![
-            Workspace::observe(cx, |_, cx| cx.notify()),
+            Workspace::observe(cx, |this: &mut Widget, cx| {
+                if this.open.as_ref().is_some_and(|(_, popup)| {
+                    popup.read(cx).scope.id() != Workspace::get(cx).scope().id()
+                }) {
+                    open(None, cx);
+                }
+                cx.notify();
+            }),
             cx.observe_in(&state, window, |this: &mut Widget, _, window, cx| {
                 this.sync(window, cx)
             }),
@@ -232,6 +238,7 @@ enum Next {
 }
 
 struct Popup {
+    scope: Scope,
     repo: Option<String>,
     intent: Intent,
     head: String,
@@ -261,6 +268,7 @@ struct Popup {
 
 impl Popup {
     fn new(intent: Intent, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let scope = Workspace::get(cx).scope().clone();
         let repo = Workspace::get(cx).current().map(String::from);
         let head = Repo::current(cx).and_then(|r| r.status()?.branch.clone());
         let head = head.unwrap_or("HEAD".into());
@@ -287,6 +295,7 @@ impl Popup {
             }),
         ];
         let mut this = Popup {
+            scope,
             repo,
             intent,
             head: head.clone(),
@@ -324,8 +333,7 @@ impl Popup {
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        let core = kernel::core(cx).clone();
-        let done = blocking::run(cx, move || api::list_branches(&core, &repo));
+        let done = self.scope.branches(cx, repo);
         cx.spawn_in(window, async move |this, cx| {
             let loaded = done.await;
             this.update_in(cx, |this, window, cx| {
@@ -375,7 +383,9 @@ impl Popup {
             let locals = hits(local);
             if query.is_empty() {
                 let state = State::global(cx).read(cx);
-                let recent = state.recent.get(self.repo.as_deref().unwrap_or_default());
+                let recent = self.repo.as_ref().and_then(|repo| {
+                    state.recent.get(&(self.scope.id().clone(), repo.clone()))
+                });
                 let recent = recent.into_iter().flatten().filter_map(|name| {
                     locals.iter().find(
                         |it| matches!(it, Item::Branch(b, _) if b.full() == name && !b.current()),
@@ -551,15 +561,13 @@ impl Popup {
                 name: b.name.clone(),
             },
         };
-        checkout(cx, &repo, target).detach();
+        checkout_in(cx, &self.scope, &repo, target).detach();
     }
 
-    /// Runs `f` on the repo while busy, then `then` on its result; an error is a notice. The repo's
-    /// status refreshes either way.
-    fn act<T: Send + 'static>(
+    fn act(
         &mut self,
-        f: impl FnOnce(&AppState, &str) -> Result<T> + Send + 'static,
-        then: impl FnOnce(T, &mut App) -> Next + 'static,
+        edit: BranchEdit,
+        then: impl FnOnce(BranchResult, &mut App) -> Next + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -568,8 +576,8 @@ impl Popup {
         };
         self.busy = true;
         cx.notify();
-        let (core, r) = (kernel::core(cx).clone(), repo.clone());
-        let done = blocking::run(cx, move || f(&core, &r));
+        let done = self.scope.edit_branch(cx, repo.clone(), edit);
+        let scope = self.scope.id().clone();
         cx.spawn_in(window, async move |this, cx| {
             let done = done.await;
             cx.update(|window, cx| {
@@ -586,7 +594,9 @@ impl Popup {
                         None
                     }
                 };
-                invalidate::status(cx, &repo).detach();
+                if !scope.is_local() {
+                    invalidate::status_in(cx, &scope, &repo).detach();
+                }
                 this.update(cx, |this, cx| {
                     this.busy = false;
                     match next {
@@ -611,13 +621,25 @@ impl Popup {
         let Some(repo) = self.repo.clone().filter(|_| !name.is_empty() && !self.busy) else {
             return;
         };
-        let (n, and_checkout) = (name.clone(), self.and_checkout);
+        let scope = self.scope.id().clone();
+        let from = branch_before(cx, &scope, &repo);
+        if self.and_checkout {
+            say(format!("Creating and checking out {name}…"), false, cx);
+        }
         self.act(
-            move |core, repo| api::create_branch(core, repo, &n, &start, false),
-            move |(), cx| {
+            BranchEdit::Create { name: name.clone(), start, checkout: self.and_checkout },
+            move |result, cx| {
                 say(format!("Created branch {name}"), false, cx);
-                if and_checkout {
-                    checkout(cx, &repo, CheckoutTarget::Local { name }).detach();
+                if let BranchResult::Created(Some(result)) = result {
+                    finish_checkout(
+                        cx,
+                        &scope,
+                        &repo,
+                        &name,
+                        from,
+                        false,
+                        result.map_err(Error::Other),
+                    );
                 }
                 Next::Close
             },
@@ -627,15 +649,17 @@ impl Popup {
     }
 
     fn del(&mut self, name: String, force: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let n = name.clone();
         self.act(
-            move |core, repo| api::delete_branch(core, repo, &n, force),
+            BranchEdit::Delete { name: name.clone(), force },
             move |r, cx| match r {
-                DeleteResult::NotMerged { commits } => Next::Go(Sub::NotMerged { name, commits }),
-                DeleteResult::Deleted => {
+                BranchResult::Deleted(DeleteResult::NotMerged { commits }) => {
+                    Next::Go(Sub::NotMerged { name, commits })
+                }
+                BranchResult::Deleted(DeleteResult::Deleted) => {
                     say(format!("Deleted branch {name}"), false, cx);
                     Next::List
                 }
+                _ => Next::List,
             },
             window,
             cx,
@@ -650,8 +674,8 @@ impl Popup {
         cx: &mut Context<Self>,
     ) {
         self.act(
-            move |core, repo| api::set_upstream(core, repo, &branch, upstream.as_deref()),
-            |(), _| Next::List,
+            BranchEdit::SetUpstream { branch, upstream },
+            |_, _| Next::List,
             window,
             cx,
         );
@@ -664,19 +688,11 @@ impl Popup {
         open(None, cx);
         let (remote, name, full) = (b.remote.clone(), b.name.clone(), full.to_string());
         let activity = Activity::global(cx);
-        let done = activity.update(cx, |a, cx| {
-            let r = repo.clone();
-            a.run_op(
-                &repo,
-                &format!("Delete {full}"),
-                move |core, id, p| api::delete_remote_branch(core, &r, &remote, &name, id, p),
-                cx,
-            )
-        });
+        let done = self.scope.edit_branch(cx, repo, BranchEdit::DeleteRemote { remote, name });
         cx.spawn(async move |cx| {
             let done = done.await;
             activity.update(cx, |a, cx| match done {
-                Ok(()) => a.say(format!("Deleted {full} on the remote"), false, cx),
+                Ok(_) => a.say(format!("Deleted {full} on the remote"), false, cx),
                 Err(e) => {
                     let n = Notice {
                         level: Level::Error,

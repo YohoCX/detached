@@ -165,6 +165,18 @@ pub(crate) fn fetched(cx: &mut App, scope: &ScopeId, repo: &str) {
     publish(cx, scope, [On::Fetched(repo.into())].into());
 }
 
+pub(crate) fn refs(cx: &mut App, scope: &ScopeId, repo: &str) {
+    if scope.is_local() {
+        resource::input(cx, Input::On(On::Refs(repo.into())));
+        publish(cx, scope, [On::Refs(repo.into())].into());
+    }
+    Repo::update_in(cx, scope, repo, |r, cx| {
+        if r.branch_names.is_some() {
+            r.load_branch_names(cx);
+        }
+    });
+}
+
 fn publish(cx: &mut App, scope: &ScopeId, inputs: BTreeSet<On>) {
     resource::input(cx, Input::Scoped(scope, &inputs));
     for entry in interests(cx).filter(|entry| &entry.scope == scope) {
@@ -223,7 +235,7 @@ fn pass(cx: &mut App, all: bool) {
                 (crate::core(cx).clone(), listed, all, asked)
             });
             let want = asked.clone();
-            let (id, list, sessions, checkouts) = cx
+            let (id, list, sessions, others, checkouts) = cx
                 .update(|cx| {
                     blocking::run(cx, move || {
                         _ = api::assign_ids(&core);
@@ -243,6 +255,7 @@ fn pass(cx: &mut App, all: bool) {
                             )
                         });
                         let mut checkouts = Vec::new();
+                        let mut others = Vec::new();
                         for w in &settings.workspaces {
                             if Some(&w.id) == id.as_ref() {
                                 let sets = sessions.as_ref().and_then(|s| s.as_ref().ok());
@@ -260,17 +273,29 @@ fn pass(cx: &mut App, all: bool) {
                                     &repos,
                                     sets.as_ref().map_or(&[], |s| s.sets.as_slice()),
                                 ));
+                                others.push((w.id.clone(), repos, sets.ok()));
                             }
                         }
-                        (id, list, sessions, checkouts)
+                        (id, list, sessions, others, checkouts)
                     })
                 })
                 .await;
-            let (scope, repos) = cx.update(|cx| {
+            let repos = cx.update(|cx| {
                 let workspace = Workspace::global(cx);
                 if cx.global::<Rescan>().listed == listed {
                     waiting::set_checkouts(cx, checkouts);
-                    workspace.update(cx, |w, cx| w.listed(asked, id, list, sessions, cx));
+                    workspace.update(cx, |w, cx| {
+                        let ids = id
+                            .iter()
+                            .chain(others.iter().map(|(id, _, _)| id))
+                            .cloned()
+                            .collect();
+                        w.listed(asked, id, list, sessions, cx);
+                        for (id, list, sessions) in others {
+                            w.listed_backing(ScopeId::local(id), list, sessions, cx);
+                        }
+                        w.clear_removed(&ids, cx);
+                    });
                     if cx.has_global::<Watch>() {
                         follow(cx);
                     }
@@ -278,16 +303,20 @@ fn pass(cx: &mut App, all: bool) {
                 let away = cx.try_global::<Away>().map_or(0, |a| a.0);
                 let loaded = cx.try_global::<Loaded>().map(|l| &l.0);
                 let w = workspace.read(cx);
-                let scope = w.local_id();
-                let stale = w.listed_repos_in(scope).filter(|r| {
-                    all || loaded
-                        .and_then(|l| l.get(&(scope.clone(), w.path_key_in(scope, &r.path).into())))
-                        .is_none_or(|n| *n < away)
-                });
-                (scope.clone(), stale.map(|r| r.path.clone()).collect::<Vec<_>>())
+                let mut scopes = crate::remote::subscribed(cx);
+                scopes.insert(w.local_id().clone());
+                let mut repos = Vec::new();
+                for scope in scopes {
+                    repos.extend(w.listed_repos_in(&scope).filter_map(|repo| {
+                        let key = (scope.clone(), w.path_key_in(&scope, &repo.path).into());
+                        (all || loaded.and_then(|l| l.get(&key)).is_none_or(|n| *n < away))
+                            .then(|| (scope.clone(), repo.path.clone()))
+                    }));
+                }
+                repos
             });
             futures::stream::iter(repos)
-                .map(|repo| cx.update(|cx| status_in(cx, &scope, &repo)))
+                .map(|(scope, repo)| cx.update(|cx| status_in(cx, &scope, &repo)))
                 .buffer_unordered(8)
                 .collect::<Vec<()>>()
                 .await;
@@ -665,13 +694,7 @@ fn changed(cx: &mut App, b: Batch) {
         status_in(cx, scope, repo).detach();
     }
     for (scope, repo) in targets(b.refs) {
-        resource::input(cx, Input::On(On::Refs(repo.clone())));
-        publish(cx, scope, [On::Refs(repo.clone())].into());
-        Repo::update_in(cx, scope, repo, |r, cx| {
-            if r.branch_names.is_some() {
-                r.load_branch_names(cx);
-            }
-        });
+        refs(cx, scope, repo);
     }
     for path in b.files {
         if let Some(scopes) = want.files.get(&path) {

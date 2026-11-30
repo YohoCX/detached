@@ -8,6 +8,7 @@ PLAN-AGENT-HOST §12 defines the layout.
 - docs/crates/app/src/chat.md — crates/app/src/chat, crates/kernel/src/session.rs — read when changing mission tabs, worker approval cards, chat restart, hibernation or terminal handoff.
 - docs/crates/app/src/files/content.md — file tabs, image loading, loose Markdown — read when changing how files open or render in a tab.
 - docs/crates/app/src/plugins.md — Settings, plugin dock tabs, commands, and terminal isolation — read when opening a plugin tab, confirming an action, or managing an install.
+- docs/crates/app/src/repos.md — workspace edits, folder picking, the repositories sidebar and branch actions — read when changing where these actions run or how checkout results reach the UI.
 - docs/crates/app/src/search/palette.md — session switcher, dock recency, MR number search — read when changing switcher order, shortcuts or session lookup.
 - docs/crates/app/src/sessions/overview/changes/notes.md — crates/app/src/sessions/overview/changes, crates/app/src/files/diff.rs, crates/kernel/src/diff_notes.rs, crates/core/src/git/patch.rs — read when changing Diff Notes, their line anchors or sending a review to chat.
 - docs/crates/core/src/codex.md — crates/core/src/codex.rs, crates/core/src/codex — read when changing how direct Codex starts, switches settings, streams a turn, handles approvals or Stop, or finds and resumes a conversation.
