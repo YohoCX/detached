@@ -4198,7 +4198,7 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn a_plan_loop_shows_its_stage_branch_and_steps_before_launch(cx: &mut TestAppContext) {
+fn a_plan_loop_shows_its_stage_branch_steps_and_budget_before_launch(cx: &mut TestAppContext) {
     use detached_core::council::marks;
     use detached_core::processes::{self, Agents, Definition, gate};
 
@@ -4230,21 +4230,58 @@ fn a_plan_loop_shows_its_stage_branch_and_steps_before_launch(cx: &mut TestAppCo
     wait_until(cx, |cx| cx.find("doc.session-overview").is_some());
     idle(cx);
     let checkout = cx.workspace(|w, _| w.session_repos()[0].path.clone());
-    let plan = json!({"action": "loop", "args": {
-        "repo": checkout, "branch": "plan-stage",
+    let mut plan = json!({"action": "loop", "args": {
+        "repo": checkout, "branch": "plan-stage", "budget": 500,
         "steps": [{"item": "Add a result file", "check": "Read the new file"}]
     }});
     say(cx, &format!("act {plan}"));
     let i = index_of(cx, "asks to start a plan loop");
     let input = cx.find(("chat.ask.input", i)).unwrap();
     let shown = input.label().unwrap();
-    for detail in [&checkout, "plan-stage", "Add a result file", "Read the new file"] {
+    for detail in [
+        checkout.as_str(),
+        "plan-stage",
+        "Add a result file",
+        "Read the new file",
+        "Token budget 500",
+    ] {
         assert!(shown.contains(detail), "{shown}");
     }
     cx.click(("chat.loop.decline", i));
     wait_for_item(cx, "Declined by the user.");
-    assert!(detached_core::run_record::Store::open(&cx.sb.state, Path::new(&checkout))
-        .unwrap().steps().unwrap().is_empty());
+    let store = detached_core::run_record::Store::open(&cx.sb.state, Path::new(&checkout)).unwrap();
+    assert!(store.steps().unwrap().is_empty());
+    idle(cx);
+
+    plan["args"]["budget"] = json!(50);
+    plan["args"]["steps"][0]["item"] = json!("fake: fail budget fixture");
+    say(cx, &format!("act {plan}"));
+    let next_ask = |cx: &mut VisualTestContext| {
+        items(cx).iter().enumerate().skip(i + 1)
+            .find_map(|(index, text)| text.contains("asks to start a plan loop").then_some(index))
+    };
+    wait_until(cx, |cx| next_ask(cx).is_some());
+    let next = next_ask(cx).unwrap();
+    cx.click(("chat.loop.start", next));
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            kernel::inbox::Messages::get(cx).saved.inboxes.values().any(|inbox| {
+                inbox.messages.iter().any(|m| m.report && m.text.contains("budget of 50 tokens"))
+            })
+        })
+    });
+    let step = store.steps().unwrap().remove(0).step.unwrap();
+    assert!(step.failure.unwrap().contains("budget of 50 tokens"));
+    idle(cx);
+    let resume = json!({"action": "resume_loop", "args": {"plan": step.plan}});
+    say(cx, &format!("act {resume}"));
+    let i = index_of(cx, "asks to continue the plan loop");
+    assert!(cx.find(("chat.loop.resume", i)).is_some());
+    let shown = cx.find(("chat.ask.input", i)).unwrap();
+    assert!(shown.label().unwrap().contains("budget of 50 tokens"));
+    cx.click(("chat.loop.decline", i));
+    idle(cx);
+    assert_eq!(store.steps().unwrap()[0].step.as_ref().unwrap().attempts, 1);
 }
 
 #[gpui_kit::test]

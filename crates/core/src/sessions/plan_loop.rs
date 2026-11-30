@@ -16,6 +16,8 @@ pub struct Plan {
     pub repo: String,
     pub branch: String,
     pub steps: Vec<Step>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -36,6 +38,9 @@ pub struct StepReport {
 
 impl Plan {
     pub fn prepare(&self, core: &AppState, owner: &(String, String)) -> Result<String> {
+        if self.budget == Some(0) {
+            return Err(Error::Other("Give the plan a positive token budget.".into()));
+        }
         if self.branch.trim().is_empty()
             || self.steps.is_empty()
             || self
@@ -174,6 +179,7 @@ mod tests {
             repo: set.members[0].path.clone(),
             branch: "stage".into(),
             steps: vec![Step { item: "Change the code".into(), check: "Read the result".into(), paths: vec![] }],
+            budget: None,
         };
         let tree = Path::new(&plan.repo);
         let mut def = processes::Definition {
@@ -229,6 +235,7 @@ mod tests {
                 check: "Run the status checks".into(),
                 paths: vec!["src/status.rs".into()],
             }; 2],
+            budget: None,
         };
         let report = StepReport { sha: "44".repeat(20), summary: "Added the model".into() };
         let state = "Stage branch stage\nCompleted 1 of 2 steps\n";

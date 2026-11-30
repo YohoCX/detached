@@ -62,7 +62,8 @@ its existing event log.
   window and reset time. The step model is the most recently reported actual model.
 - Each plan has its own STATE. Its verified HEAD starts at the approved SHA and advances
   through reports with passing gates. STATE uses each step's latest record, including its
-  cumulative observed limit shares.
+  cumulative observed limit shares. When the plan has a token budget, STATE shows its original
+  budget and total reported tokens spent across steps and retries.
 
 ## Tests
 

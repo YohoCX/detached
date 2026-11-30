@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -20,11 +20,13 @@ const PREFIX: &str = "gate-";
 const ID_LEN: usize = 16;
 const PAGE: usize = 64 * 1024;
 const SUMMARY: usize = 8 * 1024;
+const MAX_FAILURES: usize = 4096;
 
 #[derive(Debug)]
 pub struct Report {
     pub exit_code: Option<i32>,
     pub summary: String,
+    pub failing_set: Option<String>,
     pub log_id: String,
     pub log_path: PathBuf,
 }
@@ -180,8 +182,8 @@ fn run_check(
     drop(run);
     let writer = capture.lock().unwrap().take().expect("one check reader")?;
     let mut file = writer.into_inner().map_err(|e| e.into_error())?;
-    let summary = if exit_code == Some(0) {
-        String::new()
+    let (summary, failing_set) = if exit_code == Some(0) {
+        (String::new(), None)
     } else {
         file.as_file_mut().rewind()?;
         summarize(BufReader::new(file.as_file_mut()), cancel)?
@@ -214,6 +216,7 @@ fn run_check(
     Ok(Report {
         exit_code,
         summary,
+        failing_set,
         log_id,
         log_path,
     })
@@ -270,14 +273,45 @@ static FAILURE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("failure pattern")
 });
 
-fn summarize(log: impl BufRead, cancel: &Cancel) -> Result<String> {
+static FAILED_TEST: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^test (.+) \.\.\. FAILED$|^--- FAIL: (\S+)|",
+        r"^FAILED (\S+::\S+)|^(\S+::\S+) FAILED\b",
+    ))
+    .expect("test pattern")
+});
+
+fn summarize(log: impl BufRead, cancel: &Cancel) -> Result<(String, Option<String>)> {
     let mut summary = String::new();
     let mut tail = VecDeque::new();
     let mut context = 0;
+    let mut failures = BTreeSet::new();
+    let mut tests = BTreeSet::new();
+    let mut truncated = false;
     for line in log.lines() {
         cancelled(cancel)?;
         let line = line?;
         let hit = FAILURE.is_match(&line);
+        if hit {
+            let diagnostic = line.trim();
+            if let Some(name) = FAILED_TEST
+                .captures(diagnostic)
+                .and_then(|m| m.iter().skip(1).flatten().next())
+            {
+                if tests.len() <= MAX_FAILURES {
+                    tests.insert(Sha256::digest(name.as_str()));
+                }
+            } else if failures.len() <= MAX_FAILURES
+                && !["test result:", "failures:", "FAIL\t", "="]
+                    .iter()
+                    .any(|prefix| diagnostic.starts_with(prefix))
+            {
+                failures.insert(Sha256::digest(diagnostic));
+            }
+        }
+        if truncated {
+            continue;
+        }
         if hit {
             context = 16;
         }
@@ -302,7 +336,8 @@ fn summarize(log: impl BufRead, cancel: &Cancel) -> Result<String> {
             {
                 if summary.len() + line.len() + 1 > SUMMARY {
                     summary.push_str("… (more in the log)\n");
-                    break;
+                    truncated = true;
+                    continue;
                 }
                 summary.push_str(&line);
                 summary.push('\n');
@@ -319,7 +354,15 @@ fn summarize(log: impl BufRead, cancel: &Cancel) -> Result<String> {
     if summary.is_empty() {
         summary = tail.make_contiguous().join("\n");
     }
-    Ok(summary.trim_end().to_string())
+    let failures = if tests.is_empty() { failures } else { tests };
+    let failing_set = (!failures.is_empty() && failures.len() <= MAX_FAILURES).then(|| {
+        let mut hash = Sha256::new();
+        for failure in failures {
+            hash.update(failure);
+        }
+        hex::encode(hash.finalize())
+    });
+    Ok((summary.trim_end().to_string(), failing_set))
 }
 
 #[cfg(test)]
@@ -442,19 +485,38 @@ mod tests {
         let cancel = Cancel::default();
         let text = b"spinning\nTraceback (most recent call last):\n\
                      \x20 File \"test.py\", line 3\nValueError: bad\nfinished\n";
-        let summary = summarize(&text[..], &cancel).unwrap();
+        let (summary, _) = summarize(&text[..], &cancel).unwrap();
         assert_eq!(
             summary,
             "Traceback (most recent call last):\n  File \"test.py\", line 3\nValueError: bad"
         );
         let go = b"panic: bad\ngoroutine 7 [running]:\npkg.test()\n\tcheck.go:3\nfinished\n";
-        let summary = summarize(&go[..], &cancel).unwrap();
+        let (summary, _) = summarize(&go[..], &cancel).unwrap();
         assert!(summary.contains("pkg.test()\n\tcheck.go:3"));
         assert!(!summary.contains("finished"));
         let line = format!("{}\n", "é".repeat(600));
         let verbose = format!("old\n{}last\n", line.repeat(13));
-        let tail = summarize(verbose.as_bytes(), &cancel).unwrap();
+        let (tail, _) = summarize(verbose.as_bytes(), &cancel).unwrap();
         assert!(tail.ends_with("\nlast") && !tail.contains("old"));
         assert!(tail.len() < SUMMARY);
+    }
+
+    #[test]
+    fn the_failing_set_ignores_order_repetition_and_test_runner_timing() {
+        let failures = |log: &str| summarize(log.as_bytes(), &Cancel::default()).unwrap().1;
+        let first = failures(
+            "test first ... FAILED\n--- FAIL: second (0.01s)\ntest result: FAILED. finished in 0.02s\n",
+        );
+        assert!(first.is_some());
+        assert_eq!(
+            first,
+            failures(
+                "--- FAIL: second (0.07s)\nassertion failed: 123\ntest first ... FAILED\ntest first ... FAILED\n"
+            )
+        );
+        assert_ne!(first, failures("test first ... FAILED\n"));
+        assert_eq!(failures("no diagnostics\n"), None);
+        let truncated = format!("{}test first ... FAILED\n", "error: noisy\n".repeat(1024));
+        assert_eq!(failures(&truncated), failures("test first ... FAILED\n"));
     }
 }

@@ -249,6 +249,13 @@ impl Store {
             "Plan {id}\nStage branch {}\nVerified HEAD {head}\nCompleted {completed} of {total} steps\n\n{progress}",
             plan.branch,
         );
+        if let Some(budget) = plan.budget {
+            let _ = writeln!(
+                state,
+                "\nToken budget — {} of {budget} reported tokens used",
+                usage.total_tokens()
+            );
+        }
         if !usage.limit_share.is_empty() {
             state.push_str("\nObserved limit share\n");
             for share in usage.limit_share {
@@ -373,6 +380,7 @@ mod tests {
         let plan = Plan {
             repo: linked.display().to_string(),
             branch: "stage".into(),
+            budget: Some(500),
             steps: ["First change", "Second change"]
                 .map(|item| Step {
                     item: item.into(),
@@ -388,12 +396,14 @@ mod tests {
         let initial = store.write_plan_state("plan", &plan, &start).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), initial);
         assert!(initial.contains("Completed 0 of 2 steps"));
+        assert!(initial.contains("Token budget — 0 of 500 reported tokens used"));
         assert!(initial.contains("Next step 1 — First change"));
 
         let mut record = StepRecord {
             id: PlanStep::record_id("plan", 1),
             finished_at_ms: 1,
             metrics: Metrics {
+                tokens: Some((100, 10)),
                 limit_share: vec![LimitShare {
                     window: "5h".into(),
                     percent: 1.5,
@@ -422,6 +432,7 @@ mod tests {
         let failed = main.write_plan_state("plan", &plan, &start).unwrap();
         assert!(failed.contains(&format!("Verified HEAD {start}")));
         assert!(failed.contains("Completed 0 of 2 steps"));
+        assert!(failed.contains("Token budget — 110 of 500 reported tokens used"));
         assert!(failed.contains("Step 1 (attempt 1) — First change\nThe check failed."));
         assert!(!failed.contains(&"1".repeat(40)));
         assert!(!failed.contains("Full output"));

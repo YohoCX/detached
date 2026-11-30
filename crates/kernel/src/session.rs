@@ -188,6 +188,7 @@ pub struct Session {
     pub seat: Option<Seat>,
     worker: bool,
     worker_scope: Option<run_record::Scope>,
+    step_tree: Option<String>,
     /// Input and output tokens of its turns.
     pub tokens: u64,
     /// How the last turn failed, if it did.
@@ -467,16 +468,24 @@ fn host_tools(
                     cx.spawn(async move |_| _ = said.send(done.await)).detach();
                 })
             }
-            Call::Act(act @ (Act::ResumeLoop(_) | Act::ReportStep(_))) => {
-                who.may(&act)?;
+            Call::Act(Act::ResumeLoop(act)) => {
+                who.may(&Act::ResumeLoop(act.clone()))?;
                 Box::new(move |cx| {
-                    let result = match (me.upgrade(), act) {
-                        (Some(me), Act::ResumeLoop(act)) => plan_loop::resume(cx, &me, act),
-                        (Some(me), Act::ReportStep(report)) => {
-                            me.update(cx, |s, cx| plan_loop::report(s, cx, report))
-                        }
-                        _ => Err("The session is gone.".into()),
+                    let Some(me) = me.upgrade() else {
+                        _ = said.send(Err("The session is gone.".into()));
+                        return;
                     };
+                    let done = plan_loop::resume(cx, me, act);
+                    cx.spawn(async move |_| _ = said.send(done.await)).detach();
+                })
+            }
+            Call::Act(Act::ReportStep(report)) => {
+                who.may(&Act::ReportStep(report.clone()))?;
+                Box::new(move |cx| {
+                    let result = me
+                        .upgrade()
+                        .ok_or_else(|| "The session is gone.".to_string())
+                        .and_then(|me| me.update(cx, |s, cx| plan_loop::report(s, cx, report)));
                     _ = said.send(result);
                 })
             }
@@ -814,6 +823,7 @@ impl Session {
             seat,
             worker: false,
             worker_scope: None,
+            step_tree: None,
             tokens: 0,
             failure: None,
             state: State::Starting,
@@ -1926,6 +1936,9 @@ impl Session {
             this.update(cx, |s, cx| {
                 for (changes, repo) in all {
                     crate::invalidate::status(cx, &repo).detach();
+                    if s.who.can.contains(&"report_step") && repo == s.spec.repo {
+                        s.step_tree = changes.as_ref().ok().map(|(_, end, _, _)| end.clone());
+                    }
                     match changes {
                         Ok((start, end, files, needs)) if !files.is_empty() => {
                             let at = s.items.iter().rposition(|i| matches!(i, Item::End { .. }));

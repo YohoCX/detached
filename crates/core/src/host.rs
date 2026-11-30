@@ -580,7 +580,9 @@ fn tools(mission: bool, step: bool) -> Value {
             ),
             object(
                 json!({"repo": s("The stage worktree's absolute path"), "branch": s("Its stage branch"),
-                    "steps": {"type": "array", "items": step, "minItems": 1}}),
+                    "steps": {"type": "array", "items": step, "minItems": 1},
+                    "budget": {"type": "integer", "minimum": 1,
+                        "description": "Reported input plus output tokens after which the plan pauses for approval"}}),
                 &["repo", "branch", "steps"],
             ),
             object(
@@ -597,7 +599,7 @@ fn tools(mission: bool, step: bool) -> Value {
         act_description.push_str(
             " `loop` asks the user to confirm a sequential plan and returns its plan id. Its progress \
              and any pause arrive as inbox reports. Use `resume_loop` to retry a paused step with \
-             the same worker conversation.",
+             the same worker conversation. Resuming after a patience or token budget pause requires approval.",
         );
         read_description.push_str(
             " As the mission conductor, ask the owner for the goal, limits, what done looks like, \

@@ -1925,6 +1925,7 @@ impl ChatView {
         let assembly = tool.kind.as_deref() == Some(kernel::workset::assembly::KIND);
         let work = tool.kind.as_deref() == Some(kernel::session::work::KIND);
         let plan = tool.kind.as_deref() == Some(kernel::session::plan_loop::KIND);
+        let resume_plan = plan && tool.input.as_ref().is_some_and(|i| i["resume_reason"].is_string());
         let blocked = tool.input.as_ref().and_then(|i| i["blocked"].as_bool()) == Some(true);
         let state = match (council, assembly, answer) {
             (true, _, Answer::Once) => "started",
@@ -1938,6 +1939,7 @@ impl ChatView {
             (true, _, _) => format!("{name} asks to start a Council"),
             (_, true, _) => format!("{name} asks to assemble this session"),
             _ if work => format!("{name} asks to start a worker"),
+            _ if resume_plan => format!("{name} asks to continue the plan loop"),
             _ if plan => format!("{name} asks to start a plan loop"),
             (_, _, true) => format!("{name} asks to use {}", kind(tool)),
             _ => format!("{name} asks"),
@@ -2141,6 +2143,9 @@ impl ChatView {
         let buttons = open.then(|| {
             let b = div().flex().gap(space::MD);
             match asking {
+                true if resume_plan => b
+                    .child(button("chat.loop.resume", "Continue plan loop", true, Answer::Once))
+                    .child(button("chat.loop.decline", "Decline", false, Answer::Rejected)),
                 true if plan => b
                     .child(button("chat.loop.start", "Start plan loop", true, Answer::Once))
                     .child(button("chat.loop.decline", "Decline", false, Answer::Rejected)),
@@ -2901,9 +2906,16 @@ pub(crate) fn ask_input(tool: &Tool) -> Option<(String, bool)> {
     let input = tool.input.as_ref().filter(|v| !v.is_null())?;
     let work = tool.kind.as_deref() == Some(kernel::session::work::KIND);
     if tool.kind.as_deref() == Some(kernel::session::plan_loop::KIND) {
+        if let Some(reason) = input["resume_reason"].as_str() {
+            let plan = format_field("Plan", &input["plan"]);
+            return Some((format!("{plan}\n{reason}"), true));
+        }
         let mut lines = ["checkout", "stage_branch", "head"]
             .map(|key| format_field(key, &input[key]))
             .to_vec();
+        if let Some(budget) = input["budget"].as_u64() {
+            lines.push(format!("Token budget {budget}"));
+        }
         for (i, step) in input["steps"].as_array().into_iter().flatten().enumerate() {
             lines.push(format!("\n{}. {}", i + 1, step["item"].as_str().unwrap_or_default()));
             lines.push(format_field("Check", &step["check"]));

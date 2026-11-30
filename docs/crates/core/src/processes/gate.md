@@ -15,7 +15,8 @@ Runs a checkout's configured check for the host and saves its diagnostics and re
   cancellation error.
 - `run_on(state, repo, branch, head, cancel)` runs a plan step's check against the given clean
   stage commit and requires the checkout and definition to match at completion.
-- `Report` carries the exit code, the failure summary and the log's id and path.
+- `Report` carries the exit code, the failure summary, a failing-set fingerprint when available,
+  and the log's id and path.
 - `status(state, repo, branch, head)` reports whether a configured check passed or failed
   for that clean checkout, or whether it still needs to run.
 - `log(state, repo, id, offset)` reads the checkout's log if its definition allows agent reads.
@@ -29,9 +30,11 @@ Runs a checkout's configured check for the host and saves its diagnostics and re
    The rule also applies to manual starts of `check`. See `crates/core/src/council/marks.rs:170`.
 3. The PTY runner spools its usual plain-text, redacted lines to a file on the host. The
    exit code determines success. A failure summary keeps diagnostic lines and nearby stack
-   frames, with a short tail for output it cannot recognize.
+   frames, with a short tail for output it cannot recognize. The fingerprint uses a sorted,
+   deduplicated set of recognized failing test names or, when no names are found, diagnostics
+   from the full captured output.
 4. Publish the complete captured log under `data/gate-logs`. Its id identifies this run
-   across subsequent checks. See `crates/core/src/processes/gate.rs:167`.
+   across subsequent checks.
 5. Review uses the last result if the tree was clean on the same branch and commit at the
    start and end of the run. The recorded command, working folder and profile must match the
    current definition. An owner-started check uses the same trust rule and log capture.
@@ -44,4 +47,5 @@ Runs a checkout's configured check for the host and saves its diagnostics and re
 
 ## Tests
 - `crates/core/src/processes/gate.rs` covers checkout and upstream trust, agent access,
-  cancellation before launch, early failure and stack excerpts, redaction and complete log paging.
+  cancellation before launch, early failure and stack excerpts, redaction, complete log paging
+  and fingerprints that survive changes in test order and timing.

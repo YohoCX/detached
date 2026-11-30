@@ -1,14 +1,18 @@
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use detached_core::backend::{self, Answer, Reply, Spec, StopReason, Tool};
+use detached_core::backend::{self, Answer, Cause, Reply, Spec, StopReason, Tool};
+use detached_core::council::record::now;
 use detached_core::error::Error;
 use detached_core::host::{Act, ResumeLoop};
 use detached_core::processes::gate;
 use detached_core::run_record::{GateResult, Metrics, PlanStep, StepRecord, Store, TurnOutcome};
 use detached_core::sessions::plan_loop::{Plan, StepReport};
-use futures::channel::oneshot;
+use futures::channel::{mpsc, oneshot};
+use futures::future::{Either, FutureExt, Shared, select};
+use futures::stream::StreamExt;
 use gpui::{App, AsyncApp, Context, Entity, Task, WeakEntity};
 use serde_json::{Value, json};
 
@@ -18,15 +22,21 @@ use crate::{blocking, inbox};
 
 pub const KIND: &str = "loop";
 const STOPPED: &str = "The plan loop was stopped.";
+const MAX_ATTEMPTS: usize = 5;
 
 pub(super) struct Control {
     repo: String,
     conductor: String,
-    stopped: bool,
-    resume: Option<oneshot::Sender<Option<String>>>,
+    stop: Option<oneshot::Sender<()>>,
+    resume: Option<Pause>,
     worker: Option<WeakEntity<Session>>,
     gate: Option<blocking::QueryId>,
     workers: HashSet<String>,
+}
+
+struct Pause {
+    reply: oneshot::Sender<Option<String>>,
+    approval: Option<String>,
 }
 
 pub(super) fn busy(cx: &App, repo: &str) -> bool {
@@ -42,7 +52,9 @@ pub(crate) fn stop(cx: &mut App, group: &[String]) -> Vec<Entity<Session>> {
         .values_mut()
         .filter(|c| group.iter().any(|id| *id == c.conductor || c.workers.contains(id)))
         .filter_map(|c| {
-            c.stopped = true;
+            if let Some(stop) = c.stop.take() {
+                _ = stop.send(());
+            }
             c.resume = None;
             if let Some(gate) = &c.gate {
                 gate.cancel();
@@ -91,12 +103,16 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
         let answer = cx.update(|cx| {
             allowed(cx, &me, &plan.repo)?;
             let (said, answer) = oneshot::channel();
+            let mut input = json!({"checkout": plan.repo, "stage_branch": plan.branch,
+                "head": base, "steps": plan.steps});
+            if let Some(budget) = plan.budget {
+                input["budget"] = json!(budget);
+            }
             let tool = Tool {
                 id: KIND.into(),
                 kind: Some(KIND.into()),
                 title: Some(format!("Run {} steps on {}", plan.steps.len(), plan.branch)),
-                input: Some(json!({"checkout": plan.repo, "stage_branch": plan.branch,
-                    "head": base, "steps": plan.steps})),
+                input: Some(input),
                 ..Default::default()
             };
             let reply = Reply::new(move |a| _ = said.send(a));
@@ -111,12 +127,13 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
         cx.update(|cx| {
             allowed(cx, &me, &plan.repo)?;
             let id = backend::random();
+            let (stop, cancelled) = oneshot::channel();
             cx.global_mut::<Sessions>().loops.insert(
                 id.clone(),
                 Control {
                     repo: plan.repo.clone(),
                     conductor: conductor.clone(),
-                    stopped: false,
+                    stop: Some(stop),
                     resume: None,
                     worker: None,
                     gate: None,
@@ -132,6 +149,7 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
                 conductor,
                 spec,
                 store,
+                cancelled: cancelled.shared(),
             };
             cx.spawn(async move |cx| {
                 let result = run.execute(base, cx).await;
@@ -148,22 +166,63 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
     })
 }
 
-pub(super) fn resume(cx: &mut App, me: &Entity<Session>, act: ResumeLoop) -> Result<Value, String> {
-    let s = me.read(cx);
-    let at = s.turn_at();
-    if at.is_none() || !s.same_turn(at) {
-        return Err("Resume the plan from an active mission turn.".into());
+pub(super) fn resume(
+    cx: &mut App,
+    me: Entity<Session>,
+    act: ResumeLoop,
+) -> Task<Result<Value, String>> {
+    let at = me.read(cx).turn_at();
+    let allowed = move |cx: &App, me: &Entity<Session>| {
+        if at.is_none() || !me.read(cx).same_turn(at) {
+            return Err("Resume the plan from an active mission turn.".into());
+        }
+        work::policy(cx)?;
+        Ok(())
+    };
+    if let Err(e) = allowed(cx, &me) {
+        return Task::ready(Err(e));
     }
-    work::policy(cx)?;
-    let id = s.id.clone();
-    let reply = cx
+    let id = me.read(cx).id.as_deref();
+    let pause = cx
+        .global::<Sessions>()
+        .loops
+        .get(&act.plan)
+        .filter(|c| id == Some(&c.conductor) && c.stop.is_some())
+        .and_then(|c| c.resume.as_ref());
+    let Some(pause) = pause else {
+        return Task::ready(Err("This mission chat has no paused step for that plan.".into()));
+    };
+    let Some(reason) = &pause.approval else {
+        return Task::ready(unpause(cx, act));
+    };
+    let (said, answer) = oneshot::channel();
+    let tool = Tool {
+        id: KIND.into(),
+        kind: Some(KIND.into()),
+        title: Some("Continue the paused plan".into()),
+        input: Some(json!({"plan": act.plan, "resume_reason": reason})),
+        ..Default::default()
+    };
+    let reply = Reply::new(move |a| _ = said.send(a));
+    me.update(cx, |s, cx| s.ask_action(tool, None, reply, cx));
+    cx.spawn(async move |cx| match answer.await {
+        Ok(Answer::Allow) => cx.update(|cx| {
+            allowed(cx, &me)?;
+            unpause(cx, act)
+        }),
+        Ok(Answer::Reject) => Err("Declined by the user.".into()),
+        _ => Err("The turn ended before the plan resumed.".into()),
+    })
+}
+
+fn unpause(cx: &mut App, act: ResumeLoop) -> Result<Value, String> {
+    let pause = cx
         .global_mut::<Sessions>()
         .loops
         .get_mut(&act.plan)
-        .filter(|c| id.as_deref() == Some(&c.conductor) && !c.stopped)
         .and_then(|c| c.resume.take())
         .ok_or("This mission chat has no paused step for that plan.")?;
-    reply.send(act.hint).map_err(|_| STOPPED)?;
+    pause.reply.send(act.hint).map_err(|_| STOPPED)?;
     Ok(json!({"plan": act.plan, "resuming": true}))
 }
 
@@ -192,6 +251,43 @@ struct Run {
     conductor: String,
     spec: Spec,
     store: Arc<Store>,
+    cancelled: Shared<oneshot::Receiver<()>>,
+}
+
+#[derive(Default)]
+struct Attempt {
+    metrics: Metrics,
+    tree: Option<String>,
+    failing_set: Option<String>,
+    quota: bool,
+    reset: Option<u64>,
+}
+
+#[derive(Default)]
+struct Patience {
+    tree: (Option<String>, u8),
+    failing_set: (Option<String>, u8),
+}
+
+impl Patience {
+    fn observe(&mut self, tree: Option<String>, failing_set: Option<String>) -> Option<&'static str> {
+        fn unchanged(last: &mut (Option<String>, u8), next: Option<String>) -> bool {
+            last.1 = if next.is_some() && last.0 == next {
+                last.1 + 1
+            } else {
+                0
+            };
+            last.0 = next;
+            last.1 >= 2
+        }
+        let tree = unchanged(&mut self.tree, tree);
+        let failures = unchanged(&mut self.failing_set, failing_set);
+        match (tree, failures) {
+            (true, _) => Some("The stage diff was unchanged twice."),
+            (_, true) => Some("The gate's failing set was unchanged twice."),
+            _ => None,
+        }
+    }
 }
 
 impl Run {
@@ -203,16 +299,51 @@ impl Run {
     }
 
     fn running(&self, cx: &App) -> Result<(), String> {
-        if cx.global::<Sessions>().loops[&self.id].stopped {
+        if cx.global::<Sessions>().loops[&self.id].stop.is_none() {
             return Err(STOPPED.into());
         }
         Ok(())
+    }
+
+    async fn chats_first(&self, cx: &mut AsyncApp) -> Result<(), String> {
+        loop {
+            let wait = cx.update(|cx| {
+                self.running(cx)?;
+                let chat = all(cx).find(|s| {
+                    let s = s.read(cx);
+                    s.spec.provider.id == self.spec.provider.id
+                        && s.spec.kind == backend::Kind::Chat
+                        && s.seat.is_none()
+                        && !s.is_worker()
+                        && s.busy()
+                });
+                Ok::<_, String>(chat.map(|chat| {
+                    let (changed, updates) = mpsc::unbounded();
+                    let released = changed.clone();
+                    let watch = cx.observe(&chat, move |_, _| _ = changed.unbounded_send(()));
+                    let release =
+                        cx.observe_release(&chat, move |_, _| _ = released.unbounded_send(()));
+                    (updates, watch, release)
+                }))
+            })?;
+            let Some((mut updates, _watch, _release)) = wait else {
+                return Ok(());
+            };
+            if matches!(
+                select(self.cancelled.clone(), updates.next()).await,
+                Either::Left(_)
+            ) {
+                return Err(STOPPED.into());
+            }
+        }
     }
 
     async fn execute(&self, start: String, cx: &mut AsyncApp) -> Result<(), Error> {
         let mut base = start.clone();
         let mut state = self.save_progress(cx, &start, None).await?;
         let mut previous = None;
+        let mut spent = 0u64;
+        let mut budget = self.plan.budget;
         for (index, step) in self.plan.steps.iter().enumerate() {
             let mut details = PlanStep {
                 plan: self.id.clone(),
@@ -228,60 +359,131 @@ impl Run {
             };
             let mut metrics = Metrics::default();
             let mut hint = None;
+            let mut patience = Patience::default();
             loop {
-                if cx.update(|cx| self.running(cx)).is_err() {
+                if self.chats_first(cx).await.is_err() {
                     return Ok(());
                 }
                 details.attempts += 1;
+                let mut attempt = Attempt::default();
                 let result = self
                     .attempt(
                         cx,
                         &mut details,
-                        &mut metrics,
+                        &mut attempt,
                         &state,
                         previous.as_ref(),
                         hint.take(),
                     )
                     .await;
+                spent = spent.saturating_add(attempt.metrics.total_tokens());
+                metrics.add_turn(&attempt.metrics);
+                let stopped = cx.update(|cx| self.running(cx)).is_err();
+                let hard_stop = result.is_err() && details.attempts >= MAX_ATTEMPTS;
+                let finished = result.is_ok() && details.index == self.plan.steps.len();
+                let spent_budget =
+                    if !stopped && !hard_stop && !finished && budget.is_some_and(|b| spent >= b) {
+                        budget.take()
+                    } else {
+                        None
+                    };
+                let reset = attempt.reset.and_then(|at| reset_deadline(cx, at).map(|d| (at, d)));
+                let stalled = if result.is_err() && !attempt.quota {
+                    patience.observe(attempt.tree, attempt.failing_set)
+                } else {
+                    None
+                };
                 let gate = match &result {
                     Ok(()) => Some(GateResult::Passed),
                     Err(_) if details.log_id.is_some() => Some(GateResult::Failed),
                     Err(_) => None,
                 };
-                details.failure = result.err();
+                let budget_reason = spent_budget.map(|b| format!(
+                    "The plan reached its budget of {b} tokens ({spent} reported). Continuing requires approval."
+                ));
+                details.failure = result.err().map(|why| {
+                    if stopped {
+                        STOPPED.into()
+                    } else if hard_stop {
+                        format!("The step reached the hard limit of {MAX_ATTEMPTS} attempts.\n{why}")
+                    } else if let Some(reason) = &budget_reason {
+                        format!("{reason}\n{why}")
+                    } else if let Some((at, _)) = reset {
+                        format!("Rate limited. Waiting for the reset at {at} ms since the epoch.\n{why}")
+                    } else if let Some(reason) = stalled {
+                        format!("{reason}\n{why}")
+                    } else {
+                        why
+                    }
+                });
                 let record = StepRecord {
                     id: PlanStep::record_id(&self.id, details.index),
-                    finished_at_ms: detached_core::council::record::now(),
+                    finished_at_ms: now(),
                     metrics: metrics.clone(),
                     gate,
                     step: Some(details.clone()),
                 };
                 state = self.save_progress(cx, &start, Some(record)).await?;
-                if let Some(why) = &details.failure {
-                    let paused = cx.update(|cx| {
-                        self.running(cx).ok()?;
-                        let (tx, rx) = oneshot::channel();
-                        self.control(cx).resume = Some(tx);
-                        Some(rx)
-                    });
-                    let state = if paused.is_some() { "paused" } else { "stopped" };
-                    let text = format!("Plan {} {state} at step {}. {why}", self.id, details.index);
-                    self.deliver(cx, &details, text).await;
-                    let Some(resume) = paused else { return Ok(()) };
-                    match resume.await {
-                        Ok(guidance) => hint = guidance,
-                        Err(_) => return Ok(()),
-                    }
+                let approval = budget_reason.clone().or_else(|| stalled.map(str::to_owned));
+                let paused = if approval.is_some() || (details.failure.is_some() && reset.is_none()) {
+                    cx.update(|cx| {
+                        if hard_stop || self.running(cx).is_err() {
+                            return None;
+                        }
+                        let (reply, resume) = oneshot::channel();
+                        self.control(cx).resume = Some(Pause { reply, approval });
+                        Some(resume)
+                    })
                 } else {
-                    let report = details.report.take().expect("a passed step has a report");
-                    let text = format!(
+                    None
+                };
+                let stopped = stopped || cx.update(|cx| self.running(cx)).is_err();
+                let text = if let Some(why) = &details.failure {
+                    let state = if stopped || hard_stop {
+                        "stopped"
+                    } else if paused.is_some() {
+                        "paused"
+                    } else {
+                        "sleeping"
+                    };
+                    format!("Plan {} {state} at step {}. {why}", self.id, details.index)
+                } else {
+                    let report = details.report.as_ref().expect("a passed step has a report");
+                    let mut text = format!(
                         "Plan {} passed step {} of {} at {}.\n{}",
                         self.id, details.index, self.plan.steps.len(), report.sha, report.summary,
                     );
-                    self.deliver(cx, &details, text).await;
+                    if let Some(reason) = budget_reason {
+                        text.push('\n');
+                        text.push_str(&reason);
+                    }
+                    text
+                };
+                self.deliver(cx, &details, text).await;
+                if stopped || hard_stop {
+                    return Ok(());
+                }
+                if let Some(resume) = paused {
+                    let Ok(guidance) = resume.await else {
+                        return Ok(());
+                    };
+                    hint = guidance;
+                    if stalled.is_some() {
+                        patience = Patience::default();
+                    }
+                }
+                if details.failure.is_none() {
+                    let report = details.report.take().expect("a passed step has a report");
                     base.clone_from(&report.sha);
                     previous = Some(report);
                     break;
+                }
+                if let Some((_, deadline)) = reset {
+                    let executor = cx.background_executor();
+                    let timer = executor.timer(deadline.saturating_duration_since(executor.now()));
+                    if matches!(select(self.cancelled.clone(), timer).await, Either::Left(_)) {
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -310,7 +512,7 @@ impl Run {
         &self,
         cx: &mut AsyncApp,
         step: &mut PlanStep,
-        metrics: &mut Metrics,
+        attempt: &mut Attempt,
         state: &str,
         previous: Option<&StepReport>,
         hint: Option<String>,
@@ -372,6 +574,7 @@ impl Run {
                     .await
                     .map_err(|e| e.to_string())?;
             }
+            self.chats_first(cx).await?;
             cx.update(|cx| {
                 self.running(cx)?;
                 if worker.session.read(cx).state != State::Idle {
@@ -386,9 +589,27 @@ impl Run {
                 let s = worker.session.read(cx);
                 let turn = s.last_run();
                 if let Some(turn) = turn {
-                    metrics.add_turn(&turn.metrics);
+                    attempt.metrics.add_turn(&turn.metrics);
                 }
                 self.running(cx)?;
+                attempt.tree.clone_from(&s.step_tree);
+                if let Some(failure) = &s.failure {
+                    let text = failure.text.to_ascii_lowercase();
+                    attempt.quota = failure.cause.is_some()
+                        || ["rate limit", "rate_limit", "usage limit", "429"]
+                            .iter()
+                            .any(|part| text.contains(part));
+                    attempt.reset = match failure.cause {
+                        Some(Cause::RateLimited { resets }) => Some(resets),
+                        None if attempt.quota => s.limits.as_deref().and_then(|limits| {
+                            limits
+                                .iter()
+                                .filter(|limit| limit.used >= 100.)
+                                .try_fold(0, |latest, limit| Some(latest.max(limit.resets?)))
+                        }),
+                        _ => None,
+                    };
+                }
                 if s.state != State::Idle
                     || s.cancelled
                     || !turn.is_some_and(|t| t.outcome == TurnOutcome::Stopped(StopReason::EndTurn))
@@ -437,6 +658,7 @@ impl Run {
         let gate = gate.map_err(|e| e.to_string())?;
         step.log_id = Some(gate.log_id.clone());
         if gate.exit_code != Some(0) {
+            attempt.failing_set = gate.failing_set;
             return Err(format!(
                 "The check failed.\n{}\nFull log query\n{{ repo(path: {:?}) {{ gateLog(id: {:?}) {{ text nextOffset }} }} }}",
                 gate.summary, self.plan.repo, gate.log_id,
@@ -457,6 +679,38 @@ impl Run {
     }
 }
 
+fn reset_deadline(cx: &AsyncApp, at: u64) -> Option<Instant> {
+    let delay = Duration::from_millis(at.checked_sub(now().max(0) as u64)?);
+    (!delay.is_zero()).then_some(delay)?;
+    cx.background_executor().now().checked_add(delay)
+}
+
 fn notice(cx: &mut App, text: String) {
     Activity::global(cx).update(cx, |a, cx| a.say(text, true, cx));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unchanged_failures_trigger_patience_even_when_the_diff_changes() {
+        let mut patience = Patience::default();
+        for (tree, failing_set, stalled) in [
+            ("a", Some("x"), false),
+            ("b", Some("x"), false),
+            ("c", None, false),
+            ("d", None, false),
+            ("e", None, false),
+            ("f", Some("x"), false),
+            ("g", Some("x"), false),
+            ("h", Some("x"), true),
+        ] {
+            let reason = patience.observe(Some(tree.into()), failing_set.map(String::from));
+            assert_eq!(
+                reason,
+                stalled.then_some("The gate's failing set was unchanged twice.")
+            );
+        }
+    }
 }

@@ -660,15 +660,12 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
 }
 
 #[cfg(unix)]
-#[gpui::test]
-fn a_plan_retries_a_failed_gate_in_place_then_dispatches_a_fresh_worker(cx: &mut TestAppContext) {
+fn plan_chat(f: &Fixture, check: &str, cx: &mut TestAppContext) -> (Entity<Session>, String) {
     use detached_core::adapters::CouncilStart;
     use detached_core::council::marks;
     use detached_core::git::runner::{Kind as Git, out};
     use detached_core::processes::{self, Agents, Definition};
-    use detached_core::run_record::GateResult;
 
-    let f = boot_fake(cx, Fake::Claude);
     f.list(cx);
     let ws = cx.update(|cx| Workspace::get(cx).id().unwrap().to_string());
     let repo = Path::new(&f.repo);
@@ -681,14 +678,14 @@ fn a_plan_retries_a_failed_gate_in_place_then_dispatches_a_fresh_worker(cx: &mut
     )
     .unwrap();
     let set = sessions::adopt(&f.core, &ws, "Loop", &[checkout.display().to_string()]).unwrap();
-    let checkout = &set.members[0].path;
+    let checkout = set.members[0].path.clone();
     marks::mark_repo(&f.core, &f.repo).unwrap();
     processes::save(
         &f.core,
         repo,
         &Definition {
             name: gate::NAME.into(),
-            command: r#"test "$(cat result.txt)" = good || { echo 'error: result is not good'; exit 7; }"#.into(),
+            command: check.into(),
             agents: Agents::Start,
             ..Default::default()
         },
@@ -700,9 +697,34 @@ fn a_plan_retries_a_failed_gate_in_place_then_dispatches_a_fresh_worker(cx: &mut
     let spec = Spec::new(f.provider, root.to_str().unwrap(), Kind::Chat);
     let chat = cx.update(|cx| Session::open_in_workset(spec, None, vec![], (ws, set.id), cx));
     wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    (chat, checkout)
+}
+
+#[cfg(unix)]
+fn answer_plan(chat: &Entity<Session>, answer: Answer, cx: &mut TestAppContext) {
+    chat.update(cx, |s, cx| {
+        let id = s.replies.keys().next().unwrap().clone();
+        assert!(matches!(s.items.last(), Some(Item::Ask { always: None, .. })));
+        s.answer(&id, answer, cx).unwrap();
+    });
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_plan_retries_a_failed_gate_in_place_then_dispatches_a_fresh_worker(cx: &mut TestAppContext) {
+    use detached_core::run_record::GateResult;
+
+    let f = boot_fake(cx, Fake::Claude);
+    let repo = Path::new(&f.repo);
+    let (chat, checkout) = plan_chat(
+        &f,
+        r#"test "$(cat result.txt)" = good || { echo 'error: result is not good'; exit 7; }"#,
+        cx,
+    );
+    let checkout = checkout.as_str();
     let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
     let launch = json!({"action": "loop", "args": {
-        "repo": checkout, "branch": "loop-tree", "steps": [
+        "repo": checkout, "branch": "loop-tree", "budget": 200, "steps": [
             {"item": "fake: write result.txt bad; commit first; report-step First attempt\n\
              fake-resume: write result.txt good; commit repair; report-step Fixed first result",
                 "check": "result.txt contains good"},
@@ -715,11 +737,7 @@ fn a_plan_retries_a_failed_gate_in_place_then_dispatches_a_fresh_worker(cx: &mut
     wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
     assert!(!Path::new(checkout).join("result.txt").exists());
     assert!(!repo.join(".git/detached/loop").exists());
-    chat.update(cx, |s, cx| {
-        let id = s.replies.keys().next().unwrap().clone();
-        assert!(matches!(s.items.last(), Some(Item::Ask { always: None, .. })));
-        s.answer(&id, Answer::Once, cx).unwrap();
-    });
+    answer_plan(&chat, Answer::Once, cx);
     wait_until(cx, |cx| {
         chat.read(cx).state == State::Idle && inbox::Messages::get(cx).inbox(&conductor)
             .iter().any(|m| m.report && m.text.contains("error: result is not good"))
@@ -739,6 +757,18 @@ fn a_plan_retries_a_failed_gate_in_place_then_dispatches_a_fresh_worker(cx: &mut
     assert!(!Path::new(checkout).join("second.txt").exists());
     let resume = json!({"action": "resume_loop", "args": {"plan": first.plan, "hint": "Fix the first result."}});
     assert!(turn(&chat, &format!("act {resume}"), cx).contains(r#""resuming":true"#));
+    wait_until(cx, |cx| inbox::Messages::get(cx).inbox(&conductor)
+        .iter().any(|m| m.report && m.text.contains("budget of 200 tokens")));
+    assert!(!Path::new(checkout).join("second.txt").exists());
+    let prompt = format!("act {resume}");
+    chat.update(cx, |s, cx| s.prompt(prompt.clone().into(), cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    answer_plan(&chat, Answer::Rejected, cx);
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    assert_eq!(store.steps().unwrap().len(), 1);
+    chat.update(cx, |s, cx| s.prompt(prompt.into(), cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    answer_plan(&chat, Answer::Once, cx);
     wait_until(cx, |cx| all(cx).any(|worker| {
         let s = worker.read(cx);
         s.is_worker() && s.turn_at().is_some()
@@ -772,6 +802,104 @@ fn a_plan_retries_a_failed_gate_in_place_then_dispatches_a_fresh_worker(cx: &mut
     assert!(finished.contains("Completed 2 of 2 steps"));
     assert!(finished.contains(&format!("Verified HEAD {}", second.report.as_ref().unwrap().sha)));
     assert_eq!(std::fs::read_to_string(Path::new(checkout).join("second.txt")).unwrap(), "done");
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_stalled_plan_requires_approval_and_hard_stops_at_five_attempts(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, checkout) = plan_chat(&f, "echo 'error: still broken'; exit 7", cx);
+    let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    let plan = json!({"action": "loop", "args": {
+        "repo": checkout, "branch": "loop-tree", "steps": [{
+            "item": "fake: write result.txt bad; commit first; report-step First attempt\n\
+                     fake-resume: report-step Retried",
+            "check": "Check result.txt"
+        }]
+    }});
+    let prompt = format!("act {}", plan.to_string().replace(';', r"\u003b"));
+    chat.update(cx, |s, cx| s.prompt(prompt.into(), cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    answer_plan(&chat, Answer::Once, cx);
+    let store = run_record::Store::open(&f.core, Path::new(&checkout)).unwrap();
+    let report_count = |cx: &App| {
+        inbox::Messages::get(cx).inbox(&conductor).iter().filter(|m| m.report).count()
+    };
+    wait_until(cx, |cx| report_count(cx) == 1 && chat.read(cx).state == State::Idle);
+    let first = store.steps().unwrap()[0].step.clone().unwrap();
+    let resume = format!("act {}", json!({"action": "resume_loop", "args": {"plan": first.plan}}));
+
+    for count in 2..=3 {
+        assert!(turn(&chat, &resume, cx).contains(r#""resuming":true"#));
+        wait_until(cx, |cx| report_count(cx) == count);
+    }
+    let step = store.steps().unwrap()[0].step.clone().unwrap();
+    assert_eq!(step.worker, first.worker);
+    assert!(step.failure.unwrap().starts_with("The stage diff was unchanged twice."));
+    chat.update(cx, |s, cx| s.prompt(resume.clone().into(), cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    answer_plan(&chat, Answer::Once, cx);
+    wait_until(cx, |cx| report_count(cx) == 4 && chat.read(cx).state == State::Idle);
+    assert!(turn(&chat, &resume, cx).contains(r#""resuming":true"#));
+    wait_until(cx, |cx| report_count(cx) == 5 && !plan_loop::busy(cx, &checkout));
+    let stopped = store.steps().unwrap()[0].step.clone().unwrap();
+    assert_eq!(stopped.attempts, 5);
+    assert!(stopped.failure.unwrap().contains("hard limit of 5 attempts"));
+    assert!(turn(&chat, &resume, cx).contains("no paused step"));
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_plan_waits_for_its_quota_reset_then_yields_to_chat(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, checkout) = plan_chat(&f, "test -f result.txt", cx);
+    let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    let reset = detached_core::council::record::now() / 1000 + 600;
+    let plan = json!({"action": "loop", "args": {
+        "repo": checkout, "branch": "loop-tree", "steps": [{
+            "item": format!("fake: limited-until {reset}\n\
+                fake-resume: first unknown-reset fail rate limit exceeded; write result.txt done; \
+                commit result; report-step Added result"),
+            "check": "result.txt exists"
+        }]
+    }});
+    let prompt = format!("act {}", plan.to_string().replace(';', r"\u003b"));
+    chat.update(cx, |s, cx| s.prompt(prompt.into(), cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    answer_plan(&chat, Answer::Once, cx);
+    let reported = |cx: &App, text: &str| {
+        inbox::Messages::get(cx).inbox(&conductor).iter().any(|m| m.report && m.text.contains(text))
+    };
+    wait_until(cx, |cx| reported(cx, "Waiting for the reset"));
+    let store = run_record::Store::open(&f.core, Path::new(&checkout)).unwrap();
+    let first = store.steps().unwrap()[0].step.clone().unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(300));
+    cx.run_until_parked();
+    assert_eq!(store.steps().unwrap()[0].step.as_ref().unwrap().attempts, 1);
+    let other = open(&f, Kind::Chat, cx);
+    other.update(cx, |s, cx| s.prompt("wait chat-first".into(), cx));
+    wait_until(cx, |cx| other.read(cx).turn_at().is_some());
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(305));
+    cx.run_until_parked();
+    assert!(cx.update(|cx| !all(cx).any(|s| s.read(cx).is_worker() && s.read(cx).busy())));
+    assert!(!f.dir.path().join("claude-config/unknown-reset").exists());
+
+    std::fs::write(f.dir.path().join("claude-config/chat-first"), "").unwrap();
+    wait_until(cx, |cx| reported(cx, "rate limit exceeded"));
+    let paused = store.steps().unwrap()[0].step.clone().unwrap();
+    assert_eq!(paused.attempts, 2);
+    assert_eq!(paused.worker, first.worker);
+    cx.executor().advance_clock(Duration::from_secs(3600));
+    cx.run_until_parked();
+    assert_eq!(store.steps().unwrap()[0].step.as_ref().unwrap().attempts, 2);
+    let resume = format!("act {}", json!({"action": "resume_loop", "args": {"plan": first.plan}}));
+    assert!(turn(&chat, &resume, cx).contains(r#""resuming":true"#));
+    wait_until(cx, |cx| reported(cx, "passed step 1 of 1"));
+    let passed = store.steps().unwrap()[0].step.clone().unwrap();
+    assert_eq!(passed.attempts, 3);
+    assert_eq!(passed.worker, first.worker);
 }
 
 #[gpui::test]
