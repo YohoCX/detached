@@ -51,9 +51,9 @@ Code, never reads your login, and does not change what Claude Code sends. Settin
 Anthropic's installer and logs you in from a terminal tab. Detached is an independent project, not
 made or endorsed by Anthropic or OpenAI.
 
-Codex is optional and off until `settings.json` has `"agents": {"codex": true}`. It runs on your
-`codex`, 0.166.0 or later, and its login, through its ACP adapter `codex-acp`, which Settings ›
-Agents installs from Detached's signed adapter catalog.
+Enable Codex in Settings › Agents to use your own `codex` CLI (0.166.0 or later) and login.
+The Codex backend defaults to Direct. Select `codex-acp` in the same settings to use the adapter
+from Detached's signed catalog.
 Antigravity is also optional (`"agents": {"antigravity": true}` or toggled in Settings › Agents) and
 runs directly on your `agy` CLI (1.5.0 or later) over its built-in `agy acp` server, with no
 separate adapter.

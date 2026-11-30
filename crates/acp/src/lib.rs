@@ -18,6 +18,7 @@ use agent_client_protocol::{Agent, Client, Lines, on_receive_notification, on_re
 use detached_core::adapters::{
     self, ANTIGRAVITY, BLOCK, CODEX, Cli, HostToolMatch, Launch, Provider, RepoTrust,
 };
+use detached_core::backend::codex_isolation::{codex_home, isolate};
 use detached_core::backend::{
     self, Account, Answer, Ask, Backend, Chip, ChipKind, Config, Events, Exit, Failure, Kind, Mode,
     Model, Opened, Part, Past, Prompt, Reply, Setting, SlashCommand, Spec, StopReason, Tool, Turn,
@@ -25,6 +26,7 @@ use detached_core::backend::{
 };
 use detached_core::chat_index;
 use detached_core::error::{Error, Result};
+use detached_core::host::http as mcp;
 use detached_core::proc::{self, GRACE, Proc};
 use detached_core::state::AppState;
 use futures::FutureExt;
@@ -33,7 +35,6 @@ use futures::executor::block_on;
 use serde_json::{Value, json};
 
 mod history;
-mod mcp;
 
 #[cfg(any(test, feature = "testutil"))]
 pub mod testutil;
@@ -58,16 +59,14 @@ type Adapters = Mutex<HashMap<Key, Arc<Mutex<Weak<Live>>>>>;
 
 impl Backend for Acp {
     fn past(&self, core: &AppState, spec: &Spec) -> Result<Vec<Past>> {
+        if spec.provider.id == CODEX.id {
+            return backend::codex().past(core, spec);
+        }
         let known = chat_index::index(core);
         if known.is_empty() {
             return Ok(vec![]);
         }
-        let history = history::past(
-            core,
-            spec.provider,
-            std::slice::from_ref(&spec.repo),
-            Some(&known),
-        );
+        let history = history::past(core, std::slice::from_ref(&spec.repo), Some(&known));
         if history.chats.is_empty()
             && let Some(error) = history.errors.into_iter().next()
         {
@@ -82,11 +81,17 @@ impl Backend for Acp {
         provider: &'static Provider,
         folders: &[String],
     ) -> backend::History {
-        history::past(core, provider, folders, None)
+        if provider.id == CODEX.id {
+            return backend::codex().archive_past(core, provider, folders);
+        }
+        history::past(core, folders, None)
     }
 
     fn transcript(&self, core: &AppState, spec: &Spec, id: &str) -> Result<Vec<Update>> {
-        history::transcript(core, spec.provider, id)
+        if spec.provider.id == CODEX.id {
+            return backend::codex().transcript(core, spec, id);
+        }
+        history::transcript(core, id)
     }
 
     fn delete(&self, core: &AppState, spec: &Spec, id: &str) -> Result<()> {
@@ -359,55 +364,6 @@ fn mcp_off(home: Option<&Path>, cwd: &Path) -> Option<String> {
         .map(|name| (name, json!({"enabled": false})))
         .collect();
     (!off.is_empty()).then(|| json!({"mcp_servers": off}).to_string())
-}
-
-/// Codex's project layer in `cwd`, a tree the host made: a permission profile that extends
-/// `:read-only` and denies reading `deny`. The adapter trusts the cwd, so the layer loads.
-/// Participants of one run share the tree and its profile: the first writes it, whole by a rename,
-/// and those after find it written.
-fn isolate(cwd: &Path, deny: &[PathBuf]) -> Result<()> {
-    const ID: &str = "detached-reviewer";
-    static WRITE: Mutex<()> = Mutex::new(());
-    let _held = WRITE.lock().unwrap_or_else(|e| e.into_inner());
-    let dir = cwd.join(".codex");
-    if dir.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
-        return Err(Error::Other(format!("{} is not a folder", dir.display())));
-    }
-    std::fs::create_dir_all(&dir)?;
-    let file = dir.join("config.toml");
-    let mut toml = format!(
-        "default_permissions = \"{ID}\"\n[permissions.{ID}]\nextends = \":read-only\"\n\
-         [permissions.{ID}.filesystem]\n"
-    );
-    for p in deny {
-        // A JSON string is a TOML basic string.
-        toml.push_str(&format!("{} = \"deny\"\n", json!(p.display().to_string())));
-    }
-    let ours = file.symlink_metadata().is_ok_and(|m| m.is_file())
-        && std::fs::read(&file).is_ok_and(|b| b == toml.as_bytes());
-    if ours {
-        return Ok(());
-    }
-    let tmp = dir.join(format!("config.toml.{}", backend::random()));
-    std::fs::File::create_new(&tmp)?.write_all(toml.as_bytes())?;
-    Ok(std::fs::rename(tmp, file)?)
-}
-
-/// An untrusted Codex participant's own Codex home under its temp dir: the owner's login, linked,
-/// and nothing else, so none of the owner's rules, config, hooks or history load.
-fn codex_home(tmp: &Path, owner: Option<&Path>) -> Result<PathBuf> {
-    let home = tmp.join("codex-home");
-    std::fs::create_dir_all(&home)?;
-    let (auth, login) = (home.join("auth.json"), owner.map(|o| o.join("auth.json")));
-    if let Some(login) = login.filter(|l| l.is_file())
-        && auth.symlink_metadata().is_err()
-    {
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(login, &auth)?;
-        #[cfg(not(unix))]
-        std::fs::copy(login, &auth)?;
-    }
-    Ok(home)
 }
 
 /// An adapter and its sessions' streams; the last session to go closes it.

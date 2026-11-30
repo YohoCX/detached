@@ -506,16 +506,21 @@ fn a_woken_turn_that_reports_another_mode_than_asking_is_stopped(cx: &mut TestAp
     });
 }
 
-/// A Codex session is woken in Codex's asking mode, switched through its config option, and its
-/// own mode is back after the turn.
 #[gpui::test]
 fn a_codex_receiver_is_woken_read_only_and_its_mode_is_back_after_the_turn(
     cx: &mut TestAppContext,
 ) {
     use detached_core::adapters::{BLOCK, CODEX, Config};
     let f = boot(cx);
-    let fake = detached_acp::testutil::fake();
-    detached_acp::testutil::install_as(&f.core, CODEX.adapter().unwrap(), &fake, "2.6.0");
+    let fake = detached_core::testutil::codex::fake();
+    let home = f.core.data_dir.join("codex-home");
+    std::fs::create_dir_all(&home).unwrap();
+    {
+        let mut env = f.core.env.write().unwrap();
+        env.vars.retain(|(name, _)| name != "CODEX_HOME");
+        env.vars
+            .push(("CODEX_HOME".into(), home.display().to_string()));
+    }
     let config = Config {
         cli: [
             (CLAUDE.id.into(), claude::fake().display().to_string()),
@@ -533,13 +538,13 @@ fn a_codex_receiver_is_woken_read_only_and_its_mode_is_back_after_the_turn(
     wait_for(cx, Duration::from_secs(60), |cx| {
         b.read(cx).state == State::Idle
     });
-    turn(&b, "acp: say ready\nacp-wake: model", cx);
+    turn(&b, "say ready", cx);
     let y = b.read_with(cx, |s, _| s.id.clone().unwrap());
     group(&[&x, &y], &[&y], cx);
     turn(&a, &send(&y, "go"), cx);
     wait_until(cx, |cx| woken(&b, cx) == 1);
     settled(&[&a, &b], cx);
-    assert_eq!(said_since_woken(&b, cx), "gpt-5.5 read-only");
+    assert_eq!(said_since_woken(&b, cx), "gpt-5.5-mini medium readOnly");
     let mode = |cx: &App| b.read(cx).option("mode").map(String::from);
     wait_until(cx, |cx| mode(cx).as_deref() == Some("auto"));
     b.read_with(cx, |s, _| {

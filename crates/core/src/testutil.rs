@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod claude;
+pub mod codex;
 
 use std::fs::{self, File};
 use std::path::PathBuf;

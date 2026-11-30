@@ -46,6 +46,7 @@ pub struct Config {
     pub cli: BTreeMap<String, String>,
     pub claude: bool,
     pub codex: bool,
+    pub codex_acp: bool,
     pub antigravity: bool,
     /// Whether a chat's agent may start a Council.
     pub council: CouncilStart,
@@ -68,6 +69,7 @@ impl Default for Config {
             cli: BTreeMap::new(),
             claude: true,
             codex: false,
+            codex_acp: false,
             antigravity: false,
             council: CouncilStart::default(),
             other: BTreeMap::new(),
@@ -82,6 +84,22 @@ impl Config {
             "codex" => self.codex,
             "antigravity" => self.antigravity,
             _ => true,
+        }
+    }
+
+    pub fn backend(&self, provider: &Provider) -> backend::Name {
+        if provider.id == CODEX.id && !self.codex_acp {
+            backend::Name::Codex
+        } else {
+            provider.backend()
+        }
+    }
+
+    pub fn adapter(&self, provider: &Provider) -> Option<&'static str> {
+        if self.backend(provider) == backend::Name::Acp {
+            provider.adapter()
+        } else {
+            None
         }
     }
 

@@ -1,6 +1,7 @@
 ---
 covers:
   - crates/core/src/host.rs
+  - crates/core/src/host/http.rs
 ---
 # core::host
 
@@ -9,8 +10,8 @@ The host's tools as an MCP server: `detached_read` and `detached_act`. It turns 
 message into its response and hands each tool call, parsed, to a callback; transport, scope and
 the answers themselves belong to the caller. The kernel builds one per session
 (`crates/kernel/src/session.rs:264`). `core::claude` serves it to the CLI as an SDK MCP server
-(`crates/core/src/claude.rs:315`); `crates/acp`'s `mcp` serves it to ACP agents (Codex) over
-Streamable HTTP on 127.0.0.1, a path with a secret per session (`crates/acp/src/mcp.rs`).
+(`crates/core/src/claude.rs:315`). Direct Codex and ACP use `host::http` to serve it over
+Streamable HTTP on 127.0.0.1 with a secret path per session.
 
 ## Public API
 - `READ`, `ACT` — the tool names, `"detached_read"` and `"detached_act"`.
@@ -39,6 +40,7 @@ Streamable HTTP on 127.0.0.1, a path with a secret per session (`crates/acp/src/
   branch's newest when neither is given); one message comes back through the inbox.
 - `server(answer) -> backend::Tools` — the server; `answer(Call)` returns the result or an error
   string the agent sees (`crates/core/src/host.rs:255`).
+- `http::Route::new(tools, breach)` opens a private loopback path. Dropping the route revokes it.
 
 ## Flow
 1. `initialize` echoes the client's `protocolVersion`, declares `tools`, names `detached-host`.
@@ -54,7 +56,7 @@ Streamable HTTP on 127.0.0.1, a path with a secret per session (`crates/acp/src/
 ## Gotchas
 - Tool errors are never JSON-RPC errors: they come back as a normal result with `isError: true`,
   so the agent reads them.
-- `answer` is called on the backend's thread (an HTTP connection's, on ACP) and blocks it; the
+- `answer` is called on the backend's thread (the HTTP connection's for direct Codex and ACP) and blocks it; the
   kernel's callback ships the call to the main thread and waits on a channel.
 - The tool descriptions and `inputSchema` in `tools()` are written by hand: keep them in line with
   `Act`'s serde shape and the kernel's SDL (`crates/kernel/src/host/schema.graphql`).

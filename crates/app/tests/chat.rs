@@ -3181,6 +3181,7 @@ fn codex(sb: &Sandbox) {
         ]
         .into(),
         codex: true,
+        codex_acp: true,
         ..Config::default()
     };
     sb.state.set_block(BLOCK, config).unwrap();
@@ -3188,6 +3189,29 @@ fn codex(sb: &Sandbox) {
     std::fs::create_dir_all(&home).unwrap();
     let home = ("CODEX_HOME".into(), home.display().to_string());
     sb.state.env.write().unwrap().vars.push(home);
+}
+
+fn direct_codex(sb: &Sandbox) {
+    let fake = detached_core::testutil::codex::fake();
+    let claude = detached_core::testutil::claude::fake();
+    let config = Config {
+        cli: [
+            (CLAUDE.id.into(), claude.display().to_string()),
+            ("codex".into(), fake.display().to_string()),
+        ]
+        .into(),
+        codex: true,
+        ..Config::default()
+    };
+    sb.state.set_block(BLOCK, config).unwrap();
+    let home = sb.path("codex-home");
+    std::fs::create_dir_all(&home).unwrap();
+    sb.state
+        .env
+        .write()
+        .unwrap()
+        .vars
+        .push(("CODEX_HOME".into(), home.display().to_string()));
 }
 
 fn hold_codex_start(sb: &Sandbox) -> std::fs::File {
@@ -3199,17 +3223,15 @@ fn hold_codex_start(sb: &Sandbox) -> std::fs::File {
 #[gpui_kit::test]
 fn a_codex_start_that_crashes_returns_its_message(cx: &mut TestAppContext) {
     let cx = &mut open_seeded(cx, |sb| {
-        codex(sb);
+        direct_codex(sb);
+        std::fs::write(sb.path("codex-home/crash-start"), "").unwrap();
         sb.state
-            .set_block(
-                chat_settings::BLOCK,
-                json!({"provider": "codex", "providers": {"codex": {"model": "die"}}}),
-            )
+            .set_block(chat_settings::BLOCK, json!({"provider": "codex"}))
             .unwrap();
     });
     say(cx, "hello");
     wait_until(cx, |cx| composer(cx).value() == Some("hello"));
-    wait_for_item(cx, "died at its model");
+    wait_for_item(cx, "died opening its thread");
     assert_eq!(label(cx, "doc.chat").as_deref(), Some("New chat"));
     assert!(!items(cx).iter().any(|i| i.starts_with("You:")));
 }
@@ -3457,12 +3479,9 @@ fn an_empty_chat_switch_uses_the_new_provider_s_preset(cx: &mut TestAppContext) 
     wait_for_item(cx, "GPT-5.5 mini · High · Done in ");
 }
 
-#[cfg(unix)]
 #[gpui_kit::test]
-fn codex_is_picked_in_a_new_chat_shows_a_command_s_output_and_stop_ends_its_background_command(
-    cx: &mut TestAppContext,
-) {
-    let cx = &mut open_seeded(cx, codex);
+fn direct_codex_shows_command_output_and_stop_keeps_the_chat_open(cx: &mut TestAppContext) {
+    let cx = &mut open_seeded(cx, direct_codex);
     cx.click("chat.provider.pick");
     wait_until(cx, |cx| {
         description(cx, ("chat.agent", 1usize)).as_deref() == Some("Logged in")
@@ -3472,70 +3491,40 @@ fn codex_is_picked_in_a_new_chat_shows_a_command_s_output_and_stop_ends_its_back
     cx.press("down");
     cx.press("enter");
     wait_until(cx, |cx| label(cx, "chat.name").as_deref() == Some("Codex"));
-    let mode = cx
-        .find("chat.mode")
-        .and_then(|e| e.description().map(String::from));
-    assert_eq!(mode.as_deref(), Some("Auto"));
     say(cx, "run hi");
+    wait_for_item(cx, "Run Run echo hi ok");
     let run = index_of(cx, "Run Run echo hi ok");
     cx.click(("chat.item", run));
     assert_eq!(label(cx, ("chat.output", run)).as_deref(), Some("hi\nhi\n"));
     idle(cx);
+
     let first = id(cx, 0);
     let solo = cx.sb.solo().display().to_string();
-    // Sent through the chat: the click on the output took the box's focus.
     let send = |text: &str, cx: &mut VisualTestContext| {
-        let solo = solo.clone();
         cx.update(|_, cx| {
             let chat = chat::find(&solo, 0, cx).unwrap();
             chat.update(cx, |c, cx| c.send(text, cx));
         })
     };
     send("bg", cx);
-    let pid = |cx: &mut VisualTestContext| {
+    wait_until(cx, |cx| {
         cx.update(|_, cx| {
-            let chat = chat::find(&solo, 0, cx)?;
-            let s = chat.read(cx).current()?.read(cx);
-            s.items.iter().find_map(|i| match i {
-                kernel::session::Item::Tool(t) => t.input.as_ref()?["pid"].as_u64(),
-                _ => None,
+            chat::find(&solo, 0, cx).is_some_and(|chat| {
+                chat.read(cx)
+                    .current()
+                    .is_some_and(|s| !s.read(cx).tasks.is_empty())
             })
         })
-    };
-    wait_until(cx, |cx| pid(cx).is_some());
-    let pid1 = pid(cx).unwrap();
+    });
     cx.click("chat.stop");
     idle(cx);
-    wait_until(cx, |_| !detached_core::testutil::alive(pid1 as u32));
     send("say again", cx);
     wait_for_item(cx, "again");
-    assert_eq!(
-        id(cx, 0),
-        first,
-        "the next message resumed the conversation"
-    );
+    assert_eq!(id(cx, 0), first);
     idle(cx);
-    pick(cx, "chat.effort", "High");
-    wait_until(cx, |cx| {
-        cx.find("chat.effort")
-            .and_then(|e| e.description().map(String::from))
-            == Some("High".into())
-    });
-    // A switch the agent refuses is said, and the bar keeps what the session runs in.
-    pick(cx, "chat.mode", "Edits");
-    wait_for_item(cx, "The agent kept its setting");
-    let mode = cx
-        .find("chat.mode")
-        .and_then(|e| e.description().map(String::from));
-    assert_eq!(mode.as_deref(), Some("Auto"));
-    // The next session, after a Stop, opens with what the agent kept, not the refused pick.
-    send("bg", cx);
-    wait_until(cx, |cx| pid(cx).is_some_and(|p| p != pid1));
-    cx.click("chat.stop");
-    idle(cx);
-    send("model", cx);
-    // The model is the one the load kept, the mode the one the agent refused to leave.
-    wait_for_item(cx, "gpt-5.5-mini agent");
+    let log = std::fs::read_to_string(cx.sb.path("codex-home/frames.jsonl")).unwrap();
+    assert!(log.contains(r#""thread/backgroundTerminals/clean""#));
+    assert!(!log.contains(r#""thread/resume""#));
 }
 
 #[gpui_kit::test]

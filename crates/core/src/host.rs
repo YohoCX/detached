@@ -1,6 +1,8 @@
 //! The host's tools as an MCP server: `detached_read` and `detached_act`, a JSON-RPC message in and
 //! its answer out, whatever carries them.
 
+pub mod http;
+
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};

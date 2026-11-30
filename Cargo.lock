@@ -1592,8 +1592,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml 1.1.8+spec-1.1.0",
- "walkdir",
- "zstd",
 ]
 
 [[package]]
@@ -1657,7 +1655,9 @@ dependencies = [
  "thiserror 2.0.21",
  "toml 1.1.8+spec-1.1.0",
  "ureq",
+ "walkdir",
  "windows-sys 0.61.2",
+ "zstd",
 ]
 
 [[package]]

@@ -233,7 +233,7 @@ pub fn stop(cx: &mut App, s: &Entity<Session>) {
     }
     for s in all {
         s.update(cx, |s, cx| {
-            if session::caps(s.spec.provider).stop_task {
+            if s.can_stop_tasks() {
                 s.cancel();
                 cx.notify();
             } else {

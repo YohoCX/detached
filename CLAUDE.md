@@ -6,7 +6,7 @@ and Discard, a Fix's branch and worktree, an MR subject's ref under `refs/detach
 the chat's turn snapshots (private refs) and restores, and a file the person edits and saves in its tab:
 - `crates/core`: the backend (git, forge, accounts, search, settings, store, the agents' processes
   and PTYs in `proc`, defined processes in `processes`, plugins from a folder in `plugins`, the env store in `secrets`, the agent backend seam in `backend`, Claude's direct client in the private `claude`
-  with `fake_claude`, the scripted CLI the tests run, and trust), blocking
+  with `fake_claude`, Codex's direct client in the private `codex` with `fake_codex`, and trust), blocking
   Rust, no UI types.
 - `crates/acp`: the ACP client on `agent-client-protocol`, a blocking API whose async deps stay
   inside, and `fake_acp`, the scripted agent the tests run.
@@ -80,7 +80,7 @@ bundle's `LSHandlerRank`) make Detached their default app.
 - Core owns `settings.json`: `AppState::update` is its only writer, and the kernel's `Settings` is a
   read-only snapshot that a `blocking::run` reloads when core's revision moved. A module keeps its
   own top-level key, a block (`block`, `set_block`); keys a build does not know survive its saves.
-- Nothing above `core::backend` names a provider's protocol: `core::claude` is private and
+- Nothing above `core::backend` names a provider's protocol: `core::claude` and `core::codex` are private and
   `crates/acp` exports `backend()` alone, `crates/app` does not depend on `detached-acp`, and a source
   scan in `core::backend`'s tests fails on a protocol word in the kernel or the app.
 - Platform code goes in `core::os` or behind `cfg` in the one place that needs it.

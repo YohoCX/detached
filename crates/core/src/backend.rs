@@ -17,11 +17,12 @@ use crate::error::{Error, Result};
 use crate::skills::Skill;
 use crate::state::AppState;
 
-/// The backend a provider's manifest names.
+/// A provider's selectable backend.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Name {
     Acp,
     Direct,
+    Codex,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,6 +104,15 @@ pub fn tool_label(kind: &str) -> &str {
 /// Claude's backend: the user's own `claude`, one per session.
 pub fn direct() -> &'static dyn Backend {
     crate::claude::backend()
+}
+
+/// Codex's direct backend on the user's CLI.
+pub fn codex() -> &'static dyn Backend {
+    crate::codex::backend()
+}
+
+pub mod codex_isolation {
+    pub use crate::codex::isolation::{codex_home, isolate};
 }
 
 pub fn probe_dir() -> Result<tempfile::TempDir> {
@@ -189,6 +199,9 @@ pub trait Session: Send {
     /// Sends a prompt; its end comes as `Event::Ended`, after the turn's updates. An image the
     /// agent takes none of is refused.
     fn prompt(&self, prompt: &Prompt) -> Result<()>;
+    fn prompt_in_mode(&self, prompt: &Prompt, _mode: Mode) -> Result<()> {
+        self.prompt(prompt)
+    }
     /// Ends the running turn and its foreground command.
     fn cancel(&self);
     /// Switches the model, effort or mode; a model the agent does not offer is refused.

@@ -1,0 +1,450 @@
+//! Scripted Codex app-server for Detached's tests.
+
+use std::fs::{self, OpenOptions};
+use std::io::{self, BufRead, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+
+use detached_core::backend;
+use serde_json::{Value, json};
+
+fn main() {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("--version") => return println!("codex-cli 0.166.0"),
+        Some("login") => return println!("Logged in using ChatGPT"),
+        Some("--background") => {
+            let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
+            return;
+        }
+        _ => assert!(args.iter().any(|a| a == "app-server")),
+    }
+    let home = PathBuf::from(std::env::var_os("CODEX_HOME").expect("fake has its own home"));
+    let mut fake = Fake {
+        home,
+        args,
+        ..Fake::default()
+    };
+    for line in io::stdin().lock().lines().map_while(Result::ok) {
+        let Ok(frame) = serde_json::from_str(&line) else {
+            continue;
+        };
+        if !fake.home.as_os_str().is_empty() {
+            let mut log = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(fake.home.join("frames.jsonl"))
+                .unwrap();
+            writeln!(log, "{frame}").unwrap();
+        }
+        fake.frame(&frame);
+    }
+    fake.clean();
+}
+
+#[derive(Default)]
+struct Fake {
+    home: PathBuf,
+    args: Vec<String>,
+    id: String,
+    cwd: String,
+    model: String,
+    effort: String,
+    sandbox: String,
+    turns: Vec<Value>,
+    turn: String,
+    items: Vec<Value>,
+    task: Option<Child>,
+    server: Option<String>,
+    ephemeral: bool,
+    tokens: u64,
+}
+
+impl Fake {
+    fn frame(&mut self, f: &Value) {
+        let (id, p) = (&f["id"], &f["params"]);
+        let result = match f["method"].as_str() {
+            Some("initialize") => {
+                assert_eq!(p["capabilities"]["experimentalApi"], true);
+                json!({"userAgent": "fake-codex"})
+            }
+            Some("initialized") => return,
+            Some("config/read") => self.config(p),
+            Some("account/read") => json!({"account": {"type": "chatgpt", "planType": "pro"}}),
+            Some("account/rateLimits/read") => json!({"rateLimits": {
+                "limitId": "codex", "primary": {"usedPercent": 12, "windowDurationMins": 300, "resetsAt": 1800000000}
+            }}),
+            Some("model/list") => {
+                if p["cursor"] == "more" {
+                    json!({"data":[model("gpt-5.5", "GPT-5.5", false, &["low", "high", "xhigh"])]})
+                } else {
+                    json!({"data":[model("gpt-5.5-mini", "GPT-5.5 mini", true, &["low", "medium", "high"])],
+                           "nextCursor":"more"})
+                }
+            }
+            Some("thread/start" | "thread/resume") => self.open(p),
+            Some("thread/settings/update") => {
+                if self.home.join("ignore-setting").exists() {
+                    return;
+                }
+                if self.home.join("refuse-setting").exists() {
+                    return error(id, "setting refused");
+                }
+                self.configure(p);
+                json!({})
+            }
+            Some("thread/turns/list") => json!({"data": self.turns}),
+            Some("thread/archive") => {
+                let name = rollout(text(&p["threadId"]));
+                let archived = self.home.join("archived_sessions");
+                fs::create_dir_all(&archived).unwrap();
+                fs::rename(self.home.join("sessions").join(&name), archived.join(name)).unwrap();
+                json!({})
+            }
+            Some("turn/start") => {
+                self.configure(p);
+                self.prompt(id, &p["input"]);
+                return;
+            }
+            Some("turn/interrupt") => {
+                assert_eq!(p["turnId"], self.turn);
+                reply(id, json!({}));
+                self.end("interrupted", "");
+                return;
+            }
+            Some("thread/backgroundTerminals/list") => {
+                let mut tasks = vec![];
+                if let Some(task) = &self.task {
+                    tasks.push(json!({"itemId": "run", "processId": task.id().to_string(), "command": "fake background command"}));
+                }
+                json!({"data": tasks})
+            }
+            Some("thread/backgroundTerminals/terminate") => {
+                let terminated = self
+                    .task
+                    .as_ref()
+                    .is_some_and(|t| p["processId"] == t.id().to_string());
+                if terminated {
+                    self.clean();
+                }
+                json!({"terminated": terminated})
+            }
+            Some("thread/backgroundTerminals/clean") => {
+                self.clean();
+                json!({})
+            }
+            None => {
+                if id == "permission" {
+                    let decision = text(&f["result"]["decision"]);
+                    if decision != "cancel" {
+                        self.end("completed", decision);
+                    }
+                } else if id == "question" {
+                    let answer = text(&f["result"]["answers"]["color"]["answers"][0]);
+                    self.end("completed", answer);
+                }
+                return;
+            }
+            _ => return error(id, "unknown method"),
+        };
+        reply(id, result);
+    }
+
+    fn config(&self, p: &Value) -> Value {
+        let own = self.home.join("config.toml");
+        let project = Path::new(text(&p["cwd"])).join(".codex/config.toml");
+        let mut servers = serde_json::Map::new();
+        for file in [own, project] {
+            if let Ok(text) = fs::read_to_string(file)
+                && let Ok(config) = toml::from_str::<Value>(&text)
+                && let Some(names) = config["mcp_servers"].as_object()
+            {
+                servers.extend(names.clone());
+            }
+        }
+        json!({"config":{"model": "gpt-5.5-mini", "mcp_servers": servers}})
+    }
+
+    fn open(&mut self, p: &Value) -> Value {
+        if self.home.join("crash-start").exists() {
+            eprintln!("died opening its thread");
+            std::process::exit(9);
+        }
+        self.id = p["threadId"].as_str().map_or_else(new_id, String::from);
+        self.cwd = text(&p["cwd"]).into();
+        self.model = "gpt-5.5-mini".into();
+        self.effort = p["config"]["model_reasoning_effort"]
+            .as_str()
+            .unwrap_or("medium")
+            .into();
+        self.sandbox = text(&p["sandbox"]).into();
+        self.ephemeral = p["ephemeral"] == true;
+        self.configure(p);
+        self.server = p["config"]["mcp_servers"]
+            .as_object()
+            .and_then(|m| m.values().find_map(|v| v["url"].as_str().map(String::from)));
+        if p["threadId"].is_string() {
+            let path = self.home.join(format!("{}.json", self.id));
+            self.turns = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        }
+        json!({
+            "thread": {"id": self.id},
+            "model": self.model,
+            "reasoningEffort": self.effort,
+            "approvalPolicy": p["approvalPolicy"],
+            "approvalsReviewer": p["approvalsReviewer"],
+            "sandbox": {"type": match self.sandbox.as_str() {
+                "workspace-write" => "workspaceWrite",
+                "danger-full-access" => "dangerFullAccess",
+                _ => "readOnly",
+            }},
+            "activePermissionProfile": {"id": p["permissions"]},
+        })
+    }
+
+    fn configure(&mut self, p: &Value) {
+        if let Some(model) = p["model"].as_str() {
+            self.model = model.into();
+        }
+        if let Some(effort) = p["effort"].as_str() {
+            self.effort = effort.into();
+        }
+        if let Some(sandbox) = p["sandboxPolicy"]["type"].as_str() {
+            self.sandbox = sandbox.into();
+        }
+    }
+
+    fn prompt(&mut self, id: &Value, input: &Value) {
+        self.turn = format!("turn-{}", self.turns.len() + 1);
+        let run = format!("{}-run", self.turn);
+        self.items = vec![json!({"type": "userMessage", "id": "user", "content": input})];
+        self.notify(
+            "turn/started",
+            json!({"turn": {"id": self.turn, "status": "inProgress"}}),
+        );
+        reply(
+            id,
+            json!({"turn": {"id": self.turn, "status": "inProgress"}}),
+        );
+        match text(&input[0]["text"]) {
+            "stall" => {}
+            "run hi" => {
+                let mut tool = json!({
+                    "type":"commandExecution", "id":run, "status":"inProgress",
+                    "command":"echo hi", "cwd":self.cwd
+                });
+                self.notify("item/started", json!({"item": tool}));
+                for delta in ["hi", "\nhi\n"] {
+                    self.notify(
+                        "item/commandExecution/outputDelta",
+                        json!({"itemId": run, "delta": delta}),
+                    );
+                }
+                tool["status"] = json!("completed");
+                self.notify("item/completed", json!({"item": tool}));
+                tool["aggregatedOutput"] = json!("hi\nhi\n");
+                self.items.push(tool);
+                self.end("completed", "ok");
+            }
+            "bg" | "task" => {
+                self.clean();
+                let child = Command::new(std::env::current_exe().unwrap())
+                    .arg("--background")
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .unwrap();
+                let tool = json!({
+                    "type":"commandExecution", "id":run, "status":"completed",
+                    "command":"fake background command", "cwd":self.cwd,
+                    "processId":child.id().to_string(), "aggregatedOutput":"running"
+                });
+                self.task = Some(child);
+                self.notify("item/completed", json!({"item": tool}));
+                self.items.push(tool);
+                if input[0]["text"] == "task" {
+                    self.end("completed", "background");
+                }
+            }
+            "ask" => send(json!({
+                "id":"permission", "method":"item/commandExecution/requestApproval",
+                "params":{"threadId": self.id, "turnId":self.turn, "itemId":run, "command":"echo ask",
+                          "cwd":self.cwd, "availableDecisions":["accept","decline","cancel"]}
+            })),
+            "question" => send(json!({
+                "id":"question", "method":"item/tool/requestUserInput",
+                "params":{"threadId": self.id, "turnId":self.turn, "itemId":"ask",
+                    "questions":[{"id":"color", "question":"What color?", "header":"Color",
+                        "options":[{"label":"Blue", "description":"A color"}]}]}
+            })),
+            "model" | "You have new messages" => self.end(
+                "completed",
+                &format!("{} {} {}", self.model, self.effort, self.sandbox),
+            ),
+            "host" => {
+                self.host();
+                self.end("completed", "called host");
+            }
+            "crash" => {
+                self.clean();
+                eprintln!("died in its turn");
+                std::process::exit(9);
+            }
+            s => self.end("completed", s.strip_prefix("say ").unwrap_or(s)),
+        }
+    }
+
+    fn end(&mut self, status: &str, text: &str) {
+        if !text.is_empty() {
+            let item = json!({"type": "agentMessage", "id": "message", "text": text});
+            let at = text.char_indices().nth(2).map_or(text.len(), |(i, _)| i);
+            for delta in [&text[..at], &text[at..]] {
+                self.notify(
+                    "item/agentMessage/delta",
+                    json!({"itemId": "message", "delta": delta}),
+                );
+            }
+            self.notify("item/completed", json!({"item": item}));
+            self.items.push(item);
+        }
+        let turn =
+            json!({"id": self.turn, "status":status, "items":std::mem::take(&mut self.items)});
+        self.turns.push(turn.clone());
+        self.record();
+        self.tokens += 1;
+        self.notify(
+            "thread/tokenUsage/updated",
+            json!({"tokenUsage":{
+                "last":{"totalTokens": 16, "inputTokens": 12, "outputTokens": 4},
+                "total":{"inputTokens":self.tokens * 12,"outputTokens":self.tokens * 4},
+                "modelContextWindow":200
+            }}),
+        );
+        self.notify("turn/completed", json!({"turn": turn}));
+    }
+
+    fn notify(&self, method: &str, mut params: Value) {
+        params["threadId"] = json!(self.id);
+        params["turnId"] = json!(self.turn);
+        send(json!({"method": method, "params": params}));
+    }
+
+    fn clean(&mut self) {
+        if let Some(mut child) = self.task.take() {
+            let _ = child.kill();
+            child.wait().unwrap();
+        }
+    }
+
+    fn record(&self) {
+        if self.ephemeral {
+            return;
+        }
+        let dir = self.home.join("sessions");
+        fs::create_dir_all(&dir).unwrap();
+        let mut file = fs::File::create(dir.join(rollout(&self.id))).unwrap();
+        let meta = json!({"type":"session_meta", "payload":{"id":self.id, "cwd":self.cwd}});
+        writeln!(file, "{meta}").unwrap();
+        for turn in &self.turns {
+            for item in turn["items"].as_array().unwrap() {
+                let event = match item["type"].as_str() {
+                    Some("userMessage") => json!({"type":"event_msg", "payload":{
+                        "type":"user_message", "message":item["content"][0]["text"]
+                    }}),
+                    Some("agentMessage") => json!({"type":"response_item", "payload":{
+                        "type":"message", "role":"assistant", "content":[{"text":item["text"]}]
+                    }}),
+                    _ => continue,
+                };
+                writeln!(file, "{event}").unwrap();
+            }
+        }
+        let turns = serde_json::to_vec(&self.turns).unwrap();
+        fs::write(self.home.join(format!("{}.json", self.id)), turns).unwrap();
+    }
+
+    fn host(&self) {
+        let url = self.server.as_ref().expect("host tools configured");
+        let secret = url.rsplit('/').next().unwrap();
+        assert!(!self.args.iter().any(|a| a.contains(secret)));
+        let post = |session: Option<&str>, method, params| {
+            let mut request = ureq::post(url);
+            if let Some(session) = session {
+                request = request.header("Mcp-Session-Id", session);
+            }
+            request
+                .send_json(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}))
+                .unwrap()
+        };
+        let mut first = post(None, "initialize", json!({"protocolVersion":"2025-03-26"}));
+        let _ = first
+            .body_mut()
+            .as_reader()
+            .read_to_end(&mut vec![])
+            .unwrap();
+        let session = first
+            .headers()
+            .get("Mcp-Session-Id")
+            .unwrap()
+            .to_str()
+            .unwrap();
+        let body: Value = post(
+            Some(session),
+            "tools/call",
+            json!({
+                "name":"detached_act", "arguments":{"action":"done", "args":{"nothing_found":true}}
+            }),
+        )
+        .body_mut()
+        .read_json()
+        .unwrap();
+        assert_ne!(body["result"]["isError"], true);
+    }
+}
+
+fn new_id() -> String {
+    let id = backend::random();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &id[..8],
+        &id[8..12],
+        &id[12..16],
+        &id[16..20],
+        &id[20..32]
+    )
+}
+
+fn rollout(id: &str) -> String {
+    format!("rollout-2026-11-27T00-00-00-{id}.jsonl")
+}
+
+fn model(id: &str, label: &str, default: bool, efforts: &[&str]) -> Value {
+    let efforts: Vec<_> = efforts
+        .iter()
+        .map(|e| json!({"reasoningEffort": e}))
+        .collect();
+    json!({
+        "id":id, "model":id, "displayName":label, "isDefault":default,
+        "supportedReasoningEfforts":efforts, "defaultReasoningEffort":"low",
+        "inputModalities":["text","image"]
+    })
+}
+
+fn text(v: &Value) -> &str {
+    v.as_str().unwrap_or_default()
+}
+
+fn reply(id: &Value, result: Value) {
+    send(json!({"id":id, "result":result}));
+}
+
+fn error(id: &Value, message: &str) {
+    send(json!({"id":id, "error":{"code":-32602, "message":message}}));
+}
+
+fn send(value: Value) {
+    let mut out = io::stdout().lock();
+    writeln!(out, "{value}").unwrap();
+    out.flush().unwrap();
+}

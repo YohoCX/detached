@@ -6,6 +6,7 @@ pub mod backend;
 pub mod chat_index;
 pub mod chat_settings;
 mod claude;
+mod codex;
 pub mod council;
 pub mod crash;
 pub mod docs;

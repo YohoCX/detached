@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use detached_core::adapters::Provider;
+use detached_core::adapters::{self, Provider};
 use detached_core::api;
 use detached_core::backend::{
     self, Account, Backend, Cause, Chip, Config, ContextPart, Event, Events, Exit, Failure, Limit,
@@ -210,6 +210,7 @@ pub struct Session {
     trust: String,
     /// The trust paths its backend keeps from loading mid-turn.
     blocks: &'static [&'static str],
+    backend: &'static dyn Backend,
     /// "Always allow" answers, kept by the host: the asks' keys.
     rules: Vec<String>,
     /// When the running turn began, and each repo's tree then.
@@ -412,6 +413,7 @@ fn crashed(x: &Exit) -> String {
 }
 
 struct Started {
+    backend: &'static dyn Backend,
     session: Box<dyn backend::Session>,
     trust: String,
     trusted: bool,
@@ -516,8 +518,10 @@ impl Session {
 
     fn new(spec: Spec, id: Option<String>, who: Identity, seat: Option<Seat>) -> Self {
         let (changed, changes) = mpsc::unbounded();
+        let backend = backend(adapters::Config::default().backend(spec.provider));
         Self {
-            blocks: backend(spec.provider).caps().blocks,
+            blocks: backend.caps().blocks,
+            backend,
             spec,
             who,
             seat,
@@ -640,6 +644,8 @@ impl Session {
                 return self.close(End::Failed(why), cx);
             }
         };
+        self.backend = s.backend;
+        self.blocks = s.backend.caps().blocks;
         (self.open, self.trust, self.spec.trusted) = (Some(s.session), s.trust, s.trusted);
         // Its `Opened` may come before this or after.
         if self.version.is_some() {
@@ -684,7 +690,7 @@ impl Session {
 
     /// Whether the plan's limits are known, or will not be.
     pub fn limits_settled(&self) -> bool {
-        let has = backend(self.spec.provider).caps().limits;
+        let has = self.backend.caps().limits;
         self.limits.is_some() || self.lacks.contains(&Piece::Limits) || !has
     }
 
@@ -861,7 +867,11 @@ impl Session {
         let Some(o) = self.open.as_ref().filter(|_| self.state == State::Running) else {
             return;
         };
-        let sent = o.prompt(&prompt);
+        let sent = if self.woken {
+            o.prompt_in_mode(&prompt, Mode::Ask)
+        } else {
+            o.prompt(&prompt)
+        };
         if sent.is_ok() && self.cancelled {
             o.cancel();
         }
@@ -1053,6 +1063,10 @@ impl Session {
             Setting::Effort(_) => {}
         }
         Ok(())
+    }
+
+    pub(crate) fn can_stop_tasks(&self) -> bool {
+        self.backend.caps().stop_task
     }
 
     pub fn stop_task(&self, id: &str) {
@@ -1577,12 +1591,13 @@ fn start(
     let trusted = spec.trusted;
     // Skills never stop a session: a bad item is listed with its error, and the CLI reads its own.
     spec.skills = Skills::load(core, Some(&spec.repo)).map_or_else(|_| vec![], |s| s.all);
-    let b = backend(spec.provider);
+    let backend = backend_for(core, spec.provider);
     let session = match past {
-        Some(id) => b.resume(core, &spec, id, events)?,
-        None => b.open(core, &spec, events)?,
+        Some(id) => backend.resume(core, &spec, id, events)?,
+        None => backend.open(core, &spec, events)?,
     };
     Ok(Started {
+        backend,
         session,
         trust: project.fingerprint,
         trusted,
@@ -1606,7 +1621,7 @@ pub fn past(spec: Spec, cx: &App) -> Task<Result<Vec<backend::Past>>> {
 
 fn listed(core: &AppState, spec: &Spec) -> Result<Vec<backend::Past>> {
     chat_index::retry_pending(core);
-    let mut all = backend(spec.provider).past(core, spec)?;
+    let mut all = backend_for(core, spec.provider).past(core, spec)?;
     for p in &mut all {
         p.cwd = Some(spec.repo.clone());
     }
@@ -1659,7 +1674,8 @@ pub fn archive_past(
             let core = crate::core(cx).clone();
             let folders = folders.clone();
             move || {
-                let mut history = backend(provider).archive_past(&core, provider, &folders);
+                let mut history =
+                    backend_for(&core, provider).archive_past(&core, provider, &folders);
                 apply_index(&core, provider, &mut history.chats);
                 history.chats.retain(|p| !p.owned || p.archived());
                 Ok(history)
@@ -1679,7 +1695,9 @@ pub fn transcript<T: Send + 'static>(
     let core = crate::core(cx).clone();
     blocking::run(cx, move || {
         let spec = Spec::new(provider, &repo, backend::Kind::Chat);
-        backend(provider).transcript(&core, &spec, &id).map(map)
+        backend_for(&core, provider)
+            .transcript(&core, &spec, &id)
+            .map(map)
     })
 }
 
@@ -1709,7 +1727,7 @@ pub fn delete(spec: Spec, id: String, cx: &App) -> Task<Result<()>> {
                 "Only chats created by Detached can be deleted.".into(),
             ));
         }
-        backend(spec.provider).delete(&core, &spec, &id)?;
+        backend_for(&core, spec.provider).delete(&core, &spec, &id)?;
         chat_index::deleted(&core, &id, provider)
     });
     cx.spawn(async move |cx| {
@@ -1719,16 +1737,19 @@ pub fn delete(spec: Spec, id: String, cx: &App) -> Task<Result<()>> {
     })
 }
 
-/// What the provider's backend has.
-pub fn caps(p: &Provider) -> backend::Caps {
-    backend(p).caps()
+fn backend_for(core: &AppState, provider: &Provider) -> &'static dyn Backend {
+    let config: adapters::Config = core
+        .get_settings()
+        .block(adapters::BLOCK)
+        .unwrap_or_default();
+    backend(config.backend(provider))
 }
 
-/// The backend the provider's manifest names.
-fn backend(p: &Provider) -> &'static dyn Backend {
-    match p.backend() {
+fn backend(name: backend::Name) -> &'static dyn Backend {
+    match name {
         backend::Name::Acp => detached_acp::backend(),
         backend::Name::Direct => backend::direct(),
+        backend::Name::Codex => backend::codex(),
     }
 }
 

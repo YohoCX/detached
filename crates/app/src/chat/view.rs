@@ -3204,7 +3204,9 @@ fn provider_rows(cx: &App) -> Vec<(&'static Provider, &'static str, bool)> {
                 _ if !config.shows(p) => ("Off", false),
                 _ if !a.loaded() => ("Checking…", false),
                 None => ("CLI not found", false),
-                _ if p.has_adapter() && r.installed.current.is_none() => ("No adapter", false),
+                _ if config.adapter(p).is_some() && r.installed.current.is_none() => {
+                    ("No adapter", false)
+                }
                 Some(LoginStatus::LoggedOut) => ("Not logged in", false),
                 Some(LoginStatus::LoggedIn) => ("Logged in", true),
                 Some(LoginStatus::Unknown) => ("Login status unknown", true),

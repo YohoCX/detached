@@ -1150,12 +1150,9 @@ pub(crate) fn said_from(s: &Entity<Session>, from: usize, cx: &App) -> String {
     text.collect()
 }
 
-/// `boot` with Codex's sessions in a Codex home.
-#[cfg(unix)]
-fn boot_codex(cx: &mut TestAppContext) -> Fixture {
-    let fake = detached_acp::testutil::fake();
+pub(crate) fn boot_codex(cx: &mut TestAppContext) -> Fixture {
+    let fake = detached_core::testutil::codex::fake();
     boot_on(cx, &fake, &[], &CODEX, |core| {
-        install(core, "1.0.0");
         let home = core.data_dir.join("codex-home");
         std::fs::create_dir_all(&home).unwrap();
         let mut env = core.env.write().unwrap();
@@ -1165,45 +1162,29 @@ fn boot_codex(cx: &mut TestAppContext) -> Fixture {
     })
 }
 
-/// Codex's cancel spares a background command: ending the session ends it, and the chat goes on in
-/// a resume that lists among the past sessions.
-#[cfg(unix)]
 #[gpui::test]
-fn a_codex_session_ended_after_a_cancel_ends_its_background_command(cx: &mut TestAppContext) {
+fn stop_keeps_a_direct_codex_chat_open_and_clears_its_background_tasks(cx: &mut TestAppContext) {
     let f = boot_codex(cx);
     let mut spec = f.spec(Kind::Chat);
-    spec.mode = detached_core::backend::Mode::Auto.as_str().into();
+    spec.mode = Mode::Auto.as_str().into();
     let s = open_spec(spec.clone(), None, cx);
-    assert_eq!(
-        s.read_with(cx, |s, _| s.option("mode").map(String::from))
-            .unwrap(),
-        "auto"
-    );
+    let id = s.read_with(cx, |s, _| s.id.clone().unwrap());
     s.update(cx, |s, cx| s.prompt("bg".into(), cx));
-    let pid = |cx: &App| {
-        s.read(cx).items.iter().find_map(|i| match i {
-            Item::Tool(t) => t.input.as_ref()?["pid"].as_u64(),
-            _ => None,
-        })
-    };
-    wait_until(cx, |cx| pid(cx).is_some());
-    let pid = cx.read(pid).unwrap();
-    s.update(cx, |s, cx| s.cancel_and_end(cx));
-    wait_until(cx, |cx| matches!(s.read(cx).state, State::Ended(_)));
-    let start = std::time::Instant::now();
-    while detached_core::testutil::alive(pid as u32) {
-        assert!(start.elapsed() < START, "the background command runs on");
-        cx.run_until_parked();
-    }
-    let id = s.read_with(cx, |s, _| s.id.clone());
-    let again = open_spec(spec.clone(), id.clone(), cx);
-    assert_eq!(turn(&again, "say on", cx), "on");
+    wait_until(cx, |cx| s.read(cx).tasks.len() == 1);
+    cx.update(|cx| crate::inbox::stop(cx, &s));
+    wait_until(cx, |cx| s.read(cx).state == State::Idle);
+    s.read_with(cx, |s, _| {
+        assert!(s.tasks.is_empty());
+        assert!(s.can_stop_tasks());
+        assert_eq!(s.option("mode"), Some("auto"));
+    });
+    assert_eq!(turn(&s, "say on", cx), "on");
     let past = listed(&f.core, &spec).unwrap();
-    assert_eq!(
-        past.iter().map(|p| &p.id).collect::<Vec<_>>(),
-        [&id.unwrap()]
-    );
+    assert_eq!(past[0].id, id);
     assert_eq!(past[0].provider, "codex");
+    let log = std::fs::read_to_string(f.core.data_dir.join("codex-home/frames.jsonl")).unwrap();
+    assert_eq!(log.matches(r#""thread/start""#).count(), 1);
+    assert!(!log.contains(r#""thread/resume""#));
 }
 
 /// A link in Codex's layer stops Codex there, and Claude, which never reads it, runs.

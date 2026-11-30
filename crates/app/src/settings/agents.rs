@@ -1,7 +1,7 @@
 //! The Agents page: each provider's own CLI, found, checked and logged in from a terminal tab, and an
 //! ACP provider's adapter, installed from the catalog, updated and rolled back.
 
-use detached_core::adapters::{self, Cli, Config, CouncilStart, LoginStatus, PROVIDERS};
+use detached_core::adapters::{self, CODEX, Cli, Config, CouncilStart, LoginStatus, PROVIDERS};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::InputState;
 use gpui_kit::{
@@ -71,12 +71,14 @@ impl Page {
         i: usize,
         r: &Row,
         a: &Agents,
-        on: bool,
+        config: &Config,
         switch: AnyElement,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let t = theme(cx);
         let (p, id) = (r.provider, r.provider.id);
+        let on = config.shows(p);
+        let has_adapter = config.adapter(p).is_some();
         let el = |what: &str| SharedString::from(format!("agents.{id}.{what}"));
         let offer = a
             .offer(id)
@@ -134,7 +136,7 @@ impl Page {
                 act(move |a, cx| a.rollback(id, cx)),
             ));
         }
-        let verdict = r.verdict(a.catalog.as_ref());
+        let verdict = r.verdict(config, a.catalog.as_ref());
         let c = p.cli;
         let (cli, said) = match r.cli.as_ref().map(|c| (&c.path, &c.version)) {
             None if !on => (
@@ -152,11 +154,7 @@ impl Page {
                     (s.clone(), s)
                 }
                 Some(Cli::Blocked) => {
-                    let of = if p.has_adapter() {
-                        " for this adapter"
-                    } else {
-                        ""
-                    };
+                    let of = if has_adapter { " for this adapter" } else { "" };
                     let s = format!(
                         "{c} {v} is blocked{of}: update {c}. The chat warns; isolated councils refuse it."
                     );
@@ -257,7 +255,7 @@ impl Page {
                 Agents::global(cx).update(cx, |a, cx| a.set_cli(id, path, cx));
             }));
         let mut rows = vec![];
-        if p.has_adapter() {
+        if has_adapter {
             rows.push(adapter_row);
         }
         rows.extend([cli_row, path_row]);
@@ -301,8 +299,19 @@ impl Render for Page {
             .collect();
         let a = agents.read(cx);
         for ((i, r), switch) in a.rows.iter().enumerate().zip(switches) {
-            let on = config.shows(r.provider);
-            page = page.child(self.provider(i, r, a, on, switch, cx));
+            if r.provider.id == CODEX.id {
+                let fallback = item("Codex backend", None, cx).child(ui::segmented(
+                    "agents.codex.backend",
+                    &[(false, "Direct"), (true, "codex-acp")],
+                    config.codex_acp,
+                    |enabled, _, cx| {
+                        Agents::global(cx).update(cx, |a, cx| a.set_codex_acp(enabled, cx));
+                    },
+                    cx,
+                ));
+                page = page.child(fallback);
+            }
+            page = page.child(self.provider(i, r, a, &config, switch, cx));
         }
         let options = [
             (CouncilStart::Ask, "Ask"),

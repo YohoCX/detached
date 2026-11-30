@@ -41,6 +41,8 @@ ring = "0.17"
 minisign-verify = "0.3"
 semver = { version = "1", features = ["serde"] }
 toml = { version = "1.1", default-features = false, features = ["std", "parse", "display", "serde"] }
+walkdir = "2.5"
+zstd = "0.13"
 # Signs the test feed in `update::testutil`.
 minisign = { version = "0.10", optional = true }
 
