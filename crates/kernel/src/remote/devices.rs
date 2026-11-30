@@ -194,6 +194,16 @@ pub fn local(cx: &mut App, command: Command) -> Task<Result<Reply>> {
     execute(cx, None, command)
 }
 
+pub fn pending_invite(cx: &App, code: &str) -> Result<Option<Knock>> {
+    let now = cx.background_executor().now();
+    let invite = cx
+        .try_global::<Authority>()
+        .and_then(|state| state.invites.get(code))
+        .filter(|invite| invite.deadline > now)
+        .ok_or_else(|| Error::Other("Invitation expired or was already resolved".into()))?;
+    Ok(invite.knock.as_ref().map(|(knock, _)| knock.clone()))
+}
+
 pub(crate) fn execute(cx: &mut App, peer: Option<String>, command: Command) -> Task<Result<Reply>> {
     let serial = serial(cx);
     let (send, receive) = oneshot::channel();
@@ -397,6 +407,37 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
+
+    #[gpui::test]
+    fn a_local_invitation_only_shows_its_own_knock(cx: &mut TestAppContext) {
+        let _host = crate::boot(cx);
+        let foreground = cx.foreground_executor();
+        let run = |command| foreground.block_test(cx.update(|cx| local(cx, command))).unwrap();
+        let invite = || match run(Command::Invite) {
+            Reply::Invite(invite) => invite.code,
+            _ => panic!("expected an invitation"),
+        };
+        run(Command::SetEnabled(true));
+        let first = invite();
+        let second = invite();
+        let pending = |code: &str| cx.read(|cx| pending_invite(cx, code));
+        assert_eq!(pending(&first).unwrap(), None);
+        let (device, resolution) = foreground
+            .block_test(cx.update(|cx| {
+                let second = second.clone();
+                cx.spawn(async move |cx| {
+                    knock(cx, "laptop-key".into(), second, "Laptop".into()).await
+                })
+            }))
+            .unwrap();
+        assert_eq!(pending(&first).unwrap(), None);
+        assert_eq!(pending(&second).unwrap(), Some(device.clone()));
+        run(Command::Deny { knock: device.id });
+        assert!(foreground.block_test(resolution).unwrap().is_err());
+        assert!(pending(&second).is_err());
+        cx.executor().advance_clock(LIFETIME);
+        assert!(pending(&first).is_err());
+    }
 
     #[gpui::test]
     fn a_failed_device_save_keeps_the_authority_unchanged(cx: &mut TestAppContext) {

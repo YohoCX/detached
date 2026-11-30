@@ -15,6 +15,7 @@ The host authorizes connections and manages paired devices.
 - `Remote::devices()` — returns the host's last published device roster and pending knocks.
 - `Remote::manage(command, cx)` — sends a device command from a paired client with a live subscription.
 - `devices::local(cx, command)` — runs the same commands on the trusted host path, including recovery with zero clients.
+- `devices::pending_invite(cx, code)` — finds the knock for a live invitation or reports that the invitation has expired or been resolved.
 - `devices::snapshot(cx)` and `devices::observe(cx, changed)` — read and watch the host authority for local settings and relay synchronization.
 - `remote::knock(pipe, code, name, cx)` — submits an invitation on a pipe to the authenticated host. `Pairing::wait()` returns the decision.
 - `Remote::last_seen()` — returns the client's monotonic time of the last accepted frame.
@@ -49,6 +50,11 @@ The host authorizes connections and manages paired devices.
    then publishes the roster to the subscribed clients. Revocation and remote off invalidate the
    affected subscriptions, queries and PTY attachments immediately. On revocation the client drops
    its workspace, settings, Activity and resource projections.
+10. On a Unix host, `detached-cli devices`, `revoke <name or endpoint>`, `remote on`, and `pair`
+    use the running host's owner socket in the data directory. The socket checks the peer's UID
+    against the host process's effective UID. `pair` prints the authority's invitation code,
+    waits for its knock, and asks the owner to compare the endpoint and approve it in the terminal.
+    Approval and denial use the exact knock ID.
 
 ## Gotchas
 
@@ -64,6 +70,8 @@ The host authorizes connections and manages paired devices.
   Turning remote off cancels invitations. Revocation cancels invitations issued by that device.
 - A formerly revoked device needs a fresh invitation and approval. Authorization remains on the
   host even when a relay continues opening pipes for a revoked endpoint.
+- TTY recovery uses the host's `DETACHED_CONFIG_DIR` and `DETACHED_DATA_DIR` settings for socket
+  discovery. `q` and `env run` still require a registered Detached terminal tab.
 
 ## Tests
 
@@ -71,6 +79,9 @@ The host authorizes connections and manages paired devices.
 frames, status removal, boot changes, silent links, version mismatch and a stalled reader.
 Authenticated loopback covers unknown endpoints, a paired endpoint presenting another device's ticket,
 invite replay, expiry, denial, roster broadcasts, durable state and disconnect on revoke or off.
-`crates/kernel/src/remote/devices.rs` covers a failed atomic save and retry.
+`crates/kernel/src/remote/devices.rs` covers a failed atomic save and retry, and checks that a knock
+is visible only under its own invitation code. `crates/core/src/owner.rs` checks owner UID
+authorization and tab scoping. `crates/app/tests/cli.rs` pairs and revokes a replacement device
+through a local PTY and loopback connection with a windowless host.
 `crates/kernel/src/calls.rs` drops a write acknowledgment, reconnects, then cancels the original
 host operation once.

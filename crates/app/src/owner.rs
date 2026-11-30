@@ -1,6 +1,4 @@
-//! The owner socket's end in the app: `detached-cli` in a terminal tab reads with the owner's view
-//! and asks for `env run`, once per tab; a second `detached` hands it files to open or asks it to
-//! show its window on the launcher's display.
+//! Routes owner socket requests to tab reads and env prompts, window handoff, and device recovery.
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
@@ -10,6 +8,8 @@ use std::sync::Arc;
 use std::sync::mpsc as reply;
 
 use detached_core::error::{Error, Result};
+#[cfg(unix)]
+use detached_core::owner::Recovery;
 use detached_core::owner::{self, Ask, Bound, DisplayEnv, Server, Tabs};
 use detached_core::secrets;
 use futures::channel::mpsc;
@@ -18,6 +18,8 @@ use futures::{FutureExt, StreamExt};
 use gpui_kit::{App, Global, GraphicalEnvironment, PromptLevel, Task, Window, WindowingRequest};
 use kernel::activity::Activity;
 use kernel::blocking;
+#[cfg(unix)]
+use kernel::remote::devices;
 use serde_json::Value;
 
 #[derive(Clone)]
@@ -89,6 +91,8 @@ fn setup(
                     let shown = show(display, cx);
                     cx.spawn(async move |_| shown.await.map(|()| Value::Null))
                 }
+                #[cfg(unix)]
+                (_, Ask::Recovery(request)) => recover(request, cx),
                 (None, Ask::Env(_)) => Task::ready(Err(Error::Other(owner::REFUSED.into()))),
             });
             cx.spawn(async move |_| send.send(answer.await).ok())
@@ -97,6 +101,28 @@ fn setup(
     })
     .detach();
     (tabs, handle)
+}
+
+#[cfg(unix)]
+fn recover(request: Recovery, cx: &mut App) -> Task<Result<Value>> {
+    use devices::Command;
+
+    let command = match request {
+        Recovery::Devices => Command::List,
+        Recovery::Invite => Command::Invite,
+        Recovery::Pending { code } => {
+            return Task::ready(
+                devices::pending_invite(cx, &code)
+                    .and_then(|knock| Ok(serde_json::to_value(knock)?)),
+            );
+        }
+        Recovery::Approve { knock } => Command::Approve { knock },
+        Recovery::Deny { knock } => Command::Deny { knock },
+        Recovery::Revoke { endpoint } => Command::Revoke { endpoint },
+        Recovery::RemoteOn => Command::SetEnabled(true),
+    };
+    let task = devices::local(cx, command);
+    cx.spawn(async move |_| Ok(serde_json::to_value(task.await?)?))
 }
 
 /// Serves an already-bound owner socket; `query` answers `detached-cli q`.

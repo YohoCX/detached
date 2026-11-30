@@ -143,6 +143,118 @@ fn version_runs_without_a_socket() {
     );
 }
 
+#[cfg(unix)]
+#[gpui_kit::test]
+fn host_tty_recovers_remote_access_without_paired_clients(cx: &mut TestAppContext) {
+    use std::io::{Read, Write};
+    use std::time::{Duration, Instant};
+
+    use detached_core::git::testutil::Sandbox;
+    use detached_core::proc::pty::{self, CommandBuilder, PtySize};
+    use kernel::calls::{self, Pipe};
+    use kernel::remote::{self, devices};
+
+    #[track_caller]
+    fn wait_for_tty(cx: &TestAppContext, mut ready: impl FnMut() -> bool) {
+        let deadline = Instant::now() + detached_core::testutil::scaled(Duration::from_secs(30));
+        while !ready() {
+            assert!(Instant::now() < deadline, "timed out waiting for detached-cli");
+            cx.foreground_executor()
+                .block_test(cx.executor().timer(Duration::from_millis(10)));
+        }
+    }
+
+    let Sandbox { dir, state } = Sandbox::new();
+    let dirs = [
+        ("DETACHED_CONFIG_DIR", state.config_dir.clone()),
+        ("DETACHED_DATA_DIR", state.data_dir.clone()),
+        ("DETACHED_CACHE_DIR", state.cache_dir.clone()),
+    ];
+    let bound = detached_core::owner::bind(&detached_core::owner::socket(&state.data_dir)).unwrap();
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        kernel::init(Arc::new(state), cx);
+        owner::attach(bound, |_, _| Task::ready(Ok(json!(null))), cx).unwrap();
+    });
+    let run = |args: &[&str]| {
+        let mut command = Command::new(CLI);
+        command.args(args).env_remove(SOCKET_VAR).envs(dirs.clone());
+        let run = std::thread::spawn(move || command.output().unwrap());
+        wait_for_tty(cx, || run.is_finished());
+        let out = run.join().unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let listed = run(&["devices"]);
+    assert!(listed.contains("Remote access is off.") && listed.contains("No paired devices."));
+    assert!(run(&["remote", "on"]).contains("Remote access is on."));
+
+    let mut command = CommandBuilder::new(CLI);
+    command.arg("pair");
+    command.env_remove(SOCKET_VAR);
+    for (key, dir) in &dirs {
+        command.env(key, dir);
+    }
+    let pty::Spawned {
+        pty,
+        mut reader,
+        mut writer,
+        mut child,
+    } = pty::spawn(command, PtySize::default()).unwrap();
+    let (send, read) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut buf = [0; 1024];
+        while let Ok(n @ 1..) = reader.read(&mut buf) {
+            if send.send(buf[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut text = Vec::new();
+    let saw = |text: &mut Vec<u8>, needle: &str| {
+        text.extend(read.try_iter().flatten());
+        String::from_utf8_lossy(text).contains(needle)
+    };
+    wait_for_tty(cx, || saw(&mut text, "Waiting for a device to knock"));
+    let transcript = String::from_utf8_lossy(&text);
+    let code = transcript
+        .lines()
+        .find_map(|line| line.strip_prefix("Invitation: "))
+        .unwrap()
+        .to_owned();
+    let (client, host) = Pipe::pair();
+    let pairing = cx.update(|cx| {
+        calls::serve(cx, host, "replacement-endpoint".into()).detach();
+        cx.spawn(async move |cx| remote::knock(client, code, "Replacement laptop".into(), cx).await)
+    });
+    let pairing = cx.foreground_executor().block_test(pairing).unwrap();
+    wait_for_tty(cx, || saw(&mut text, "Approve this device? [y/N]:"));
+    assert!(saw(&mut text, "replacement-endpoint"));
+    assert!(cx.read(|cx| devices::snapshot(cx).unwrap().paired.is_empty()));
+    writer.write_all(b"y\n").unwrap();
+    wait_for_tty(cx, || saw(&mut text, "Paired \"Replacement laptop\"."));
+    let mut status = None;
+    wait_for_tty(cx, || {
+        status = child.try_wait().unwrap();
+        status.is_some()
+    });
+    assert!(status.unwrap().success());
+    drop(pty);
+    reader.join().unwrap();
+    cx.foreground_executor()
+        .block_test(pairing.wait())
+        .unwrap();
+    assert!(run(&["devices"]).contains("Replacement laptop"));
+    assert!(run(&["revoke", "Replacement laptop"]).contains("Revoked"));
+    assert!(run(&["devices"]).contains("No paired devices."));
+    assert!(cx.read(|cx| cx.windows().is_empty()));
+    assert!(dir.path().join("data/remote-devices.json").is_file());
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn the_appimage_cli_link_runs_the_bundled_cli() {
