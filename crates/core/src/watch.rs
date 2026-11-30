@@ -26,6 +26,7 @@ const CAP: usize = if cfg!(test) { 50 } else { 10_000 };
 pub struct Batch {
     pub repos: BTreeSet<String>,
     pub refs: BTreeSet<String>,
+    pub errors: BTreeSet<String>,
 }
 
 pub struct Watcher(Arc<Inner>);
@@ -33,6 +34,7 @@ pub struct Watcher(Arc<Inner>);
 struct Inner {
     notify: Mutex<RecommendedWatcher>,
     state: Mutex<State>,
+    events: mpsc::Sender<notify::Result<Event>>,
     /// Held through a `set` or a walk, so they never interleave.
     setup: Mutex<()>,
 }
@@ -74,11 +76,13 @@ impl Watcher {
     /// Starts watching nothing; `on_batch` runs on the watcher's thread.
     pub fn new(on_batch: impl Fn(Batch) + Send + 'static) -> Result<Watcher> {
         let (tx, rx) = mpsc::channel();
+        let events = tx.clone();
         let notify = notify::recommended_watcher(move |e| _ = tx.send(e))
             .map_err(|e| Error::Other(e.to_string()))?;
         let inner = Arc::new(Inner {
             notify: Mutex::new(notify),
             state: Mutex::default(),
+            events,
             setup: Mutex::default(),
         });
         let weak = Arc::downgrade(&inner);
@@ -148,8 +152,24 @@ impl Inner {
         for p in old.iter().filter(|(p, m)| new.get(*p) != Some(m)) {
             _ = paths.remove(p.0);
         }
-        new.retain(|p, m| old.get(p) == Some(m) || paths.add(p, *m).is_ok());
-        _ = paths.commit();
+        new.retain(|p, m| {
+            if old.get(p) == Some(m) {
+                return true;
+            }
+            match paths.add(p, *m) {
+                Ok(()) => true,
+                Err(mut e) => {
+                    if e.paths.is_empty() {
+                        e.paths.push(p.clone());
+                    }
+                    let _ = self.events.send(Err(e));
+                    false
+                }
+            }
+        });
+        if let Err(e) = paths.commit() {
+            let _ = self.events.send(Err(e));
+        }
         new
     }
 
@@ -180,7 +200,14 @@ impl Inner {
         let mut b = Batch::default();
         let mut s = self.state.lock().unwrap();
         let mut again = false;
-        for e in events.into_iter().flatten() {
+        for event in events {
+            let e = match event {
+                Ok(e) => e,
+                Err(e) => {
+                    b.errors.insert(e.to_string());
+                    continue;
+                }
+            };
             if e.need_rescan() {
                 let all = [PathBuf::new()];
                 let paths = if e.paths.is_empty() {
@@ -409,7 +436,7 @@ fn run(rx: Receiver<notify::Result<Event>>, inner: Weak<Inner>, on_batch: impl F
         };
         let batch = inner.mark(events);
         drop(inner);
-        if !batch.repos.is_empty() {
+        if !batch.repos.is_empty() || !batch.errors.is_empty() {
             on_batch(batch);
         }
     }
@@ -428,6 +455,21 @@ mod tests {
     use super::*;
     use crate::git::discovery::discover;
     use crate::git::testutil::Sandbox;
+
+    #[test]
+    fn a_refused_path_is_reported_without_a_file_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing");
+        let (tx, rx) = mpsc::channel();
+        let watcher = Watcher::new(move |batch| _ = tx.send(batch)).unwrap();
+        let wanted = [(path, RecursiveMode::NonRecursive)].into();
+        assert!(watcher.0.apply(&Watches::new(), wanted).is_empty());
+        let batch = rx
+            .recv_timeout(crate::testutil::scaled(Duration::from_secs(10)))
+            .unwrap();
+        assert!(batch.repos.is_empty());
+        assert!(batch.errors.iter().any(|error| error.contains("missing")));
+    }
 
     /// Repos in a folder `ws`, `control` among them, and a watcher over them.
     struct T {

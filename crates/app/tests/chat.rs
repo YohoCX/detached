@@ -2654,10 +2654,8 @@ fn a_folder_s_chat_snapshots_each_repo_in_it_and_goes_back_in_each(cx: &mut Test
     settle(cx);
     assert!(description(cx, "doc.chat").is_some_and(|l| l.ends_with("group/")));
     say(cx, "write api/README.md agent; write web/by-agent.txt x");
-    // Nested repo names hold `\` on Windows (docs/TECHDEBT.md).
-    let sep = std::path::MAIN_SEPARATOR;
-    let api = index_of(cx, &format!("changed in group{sep}api"));
-    index_of(cx, &format!("changed in group{sep}web"));
+    let api = index_of(cx, "changed in group/api");
+    index_of(cx, "changed in group/web");
     cx.click(("chat.back", api));
     wait_until(cx, |cx| items(cx)[api].ends_with("planned"));
     cx.click(("chat.back.confirm", api));

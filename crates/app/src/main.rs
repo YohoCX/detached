@@ -14,6 +14,21 @@ use kernel::ui_state;
 mod session_cli;
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("APPIMAGE").is_some()
+        && std::env::var_os("ARGV0")
+            .is_some_and(|arg| Path::new(&arg).file_name() == Some("detached-cli".as_ref()))
+    {
+        use std::os::unix::process::CommandExt;
+
+        let exe = std::env::current_exe().unwrap_or_else(|e| fail(e));
+        fail(
+            std::process::Command::new(exe.with_file_name("detached-cli"))
+                .args(std::env::args_os().skip(1))
+                .env_remove("ARGV0")
+                .exec(),
+        );
+    }
     if let Ok(dir) = detached_core::paths::config_dir() {
         let default = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
@@ -49,6 +64,12 @@ fn main() {
     } else {
         None
     };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if bound.is_some()
+        && let Ok(dir) = detached_core::paths::config_dir()
+    {
+        _ = detached_core::crash::install(&dir);
+    }
     let core = match AppState::boot() {
         Ok(s) => Arc::new(s),
         Err(e) => {

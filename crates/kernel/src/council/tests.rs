@@ -988,6 +988,29 @@ fn a_rate_limit_backs_off_without_an_attempt_and_out_of_extra_usage_waits_for_yo
 }
 
 #[gpui::test]
+fn a_rate_limit_with_a_reset_resumes_at_the_reported_time(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    cx.update(|cx| live::set_wall(cx, || 1_800_000_000_000));
+    trust(&f);
+    mode(&f, "review", &["find"], &["f1"]);
+    role(
+        &f,
+        "f1",
+        &format!("fake: first limited limited-until 1800000060;{}", done()),
+    );
+    let p = start(&f, "review", cx);
+    wait_for(cx, LONG, |cx| p.read(cx).state.paused.is_some());
+    cx.executor().advance_clock(Duration::from_secs(30));
+    cx.run_until_parked();
+    assert_eq!(
+        p.read_with(cx, |p, _| p.state.paused.clone()).as_deref(),
+        Some("Rate limited: waiting for the reset")
+    );
+    cx.executor().advance_clock(Duration::from_secs(35));
+    assert_eq!(ended(&p, cx).participants[0].attempt, 1);
+}
+
+#[gpui::test]
 fn a_run_left_without_an_end_closes_as_interrupted_and_its_trees_go(cx: &mut TestAppContext) {
     use detached_core::council::record::{Event, Record, Subject};
     use detached_core::council::tree;

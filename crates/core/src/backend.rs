@@ -168,6 +168,10 @@ pub trait Backend: Send + Sync {
     fn probe(&self, _core: &AppState, _wsl: Option<&str>) -> Result<Probe> {
         Err(Error::Other("This agent has no sandbox probe.".into()))
     }
+
+    fn reprobe(&self, core: &AppState, wsl: Option<&str>) -> Result<Probe> {
+        self.probe(core, wsl)
+    }
 }
 
 /// 256 bits from std's randomly keyed hasher, as hex.
@@ -723,6 +727,8 @@ pub struct Failure {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cause {
     OutOfExtraUsage,
+    /// The rejected window's reset in milliseconds since the epoch.
+    RateLimited { resets: u64 },
 }
 
 #[derive(Clone, Debug, PartialEq)]

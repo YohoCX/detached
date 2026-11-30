@@ -57,6 +57,7 @@ name = "drive"
 harness = false
 
 [build-dependencies]
+cc = "1"
 sha2 = "0.11"
 
 [target.'cfg(windows)'.build-dependencies]

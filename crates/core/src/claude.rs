@@ -180,7 +180,11 @@ impl Backend for Direct {
     }
 
     fn probe(&self, core: &AppState, wsl: Option<&str>) -> Result<backend::Probe> {
-        probe::run(core, wsl)
+        probe::run(core, wsl, false)
+    }
+
+    fn reprobe(&self, core: &AppState, wsl: Option<&str>) -> Result<backend::Probe> {
+        probe::run(core, wsl, true)
     }
 }
 
@@ -305,7 +309,27 @@ fn command(spec: &Spec, cli: OsString, flags: Vec<String>) -> (PathBuf, Vec<OsSt
 
 /// Checks the CLI, spawns it on `spec`'s flags and initializes it.
 fn start(core: &AppState, spec: &Spec, resume: Option<&str>, events: Events) -> Result<Live> {
-    start_in(core, spec, resume, events, env(core, spec))
+    start_mode(spec)?;
+    let env = env(core, spec);
+    let cli = match &spec.wsl {
+        Some(d) => distro_cli(d, &env)?,
+        None => configured_cli(core, spec.provider, spec.open_deadline)?,
+    };
+    start_in(core, spec, resume, events, env, cli)
+}
+
+fn configured_cli(
+    core: &AppState,
+    p: &Provider,
+    deadline: Option<Instant>,
+) -> Result<(OsString, Version)> {
+    let config: adapters::Config = core.get_settings().block(BLOCK).unwrap_or_default();
+    let setting = config.cli.get(p.id).map(String::as_str);
+    let env = core.env();
+    let cli = adapters::find_cli(p, setting, &env)
+        .ok_or_else(|| Error::Other(format!("{} has no CLI: see the Agents page", p.name)))?;
+    let has = adapters::cli_version_until(p, &cli, &env, deadline)?;
+    Ok((cli.into_os_string(), has))
 }
 
 fn start_in(
@@ -314,21 +338,9 @@ fn start_in(
     resume: Option<&str>,
     events: Events,
     env: Vec<(String, OsString)>,
+    (cli, has): (OsString, Version),
 ) -> Result<Live> {
     let p = spec.provider;
-    start_mode(spec)?;
-    let (cli, has) = match &spec.wsl {
-        Some(d) => distro_cli(d, &env)?,
-        None => {
-            let config: adapters::Config = core.get_settings().block(BLOCK).unwrap_or_default();
-            let setting = config.cli.get(p.id).map(String::as_str);
-            let cli = adapters::find_cli(p, setting, &core.env()).ok_or_else(|| {
-                Error::Other(format!("{} has no CLI: see the Agents page", p.name))
-            })?;
-            let has = adapters::cli_version_until(p, &cli, &core.env(), spec.open_deadline)?;
-            (cli.into_os_string(), has)
-        }
-    };
     let catalog = adapters::stored(&core.data_dir);
     let note = match adapters::check_own_cli(p, catalog.as_ref(), &has) {
         Cli::Ok => None,
@@ -692,6 +704,7 @@ struct State {
     prompt_seq: u64,
     turn_config: TurnConfig,
     before_limits: Option<String>,
+    limit_reset: Option<u64>,
     lacks: Vec<Piece>,
 }
 
@@ -761,6 +774,7 @@ impl backend::Session for Live {
         let mut st = self.0.state.lock().unwrap();
         (st.busy, st.cancelled) = (true, false);
         st.turn.clear();
+        st.limit_reset = None;
         st.prompt_seq = st.setting_seq;
         st.turn_config = TurnConfig {
             effort: st.effort(),
@@ -1108,6 +1122,12 @@ impl Client {
                 }
             }
             "result" => self.ended(v),
+            "rate_limit_event" => {
+                let mut st = self.state.lock().unwrap();
+                if st.busy && let Some(reset) = rejected_reset(&v["rate_limit_info"]) {
+                    st.limit_reset = Some(st.limit_reset.map_or(reset, |old| old.max(reset)));
+                }
+            }
             "system" => self.system(v),
             _ => {}
         }
@@ -1196,6 +1216,7 @@ impl Client {
             config.effort = None;
         }
         let before_limits = st.before_limits.take();
+        let limit_reset = st.limit_reset.take();
         drop(st);
         if let Some(id) = before_limits {
             self.pending.lock().unwrap().remove(&id);
@@ -1212,9 +1233,9 @@ impl Client {
             let text = v["result"].as_str().map(String::from);
             let text = text.unwrap_or_else(|| errors.filter_map(Value::as_str).collect());
             Err(Failure {
-                cause: text
-                    .contains("out of extra usage")
-                    .then_some(Cause::OutOfExtraUsage),
+                cause: limit_reset.map(|resets| Cause::RateLimited { resets }).or_else(|| {
+                    text.contains("out of extra usage").then_some(Cause::OutOfExtraUsage)
+                }),
                 text,
             })
         } else {
@@ -1450,6 +1471,20 @@ fn account(a: &Value) -> Account {
         plan: cloud.unwrap_or(plan),
         email: a["email"].as_str().map(String::from),
     }
+}
+
+fn rejected_reset(info: &Value) -> Option<u64> {
+    if info["status"] != "rejected" {
+        return None;
+    }
+    let regular = info["resetsAt"].as_u64();
+    let overage = info["overageResetsAt"].as_u64();
+    regular
+        .into_iter()
+        .chain(overage)
+        .filter(|&at| at != 0)
+        .min()?
+        .checked_mul(1000)
 }
 
 /// The plan's windows, as `/usage` shows them; one without a figure is left out.

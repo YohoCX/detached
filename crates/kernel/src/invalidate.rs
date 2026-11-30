@@ -1,7 +1,7 @@
 //! The one place that decides what is stale: a job's end or a write, the rescan, window activation,
 //! time and the watcher.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem;
 use std::sync::Arc;
 
@@ -13,7 +13,7 @@ use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
 use gpui::{App, BorrowAppContext, Context, Global, Subscription, Task};
 
-use crate::activity::{Activity, OpEnded};
+use crate::activity::{Activity, Level, Notice, OpEnded};
 use crate::blocking;
 use crate::repo::Repo;
 use crate::resource::{self, Input, On};
@@ -338,6 +338,7 @@ struct Watch {
     /// The repositories and active worktrees applied to the watcher.
     applied: Option<Watched>,
     busy: bool,
+    errors: HashSet<String>,
     _workspace: Subscription,
 }
 
@@ -347,14 +348,16 @@ impl Global for Watch {}
 /// statuses refresh on activation alone.
 pub fn watch(cx: &mut App) {
     let (tx, mut rx) = mpsc::unbounded();
-    let Ok(watcher) = Watcher::new(move |b| _ = tx.unbounded_send(b)) else {
-        return;
+    let watcher = match Watcher::new(move |b| _ = tx.unbounded_send(b)) {
+        Ok(watcher) => watcher,
+        Err(e) => return watch_notice(e.to_string(), cx),
     };
     let workspace = cx.observe(&Workspace::global(cx), |_, cx| follow(cx));
     cx.set_global(Watch {
         watcher: Arc::new(watcher),
         applied: None,
         busy: false,
+        errors: HashSet::new(),
         _workspace: workspace,
     });
     follow(cx);
@@ -386,7 +389,7 @@ fn worktrees(work: &Workspace) -> Vec<String> {
 }
 
 fn watch_repos(cx: &App) -> impl Iterator<Item = &RepoInfo> {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     Workspace::get(cx)
         .listed_repos()
         .chain(waiting::repos(cx))
@@ -427,6 +430,17 @@ fn follow(cx: &mut App) {
 }
 
 fn changed(cx: &mut App, b: Batch) {
+    let seen = &mut cx.global_mut::<Watch>().errors;
+    let mut errors = b.errors.into_iter().filter(|e| seen.insert(e.clone()));
+    if let Some(first) = errors.next() {
+        let more = errors.count();
+        let body = if more == 0 {
+            first
+        } else {
+            format!("{first}\n{more} more watch errors")
+        };
+        watch_notice(body, cx);
+    }
     for repo in &b.repos {
         status(cx, repo).detach();
     }
@@ -440,12 +454,44 @@ fn changed(cx: &mut App, b: Batch) {
     }
 }
 
+fn watch_notice(body: String, cx: &mut App) {
+    let notice = Notice {
+        level: Level::Warn,
+        title: "File watching is incomplete".into(),
+        body: Some(body),
+        ..Notice::default()
+    };
+    Activity::global(cx).update(cx, |a, cx| a.notify(notice, cx));
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
 
     use super::*;
     use crate::wait_until;
+
+    #[gpui::test]
+    fn a_refused_watch_raises_one_warning(cx: &mut TestAppContext) {
+        let _dir = crate::boot(cx);
+        cx.update(|cx| {
+            watch(cx);
+            for _ in 0..2 {
+                changed(
+                    cx,
+                    Batch {
+                        errors: ["watch refused for settings".into()].into(),
+                        ..Batch::default()
+                    },
+                );
+            }
+            let notices = &Activity::global(cx).read(cx).notices;
+            assert_eq!(notices.len(), 1);
+            assert_eq!(notices[0].level, Level::Warn);
+            assert_eq!(notices[0].title, "File watching is incomplete");
+            assert_eq!(notices[0].body.as_deref(), Some("watch refused for settings"));
+        });
+    }
 
     #[gpui::test]
     fn activation_loads_the_statuses_loaded_before_the_window_went_away_and_a_rescan_all(

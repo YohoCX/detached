@@ -264,16 +264,25 @@ fn failed() -> ExitStatus {
 
 #[cfg(windows)]
 pub(crate) mod job {
-    use std::os::windows::io::RawHandle;
+    use std::io;
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+    use std::os::windows::process::CommandExt;
+    use std::process::{Child, Command};
     use std::ptr::null;
 
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, RtlNtStatusToDosError};
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
         QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
     };
+    use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtResumeProcess(process: HANDLE) -> i32;
+    }
 
     /// Kills every process still in it when dropped.
     pub struct Job(HANDLE);
@@ -283,6 +292,30 @@ pub(crate) mod job {
     unsafe impl Sync for Job {}
 
     impl Job {
+        pub fn spawn(cmd: &mut Command) -> io::Result<(Child, Job)> {
+            // The CLI must join the job before it can start any children.
+            let mut child = cmd
+                .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
+                .spawn()?;
+            let handle = child.as_raw_handle();
+            match Self::new(handle).and_then(|job| {
+                let status = unsafe { NtResumeProcess(handle) };
+                if status < 0 {
+                    return Err(io::Error::from_raw_os_error(
+                        unsafe { RtlNtStatusToDosError(status) } as i32,
+                    ));
+                }
+                Ok(job)
+            }) {
+                Ok(job) => Ok((child, job)),
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    Err(e)
+                }
+            }
+        }
+
         /// A job with the process `child` in it. Its own children join it as they start; any it
         /// started before this call stay out.
         pub fn new(child: RawHandle) -> std::io::Result<Job> {

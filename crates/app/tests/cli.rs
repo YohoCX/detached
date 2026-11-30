@@ -143,6 +143,31 @@ fn version_runs_without_a_socket() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn the_appimage_cli_link_runs_the_bundled_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("Detached.AppImage");
+    let link = dir.path().join("detached-cli");
+    std::fs::write(&image, "").unwrap();
+    std::os::unix::fs::symlink(&image, &link).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_detached"))
+        .arg("--version")
+        .env("APPIMAGE", &image)
+        .env("ARGV0", &link)
+        .env("DETACHED_CONFIG_DIR", image.join("config"))
+        .env("DETACHED_DATA_DIR", image.join("data"))
+        .env("DETACHED_CACHE_DIR", image.join("cache"))
+        .env_remove(SOCKET_VAR)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap().trim(),
+        format!("detached-cli {}", env!("CARGO_PKG_VERSION"))
+    );
+}
+
 #[test]
 fn the_packages_ship_it() {
     let manifest = include_str!("../Cargo.toml")

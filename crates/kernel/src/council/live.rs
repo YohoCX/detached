@@ -33,12 +33,9 @@ const BACKOFF: [u64; 3] = [5 * 60, 15 * 60, 30 * 60];
 const CONTINUE: &str = "You were interrupted. Go on where you left off: report what you have not \
     reported yet through the tools, then call `done`.";
 
-/// The councils of this app, the sandbox probe's last pass, the reachability probe and the wall
-/// clock in ms.
 struct Councils {
     /// Held here, so a run goes on with no tab open.
     all: Vec<Entity<Council>>,
-    probe: Option<Probe>,
     reach: Arc<dyn Fn() -> bool + Send + Sync>,
     wall: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
@@ -48,7 +45,6 @@ impl Global for Councils {}
 pub(crate) fn init(cx: &mut App) {
     cx.set_global(Councils {
         all: vec![],
-        probe: None,
         reach: Arc::new(reachable),
         wall: Arc::new(record::now),
     });
@@ -238,14 +234,10 @@ pub fn start(s: Start, cx: &mut App) -> Entity<Council> {
             tasks: vec![],
         };
         let core = crate::core(cx).clone();
-        let cached = cx.global::<Councils>().probe.clone();
         let cancel = p.cancelled.clone();
         let prepared = blocking::run(cx, move || {
             let c = core.clone();
-            let probe = Arc::new(move || match cached.clone() {
-                Some(p) => Ok(p),
-                None => backend::direct().probe(&c, None),
-            });
+            let probe = Arc::new(move || backend::direct().probe(&c, None));
             run::prepare(&core, &s, &task, &run, probe, &cancel)
         });
         p.task(cx, async move |this, cx| {
@@ -357,9 +349,6 @@ impl Council {
                 return cx.notify();
             }
         };
-        if p.sandboxed {
-            cx.global_mut::<Councils>().probe = Some(Probe::Passed);
-        }
         (self.sandboxed, self.phase) = (p.sandboxed, Phase::Running);
         self.graph = p.mode.graph.clone();
         self.prepared = Some(p.clone());
@@ -716,10 +705,14 @@ impl Council {
         }
         self.live[i].prompted = false;
         match failure {
+            Some(backend::Failure {
+                cause: Some(Cause::RateLimited { resets }),
+                ..
+            }) => self.back_off(Some(resets), cx),
             Some(f) if f.cause == Some(Cause::OutOfExtraUsage) => {
                 self.pause(session::OUT_OF_EXTRA_USAGE.into(), cx);
             }
-            Some(f) if limited(&f.text) => self.back_off(cx),
+            Some(f) if limited(&f.text) => self.back_off(None, cx),
             Some(f) => self.fail(name, format!("The turn failed: {}", f.text), cx),
             None => self.fail(name, session::NO_DONE.into(), cx),
         }
@@ -902,7 +895,6 @@ impl Council {
         self.close(i, cx);
         self.live[i].status = Status::Retrying;
         if self.sandboxed && cause.contains("sandbox") {
-            cx.global_mut::<Councils>().probe = None;
             self.reprobe(cx);
         }
         let reach = cx.global::<Councils>().reach.clone();
@@ -959,11 +951,11 @@ impl Council {
     /// the state check, an untrusted run cannot go on.
     fn reprobe(&mut self, cx: &mut Context<Self>) {
         let core = crate::core(cx).clone();
-        let probe = blocking::run(cx, move || backend::direct().probe(&core, None));
+        let probe = blocking::run(cx, move || backend::direct().reprobe(&core, None));
         self.task(cx, async move |this, cx| {
             let probe = probe.await;
             this.update(cx, |p, cx| match probe {
-                Ok(Probe::Passed) => cx.global_mut::<Councils>().probe = Some(Probe::Passed),
+                Ok(Probe::Passed) => {}
                 _ if p.prepared.as_ref().is_some_and(|p| p.trust.trusted) => {
                     p.sandboxed = false;
                     p.state.notes.push(
@@ -1005,16 +997,29 @@ impl Council {
         self.schedule(cx);
     }
 
-    /// A rate limit with no reset time: 5, 15 and 30 minutes, then the owner decides.
-    fn back_off(&mut self, cx: &mut Context<Self>) {
+    fn back_off(&mut self, resets: Option<u64>, cx: &mut Context<Self>) {
+        if self.state.paused.is_some() && self.until.is_none() {
+            return;
+        }
+        let now = Self::now(cx);
+        if let Some(until) = resets
+            .and_then(|at| at.checked_sub((cx.global::<Councils>().wall)().max(0) as u64))
+            .filter(|&ms| ms > 0)
+            .and_then(|ms| now.checked_add(Duration::from_millis(ms)))
+        {
+            self.until = Some(self.until.map_or(until, |old| old.max(until)));
+            return self.pause("Rate limited: waiting for the reset".into(), cx);
+        }
         let Some(secs) = BACKOFF.get(self.backoffs) else {
+            self.until = None;
             return self.pause(
                 "Rate limited after three back-offs: resume when you want it to go on".into(),
                 cx,
             );
         };
         self.backoffs += 1;
-        self.until = Some(Self::now(cx) + Duration::from_secs(*secs));
+        let until = now + Duration::from_secs(*secs);
+        self.until = Some(self.until.map_or(until, |old| old.max(until)));
         self.pause(
             format!("Rate limited: backing off {} minutes", secs / 60),
             cx,

@@ -860,6 +860,14 @@ impl Turn<'_> {
             }
             "probe" => self.probe().map_err(err)?,
             "fail" => return Err(Stop::Error(rest.into())),
+            "limited-until" => {
+                let resets = rest.parse::<u64>().map_err(err)?;
+                self.send(json!({
+                    "type": "rate_limit_event",
+                    "rate_limit_info": {"status": "rejected", "resetsAt": resets},
+                }));
+                return Err(Stop::Error("Usage unavailable".into()));
+            }
             "first" => {
                 let (name, step) = rest.split_once(' ').unwrap_or((rest, ""));
                 let marker = config_dir().join(name);

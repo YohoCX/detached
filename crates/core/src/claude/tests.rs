@@ -113,6 +113,21 @@ fn a_result_without_an_assistant_message_reports_the_init_model_and_failed_turn_
 }
 
 #[test]
+fn a_rate_limit_reset_is_attached_to_its_failed_turn_only() {
+    let run = boot();
+    let s = open(&run, &chat(&run)).unwrap();
+    let (_, events) = turn(&s, "limited-until 1800000000");
+    assert!(matches!(events.last(), Some(Event::Ended(Err(f), _))
+        if f.cause == Some(Cause::RateLimited { resets: 1_800_000_000_000 })));
+    let (_, events) = turn(&s, "fail again");
+    assert!(matches!(events.last(), Some(Event::Ended(Err(f), _)) if f.cause.is_none()));
+    assert_eq!(
+        rejected_reset(&json!({"status": "allowed_warning", "resetsAt": 1800000000})),
+        None
+    );
+}
+
+#[test]
 fn a_refused_effort_switch_keeps_the_effort_the_turn_used() {
     let run = boot();
     std::fs::write(
@@ -771,14 +786,22 @@ fn the_probe_passes_only_when_its_write_is_denied_and_reaches_its_responder_what
         env.vars.retain(|(n, _)| n != k);
         env.vars.push((k.into(), v.into()));
     }
-    let fake = |sandbox: &str| {
+    let fake = |sandbox: &str, refresh: bool| {
         let config = run.sb.path("claude-config/fake.json");
         std::fs::write(config, json!({"sandbox": sandbox}).to_string()).unwrap();
-        backend().probe(&run.sb.state, None).unwrap()
+        if refresh {
+            backend().reprobe(&run.sb.state, None).unwrap()
+        } else {
+            backend().probe(&run.sb.state, None).unwrap()
+        }
     };
-    assert_eq!(fake("works"), Probe::Passed);
-    assert!(matches!(fake("off"), Probe::Failed(e) if e.contains("wrote")));
-    assert!(matches!(fake("unavailable"), Probe::Failed(_)));
+    assert_eq!(fake("works", false), Probe::Passed);
+    if crate::os::boot_id().is_some() {
+        assert_eq!(fake("off", false), Probe::Passed);
+    }
+    assert!(matches!(fake("off", true), Probe::Failed(e) if e.contains("wrote")));
+    assert!(matches!(fake("unavailable", false), Probe::Failed(_)));
+    assert_eq!(fake("works", false), Probe::Passed);
 }
 
 #[test]
