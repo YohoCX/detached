@@ -26,6 +26,8 @@ answers `detached-cli q` (`crates/app/src/main.rs:60`). The MCP wrapping is `cor
 - `Identity::may(&Act)` — `Err("This session cannot <name>.")` unless the act's name is in `can`.
 - `query(cx, who, query) -> Task<Result<Value>>` — the GraphQL answer `{data, errors?}`; `Err`
   when the query is refused (parse, subset, limits) (`crates/kernel/src/host.rs:121`).
+- `Repo.docs(query: String!)` returns up to two hits from module index entries or the text of
+  plans and decisions (`crates/kernel/src/host/exec.rs:575`).
 - `playbook(name: String!, repo: String)` returns the named playbook. The optional `repo` is the
   path of a checkout in the read scope (`crates/kernel/src/host/exec.rs:186`).
 - `Session::open_in_workset` binds a named session's chat to that workspace and session for
@@ -135,7 +137,8 @@ are refused before the resolver opens the log. See [gate](../../core/src/process
   `a_subject_reads_its_repo_alone_and_its_mr_alone`,
   `a_repo_s_skills_load_within_the_wait_for_the_owner_and_its_subject`,
   `playbooks_use_the_requested_repo_only_when_it_is_in_scope`,
-  `docs_route_by_read_when_to_one_section_flag_a_stale_doc_and_write_nothing`.
+  `docs_route_by_read_when_to_one_section_flag_a_stale_doc_and_write_nothing`,
+  `docs_search_plans_and_decisions_in_a_repo_without_an_index`.
 - Run: `cargo test -p detached-kernel host`. Not covered: the 10 s timeout path, sessions' fields.
 - `crates/core/src/sessions/tests.rs` covers read-only previews, stale approvals and partial
   completion. `crates/kernel/src/session/tests.rs` covers workspace binding and stopped asks.

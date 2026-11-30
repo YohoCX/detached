@@ -280,6 +280,40 @@ fn docs_route_by_read_when_to_one_section_flag_a_stale_doc_and_write_nothing(
     );
 }
 
+#[gpui::test]
+fn docs_search_plans_and_decisions_in_a_repo_without_an_index(cx: &mut TestAppContext) {
+    let (_dir, _forge, _, b) = boot(cx);
+    let at = |p: &str| Path::new(&b).join(p);
+    std::fs::create_dir_all(at("docs/decisions")).unwrap();
+    let plan = format!(
+        "# Rollout\n\n## Steps\nRotate the checkpoint.\n\n## Detail\n{}",
+        "filler\n".repeat(100)
+    );
+    std::fs::write(at("PLAN-ROLL.md"), plan).unwrap();
+    let decision = "docs/decisions/2026-01-02-b.md";
+    std::fs::write(at(decision), "# B\nKeep the last checkpoint.\n").unwrap();
+
+    let q = format!(
+        r#"{{ repo(path: {b:?}) {{
+            docs(query: "checkpoint rotation") {{ path heading line text }}
+            missing: docs(query: "quiescence") {{ path }}
+        }} }}"#
+    );
+    let out = ask(cx, &Identity::subject(&b, None), &q);
+    assert_eq!(
+        out,
+        json!({"data": {"repo": {
+            "docs": [
+                {"path": "PLAN-ROLL.md", "heading": "Steps", "line": 3,
+                    "text": "Rotate the checkpoint."},
+                {"path": decision, "heading": null, "line": 1,
+                    "text": "# B\nKeep the last checkpoint."}
+            ],
+            "missing": []
+        }}})
+    );
+}
+
 #[test]
 fn only_a_chat_may_start_a_council() {
     use detached_core::backend::Kind as Session;

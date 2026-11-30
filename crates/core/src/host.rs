@@ -468,8 +468,8 @@ fn tools(mission: bool) -> Value {
     let mut read_description = String::from(
         "Reads Detached's data: its repos, their status, merge requests, skills, docs and defined \
          processes with their logs, the agent sessions, and this session's `inbox` and `group`. \
-         Ask a repo's `docs(query)` how its code works before reading the source: it answers the \
-         doc sections whose index routes there. `{ schema }` returns the schema. Queries only, \
+         A repo's `docs(query)` routes module docs by their index and searches plans and decisions \
+         by text. `{ schema }` returns the schema. Queries only, \
          without fragments, variables, directives or introspection; at most 8 deep and 256 KB of result.",
     );
     if mission {

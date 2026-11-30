@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::{Arc, LazyLock};
 
 use detached_core::council::tree;
-use detached_core::docs::{Doc, Docs, Section};
+use detached_core::docs::{Doc, Docs, Kind as DocKind, Section};
 use detached_core::env::Env;
 use detached_core::playbooks;
 use detached_core::processes::{Agents, gate};
@@ -583,7 +583,11 @@ impl<'a> Ctx<'a> {
                 return Err(format!("{}'s docs did not load in time", r.info.name));
             }
         };
-        if !docs.index {
+        if !docs.index
+            && !docs.all.iter().any(|d| {
+                d.error.is_none() && matches!(d.kind, DocKind::Plan | DocKind::Decision)
+            })
+        {
             return Err(format!("{} has no docs/INDEX.md", r.info.name));
         }
         let hits = docs.find(query.unwrap_or_default()).into_iter();
