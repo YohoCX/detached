@@ -117,11 +117,8 @@ bundle's `LSHandlerRank`) make Detached their default app.
 - Tests and agents never touch the real config directory: `Sandbox` has a temp one and `make smoke`
   sets a temp `DETACHED_CONFIG_DIR`; run the app yourself only that way, never through `make app`.
 - No sleeps for timing; wait on state with the fixtures' `settle`/`wait_until`.
-- Tests run on macOS, Windows and Linux CI. A test that can only work on Unix is `#[cfg(unix)]` and
-  listed in docs/TECHDEBT.md.
-- Windows fix loop: a push to `win/<name>` runs win.yml, Check's Windows job and Agent's native
-  Windows job with its WSL pass, on main's caches; a `WIN_TESTS` file narrows them (format in
-  win.yml) and goes before merge. Agent's wsl2 job is not in it: dispatch Agent on the branch.
+- Tests run on macOS and Linux CI. Windows is paused (docs/decisions/2026-11-30-windows-paused.md):
+  its `cfg(windows)` code stays and is neither built nor tested; don't add to it.
 - Screenshots, macOS: `SHOTS=<dir> [PAGES=main,chat,skills] [THEME=<name>] [MODE=light|dark] cargo
   test -p detached-app --test shots` draws a diff, a chat and each Settings page (or the listed ids)
   to `<dir>/<id>.png` for a look by eye.

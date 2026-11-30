@@ -7,7 +7,7 @@ tech debt and backlog row done or dropped.
 to main (design approved 2026-11-27); phase 3 running; phases 4–6 not started.**
 
 Decisions: [release](docs/decisions/2026-11-27-release-0.8.0.md), [missions](docs/decisions/2026-11-27-missions.md),
-[remote transport](docs/decisions/2026-11-27-remote-transport.md), [Codex app-server](docs/decisions/2026-11-27-codex-app-server.md), [design](docs/decisions/2026-11-27-design-stillness.md). Remote details: [PLAN-REMOTE.md](PLAN-REMOTE.md).
+[remote transport](docs/decisions/2026-11-27-remote-transport.md), [Codex app-server](docs/decisions/2026-11-27-codex-app-server.md), [design](docs/decisions/2026-11-27-design-stillness.md), [Windows paused](docs/decisions/2026-11-30-windows-paused.md). Remote details: [PLAN-REMOTE.md](PLAN-REMOTE.md).
 
 ## How the work runs
 
@@ -122,8 +122,7 @@ reconnect contract; host resilience (`Restart=`, restarted agents, "host down").
 2. **P2 Git:** auto-fetch (300 s, quiet); the smarter switcher (recent and waiting first, `!123`).
 3. **P3 Plugins for DHP:** the manifest tables and TUI tabs DHP needs, the DHP plugin (`wt`, pg-dev, redis-dev as
    an environment provider), the env store's overrides it uses.
-4. **P4 Platforms:** the owner socket's Windows side in CI; Windows and Linux packages started on a desktop;
-   adapters.yml's first build (if M14 is no-go); the GitHub token pull checked.
+4. **P4 Platforms:** Linux packages started on a desktop; adapters.yml's first build (if M14 is no-go); the GitHub token pull checked.
 5. **P5 Docs:** README, docs/releases/0.8.0.md, KEYMAP, plan statuses, CLAUDE.md's write list if it changed.
 6. **Gate:** `make check`, `make smoke`, `make agent-test`, the owner on macOS and on the home Linux, the office Mac
    driving home over the relay. Then the debugging.
@@ -150,15 +149,16 @@ reconnect contract; host resilience (`Restart=`, restarted agents, "host down").
 | Shell released over the bottom zone | D3 |
 | Themes leave syntax colors to the kit; theme reload leaks | D2 |
 | No space under markdown h1/h2 | D3 |
-| Owner socket's Windows side never ran; packages never started on Windows/Linux | P4 |
+| Owner socket's Windows side never ran | paused with Windows ([decision](docs/decisions/2026-11-30-windows-paused.md)) |
+| Packages never started on Linux | P4 |
 | adapters.yml never built an adapter | M14, else P4 |
 | Install to PATH from an AppImage | F13 |
 | Nested repo names hold `\` on Windows | F13 |
 | Token pull not checked against GitHub | P4 |
 | Codex start crash on Linux | the debugging after the gate |
-| WSL leash samples once a second; WSL skills assume `/mnt`; folder move with an open file on Windows; ConPTY by rote; Windows Stop leaves commands | drop: accepted Windows/WSL limits |
+| WSL leash samples once a second; WSL skills assume `/mnt`; folder move with an open file on Windows; ConPTY by rote; Windows Stop leaves commands | paused with Windows: TECHDEBT's Windows section |
 | FSEvents tests time out under load | drop: the machine, not the code |
-| Zig 0.17 for Linux/Windows builds | drop: a build requirement, moves to the README |
+| Zig 0.17 for Linux builds | drop: a build requirement, moves to the README |
 | Plan limits from an experimental call | drop: no other source |
 | Side-by-side wraps; diff loses scroll; line number colors; long markdown reload blocks a frame | drop: kit limits (#3819, #3670, #3695) |
 | Terminal does not compose text | drop: Latin and Cyrillic layouts type |
@@ -192,6 +192,6 @@ reconnect contract; host resilience (`Restart=`, restarted agents, "host down").
 
 ## Not in 0.8.0
 
-The phone client, the floating mini monitor and the global dispatch hotkey, a preview of a dev server (Chrome or
+Windows (paused, [decision](docs/decisions/2026-11-30-windows-paused.md)), the phone client, the floating mini monitor and the global dispatch hotkey, a preview of a dev server (Chrome or
 wry), parallel steps inside a plan, a night batch, process
 plugins, and everything dropped above.

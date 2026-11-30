@@ -1,4 +1,4 @@
-# The merge gate on all three OSes, run by hand: `gh workflow run check.yml --ref <branch>`.
+# The merge gate on macOS and Linux, run by hand: `gh workflow run check.yml --ref <branch>`.
 name: Check
 
 on:
@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-22.04]
+        os: [macos-latest, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
@@ -25,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: rustup toolchain install --no-self-update
-      # libghostty-vt: built with Zig on Linux and Windows (crates/app/build.rs), kept across runs.
+      # libghostty-vt: built with Zig on Linux (crates/app/build.rs), kept across runs.
       - run: echo "GHOSTTY_VT_DIR=$RUNNER_TEMP/ghostty-vt" >> "$GITHUB_ENV"
       # main's cache alone: a branch's would only crowd main's out of the quota. build.rs in the key,
       # since an exact hit saves nothing and ghostty-vt's version lives there.
@@ -50,10 +50,6 @@ jobs:
           sudo apt-get install -y libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev \
             libzstd-dev libvulkan1 zsh xvfb mesa-vulkan-drivers
 
-      - name: GNU make
-        if: runner.os == 'Windows'
-        run: command -v make || choco install make --no-progress -y
-
       # The tests' sandboxes on a RAM disk; without one they run on disk.
       - name: RAM disk
         if: runner.os == 'macOS'
@@ -71,7 +67,6 @@ jobs:
 
       # A picture of the running app for the run's artifacts; not a check.
       - name: Screenshot
-        if: runner.os != 'Windows'
         continue-on-error: true
         run: |
           DETACHED_CONFIG_DIR=$(mktemp -d)
@@ -84,7 +79,6 @@ jobs:
           fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: runner.os != 'Windows'
         with:
           name: screenshot-${{ runner.os }}
           path: smoke.png

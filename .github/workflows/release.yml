@@ -1,4 +1,4 @@
-# A v* tag builds macOS, Windows and Linux and publishes the release; a manual run only builds.
+# A v* tag builds macOS and Linux and publishes the release; a manual run only builds.
 name: Release
 
 on:
@@ -13,7 +13,7 @@ jobs:
   build:
     strategy:
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-22.04]
+        os: [macos-latest, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # No rust-cache: a cache saved at a tag is seen by that tag alone.
       - run: rustup toolchain install --no-self-update
-      # libghostty-vt is built from its release's source with Zig on Linux and Windows, uncached.
+      # libghostty-vt is built from its release's source with Zig on Linux, uncached.
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         if: runner.os != 'macOS'
         with:

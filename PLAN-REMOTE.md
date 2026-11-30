@@ -196,7 +196,7 @@ pairing), [2026-11-27-release-0.8.0](docs/decisions/2026-11-27-release-0.8.0.md)
 ## Step 0: the one-process host
 
 1. **The Linux host, proven in use** (spike B). Whatever fails is fixed before spike A's second leg and everything
-   else. TECHDEBT "Native packages never started on a Windows or Linux desktop".
+   else. TECHDEBT "Native Linux packages never started on a desktop".
 2. **One instance per data dir**, ownership taken before `AppState::boot`.
 3. **The hand-off:** `Ask::Show` with the launcher's `GraphicalEnvironment`, `request_windowing`, `apply_to` for
    PTYs started after it.
