@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use detached_core::api;
 use detached_core::git::patch::FilePatch;
-use detached_core::types::{CommitDetails, Content, FileChange, Side};
+use detached_core::types::{Content, Side};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::{
@@ -15,7 +15,9 @@ use gpui_kit::{
     Task, Window, div, img, prelude::FluentBuilder, relative,
 };
 use kernel::blocking;
+use kernel::calls::{CommitComparison, CommitView, Scope};
 use kernel::doc::{DiffDoc, Doc, Location};
+use kernel::workspace::Workspace;
 
 use super::mission_peek::kbd_on_primary;
 use crate::dock;
@@ -27,8 +29,6 @@ use crate::ui::{self, radius, space, text, theme};
 use crate::util::{self, Status, status_of};
 
 pub(crate) const ID: &str = "popup.quickLook";
-
-const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 #[derive(Clone, Debug)]
 pub(crate) enum QuickLookItem {
@@ -107,11 +107,7 @@ enum Loaded {
         ext: String,
         image: Arc<Image>,
     },
-    Commit {
-        details: CommitDetails,
-        files: Vec<FileChange>,
-        patch: Option<String>,
-    },
+    Commit(Box<CommitView>),
     Placeholder(String),
 }
 
@@ -128,17 +124,14 @@ enum RawLoaded {
         ext: String,
         image: Arc<Image>,
     },
-    Commit {
-        details: CommitDetails,
-        files: Vec<FileChange>,
-        patch: Option<String>,
-    },
+    Commit(Box<CommitView>),
     Placeholder(String),
 }
 
 type OnSelect = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
 pub(crate) struct QuickLook {
+    scope: Scope,
     items: Vec<QuickLookItem>,
     index: usize,
     loaded: Loaded,
@@ -156,6 +149,7 @@ impl QuickLook {
     ) -> Self {
         let idx = index.min(items.len().saturating_sub(1));
         let mut this = Self {
+            scope: Workspace::get(cx).scope().clone(),
             items,
             index: idx,
             loaded: Loaded::Loading,
@@ -184,6 +178,9 @@ impl QuickLook {
     }
 
     fn open_in_tab(&self, window: &mut Window, cx: &mut App) {
+        if Workspace::get(cx).scope().id() != self.scope.id() {
+            return;
+        }
         let Some(item) = self.current() else { return };
         let doc = item.doc();
         crate::shell::close_overlay(window, cx);
@@ -224,8 +221,20 @@ impl QuickLook {
             return;
         };
         self.loaded = Loaded::Loading;
-        let core = kernel::core(cx).clone();
-        let job = blocking::run(cx, move || load_raw(&core, item));
+        let job = match item {
+            QuickLookItem::Commit { repo, sha, .. } => {
+                let preview =
+                    self.scope.commit_details(cx, repo, vec![sha], CommitComparison::Preview);
+                cx.spawn(async move |_, _| match preview.await {
+                    Ok(preview) => RawLoaded::Commit(preview),
+                    Err(error) => RawLoaded::Placeholder(error.to_string()),
+                })
+            }
+            item => {
+                let core = kernel::core(cx).clone();
+                blocking::run(cx, move || load_raw(&core, item))
+            }
+        };
         self._load = cx.spawn_in(window, async move |this, cx| {
             let raw = job.await;
             this.update_in(cx, |ql, window, cx| {
@@ -250,15 +259,7 @@ impl QuickLook {
                         Loaded::Markdown { bytes, view }
                     }
                     RawLoaded::Image { ext, image } => Loaded::Image { ext, image },
-                    RawLoaded::Commit {
-                        details,
-                        files,
-                        patch,
-                    } => Loaded::Commit {
-                        details,
-                        files,
-                        patch,
-                    },
+                    RawLoaded::Commit(preview) => Loaded::Commit(preview),
                     RawLoaded::Placeholder(msg) => Loaded::Placeholder(msg),
                 };
                 cx.notify();
@@ -275,9 +276,10 @@ impl QuickLook {
                 format!("Markdown · rendered · {}", human_bytes(*bytes))
             }
             Loaded::Image { ext, .. } => format!("Image · {}", ext.to_ascii_uppercase()),
-            Loaded::Commit { files, .. } => {
-                let s = if files.len() == 1 { "" } else { "s" };
-                format!("Commit · {} file{s}", files.len())
+            Loaded::Commit(preview) => {
+                let count = preview.files.len();
+                let s = if count == 1 { "" } else { "s" };
+                format!("Commit · {count} file{s}")
             }
             Loaded::Placeholder(_) => String::new(),
         }
@@ -466,11 +468,14 @@ impl Render for QuickLook {
                         .child(path_label.clone()),
                 )
                 .into_any_element(),
-            Loaded::Commit {
-                details,
-                files,
-                patch,
-            } => {
+            Loaded::Commit(preview) => {
+                let CommitView {
+                    commit: details,
+                    left,
+                    right,
+                    files,
+                    patch,
+                } = preview.as_ref();
                 let first_line = details
                     .message
                     .lines()
@@ -482,12 +487,7 @@ impl Render for QuickLook {
                     Some(QuickLookItem::Commit { repo, .. }) => repo.clone(),
                     _ => String::new(),
                 };
-                let sha = details.sha.clone();
-                let parent = details
-                    .parents
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| EMPTY_TREE.into());
+                let scope = self.scope.id();
                 div()
                     .id("ql.commit")
                     .test_support()
@@ -540,11 +540,10 @@ impl Render for QuickLook {
                                     repo: repo.clone(),
                                     path: f.path.clone(),
                                     orig_path: f.orig_path.clone(),
-                                    left: Side::Rev {
-                                        rev: parent.clone(),
-                                    },
-                                    right: Side::Rev { rev: sha.clone() },
+                                    left: left.clone(),
+                                    right: right.clone(),
                                 };
+                                let scope = scope.clone();
                                 ui::pressable(("ql.commit.file", i))
                                     .test_support()
                                     .gap(space::MD)
@@ -553,6 +552,9 @@ impl Render for QuickLook {
                                     .rounded(radius::ITEM)
                                     .hover(|s| s.bg(t.hover))
                                     .on_click(move |_, w, cx| {
+                                        if Workspace::get(cx).scope().id() != &scope {
+                                            return;
+                                        }
                                         crate::shell::close_overlay(w, cx);
                                         crate::shell::enter_session(w, cx);
                                         dock::open_doc(Doc::Diff(doc.clone()), true, w, cx);
@@ -717,36 +719,7 @@ fn load_raw(core: &detached_core::state::AppState, item: QuickLookItem) -> RawLo
                 loaded
             }
         }
-        QuickLookItem::Commit { repo, sha, .. } => {
-            let details = match api::commit_details(core, &repo, &sha) {
-                Ok(d) => d,
-                Err(e) => return RawLoaded::Placeholder(e.to_string()),
-            };
-            let parent = details
-                .parents
-                .first()
-                .map_or(EMPTY_TREE, String::as_str)
-                .to_string();
-            let left = Side::Rev { rev: parent };
-            let right = Side::Rev {
-                rev: details.sha.clone(),
-            };
-            let files = api::list_changes(core, &repo, &left, &right).unwrap_or_default();
-            let patch = files.first().and_then(|f| {
-                match api::file_patch(core, &repo, &f.path, f.orig_path.as_deref(), &left, &right) {
-                    Ok(FilePatch::Patch(p)) => {
-                        let snippet: Vec<&str> = p.lines().take(36).collect();
-                        Some(snippet.join("\n"))
-                    }
-                    _ => None,
-                }
-            });
-            RawLoaded::Commit {
-                details,
-                files,
-                patch,
-            }
-        }
+        QuickLookItem::Commit { .. } => unreachable!("commit previews use the scoped call"),
     }
 }
 

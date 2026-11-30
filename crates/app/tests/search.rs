@@ -98,6 +98,67 @@ fn file(repo: &str, rev: Option<&str>, path: &str) -> Option<Doc> {
     }))
 }
 
+#[gpui_kit::test]
+fn loopback_search_opens_the_host_file_and_match_line(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+
+    use detached_core::api;
+    use kernel::remote::{LinkState, Remote};
+    use kernel::workspace::Workspace;
+
+    let host = cx.new_app();
+    let sb = Sandbox::new();
+    let path = repo(&sb, "project").canonicalize().unwrap();
+    sb.commit(&path, "host-report.txt", "header\nremote match\n", "report");
+    let repo = path.display().to_string();
+    let (workspace, _) = api::add_folder_in(&sb.state, None, repo.clone()).unwrap();
+    let Sandbox { dir: _host, state } = sb;
+    host.update(|cx| kernel::init(Arc::new(state), cx));
+
+    let cx = &mut open_app_with(cx, |sb| {
+        let path = sb.path("repos/project");
+        std::fs::create_dir(&path).unwrap();
+        sb.git(&path, &["init", "-q"]);
+        sb.commit(&path, "client-report.txt", "local match\n", "report");
+    });
+    let remote = host.read(|server| {
+        cx.update(|_, cx| Remote::loopback("host".into(), workspace, server, cx))
+    });
+    wait_until(cx, |cx| cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online));
+    let client = cx.sb.path("repos/project");
+    let scope = cx.update(|_, cx| {
+        kernel::core(cx).env.write().unwrap().vars.extend([
+            ("GIT_DIR".into(), client.join(".git").display().to_string()),
+            ("GIT_WORK_TREE".into(), client.display().to_string()),
+        ]);
+        remote.read(cx).scope().id().clone()
+    });
+    cx.workspace(|w, cx| {
+        w.switch_scope(&scope, cx);
+        w.set_current(Some(repo.clone()), cx);
+    });
+    cx.update(|_, cx| {
+        Repo::update(cx, &repo, |r, cx| {
+            r.tree_ref = Some("HEAD".into());
+            cx.notify();
+        });
+    });
+
+    cx.press("secondary-shift-o");
+    search(cx, "report", "host-report.txt");
+    cx.press("enter");
+    assert_eq!(shown(cx), file(&repo, Some("HEAD"), "host-report.txt"));
+    assert_eq!(cx.update(|_, cx| Workspace::get(cx).scope().id().clone()), scope);
+
+    cx.press("secondary-shift-f");
+    cx.input("remote match");
+    wait_status(cx, "1 match in 1 file");
+    assert_eq!(headers(cx), ["host-report.txt"]);
+    cx.press("enter");
+    assert!(matches!(shown(cx), Some(Doc::File(loc))
+        if loc.repo == repo && loc.rev.as_deref() == Some("HEAD") && loc.line == Some(2)));
+}
+
 /// Waits for the viewer's editor to hold `text` with focus: a file takes focus once it loads, so
 /// a palette reopened sooner would lose its keys.
 fn opened(cx: &mut VisualTestContext, text: &str) {

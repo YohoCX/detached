@@ -269,6 +269,10 @@ impl Workspace {
         &self.source().sessions
     }
 
+    pub(crate) fn sessions_in(&self, scope: &ScopeId) -> &[Workset] {
+        self.sources.get(scope).map_or(&[], |source| &source.sessions)
+    }
+
     pub fn session_id(&self) -> &str {
         &self.source().session
     }

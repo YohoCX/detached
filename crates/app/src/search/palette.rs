@@ -3,7 +3,6 @@
 use std::ops::Range;
 use std::time::Duration;
 
-use detached_core::api;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
@@ -22,7 +21,7 @@ use crate::ui::{self, Icon, radius, space, text, theme};
 use crate::util::fuzzy;
 use crate::{files, keymap};
 use kernel::activity::Activity;
-use kernel::blocking;
+use kernel::calls::ScopeId;
 use kernel::doc::{Doc, Location};
 use kernel::nav;
 use kernel::repo::Repo;
@@ -97,13 +96,13 @@ const ROW: Pixels = px(30.);
 type Ask = Option<(String, Vec<String>, Option<String>, u32)>;
 
 struct MrSearch {
-    workspace: String,
     number: u64,
     matches: Option<Vec<String>>,
     _load: Task<()>,
 }
 
 pub struct Palette {
+    scope: ScopeId,
     /// The mode this view last saw open.
     mode: Option<Mode>,
     input: Entity<InputState>,
@@ -111,6 +110,7 @@ pub struct Palette {
     files: Vec<Row>,
     asked: Ask,
     seq: u64,
+    file_load: Option<Task<()>>,
     /// Recent files, of the current repo in Go to File unless "All repositories".
     recent: Vec<Item>,
     recent_load: Option<Task<()>>,
@@ -171,12 +171,14 @@ impl Palette {
             ),
         ];
         Palette {
+            scope: Workspace::get(cx).scope().id().clone(),
             mode: None,
             input,
             sel: 0,
             files: vec![],
             asked: None,
             seq: 0,
+            file_load: None,
             recent: vec![],
             recent_load: None,
             branches: vec![],
@@ -226,6 +228,18 @@ impl Palette {
         self.recent.clear();
         self.recent_load = None;
         let w = Workspace::get(cx);
+        if w.scope().id() != &self.scope {
+            self.scope = w.scope().id().clone();
+            self.asked = None;
+            self.seq += 1;
+            self.files.clear();
+            self.file_load = None;
+            self.branch_repo = None;
+            self.branches.clear();
+            self.load = None;
+            self.mr = None;
+            self.sel = 0;
+        }
         if matches!(self.mode, Some(Mode::File | Mode::Recent)) {
             let repo = w.session_current().map(String::from);
             let restrict = !all && self.mode == Some(Mode::File);
@@ -297,21 +311,24 @@ impl Palette {
         }
         self.asked = ask.clone();
         self.seq += 1;
+        let seq = self.seq;
+        self.file_load = None;
         let Some((query, repos, rev, limit)) = ask else {
             self.files.clear();
             return;
         };
-        let (seq, at) = (self.seq, rev.clone());
-        let core = kernel::core(cx).clone();
-        let found = blocking::run(cx, move || {
-            api::quick_open(&core, &repos, at.as_deref(), &query, limit)
-        });
-        cx.spawn(async move |this, cx| {
-            let found = found.await.unwrap_or_default();
+        let scope = Workspace::get(cx).scope();
+        let found = scope.quick_open(cx, repos, rev.clone(), query, limit);
+        self.file_load = Some(cx.spawn(async move |this, cx| {
+            let found = found.await;
             this.update(cx, |this, cx| {
                 if this.seq != seq {
                     return;
                 }
+                let found = found.unwrap_or_else(|error| {
+                    Activity::global(cx).update(cx, |a, cx| a.say(error.to_string(), true, cx));
+                    vec![]
+                });
                 this.files = found
                     .into_iter()
                     .map(|m| Row {
@@ -328,8 +345,7 @@ impl Palette {
                 cx.notify();
             })
             .ok();
-        })
-        .detach();
+        }));
     }
 
     fn load_branches(&mut self, cx: &mut Context<Self>) {
@@ -346,8 +362,8 @@ impl Palette {
         let Some(repo) = repo else {
             return;
         };
-        let core = kernel::core(cx).clone();
-        let found = blocking::run(cx, move || api::list_branches(&core, &repo));
+        let scope = self.scope.clone();
+        let found = Workspace::get(cx).scope().branches(cx, repo.clone());
         self.load = Some(cx.spawn(async move |this, cx| {
             let Ok(b) = found.await else { return };
             let local = b.local.into_iter().map(|l| Item::Branch {
@@ -363,8 +379,10 @@ impl Palette {
             });
             let branches = local.chain(remote).collect();
             this.update(cx, |this, cx| {
-                this.branches = branches;
-                cx.notify();
+                if this.scope == scope && this.branch_repo.as_ref() == Some(&repo) {
+                    this.branches = branches;
+                    cx.notify();
+                }
             })
             .ok();
         }));
@@ -372,7 +390,7 @@ impl Palette {
 
     fn search_mr(&mut self, cx: &mut Context<Self>) {
         let w = Workspace::get(cx);
-        let Some((workspace, number)) = w.id().zip(
+        let Some((_, number)) = w.id().zip(
             (self.mode == Some(Mode::Session))
                 .then(|| mr_number(&self.input.read(cx).value()))
                 .flatten(),
@@ -380,35 +398,25 @@ impl Palette {
             self.mr = None;
             return;
         };
-        if self
-            .mr
-            .as_ref()
-            .is_some_and(|mr| mr.workspace == workspace && mr.number == number)
-        {
+        if self.mr.as_ref().is_some_and(|mr| mr.number == number) {
             return;
         }
-        let workspace = workspace.to_owned();
-        let sets = w.sessions().to_vec();
-        let core = kernel::core(cx).clone();
+        let scope = w.scope().clone();
         self.mr = Some(MrSearch {
-            workspace,
             number,
             matches: None,
             _load: cx.spawn(async move |this, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(150))
                     .await;
-                let (_query, task) = cx.update(|cx| {
-                    let query = blocking::QueryId::new(cx);
-                    let id = query.id;
-                    let task =
-                        blocking::run(cx, move || api::sessions_for_mr(&core, &sets, number, id));
-                    (query, task)
-                });
+                let task = cx.update(|cx| scope.sessions_for_mr(cx, number));
                 let found = task.await;
                 _ = this.update(cx, |this, cx| {
-                    if let Some(mr) = &mut this.mr {
-                        mr.matches = Some(found);
+                    if this.scope == *scope.id()
+                        && let Some(mr) = &mut this.mr
+                        && mr.number == number
+                    {
+                        mr.matches = Some(found.unwrap_or_default());
                         cx.notify();
                     }
                 });
@@ -591,6 +599,9 @@ impl Palette {
     }
 
     fn choose_item(&self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
+        if Workspace::get(cx).scope().id() != &self.scope {
+            return;
+        }
         let checkout = cx.global_mut::<Search>().checkout.take();
         close(cx);
         match item {
@@ -604,23 +615,27 @@ impl Palette {
                     && (self.mode == Some(Mode::Recent)
                         || self.input.read(cx).value().is_empty()) =>
             {
-                let check = loc.clone();
-                let ready = blocking::run(cx, move || nav::file_available(&check));
+                let w = Workspace::get(cx);
+                let session = w.session_id().to_owned();
+                let scope = self.scope.clone();
+                let ready = w.scope().available_files(cx, vec![loc.clone()]);
                 cx.spawn(async move |_, cx| {
                     let ready = ready.await;
                     cx.update(|cx| {
-                        if ready
-                            && Workspace::get(cx)
-                                .session_repos()
-                                .iter()
-                                .any(|r| r.path == loc.repo)
-                        {
-                            files::open(cx, loc);
-                        } else {
-                            Activity::global(cx).update(cx, |a, cx| {
-                                a.say("The recent file is outside the current session.", true, cx)
-                            });
+                        let w = Workspace::get(cx);
+                        if w.scope().id() != &scope || w.session_id() != session {
+                            return;
                         }
+                        let error = match ready {
+                            Ok(files) if !files.is_empty()
+                                && w.session_repos().iter().any(|r| r.path == loc.repo) => {
+                                files::open(cx, loc);
+                                return;
+                            }
+                            Ok(_) => "The recent file is outside the current session.".into(),
+                            Err(error) => error.to_string(),
+                        };
+                        Activity::global(cx).update(cx, |a, cx| a.say(error, true, cx));
                     });
                 })
                 .detach();
@@ -643,10 +658,11 @@ impl Palette {
                 let w = Workspace::get(cx);
                 if w.session_id() == tab.session {
                     dock::select_tab(tab.panel, window, cx);
-                } else if let Some(workspace) = w.id().map(str::to_owned) {
+                } else if w.id().is_some() {
+                    let scope = w.scope().id().clone();
                     crate::shell::enter_session(window, cx);
                     Workspace::global(cx).update(cx, |w, cx| {
-                        w.show_in_session_tab(workspace, tab.session, tab.doc, true, cx)
+                        w.show_in_scope(scope, tab.session, tab.doc, true, cx)
                     });
                 }
             }
