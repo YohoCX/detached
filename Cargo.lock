@@ -1966,12 +1966,14 @@ dependencies = [
 name = "detached-app"
 version = "0.7.2"
 dependencies = [
+ "async-signal",
  "base64 0.23.1",
  "block2 0.6.2",
  "cc",
  "detached-core",
  "detached-forge-fake",
  "detached-kernel",
+ "detached-remote",
  "embed-resource",
  "futures",
  "gpui-kit",
@@ -2008,6 +2010,7 @@ dependencies = [
  "ignore",
  "imara-diff",
  "keyring",
+ "keyring-core",
  "libc",
  "minisign",
  "minisign-verify",
@@ -2018,6 +2021,7 @@ dependencies = [
  "portable-pty",
  "regex",
  "ring",
+ "secret-service",
  "security-framework",
  "semver",
  "serde",
@@ -2030,6 +2034,7 @@ dependencies = [
  "ureq",
  "walkdir",
  "windows-sys 0.61.2",
+ "zbus-secret-service-keyring-store",
  "zstd",
 ]
 
@@ -2052,6 +2057,7 @@ dependencies = [
  "detached-core",
  "detached-forge-fake",
  "futures",
+ "getrandom 0.3.4",
  "gpui-pre",
  "graphql-parser",
  "serde",
@@ -2063,16 +2069,48 @@ dependencies = [
 name = "detached-remote"
 version = "0.7.2"
 dependencies = [
+ "anyhow",
+ "detached-server",
+ "futures",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "iroh",
+ "iroh-relay",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
  "tokio",
+ "tokio-rustls",
+ "tokio-util",
 ]
 
 [[package]]
 name = "detached-server"
 version = "0.7.2"
 dependencies = [
+ "anyhow",
+ "blake3",
+ "clap",
+ "futures-util",
+ "hex",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "iroh-base",
+ "iroh-dns",
  "iroh-relay",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "socket2",
+ "subtle",
+ "tempfile",
  "tokio",
+ "tokio-rustls",
+ "tokio-rustls-acme",
 ]
 
 [[package]]

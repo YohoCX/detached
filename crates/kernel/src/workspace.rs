@@ -199,6 +199,25 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn clear_projection(&mut self, id: &ScopeId, cx: &mut Context<Self>) {
+        let Some(source) = self.sources.get_mut(id) else {
+            return;
+        };
+        for (repo, _) in source.entities.values() {
+            repo.update(cx, |repo, cx| {
+                *repo = Repo::new(id.clone(), repo.path.clone());
+                cx.notify();
+            });
+        }
+        let mut empty = Source::new(source.scope.clone());
+        empty.held = std::mem::take(&mut source.held);
+        *source = empty;
+        if self.active == *id {
+            cx.emit(Event::SessionChanged);
+            cx.notify();
+        }
+    }
+
     pub(crate) fn projection(
         &self,
         id: &ScopeId,

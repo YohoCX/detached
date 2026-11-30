@@ -52,13 +52,18 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
   changes on the selected kernel.
 - `Pipe` — bounded send and receive channels of complete byte frames.
 - `Pipe::pair()` — creates two connected ends.
-- `serve(cx, pipe)` — serves one named request or one workspace subscription on the owning kernel.
+- `serve(cx, pipe, endpoint)` — serves one request from an endpoint authenticated by the transport.
+- `serve_local(cx, pipe)` — serves a trusted, in-process pipe.
+- `Scope::open_pty`, `attach_pty` and `close_pty` open, subscribe to and stop a [hosted terminal](pty.md).
+- `Scope::check_host_update` and `HostUpdateTarget::confirm` read the host release offer and
+  submit a confirmed update or restart through the authenticated subscription.
 - `WriteOutcome<T>` — confirmed result, refusal, or unknown outcome after a lost acknowledgment.
 
 ## Flow
 
 1. A remote query opens a pipe and sends its request ID, workspace, version and call arguments.
-   A route from `Remote::scope()` includes the current subscription ticket.
+   A route from `Remote::scope()` includes the current subscription ticket. The host requires
+   a live ticket from the same endpoint and workspace for network calls and PTY attachments.
 2. The serving kernel allocates its own core operation ID and dispatches the call on a blocking
    worker. The machine selects the client's route and the workspace travels with the request.
    Status, working line counts and log use the supplied repository path.
@@ -69,7 +74,8 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
    frame with the request ID. The host cancels its operation and wakes any blocked stream sender.
 5. A remote write requires a live subscription. The host acknowledges acceptance separately
    from the result, then runs the work independently of the reply task. A drop before the result
-   leaves the client with an unknown outcome. Repository edits refresh the host's scoped projection.
+   leaves the client with an unknown outcome. Once acceptance arrives, the client waits for the
+   result while the subscription stays alive. Repository edits refresh the host's scoped projection.
 6. Git sync and worktree writes start an Activity operation on the serving kernel and use its
    core locks and cancellation flag. Confirmed pulls compare the preview against the live checkout
    under the Git locks. Worktree creation resolves the main checkout and managed root from the
@@ -86,7 +92,8 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 
 ## Gotchas
 
-- Frames use a four-byte big-endian payload length and JSON, with a 32 MiB payload limit.
+- Frames use a four-byte big-endian payload length and JSON, with a 32 MiB payload limit shared
+  with the [iroh transport](../../remote/src.md) through `calls::MAX_FRAME`.
 - The byte pipe is ordered and carries one request. The serving kernel requires matching
   cancellation IDs and the client requires matching reply IDs.
 - An early cancellation skips the Git call and returns `Error::Cancelled`. A dropped pipe or

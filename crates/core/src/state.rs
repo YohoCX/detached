@@ -21,6 +21,8 @@ pub struct AppState {
     pub locks: RepoLocks,
     pub(crate) sync_locks: RepoLocks,
     pub tokens: Arc<dyn TokenStore>,
+    #[cfg(target_os = "linux")]
+    pub(crate) host_env_key: bool,
     pub(crate) quick: quick::Cache,
     pub(crate) forge: Arc<forge::Cache>,
     /// Serializes read-modify-write of `accounts.json`.
@@ -56,6 +58,8 @@ impl AppState {
             locks: Default::default(),
             sync_locks: Default::default(),
             tokens,
+            #[cfg(target_os = "linux")]
+            host_env_key: false,
             quick: Default::default(),
             forge: Default::default(),
             accounts_lock: Default::default(),
@@ -80,6 +84,11 @@ impl AppState {
 
     pub fn env(&self) -> Env {
         self.env.read().unwrap().clone()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn use_host_env_key(&mut self) {
+        self.host_env_key = true;
     }
 
     pub fn set_display(&self, display: Option<crate::owner::DisplayEnv>) {

@@ -1,0 +1,18 @@
+[Unit]
+Description=Detached relay for %i
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/detached-server --domain %i
+DynamicUser=yes
+StateDirectory=detached-server
+StateDirectoryMode=0700
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target

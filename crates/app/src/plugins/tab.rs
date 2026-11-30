@@ -218,11 +218,12 @@ impl View {
             self.cwd.clone(),
         );
         let core = kernel::core(cx).clone();
+        let ptys = kernel::pty::Ptys::get(cx);
         let task = blocking::run(cx, move || {
             let current = plugins::active(&core, Some(&ws), &p.manifest.id)?;
             same_plugin(&p, &current)?;
             plugins::with_spec(&core, &current, Cmd::Tui(&tab), Path::new(&cwd), |spec| {
-                terminal::start_plugin(spec).map_err(Error::from)
+                terminal::start_plugin(ptys, ws, spec).map_err(Error::from)
             })
         });
         self.loading = Some(cx.spawn_in(window, async move |view, cx| {

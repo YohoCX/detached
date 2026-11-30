@@ -29,11 +29,8 @@ impl Render for Session {
         let id = window.text_system().resolve_font(&font);
         let advance = window.text_system().advance(id, text::BODY, 'm');
         let cell = size(advance.map_or(px(8.), |a| a.width), line);
-        let rows = rows(
-            &mut self.term.lock(),
-            self.focus.is_focused(window),
-            &theme(cx),
-        );
+        let theme = theme(cx);
+        let rows = rows(&mut self.term.lock(), self.focus.is_focused(window), &theme);
         let this = cx.entity();
         let measure =
             move |bounds: gpui_kit::Bounds<Pixels>, _: &mut Window, cx: &mut gpui_kit::App| {
@@ -43,8 +40,7 @@ impl Render for Session {
                         cols: (bounds.size.width / cell.width) as usize,
                         rows: (bounds.size.height / cell.height) as usize,
                     };
-                    if grid != s.grid {
-                        s.resize(grid, cell);
+                    if s.resize(grid, cell) {
                         cx.notify();
                     }
                 })
@@ -90,6 +86,20 @@ impl Render for Session {
                                     .left(cell.width * p.col as f32)
                                     .child(StyledText::new(p.text).with_runs(runs))
                             }))
+                    }))
+                    .children(self.host_status().map(|status| {
+                        div()
+                            .id("terminal.host-status")
+                            .test_support()
+                            .aria_label(status.to_string())
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .px(space::MD)
+                            .py(space::XS)
+                            .bg(theme.panel_bg)
+                            .text_color(theme.muted)
+                            .child(status.to_string())
                     })),
             )
     }
@@ -117,10 +127,10 @@ impl Session {
 
     /// Mouse reports go to apps that asked for them, unless Shift is held to select.
     fn reports(&self, m: &Modifiers) -> bool {
-        self.mode().mouse && !m.shift
+        self.host_status().is_none() && self.mode().mouse && !m.shift
     }
 
-    fn report(&self, button: u8, at: (usize, usize), pressed: bool, m: &Modifiers) {
+    fn report(&mut self, button: u8, at: (usize, usize), pressed: bool, m: &Modifiers) {
         let b = button + 4 * m.shift as u8 + 8 * m.alt as u8 + 16 * m.control as u8;
         let (row, col) = at;
         let bytes = if self.mode().sgr_mouse {
@@ -194,7 +204,7 @@ impl Session {
                     self.report(b, at, true, &e.modifiers);
                 }
             }
-        } else if mode.alt_screen && mode.alt_scroll {
+        } else if self.host_status().is_none() && mode.alt_screen && mode.alt_scroll {
             let key = match (lines > 0, mode.app_cursor) {
                 (true, true) => "\x1bOA",
                 (true, false) => "\x1b[A",

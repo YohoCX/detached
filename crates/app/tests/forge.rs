@@ -1297,7 +1297,7 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
     use detached_forge_fake::{Job, Mr, MrState, Project, Seed};
     use futures::StreamExt;
     use futures::channel::mpsc;
-    use kernel::calls::{Pipe, serve};
+    use kernel::calls::{Pipe, serve_local};
     use kernel::remote::{LinkState, Remote};
 
     let host = cx.new_app();
@@ -1366,7 +1366,7 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
     let _server = host.update(|cx| {
         cx.spawn(async move |cx| {
             while let Some(pipe) = pipes.next().await {
-                routes.borrow_mut().push(cx.update(|cx| serve(cx, pipe)));
+                routes.borrow_mut().push(cx.update(|cx| serve_local(cx, pipe)));
             }
         })
     });

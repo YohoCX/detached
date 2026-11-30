@@ -1,0 +1,14 @@
+[Unit]
+Description=Detached headless host
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/detached --host-service
+Restart=on-failure
+RestartSec=2s
+RestartPreventExitStatus=73
+KillMode=mixed
+UnsetEnvironment=DISPLAY WAYLAND_DISPLAY XDG_ACTIVATION_TOKEN
+
+[Install]
+WantedBy=default.target

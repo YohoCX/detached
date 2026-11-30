@@ -12,9 +12,11 @@ path = "src/main.rs"
 
 [dependencies]
 detached-core.workspace = true
+detached-remote = { path = "../remote" }
 kernel = { package = "detached-kernel", path = "../kernel" }
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 # The grammars of the languages the viewer maps file names to.
 gpui-kit = { version = "=0.9.0", features = [
     "tree-sitter-bash",
@@ -63,6 +65,9 @@ sha2 = "0.11"
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3.0"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+async-signal = "0.2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
 objc2 = "0.6"
@@ -74,7 +79,6 @@ detached-core = { workspace = true, features = ["testutil", "e2e"] }
 detached-forge-fake = { path = "../forge-fake" }
 gpui-kit = { version = "=0.9.0", features = ["test-support"] }
 semver = "1"
-tempfile.workspace = true
 toml = { version = "1.1", default-features = false, features = ["std", "parse", "serde"] }
 
 [package.metadata.packager]
@@ -88,7 +92,8 @@ category = "DeveloperTool"
 macos = { minimum-system-version = "15.0" }
 nsis = { installer-mode = "currentUser", installer-icon = "icons/icon.ico" }
 # The binary's NEEDED libraries, and the Vulkan loader, which wgpu opens with dlopen.
-deb = { depends = ["libc6", "libgcc-s1", "libfreetype6", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0", "libvulkan1"] }
+deb.depends = ["libc6", "libgcc-s1", "libfreetype6", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0", "libvulkan1"]
+deb.files = { "../../packaging/detached.service" = "/usr/lib/systemd/user/detached.service", "../../packaging/detached-update.sudoers.example" = "/usr/share/doc/detached/detached-update.sudoers.example" }
 # Code and Markdown files open in Detached from Finder, Explorer and the file manager. The macOS rank is set in scripts/package.sh.
 file-associations = [
   { name = "Markdown", description = "Markdown file", mime-type = "text/markdown", extensions = ["md", "markdown"] },

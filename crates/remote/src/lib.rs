@@ -1,4 +1,7 @@
-//! The iroh link to a host: RM29.
+mod link;
+mod relay;
 
-use iroh as _;
-use tokio as _;
+pub use detached_server::{Grant, Identity as RelayIdentity, Signed as RelayGrant};
+pub use iroh::{EndpointAddr, EndpointId, RelayUrl, SecretKey, TransportAddr};
+pub use link::{BytePipe, Incoming, Link, Path, PathKind};
+pub use relay::{OwnedRelay, Relays, Roster};

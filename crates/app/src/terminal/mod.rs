@@ -9,7 +9,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use detached_core::proc::pty::CommandBuilder;
-use futures::channel::oneshot;
 use gpui_kit::{
     AnyView, AnyWindowHandle, App, AppContext, AsyncApp, Context, Entity, EntityId, FocusHandle,
     Global, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, WeakEntity,
@@ -18,11 +17,7 @@ use gpui_kit::{
 
 pub use ghostty::Rgb;
 pub use session::Session;
-pub(crate) use session::Started;
-
-pub(crate) fn start_plugin(spec: detached_core::proc::Spec) -> std::io::Result<Started> {
-    session::start_plugin(spec)
-}
+pub(crate) use session::{Started, start_plugin};
 
 pub(crate) fn plugin(started: Started, cx: &mut App) -> Entity<Session> {
     let session = cx.new(|cx| Session::new(started, cx));
@@ -39,6 +34,8 @@ use crate::keymap;
 use crate::ui::{self, theme};
 use kernel::activity::Activity;
 use kernel::doc::Doc;
+use kernel::pty::Ptys;
+use kernel::workspace::Workspace;
 
 /// Chords that reach the app from inside a terminal; every other key goes to the shell.
 const PASS: &[&str] = &[
@@ -86,13 +83,8 @@ impl Terminals {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<Session>> {
-        let session = match session::start(
-            cwd,
-            crate::owner::socket(cx),
-            cx.graphical_environment(),
-            None,
-        ) {
-            Ok(started) => cx.new(|cx| Session::new(started, cx)),
+        let session = match Session::open(cwd, cx) {
+            Ok(session) => session,
             Err(e) => {
                 let e = format!("Cannot start the shell: {e}");
                 Activity::global(cx).update(cx, |a, cx| a.say(e, true, cx));
@@ -137,7 +129,7 @@ pub fn run(line: &str, window: &mut Window, cx: &mut App) {
     if let Some(cwd) = cwd
         && let Some(session) = open_tab(cwd, window, cx)
     {
-        session.read(cx).write(format!("{line}\r").into_bytes());
+        session.update(cx, |s, _| s.write(format!("{line}\r").into_bytes()));
     }
 }
 
@@ -154,18 +146,19 @@ pub(crate) async fn run_command(
     window: AnyWindowHandle,
     cx: &mut AsyncApp,
 ) -> Result<(), String> {
-    let (done, exited) = oneshot::channel();
     let folder = PathBuf::from(&cwd);
     let start = window
         .update(cx, |_, _, cx| {
-            let socket = crate::owner::socket(cx);
-            let graphical = cx.graphical_environment();
+            let ptys = Ptys::get(cx);
+            let workspace = Workspace::get(cx).scope().id().workspace.clone();
+            let core = kernel::core(cx).clone();
             kernel::blocking::run(cx, move || {
-                session::start(folder, socket, graphical, Some((command, done)))
+                session::start_command(ptys, workspace, folder, command, core.env().display)
             })
         })
         .map_err(|e| e.to_string())?;
     let started = start.await.map_err(|e| e.to_string())?;
+    let exited = started.exited.clone();
     let session = cx.update(|cx| cx.new(|cx| Session::new(started, cx)));
     let shown = window.update(cx, |_, window, cx| {
         Terminals::global(cx).update(cx, |t, cx| t.track(&session, window, cx));
@@ -210,16 +203,6 @@ pub(crate) fn live_in(paths: &[&str], cx: &App) -> Option<String> {
         .map(|s| s.title().to_owned())
 }
 
-pub(crate) fn cwd(id: u64, cx: &App) -> Option<PathBuf> {
-    cx.try_global::<Global_>()?
-        .0
-        .read(cx)
-        .docked
-        .iter()
-        .find(|s| s.entity_id().as_u64() == id)
-        .map(|s| s.read(cx).cwd.clone())
-}
-
 pub(crate) fn docked(id: u64, cx: &App) -> bool {
     cx.try_global::<Global_>().is_some_and(|t| {
         t.0.read(cx)
@@ -230,6 +213,9 @@ pub(crate) fn docked(id: u64, cx: &App) -> bool {
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
+    if let Some(ptys) = cx.try_global::<Ptys>() {
+        ptys.set_emulator(ghostty::host_emulator);
+    }
     dock::register_doc(cx, "terminal", TerminalDocs);
     vec![actions::register(
         cx,

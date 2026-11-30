@@ -2029,7 +2029,7 @@ fn host_edits_survive_a_drop_and_reopen_until_saved_by_the_user(outer: &mut Test
     use detached_app::shell;
     use detached_core::{api, error::Error};
     use futures::{StreamExt, channel::mpsc};
-    use kernel::calls::{Pipe, serve};
+    use kernel::calls::{Pipe, serve_local};
     use kernel::remote::{LinkState, Remote};
 
     let host = outer.new_app();
@@ -2052,7 +2052,7 @@ fn host_edits_survive_a_drop_and_reopen_until_saved_by_the_user(outer: &mut Test
         let feed = feed.clone();
         cx.spawn(async move |cx| {
             while let Some((pipe, subscription)) = incoming.next().await {
-                let task = cx.update(|cx| serve(cx, pipe));
+                let task = cx.update(|cx| serve_local(cx, pipe));
                 if subscription {
                     *feed.borrow_mut() = Some(task);
                 } else {

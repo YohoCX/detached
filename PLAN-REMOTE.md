@@ -1,6 +1,10 @@
 # Detached — remote development plan
 
-**Status (2026-12-01): full desktop access ships in 0.8.0. RM1–RM8 and RM11–RM14 are implemented on loopback. Spikes A and B gate the real network path.**
+**Status (2026-12-01): full desktop access ships in 0.8.0. RM1–RM9, RM11–RM15 and RM24–RM25
+are implemented on loopback. Hosted PTYs survive disconnects and replay on reattach (RM21–RM22).
+The Linux host service, guarded host updates and restarts, own relay, iroh transport and release
+packaging are implemented (RM26–RM30). RM37 registers predicted ports and reports the selected
+path. Wire ordering remains open. Spikes A and B gate the real network path.**
 
 Decisions: [scope](docs/decisions/2026-11-30-remote-scope.md), [relay](docs/decisions/2026-11-30-remote-relay.md),
 [full access](docs/decisions/2026-11-30-remote-full-access.md), [transport](docs/decisions/2026-11-27-remote-transport.md),
@@ -183,6 +187,7 @@ App tests use the headless harness. Use loopback first and local fakes for any a
   checkpoint or complete resize-aware replay, then stream from the next offset. Keep VT replies on the host
   and suppress replay side effects. Done when a headless comparison covers cursor, modes, alternate screen,
   resize and scrollback before and after a drop, with a bounded retention strategy. Needs RM21.
+  Implemented on loopback (2026-11-30).
 - **RM23 Agents and extensions.** Kernel `agents.rs`, `skills.rs`, `plugins.rs`; app `settings/{agents,skills}.rs`
   and `plugins/{settings,tab}.rs`. Route host settings, install progress, plugin rows and actions. Use RM21's
   PTY for plugin TUI. Done when fixtures prove install, rows, action and TUI target the host. Needs RM13, RM21.
@@ -210,6 +215,10 @@ App tests use the headless harness. Use loopback first and local fakes for any a
   sync the own relay's allowlist on changes and after a drop. Done with two local endpoints and local relay
   fixtures covering direct, relay-only, direct-only, bootstrap, relay change and rejoin. A/B qualify the real
   route. Needs RM24, RM28.
+- **RM37 Port prediction.** Remote `link/prediction.rs`. Register consecutive candidates above the
+  client's observed IPv4 mapping after ordinary traversal. Let iroh probe them on the live connection
+  and report a selected predicted path. The two-NAT fixture covers the upgrade from relay. Iroh 1.5
+  stores candidates in hash sets, so ordered probes need an upstream change. Needs RM29.
 - **RM30 Packages.** `crates/server/{Dockerfile,packaging/}`, `scripts/package.sh`, `.github/workflows/release.yml`.
   Build a versioned Docker image and relay .deb. Install the host unit and update action in the host .deb.
   Keep relay artifacts separate from the desktop update feed. Done when package checks and local TLS smoke cover both relay
@@ -274,9 +283,6 @@ App tests use the headless harness. Use loopback first and local fakes for any a
 
 The design's questions are settled ([remote-ui](docs/decisions/2026-11-30-remote-ui.md)).
 
-- **Debian update.** The host runs as the user, a `.deb` install needs root. Recommend an admin-enabled,
-  fixed-purpose package-manager action (a polkit rule) that installs only a verified Detached release. Keep the host
-  service at user privileges.
 - **Home sleep and keyring.** Recommend OS sleep settings and linger with a boot-readable key store if B passes.
   If B finds locked forge credentials, choose the headless credential backend before shipping.
 - **Office link if A fails.** Recommend a nearer relay (Tashkent), then rerunning A.

@@ -643,7 +643,7 @@ mod tests {
 
         use detached_core::git::testutil::Sandbox;
 
-        use crate::calls::{Pipe, serve};
+        use crate::calls::{Pipe, serve_local};
         use crate::remote::{LinkState, Remote};
         use crate::resource::Interest;
 
@@ -684,7 +684,7 @@ mod tests {
         });
         let exec = cx.foreground_executor().clone();
         let pipe = exec.block_test(pipes.next()).unwrap();
-        let feed = host.update(|cx| serve(cx, pipe));
+        let feed = host.update(|cx| serve_local(cx, pipe));
         crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
         let scope = cx.read(|cx| remote.read(cx).scope().clone());
         let local = cx.update(|cx| entity(cx, &repo, "web"));
@@ -754,7 +754,7 @@ mod tests {
         cx.read(|cx| assert_eq!(log.read(cx).value.as_deref().unwrap(), ["up"]));
         cx.executor().advance_clock(Duration::from_secs(1));
         let pipe = exec.block_test(pipes.next()).unwrap();
-        let _feed = host.update(|cx| serve(cx, pipe));
+        let _feed = host.update(|cx| serve_local(cx, pipe));
         crate::wait_until(cx, |cx| {
             remote.read(cx).state() == &LinkState::Online
                 && log.read(cx).value.as_deref().is_some_and(|lines| lines == ["up", "resumed"])

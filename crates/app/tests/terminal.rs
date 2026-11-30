@@ -220,9 +220,15 @@ fn closing_a_shell_that_ignores_the_hangup_still_ends_its_session(cx: &mut TestA
     run(cx, "trap '' HUP");
     run(cx, ANSWER);
     wait_for_line(cx, "answer-42");
+    wait_until(cx, |cx| session(cx, |s| s.pty_id().is_some()));
+    let (id, cwd) = session(cx, |s| (s.pty_id().unwrap(), s.cwd.clone()));
+    cx.update(|_, cx| {
+        assert_eq!(kernel::pty::Ptys::get(cx).cwd(id.as_u64()), Some(cwd));
+    });
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "tab.close"));
     wait_until(cx, |cx| sessions(cx) == 0);
     wait_until(cx, |_| term.strong_count() == 0);
+    assert!(cx.update(|_, cx| kernel::pty::Ptys::get(cx).cwd(id.as_u64()).is_none()));
 }
 
 struct Cell {
@@ -406,4 +412,259 @@ fn a_missing_worktree_opens_the_terminal_in_the_workspace_folder(cx: &mut TestAp
     std::fs::remove_dir_all(cx.sb.path("repos/api")).unwrap();
     cx.press("secondary-t");
     session(cx, |s| assert_eq!(s.cwd, std::path::Path::new(&folder)));
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn reattaching_restores_the_host_screen_without_replaying_clipboard_or_input(cx: &mut TestAppContext) {
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use detached_core::error::Error;
+    use futures::channel::mpsc;
+    use futures::future::{AbortHandle, Abortable};
+    use futures::{SinkExt, StreamExt};
+    use gpui_kit::{ClipboardItem, Entity, WindowOptions};
+    use kernel::calls::{self, Pipe, WriteOutcome};
+    use kernel::pty::{Control, Event, Size};
+    use kernel::remote::{LinkState, Remote};
+    use kernel::workspace::Workspace;
+
+    plain_shell();
+    let host = cx.new_app();
+    let mut client = open_app(cx);
+    let sb = Sandbox::new();
+    let cwd = sb.dir.path().to_path_buf();
+    detached_core::api::add_folder(&sb.state, None, cwd.display().to_string()).unwrap();
+    let (server, mut incoming) = mpsc::channel::<(Pipe, _)>(4);
+    host.update(|cx| {
+        kernel::init(Arc::new(sb.state), cx);
+        detached_app::register(cx);
+        cx.spawn(async move |cx| {
+            while let Some((pipe, abort)) = incoming.next().await {
+                cx.spawn(async move |cx| {
+                    let serve = cx.update(|cx| calls::serve_local(cx, pipe));
+                    let _ = Abortable::new(serve, abort).await;
+                })
+                .detach();
+            }
+        })
+        .detach();
+    });
+    wait_until(&mut client, |_| {
+        host.read(|cx| {
+            kernel::settings::Settings::ready(cx) && !kernel::invalidate::rescanning(cx)
+        })
+    });
+    let workspace = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+
+    let online = Rc::new(Cell::new(true));
+    let pipes = Rc::new(RefCell::new(Vec::<AbortHandle>::new()));
+    let (remote, witness) = host.read(|host| {
+        client.update(|_, cx| {
+            let (online, pipes) = (online.clone(), pipes.clone());
+            let remote = Remote::connect(
+                "home".into(),
+                workspace.clone(),
+                move || {
+                    let (online, pipes, mut server) =
+                        (online.clone(), pipes.clone(), server.clone());
+                    async move {
+                        if !online.get() {
+                            return Err(Error::Other("fixture disconnected".into()));
+                        }
+                        let (client, host) = Pipe::pair();
+                        let (handle, abort) = AbortHandle::new_pair();
+                        pipes.borrow_mut().push(handle);
+                        server.send((host, abort)).await.unwrap();
+                        Ok(client)
+                    }
+                },
+                cx,
+            );
+            let witness = Remote::loopback("witness".into(), workspace, host, cx);
+            (remote, witness)
+        })
+    });
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| {
+            remote.read(cx).state() == &LinkState::Online
+                && witness.read(cx).state() == &LinkState::Online
+        })
+    });
+    let executor = client.foreground_executor().clone();
+    let (scope, other) = client.update(|_, cx| {
+        (
+            remote.read(cx).scope().clone(),
+            witness.read(cx).scope().clone(),
+        )
+    });
+    let launch = client.update(|_, cx| other.open_pty(cx, cwd.clone()));
+    let WriteOutcome::Confirmed(pty) = executor.block_test(launch) else {
+        panic!("host shell did not start");
+    };
+    let attach = client.update(|_, cx| other.attach_pty(cx, &pty, 0));
+    let mut driver = executor.block_test(attach).unwrap();
+    while !matches!(executor.block_test(driver.recv()).unwrap(), Event::Ready { .. }) {}
+    let (window, reattached, live) = client.update(|_, cx| {
+        let reattached = Session::attach_hosted(cwd.clone(), scope, pty.clone(), cx).unwrap();
+        let live = Session::attach_hosted(cwd.clone(), other.clone(), pty.clone(), cx).unwrap();
+        let window = cx
+            .open_window(WindowOptions::default(), |_, _| reattached.clone())
+            .unwrap();
+        (window, reattached, live)
+    });
+    let cx = &mut VisualTestContext::from_window(*window, cx);
+    let snapshot = |cx: &mut VisualTestContext, view: &Entity<Session>| {
+        cx.update(|_, cx| {
+            let session = view.read(cx);
+            let mut cells = Vec::new();
+            session
+                .term
+                .lock()
+                .screen(|c| cells.push((c.row, c.col, c.text.to_owned(), c.cursor)));
+            ((session.grid.cols, session.grid.rows), session.mode(), cells)
+        })
+    };
+    let scrollback = |cx: &mut VisualTestContext, view: &Entity<Session>| {
+        cx.update(|_, cx| view.read(cx).term.lock().scroll(1000));
+        let history = snapshot(cx, view);
+        cx.update(|_, cx| view.read(cx).term.lock().scroll_to_bottom());
+        history
+    };
+    let send = |driver: &mut calls::PtyLink, line: &str| {
+        executor
+            .block_test(driver.send(Control::Input(format!("{line}\n").into_bytes())))
+            .unwrap();
+    };
+    wait_until(cx, |cx| {
+        cx.update(|window, cx| {
+            window.render_frame(cx);
+            let s = reattached.read(cx);
+            s.host_status().is_none()
+                && s.layout.is_some_and(|(bounds, cell)| {
+                    s.grid.cols == (bounds.size.width / cell.width) as usize
+                        && s.grid.rows == (bounds.size.height / cell.height) as usize
+                })
+        })
+    });
+    send(
+        &mut driver,
+        concat!(
+            r"stty -echo; PS1=''; printf '\033[?1h\033[?2004h\033[?1002h\033[?1006h'; ",
+            r"i=1; while [ $i -le 80 ]; do printf 'history-%03d\n' $i; i=$((i+1)); done; ",
+            r"printf '\033]2;history-ready\007'",
+        ),
+    );
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            [&live, &reattached]
+                .iter()
+                .all(|s| s.read(cx).title() == "history-ready")
+        })
+    });
+    assert_eq!(scrollback(cx, &live), scrollback(cx, &reattached));
+    send(
+        &mut driver,
+        r"printf '\033[3;6H\033[?1049h\033[2;4Hbefore\033[2;10H\033]2;before-drop\007'",
+    );
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            [&live, &reattached].iter().all(|s| {
+                s.read(cx).title() == "before-drop" && s.read(cx).host_status().is_none()
+            })
+        })
+    });
+    let before = snapshot(cx, &live);
+    assert_eq!(before, snapshot(cx, &reattached));
+    assert!(before.1.alt_screen && before.1.app_cursor && before.1.bracketed_paste);
+    assert!(before.1.sgr_mouse && before.1.mouse_drag);
+    assert!(
+        before.2.iter().any(|(row, col, _, cursor)| *row == 1 && *col == 9 && *cursor)
+    );
+
+    online.set(false);
+    for pipe in pipes.borrow_mut().drain(..) {
+        pipe.abort();
+    }
+    wait_until(cx, |cx| cx.find("terminal.host-status").is_some());
+    cx.update(|_, cx| {
+        reattached.update(cx, |s, _| s.write(b"printf 'unexpected input'\n".to_vec()));
+    });
+
+    executor
+        .block_test(driver.send(Control::Resize(Size {
+            cols: 42,
+            rows: 12,
+            pixel_width: 336,
+            pixel_height: 192,
+        })))
+        .unwrap();
+    send(
+        &mut driver,
+        concat!(
+            r"stty -icanon min 1 time 0; printf '\033[5;9H\033[6n'; ",
+            r#"reply=$(dd bs=1 count=6 2>/dev/null); stty icanon; "#,
+            r#"if [ "$reply" = "$(printf '\033[5;9R')" ]; then "#,
+            r"printf '\033]52;c;aGlzdG9yaWNhbA==\007\033[6;8Hafter\033[6;14H\033]2;reply-ok\007'; fi",
+        ),
+    );
+    wait_until(cx, |cx| cx.update(|_, cx| live.read(cx).title() == "reply-ok"));
+    wait_until(cx, |cx| {
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref() == Some("historical")
+    });
+    cx.write_to_clipboard(ClipboardItem::new_string("keep".into()));
+
+    online.set(true);
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            reattached.read(cx).host_status().is_none() && reattached.read(cx).title() == "reply-ok"
+        })
+    });
+    let fresh = cx.update(|_, cx| {
+        Session::attach_hosted(cwd, other.clone(), pty.clone(), cx).unwrap()
+    });
+    wait_until(cx, |cx| cx.update(|_, cx| fresh.read(cx).host_status().is_none()));
+    let after = snapshot(cx, &live);
+    assert_eq!(after.0, (42, 12));
+    assert!(after.1.alt_screen);
+    assert!(
+        after.2.iter().any(|(row, col, _, cursor)| *row == 5 && *col == 13 && *cursor)
+    );
+    assert_eq!(after, snapshot(cx, &reattached));
+    assert_eq!(after, snapshot(cx, &fresh));
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("keep")
+    );
+    assert!(cx.find("terminal.host-status").is_none());
+
+    cx.update(|_, cx| {
+        reattached.update(cx, |s, _| {
+            s.write(b"printf '\\033[?1049l\\033]2;primary-again\\007'\n".to_vec());
+        });
+    });
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            [&live, &reattached, &fresh]
+                .iter()
+                .all(|s| s.read(cx).title() == "primary-again")
+        })
+    });
+    let primary = snapshot(cx, &live);
+    assert!(!primary.1.alt_screen);
+    assert_eq!(primary, snapshot(cx, &reattached));
+    assert_eq!(primary, snapshot(cx, &fresh));
+    let history = scrollback(cx, &live);
+    let text: String = history.2.iter().map(|(_, _, c, _)| c.as_str()).collect();
+    let later: String = after.2.iter().chain(&primary.2).map(|(_, _, c, _)| c.as_str()).collect();
+    assert!(text.contains("history-001"));
+    assert!(!later.contains("unexpected input"));
+    assert_eq!(history, scrollback(cx, &reattached));
+    assert_eq!(history, scrollback(cx, &fresh));
+
+    let close = cx.update(|_, cx| other.close_pty(cx, &pty));
+    assert!(matches!(executor.block_test(close), WriteOutcome::Confirmed(())));
 }

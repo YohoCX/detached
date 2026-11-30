@@ -1,3 +1,5 @@
+pub mod devices;
+
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
@@ -14,12 +16,14 @@ use gpui::{App, AppContext, AsyncApp, Context, Entity, Global, Task, WeakEntity}
 use serde::{Deserialize, Serialize};
 
 use crate::activity::{Activity, Op};
-use crate::calls::{Pipe, Request, Scope, ScopeId, closed};
+use crate::calls::{Pipe, Request, Scope, ScopeId, WriteOutcome, closed, decode, encode};
 use crate::invalidate::{self, Interests, WatchSet};
 use crate::proc::{self, RunView};
 use crate::resource::{self, Input, On};
 use crate::settings::Settings;
 use crate::workspace::{ProjectionChanged, Workspace};
+
+use devices::{Access, Command, Devices};
 
 const DIAL: Duration = Duration::from_secs(5);
 const HEARTBEAT: Duration = Duration::from_secs(3);
@@ -36,7 +40,7 @@ pub struct Version {
 impl Version {
     pub fn current() -> Self {
         Self {
-            protocol: 6,
+            protocol: 7,
             build: env!("CARGO_PKG_VERSION").into(),
         }
     }
@@ -48,6 +52,7 @@ pub enum LinkState {
     Online,
     Reconnecting,
     Down,
+    Refused(Access),
     Incompatible { client: Version, host: Version },
 }
 
@@ -57,7 +62,14 @@ pub(crate) struct Ticket {
     stream: u64,
 }
 
-type Lost = Shared<LocalBoxFuture<'static, ()>>;
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum Welcome {
+    Version(Version),
+    Refused { refused: Access },
+}
+
+type Lost = Shared<LocalBoxFuture<'static, Option<Access>>>;
 
 #[derive(Clone)]
 pub(crate) struct Connection {
@@ -66,19 +78,19 @@ pub(crate) struct Connection {
 }
 
 impl Connection {
-    fn new(ticket: Ticket) -> (Self, oneshot::Sender<()>) {
+    fn new(ticket: Ticket) -> (Self, oneshot::Sender<Access>) {
         let (keep, lost) = oneshot::channel();
         (
             Self {
                 ticket,
-                lost: lost.map(|_| ()).boxed_local().shared(),
+                lost: lost.map(std::result::Result::ok).boxed_local().shared(),
             },
             keep,
         )
     }
 }
 
-pub(crate) type Gate = Rc<RefCell<Option<(Connection, oneshot::Sender<()>)>>>;
+pub(crate) type Gate = Rc<RefCell<Option<(Connection, oneshot::Sender<Access>)>>>;
 
 #[derive(Default)]
 struct Remotes(HashMap<ScopeId, WeakEntity<Remote>>);
@@ -90,6 +102,7 @@ pub struct Remote {
     gate: Gate,
     state: LinkState,
     last_seen: Option<Instant>,
+    devices: Option<Devices>,
     _follow: Task<()>,
 }
 
@@ -133,6 +146,7 @@ impl Remote {
                 gate,
                 state: LinkState::Connecting,
                 last_seen: None,
+                devices: None,
                 _follow: cx.spawn(async move |this, cx| follow(this, route, cx).await),
             }
         });
@@ -150,6 +164,61 @@ impl Remote {
 
     pub fn last_seen(&self) -> Option<Instant> {
         self.last_seen
+    }
+
+    pub fn devices(&self) -> Option<&Devices> {
+        self.devices.as_ref()
+    }
+
+    pub fn manage(&self, command: Command, cx: &App) -> Task<WriteOutcome<devices::Reply>> {
+        if self.gate.borrow().is_none() {
+            return Task::ready(WriteOutcome::Refused(closed()));
+        }
+        let scope = self.scope.clone();
+        cx.spawn(async move |cx| {
+            let mut pipe = match within(cx, DIAL, scope.open()).await {
+                Ok(pipe) => pipe,
+                Err(error) => return WriteOutcome::Refused(error),
+            };
+            let request = Request::Devices {
+                version: Version::current(),
+                command,
+            };
+            let reply = within(cx, SILENCE, async {
+                pipe.send(&request).await?;
+                pipe.recv::<std::result::Result<devices::Reply, String>>().await
+            })
+            .await;
+            match reply {
+                Ok(Ok(reply)) => WriteOutcome::Confirmed(reply),
+                Ok(Err(error)) => WriteOutcome::Refused(Error::Other(error)),
+                Err(_) => WriteOutcome::Unknown,
+            }
+        })
+    }
+
+    fn set_devices(&mut self, devices: Option<Devices>, cx: &mut Context<Self>) {
+        if self.devices != devices {
+            self.devices = devices;
+            cx.notify();
+        }
+    }
+
+    fn refused(&mut self, access: Access, cx: &mut Context<Self>) {
+        if let Some((_, stop)) = self.gate.borrow_mut().take() {
+            let _ = stop.send(access);
+        }
+        self.set_devices(None, cx);
+        let state = LinkState::Refused(access);
+        if access == Access::Revoked && self.state != state {
+            let id = self.scope.id();
+            Workspace::global(cx).update(cx, |workspace, cx| workspace.clear_projection(id, cx));
+            Settings::clear_remote(cx, &id.machine);
+            Activity::global(cx).update(cx, |activity, cx| activity.clear_host_ops(id, cx));
+            proc::project(id, Vec::new(), cx);
+            resource::input(cx, Input::Revoked(id));
+        }
+        self.set_state(state, cx);
     }
 
     fn set_state(&mut self, state: LinkState, cx: &mut Context<Self>) {
@@ -175,14 +244,16 @@ async fn follow(this: WeakEntity<Remote>, scope: Scope, cx: &mut AsyncApp) {
             remote.gate.borrow_mut().take();
             let last_seen = remote.last_seen.unwrap_or(started);
             let down_at = last_seen + DOWN_AFTER;
-            let state = if now >= down_at {
-                LinkState::Down
-            } else if remote.last_seen.is_some() {
-                LinkState::Reconnecting
-            } else {
-                LinkState::Connecting
-            };
-            remote.set_state(state, cx);
+            if !matches!(remote.state, LinkState::Refused(_)) {
+                let state = if now >= down_at {
+                    LinkState::Down
+                } else if remote.last_seen.is_some() {
+                    LinkState::Reconnecting
+                } else {
+                    LinkState::Connecting
+                };
+                remote.set_state(state, cx);
+            }
             down_at
         }) else {
             return;
@@ -196,8 +267,12 @@ async fn follow(this: WeakEntity<Remote>, scope: Scope, cx: &mut AsyncApp) {
             };
             cx.background_executor().timer(delay).await;
             if cx.background_executor().now() >= down_at {
-                this.update(cx, |remote, cx| remote.set_state(LinkState::Down, cx))
-                    .ok();
+                this.update(cx, |remote, cx| {
+                    if !matches!(remote.state, LinkState::Refused(_)) {
+                        remote.set_state(LinkState::Down, cx);
+                    }
+                })
+                .ok();
             }
         }
         retry = true;
@@ -215,37 +290,56 @@ async fn follow(this: WeakEntity<Remote>, scope: Scope, cx: &mut AsyncApp) {
                 version: client.clone(),
             })
             .await?;
-            let host: Version = pipe.recv().await?;
-            let snapshot = if host == client {
-                Ok(pipe.recv::<Frame>().await?)
-            } else {
-                Err(host)
+            let welcome: Welcome = pipe.recv().await?;
+            let snapshot = match &welcome {
+                Welcome::Version(host) if *host == client => Some(pipe.recv::<Frame>().await?),
+                _ => None,
             };
-            Ok((pipe, snapshot))
+            Ok((pipe, welcome, snapshot))
         })
         .await;
-        let Ok((mut pipe, snapshot)) = welcome else {
+        let Ok((mut pipe, welcome, snapshot)) = welcome else {
             continue;
         };
-        let (ticket, snapshot) = match snapshot {
-            Ok(Frame {
-                ticket,
-                seq: 0,
-                body: snapshot @ Body::Snapshot(_),
-                ..
-            }) => (ticket, snapshot),
-            Ok(_) => continue,
-            Err(host) => {
+        let (ticket, snapshot) = match (welcome, snapshot) {
+            (
+                _,
+                Some(Frame {
+                    ticket,
+                    seq: 0,
+                    body: snapshot @ Body::Snapshot(_),
+                    ..
+                }),
+            ) => (ticket, snapshot),
+            (
+                _,
+                Some(Frame {
+                    body: Body::Refused(access),
+                    ..
+                }),
+            )
+            | (Welcome::Refused { refused: access }, _) => {
+                if this
+                    .update(cx, |remote, cx| remote.refused(access, cx))
+                    .is_err()
+                {
+                    return;
+                }
+                continue;
+            }
+            (Welcome::Version(host), None) => {
                 this.update(cx, |remote, cx| {
                     remote.set_state(LinkState::Incompatible { client, host }, cx);
                 })
                 .ok();
                 return;
             }
+            _ => continue,
         };
         if this
             .update(cx, |remote, cx| {
-                apply(&scope, &ticket, snapshot, true, cx);
+                let devices = apply(&scope, &ticket, snapshot, true, cx);
+                remote.set_devices(devices, cx);
                 *remote.gate.borrow_mut() = Some(Connection::new(ticket.clone()));
                 resource::input(cx, Input::Reconnected(&scope));
                 remote.last_seen = Some(cx.background_executor().now());
@@ -255,7 +349,11 @@ async fn follow(this: WeakEntity<Remote>, scope: Scope, cx: &mut AsyncApp) {
         {
             return;
         }
-        let _ = receive(&mut pipe, &this, &scope, &ticket, cx).await;
+        if let Ok(access) = receive(&mut pipe, &this, &scope, &ticket, cx).await
+            && this.update(cx, |remote, cx| remote.refused(access, cx)).is_err()
+        {
+            return;
+        }
     }
 }
 
@@ -265,7 +363,7 @@ async fn receive(
     scope: &Scope,
     ticket: &Ticket,
     cx: &mut AsyncApp,
-) -> Result<()> {
+) -> Result<Access> {
     let (mut tx, mut interests) = mpsc::channel(0);
     let _interests = cx.update(|cx| {
         cx.observe_global::<Interests>(move |_| {
@@ -275,7 +373,20 @@ async fn receive(
     let mut watches = WatchSet::new();
     let mut seq = 0;
     loop {
-        within(cx, SILENCE, pipe.send(&seq)).await?;
+        if let Err(error) = within(cx, SILENCE, pipe.send(&seq)).await {
+            while let Ok(frame) = pipe.rx.try_recv() {
+                if let Ok(Frame {
+                    ticket: next,
+                    body: Body::Refused(access),
+                    ..
+                }) = decode(&frame)
+                    && next == *ticket
+                {
+                    return Ok(access);
+                }
+            }
+            return Err(error);
+        }
         let (body, invalidations) = within(cx, SILENCE, async {
             loop {
                 let want = cx.update(|cx| invalidate::held_watches(scope.id(), cx));
@@ -293,7 +404,13 @@ async fn receive(
                     body,
                     invalidations,
                 } = frame?;
-                if next != *ticket || n <= seq {
+                if next != *ticket {
+                    continue;
+                }
+                if matches!(body, Body::Refused(_)) {
+                    return Ok((body, invalidations));
+                }
+                if n <= seq {
                     continue;
                 }
                 if n != seq + 1 {
@@ -303,9 +420,14 @@ async fn receive(
             }
         })
         .await?;
+        if let Body::Refused(access) = body {
+            return Ok(access);
+        }
         seq += 1;
         this.update(cx, |remote, cx| {
-            apply(scope, ticket, body, false, cx);
+            if let Some(devices) = apply(scope, ticket, body, false, cx) {
+                remote.set_devices(Some(devices), cx);
+            }
             for input in &invalidations {
                 if let On::Status(repo) = input {
                     let key = Workspace::get(cx).path_key_in(scope.id(), repo).to_owned();
@@ -321,6 +443,66 @@ async fn receive(
             remote.last_seen = Some(cx.background_executor().now());
         })
         .map_err(|_| closed())?;
+    }
+}
+
+pub struct Pairing {
+    pub knock: devices::Knock,
+    pipe: Pipe,
+}
+
+impl Pairing {
+    pub async fn wait(mut self) -> Result<()> {
+        self.pipe
+            .recv::<std::result::Result<(), String>>()
+            .await?
+            .map_err(Error::Other)
+    }
+}
+
+pub async fn knock(mut pipe: Pipe, code: String, name: String, cx: &AsyncApp) -> Result<Pairing> {
+    within(cx, DIAL, async {
+        pipe.send(&Request::Knock {
+            version: Version::current(),
+            code,
+            name,
+        })
+        .await?;
+        let knock = pipe
+            .recv::<std::result::Result<devices::Knock, String>>()
+            .await?
+            .map_err(Error::Other)?;
+        Ok(Pairing { knock, pipe })
+    })
+    .await
+}
+
+pub(crate) async fn serve_knock(
+    mut pipe: Pipe,
+    peer: Option<String>,
+    version: Version,
+    code: String,
+    name: String,
+    cx: &AsyncApp,
+) -> Result<()> {
+    let result = match peer {
+        Some(endpoint) if version == Version::current() => {
+            devices::knock(cx, endpoint, code, name).await
+        }
+        _ => Err(protocol()),
+    };
+    let (knock, resolution) = match result {
+        Ok(pairing) => pairing,
+        Err(error) => {
+            return within(cx, DIAL, pipe.send(&Err::<devices::Knock, _>(error.to_string()))).await;
+        }
+    };
+    within(cx, DIAL, pipe.send(&Ok::<_, String>(knock))).await?;
+    match select(resolution, pipe.rx.next()).await {
+        Either::Left((result, _)) => {
+            within(cx, DIAL, pipe.send(&result.map_err(|_| closed())?)).await
+        }
+        Either::Right(_) => Err(closed()),
     }
 }
 
@@ -355,6 +537,7 @@ struct Snapshot {
     settings: SettingsView,
     ops: Vec<Op>,
     processes: Vec<RunView>,
+    devices: Option<Devices>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -364,6 +547,7 @@ struct Patch {
     settings: Option<SettingsView>,
     ops: Option<Vec<Op>>,
     processes: Option<Vec<RunView>>,
+    devices: Option<Devices>,
 }
 
 impl Patch {
@@ -373,6 +557,7 @@ impl Patch {
             && self.settings.is_none()
             && self.ops.is_none()
             && self.processes.is_none()
+            && self.devices.is_none()
     }
 }
 
@@ -386,6 +571,7 @@ impl Snapshot {
             settings: (settings.revision()?, (**settings).clone()),
             ops: Activity::global(cx).read(cx).ops_in(scope).cloned().collect(),
             processes: proc::capture(scope, cx),
+            devices: devices::snapshot(cx),
         })
     }
 
@@ -409,11 +595,16 @@ impl Snapshot {
             settings: (before.settings.0 != self.settings.0).then(|| self.settings.clone()),
             ops: (before.ops != self.ops).then(|| self.ops.clone()),
             processes: (before.processes != self.processes).then(|| self.processes.clone()),
+            devices: self
+                .devices
+                .as_ref()
+                .filter(|_| before.devices != self.devices)
+                .cloned(),
         }
     }
 }
 
-fn apply(scope: &Scope, ticket: &Ticket, body: Body, opening: bool, cx: &mut App) {
+fn apply(scope: &Scope, ticket: &Ticket, body: Body, opening: bool, cx: &mut App) -> Option<Devices> {
     let id = scope.id();
     let (mut patch, fresh) = match body {
         Body::Snapshot(snapshot) => (
@@ -427,11 +618,12 @@ fn apply(scope: &Scope, ticket: &Ticket, body: Body, opening: bool, cx: &mut App
                 settings: Some(snapshot.settings),
                 ops: Some(snapshot.ops),
                 processes: Some(snapshot.processes),
+                devices: snapshot.devices,
             },
             true,
         ),
         Body::Update(patch) => (patch, false),
-        Body::Pulse => return,
+        Body::Pulse | Body::Refused(_) => return None,
     };
     if let Some((revision, value)) = patch.settings {
         Settings::project_remote(cx, &id.machine, &ticket.boot, revision, value, opening);
@@ -476,6 +668,7 @@ fn apply(scope: &Scope, ticket: &Ticket, body: Body, opening: bool, cx: &mut App
     if let Some(processes) = patch.processes {
         proc::project(id, processes, cx);
     }
+    patch.devices
 }
 
 #[derive(Serialize, Deserialize)]
@@ -499,9 +692,18 @@ enum Body {
     Snapshot(Snapshot),
     Update(Patch),
     Pulse,
+    Refused(Access),
 }
 
-type Subscribers = Rc<RefCell<HashMap<u64, (ScopeId, Connection)>>>;
+struct Subscriber {
+    scope: ScopeId,
+    peer: Option<String>,
+    connection: Connection,
+    stop: oneshot::Sender<Access>,
+    settings_revision: Option<u64>,
+}
+
+type Subscribers = Rc<RefCell<HashMap<u64, Subscriber>>>;
 
 struct Host {
     boot: String,
@@ -524,25 +726,45 @@ impl Default for Host {
 struct Subscription {
     ticket: Ticket,
     subscribers: Subscribers,
-    _keep: oneshot::Sender<()>,
 }
 
 impl Subscription {
-    fn new(scope: ScopeId, cx: &mut App) -> Self {
+    fn new(scope: ScopeId, peer: Option<String>, cx: &mut App) -> (Self, Lost) {
         let host = cx.default_global::<Host>();
         host.next += 1;
         let ticket = Ticket {
             boot: host.boot.clone(),
             stream: host.next,
         };
-        let (connection, keep) = Connection::new(ticket.clone());
-        host.subscribers
+        let (connection, stop) = Connection::new(ticket.clone());
+        let lost = connection.lost.clone();
+        host.subscribers.borrow_mut().insert(
+            ticket.stream,
+            Subscriber {
+                scope,
+                peer,
+                connection,
+                stop,
+                settings_revision: None,
+            },
+        );
+        (
+            Self {
+                ticket,
+                subscribers: host.subscribers.clone(),
+            },
+            lost,
+        )
+    }
+
+    fn acknowledge_settings(&self, revision: u64, cx: &AsyncApp) {
+        let changed = self
+            .subscribers
             .borrow_mut()
-            .insert(ticket.stream, (scope, connection));
-        Self {
-            ticket,
-            subscribers: host.subscribers.clone(),
-            _keep: keep,
+            .get_mut(&self.ticket.stream)
+            .is_some_and(|sub| sub.settings_revision.replace(revision) != Some(revision));
+        if changed {
+            cx.update(|cx| _ = cx.global_mut::<Host>());
         }
     }
 }
@@ -553,11 +775,56 @@ impl Drop for Subscription {
     }
 }
 
-pub(crate) fn host_connection(ticket: &Ticket, scope: &ScopeId, cx: &App) -> Option<Connection> {
+pub fn wait_for_settings(revision: u64, cx: &mut App) -> Task<()> {
+    let (mut notify, mut changed) = mpsc::channel(0);
+    let observation = cx.observe_global::<Host>(move |_| _ = notify.try_send(()));
+    cx.spawn(async move |cx| {
+        let _observation = observation;
+        let _ = within(cx, SILENCE, async {
+            loop {
+                let delivered = cx.update(|cx| {
+                    cx.try_global::<Host>().is_none_or(|host| {
+                        host.subscribers.borrow().values().all(|sub| {
+                            sub.peer.is_none() || sub.settings_revision >= Some(revision)
+                        })
+                    })
+                });
+                if delivered || changed.next().await.is_none() {
+                    return Ok(());
+                }
+            }
+        })
+        .await;
+    })
+}
+
+pub(crate) fn host_connection(
+    ticket: &Ticket,
+    scope: &ScopeId,
+    peer: Option<&str>,
+    cx: &App,
+) -> Option<Connection> {
     let host = cx.try_global::<Host>()?;
     let entries = host.subscribers.borrow();
-    let (id, connection) = entries.get(&ticket.stream)?;
-    (id == scope && connection.ticket == *ticket).then(|| connection.clone())
+    let sub = entries.get(&ticket.stream)?;
+    (sub.scope == *scope && sub.connection.ticket == *ticket && sub.peer.as_deref() == peer)
+        .then(|| sub.connection.clone())
+}
+
+fn disconnect(cx: &App) {
+    let Some(host) = cx.try_global::<Host>() else {
+        return;
+    };
+    let mut subscribers = host.subscribers.borrow_mut();
+    let refused: Vec<_> = subscribers
+        .iter()
+        .filter_map(|(id, sub)| Some((*id, devices::access(cx, sub.peer.as_deref()?).err()?)))
+        .collect();
+    for (id, access) in refused {
+        if let Some(sub) = subscribers.remove(&id) {
+            let _ = sub.stop.send(access);
+        }
+    }
 }
 
 pub(crate) fn subscribed(cx: &App) -> HashSet<ScopeId> {
@@ -565,7 +832,7 @@ pub(crate) fn subscribed(cx: &App) -> HashSet<ScopeId> {
         host.subscribers
             .borrow()
             .values()
-            .map(|(scope, _)| scope.clone())
+            .map(|sub| sub.scope.clone())
             .collect()
     })
 }
@@ -574,16 +841,17 @@ pub(crate) async fn subscribe(
     mut pipe: Pipe,
     workspace: String,
     version: Version,
+    peer: Option<String>,
     cx: &AsyncApp,
 ) -> Result<()> {
     let current = Version::current();
-    within(cx, DIAL, pipe.send(&current)).await?;
-    if version != current {
-        return Ok(());
+    let welcome = Welcome::Version(current.clone());
+    if current != version {
+        return within(cx, DIAL, pipe.send(&welcome)).await;
     }
     let scope = ScopeId::local(workspace);
     let pending = Rc::new(RefCell::new(BTreeSet::<On>::new()));
-    let (sub, mut dirty, watch_client, _watch) = cx.update(|cx| {
+    let ((sub, lost), mut dirty, watch_client, _watch) = cx.update(|cx| {
         let (tx, dirty) = mpsc::channel(0);
         let tx = Rc::new(RefCell::new(tx));
         let changed = {
@@ -613,6 +881,10 @@ pub(crate) async fn subscribe(
         let processes = proc::observe_host(cx, move || {
             let _ = signal.borrow_mut().try_send(());
         });
+        let signal = tx.clone();
+        let devices = devices::observe(cx, move |_| {
+            let _ = signal.borrow_mut().try_send(());
+        });
         let queue = pending.clone();
         let watch_client = invalidate::watch_client(
             scope.clone(),
@@ -624,10 +896,10 @@ pub(crate) async fn subscribe(
             cx,
         );
         (
-            Subscription::new(scope.clone(), cx),
+            Subscription::new(scope.clone(), peer, cx),
             dirty,
             watch_client,
-            (changed, settings, ops, processes),
+            (changed, settings, ops, processes, devices),
         )
     });
     let capture = || cx.update(|cx| Snapshot::capture(&scope, cx)).ok_or_else(protocol);
@@ -643,7 +915,8 @@ pub(crate) async fn subscribe(
             }
         });
     };
-    let result = async {
+    let run = async {
+        within(cx, DIAL, pipe.send(&welcome)).await?;
         within(cx, DIAL, async {
             while capture().is_err() {
                 dirty.next().await.ok_or_else(closed)?;
@@ -664,16 +937,39 @@ pub(crate) async fn subscribe(
             }
             invalidate::watch(cx);
         });
-        feed(&mut pipe, &sub.ticket, &mut dirty, &pending, capture, watch, cx).await
-    }
-    .await;
-    cx.update(|_| drop((sub, watch_client)));
+        feed(&mut pipe, &sub, &mut dirty, &pending, capture, watch, cx).await
+    };
+    let result = match select(lost, Box::pin(run)).await {
+        Either::Left((access, _)) => Err(access),
+        Either::Right((result, _)) => Ok(result),
+    };
+    let result = match result {
+        Ok(result) => result,
+        Err(access) => {
+            if let Some(access) = access {
+                let frame = Frame {
+                    ticket: sub.ticket.clone(),
+                    seq: 0,
+                    body: Body::Refused(access),
+                    invalidations: BTreeSet::new(),
+                };
+                if let Ok(bytes) = encode(&frame) {
+                    let _ = pipe.tx.try_send(bytes);
+                }
+            }
+            Err(closed())
+        }
+    };
+    cx.update(|cx| {
+        drop((sub, watch_client));
+        _ = cx.global_mut::<Host>();
+    });
     result
 }
 
 async fn feed(
     pipe: &mut Pipe,
-    ticket: &Ticket,
+    sub: &Subscription,
     dirty: &mut mpsc::Receiver<()>,
     pending: &RefCell<BTreeSet<On>>,
     capture: impl Fn() -> Result<Snapshot>,
@@ -685,7 +981,7 @@ async fn feed(
     let mut body = Body::Snapshot(last.clone());
     loop {
         let frame = Frame {
-            ticket: ticket.clone(),
+            ticket: sub.ticket.clone(),
             seq,
             body,
             invalidations: std::mem::take(&mut *pending.borrow_mut()),
@@ -701,6 +997,7 @@ async fn feed(
             }
         })
         .await?;
+        sub.acknowledge_settings(last.settings.0, cx);
         seq += 1;
         let pulse_at = cx.background_executor().now() + HEARTBEAT;
         let next = async {
@@ -753,9 +1050,26 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
-    use crate::calls::{WriteOutcome, serve};
+    use crate::calls::serve_local;
 
     const REPO: &str = "/host/repo";
+
+    #[gpui::test]
+    fn relay_changes_wait_for_the_settings_acknowledgement(cx: &mut TestAppContext) {
+        let (sub, wait) = cx.update(|cx| {
+            let scope = ScopeId::local("workspace".into());
+            let (sub, _) = Subscription::new(scope, Some("peer".into()), cx);
+            (sub, wait_for_settings(2, cx))
+        });
+        cx.run_until_parked();
+        assert!(!wait.is_ready());
+        let app = cx.update(|cx| cx.to_async());
+        sub.acknowledge_settings(1, &app);
+        cx.run_until_parked();
+        assert!(!wait.is_ready());
+        sub.acknowledge_settings(2, &app);
+        cx.foreground_executor().block_test(wait);
+    }
 
     fn mock(cx: &TestAppContext) -> (Entity<Remote>, mpsc::UnboundedReceiver<Pipe>) {
         let (tx, rx) = mpsc::unbounded();
@@ -796,6 +1110,7 @@ mod tests {
             ),
             ops: Vec::new(),
             processes: Vec::new(),
+            devices: None,
         }
     }
 
@@ -804,7 +1119,7 @@ mod tests {
             host.recv().await.unwrap(),
             Request::Subscribe { workspace, .. } if workspace == "workspace"
         ));
-        host.send(&Version::current()).await.unwrap();
+        host.send(&Welcome::Version(Version::current())).await.unwrap();
         host.send(&Frame {
             ticket: ticket.clone(),
             seq: 0,
@@ -942,7 +1257,7 @@ mod tests {
         };
         foreground.block_test(async {
             assert!(matches!(feed.recv().await.unwrap(), Request::Subscribe { .. }));
-            feed.send(&version).await.unwrap();
+            feed.send(&Welcome::Version(version.clone())).await.unwrap();
             assert!(feed.recv::<u64>().await.is_err());
         });
         let (query, cancel) = cx.read(|cx| {
@@ -966,6 +1281,253 @@ mod tests {
         assert!(matches!(pipes.try_recv(), Err(mpsc::TryRecvError::Empty)));
     }
 
+    fn device_pipe(
+        host: &TestAppContext,
+        endpoint: &str,
+    ) -> impl Fn() -> std::future::Ready<Result<Pipe>> + Clone + use<> {
+        let (tx, mut rx) = mpsc::unbounded();
+        let endpoint = endpoint.to_owned();
+        host.update(|cx| {
+            cx.spawn(async move |cx| {
+                while let Some(pipe) = rx.next().await {
+                    let endpoint = endpoint.clone();
+                    cx.update(|cx| crate::calls::serve(cx, pipe, endpoint)).detach();
+                }
+            })
+            .detach();
+        });
+        move || {
+            let (client, host) = Pipe::pair();
+            std::future::ready(
+                tx.unbounded_send(host)
+                    .map(|_| client)
+                    .map_err(|_| closed()),
+            )
+        }
+    }
+
+    fn manage(host: &TestAppContext, command: Command) -> Result<devices::Reply> {
+        let task = host.update(|cx| devices::local(cx, command));
+        host.foreground_executor().block_test(task)
+    }
+
+    fn invite(host: &TestAppContext) -> String {
+        let devices::Reply::Invite(invite) = manage(host, Command::Invite).unwrap() else {
+            panic!("expected invitation");
+        };
+        invite.code
+    }
+
+    fn join(
+        cx: &TestAppContext,
+        open: &impl Fn() -> std::future::Ready<Result<Pipe>>,
+        code: String,
+    ) -> Result<Pairing> {
+        let pipe = cx.foreground_executor().block_test(open())?;
+        let task = cx.update(|cx| {
+            cx.spawn(async move |cx| knock(pipe, code, "Laptop".into(), cx).await)
+        });
+        cx.foreground_executor().block_test(task)
+    }
+
+    async fn subscribe_from(mut pipe: Pipe, workspace: &str) -> (Pipe, Welcome) {
+        pipe.send(&Request::Subscribe {
+            workspace: workspace.into(),
+            version: Version::current(),
+        })
+        .await
+        .unwrap();
+        let welcome = pipe.recv().await.unwrap();
+        (pipe, welcome)
+    }
+
+    async fn refused_call(mut pipe: Pipe, workspace: &str, ticket: Option<Ticket>, reason: &str) {
+        pipe.send(&Request::Start {
+            id: 1,
+            workspace: workspace.into(),
+            version: Version::current(),
+            ticket,
+            call: crate::calls::Call::Status { repo: REPO.into() },
+            cancelled: false,
+        })
+        .await
+        .unwrap();
+        let response: serde_json::Value = pipe.recv().await.unwrap();
+        assert!(response["reply"]["refused"].as_str().unwrap().contains(reason));
+    }
+
+    #[gpui::test]
+    fn devices_pair_once_and_the_host_cuts_revoked_and_disabled_links(cx: &mut TestAppContext) {
+        let mut host = cx.new_app();
+        let _host = crate::boot(&mut host);
+        let _client = crate::boot(cx);
+        let local = host.read(|cx| Workspace::get(cx).local_id().clone());
+        let owner = device_pipe(&host, "owner");
+        let joiner = device_pipe(&host, "joiner");
+        let stranger = device_pipe(&host, "stranger");
+        let foreground = cx.foreground_executor().clone();
+
+        let welcome = |open: &dyn Fn() -> std::future::Ready<Result<Pipe>>| {
+            let pipe = foreground.block_test(open()).unwrap();
+            foreground
+                .block_test(subscribe_from(pipe, &local.workspace))
+                .1
+        };
+        assert_eq!(welcome(&owner), Welcome::Refused { refused: Access::Off });
+        manage(&host, Command::SetEnabled(true)).unwrap();
+        assert_eq!(welcome(&owner), Welcome::Refused { refused: Access::Unknown });
+        let call = foreground.block_test(stranger()).unwrap();
+        foreground.block_test(refused_call(call, &local.workspace, None, "unknown"));
+
+        let code = invite(&host);
+        let pairing = join(cx, &owner, code.clone()).unwrap();
+        assert_eq!(pairing.knock.endpoint, "owner");
+        assert!(join(cx, &stranger, code.clone()).is_err());
+        assert_eq!(welcome(&owner), Welcome::Refused { refused: Access::Unknown });
+        manage(&host, Command::Approve { knock: pairing.knock.id.clone() }).unwrap();
+        foreground.block_test(pairing.wait()).unwrap();
+        assert!(join(cx, &stranger, code).is_err());
+
+        let remote = cx.update(|cx| {
+            Remote::connect("home".into(), local.workspace.clone(), owner, cx)
+        });
+        crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+        let manage_remotely = |app: &TestAppContext, command| {
+            foreground.block_test(app.read(|cx| remote.read(cx).manage(command, cx)))
+        };
+        let WriteOutcome::Confirmed(devices::Reply::Invite(invitation)) =
+            manage_remotely(cx, Command::Invite)
+        else {
+            panic!("paired client could not invite");
+        };
+        let pairing = join(cx, &joiner, invitation.code).unwrap();
+        tick(cx, crate::blocking::FRAME);
+        cx.read(|cx| {
+            let devices = remote.read(cx).devices().unwrap();
+            assert_eq!(devices.pending.as_slice(), std::slice::from_ref(&pairing.knock));
+        });
+        assert!(matches!(
+            manage_remotely(cx, Command::Approve { knock: pairing.knock.id.clone() }),
+            WriteOutcome::Confirmed(devices::Reply::Done)
+        ));
+        foreground.block_test(pairing.wait()).unwrap();
+        tick(cx, crate::blocking::FRAME);
+        cx.read(|cx| assert!(remote.read(cx).devices().unwrap().paired.contains_key("joiner")));
+
+        let viewer = cx.update(|cx| {
+            Remote::connect("viewer".into(), local.workspace.clone(), joiner.clone(), cx)
+        });
+        crate::wait_until(cx, |cx| viewer.read(cx).state() == &LinkState::Online);
+        let viewed = cx.read(|cx| viewer.read(cx).scope().id().clone());
+        assert!(cx.read(|cx| Settings::in_scope(cx, &viewed).is_some()));
+
+        let pipe = foreground.block_test(joiner()).unwrap();
+        let (mut stalled, welcome) = foreground.block_test(subscribe_from(pipe, &local.workspace));
+        assert_eq!(welcome, Welcome::Version(Version::current()));
+        let first: Frame = foreground.block_test(stalled.recv()).unwrap();
+        let joined_ticket = first.ticket;
+        let connection = host
+            .read(|cx| host_connection(&joined_ticket, &local, Some("joiner"), cx))
+            .unwrap();
+        for endpoint in ["stranger", "owner"] {
+            assert!(
+                host.read(|cx| host_connection(&joined_ticket, &local, Some(endpoint), cx))
+                    .is_none()
+            );
+        }
+        let owner_ticket = cx.read(|cx| remote.read(cx).scope().stamp().flatten().unwrap());
+        let stolen = foreground.block_test(joiner()).unwrap();
+        foreground.block_test(refused_call(
+            stolen,
+            &local.workspace,
+            Some(owner_ticket.clone()),
+            "subscription",
+        ));
+
+        assert!(matches!(
+            manage_remotely(cx, Command::Revoke { endpoint: "joiner".into() }),
+            WriteOutcome::Confirmed(devices::Reply::Done)
+        ));
+        assert_eq!(foreground.block_test(connection.lost), Some(Access::Revoked));
+        let last: Frame = foreground.block_test(stalled.recv()).unwrap();
+        assert!(matches!(last.body, Body::Refused(Access::Revoked)));
+        assert!(foreground.block_test(stalled.recv::<Frame>()).is_err());
+        assert!(
+            host.read(|cx| host_connection(&joined_ticket, &local, Some("joiner"), cx))
+                .is_none()
+        );
+        let pipe = foreground.block_test(joiner()).unwrap();
+        let (mut stale_relay, welcome) =
+            foreground.block_test(subscribe_from(pipe, &local.workspace));
+        assert_eq!(welcome, Welcome::Refused { refused: Access::Revoked });
+        assert!(foreground.block_test(stale_relay.recv::<Frame>()).is_err());
+        let stale = foreground.block_test(joiner()).unwrap();
+        foreground.block_test(refused_call(stale, &local.workspace, Some(joined_ticket), "revoked"));
+        tick(cx, crate::blocking::FRAME);
+        cx.read(|cx| {
+            assert_eq!(viewer.read(cx).state(), &LinkState::Refused(Access::Revoked));
+            assert!(Settings::in_scope(cx, &viewed).is_none());
+            assert!(Workspace::get(cx).projection(&viewed, cx).is_none());
+            assert!(Activity::global(cx).read(cx).host_ops(&viewed).is_none());
+        });
+        cx.read(|cx| assert!(!remote.read(cx).devices().unwrap().paired.contains_key("joiner")));
+
+        let connection = host
+            .read(|cx| host_connection(&owner_ticket, &local, Some("owner"), cx))
+            .unwrap();
+        assert!(matches!(
+            manage_remotely(cx, Command::SetEnabled(false)),
+            WriteOutcome::Confirmed(devices::Reply::Done)
+        ));
+        assert_eq!(foreground.block_test(connection.lost), Some(Access::Off));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let remote = remote.read(cx);
+            assert_eq!(remote.state(), &LinkState::Refused(Access::Off));
+            assert!(remote.scope().stamp().is_none());
+        });
+
+        let core = host.read(|cx| crate::core(cx).clone());
+        let mut restarted = cx.new_app();
+        restarted.update(|cx| crate::init(core, cx));
+        crate::wait_until(&mut restarted, |cx| {
+            crate::settings::loaded(cx) && !crate::invalidate::rescanning(cx)
+        });
+        let devices::Reply::List(devices) = manage(&restarted, Command::List).unwrap() else {
+            panic!("expected device roster");
+        };
+        assert!(!devices.enabled);
+        assert!(devices.paired.contains_key("owner"));
+        assert_eq!(restarted.read(|cx| devices::access(cx, "joiner")), Err(Access::Revoked));
+    }
+
+    #[gpui::test]
+    fn expired_and_denied_knocks_cannot_be_approved(cx: &mut TestAppContext) {
+        let _host = crate::boot(cx);
+        let open = device_pipe(cx, "laptop");
+        let foreground = cx.foreground_executor();
+        manage(cx, Command::SetEnabled(true)).unwrap();
+        let unused = invite(cx);
+        let pending = join(cx, &open, invite(cx)).unwrap();
+        let old = pending.knock.id.clone();
+        tick(cx, Duration::from_secs(300));
+        assert!(join(cx, &open, unused).is_err());
+        assert!(foreground.block_test(pending.wait()).is_err());
+        assert!(manage(cx, Command::Approve { knock: old.clone() }).is_err());
+
+        let code = invite(cx);
+        let pending = join(cx, &open, code.clone()).unwrap();
+        let denied = pending.knock.id.clone();
+        manage(cx, Command::Deny { knock: denied.clone() }).unwrap();
+        assert!(foreground.block_test(pending.wait()).is_err());
+        assert!(join(cx, &open, code).is_err());
+        let fresh = join(cx, &open, invite(cx)).unwrap();
+        assert!(manage(cx, Command::Approve { knock: denied }).is_err());
+        assert!(manage(cx, Command::Approve { knock: old }).is_err());
+        manage(cx, Command::Approve { knock: fresh.knock.id.clone() }).unwrap();
+        foreground.block_test(fresh.wait()).unwrap();
+    }
+
     #[gpui::test]
     fn a_slow_reader_gets_one_fresh_snapshot_after_acknowledging(cx: &mut TestAppContext) {
         let mut host = cx.new_app();
@@ -984,7 +1546,7 @@ mod tests {
         });
         let local = host.read(|cx| Workspace::get(cx).local_id().clone());
         let (mut reader, writer) = Pipe::pair();
-        let _server = host.update(|cx| serve(cx, writer));
+        let _server = host.update(|cx| serve_local(cx, writer));
         let foreground = cx.foreground_executor();
         let first = foreground.block_test(async {
             reader.send(&Request::Subscribe {
@@ -993,7 +1555,7 @@ mod tests {
             })
             .await
             .unwrap();
-            assert_eq!(reader.recv::<Version>().await.unwrap(), Version::current());
+            assert_eq!(reader.recv::<Welcome>().await.unwrap(), Welcome::Version(Version::current()));
             let Frame {
                 ticket,
                 seq: 0,

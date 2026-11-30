@@ -5,9 +5,11 @@ set -eu
 jq -n --arg version "$1" --arg url "$2" \
   --rawfile arm "$3/Detached-macos-arm64.zip.minisig" \
   --rawfile intel "$3/Detached-macos-x64.zip.minisig" \
-  --rawfile linux "$3/Detached-linux-x86_64.AppImage.minisig" '
+  --rawfile linux "$3/Detached-linux-x86_64.AppImage.minisig" \
+  --rawfile deb "$3/Detached-linux-amd64.deb.minisig" '
   def package($file; $signature): {url: "\($url)/\($file)", $signature};
   {$version, platforms: {
     "macos-aarch64": package("Detached-macos-arm64.zip"; $arm),
     "macos-x86_64": package("Detached-macos-x64.zip"; $intel),
-    "linux-x86_64": package("Detached-linux-x86_64.AppImage"; $linux)}}'
+    "linux-x86_64": package("Detached-linux-x86_64.AppImage"; $linux),
+    "linux-x86_64-deb": package("Detached-linux-amd64.deb"; $deb)}}'

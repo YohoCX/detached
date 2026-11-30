@@ -19,7 +19,7 @@ session room and right rail show runs from the workspace they display.
    Definition writes invalidate held resources for the repository's checkouts.
 2. The host drains process output in batches and tracks readiness and exit. The workspace feed
    applies run state, readiness and a log revision to passive entities keyed by scope, checkout
-   and name. A fresh snapshot reconciles removed runs.
+   and name. A fresh snapshot reconciles removed runs. Revocation clears the client projection.
 3. The Processes view reads the retained log tail over a separate named query. New output
    refreshes the selected log. Reconnect refreshes held definition and log resources.
 

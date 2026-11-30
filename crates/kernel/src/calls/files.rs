@@ -395,7 +395,7 @@ mod tests {
         use futures::{StreamExt, channel::mpsc};
         use std::time::Duration;
 
-        use crate::calls::{Pipe, Request, Response, serve};
+        use crate::calls::{Pipe, Request, Response, serve_local};
         use crate::remote::{LinkState, Remote};
         use crate::workspace::Workspace;
 
@@ -425,7 +425,7 @@ mod tests {
         });
         let executor = cx.foreground_executor().clone();
         let pipe = executor.block_test(incoming.next()).unwrap();
-        let feed = host.update(|cx| serve(cx, pipe));
+        let feed = host.update(|cx| serve_local(cx, pipe));
         crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
         let scope = cx.read(|cx| remote.read(cx).scope().clone());
         let source = FileSource::Repo {
@@ -441,7 +441,7 @@ mod tests {
         let saved = attempt(cx, "edited", "base\n");
         let mut caller = executor.block_test(incoming.next()).unwrap();
         let (mut proxy, server) = Pipe::pair();
-        let _write = host.update(|cx| serve(cx, server));
+        let _write = host.update(|cx| serve_local(cx, server));
         executor.block_test(async {
             let request: Request = caller.recv().await.unwrap();
             proxy.send(&request).await.unwrap();
@@ -464,11 +464,11 @@ mod tests {
 
         cx.executor().advance_clock(Duration::from_secs(1));
         let pipe = executor.block_test(incoming.next()).unwrap();
-        let _feed = host.update(|cx| serve(cx, pipe));
+        let _feed = host.update(|cx| serve_local(cx, pipe));
         crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
         let read = cx.read(|cx| scope.read_file(cx, source.clone(), false));
         let pipe = executor.block_test(incoming.next()).unwrap();
-        let _read = host.update(|cx| serve(cx, pipe));
+        let _read = host.update(|cx| serve_local(cx, pipe));
         assert!(matches!(
             executor.block_test(read).unwrap().data,
             FileData::Content(Content::Text { text }) if text == "edited\n"
@@ -478,7 +478,7 @@ mod tests {
         let mut retry = |cx: &TestAppContext, base| {
             let saved = attempt(cx, "edited again", base);
             let pipe = executor.block_test(incoming.next()).unwrap();
-            let _write = host.update(|cx| serve(cx, pipe));
+            let _write = host.update(|cx| serve_local(cx, pipe));
             executor.block_test(saved)
         };
         assert!(matches!(

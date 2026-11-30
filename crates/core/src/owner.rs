@@ -1,4 +1,4 @@
-//! The owner socket: `detached-cli` reads and asks through it, from a Detached terminal tab only.
+//! The owner socket for tab-scoped CLI requests, launch handoff, and host recovery.
 //! One JSON line each way: an `Ask` in, a `Result<Value, String>` out.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -50,15 +50,33 @@ pub enum Ask {
     Open(Vec<PathBuf>),
     /// Show or activate the window on the launcher's display; answered to any local process.
     Show(DisplayEnv),
+    #[cfg(unix)]
+    Recovery(Recovery),
 }
 
-/// Answers an ask; the tab is its id from `Tabs::add`, None for an `Open` from outside a tab.
+#[cfg(unix)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Recovery {
+    Devices,
+    Invite,
+    Pending { code: String },
+    Approve { knock: String },
+    Deny { knock: String },
+    Revoke { endpoint: String },
+    RemoteOn,
+}
+
+/// Answers an ask, with the id from `Tabs::add` for a request scoped to a tab.
 pub type Handler = Box<dyn Fn(Option<u64>, Ask) -> Result<Value> + Send + Sync>;
 
 /// A terminal tab's variable that tells `detached-cli` where the socket is.
 pub const SOCKET_VAR: &str = "DETACHED_SOCKET";
 
 pub const REFUSED: &str = "Refused: detached-cli answers only in a Detached terminal tab.";
+
+#[cfg(unix)]
+const RECOVERY_REFUSED: &str = "Refused: remote recovery requires the host owner's UID.";
 
 /// The live terminal tabs: only their shells' sessions (Unix) or jobs (Windows) may connect.
 #[derive(Default)]
@@ -207,6 +225,10 @@ fn answer(conn: sys::Conn, tab: Option<u64>, handle: &Handler) {
     let ask = reader.read_line(&mut line).map_err(Error::from);
     let ask = ask.and_then(|_| Ok(serde_json::from_str::<Ask>(&line)?));
     let reply = match (tab, ask) {
+        #[cfg(unix)]
+        (_, Ok(ask @ Ask::Recovery(_))) => recovery_peer(sys::peer_uid(&conn))
+            .and_then(|()| handle(None, ask))
+            .map_err(|e| e.to_string()),
         (Some(_), Ok(ask)) | (None, Ok(ask @ (Ask::Open(_) | Ask::Show(_)))) => {
             handle(tab, ask).map_err(|e| e.to_string())
         }
@@ -217,6 +239,15 @@ fn answer(conn: sys::Conn, tab: Option<u64>, handle: &Handler) {
     if (&conn).write_all(reply.as_bytes()).is_ok() {
         // Until the client has read it: a pipe closed sooner drops what it holds.
         let _ = io::copy(&mut reader, &mut io::sink());
+    }
+}
+
+#[cfg(unix)]
+fn recovery_peer(uid: Option<libc::uid_t>) -> Result<()> {
+    if uid == Some(unsafe { libc::geteuid() }) {
+        Ok(())
+    } else {
+        Err(Error::Other(RECOVERY_REFUSED.into()))
     }
 }
 
@@ -316,6 +347,7 @@ fn path_with(old: Option<(&str, bool)>, dir: &str) -> Option<(String, bool)> {
 #[cfg(unix)]
 mod sys {
     use std::io;
+    use std::os::fd::AsRawFd;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::Path;
 
@@ -368,26 +400,58 @@ mod sys {
         }
     }
 
+    #[cfg(target_os = "macos")]
     fn peer(conn: &UnixStream) -> Option<u32> {
-        use std::os::fd::AsRawFd;
-        #[cfg(target_os = "macos")]
-        let (level, name, mut v) = (libc::SOL_LOCAL, libc::LOCAL_PEERPID, 0 as libc::pid_t);
-        #[cfg(not(target_os = "macos"))]
-        let (level, name, mut v) = (
-            libc::SOL_SOCKET,
-            libc::SO_PEERCRED,
-            libc::ucred {
-                pid: 0,
-                uid: 0,
-                gid: 0,
-            },
-        );
-        let mut len = size_of_val(&v) as libc::socklen_t;
-        let fd = conn.as_raw_fd();
-        let r = unsafe { libc::getsockopt(fd, level, name, (&raw mut v).cast(), &mut len) };
-        #[cfg(not(target_os = "macos"))]
-        let v = v.pid;
-        (r == 0 && v > 0).then_some(v as u32)
+        let mut pid: libc::pid_t = 0;
+        let mut len = size_of_val(&pid) as libc::socklen_t;
+        let r = unsafe {
+            libc::getsockopt(
+                conn.as_raw_fd(),
+                libc::SOL_LOCAL,
+                libc::LOCAL_PEERPID,
+                (&raw mut pid).cast(),
+                &mut len,
+            )
+        };
+        (r == 0 && pid > 0).then_some(pid as u32)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn peer_uid(conn: &UnixStream) -> Option<libc::uid_t> {
+        let (mut uid, mut gid) = (0, 0);
+        let r = unsafe { libc::getpeereid(conn.as_raw_fd(), &mut uid, &mut gid) };
+        (r == 0).then_some(uid)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn peer(conn: &UnixStream) -> Option<u32> {
+        let pid = peer_credentials(conn)?.pid;
+        (pid > 0).then_some(pid as u32)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn peer_uid(conn: &UnixStream) -> Option<libc::uid_t> {
+        peer_credentials(conn).map(|peer| peer.uid)
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn peer_credentials(conn: &UnixStream) -> Option<libc::ucred> {
+        let mut peer = libc::ucred {
+            pid: 0,
+            uid: 0,
+            gid: 0,
+        };
+        let mut len = size_of_val(&peer) as libc::socklen_t;
+        let r = unsafe {
+            libc::getsockopt(
+                conn.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_PEERCRED,
+                (&raw mut peer).cast(),
+                &mut len,
+            )
+        };
+        (r == 0 && len as usize == size_of_val(&peer)).then_some(peer)
     }
 }
 
@@ -660,6 +724,38 @@ mod tests {
         assert_eq!(opened["tab"], Value::Null);
         assert_eq!(opened["ask"], serde_json::json!({ "open": ["/a/b.rs"] }));
         assert!(open(dir.path(), opens).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recovery_requires_peer_credentials_and_works_without_a_tab() {
+        let uid = unsafe { libc::geteuid() };
+        assert_eq!(
+            recovery_peer(None).unwrap_err().to_string(),
+            RECOVERY_REFUSED
+        );
+        assert_eq!(
+            recovery_peer(Some(uid ^ 1)).unwrap_err().to_string(),
+            RECOVERY_REFUSED
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = socket(dir.path());
+        let _server = serve(
+            &path,
+            Arc::default(),
+            Box::new(|tab, ask| {
+                assert_eq!(tab, None);
+                Ok(serde_json::to_value(ask)?)
+            }),
+        )
+        .unwrap();
+        assert_eq!(
+            ask(&path, &Ask::Recovery(Recovery::Devices)).unwrap(),
+            serde_json::json!({ "recovery": "devices" })
+        );
+        for request in [Ask::Q("x".into()), Ask::Env("dev".into())] {
+            assert_eq!(ask(&path, &request).unwrap_err().to_string(), REFUSED);
+        }
     }
 
     #[cfg(unix)]
