@@ -244,11 +244,18 @@ App tests use the headless harness. Use loopback first and local fakes for any a
 
 ## Network
 
-- The owner's relay is a VPS in Germany; home has no public IP (likely CGNAT).
+- The owner's relay is a VPS in Germany. Home sits behind the ISP's NAT (the Xiaomi's WAN is 172.30.95.132, the
+  building's equipment is the ISP's and stays untouched): UPnP on the Xiaomi opens nothing outside.
+- Spike A, first run (2026-11-30, `iroh-doctor`): home UDP open, endpoint-independent mapping, no IPv6; the Mac on a
+  mobile hotspot behind symmetric NAT stayed relayed through n0's Frankfurt relay, about 120 KiB/s; relay latency
+  110 ms from home, 160 ms from mobile. The office run is left: an office NAT that is not symmetric may punch
+  through to home's endpoint-independent mapping.
 - Direct comes from UDP hole punching or IPv6 on both sides. iroh's port mapping (UPnP/NAT-PMP/PCP) stays on, but
   behind CGNAT it reaches only the home router.
 - Relayed through Germany a keystroke costs about 150–250 ms round trip. If A shows the office path is mostly relayed,
   a second `detached-server` on a VPS in Tashkent (about 5–15 ms): a setting, no code.
+- A public IP from the ISP would make every path direct (UPnP is on); without one, the near relay is the fix,
+  ideally a Tashkent VPS on TAS-IX.
 - A relay at home (direct over TCP 443) needs a public IP; possible later, not planned.
 
 ## Owner spikes
