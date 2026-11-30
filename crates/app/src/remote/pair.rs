@@ -260,7 +260,7 @@ pub fn open_confirm(target: InviteTarget, knock: Knock, window: &mut Window, cx:
     show_single(layer, window, cx);
 }
 
-fn show_single(layer: Layer, window: &mut Window, cx: &mut App) {
+pub(crate) fn show_single(layer: Layer, window: &mut Window, cx: &mut App) {
     if shell::overlay_active(window, cx).is_some() {
         shell::replace_overlay(layer, window, cx);
     } else {
@@ -2028,7 +2028,7 @@ async fn open_knock_pipe(
     open(&link, addr).await
 }
 
-async fn build_invitation(
+pub(crate) async fn build_invitation(
     target: &InviteTarget,
     cx: &AsyncApp,
 ) -> Result<(Invite, String, QrMatrix, String)> {
@@ -2166,7 +2166,7 @@ async fn build_invitation(
     }
 }
 
-fn sheet_header(
+pub(crate) fn sheet_header(
     signal: Option<Signal>,
     title: String,
     sub: String,
@@ -2215,7 +2215,7 @@ fn sheet_header(
         .into_any_element()
 }
 
-fn section_label(label: impl Into<SharedString>, cx: &App) -> gpui_kit::Div {
+pub(crate) fn section_label(label: impl Into<SharedString>, cx: &App) -> gpui_kit::Div {
     div()
         .text_size(text::LABEL)
         .font_weight(FontWeight::SEMIBOLD)
@@ -2223,7 +2223,7 @@ fn section_label(label: impl Into<SharedString>, cx: &App) -> gpui_kit::Div {
         .child(label.into())
 }
 
-fn error_line(id: &'static str, msg: String, cx: &App) -> AnyElement {
+pub(crate) fn error_line(id: &'static str, msg: String, cx: &App) -> AnyElement {
     div()
         .id(id)
         .test_support()
@@ -2234,7 +2234,7 @@ fn error_line(id: &'static str, msg: String, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn fingerprint_pills(
+pub(crate) fn fingerprint_pills(
     id: &'static str,
     words: &[String; 4],
     label: &str,
@@ -2372,7 +2372,7 @@ fn count_word(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-fn deadline_from(expires_at: SystemTime, cx: &App) -> Instant {
+pub(crate) fn deadline_from(expires_at: SystemTime, cx: &App) -> Instant {
     let remaining = expires_at
         .duration_since(SystemTime::now())
         .unwrap_or_default()
@@ -2384,12 +2384,12 @@ fn unix_secs(time: SystemTime) -> Option<u64> {
     time.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs())
 }
 
-fn format_countdown(remaining: Duration) -> String {
+pub(crate) fn format_countdown(remaining: Duration) -> String {
     let secs = remaining.as_secs();
     format!("expires in {:02}:{:02}", secs / 60, secs % 60)
 }
 
-fn short_id(id: &str) -> String {
+pub(crate) fn short_id(id: &str) -> String {
     let chars: Vec<char> = id.chars().collect();
     if chars.len() <= 14 {
         return id.to_owned();
@@ -2399,7 +2399,7 @@ fn short_id(id: &str) -> String {
     format!("{head}…{tail}")
 }
 
-fn truncate_middle(s: &str, max: usize) -> String {
+pub(crate) fn truncate_middle(s: &str, max: usize) -> String {
     let chars: Vec<char> = s.chars().collect();
     if chars.len() <= max {
         return s.to_owned();
@@ -2410,7 +2410,7 @@ fn truncate_middle(s: &str, max: usize) -> String {
     format!("{head}…{tail}")
 }
 
-fn this_device_label() -> &'static str {
+pub(crate) fn this_device_label() -> &'static str {
     if cfg!(target_os = "macos") {
         "This Mac"
     } else {
@@ -2426,7 +2426,7 @@ fn device_name_prompt() -> &'static str {
     }
 }
 
-fn default_device_name() -> String {
+pub(crate) fn default_device_name() -> String {
     if let Some(host) = std::env::var("HOSTNAME")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -2440,7 +2440,7 @@ fn default_device_name() -> String {
     }
 }
 
-fn default_host_name() -> String {
+pub(crate) fn default_host_name() -> String {
     if let Some(host) = std::env::var("HOSTNAME")
         .ok()
         .filter(|s| !s.trim().is_empty())
@@ -2454,6 +2454,15 @@ pub use qr::QrMatrix;
 
 pub fn qr_matrix(data: &[u8]) -> Result<QrMatrix> {
     qr::encode(data)
+}
+
+pub(crate) fn render_qr(
+    id: &'static str,
+    qr: QrMatrix,
+    side: gpui_kit::Pixels,
+    cx: &App,
+) -> AnyElement {
+    qr::render(id, qr, side, cx)
 }
 
 /// ISO/IEC 18004 QR Code Model 2 (Byte mode, ECC Level L, Versions 1..=25) and quad renderer.

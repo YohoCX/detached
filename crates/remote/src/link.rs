@@ -13,6 +13,7 @@ use iroh::{
     Endpoint, EndpointAddr, EndpointId, NetReportConfig, RelayMap, RelayMode, RelayUrl, SecretKey,
     TransportAddr, Watcher,
 };
+use serde::{Deserialize, Serialize};
 use tokio::runtime::Runtime;
 use tokio::sync::{Mutex as AsyncMutex, mpsc as queue, watch};
 use tokio::task::JoinSet;
@@ -50,6 +51,16 @@ pub enum PathKind {
     Relayed,
     Direct,
     Predicted,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkReport {
+    pub udp_v4: bool,
+    pub udp_v6: bool,
+    pub mapping_varies_v4: Option<bool>,
+    pub mapping_varies_v6: Option<bool>,
+    pub preferred_relay: Option<String>,
+    pub relay_latencies: BTreeMap<String, Option<u32>>,
 }
 
 struct Reactor(Option<Runtime>);
@@ -218,6 +229,33 @@ impl Link {
             }
         }
         latencies
+    }
+
+    pub fn network_report(&self) -> NetworkReport {
+        let relay_latencies = self
+            .relay_latencies()
+            .into_iter()
+            .map(|(url, dur)| {
+                (
+                    url.to_string(),
+                    dur.map(|d| u32::try_from(d.as_millis()).unwrap_or(u32::MAX)),
+                )
+            })
+            .collect();
+        let Some(report) = self.0.endpoint.net_report().get() else {
+            return NetworkReport {
+                relay_latencies,
+                ..NetworkReport::default()
+            };
+        };
+        NetworkReport {
+            udp_v4: report.udp_v4,
+            udp_v6: report.udp_v6,
+            mapping_varies_v4: report.mapping_varies_by_dest_ipv4,
+            mapping_varies_v6: report.mapping_varies_by_dest_ipv6,
+            preferred_relay: report.preferred_relay.as_ref().map(ToString::to_string),
+            relay_latencies,
+        }
     }
 
     pub fn path(&self, peer: EndpointId) -> Option<Path> {

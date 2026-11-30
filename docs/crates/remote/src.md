@@ -14,6 +14,7 @@ revocation and workspace authorization.
 - `Link::id()` and `Link::addr()` provide the local identity and the current invitation hints.
 - `Link::set_relays(relays)` changes the relay map while keeping the endpoint and its live connections.
 - `Link::relay_latencies()` reports the latest HTTPS measurements for the configured relay URLs.
+- `Link::network_report()` returns a plain `NetworkReport` (UDP IPv4/IPv6 reachability, per-destination port mapping behavior, preferred relay and measured relay latencies).
 - `Link::path(peer)` reports the selected address and QUIC RTT of an outbound connection
   with `PathKind::Relayed`, `Direct` or `Predicted`.
 - `Link::close()` closes the endpoint and its connections.

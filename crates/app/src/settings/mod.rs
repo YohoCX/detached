@@ -4,12 +4,14 @@ mod agents;
 mod api;
 mod cli;
 mod env;
+mod remote;
 mod sharing;
 mod skills;
 mod updates;
 mod worktrees;
 
 pub use api::*;
+pub use remote::open_network_check as open_remote_network_check;
 
 use gpui_kit::base::{POPUP_PRIORITY, TestSupportExt};
 use gpui_kit::{
@@ -66,6 +68,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     register_page(cx, "keymap", "Keymap", Group::App, keymap::page);
     register_page(cx, "updates", "Updates", Group::App, updates::page);
     register_page(cx, "agents", "Agents", Group::App, agents::page);
+    register_page(cx, "remote", "Remote", Group::App, remote::page);
     register_page(cx, "cli", "Command line", Group::App, cli::page);
     register_page(cx, "env", "Env profiles", Group::App, env::page);
     register_page(cx, "sharing", "Sharing", Group::Repo, sharing::page);

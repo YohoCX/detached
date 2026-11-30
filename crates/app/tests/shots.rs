@@ -26,7 +26,7 @@ use kernel::ui_state;
 use kernel::workspace::Workspace;
 
 /// Each page's id, and what shows once it has loaded: an element, and a text its label holds.
-const PAGES: [(&str, &str, &str); 14] = [
+const PAGES: [(&str, &str, &str); 15] = [
     ("accounts", "accounts.row", ""),
     ("git", "settings.env", ""),
     ("appearance", "settings.theme", ""),
@@ -34,6 +34,7 @@ const PAGES: [(&str, &str, &str); 14] = [
     ("updates", "settings.update.state", ""),
     ("agents", "agents.claude.cli", "2.1.400"),
     ("chat", "chat.defaults.save", ""),
+    ("remote", "settings.remote.status", ""),
     ("cli", "settings.cli.install", ""),
     ("env", "env.profile.dev", ""),
     ("files", "files.hidden.remove.0", ""),

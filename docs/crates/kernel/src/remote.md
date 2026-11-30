@@ -26,6 +26,9 @@ and operations, including agent adapter progress. The host authorizes connection
 - `owner::service::set_start_at_login(enabled)` — enables linger and the user unit on Linux, or disables the unit's boot startup. Call it from a blocking job.
 - `Scope::check_host_update(cx)` — checks the host service's version and signed release offer. It returns the captured `HostUpdateTarget` for confirmation.
 - `HostUpdateTarget::confirm(cx, action)` — submits an update to the named version or a service restart. Remote confirmation is bound to the checked host boot.
+- `Scope::remote_info(cx)` and `remote::serve_info(provider, cx)` — query the host's endpoint identity, version, service state and NAT/UDP/relay diagnostics (`HostInfo`, `NetEndpoint`).
+- `Scope::enroll_relay(cx, url, id, code)` and `remote::serve_relay_enroll(handler, cx)` — enroll an own `detached-server` on the host from a local or remote client.
+- `SettingsEdit::RemoteRelays(value)` — saves the host's `remote_relays` settings block over the scoped call layer.
 - `remote::knock(pipe, code, name, cx)` — submits an invitation on a pipe to the authenticated host. `Pairing::wait()` returns the decision.
 - `Remote::last_seen()` — returns the client's monotonic time of the last accepted frame.
 - `Version::current()` — returns the protocol and build versions used for the handshake.
@@ -150,6 +153,10 @@ after the acceptance deadline, install failure and restart after success.
 `crates/app/tests/remote_pair.rs` and `crates/app/src/remote/pair.rs` cover invitation encoding,
 ISO/IEC 18004 quad-rendered QR codes, both sides of pairing (Connect, Invite and in-place Confirm),
 expiry, denial, approval and Escape with one sheet.
+`crates/app/tests/remote_settings.rs`, `crates/app/src/settings/remote.rs` and
+`crates/app/src/remote/setup.rs` cover guided first-time setup, all relay choices, own-server
+enrollment, path/NAT network checks, device markers and fingerprints, guarded confirmations
+(revoke, self-revoke, remote off, host update, restart) and recovery after a host restart.
 `crates/kernel/src/session/tests.rs` uses a headless host and `fake_claude` to cover scoped chat
 feeds, full permission payloads, competing commands and prompt receipts after reconnect.
 `crates/kernel/src/session/plan_loop.rs` releases a fake worker with the client disconnected,

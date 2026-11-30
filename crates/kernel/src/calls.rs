@@ -198,6 +198,12 @@ pub enum Call {
     ClosePty { pty: pty::Id },
     HostUpdateStatus,
     HostUpdate { action: HostAction },
+    RemoteInfo,
+    EnrollRelay {
+        url: String,
+        id: String,
+        code: String,
+    },
     #[cfg(test)]
     TestWrite,
 }
@@ -243,6 +249,7 @@ impl Call {
             | Self::Branches { .. }
             | Self::WorktreeRecipe { .. }
             | Self::HostUpdateStatus
+            | Self::RemoteInfo
             | Self::PreviewAcceptance(_)
             | Self::WorksetQuery(_)
             | Self::ChatQuery(_)
@@ -282,7 +289,8 @@ impl Call {
             | Self::CancelOp { .. }
             | Self::OpenPty { .. }
             | Self::ClosePty { .. }
-            | Self::HostUpdate { .. } => true,
+            | Self::HostUpdate { .. }
+            | Self::EnrollRelay { .. } => true,
             #[cfg(test)]
             Self::TestWrite => true,
         }
@@ -569,6 +577,23 @@ impl Scope {
             Reply::HostUpdateStatus(status) => Ok((target, status)),
             _ => Err(invalid()),
         })
+    }
+
+    pub fn remote_info(&self, cx: &App) -> Task<Result<remote::HostInfo>> {
+        self.query(cx, Call::RemoteInfo, |reply| match reply {
+            Reply::RemoteInfo(info) => Ok(info),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn enroll_relay(
+        &self,
+        cx: &App,
+        url: String,
+        id: String,
+        code: String,
+    ) -> Task<Result<()>> {
+        self.edit(cx, Call::EnrollRelay { url, id, code }, written)
     }
 
     pub fn edit_env(&self, cx: &App, edit: EnvEdit) -> Task<Result<()>> {
@@ -1025,6 +1050,7 @@ pub(crate) enum Reply {
     Written,
     PtyOpened(pty::Id),
     HostUpdateStatus(HostStatus),
+    RemoteInfo(remote::HostInfo),
     Cancelled,
     Refused(String),
 }
@@ -1348,6 +1374,10 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
             let done = update::host_action(scope.clone(), action, cx);
             cx.spawn(async move |_| done.await.map(|()| Reply::Written))
         }
+        Call::EnrollRelay { url, id, code } => {
+            let done = remote::enroll_relay(cx, url, id, code);
+            cx.spawn(async move |_| done.await.map(|()| Reply::Written))
+        }
         #[cfg(test)]
         Call::TestWrite => {
             let done = tests::test_write(cx, scope);
@@ -1379,6 +1409,7 @@ fn dispatch(
     let id = op.id;
     let cancel = core.ops.start(id);
     let host_status = matches!(&call, Call::HostUpdateStatus).then(|| update::host_status(cx));
+    let remote_info = matches!(&call, Call::RemoteInfo).then(|| remote::host_info(cx));
     let (tx, rx) = mpsc::channel(BUFFER);
     let sessions = match call {
         Call::SessionsForMr { .. } => Workspace::get(cx).sessions_in(scope).to_vec(),
@@ -1476,6 +1507,9 @@ fn dispatch(
                 Call::HostUpdateStatus => {
                     host_status.expect("host status request")().map(Reply::HostUpdateStatus)
                 }
+                Call::RemoteInfo => Ok(Reply::RemoteInfo(
+                    remote_info.expect("remote info request"),
+                )),
                 Call::PreviewAcceptance(id) => review::preview(&core, &workspace, &id),
                 Call::WorksetQuery(query) => worksets::query(&core, &workspace, query),
                 Call::ChatQuery(query) => chat::query(&core, &workspace, query),

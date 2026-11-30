@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::path::Path;
 use std::rc::Rc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use detached_core::error::{Error, Result};
 use futures::channel::oneshot;
@@ -51,6 +51,10 @@ pub struct Devices {
     pub revision: u64,
     pub paired: BTreeMap<String, String>,
     pub pending: Vec<Knock>,
+    #[serde(default)]
+    pub last_seen: BTreeMap<String, i64>,
+    #[serde(default)]
+    pub online: BTreeSet<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -82,6 +86,8 @@ struct Stored {
     revision: u64,
     paired: BTreeMap<String, String>,
     revoked: BTreeSet<String>,
+    #[serde(default)]
+    last_seen: BTreeMap<String, i64>,
 }
 
 impl Stored {
@@ -120,9 +126,34 @@ struct Authority {
     serial: Rc<Mutex<()>>,
     stored: Option<Stored>,
     invites: BTreeMap<String, Pending>,
+    online: BTreeMap<String, usize>,
+    live_seen: BTreeMap<String, i64>,
 }
 
 impl Global for Authority {}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+pub(crate) fn peer_connected(cx: &mut App, endpoint: &str) {
+    let state = cx.default_global::<Authority>();
+    *state.online.entry(endpoint.to_owned()).or_insert(0) += 1;
+    state.live_seen.insert(endpoint.to_owned(), unix_now());
+}
+
+pub(crate) fn peer_disconnected(cx: &mut App, endpoint: &str) {
+    let state = cx.default_global::<Authority>();
+    if let Some(count) = state.online.get_mut(endpoint) {
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            state.online.remove(endpoint);
+        }
+    }
+    state.live_seen.insert(endpoint.to_owned(), unix_now());
+}
 
 pub(crate) fn access(cx: &App, endpoint: &str) -> std::result::Result<(), Access> {
     let stored = cx
@@ -140,6 +171,18 @@ pub fn snapshot(cx: &App) -> Option<Devices> {
     let state = cx.try_global::<Authority>()?;
     let stored = state.stored.as_ref()?;
     let now = cx.background_executor().now();
+    let mut last_seen = stored.last_seen.clone();
+    for (id, ts) in &state.live_seen {
+        if stored.paired.contains_key(id) {
+            last_seen.insert(id.clone(), *ts);
+        }
+    }
+    let online = state
+        .online
+        .iter()
+        .filter(|(id, count)| **count > 0 && stored.paired.contains_key(*id))
+        .map(|(id, _)| id.clone())
+        .collect();
     Some(Devices {
         enabled: stored.enabled,
         revision: stored.revision,
@@ -150,6 +193,8 @@ pub fn snapshot(cx: &App) -> Option<Devices> {
             .filter(|invite| invite.deadline > now)
             .filter_map(|invite| invite.knock.as_ref().map(|(knock, _)| knock.clone()))
             .collect(),
+        last_seen,
+        online,
     })
 }
 
@@ -275,6 +320,7 @@ async fn command_on_host(cx: &AsyncApp, peer: Option<String>, command: Command) 
             let approved = matches!(command, Command::Approve { .. });
             if approved {
                 next.revoked.remove(&device.endpoint);
+                next.last_seen.insert(device.endpoint.clone(), unix_now());
                 next.paired.insert(device.endpoint, device.name);
             }
             resolved = Some((code, approved));
@@ -283,6 +329,7 @@ async fn command_on_host(cx: &AsyncApp, peer: Option<String>, command: Command) 
             if next.paired.remove(&endpoint).is_none() {
                 return Err(Error::Other("This device is not paired".into()));
             }
+            next.last_seen.remove(&endpoint);
             next.revoked.insert(endpoint.clone());
             revoked = Some(endpoint);
         }
@@ -306,6 +353,10 @@ async fn command_on_host(cx: &AsyncApp, peer: Option<String>, command: Command) 
                 state.invites.remove(&code),
                 approved.then_some(()).ok_or("Pairing denied"),
             );
+        }
+        if let Some(ref endpoint) = revoked {
+            state.online.remove(endpoint);
+            state.live_seen.remove(endpoint);
         }
         if !enabled || revoked.is_some() {
             state.invites.retain(|_, invite| {
@@ -457,5 +508,41 @@ mod tests {
         let stored = Stored::load(&path).unwrap();
         assert!(stored.enabled);
         assert_eq!(stored.revision, 1);
+    }
+
+    #[gpui::test]
+    fn peer_presence_updates_online_and_last_seen_until_revoked(cx: &mut TestAppContext) {
+        let _host = crate::boot(cx);
+        let foreground = cx.foreground_executor();
+        let run = |command| foreground.block_test(cx.update(|cx| local(cx, command))).unwrap();
+        run(Command::SetEnabled(true));
+        let Reply::Invite(invite) = run(Command::Invite) else {
+            panic!("expected invite");
+        };
+        let (device, resolution) = foreground
+            .block_test(cx.update(|cx| {
+                cx.spawn(async move |cx| {
+                    knock(cx, "peer-a".into(), invite.code, "Mac".into()).await
+                })
+            }))
+            .unwrap();
+        run(Command::Approve { knock: device.id });
+        foreground.block_test(resolution).unwrap().unwrap();
+        cx.update(|cx| peer_connected(cx, "peer-a"));
+        let snap = cx.read(|cx| snapshot(cx).unwrap());
+        assert!(snap.online.contains("peer-a"));
+        assert!(snap.last_seen.contains_key("peer-a"));
+
+        cx.update(|cx| peer_disconnected(cx, "peer-a"));
+        let snap = cx.read(|cx| snapshot(cx).unwrap());
+        assert!(!snap.online.contains("peer-a"));
+        assert!(snap.last_seen.contains_key("peer-a"));
+
+        run(Command::Revoke {
+            endpoint: "peer-a".into(),
+        });
+        let snap = cx.read(|cx| snapshot(cx).unwrap());
+        assert!(!snap.online.contains("peer-a"));
+        assert!(!snap.last_seen.contains_key("peer-a"));
     }
 }

@@ -40,6 +40,7 @@ pub enum SettingsEdit {
     },
     GitPath(Option<String>),
     AutoFetchSeconds(u32),
+    RemoteRelays(serde_json::Value),
 }
 
 impl Scope {
@@ -111,6 +112,9 @@ pub(super) fn edit(edit: SettingsEdit, cx: &App) -> Task<Result<Reply>> {
             }
             SettingsEdit::AutoFetchSeconds(seconds) => {
                 set_auto_fetch_seconds(&core, seconds)?;
+            }
+            SettingsEdit::RemoteRelays(relays) => {
+                core.set_block("remote_relays", relays)?;
             }
         }
         Ok(Reply::Written)

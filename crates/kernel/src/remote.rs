@@ -54,6 +54,69 @@ impl Version {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetEndpoint {
+    pub udp_v4: bool,
+    pub udp_v6: bool,
+    pub mapping_varies_v4: Option<bool>,
+    pub mapping_varies_v6: Option<bool>,
+    pub preferred_relay: Option<String>,
+    pub relay_latencies: BTreeMap<String, Option<u32>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostInfo {
+    pub endpoint_id: Option<String>,
+    pub version: String,
+    pub service_active: bool,
+    pub network: NetEndpoint,
+}
+
+type InfoFn = Rc<dyn Fn(&App) -> HostInfo>;
+type EnrollFn = Rc<dyn Fn(String, String, String, &mut App) -> Task<Result<()>>>;
+
+struct InfoProvider(InfoFn);
+impl Global for InfoProvider {}
+
+struct EnrollProvider(EnrollFn);
+impl Global for EnrollProvider {}
+
+pub fn serve_info(provider: impl Fn(&App) -> HostInfo + 'static, cx: &mut App) {
+    cx.set_global(InfoProvider(Rc::new(provider)));
+}
+
+pub fn serve_relay_enroll(
+    handler: impl Fn(String, String, String, &mut App) -> Task<Result<()>> + 'static,
+    cx: &mut App,
+) {
+    cx.set_global(EnrollProvider(Rc::new(handler)));
+}
+
+pub(crate) fn host_info(cx: &App) -> HostInfo {
+    if let Some(provider) = cx.try_global::<InfoProvider>() {
+        return (provider.0)(cx);
+    }
+    HostInfo {
+        version: Version::current().build,
+        service_active: crate::update::serving_host(cx),
+        ..HostInfo::default()
+    }
+}
+
+pub(crate) fn enroll_relay(
+    cx: &mut App,
+    url: String,
+    id: String,
+    code: String,
+) -> Task<Result<()>> {
+    let Some(handler) = cx.try_global::<EnrollProvider>().map(|p| p.0.clone()) else {
+        return Task::ready(Err(Error::Other(
+            "Relay enrollment is unavailable on this host".into(),
+        )));
+    };
+    handler(url, id, code, cx)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LinkState {
     Connecting,
@@ -921,6 +984,9 @@ struct Subscription {
 
 impl Subscription {
     fn new(scope: ScopeId, peer: Option<String>, cx: &mut App) -> (Self, Lost) {
+        if let Some(peer) = &peer {
+            devices::peer_connected(cx, peer);
+        }
         let host = cx.default_global::<Host>();
         host.next += 1;
         let ticket = Ticket {
@@ -1041,6 +1107,7 @@ pub(crate) async fn subscribe(
         return within(cx, DIAL, pipe.send(&welcome)).await;
     }
     let scope = ScopeId::local(workspace);
+    let peer_id = peer.clone();
     let pending = Rc::new(RefCell::new(BTreeSet::<On>::new()));
     let ((sub, lost), mut dirty, watch_client, _watch) = cx.update(|cx| {
         let (tx, dirty) = mpsc::channel(0);
@@ -1188,6 +1255,9 @@ pub(crate) async fn subscribe(
     };
     cx.update(|cx| {
         drop((sub, watch_client));
+        if let Some(peer) = &peer_id {
+            devices::peer_disconnected(cx, peer);
+        }
         _ = cx.global_mut::<Host>();
     });
     result

@@ -4,13 +4,13 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui_kit::base::{ObservedElement, TestSupportExt};
+use gpui_kit::base::{ObservedElement, POPUP_PRIORITY, TestSupportExt};
 use gpui_kit::component::input::Escape;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId, Entity,
     FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, MouseButton,
     ParentElement, Pixels, Point, Render, Role, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, Subscription, Window, div, prelude::FluentBuilder, px,
+    Styled, Subscription, Window, anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
 
 use super::theme::{control, space};
@@ -412,7 +412,7 @@ impl Render for Overlay {
         };
 
         let me = cx.entity();
-        div()
+        let all = div()
             .id("overlay")
             .test_support()
             .track_focus(&self.focus)
@@ -435,10 +435,14 @@ impl Render for Overlay {
                     cx.stop_propagation();
                 }
             })
-            .absolute()
-            .inset_0()
+            .relative()
+            .w(vp.width)
+            .h(vp.height)
             .child(backdrop)
-            .child(positioned)
+            .child(positioned);
+        // Above Settings (`POPUP_PRIORITY`) so confirmation and setup sheets opened from Settings draw on top.
+        deferred(anchored().position(point(px(0.), px(0.))).child(all))
+            .with_priority(POPUP_PRIORITY + 1)
             .into_any_element()
     }
 }

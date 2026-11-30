@@ -1,12 +1,14 @@
 pub mod pair;
+pub mod setup;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::time::Instant;
 
 use detached_core::error::{Error, Result};
 use detached_remote::{
-    BytePipe, EndpointAddr, EndpointId, Link, PathKind, Relays, Roster, SecretKey, TransportAddr,
-    fingerprint,
+    BytePipe, EndpointAddr, EndpointId, Link, NetworkReport, OwnedRelay, PathKind, RelayUrl,
+    Relays, Roster, SecretKey, TransportAddr, fingerprint,
 };
 use futures::StreamExt;
 use futures::channel::mpsc;
@@ -16,7 +18,7 @@ use gpui_kit::{App, AppContext, Context, Entity, Global, Subscription, Task, Win
 use kernel::activity::Activity;
 use kernel::calls::{self, Machine, Pipe, ScopeId};
 use kernel::remote::devices::Access;
-use kernel::remote::{LinkState, Remote, devices};
+use kernel::remote::{HostInfo, LinkState, NetEndpoint, Remote, Version, devices};
 use kernel::settings::Settings;
 use kernel::waiting::{Kind as WaitKind, Waiting};
 use kernel::workspace::Workspace;
@@ -179,6 +181,7 @@ struct HostRecord {
     remote: Entity<Remote>,
     last_state: LinkState,
     path_override: Option<PathInfo>,
+    route_override: Option<String>,
     last_seen_at: Option<i64>,
     last_work: Vec<LastWork>,
     revoked_at: Option<i64>,
@@ -265,10 +268,17 @@ pub fn register_host(name: String, remote: Entity<Remote>, cx: &mut App) {
             this.on_remote(&id, remote, cx);
         });
         let now = crate::util::now();
-        let (path_override, mut last_seen_at, mut last_work, mut revoked_at) = match prev {
-            Some(p) => (p.path_override, p.last_seen_at, p.last_work, p.revoked_at),
-            None => (None, None, Vec::new(), None),
-        };
+        let (path_override, route_override, mut last_seen_at, mut last_work, mut revoked_at) =
+            match prev {
+                Some(p) => (
+                    p.path_override,
+                    p.route_override,
+                    p.last_seen_at,
+                    p.last_work,
+                    p.revoked_at,
+                ),
+                None => (None, None, None, Vec::new(), None),
+            };
         if state == LinkState::Online {
             last_seen_at = Some(now);
             revoked_at = None;
@@ -290,6 +300,7 @@ pub fn register_host(name: String, remote: Entity<Remote>, cx: &mut App) {
                 remote,
                 last_state: state,
                 path_override,
+                route_override,
                 last_seen_at,
                 last_work,
                 revoked_at,
@@ -323,12 +334,33 @@ pub fn set_host_path(host_id: &str, path: Option<PathInfo>, cx: &mut App) {
     });
 }
 
+pub fn set_host_route(host_id: &str, route: Option<String>, cx: &mut App) {
+    let hosts = Hosts::global(cx);
+    hosts.update(cx, |hosts, cx| {
+        if let Some(rec) = hosts.entries.get_mut(host_id) {
+            rec.route_override = route;
+            cx.notify();
+        }
+    });
+}
+
 pub fn set_client_id(id: impl Into<String>, cx: &mut App) {
     let hosts = Hosts::global(cx);
     hosts.update(cx, |hosts, cx| {
         hosts.client_id = Some(id.into());
         cx.notify();
     });
+}
+
+pub fn client_id(cx: &App) -> Option<String> {
+    if let Some(id) = cx
+        .try_global::<GlobalHosts>()
+        .and_then(|g| g.0.read(cx).client_id.clone())
+    {
+        return Some(id);
+    }
+    cx.try_global::<Transport>()
+        .and_then(|t| t.client.try_lock()?.as_ref().map(|l| l.id().to_string()))
 }
 
 pub fn set_connect_opener(opener: fn(&mut Window, &mut App), cx: &mut App) {
@@ -388,6 +420,32 @@ pub fn live_path(host_id: &str, cx: &App) -> Option<PathInfo> {
         kind: path.kind,
         latency_ms: Some(path.latency.as_millis() as u32),
     })
+}
+
+pub fn live_route(host_id: &str, cx: &App) -> Option<String> {
+    if let Some(route) = cx
+        .try_global::<GlobalHosts>()
+        .and_then(|g| g.0.read(cx).entries.get(host_id)?.route_override.clone())
+    {
+        return Some(route);
+    }
+    let peer: EndpointId = host_id.parse().ok()?;
+    let transport = cx.try_global::<Transport>()?;
+    let guard = transport.client.try_lock()?;
+    let path = guard.as_ref()?.path(peer)?;
+    match path.route {
+        TransportAddr::Relay(url) => Some(url.to_string()),
+        TransportAddr::Ip(addr) => Some(addr.to_string()),
+        _ => None,
+    }
+}
+
+pub fn relay_display_name(url: &str) -> String {
+    url.strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))
+        .unwrap_or(url)
+        .trim_end_matches('/')
+        .to_owned()
 }
 
 fn build_view(
@@ -564,6 +622,130 @@ pub fn open_invite(window: &mut Window, cx: &mut App) {
     pair::open_invite(window, cx);
 }
 
+pub fn open_setup(window: &mut Window, cx: &mut App) {
+    setup::open(window, cx);
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelayProbe {
+    pub id: EndpointId,
+    pub fingerprint: [String; 4],
+    pub latency_ms: u32,
+}
+
+type RelayProbeFn = Rc<dyn Fn(RelayUrl) -> Result<RelayProbe>>;
+type StartLoginFn = Rc<dyn Fn(bool) -> Result<()>>;
+
+#[derive(Default)]
+struct RemoteHooks {
+    relay_probe: Option<RelayProbeFn>,
+    client_network: Option<NetEndpoint>,
+    start_at_login: Option<StartLoginFn>,
+}
+
+impl Global for RemoteHooks {}
+
+pub fn set_relay_probe(
+    probe: impl Fn(RelayUrl) -> Result<RelayProbe> + 'static,
+    cx: &mut App,
+) {
+    cx.default_global::<RemoteHooks>().relay_probe = Some(Rc::new(probe));
+}
+
+pub fn set_client_network(report: Option<NetEndpoint>, cx: &mut App) {
+    cx.default_global::<RemoteHooks>().client_network = report;
+}
+
+pub fn set_start_at_login_runner(
+    runner: impl Fn(bool) -> Result<()> + 'static,
+    cx: &mut App,
+) {
+    cx.default_global::<RemoteHooks>().start_at_login = Some(Rc::new(runner));
+}
+
+pub fn probe_relay(url: RelayUrl, cx: &App) -> Task<Result<RelayProbe>> {
+    if let Some(probe) = cx
+        .try_global::<RemoteHooks>()
+        .and_then(|h| h.relay_probe.clone())
+    {
+        return Task::ready(probe(url));
+    }
+    let link = client(cx);
+    cx.spawn(async move |_| {
+        let link = link.await?;
+        let started = Instant::now();
+        let ident = link.relay_identity(url).await.map_err(other)?;
+        let latency_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+        Ok(RelayProbe {
+            id: ident.relay,
+            fingerprint: ident.fingerprint,
+            latency_ms,
+        })
+    })
+}
+
+fn net_endpoint(report: NetworkReport) -> NetEndpoint {
+    NetEndpoint {
+        udp_v4: report.udp_v4,
+        udp_v6: report.udp_v6,
+        mapping_varies_v4: report.mapping_varies_v4,
+        mapping_varies_v6: report.mapping_varies_v6,
+        preferred_relay: report.preferred_relay,
+        relay_latencies: report.relay_latencies,
+    }
+}
+
+pub fn client_network(cx: &App) -> NetEndpoint {
+    if let Some(report) = cx
+        .try_global::<RemoteHooks>()
+        .and_then(|h| h.client_network.clone())
+    {
+        return report;
+    }
+    let Some(transport) = cx.try_global::<Transport>() else {
+        return NetEndpoint::default();
+    };
+    if let Some(report) = transport
+        .client
+        .try_lock()
+        .and_then(|g| g.as_ref().map(Link::network_report))
+    {
+        return net_endpoint(report);
+    }
+    if let Some(report) = transport
+        .host
+        .try_lock()
+        .and_then(|g| g.as_ref().map(Link::network_report))
+    {
+        return net_endpoint(report);
+    }
+    NetEndpoint::default()
+}
+
+pub fn set_start_at_login(enabled: bool, cx: &App) -> Task<Result<()>> {
+    if let Some(runner) = cx
+        .try_global::<RemoteHooks>()
+        .and_then(|h| h.start_at_login.clone())
+    {
+        return Task::ready(runner(enabled));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        blocking::run(cx, move || crate::owner::service::set_start_at_login(enabled))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (enabled, cx);
+        Task::ready(Err(Error::Other(
+            "Start at login service is available on Linux hosts.".into(),
+        )))
+    }
+}
+
+pub fn host_key_id(data: &std::path::Path) -> Result<String> {
+    host_key(data).map(|k| k.public().to_string())
+}
+
 fn collect_work(scope: &ScopeId, cx: &App) -> Vec<LastWork> {
     let mut out = Vec::new();
     for entry in Waiting::get(cx)
@@ -637,6 +819,40 @@ impl Global for Transport {}
 
 pub fn install(cx: &mut App) {
     cx.set_global(Transport::default());
+    kernel::remote::serve_info(
+        |cx| {
+            let (endpoint_id, network) = cx
+                .try_global::<Transport>()
+                .and_then(|t| {
+                    t.host.try_lock().and_then(|g| {
+                        g.as_ref()
+                            .map(|link| (Some(link.id().to_string()), net_endpoint(link.network_report())))
+                    })
+                })
+                .unwrap_or_default();
+            HostInfo {
+                endpoint_id,
+                version: Version::current().build,
+                service_active: kernel::update::serving_host(cx),
+                network,
+            }
+        },
+        cx,
+    );
+    kernel::remote::serve_relay_enroll(
+        |url, id, code, cx| {
+            let link = host(cx);
+            cx.spawn(async move |_| {
+                let url: RelayUrl = url.parse().map_err(other)?;
+                let id: EndpointId = id.parse().map_err(other)?;
+                let link = link.await?;
+                link.enroll(OwnedRelay { url, id }, &code)
+                    .await
+                    .map_err(other)
+            })
+        },
+        cx,
+    );
     let (mut changed, mut changes) = mpsc::channel(1);
     let mut settings_changed = changed.clone();
     let roster = devices::observe(cx, move |_| _ = changed.try_send(()));
