@@ -7,6 +7,9 @@ use std::time::Instant;
 
 use super::session::{Event, Grid, Listener};
 
+#[cfg(test)]
+mod layout;
+
 type Handle = *mut c_void;
 
 #[repr(C)]

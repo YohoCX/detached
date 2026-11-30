@@ -21,6 +21,7 @@ pub mod status_bar;
 pub mod terminal;
 pub mod ui;
 pub mod util;
+mod waiting;
 
 use gpui_kit::{App, Global};
 

@@ -414,7 +414,7 @@ fn repo_label(repo: &str, path: &str, cx: &App) -> String {
         )
 }
 
-fn chat_place(chat: &Chat, cx: &App) -> String {
+pub(super) fn chat_place(chat: &Chat, cx: &App) -> String {
     chat.checkouts
         .iter()
         .find(|r| r.path == chat.repo)

@@ -1,4 +1,9 @@
-//! Crash reports: the panic hook writes one to `<config dir>/crashes/<UTC time>.txt`.
+//! Rust panic reports and startup recovery of native crash markers.
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod native;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use native::install;
 
 use std::backtrace::Backtrace;
 use std::panic::{Location, PanicHookInfo};

@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 use kernel::doc::Doc;
 use kernel::repo::Repo;
-use kernel::session::{Item, State as Run};
+use kernel::session::{Answer, Item, State as Run};
 use serde_json::json;
 
 /// A turn that runs until it is stopped.
@@ -1139,6 +1139,73 @@ fn always_allow_hands_the_agent_no_rule_and_writes_no_settings(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
+fn an_ask_card_shows_the_full_input_place_and_what_always_allows(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    let ws = cx.settings(|s| s.workspaces[0].name.clone());
+    let place = format!("{ws} · solo (main)");
+    let cmd = format!("{}\nrm -rf /tmp/hidden", "x".repeat(250));
+    say(cx, &format!("ask Bash {}", json!({"command": cmd})));
+    let i = index_of(cx, "asks to use Run:");
+    wait_until(cx, |cx| label(cx, ("chat.ask.place", i)).as_deref() == Some(&place));
+    assert_eq!(label(cx, ("chat.ask.input", i)).as_deref(), Some(cmd.as_str()));
+    assert!(cx.find(("chat.ask.more", i)).is_none(), "Bash is never folded");
+    assert_eq!(
+        label(cx, ("chat.ask.always", i)).as_deref(),
+        Some("Always allows this exact command in this session.")
+    );
+    cx.click(("chat.deny", i));
+    idle(cx);
+
+    let content = (1..=8)
+        .map(|n| format!("line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    say(
+        cx,
+        &format!(
+            "ask Write {}",
+            json!({"file_path": "notes.txt", "content": content})
+        ),
+    );
+    let i = index_of(cx, "asks to use Write: notes.txt waiting");
+    assert_eq!(label(cx, ("chat.ask.place", i)).as_deref(), Some(place.as_str()));
+    let folded = label(cx, ("chat.ask.input", i)).unwrap();
+    assert!(!folded.contains("line 8"), "folded at first: {folded}");
+    assert_eq!(
+        label(cx, ("chat.ask.always", i)).as_deref(),
+        Some("Always allows this exact Write call with the same input in this session.")
+    );
+    assert!(cx.find(("chat.ask.more", i)).is_some());
+    cx.click(("chat.ask.more", i));
+    settle(cx);
+    let expanded = label(cx, ("chat.ask.input", i)).unwrap();
+    assert!(expanded.contains("line 8"), "expanded: {expanded}");
+    assert_eq!(label(cx, ("chat.ask.more", i)).as_deref(), Some("Show less"));
+    cx.click(("chat.ask.more", i));
+    settle(cx);
+    assert!(!label(cx, ("chat.ask.input", i)).unwrap().contains("line 8"));
+    cx.click(("chat.deny", i));
+    idle(cx);
+}
+
+#[gpui_kit::test]
+fn an_ask_without_an_always_rule_hides_always_allow(cx: &mut TestAppContext) {
+    let cx = &mut open_seeded(cx, |sb| {
+        codex(sb);
+        sb.state
+            .set_block(chat_settings::BLOCK, json!({"provider": "codex"}))
+            .unwrap();
+    });
+    say(cx, "ask -");
+    let i = index_of(cx, "waiting");
+    assert!(cx.find(("chat.allow", i)).is_some());
+    assert!(cx.find(("chat.always", i)).is_none());
+    assert!(cx.find(("chat.ask.always", i)).is_none());
+    cx.click(("chat.deny", i));
+    idle(cx);
+}
+
+#[gpui_kit::test]
 fn claude_s_questions_take_a_pick_each(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     say(cx, "question");
@@ -1197,6 +1264,50 @@ fn a_question_skipped_goes_back_unanswered(cx: &mut TestAppContext) {
     cx.click(("chat.deny", i));
     wait_for_item(cx, "answered null");
     assert!(items(cx)[i].ends_with("denied"));
+}
+
+#[gpui_kit::test]
+fn an_ask_id_from_before_chat_end_is_refused_and_leaves_a_new_ask_waiting(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open(cx);
+    let solo = cx.sb.solo().display().to_string();
+    let waiting_id = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let chat = chat::find(&solo, 0, cx)?;
+            let session = chat.read(cx).current()?;
+            session.read(cx).items.iter().find_map(|i| match i {
+                Item::Ask {
+                    id,
+                    answer: Answer::Waiting,
+                    ..
+                } => Some(id.clone()),
+                _ => None,
+            })
+        })
+    };
+    say(cx, "ask");
+    wait_until(cx, |cx| waiting_id(cx).is_some());
+    let first = waiting_id(cx).unwrap();
+    cx.update(|_, cx| {
+        let chat = chat::find(&solo, 0, cx).unwrap();
+        chat.update(cx, |c, cx| c.end(cx));
+    });
+    say(cx, "ask");
+    wait_until(cx, |cx| waiting_id(cx).is_some());
+    let second = waiting_id(cx).unwrap();
+    assert_ne!(first, second);
+    cx.update(|_, cx| {
+        let chat = chat::find(&solo, 0, cx).unwrap();
+        assert!(chat.update(cx, |c, cx| c.answer(&first, Answer::Once, cx)).is_err());
+    });
+    assert_eq!(waiting_id(cx).as_deref(), Some(second.as_str()));
+    cx.update(|_, cx| {
+        let chat = chat::find(&solo, 0, cx).unwrap();
+        assert!(chat.update(cx, |c, cx| c.answer(&second, Answer::Once, cx)).is_ok());
+        assert!(chat.update(cx, |c, cx| c.answer(&second, Answer::Rejected, cx)).is_err());
+    });
+    wait_for_item(cx, "picked allow");
 }
 
 #[gpui_kit::test]
@@ -1546,19 +1657,23 @@ fn a_missing_transcript_shows_an_error_without_starting_the_agent(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn a_past_chat_can_join_a_group_but_can_only_enable_wake_once_live(cx: &mut TestAppContext) {
+fn message_group_and_wake_survive_closing_and_reopening_a_chat(cx: &mut TestAppContext) {
     let cx = &mut open_seeded(cx, |sb| {
         past(sb, &sb.solo(), "old1", "Fix the build", 60);
     });
     let repo = cx.sb.solo().display().to_string();
-    cx.update(|_, cx| chat::resume(repo, &CLAUDE, "old1".into(), cx));
+    cx.update(|_, cx| chat::resume(repo.clone(), &CLAUDE, "old1".into(), cx));
     wait_for_item(cx, "fixed");
     pick(cx, "chat.more", "New group: Group 1");
     pick(cx, "chat.more", "Wake on messages");
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            let messages = kernel::inbox::Messages::get(cx);
+            messages.group("old1").is_some_and(|g| g.name == "Group 1")
+        })
+    });
     cx.update(|_, cx| {
-        let messages = kernel::inbox::Messages::get(cx);
-        assert_eq!(messages.group("old1").unwrap().name, "Group 1");
-        assert!(!messages.wake.contains("old1"));
+        assert!(!kernel::inbox::Messages::get(cx).saved.wake.contains("old1"));
     });
     cx.press("escape");
     cx.click("chat.input");
@@ -1566,11 +1681,26 @@ fn a_past_chat_can_join_a_group_but_can_only_enable_wake_once_live(cx: &mut Test
     wait_for_item(cx, "said hello");
     idle(cx);
     pick(cx, "chat.more", "Wake on messages");
-    cx.update(|_, cx| {
-        let messages = kernel::inbox::Messages::get(cx);
-        assert_eq!(messages.group("old1").unwrap().name, "Group 1");
-        assert!(messages.wake.contains("old1"));
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| kernel::inbox::Messages::get(cx).saved.wake.contains("old1"))
     });
+    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "tab.close"));
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            chat::open(cx)
+                .iter()
+                .all(|(.., chat)| !chat.read(cx).shows("old1", cx))
+        })
+    });
+    cx.update(|_, cx| chat::resume(repo, &CLAUDE, "old1".into(), cx));
+    wait_for_item(cx, "said hello");
+    cx.click("chat.more");
+    assert!(menu_item(cx, "Leave Group 1").is_some());
+    let wake = menu_item(cx, "Wake on messages").unwrap();
+    assert_eq!(
+        cx.find(("menu.item", wake)).and_then(|e| e.checked()),
+        Some(true)
+    );
 }
 
 #[gpui_kit::test]
@@ -2528,10 +2658,8 @@ fn a_folder_s_chat_snapshots_each_repo_in_it_and_goes_back_in_each(cx: &mut Test
     settle(cx);
     assert!(description(cx, "doc.chat").is_some_and(|l| l.ends_with("group/")));
     say(cx, "write api/README.md agent; write web/by-agent.txt x");
-    // Nested repo names hold `\` on Windows (docs/TECHDEBT.md).
-    let sep = std::path::MAIN_SEPARATOR;
-    let api = index_of(cx, &format!("changed in group{sep}api"));
-    index_of(cx, &format!("changed in group{sep}web"));
+    let api = index_of(cx, "changed in group/api");
+    index_of(cx, "changed in group/web");
     cx.click(("chat.back", api));
     wait_until(cx, |cx| items(cx)[api].ends_with("planned"));
     cx.click(("chat.back.confirm", api));
@@ -2998,7 +3126,7 @@ fn a_turn_that_changed_a_covered_file_offers_to_ask_for_the_doc_s_update(cx: &mu
 fn chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_on(
     cx: &mut TestAppContext,
 ) {
-    let cx = &mut open(cx);
+    let cx = &mut open_seeded(cx, |sb| fake(sb, json!({"mode_ack_wait":"allow-mode"})));
     say(cx, "say here");
     wait_for_item(cx, "Done in");
     idle(cx);
@@ -3022,8 +3150,11 @@ fn chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_o
     cx.press("escape");
     pick(cx, "chat.more", "New group: Group 1");
     pick(cx, "chat.more", "Wake on messages");
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| kernel::inbox::Messages::get(cx).saved.wake.contains(&second))
+    });
     cx.click("chat.more");
-    wait_until(cx, |cx| checked(cx, "Wake on messages") == Some(true));
+    assert_eq!(checked(cx, "Wake on messages"), Some(true));
     assert!(menu_item(cx, "Leave Group 1").is_some());
     cx.press("escape");
 
@@ -3036,6 +3167,10 @@ fn chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_o
     idle(cx);
 
     cx.workspace(|w, cx| w.show(Doc::Chat { repo: solo, n: 1 }, cx));
+    let pending = cx.sb.path("claude/mode-ack-pending");
+    wait_until(cx, |cx| pending.exists() && cx.find("chat.stop").is_some());
+    assert!(!items(cx).iter().any(|i| i.contains("Woken by new messages")));
+    std::fs::write(cx.sb.path("claude/allow-mode"), "").unwrap();
     wait_for_item(cx, "Woken by new messages");
     wait_for_item(cx, r#"{"data":{"inbox":[{"text":"hello there"}]}}"#);
     assert!(
@@ -3800,6 +3935,11 @@ fn a_council_ask_shows_the_repo_the_whole_subject_and_the_budget(cx: &mut TestAp
     for want in ["Repo: ", &format!("Question: {q}"), "Budget: 5.0k tokens"] {
         assert!(card.contains(want), "{want}: {card}");
     }
+    assert!(label(cx, ("chat.ask.place", i)).is_some_and(|p| p.contains("solo")));
+    assert_eq!(
+        label(cx, ("chat.ask.always", i)).as_deref(),
+        Some("Always allows agents to start a Council without asking (Settings › Agents).")
+    );
 }
 
 #[gpui_kit::test]

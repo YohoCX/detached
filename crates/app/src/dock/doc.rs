@@ -1,9 +1,11 @@
 //! A document in a tab; the object its feature registers for its kind does what differs by kind.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use detached_core::drafts::Draft;
 use gpui_kit::base::dock::{Panel, PanelEvent, PanelInfo, PanelState, PanelView};
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -74,6 +76,14 @@ pub trait DocKind {
     /// Whether the view holds changes not written yet.
     fn unsaved(&self, _: &AnyView, _: &App) -> bool {
         false
+    }
+    /// The unsaved file's path and draft, when the view holds unwritten changes.
+    fn draft(&self, _: &AnyView, _: &App) -> Option<(PathBuf, Draft)> {
+        None
+    }
+    /// Drops unwritten changes and any saved draft after the user chose Discard.
+    fn discard(&self, _: &AnyView, _: &mut App) -> Task<()> {
+        Task::ready(())
     }
     /// Writes the view's changes; false when that failed.
     fn save(&self, _: &AnyView, _: &mut Window, _: &mut App) -> Task<bool> {
@@ -210,6 +220,20 @@ impl DocTab {
         !self.archived && self.view.as_ref().is_some_and(|v| self.kind.unsaved(v, cx))
     }
 
+    pub fn draft(&self, cx: &App) -> Option<(PathBuf, Draft)> {
+        if self.archived {
+            return None;
+        }
+        self.kind.draft(self.view.as_ref()?, cx)
+    }
+
+    pub fn discard(&self, cx: &mut App) -> Task<()> {
+        match &self.view {
+            Some(v) if !self.archived => self.kind.discard(v, cx),
+            _ => Task::ready(()),
+        }
+    }
+
     pub fn save(&self, window: &mut Window, cx: &mut App) -> Task<bool> {
         match &self.view {
             Some(v) => self.kind.save(v, window, cx),
@@ -331,6 +355,9 @@ impl Panel for DocTab {
             self.kind.closing(&self.doc, cx);
         }
         if let Some(v) = &self.view {
+            if !self.archived {
+                self.kind.discard(v, cx).detach();
+            }
             self.kind.removed(v, window, cx);
         }
         let doc = self.doc.clone();

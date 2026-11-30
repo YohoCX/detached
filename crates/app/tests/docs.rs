@@ -102,6 +102,63 @@ fn the_docs_app_shows_the_index_sections_their_cites_staleness_and_decisions_by_
 }
 
 #[gpui_kit::test]
+fn needs_you_opens_a_stale_doc_from_another_workspace_and_clears_after_an_update(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let mut workspace = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "main");
+        let r = sb.path("other");
+        std::fs::create_dir(&r).unwrap();
+        sb.git(&r, &["init", "-q"]);
+        write(
+            &r,
+            [
+                (
+                    "docs/INDEX.md",
+                    "- docs/src.md — src — read when changing source.\n",
+                ),
+                ("docs/src.md", "# Source\n"),
+                ("src/code", "before\n"),
+            ],
+        );
+        sb.git(&r, &["add", "."]);
+        sb.git(&r, &["commit", "-qm", "docs and source"]);
+        sb.commit(&r, "src/code", "after\n", "source changed");
+        workspace = sb.state.save_workspace("Other".into(), None).unwrap();
+        sb.state
+            .add_folder(Some(workspace.clone()), r.display().to_string())
+            .unwrap();
+    });
+    assert_ne!(
+        app.workspace(|w, _| w.id().map(str::to_owned)),
+        Some(workspace.clone())
+    );
+    app.press("secondary-j");
+    wait_until(app, |cx| {
+        cx.find(("palette.row", 0usize))
+            .and_then(|row| row.label().map(str::to_owned))
+            .is_some_and(|label| label.starts_with("Stale doc") && label.ends_with("docs/src.md"))
+    });
+    app.click(("palette.row", 0usize));
+    let path = app.sb.path("other");
+    let repo = path.display().to_string();
+    wait_until(app, |cx| {
+        cx.workspace(|w, _| {
+            w.id() == Some(&workspace)
+                && matches!(w.shown(), Some(Doc::File(loc)) if loc.repo == repo && loc.path == "docs/src.md")
+        })
+    });
+    app.sb.commit(&path, "docs/src.md", "# Updated source\n", "update docs");
+    app.update(|_, cx| kernel::invalidate::status(cx, &repo).detach());
+    app.press("secondary-j");
+    wait_until(app, |cx| {
+        cx.find("palette.empty")
+            .is_some_and(|e| e.label() == Some("Nothing waiting"))
+    });
+}
+
+#[gpui_kit::test]
 fn a_repo_with_no_index_offers_a_chat_that_writes_one(cx: &mut gpui_kit::TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         claude(sb, Path::new("/nowhere/claude"));

@@ -9,7 +9,7 @@ use kernel::update::{State, Update};
 
 use crate::ui::page::{button, card, item, labeled, layout, primary};
 use crate::ui::{space, text, theme};
-use crate::{chat, terminal};
+use crate::{chat, dock, terminal};
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| Updates {
@@ -17,6 +17,14 @@ pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
         _update: cx.observe(&Update::global(cx), |_, _, cx| cx.notify()),
     })
     .into()
+}
+
+fn restart(w: &mut Window, cx: &mut App) {
+    dock::confirm_restart(
+        |_, cx| Update::global(cx).update(cx, Update::apply_ready),
+        w,
+        cx,
+    );
 }
 
 struct Updates {
@@ -99,10 +107,10 @@ impl Render for Updates {
                     "Restart now",
                     self.warning.is_none(),
                     cx,
-                    |this, _, cx| {
+                    |this, w, cx| {
                         let live = [chat::live(cx), terminal::live(cx)].concat();
                         match live.is_empty() {
-                            true => Update::global(cx).update(cx, Update::restart),
+                            true => restart(w, cx),
                             false => this.warning = Some(live),
                         }
                         cx.notify();
@@ -150,7 +158,7 @@ impl Render for Updates {
                     cx,
                     move |this, w, cx| {
                         keep(this, w, cx);
-                        Update::global(cx).update(cx, Update::restart);
+                        restart(w, cx);
                     },
                 ))
             });

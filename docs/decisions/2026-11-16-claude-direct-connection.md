@@ -20,7 +20,8 @@ by commit fd6a544.
   tests see a session, never a protocol. No flag, `_meta` or frame name crosses the seam.
   PLAN-AGENT-HOST §1 has its calls, events and types, and the three checks that hold it: a
   private module, a crate dependency, a source scan.
-- **ACP stays** the backend of Codex and of later providers.
+- **ACP stays** the backend of Codex and of later providers. (Codex: superseded by
+  [2026-11-27](2026-11-27-codex-app-server.md), direct on `codex app-server`.)
 - **"For now."** A provider's manifest names its backend. Moving Claude to ACP, or to anything
   else, is that line and a backend; nothing above the seam changes.
 - **The order** is a new step, H4c, before H5 (PLAN-AGENT-HOST §17):

@@ -383,8 +383,11 @@ impl Workspace {
         }
     }
 
-    /// Loads `repo`'s status into its `Repo`, then emits `Status`.
-    pub(crate) fn refresh(&mut self, repo: String, cx: &mut Context<Self>) -> Task<()> {
+    /// Loads `repo`'s status into its `Repo`, then emits `Status`. Returns false when a newer
+    /// invalidation or load superseded it.
+    pub(crate) fn refresh(&mut self, repo: String, cx: &mut Context<Self>) -> Task<bool> {
+        let key = self.path_key(&repo).to_string();
+        let seq = crate::invalidate::bump_status(cx, &key);
         let core = crate::core(cx).clone();
         let r = repo.clone();
         let status = blocking::run(cx, move || {
@@ -393,6 +396,10 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let status = status.await;
             this.update(cx, |w, cx| {
+                let key = w.path_key(&repo).to_string();
+                if !crate::invalidate::accept_status(cx, &key, seq) {
+                    return false;
+                }
                 let head = |s: Option<&RepoStatus>| {
                     s.map(|s| (s.head.clone(), s.branch.clone(), s.upstream.clone()))
                 };
@@ -405,7 +412,6 @@ impl Workspace {
                         moved
                     })
                 });
-                let key = w.path_key(&repo);
                 let mut seen = HashSet::new();
                 let paths = w
                     .repos
@@ -414,13 +420,14 @@ impl Workspace {
                     .map(|r| r.path.as_str());
                 for path in std::iter::once(repo.as_str())
                     .chain(paths)
-                    .filter(|p| w.path_key(p) == key && seen.insert(*p))
+                    .filter(|p| w.path_key(p) == key.as_str() && seen.insert(*p))
                 {
                     cx.emit(Event::Status(path.into()));
                     crate::invalidate::status_loaded(cx, path, moved);
                 }
+                true
             })
-            .ok();
+            .unwrap_or(false)
         })
     }
 
@@ -789,7 +796,7 @@ mod tests {
         });
         std::fs::write(Path::new(&a).join("f"), "y\n").unwrap();
         let task = workspace.update(cx, |w, cx| w.refresh(a.clone(), cx));
-        cx.foreground_executor().block_test(task);
+        assert!(cx.foreground_executor().block_test(task));
         cx.run_until_parked();
         let changes = cx.read(|cx| Repo::get(cx, &a).unwrap().status().unwrap().changes.len());
         assert_eq!(changes, 1);

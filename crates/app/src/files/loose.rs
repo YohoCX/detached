@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use detached_core::api;
+use detached_core::drafts::{self, Draft};
 use detached_core::types::Content;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -70,12 +71,13 @@ impl Loose {
         let file = PathBuf::from(&self.path);
         let read = blocking::run(cx, move || {
             let content = api::read_loose(&file).map_err(|e| e.to_string());
-            (content, api::repo_root(&core, &file))
+            let draft = drafts::load(&core.data_dir, &file);
+            (content, api::repo_root(&core, &file), draft)
         });
         self._load = cx.spawn(async move |this, cx| {
-            let (content, repo) = read.await;
+            let (content, repo, draft) = read.await;
             let show = |window: &mut Window, cx: &mut App| {
-                this.update(cx, |v, cx| v.loaded(content, repo, window, cx))
+                this.update(cx, |v, cx| v.loaded(content, repo, draft, window, cx))
                     .ok();
             };
             window.update(cx, |_, window, cx| show(window, cx)).ok();
@@ -86,28 +88,52 @@ impl Loose {
         &mut self,
         content: Result<Content, String>,
         repo: Option<PathBuf>,
+        draft: Option<Draft>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.repo = repo;
         let first = matches!(self.body, Body::Loading);
         let focus = first && crate::dock::is_doc_view_shown(cx.entity_id(), cx);
-        self.body = match content {
-            Ok(Content::Text { text }) => {
-                self.code.update(cx, |c, cx| {
-                    c.set_editable(true, cx);
-                    c.set(&self.path, &text, true, window, cx);
-                    if focus {
-                        c.focus(window, cx);
-                    }
-                });
-                Body::Text
-            }
+        let text = match content {
+            Ok(Content::Text { text }) => Some(text),
             _ if self.code.read(cx).unsaved() => return,
-            Ok(c) => Body::Placeholder(describe(&c).into()),
-            Err(e) => Body::Placeholder(e.into()),
+            Ok(Content::Missing) | Err(_) if draft.is_some() => None,
+            Ok(c) => {
+                self.body = Body::Placeholder(describe(&c).into());
+                cx.notify();
+                return;
+            }
+            Err(e) => {
+                self.body = Body::Placeholder(e.into());
+                cx.notify();
+                return;
+            }
         };
+        let file = PathBuf::from(&self.path);
+        self.code.update(cx, |c, cx| {
+            c.set_editable(true, cx);
+            c.set_file(Some(file));
+            if let Some(draft) = draft.filter(|_| !c.unsaved()) {
+                c.set_draft(&self.path, text.as_deref(), draft, window, cx);
+            } else if let Some(text) = &text {
+                c.set(&self.path, text, true, window, cx);
+            }
+            if focus {
+                c.focus(window, cx);
+            }
+        });
+        self.body = Body::Text;
         cx.notify();
+    }
+
+    fn draft(&self, cx: &App) -> Option<(PathBuf, Draft)> {
+        let draft = self.code.read(cx).draft(cx)?;
+        Some((PathBuf::from(&self.path), draft))
+    }
+
+    fn discard(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        self.code.update(cx, |c, cx| c.discard(cx))
     }
 
     fn save(&mut self, cx: &mut Context<Self>) -> Task<bool> {
@@ -183,6 +209,17 @@ impl DocKind for LooseDocs {
     fn unsaved(&self, view: &AnyView, cx: &App) -> bool {
         let unsaved = |v: Entity<Loose>| v.read(cx).code.read(cx).unsaved();
         view.clone().downcast::<Loose>().is_ok_and(unsaved)
+    }
+
+    fn draft(&self, view: &AnyView, cx: &App) -> Option<(PathBuf, Draft)> {
+        view.clone().downcast::<Loose>().ok()?.read(cx).draft(cx)
+    }
+
+    fn discard(&self, view: &AnyView, cx: &mut App) -> Task<()> {
+        match view.clone().downcast::<Loose>() {
+            Ok(v) => v.update(cx, |v, cx| v.discard(cx)),
+            Err(_) => Task::ready(()),
+        }
     }
 
     fn save(&self, view: &AnyView, _: &mut Window, cx: &mut App) -> Task<bool> {

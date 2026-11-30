@@ -1,0 +1,49 @@
+---
+covers:
+  - crates/core/src/run_record.rs
+---
+# core::run_record
+
+## Purpose
+
+Stores local measurements from agent turns and plan steps. Council uses the same turn record in
+its existing event log.
+
+## Public API
+
+- `Metrics` holds the model, input and output tokens, wall duration in milliseconds and observed
+  plan limit shares. `Metrics::total_tokens()` sums the reported counts for budgets.
+- `LimitShare::between(before, after)` measures percentage-point changes in matching quota windows.
+- `TurnRecord` identifies the turn, session and provider and stores its metrics, outcome and cost.
+- `TurnOutcome` captures the provider's stop reason, failure or interruption.
+- `StepRecord` identifies a step and stores its metrics and optional `GateResult` (passed or failed).
+- `Store::open(core, cwd)` locates the records. With a checkout it uses
+  `<git common dir>/detached/runs/`. Otherwise it uses `runs/` in the app's data directory.
+- `Store::save_turn` and `Store::save_step` atomically write one entry by id. Saving the same id
+  replaces that entry. Ids use ASCII letters, digits and hyphens.
+- `Store::turns()` and `Store::steps()` read entries in completion order, using ids to break ties.
+
+## Flow
+
+1. `kernel::session` starts measuring when it sends the prompt. It saves a turn on completion
+   or interruption, with the token count and model available from the backend at the time.
+2. Claude supplies a model from its turn initialization and assistant messages. An adapter that
+   reports a model setting supplies the active id it confirmed when the prompt went out.
+3. Chats save to `turns/` in the local store. Council appends `turn_finished` to its run log.
+   The `run_ended` event holds the Council's gate decision.
+4. Step records live in `steps/`. The caller supplies the step metrics and gate result.
+
+## Gotchas
+
+- A quota share is the change in the account's utilization across a turn, so it can include
+  other activity on the same account. It requires two samples with the same reset time and
+  nondecreasing utilization. Missing samples and resets leave the share unknown.
+- Tokens, model and cost can be absent if the provider supplied no value. An interrupted turn
+  can still have a model and duration.
+
+## Tests
+
+- `crates/core/src/run_record.rs` covers limit window matching and round-tripping records across
+  linked worktrees, including an updated step gate result.
+- `crates/kernel/src/session/tests.rs` covers saved records from both backend paths and the
+  measurements retained on failure and interruption.

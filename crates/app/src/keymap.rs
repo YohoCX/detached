@@ -55,6 +55,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("needs.jump", "Cmd+J"),
     ("session.chatOnly", "Cmd+Shift+M"),
     ("session.switch", "Cmd+K"),
+    ("waiting.show", "Cmd+J"),
     ("session.next", "Cmd+Alt+]"),
     ("session.prev", "Cmd+Alt+["),
     ("pane.splitRight", "Cmd+\\"),

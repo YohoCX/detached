@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use detached_core::api::SessionBase;
 use detached_core::council::record::{Of, Subject};
 use detached_core::council::track::Fate;
-use detached_core::sessions::MAIN;
+use detached_core::sessions::{ComparisonBase, MAIN};
 use detached_core::types::{
     CommitSummary, MergeRequest, MrState, Pipeline, PipelineStatus, Project, Provider, RepoInfo,
 };
@@ -18,7 +18,8 @@ use kernel::doc::Doc;
 use kernel::inbox::Messages;
 use kernel::repo::Repo;
 use kernel::resource::{Interest, Resource};
-use kernel::session::{Answer, Item, Session, State};
+use kernel::session::{Session, State};
+use kernel::waiting::Waiting;
 use kernel::workspace::Workspace;
 use kernel::{forge, proc, workset};
 
@@ -43,7 +44,7 @@ pub(super) struct MonitoredRepo {
 
 struct Base {
     repo: String,
-    reference: Option<String>,
+    selection: ComparisonBase,
     comparison: Interest<SessionBase>,
 }
 
@@ -101,20 +102,14 @@ impl OverviewActivity {
         let councils = live::all(cx);
         let fixes = fixes::all(cx).collect::<Vec<_>>();
         let mut seen = HashSet::new();
-        let (mut needs, mut running, mut statuses) = (vec![], vec![], vec![]);
+        let mut needs = waiting_rows(false, cx);
+        let (mut running, mut statuses) = (vec![], vec![]);
         for (repo, n, chat) in chats {
             self.watch(&chat, &mut seen, cx);
             let chat = chat.read(cx);
-            let Some(s) = chat.current().map(|s| s.read(cx)) else {
+            if !chat.current().is_some_and(|s| running_turn(s, cx)) {
                 continue;
-            };
-            let (rows, label, signal) = if let Some(label) = waiting(s) {
-                (&mut needs, label, Signal::Wait)
-            } else if s.state == State::Running {
-                (&mut running, "Agent running", Signal::Pulse)
-            } else {
-                continue;
-            };
+            }
             let topic = chat
                 .topic(cx)
                 .map_or_else(|| "New chat".into(), util::first_line);
@@ -123,11 +118,11 @@ impl OverviewActivity {
                 chat::label(&repo, cx),
                 chat.provider.name
             );
-            rows.push(row(
+            running.push(row(
                 format!("overview.chat.{repo}.{n}"),
-                label.into(),
+                "Agent running".into(),
                 detail,
-                signal,
+                Signal::Pulse,
                 move |_, cx| chat::foreground(repo.clone(), n, cx),
                 cx,
             ));
@@ -155,7 +150,7 @@ impl OverviewActivity {
             let detail = format!("{} · Council · {}", chat::label(&c.repo, cx), c.title());
             for (name, s) in members {
                 self.watch(&s, &mut seen, cx);
-                if !running_turn(s.read(cx)) {
+                if !running_turn(&s, cx) {
                     continue;
                 }
                 let doc = doc.clone();
@@ -182,7 +177,7 @@ impl OverviewActivity {
             };
             self.watch(&s, &mut seen, cx);
             let f = fix.read(cx);
-            if running_turn(s.read(cx)) {
+            if running_turn(&s, cx) {
                 running.push(finding_row(
                     [&f.repo, &f.task, &f.run, &f.finding],
                     "Fix agent running",
@@ -263,26 +258,27 @@ impl OverviewActivity {
 impl MonitoredRepo {
     fn follow(&mut self, repo: &RepoInfo, cx: &mut Context<Overview>) {
         if self.rounds.is_none() {
-            self.rounds = Some(Interest::view(council::rounds(cx, &repo.path), cx));
+            self.rounds = Some(Interest::shared_view(council::rounds(cx, &repo.path), cx));
         }
         let workspace = Workspace::get(cx);
         let member = workspace
             .sessions()
             .iter()
             .find(|set| set.id == workspace.session_id())
-            .and_then(|set| set.members.iter().find(|m| m.path == repo.path));
+            .and_then(|set| set.members.iter().find(|m| m.path == repo.path))
+            .map(|m| (m, m.base_ref()));
         match member {
-            Some(m)
+            Some((m, selection))
                 if self
                     .base
                     .as_ref()
-                    .is_none_or(|b| b.repo != m.repo || b.reference != m.base) =>
+                    .is_none_or(|b| b.repo != m.repo || b.selection != selection) =>
             {
                 let m = m.clone();
                 self.base = Some(Base {
                     comparison: Interest::view(workset::compare_base(cx, &m), cx),
                     repo: m.repo,
-                    reference: m.base,
+                    selection,
                 });
             }
             Some(_) => {}
@@ -417,48 +413,25 @@ impl MonitoredRepo {
             if !relevant(round) {
                 continue;
             }
-            for thread in track
-                .gating()
-                .filter(|t| t.fate == Fate::Open && track.complete)
-                .chain(track.threads.iter().filter(|t| t.fate == Fate::FixReady))
-            {
-                let mut raised =
-                    track
-                        .rounds
-                        .iter()
-                        .zip(&thread.marks)
-                        .rev()
-                        .filter_map(|(round, mark)| {
-                            let id = mark.as_ref()?.finding()?;
-                            relevant(round).then_some((round, id))
-                        });
-                let point = match thread.fate {
-                    Fate::FixReady => raised.find(|(round, id)| {
-                        entry
-                            .fixing
-                            .get(&(round.to_string(), id.to_string()))
-                            .and_then(|s| s.check.as_ref())
-                            .is_some_and(|c| c.passed == Some(true))
-                    }),
-                    _ => raised.next(),
-                };
+            for thread in track.gating().filter(|t| t.fate == Fate::Open && track.complete) {
+                let point = track
+                    .rounds
+                    .iter()
+                    .zip(&thread.marks)
+                    .rev()
+                    .find_map(|(round, mark)| {
+                        let id = mark.as_ref()?.finding()?;
+                        relevant(round).then_some((round, id))
+                    });
                 let Some((round, id)) = point else { continue };
-                if fixes::find(cx, [&repo.path, task, round, id]).is_some_and(|f| {
-                    matches!(
-                        f.read(cx).phase,
-                        fixes::Phase::Making | fixes::Phase::Working | fixes::Phase::Checking
-                    )
-                }) {
+                if fixes::find(cx, [&repo.path, task, round, id])
+                    .is_some_and(|f| f.read(cx).phase.active())
+                {
                     continue;
                 }
-                let label = if thread.fate == Fate::FixReady {
-                    "Council fix ready"
-                } else {
-                    "Council review blocked"
-                };
                 needs.push(finding_row(
                     [&repo.path, task, round, id],
-                    label,
+                    "Council review blocked",
                     thread.title.clone(),
                     signal,
                     cx,
@@ -468,23 +441,27 @@ impl MonitoredRepo {
     }
 }
 
-fn running_turn(session: &Session) -> bool {
-    session.state == State::Running && waiting(session).is_none()
+pub(super) fn waiting_rows(global: bool, cx: &App) -> Vec<AnyElement> {
+    Waiting::get(cx)
+        .entries()
+        .filter(|e| global || crate::waiting::here(e, cx))
+        .map(|e| {
+            let (label, detail, signal) = crate::waiting::label(e, cx);
+            let entry = e.clone();
+            row(
+                crate::waiting::key(e),
+                label.into(),
+                detail,
+                signal,
+                move |_, cx| crate::waiting::open(&entry, cx),
+                cx,
+            )
+        })
+        .collect()
 }
 
-fn waiting(session: &Session) -> Option<&'static str> {
-    session.items.iter().rev().find_map(|item| match item {
-        Item::Ask {
-            answer: Answer::Waiting,
-            questions,
-            ..
-        } => Some(if questions.is_empty() {
-            "Permission requested"
-        } else {
-            "Agent has a question"
-        }),
-        _ => None,
-    })
+fn running_turn(session: &Entity<Session>, cx: &App) -> bool {
+    session.read(cx).state == State::Running && !Waiting::get(cx).has_ask(session.entity_id())
 }
 
 fn on_subject(s: &Subject, repo: &str, branch: Option<&str>, mr: Option<&MergeRequest>) -> bool {

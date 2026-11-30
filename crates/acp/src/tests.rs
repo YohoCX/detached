@@ -35,7 +35,7 @@ fn spec(cwd: &Path) -> proc::Spec {
 
 fn start(cwd: &Path) -> (Adapter, Receiver<Event>, String) {
     let (tx, rx) = mpsc::channel();
-    let adapter = Adapter::start(&CODEX, &spec(cwd), None, move |e| _ = tx.send(e)).unwrap();
+    let adapter = Adapter::start(&CODEX, &spec(cwd), None, None, move |e| _ = tx.send(e)).unwrap();
     let options = Options {
         cwd: cwd.into(),
         ..Default::default()
@@ -418,6 +418,29 @@ fn after_a_session_s_close_the_backend_holds_no_event_for_its_id() {
 }
 
 #[test]
+fn a_tracked_session_waits_for_its_adapter_to_exit_while_the_shared_adapter_stays() {
+    let (acp, sb) = (Acp::default(), sandbox());
+    let (other, rx) = open(&acp, &sb, None);
+    let (guard, exit) = mpsc::channel::<()>();
+    let mut spec = Spec::new(&CODEX, &sb.dir.path().display().to_string(), Kind::Chat);
+    spec.trusted = true;
+    spec.exit_guard = Some(Arc::new(guard));
+    let tracked = acp.start(&sb.state, &spec, None, Box::new(|_| {})).unwrap();
+    drop(spec);
+    let pid = tracked.live.adapter.pid;
+    assert_ne!(pid, other.live.adapter.pid);
+    assert_eq!(exit.try_recv(), Err(mpsc::TryRecvError::Empty));
+    drop(tracked);
+    assert_eq!(
+        exit.recv_timeout(wait()),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    assert!(!alive(pid));
+    other.prompt(&"say still here".into()).unwrap();
+    assert_eq!(said(&rx), "still here");
+}
+
+#[test]
 fn a_start_answered_after_its_adapter_exited_ends_crashed_and_the_next_starts_anew() {
     let (acp, sb) = (Acp::default(), sandbox());
     let (s, rx) = open(&acp, &sb, None);
@@ -695,6 +718,10 @@ fn a_bare_ask_takes_its_call_s_title_and_input_and_the_host_s_own_tool_is_allowe
     assert_eq!(
         ask.key,
         Some(json!(["execute", "Run make", {"command": "make"}]).to_string())
+    );
+    assert_eq!(
+        ask.always.as_deref(),
+        Some("this exact Run call with the same input in this session")
     );
     reply.send(Answer::Reject);
     assert_eq!(said(&rx), "picked reject_once");
@@ -1621,4 +1648,28 @@ fn a_replayed_resource_or_file_text_is_a_chip_and_a_file_uri_encodes_every_reser
     assert_eq!(chunk(as_text), chip(ChipKind::Link));
     let typed = ContentBlock::Text(TextContent::new("hello"));
     assert_eq!(chunk(typed), Some(Update::User("hello".into())));
+}
+
+#[test]
+fn always_rule_requires_raw_input_and_names_the_tool() {
+    let bare = Tool {
+        kind: Some("edit".into()),
+        title: Some("Write notes.txt".into()),
+        input: None,
+        ..Tool::default()
+    };
+    assert_eq!(always_rule(&bare), (None, None));
+
+    let full = Tool {
+        kind: Some("edit".into()),
+        title: Some("Write notes.txt".into()),
+        input: Some(json!({"file_path": "notes.txt"})),
+        ..Tool::default()
+    };
+    let (key, always) = always_rule(&full);
+    assert!(key.is_some());
+    assert_eq!(
+        always.as_deref(),
+        Some("this exact Edit call with the same input in this session")
+    );
 }

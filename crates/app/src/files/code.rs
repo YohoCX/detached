@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Once;
 
 use detached_core::api;
+use detached_core::drafts::{self, Draft};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::highlighter::{LanguageConfig, LanguageRegistry};
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position, RopeExt};
@@ -24,6 +25,7 @@ pub(super) struct Code {
     /// A line to center once the editor is laid out.
     center: Option<u32>,
     restored: Option<ViewPosition>,
+    file: Option<PathBuf>,
     editable: bool,
     dirty: bool,
     /// The text on disk as last read or written.
@@ -46,12 +48,17 @@ impl Code {
             editor,
             center: None,
             restored: None,
+            file: None,
             editable: false,
             dirty: false,
             disk: String::new(),
             external: None,
             _change: change,
         }
+    }
+
+    pub(super) fn set_file(&mut self, file: Option<PathBuf>) {
+        self.file = file;
     }
 
     pub(super) fn set_editable(&mut self, editable: bool, cx: &mut Context<Self>) {
@@ -63,6 +70,31 @@ impl Code {
         self.dirty
     }
 
+    pub(super) fn draft(&self, cx: &App) -> Option<Draft> {
+        self.dirty.then(|| Draft {
+            text: self.text(cx),
+            base: self.disk.clone(),
+        })
+    }
+
+    fn remove_draft(&self, cx: &App) -> Task<()> {
+        let Some(file) = self.file.clone() else {
+            return Task::ready(());
+        };
+        let data_dir = kernel::core(cx).data_dir.clone();
+        blocking::run(cx, move || drafts::remove(&data_dir, &file))
+    }
+
+    pub(super) fn discard(&mut self, cx: &mut Context<Self>) -> Task<()> {
+        if !self.dirty {
+            return Task::ready(());
+        }
+        self.dirty = false;
+        let removed = self.remove_draft(cx);
+        cx.notify();
+        removed
+    }
+
     /// Writes the buffer to `file`; false when it could not, which it says.
     pub(super) fn save(&mut self, file: PathBuf, cx: &mut Context<Self>) -> Task<bool> {
         if !self.dirty {
@@ -70,8 +102,11 @@ impl Code {
         }
         let text = self.text(cx);
         let body = text.clone();
+        let data_dir = kernel::core(cx).data_dir.clone();
         let write = blocking::run(cx, move || {
-            api::write_text(&file, &body).map_err(|e| e.to_string())
+            api::write_text(&file, &body)
+                .inspect(|_| drafts::remove(&data_dir, &file))
+                .map_err(|e| e.to_string())
         });
         cx.spawn(async move |this, cx| match write.await {
             Ok(written) => this
@@ -92,6 +127,32 @@ impl Code {
         })
     }
 
+    pub(super) fn set_draft(
+        &mut self,
+        path: &str,
+        disk: Option<&str>,
+        draft: Draft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if disk == Some(draft.text.as_str()) {
+            self.set(path, &draft.text, false, window, cx);
+            self.remove_draft(cx).detach();
+            return;
+        }
+        self.disk = draft.base.clone();
+        self.external = disk.filter(|&d| d != draft.base).map(String::from);
+        self.dirty = true;
+        let lang = language_for(path);
+        self.editor.update(cx, |e, cx| {
+            if e.language_name() != lang {
+                e.set_highlighter(lang, cx);
+            }
+            e.set_value(draft.text, window, cx);
+        });
+        cx.notify();
+    }
+
     /// Shows `text` colored for `path`; the same text changes nothing. `keep` holds the cursor
     /// and the scroll when it changes.
     pub(super) fn set(
@@ -106,6 +167,7 @@ impl Code {
             let same = *self.editor.read(cx).text() == text;
             if same {
                 (self.dirty, self.disk) = (false, text.to_string());
+                self.remove_draft(cx).detach();
             }
             self.external = (!same && text != self.disk).then(|| text.to_string());
             cx.notify();
@@ -224,6 +286,7 @@ impl Render for Code {
                     this.editor
                         .update(cx, |e, cx| e.set_value(text.clone(), window, cx));
                     (this.dirty, this.disk) = (false, text);
+                    this.remove_draft(cx).detach();
                     cx.notify();
                 }));
             let keep = ui::button("code.keep", "Keep mine", cx)

@@ -62,7 +62,7 @@ fn a_council_does_not_start_after_its_turn_was_stopped(cx: &mut TestAppContext) 
     chat.update(cx, |s, cx| s.prompt("wait go".into(), cx));
     wait_for(cx, LONG, |cx| chat.read(cx).state == Run::Running);
     let task = launched(&chat, act(None), cx);
-    chat.update(cx, |s, _| s.cancel());
+    chat.update(cx, |s, cx| s.cancel(cx));
     cx.executor().allow_parking();
     let said = cx.foreground_executor().block_test(task).unwrap_err();
     assert!(said.starts_with("Cancelled"), "{said}");

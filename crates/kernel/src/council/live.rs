@@ -17,6 +17,7 @@ use detached_core::council::run::{self, Over, Prepared, Start};
 use detached_core::council::{track, tree};
 use detached_core::error::{Error, Result};
 use detached_core::host::Act;
+use detached_core::run_record::TurnRecord;
 use detached_core::state::AppState;
 use gpui::{App, AppContext, Context, Entity, Global, Subscription, Task, WeakEntity};
 
@@ -32,12 +33,9 @@ const BACKOFF: [u64; 3] = [5 * 60, 15 * 60, 30 * 60];
 const CONTINUE: &str = "You were interrupted. Go on where you left off: report what you have not \
     reported yet through the tools, then call `done`.";
 
-/// The councils of this app, the sandbox probe's last pass, the reachability probe and the wall
-/// clock in ms.
 struct Councils {
     /// Held here, so a run goes on with no tab open.
     all: Vec<Entity<Council>>,
-    probe: Option<Probe>,
     reach: Arc<dyn Fn() -> bool + Send + Sync>,
     wall: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
@@ -47,7 +45,6 @@ impl Global for Councils {}
 pub(crate) fn init(cx: &mut App) {
     cx.set_global(Councils {
         all: vec![],
-        probe: None,
         reach: Arc::new(reachable),
         wall: Arc::new(record::now),
     });
@@ -143,6 +140,7 @@ pub struct Live {
     reported: bool,
     raised: usize,
     counted: u64,
+    recorded: Option<String>,
     _watch: Option<Subscription>,
 }
 
@@ -178,6 +176,8 @@ pub struct Council {
     flushing: bool,
     /// Set by a cancel while it prepares, which also ends a wait for the untrusted root.
     cancelled: Arc<AtomicBool>,
+    /// Includes attempts that already closed or were retried.
+    exits: Vec<futures::channel::oneshot::Receiver<()>>,
     tasks: Vec<Task<()>>,
 }
 
@@ -230,17 +230,14 @@ pub fn start(s: Start, cx: &mut App) -> Entity<Council> {
             queue: vec![],
             flushing: false,
             cancelled: Arc::default(),
+            exits: vec![],
             tasks: vec![],
         };
         let core = crate::core(cx).clone();
-        let cached = cx.global::<Councils>().probe.clone();
         let cancel = p.cancelled.clone();
         let prepared = blocking::run(cx, move || {
             let c = core.clone();
-            let probe = Arc::new(move || match cached.clone() {
-                Some(p) => Ok(p),
-                None => backend::direct().probe(&c, None),
-            });
+            let probe = Arc::new(move || backend::direct().probe(&c, None));
             run::prepare(&core, &s, &task, &run, probe, &cancel)
         });
         p.task(cx, async move |this, cx| {
@@ -352,9 +349,6 @@ impl Council {
                 return cx.notify();
             }
         };
-        if p.sandboxed {
-            cx.global_mut::<Councils>().probe = Some(Probe::Passed);
-        }
         (self.sandboxed, self.phase) = (p.sandboxed, Phase::Running);
         self.graph = p.mode.graph.clone();
         self.prepared = Some(p.clone());
@@ -524,6 +518,9 @@ impl Council {
             attempt: l.attempt,
             session: past.clone(),
         };
+        let (guard, exit) = futures::channel::oneshot::channel();
+        spec.exit_guard = Some(Arc::new(guard));
+        self.exits.push(exit);
         let s = Session::open_as(spec, past, Some(seat), cx);
         let watched = name.to_string();
         let watch = cx.observe(&s, move |p, s, cx| p.watch(&watched, s, cx));
@@ -531,6 +528,7 @@ impl Council {
         let l = &mut self.live[i];
         (l.session, l._watch, l.status, l.last) = (Some(s), Some(watch), Status::Running, now);
         (l.read, l.prompted, l.counted, l.pulse) = (0, false, 0, (0, 0));
+        l.recorded = None;
         l.reported = false;
         self.emit(started, cx);
     }
@@ -544,9 +542,9 @@ impl Council {
             return;
         };
         let read = self.live[i].read;
-        let (state, id, tokens, failure, items, pulse, text) = {
+        let (state, id, record, failure, items, pulse, text) = {
             let s = s.read(cx);
-            let new: Vec<(usize, Item)> = s.items.iter().cloned().enumerate().skip(read).collect();
+            let new: Vec<Item> = s.items.iter().skip(read).cloned().collect();
             let text = s.items.iter().rev().find_map(|i| match i {
                 Item::Text(t) => Some(t.clone()),
                 _ => None,
@@ -555,7 +553,7 @@ impl Council {
             (
                 s.state.clone(),
                 s.id.clone(),
-                s.tokens,
+                s.last_run.clone(),
                 s.failure.clone(),
                 new,
                 pulse,
@@ -575,15 +573,16 @@ impl Council {
             self.pointer(name, &id, cx);
         }
         let mut ended = false;
-        for (at, item) in items {
+        for item in items {
             match item {
                 Item::Act(a) => self.act(name, a, cx),
                 Item::Ask {
+                    id,
                     tool,
                     answer: Answer::Waiting,
                     ..
                 } => {
-                    s.update(cx, |s, cx| s.answer(at, Answer::Rejected, cx));
+                    let _ = s.update(cx, |s, cx| s.answer(&id, Answer::Rejected, cx));
                     let title = tool.title.unwrap_or_default();
                     let text = format!("Denied a permission request: {title}");
                     self.emit(
@@ -628,19 +627,8 @@ impl Council {
         if self.live[i].status != Status::Running {
             return;
         }
+        self.record_turn(i, record, cx);
         if ended {
-            let delta = tokens.saturating_sub(self.live[i].counted);
-            self.live[i].counted = tokens;
-            if delta > 0 {
-                self.emit(
-                    Event::Usage {
-                        participant: name.into(),
-                        tokens: delta,
-                        cost: None,
-                    },
-                    cx,
-                );
-            }
             return self.turn_ended(name, failure, cx);
         }
         match state {
@@ -717,10 +705,14 @@ impl Council {
         }
         self.live[i].prompted = false;
         match failure {
+            Some(backend::Failure {
+                cause: Some(Cause::RateLimited { resets }),
+                ..
+            }) => self.back_off(Some(resets), cx),
             Some(f) if f.cause == Some(Cause::OutOfExtraUsage) => {
                 self.pause(session::OUT_OF_EXTRA_USAGE.into(), cx);
             }
-            Some(f) if limited(&f.text) => self.back_off(cx),
+            Some(f) if limited(&f.text) => self.back_off(None, cx),
             Some(f) => self.fail(name, format!("The turn failed: {}", f.text), cx),
             None => self.fail(name, session::NO_DONE.into(), cx),
         }
@@ -867,12 +859,30 @@ impl Council {
         blocking::run(cx, move || std::fs::write(file, text)).detach();
     }
 
-    /// Ends the participant's session, its observer first, so it reports nothing more.
+    fn record_turn(&mut self, i: usize, record: Option<TurnRecord>, cx: &mut Context<Self>) {
+        let l = &mut self.live[i];
+        let Some(record) = record.filter(|r| l.recorded.as_ref() != Some(&r.id)) else {
+            return;
+        };
+        l.counted = l.counted.saturating_add(record.metrics.total_tokens());
+        l.recorded = Some(record.id.clone());
+        let event = Event::TurnFinished {
+            participant: l.name.clone(),
+            attempt: l.attempt,
+            record,
+        };
+        self.emit(event, cx);
+    }
+
     fn close(&mut self, i: usize, cx: &mut Context<Self>) {
         let l = &mut self.live[i];
         l._watch = None;
         if let Some(s) = l.session.take() {
-            s.update(cx, |s, cx| s.end(cx));
+            let record = s.update(cx, |s, cx| {
+                s.end(cx);
+                s.last_run.clone()
+            });
+            self.record_turn(i, record, cx);
         }
     }
 
@@ -885,7 +895,6 @@ impl Council {
         self.close(i, cx);
         self.live[i].status = Status::Retrying;
         if self.sandboxed && cause.contains("sandbox") {
-            cx.global_mut::<Councils>().probe = None;
             self.reprobe(cx);
         }
         let reach = cx.global::<Councils>().reach.clone();
@@ -942,11 +951,11 @@ impl Council {
     /// the state check, an untrusted run cannot go on.
     fn reprobe(&mut self, cx: &mut Context<Self>) {
         let core = crate::core(cx).clone();
-        let probe = blocking::run(cx, move || backend::direct().probe(&core, None));
+        let probe = blocking::run(cx, move || backend::direct().reprobe(&core, None));
         self.task(cx, async move |this, cx| {
             let probe = probe.await;
             this.update(cx, |p, cx| match probe {
-                Ok(Probe::Passed) => cx.global_mut::<Councils>().probe = Some(Probe::Passed),
+                Ok(Probe::Passed) => {}
                 _ if p.prepared.as_ref().is_some_and(|p| p.trust.trusted) => {
                     p.sandboxed = false;
                     p.state.notes.push(
@@ -988,16 +997,29 @@ impl Council {
         self.schedule(cx);
     }
 
-    /// A rate limit with no reset time: 5, 15 and 30 minutes, then the owner decides.
-    fn back_off(&mut self, cx: &mut Context<Self>) {
+    fn back_off(&mut self, resets: Option<u64>, cx: &mut Context<Self>) {
+        if self.state.paused.is_some() && self.until.is_none() {
+            return;
+        }
+        let now = Self::now(cx);
+        if let Some(until) = resets
+            .and_then(|at| at.checked_sub((cx.global::<Councils>().wall)().max(0) as u64))
+            .filter(|&ms| ms > 0)
+            .and_then(|ms| now.checked_add(Duration::from_millis(ms)))
+        {
+            self.until = Some(self.until.map_or(until, |old| old.max(until)));
+            return self.pause("Rate limited: waiting for the reset".into(), cx);
+        }
         let Some(secs) = BACKOFF.get(self.backoffs) else {
+            self.until = None;
             return self.pause(
                 "Rate limited after three back-offs: resume when you want it to go on".into(),
                 cx,
             );
         };
         self.backoffs += 1;
-        self.until = Some(Self::now(cx) + Duration::from_secs(*secs));
+        let until = now + Duration::from_secs(*secs);
+        self.until = Some(self.until.map_or(until, |old| old.max(until)));
         self.pause(
             format!("Rate limited: backing off {} minutes", secs / 60),
             cx,
@@ -1369,33 +1391,17 @@ impl Council {
             return;
         }
         self.phase = Phase::Ending;
-        let sessions: Vec<Entity<Session>> = self
-            .live
-            .iter_mut()
-            .filter_map(|l| {
-                l._watch = None;
-                l.session.take()
-            })
-            .collect();
-        for s in &sessions {
-            s.update(cx, |s, cx| s.end(cx));
+        for i in 0..self.live.len() {
+            self.close(i, cx);
         }
         let Some(p) = self.prepared.clone() else {
             return;
         };
         let (core, run) = (crate::core(cx).clone(), self.run.clone());
+        let exits = std::mem::take(&mut self.exits);
         self.task(cx, async move |this, cx| {
-            // The trees go once every agent is gone.
-            let until = cx.background_executor().now() + Duration::from_secs(15);
-            while cx.update(|cx| {
-                sessions
-                    .iter()
-                    .any(|s| !matches!(s.read(cx).state, session::State::Ended(_)))
-            }) && cx.background_executor().now() < until
-            {
-                cx.background_executor()
-                    .timer(Duration::from_millis(100))
-                    .await;
+            for exit in exits {
+                let _ = exit.await;
             }
             let kept = cx
                 .update(|cx| blocking::run(cx, move || run::teardown(&core, &p, &run)))
@@ -1464,6 +1470,7 @@ fn live(
         reported: false,
         raised: 0,
         counted: 0,
+        recorded: None,
         _watch: None,
     }
 }

@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use detached_app::{actions, files, keymap, owner, shell};
+use detached_core::owner as core_owner;
 use detached_core::state::AppState;
-use gpui_kit::App;
+use gpui_kit::{App, QuitMode, WindowingRequest};
 use kernel::host::{self, Identity};
 use kernel::ui_state;
 
@@ -12,6 +14,21 @@ use kernel::ui_state;
 mod session_cli;
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("APPIMAGE").is_some()
+        && std::env::var_os("ARGV0")
+            .is_some_and(|arg| Path::new(&arg).file_name() == Some("detached-cli".as_ref()))
+    {
+        use std::os::unix::process::CommandExt;
+
+        let exe = std::env::current_exe().unwrap_or_else(|e| fail(e));
+        fail(
+            std::process::Command::new(exe.with_file_name("detached-cli"))
+                .args(std::env::args_os().skip(1))
+                .env_remove("ARGV0")
+                .exec(),
+        );
+    }
     if let Ok(dir) = detached_core::paths::config_dir() {
         let default = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
@@ -27,29 +44,50 @@ fn main() {
         std::process::exit(if ok { 0 } else { 1 });
     }
     let smoke = args.iter().any(|a| a == "--smoke");
-    let paths = if args.iter().any(|a| a == "--session") {
+    let session = cfg!(debug_assertions) && args.iter().any(|a| a == "--session");
+    let headless = !smoke && !session && (args.iter().any(|a| a == "--headless") || no_display());
+    let paths = if session {
         vec![]
     } else {
         files::cli_paths(&args)
     };
-    // A running app opens the files itself; no second window starts for them.
-    if !smoke
-        && !paths.is_empty()
-        && let Ok(tiers) = detached_core::store::Tiers::detect()
-        && detached_core::owner::open(&tiers.data, paths.clone()).is_ok()
+    // Ownership is taken atomically before boot migrations; another launch hands off and exits.
+    let bound = if !smoke && !session {
+        let tiers = match detached_core::store::Tiers::detect() {
+            Ok(t) => t,
+            Err(e) => fail(e),
+        };
+        match claim_or_handoff(&tiers.data, headless, &paths) {
+            Some(bound) => Some(bound),
+            None => return,
+        }
+    } else {
+        None
+    };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if bound.is_some()
+        && let Ok(dir) = detached_core::paths::config_dir()
     {
-        return;
+        _ = detached_core::crash::install(&dir);
     }
     let core = match AppState::boot() {
         Ok(s) => Arc::new(s),
-        Err(e) => fail(e),
+        Err(e) => {
+            drop(bound);
+            fail(e);
+        }
     };
     #[cfg(debug_assertions)]
     if let Some(i) = args.iter().position(|a| a == "--session") {
         session_cli::run(core, &args[i + 1..]);
     }
     let (ui, ui_problem) = ui_state::load(&core.config_dir);
-    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    let mut app = gpui_kit::application().with_assets(gpui_kit::assets::Assets);
+    if headless {
+        app = app
+            .with_windowing(WindowingRequest::Headless)
+            .with_quit_mode(QuitMode::Explicit);
+    }
     // Before `run`: macOS delivers the files Finder opens us with once the app has launched.
     let (urls, opened) = futures::channel::mpsc::unbounded();
     app.on_open_urls(move |u| _ = urls.unbounded_send(u));
@@ -69,23 +107,31 @@ fn main() {
         mac::init(keys, cx);
         #[cfg(not(target_os = "macos"))]
         keys.detach();
-        cx.on_window_closed(|cx, _| {
-            detached_app::dock::save_current(cx);
+        cx.on_window_closed(move |cx, _| {
             if cx.windows().is_empty() {
-                cx.quit();
+                if headless {
+                    owner::go_headless(cx);
+                } else {
+                    cx.quit();
+                }
             }
         })
         .detach();
         // Before the window: the tabs it restores start their shells as it opens.
-        if !smoke {
+        if let Some(bound) = bound {
             let read = |q: &str, cx: &mut App| host::query(cx, &Identity::owner(), q);
-            owner::start(read, cx).detach();
+            if let Err(e) = owner::attach(bound, read, cx) {
+                fail(e);
+            }
         }
-        if let Err(e) = shell::open(cx) {
-            fail(e);
+        owner::sync_display(cx);
+        if !headless {
+            if let Err(e) = shell::open(cx) {
+                fail(e);
+            }
+            files::open_paths(cx, paths);
         }
         files::listen(opened, cx);
-        files::open_paths(cx, paths);
         if smoke {
             // Opening the window drew its first frame. Presenting it is not awaited: a hidden
             // or occluded window gets no frames. Linux's event loop drops a quit made before it runs.
@@ -95,8 +141,51 @@ fn main() {
             kernel::agents::start(cx);
             kernel::session::probe::start(cx).detach();
         }
-        cx.activate(true);
+        if !headless {
+            cx.activate(true);
+        }
     });
+}
+
+fn no_display() -> bool {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        gpui_kit::GraphicalEnvironment::detect().guess_compositor() == "Headless"
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        false
+    }
+}
+
+fn claim_or_handoff(data: &Path, headless: bool, paths: &[PathBuf]) -> Option<core_owner::Bound> {
+    let socket = core_owner::socket(data);
+    let err = match core_owner::bind(&socket) {
+        Ok(bound) => return Some(bound),
+        Err(e) if core_owner::is_in_use(&e) => e,
+        Err(e) => fail(e),
+    };
+    if headless {
+        if !paths.is_empty() && core_owner::open(data, paths.to_vec()).is_ok() {
+            return None;
+        }
+        fail(err);
+    }
+    match core_owner::show(data, owner::current_display()) {
+        Ok(()) => {
+            if !paths.is_empty()
+                && let Err(e) = core_owner::open(data, paths.to_vec())
+            {
+                fail(e);
+            }
+            None
+        }
+        Err(show_err) => match core_owner::bind(&socket) {
+            // The previous owner exited between bind and connect.
+            Ok(bound) => Some(bound),
+            Err(_) => fail(show_err),
+        },
+    }
 }
 
 fn fail(e: impl std::fmt::Display) -> ! {
@@ -113,6 +202,12 @@ mod mac {
     gpui_kit::actions!(detached, [Quit, Hide, HideOthers, ShowAll, Minimize, Zoom]);
 
     pub fn init(keys: Task<()>, cx: &mut App) {
+        use kernel::waiting::Waiting;
+
+        cx.observe(&Waiting::global(cx), |index, cx| {
+            badge(index.read(cx).entries().count())
+        })
+        .detach();
         cx.on_action(|_: &Quit, cx| detached_app::dock::quit(cx));
         cx.on_action(|_: &Hide, cx| cx.hide());
         cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -131,6 +226,19 @@ mod mac {
             cx.update(menus);
         })
         .detach();
+    }
+
+    fn badge(count: usize) {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::NSApplication;
+        use objc2_foundation::NSString;
+
+        if let Some(thread) = MainThreadMarker::new() {
+            let label = (count > 0).then(|| NSString::from_str(&count.to_string()));
+            NSApplication::sharedApplication(thread)
+                .dockTile()
+                .setBadgeLabel(label.as_deref());
+        }
     }
 
     fn with_window(cx: &mut App, f: impl FnOnce(&mut gpui_kit::Window)) {

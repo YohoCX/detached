@@ -25,12 +25,13 @@ pub type When<T> = fn(Option<&T>) -> bool;
 #[derive(Clone, PartialEq)]
 pub enum On {
     ChatHistory,
-    RecipeTrust,
     MrRemote(String),
     /// The repo's status loaded: its worktree may have changed.
     Status(String),
     /// The repo's head or branch moved.
     Head(String),
+    /// The watcher saw a git ref change.
+    Refs(String),
 }
 
 type Job<T> = Box<dyn FnOnce() -> std::result::Result<T, String> + Send>;

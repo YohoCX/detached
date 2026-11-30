@@ -28,13 +28,12 @@ fn walk(
     }
     let dot_git = dir.join(".git");
     if dot_git.exists() {
-        // Named by its path below the folder, so nested `a/api` and `b/api` stay apart.
         let name = dir
             .strip_prefix(folder)
             .ok()
-            .and_then(|p| p.to_str())
+            .and_then(Path::to_str)
             .filter(|p| !p.is_empty())
-            .map(String::from)
+            .map(super::files::slashed)
             .or_else(|| dir.file_name().map(|n| n.to_string_lossy().into()))
             .unwrap_or_else(|| path.clone());
         out.entry(path.clone()).or_insert(RepoInfo {
@@ -137,7 +136,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(unix)]
     fn names_are_paths_below_the_folder_and_worktrees_point_at_their_main_repo() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
@@ -164,7 +162,7 @@ mod tests {
         .unwrap();
 
         let root_s = root.to_str().unwrap().to_string();
-        let api = format!("{root_s}/app/api");
+        let api = root.join("app").join("api").to_string_lossy().into_owned();
         let got: Vec<(String, Option<String>)> = discover(std::slice::from_ref(&root_s), &[])
             .into_iter()
             .map(|r| (r.name, r.worktree_of))

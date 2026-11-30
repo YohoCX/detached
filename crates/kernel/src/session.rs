@@ -15,22 +15,27 @@ use detached_core::backend::{
 };
 use detached_core::chat_index;
 use detached_core::chat_settings::Preset;
+use detached_core::council::record as council_record;
 use detached_core::docs::{Docs, Need};
 use detached_core::error::{Error, Result};
 use detached_core::git::snapshot::Restore;
 use detached_core::host::{self as tools, Act, Call};
+use detached_core::run_record::{self, LimitShare, Metrics, TurnOutcome, TurnRecord};
 use detached_core::skills::Skills;
 use detached_core::state::AppState;
 use detached_core::trust;
 use detached_core::types::{FileChange, RepoInfo, Side};
 use futures::StreamExt;
-use futures::channel::mpsc;
+use futures::channel::{mpsc, oneshot};
+use futures::future::{Either, select};
 use gpui::{App, AppContext, Context, Entity, Global, Task, WeakEntity};
 
 use crate::activity::Activity;
 use crate::blocking::{self, FRAME};
 use crate::host::Identity;
+use crate::inbox::{self, Wake};
 use crate::resource::{self, Policy, Resource};
+use crate::waiting;
 use crate::workspace::Workspace;
 
 /// The mode that `set` takes back after a model without it.
@@ -44,6 +49,8 @@ pub const HISTORY_UNAVAILABLE: &str = "History unavailable: the session goes on 
 
 const TRUST_CHANGED: &str = "The repo's agent settings changed, so the session ended. A new one \
     loads them only once you trust them.";
+
+const WAKE_MODE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub const NO_DONE: &str = "The turn ended without `done`.";
 
@@ -110,8 +117,11 @@ pub enum Item {
     Thought(String),
     Tool(Tool),
     Ask {
+        id: String,
         tool: Tool,
         answer: Answer,
+        /// What an "Always" answer would allow, for the card; None when Always takes no rule.
+        always: Option<String>,
         /// Questions for the user, answered by `answer_questions`.
         questions: Vec<Question>,
     },
@@ -150,6 +160,15 @@ pub enum Item {
 pub struct Seat {
     pub who: Identity,
     pub accept: Option<String>,
+}
+
+struct ActiveTurn {
+    began: Instant,
+    starts: Vec<(String, String)>,
+    limits: Vec<Limit>,
+    metrics: Metrics,
+    reported: Option<(Instant, i64)>,
+    cost: Option<f64>,
 }
 
 pub struct Session {
@@ -199,8 +218,8 @@ pub struct Session {
     /// Settings picked while the session starts or woken turns run, applied once it has or they
     /// ended.
     picked: Vec<Setting>,
-    /// Waiting asks by item, with their keys; dropped before `open`, so their answers go out first.
-    replies: HashMap<usize, (backend::Reply, Option<String>)>,
+    /// Waiting asks by id, with their keys; dropped before `open`, so their answers go out first.
+    replies: HashMap<String, (backend::Reply, Option<String>)>,
     /// Dropped, it closes on its backend.
     open: Option<Box<dyn backend::Session>>,
     /// The trust files' fingerprint the session started on.
@@ -209,8 +228,8 @@ pub struct Session {
     blocks: &'static [&'static str],
     /// "Always allow" answers, kept by the host: the asks' keys.
     rules: Vec<String>,
-    /// When the running turn began, and each repo's tree then.
-    turn: Option<(Instant, Vec<(String, String)>)>,
+    turn: Option<ActiveTurn>,
+    pub(crate) last_run: Option<TurnRecord>,
     /// Set while a running turn is cancelled to end the session.
     ending: Option<End>,
     /// The running turn was cancelled; a cancel asked before its prompt went out follows it.
@@ -222,8 +241,9 @@ pub struct Session {
     done: bool,
     /// Woken turns run, one after another: the owner's mode comes back after the last.
     woken: bool,
+    wake_pending: bool,
     /// New messages came while it was busy: it is woken once idle.
-    pub(crate) wake_due: bool,
+    pub(crate) wake_due: Option<Wake>,
     /// Asks for a trust recheck, from the watcher or the agent's own report.
     changed: mpsc::UnboundedSender<()>,
     /// Taken by the recheck loop once the session started.
@@ -327,20 +347,26 @@ fn host_tools(
             Call::Act(act @ (Act::Send(_) | Act::Watch(_))) => {
                 who.may(&act)?;
                 Box::new(move |cx| {
-                    let id = me.upgrade().and_then(|s| s.read(cx).id.clone());
-                    let id = id.unwrap_or_default();
+                    let Some(id) = me.upgrade().and_then(|s| s.read(cx).id.clone()) else {
+                        _ = said.send(Err("The session is gone.".into()));
+                        return;
+                    };
                     let done = match &act {
-                        Act::Send(m) => crate::inbox::send(cx, &id, m),
-                        Act::Watch(w) => crate::inbox::watch(cx, &id, &who, w),
+                        Act::Send(m) => inbox::send(cx, &id, m),
+                        Act::Watch(w) => Task::ready(inbox::watch(cx, &id, &who, w)),
                         _ => unreachable!("matched above"),
                     };
-                    if done.is_ok() {
-                        me.update(cx, |s, cx| s.acted(act, cx)).ok();
-                    }
-                    _ = said.send(
-                        done.map(serde_json::Value::String)
-                            .map_err(|e| e.to_string()),
-                    );
+                    cx.spawn(async move |cx| {
+                        let done = done.await;
+                        if done.is_ok() {
+                            me.update(cx, |s, cx| s.acted(act, cx)).ok();
+                        }
+                        _ = said.send(
+                            done.map(serde_json::Value::String)
+                                .map_err(|e| e.to_string()),
+                        );
+                    })
+                    .detach();
                 })
             }
             Call::Act(act) => {
@@ -494,6 +520,10 @@ impl Session {
             let workspace = Workspace::global(cx);
             workspace.update(cx, |w, _| repos.iter().for_each(|r| w.hold(&r.path)));
             let held = cx.on_release(move |s: &mut Session, cx| {
+                s.interrupt_run(cx);
+                if !s.replies.is_empty() {
+                    waiting::asks_removed(cx, s.replies.keys().map(String::as_str));
+                }
                 let repos = s.who.repos.take().unwrap_or_default();
                 workspace.update(cx, |w, _| repos.iter().for_each(|r| w.release(&r.path)));
             });
@@ -547,13 +577,15 @@ impl Session {
             rules: vec![],
             replies: HashMap::new(),
             turn: None,
+            last_run: None,
             ending: None,
             cancelled: false,
             whole: 0,
             tools: HashMap::new(),
             done: false,
             woken: false,
-            wake_due: false,
+            wake_pending: false,
+            wake_due: None,
             changed,
             changes: Some(changes),
             _watch: None,
@@ -575,7 +607,11 @@ impl Session {
         {
             return g.waiting.push(me);
         }
-        let (tx, spec, changed) = (g.tx.clone(), self.spec.clone(), self.changed.clone());
+        let spec = Spec {
+            exit_guard: self.spec.exit_guard.take(),
+            ..self.spec.clone()
+        };
+        let (tx, changed) = (g.tx.clone(), self.changed.clone());
         let accept = match &self.seat {
             None => Some(spec.repo.clone()),
             Some(s) => s.accept.clone(),
@@ -695,8 +731,15 @@ impl Session {
         if let Some(p) = self.queue.pop_front() {
             self.prompt_parts(p, cx);
         }
-        if self.wake_due {
-            self.wake(cx);
+        if self
+            .id
+            .as_deref()
+            .is_some_and(|id| inbox::pending_report(cx, id))
+        {
+            self.wake_due = Some(Wake::Report);
+        }
+        if let Some(why) = self.wake_due.take() {
+            self.wake(why, cx);
         }
     }
 
@@ -738,7 +781,7 @@ impl Session {
             return;
         }
         if let Some(id) = &self.id {
-            crate::inbox::user_turn(cx, id);
+            inbox::user_turn(cx, id);
         }
         if !prompt.text.is_empty() {
             self.items.push(Item::User(prompt.text.clone()));
@@ -750,31 +793,76 @@ impl Session {
     }
 
     /// New messages: an idle session takes a woken turn in the asking mode, a busy one once idle.
-    pub(crate) fn wake(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn wake(&mut self, why: Wake, cx: &mut Context<Self>) {
         if self.state != State::Idle || !self.queue.is_empty() {
-            self.wake_due = !matches!(self.state, State::Ended(_));
+            if !matches!(self.state, State::Ended(_)) {
+                self.wake_due = self.wake_due.max(Some(why));
+            }
             return;
         }
-        self.wake_due = false;
+        let why = self.wake_due.take().map_or(why, |due| due.max(why));
         let (Some(id), Some(o)) = (self.id.clone(), self.open.as_ref()) else {
             return;
         };
-        if !crate::inbox::spend(cx, &id) {
-            self.note(crate::inbox::HELD.into());
+        if !inbox::spend(cx, &id, why) {
+            self.note(inbox::HELD.into());
             self.unwake();
             return cx.notify();
         }
-        // Sent before every woken prompt: the kernel's copy of the mode may lag the agent's.
-        if let Err(e) = o.set(Setting::Mode(Mode::Ask.as_str().into())) {
-            self.fail(format!(
-                "Not woken: the agent cannot switch to asking first: {e}"
-            ));
+        let (ack, answer) = oneshot::channel();
+        let tx = cx.global::<Sessions>().tx.clone();
+        let confirmed: backend::SettingAck = Box::new(move |result| {
+            // Apply the backend's config update before starting the turn.
+            let _ = tx.unbounded_send(Box::new(move |_| _ = ack.send(result)));
+        });
+        if let Err(e) = o.set_with_ack(Setting::Mode(Mode::Ask.as_str().into()), Some(confirmed)) {
+            self.fail(format!("The wake could not switch to asking first: {e}"));
             self.unwake();
             return cx.notify();
         }
-        self.woken = true;
-        self.items.push(Item::Woken);
-        self.begin(crate::inbox::WAKE.into(), cx);
+        (self.state, self.woken, self.wake_pending, self.cancelled) =
+            (State::Running, true, true, false);
+        let timeout = cx.background_executor().timer(WAKE_MODE_TIMEOUT);
+        self.task(cx, async move |this, cx| {
+            let result = match select(answer, timeout).await {
+                Either::Left((Ok(result), _)) => Some(result),
+                _ => None,
+            };
+            this.update(cx, |s, cx| s.wake_confirmed(result, cx)).ok();
+        });
+        cx.notify();
+    }
+
+    fn wake_confirmed(
+        &mut self,
+        result: Option<std::result::Result<(), String>>,
+        cx: &mut Context<Self>,
+    ) {
+        if !std::mem::take(&mut self.wake_pending) {
+            return;
+        }
+        if let Some(end) = self.ending.take() {
+            return self.close(end, cx);
+        }
+        match result {
+            None => {
+                let why = "The agent did not confirm asking mode, so the session ended.";
+                self.fail(why.into());
+                self.close(End::Failed(why.into()), cx);
+            }
+            Some(Ok(())) if !self.cancelled && self.option("mode") == Some(Mode::Ask.as_str()) => {
+                self.items.push(Item::Woken);
+                self.begin(inbox::WAKE.into(), cx);
+            }
+            Some(result) => {
+                if let Err(why) = result {
+                    self.fail(format!("The wake could not switch to asking first: {why}"));
+                } else if !self.cancelled {
+                    self.fail("The agent changed mode before the wake could start.".into());
+                }
+                self.wake_cancelled(cx);
+            }
+        }
     }
 
     /// After the last woken turn: the owner's mode back, then what the owner picked meanwhile.
@@ -824,6 +912,9 @@ impl Session {
         let end = match (ready, self.ending.take()) {
             (None, _) => Some(End::Trust),
             (Some(_), Some(end)) => Some(end),
+            (Some(_), None) if self.woken && self.cancelled => {
+                return self.wake_cancelled(cx);
+            }
             (Some(trees), None) => return self.prompted(trees, prompt, cx),
         };
         if !self.woken {
@@ -831,6 +922,14 @@ impl Session {
             (self.unsent, self.kept) = (Some(prompt.text), prompt.parts);
         }
         self.close(end.unwrap_or(End::Closed), cx);
+    }
+
+    fn wake_cancelled(&mut self, cx: &mut Context<Self>) {
+        self.state = State::Idle;
+        self.wake_due = None;
+        self.return_queue();
+        self.unwake();
+        cx.notify();
     }
 
     /// Takes the prompt's items back out; a note may have come after them, as a trust's.
@@ -858,6 +957,7 @@ impl Session {
         let Some(o) = self.open.as_ref().filter(|_| self.state == State::Running) else {
             return;
         };
+        let began = cx.background_executor().now();
         let sent = o.prompt(&prompt);
         if sent.is_ok() && self.cancelled {
             o.cancel();
@@ -873,7 +973,14 @@ impl Session {
                         }
                     }
                 }
-                self.turn = Some((Instant::now(), starts));
+                self.turn = Some(ActiveTurn {
+                    began,
+                    starts,
+                    limits: vec![],
+                    metrics: Metrics::default(),
+                    reported: None,
+                    cost: None,
+                });
             }
             Err(e) => {
                 self.state = State::Idle;
@@ -916,9 +1023,10 @@ impl Session {
     }
 
     /// Cancels the running turn and returns the queued prompts.
-    pub fn cancel(&mut self) {
-        self.wake_due = false;
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        self.wake_due = None;
         self.return_queue();
+        cx.notify();
         let (Some(o), State::Running) = (&self.open, &self.state) else {
             return;
         };
@@ -926,17 +1034,26 @@ impl Session {
             o.cancel();
         }
         self.cancelled = true;
-        self.drop_replies();
+        self.drop_replies(cx);
     }
 
-    /// Answers the permission request at `item`; `Always` also allows its key from now on,
+    /// Answers the permission request `id`; `Always` also allows its key from now on,
     /// without the agent hearing more than an allow.
-    pub fn answer(&mut self, item: usize, answer: Answer, cx: &mut Context<Self>) {
-        let Some((reply, key)) = self.replies.remove(&item) else {
-            return;
+    pub fn answer(&mut self, id: &str, answer: Answer, cx: &mut Context<Self>) -> Result<()> {
+        if answer == Answer::Waiting {
+            return Err(Error::Other("An ask cannot be answered as waiting.".into()));
+        }
+        if !self.replies.contains_key(id) {
+            return Err(Error::Other("The ask is no longer waiting.".into()));
+        }
+        let Some(Item::Ask { answer: a, questions, .. }) = ask_mut(&mut self.items, id) else {
+            return Err(Error::Other("The ask is no longer waiting.".into()));
         };
-        let Some(Item::Ask { answer: a, .. }) = self.items.get_mut(item) else {
-            return;
+        if !questions.is_empty() && matches!(answer, Answer::Once | Answer::Always) {
+            return Err(Error::Other("This ask takes answers to its questions.".into()));
+        }
+        let Some((reply, key)) = self.replies.remove(id) else {
+            return Err(Error::Other("The ask is no longer waiting.".into()));
         };
         *a = answer;
         if answer == Answer::Always {
@@ -947,7 +1064,9 @@ impl Session {
             Answer::Rejected => backend::Answer::Reject,
             Answer::Waiting | Answer::Gone => backend::Answer::Cancel,
         });
+        waiting::asks_removed(cx, [id]);
         cx.notify();
+        Ok(())
     }
 
     /// The host rule key that `Answer::Always` allows for the waiting ask at `item`.
@@ -957,7 +1076,7 @@ impl Session {
 
     /// When the running turn began; the turn a Council launch belongs to.
     pub fn turn_at(&self) -> Option<Instant> {
-        self.turn.as_ref().map(|t| t.0)
+        self.turn.as_ref().map(|t| t.began)
     }
 
     /// Whether the turn that began at `at` still runs, uncancelled.
@@ -969,36 +1088,50 @@ impl Session {
     pub(crate) fn ask_council(
         &mut self,
         tool: Tool,
+        always: Option<String>,
         reply: backend::Reply,
         cx: &mut Context<Self>,
     ) {
         if self.cancelled {
             return;
         }
-        self.replies.insert(self.items.len(), (reply, None));
+        let id = backend::random();
+        self.replies.insert(id.clone(), (reply, None));
+        self.index_ask(&id, &tool, false, cx);
         self.items.push(Item::Ask {
+            id,
             tool,
             answer: Answer::Waiting,
+            always,
             questions: vec![],
         });
         cx.notify();
     }
 
-    /// Answers the ask at `item` with one string per question.
+    /// Answers the ask `id` with one string per question.
     pub fn answer_questions(
         &mut self,
-        item: usize,
+        id: &str,
         answers: BTreeMap<String, String>,
         cx: &mut Context<Self>,
-    ) {
-        let Some((reply, _)) = self.replies.remove(&item) else {
-            return;
-        };
-        if let Some(Item::Ask { answer, .. }) = self.items.get_mut(item) {
-            *answer = Answer::Once;
+    ) -> Result<()> {
+        if !self.replies.contains_key(id) {
+            return Err(Error::Other("The ask is no longer waiting.".into()));
         }
+        let Some(Item::Ask { answer, questions, .. }) = ask_mut(&mut self.items, id) else {
+            return Err(Error::Other("The ask is no longer waiting.".into()));
+        };
+        if questions.is_empty() {
+            return Err(Error::Other("This ask has no questions.".into()));
+        }
+        let Some((reply, _)) = self.replies.remove(id) else {
+            return Err(Error::Other("The ask is no longer waiting.".into()));
+        };
+        *answer = Answer::Once;
         reply.send(backend::Answer::Answers(answers));
+        waiting::asks_removed(cx, [id]);
         cx.notify();
+        Ok(())
     }
 
     /// Switches the model, effort or mode, at once or, while the session starts or woken turns
@@ -1055,7 +1188,7 @@ impl Session {
     fn wind_up(&mut self, end: End, cx: &mut Context<Self>) {
         if self.state == State::Running {
             self.ending = Some(end);
-            self.cancel();
+            self.cancel(cx);
         } else {
             self.close(end, cx);
         }
@@ -1075,7 +1208,9 @@ impl Session {
         if end == End::Trust {
             self.note(TRUST_CHANGED.into());
         }
-        self.drop_replies();
+        self.drop_replies(cx);
+        drop(self.spec.exit_guard.take());
+        self.wake_pending = false;
         if let Some(o) = self.open.take()
             && self.turn.is_some()
         {
@@ -1091,7 +1226,8 @@ impl Session {
             }
             _ => self.return_queue(),
         }
-        (self._watch, self.turn, self.ending) = (None, None, None);
+        self.interrupt_run(cx);
+        (self._watch, self.ending) = (None, None);
         self.state = State::Ended(end);
         cx.notify();
     }
@@ -1147,14 +1283,16 @@ impl Session {
                     self.note(HISTORY_UNAVAILABLE.into());
                 }
             }
-            Event::Update(u) => self.update(u),
+            Event::Update(u) => self.update(u, cx),
             Event::Ask(ask, reply) => {
                 let backend::Ask {
                     tool,
                     key,
+                    always,
                     questions,
                     ..
                 } = *ask;
+                let id = backend::random();
                 // A dropped reply answers `cancelled`.
                 let answer = if self.cancelled {
                     Answer::Gone
@@ -1162,12 +1300,15 @@ impl Session {
                     reply.send(backend::Answer::Allow);
                     Answer::Always
                 } else {
-                    self.replies.insert(self.items.len(), (reply, key));
+                    self.replies.insert(id.clone(), (reply, key));
+                    self.index_ask(&id, &tool, !questions.is_empty(), cx);
                     Answer::Waiting
                 };
                 self.items.push(Item::Ask {
+                    id,
                     tool,
                     answer,
+                    always,
                     questions,
                 });
             }
@@ -1198,7 +1339,8 @@ impl Session {
         cx.notify();
     }
 
-    pub(crate) fn update(&mut self, u: Update) {
+    pub(crate) fn update(&mut self, u: Update, cx: &mut Context<Self>) {
+        let mode_update = matches!(u, Update::Config(_) | Update::Mode(_));
         match u {
             Update::User(_)
             | Update::Attached(_)
@@ -1216,16 +1358,35 @@ impl Session {
                 (self.usage, self.parts) = (Some((used, size)), parts);
                 self.cost = cost.or(self.cost);
             }
+            Update::ActualModel(model) => {
+                if let Some(turn) = &mut self.turn {
+                    turn.metrics.model = Some(model);
+                }
+            }
+            Update::TurnUsage { tokens, cost } => {
+                if let Some(turn) = &mut self.turn {
+                    turn.metrics.tokens = tokens;
+                    turn.cost = cost;
+                    turn.reported = Some((cx.background_executor().now(), council_record::now()));
+                }
+            }
             Update::Commands(c) => self.commands = Some(c),
             Update::Tasks(t) => self.tasks = t,
-            Update::Limits(l) => self.limits = Some(l),
+            Update::Limits(l) => {
+                if let Some(turn) = &mut self.turn {
+                    if turn.reported.is_some() {
+                        turn.metrics.limit_share = LimitShare::between(&turn.limits, &l);
+                    } else {
+                        turn.limits.clone_from(&l);
+                    }
+                }
+                self.limits = Some(l);
+            }
             Update::Lacks(p) => self.lacks.push(p),
             Update::Trust => _ = self.changed.unbounded_send(()),
             Update::Refused(why) => {
                 self.note(format!("The agent kept its setting: {why}"));
-                // A woken turn that cannot ask first does not run.
                 if self.woken && self.state == State::Running {
-                    self.cancel();
                     return;
                 }
                 if let Some(m) = self.option("mode") {
@@ -1235,16 +1396,22 @@ impl Session {
             }
             Update::Config(c) => self.config = c,
             Update::Mode(m) => {
-                if self.woken && m != Mode::Ask.as_str() {
-                    self.note(format!(
-                        "The woken turn ran in {m}, not asking first, so it stopped."
-                    ));
-                    self.cancel();
-                }
                 if let Some(c) = self.config.iter_mut().find(|c| c.id == "mode") {
                     c.value = m;
                 }
             }
+        }
+        if mode_update
+            && self.woken
+            && !self.wake_pending
+            && !self.cancelled
+            && self.state == State::Running
+            && let Some(mode) = self.option("mode").filter(|&m| m != Mode::Ask.as_str())
+        {
+            self.note(format!(
+                "The woken turn stopped when the agent reported mode {mode}."
+            ));
+            self.cancel(cx);
         }
     }
 
@@ -1263,15 +1430,12 @@ impl Session {
         config: TurnConfig,
         cx: &mut Context<Self>,
     ) {
-        self.drop_replies();
-        let (began, starts) = self.turn.take().unwrap_or((Instant::now(), vec![]));
+        self.drop_replies(cx);
         self.failure = r.as_ref().err().cloned();
+        let tokens = r.as_ref().ok().and_then(|t| t.tokens);
         let normal = matches!(&r, Ok(t) if t.stop == StopReason::EndTurn);
         let stop = match r {
-            Ok(t) => {
-                self.tokens += t.tokens.map_or(0, |(i, o)| i + o);
-                Some(t.stop)
-            }
+            Ok(t) => Some(t.stop),
             Err(f) if f.cause == Some(Cause::OutOfExtraUsage) => {
                 self.note(OUT_OF_EXTRA_USAGE.into());
                 None
@@ -1281,7 +1445,16 @@ impl Session {
                 None
             }
         };
-        let ms = began.elapsed().as_millis() as u64;
+        let (ms, starts) = match self.turn.take() {
+            Some(mut turn) => {
+                let starts = std::mem::take(&mut turn.starts);
+                turn.metrics.tokens = tokens.or(turn.metrics.tokens);
+                turn.metrics.model = turn.metrics.model.or_else(|| config.model.clone());
+                let outcome = stop.map_or(TurnOutcome::Failed, TurnOutcome::Stopped);
+                (self.finish_run(turn, outcome, cx), starts)
+            }
+            None => (0, vec![]),
+        };
         if self.who.can.contains(&"done") && !self.done {
             self.note(NO_DONE.into());
         }
@@ -1358,8 +1531,10 @@ impl Session {
                                 s.unwake();
                                 s.prompt_parts(p, cx);
                             }
-                            None if s.wake_due => s.wake(cx),
-                            None => s.unwake(),
+                            None => match s.wake_due.take() {
+                                Some(why) => s.wake(why, cx),
+                                None => s.unwake(),
+                            },
                         }
                     }
                     None => {}
@@ -1368,6 +1543,52 @@ impl Session {
             })
             .ok();
         });
+    }
+
+    fn interrupt_run(&mut self, cx: &App) {
+        if let Some(turn) = self.turn.take() {
+            self.finish_run(turn, TurnOutcome::Interrupted, cx);
+        }
+    }
+
+    fn finish_run(&mut self, mut turn: ActiveTurn, outcome: TurnOutcome, cx: &App) -> u64 {
+        let (at, finished_at_ms) = turn
+            .reported
+            .unwrap_or_else(|| (cx.background_executor().now(), council_record::now()));
+        let ms = at.saturating_duration_since(turn.began).as_millis() as u64;
+        turn.metrics.duration_ms = ms;
+        self.tokens = self.tokens.saturating_add(turn.metrics.total_tokens());
+        let Some(session) = self.id.clone() else {
+            return ms;
+        };
+        let record = TurnRecord {
+            id: backend::random(),
+            session,
+            provider: self.spec.provider.id.into(),
+            finished_at_ms,
+            metrics: turn.metrics,
+            outcome,
+            cost: turn.cost,
+        };
+        if self.who.council.is_some() {
+            self.last_run = Some(record);
+            return ms;
+        }
+        let (core, repo) = (crate::core(cx).clone(), self.spec.repo.clone());
+        let saved = blocking::run(cx, move || {
+            run_record::Store::open(&core, Path::new(&repo))?.save_turn(&record)
+        });
+        cx.spawn(async move |cx| {
+            if let Err(e) = saved.await {
+                cx.update(|cx| {
+                    Activity::global(cx).update(cx, |a, cx| {
+                        a.say(format!("Could not save the turn record: {e}"), true, cx);
+                    });
+                });
+            }
+        })
+        .detach();
+        ms
     }
 
     /// Lists what going back to before the turn of the `Changes` at `item` would change, or what
@@ -1450,9 +1671,25 @@ impl Session {
         cx.notify();
     }
 
-    fn drop_replies(&mut self) {
-        for (i, _) in self.replies.drain() {
-            if let Some(Item::Ask { answer, .. }) = self.items.get_mut(i) {
+    fn index_ask(&self, id: &str, tool: &Tool, question: bool, cx: &mut Context<Self>) {
+        let title = tool
+            .title
+            .clone()
+            .or_else(|| tool.kind.clone())
+            .unwrap_or_default();
+        waiting::ask_added(cx, id.to_owned(), &self.spec.repo, title, question);
+    }
+
+    fn drop_replies(&mut self, cx: &mut Context<Self>) {
+        if self.replies.is_empty() {
+            return;
+        }
+        let ids: HashSet<String> = self.replies.drain().map(|(id, _)| id).collect();
+        waiting::asks_removed(cx, ids.iter().map(String::as_str));
+        for item in self.items.iter_mut().rev() {
+            if let Item::Ask { id, answer, .. } = item
+                && ids.contains(id)
+            {
                 *answer = Answer::Gone;
             }
         }
@@ -1475,6 +1712,13 @@ impl Session {
         self._tasks.retain(|t| !t.is_ready());
         self._tasks.push(cx.spawn(f));
     }
+}
+
+fn ask_mut<'a>(items: &'a mut [Item], id: &str) -> Option<&'a mut Item> {
+    items
+        .iter_mut()
+        .rev()
+        .find(|i| matches!(i, Item::Ask { id: ask_id, .. } if ask_id == id))
 }
 
 fn record(
@@ -1666,6 +1910,7 @@ pub fn archive(id: String, archived: bool, cx: &App) -> Task<Result<()>> {
 pub fn delete(spec: Spec, id: String, cx: &App) -> Task<Result<()>> {
     let core = crate::core(cx).clone();
     let provider = spec.provider.id;
+    let gone = id.clone();
     let delete = blocking::run(cx, move || {
         if !chat_index::owned(&core, &id, spec.provider.id) {
             return Err(Error::Other(
@@ -1677,8 +1922,11 @@ pub fn delete(spec: Spec, id: String, cx: &App) -> Task<Result<()>> {
     });
     cx.spawn(async move |cx| {
         delete.await?;
-        cx.update(|cx| resource::input(cx, resource::Input::On(resource::On::ChatHistory)));
-        Ok(())
+        cx.update(|cx| {
+            resource::input(cx, resource::Input::On(resource::On::ChatHistory));
+            inbox::forget(cx, gone)
+        })
+        .await
     })
 }
 

@@ -9,8 +9,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::env::Env;
 use crate::error::Result;
-use crate::git::arg;
 use crate::git::runner::{Kind, Opts, out, run};
+use crate::git::{arg, locked};
+use crate::state::AppState;
 
 const REFS: &str = "refs/detached/turns/";
 const KEEP: usize = 200;
@@ -81,7 +82,11 @@ impl Drop for TempIndex {
 }
 
 /// Stores the worktree, ignored files left out, and returns its tree.
-pub fn snapshot(env: &Env, repo: &Path) -> Result<String> {
+pub fn snapshot(state: &AppState, repo: &Path) -> Result<String> {
+    locked(state, repo, || take(&state.env(), repo))
+}
+
+fn take(env: &Env, repo: &Path) -> Result<String> {
     let index = TempIndex::new(env, repo, true)?;
     index.run(env, repo, &["add", "-A"])?;
     let tree = index.run(env, repo, &["write-tree"])?.trim().to_string();
@@ -106,8 +111,12 @@ pub fn snapshot(env: &Env, repo: &Path) -> Result<String> {
 
 /// What restoring the worktree to `to` changes, given `end`, the tree at the end of the turn.
 /// Takes a snapshot first, to undo with.
-pub fn plan(env: &Env, repo: &Path, to: &str, end: &str) -> Result<Restore> {
-    let undo = snapshot(env, repo)?;
+pub fn plan(state: &AppState, repo: &Path, to: &str, end: &str) -> Result<Restore> {
+    locked(state, repo, || plan_unlocked(&state.env(), repo, to, end))
+}
+
+fn plan_unlocked(env: &Env, repo: &Path, to: &str, end: &str) -> Result<Restore> {
+    let undo = take(env, repo)?;
     let (t, e, now) = (
         entries(env, repo, to)?,
         entries(env, repo, end)?,
@@ -153,8 +162,12 @@ pub fn plan(env: &Env, repo: &Path, to: &str, end: &str) -> Result<Restore> {
 
 /// Applies `r`, all but what it skips, and returns the worktree's tree after it; None, with nothing
 /// applied, when the worktree changed since `r` was planned.
-pub fn apply(env: &Env, repo: &Path, r: &Restore) -> Result<Option<String>> {
-    if snapshot(env, repo)? != r.undo {
+pub fn apply(state: &AppState, repo: &Path, r: &Restore) -> Result<Option<String>> {
+    locked(state, repo, || apply_unlocked(&state.env(), repo, r))
+}
+
+fn apply_unlocked(env: &Env, repo: &Path, r: &Restore) -> Result<Option<String>> {
+    if take(env, repo)? != r.undo {
         return Ok(None);
     }
     let todo = || r.changes.iter().filter(|c| c.skip.is_none());
@@ -179,7 +192,7 @@ pub fn apply(env: &Env, repo: &Path, r: &Restore) -> Result<Option<String>> {
             _ => {}
         }
     }
-    snapshot(env, repo).map(Some)
+    take(env, repo).map(Some)
 }
 
 /// Path to (mode, object) for every file in `tree`.
@@ -221,10 +234,9 @@ mod tests {
 
     /// A turn: a snapshot, `edit`, a snapshot.
     fn turn(sb: &Sandbox, r: &Path, edit: impl FnOnce()) -> (String, String) {
-        let env = sb.state.env();
-        let start = snapshot(&env, r).unwrap();
+        let start = snapshot(&sb.state, r).unwrap();
         edit();
-        (start, snapshot(&env, r).unwrap())
+        (start, snapshot(&sb.state, r).unwrap())
     }
 
     #[test]
@@ -233,7 +245,7 @@ mod tests {
         let r = repo(&sb);
         fs::write(r.join("new.txt"), "n\n").unwrap();
         fs::write(r.join("x.log"), "ignored\n").unwrap();
-        let tree = snapshot(&sb.state.env(), &r).unwrap();
+        let tree = snapshot(&sb.state, &r).unwrap();
         let files = sb.git(&r, &["ls-tree", "-r", "--name-only", &tree]);
         assert_eq!(
             files.lines().collect::<Vec<_>>(),
@@ -261,13 +273,12 @@ mod tests {
     fn restore_undoes_a_bash_edit_and_removes_what_the_turn_created() {
         let sb = Sandbox::new();
         let r = repo(&sb);
-        let env = sb.state.env();
         let (start, end) = turn(&sb, &r, || {
             fs::write(r.join("a.txt"), "by the agent\n").unwrap();
             fs::create_dir_all(r.join("src")).unwrap();
             fs::write(r.join("src/made.rs"), "x\n").unwrap();
         });
-        let plan = plan(&env, &r, &start, &end).unwrap();
+        let plan = plan(&sb.state, &r, &start, &end).unwrap();
         let paths: Vec<_> = plan
             .changes
             .iter()
@@ -280,13 +291,13 @@ mod tests {
                 ("src/made.rs", true, false, None)
             ]
         );
-        let after = apply(&env, &r, &plan).unwrap().unwrap();
+        let after = apply(&sb.state, &r, &plan).unwrap().unwrap();
         assert_eq!(read(&r, "a.txt").as_deref(), Some("a\n"));
         assert!(read(&r, "src/made.rs").is_none());
         assert_eq!(after, start);
 
-        let undo = super::plan(&env, &r, &plan.undo, &after).unwrap();
-        apply(&env, &r, &undo).unwrap().unwrap();
+        let undo = super::plan(&sb.state, &r, &plan.undo, &after).unwrap();
+        apply(&sb.state, &r, &undo).unwrap().unwrap();
         assert_eq!(read(&r, "a.txt").as_deref(), Some("by the agent\n"));
         assert_eq!(read(&r, "src/made.rs").as_deref(), Some("x\n"));
     }
@@ -295,14 +306,13 @@ mod tests {
     fn a_user_edit_after_the_turn_is_flagged_and_a_changed_new_file_kept() {
         let sb = Sandbox::new();
         let r = repo(&sb);
-        let env = sb.state.env();
         let (start, end) = turn(&sb, &r, || {
             fs::write(r.join("a.txt"), "agent\n").unwrap();
             fs::write(r.join("made.txt"), "agent\n").unwrap();
         });
         fs::write(r.join("a.txt"), "user\n").unwrap();
         fs::write(r.join("made.txt"), "user\n").unwrap();
-        let plan = plan(&env, &r, &start, &end).unwrap();
+        let plan = plan(&sb.state, &r, &start, &end).unwrap();
         let paths: Vec<_> = plan
             .changes
             .iter()
@@ -315,7 +325,7 @@ mod tests {
                 ("made.txt", true, Some(Skip::Edited))
             ]
         );
-        apply(&env, &r, &plan).unwrap().unwrap();
+        apply(&sb.state, &r, &plan).unwrap().unwrap();
         assert_eq!(read(&r, "a.txt").as_deref(), Some("a\n"));
         assert_eq!(read(&r, "made.txt").as_deref(), Some("user\n"));
     }
@@ -324,19 +334,18 @@ mod tests {
     fn a_plan_the_worktree_moved_on_from_applies_nothing() {
         let sb = Sandbox::new();
         let r = repo(&sb);
-        let env = sb.state.env();
         let (start, end) = turn(&sb, &r, || {
             fs::write(r.join("a.txt"), "agent\n").unwrap();
             fs::write(r.join("made.txt"), "agent\n").unwrap();
         });
-        let stale = plan(&env, &r, &start, &end).unwrap();
+        let stale = plan(&sb.state, &r, &start, &end).unwrap();
         fs::write(r.join("a.txt"), "user\n").unwrap();
         fs::write(r.join("made.txt"), "user\n").unwrap();
-        assert_eq!(apply(&env, &r, &stale).unwrap(), None);
+        assert_eq!(apply(&sb.state, &r, &stale).unwrap(), None);
         assert_eq!(read(&r, "a.txt").as_deref(), Some("user\n"));
         assert_eq!(read(&r, "made.txt").as_deref(), Some("user\n"));
-        let fresh = plan(&env, &r, &stale.to, &stale.end).unwrap();
-        assert!(apply(&env, &r, &fresh).unwrap().is_some());
+        let fresh = plan(&sb.state, &r, &stale.to, &stale.end).unwrap();
+        assert!(apply(&sb.state, &r, &fresh).unwrap().is_some());
         assert_eq!(read(&r, "made.txt").as_deref(), Some("user\n"));
     }
 
@@ -344,7 +353,6 @@ mod tests {
     fn ignored_files_are_left_and_a_file_that_became_ignored_is_skipped() {
         let sb = Sandbox::new();
         let r = repo(&sb);
-        let env = sb.state.env();
         fs::write(r.join("secret.txt"), "old\n").unwrap();
         fs::write(r.join("x.log"), "old\n").unwrap();
         let (start, end) = turn(&sb, &r, || {
@@ -352,7 +360,7 @@ mod tests {
             fs::write(r.join("secret.txt"), "new\n").unwrap();
             fs::write(r.join("x.log"), "new\n").unwrap();
         });
-        let plan = plan(&env, &r, &start, &end).unwrap();
+        let plan = plan(&sb.state, &r, &start, &end).unwrap();
         let paths: Vec<_> = plan
             .changes
             .iter()
@@ -362,7 +370,7 @@ mod tests {
             paths,
             [(".gitignore", None), ("secret.txt", Some(Skip::Ignored))]
         );
-        apply(&env, &r, &plan).unwrap().unwrap();
+        apply(&sb.state, &r, &plan).unwrap().unwrap();
         assert_eq!(read(&r, ".gitignore").as_deref(), Some("*.log\n"));
         assert_eq!(read(&r, "secret.txt").as_deref(), Some("new\n"));
         assert_eq!(read(&r, "x.log").as_deref(), Some("new\n"));
@@ -382,9 +390,69 @@ mod tests {
             )
             .unwrap();
         }
-        snapshot(&env, &r).unwrap();
+        snapshot(&sb.state, &r).unwrap();
         let refs = sb.git(&r, &["for-each-ref", "--format=%(refname)", REFS]);
         assert_eq!(refs.lines().count(), KEEP);
         assert!(!refs.contains(&format!("{REFS}{:013}-x", 2)));
+    }
+
+    #[test]
+    fn snapshot_plan_and_restore_wait_for_the_repo_lock() {
+        use std::sync::mpsc::{self, RecvTimeoutError};
+        use std::time::Duration;
+
+        fn run_locked<T: Send>(
+            sb: &Sandbox,
+            r: &Path,
+            write: &str,
+            f: impl FnOnce() -> T + Send,
+        ) -> T {
+            let lock = sb.state.locks.get(r);
+            let guard = lock.lock().unwrap();
+            let (ready_tx, ready_rx) = mpsc::channel();
+            let (done_tx, done_rx) = mpsc::channel();
+            std::thread::scope(|s| {
+                s.spawn(move || {
+                    ready_tx.send(()).unwrap();
+                    done_tx.send(f()).unwrap();
+                });
+                ready_rx.recv().unwrap();
+                assert!(matches!(
+                    done_rx.recv_timeout(Duration::from_millis(50)),
+                    Err(RecvTimeoutError::Timeout)
+                ));
+                fs::write(r.join("a.txt"), write).unwrap();
+                drop(guard);
+                done_rx.recv().unwrap()
+            })
+        }
+
+        let sb = Sandbox::new();
+        let r = repo(&sb);
+        let r_str = r.to_string_lossy();
+        let show = |tree: &str| sb.git(&r, &["show", &format!("{tree}:a.txt")]);
+        let (start, end) = turn(&sb, &r, || {
+            fs::write(r.join("a.txt"), "agent\n").unwrap();
+        });
+        let stale = crate::api::plan_restore(&sb.state, &r_str, &start, &end).unwrap();
+
+        let applied = run_locked(&sb, &r, "pulled\n", || {
+            crate::api::restore(&sb.state, &r_str, &stale).unwrap()
+        });
+        assert_eq!(applied, None);
+        assert_eq!(read(&r, "a.txt").as_deref(), Some("pulled\n"));
+        assert!(sb.state.locks.get(&r).try_lock().is_ok());
+
+        let fresh = run_locked(&sb, &r, "switched\n", || {
+            crate::api::plan_restore(&sb.state, &r_str, &start, &end).unwrap()
+        });
+        assert_eq!(show(&fresh.undo), "switched");
+        assert!(sb.state.locks.get(&r).try_lock().is_ok());
+
+        let tree = run_locked(&sb, &r, "latest\n", || {
+            crate::api::snapshot(&sb.state, &r_str).unwrap()
+        });
+        assert_eq!(show(&tree), "latest");
+        assert!(sb.state.locks.get(&r).try_lock().is_ok());
     }
 }

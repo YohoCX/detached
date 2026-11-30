@@ -435,7 +435,7 @@ pub(crate) fn real_root(path: &Path) -> Result<PathBuf> {
     }
 }
 
-fn no_links(path: &Path) -> Result<()> {
+pub(crate) fn no_links(path: &Path) -> Result<()> {
     for ancestor in path.ancestors() {
         if fs::symlink_metadata(ancestor).is_ok_and(|m| m.file_type().is_symlink()) {
             return Err(Error::Other("Storage paths cannot contain symlinks".into()));

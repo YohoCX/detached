@@ -230,16 +230,15 @@ fn command(s: &Entity<Session>, line: &str, cx: &mut App) -> bool {
 /// Answers the waiting ask with the next line: y once, a always, n reject; another line asks
 /// again, and stdin's end cancels.
 fn answer(s: &Entity<Session>, lines: &mut VecDeque<String>, eof: bool, cx: &mut App) {
-    let waiting = s.read(cx).items.iter().position(|i| {
-        matches!(
-            i,
-            Item::Ask {
-                answer: Answer::Waiting,
-                ..
-            }
-        )
+    let waiting = s.read(cx).items.iter().find_map(|i| match i {
+        Item::Ask {
+            id,
+            answer: Answer::Waiting,
+            ..
+        } => Some(id.clone()),
+        _ => None,
     });
-    let Some(item) = waiting else {
+    let Some(id) = waiting else {
         return;
     };
     // Cyrillic у and а look like y and a and come from a Russian layout.
@@ -259,7 +258,7 @@ fn answer(s: &Entity<Session>, lines: &mut VecDeque<String>, eof: bool, cx: &mut
         }
     };
     println!("[answer] {answer:?}");
-    s.update(cx, |s, cx| s.answer(item, answer, cx));
+    let _ = s.update(cx, |s, cx| s.answer(&id, answer, cx));
 }
 
 /// What the session reports after a turn.

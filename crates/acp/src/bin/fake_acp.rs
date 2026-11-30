@@ -4,7 +4,8 @@
 //! - `stall` runs a foreground command until `session/cancel`, which kills it;
 //! - `die` exits with code 3 mid-turn;
 //! - `ask [<path>|-]` asks permission to write the path (notes.txt), its title always the same and
-//!   `-` without raw input, and says the option it got;
+//!   `-` without raw input, and says the option it got; `ask-two` sends two concurrent asks with the
+//!   same `toolCallId` and says both answers;
 //! - `bare` announces a command with its title and raw input, then asks with the call's id alone,
 //!   as Codex does, and says the option it got; `host-ask` the same for a call of the session's
 //!   first MCP server's tool;
@@ -38,6 +39,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{BufRead, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -45,6 +47,7 @@ use std::thread::JoinHandle;
 use serde_json::{Value, json};
 
 type Out = Arc<Mutex<std::io::Stdout>>;
+type Rids = Arc<Mutex<Vec<u64>>>;
 
 fn send(out: &Out, v: Value) {
     let mut o = out.lock().unwrap();
@@ -99,14 +102,15 @@ fn main() {
     let out: Out = Arc::new(Mutex::new(std::io::stdout()));
     let sessions: Arc<Mutex<HashMap<String, Session>>> = Default::default();
     // Responses to the requests this agent sent, by id.
-    let mut replies: HashMap<u64, Sender<Value>> = HashMap::new();
-    // By session: its last turn's cancel, permission request id and thread.
-    let mut turns: HashMap<String, (Sender<()>, u64, JoinHandle<()>)> = HashMap::new();
+    let replies: Arc<Mutex<HashMap<u64, Sender<Value>>>> = Default::default();
+    // By session: its last turn's cancel, permission request ids and thread.
+    let mut turns: HashMap<String, (Sender<()>, Rids, JoinHandle<()>)> = HashMap::new();
     let version = std::env::current_exe()
         .ok()
         .and_then(|e| Some(e.parent()?.file_name()?.to_string_lossy().into_owned()))
         .unwrap_or_default();
     let mut next = 0;
+    let next_rid = Arc::new(AtomicU64::new(1001));
     let mut held = None;
     let mut held_config = None;
     for line in std::io::stdin().lock().lines() {
@@ -116,7 +120,7 @@ fn main() {
         };
         let (id, method, params) = (msg["id"].clone(), msg["method"].as_str(), &msg["params"]);
         let Some(method) = method else {
-            if let Some(tx) = id.as_u64().and_then(|i| replies.remove(&i)) {
+            if let Some(tx) = id.as_u64().and_then(|i| replies.lock().unwrap().remove(&i)) {
                 let _ = tx.send(msg["result"].clone());
             }
             continue;
@@ -228,9 +232,13 @@ fn main() {
             }
             "session/close" => {
                 let sid = params["sessionId"].as_str().unwrap_or_default();
-                if let Some((cancel, rid, turn)) = turns.remove(sid) {
+                if let Some((cancel, rids, turn)) = turns.remove(sid) {
                     let _ = cancel.send(());
-                    replies.remove(&rid);
+                    let mut map = replies.lock().unwrap();
+                    for rid in rids.lock().unwrap().drain(..) {
+                        map.remove(&rid);
+                    }
+                    drop(map);
                     let _ = turn.join();
                 }
                 let mut s = sessions.lock().unwrap().remove(sid);
@@ -390,18 +398,24 @@ fn main() {
                     }
                 });
                 let (cancel, cancelled) = mpsc::channel();
-                let (answered, answer) = mpsc::channel();
-                let rid = next_request(&mut next);
-                replies.insert(rid, answered);
-                let (out, sessions, key) = (out.clone(), sessions.clone(), sid.clone());
+                let rids: Rids = Default::default();
+                let (out, sessions, replies, next_rid, rids_turn, key) = (
+                    out.clone(),
+                    sessions.clone(),
+                    replies.clone(),
+                    next_rid.clone(),
+                    rids.clone(),
+                    sid.clone(),
+                );
                 let turn = std::thread::spawn(move || {
                     let turn = Turn {
                         out: &out,
                         sid: &sid,
                         sessions: &sessions,
                         cancelled,
-                        answer,
-                        rid,
+                        replies: &replies,
+                        next: &next_rid,
+                        rids: &rids_turn,
                         kinds,
                     };
                     let result = text.split(';').try_for_each(|step| turn.step(step.trim()));
@@ -416,7 +430,7 @@ fn main() {
                     response["id"] = id;
                     send(&out, response);
                 });
-                turns.insert(key, (cancel, rid, turn));
+                turns.insert(key, (cancel, rids, turn));
             }
             _ => {
                 if !id.is_null() {
@@ -430,11 +444,6 @@ fn main() {
     }
     eprintln!("Error: write EPIPE");
     std::process::exit(1);
-}
-
-fn next_request(next: &mut u64) -> u64 {
-    *next += 1;
-    1000 + *next
 }
 
 const MODES: &[&str] = &["read-only", "workspace-write", "agent", "agent-full-access"];
@@ -525,8 +534,9 @@ struct Turn<'a> {
     sid: &'a str,
     sessions: &'a Mutex<HashMap<String, Session>>,
     cancelled: Receiver<()>,
-    answer: Receiver<Value>,
-    rid: u64,
+    replies: &'a Mutex<HashMap<u64, Sender<Value>>>,
+    next: &'a AtomicU64,
+    rids: &'a Mutex<Vec<u64>>,
     kinds: String,
 }
 
@@ -551,8 +561,11 @@ impl Turn<'_> {
         f(&self.sessions.lock().unwrap()[self.sid])
     }
 
-    /// Asks permission for `tool` and returns the option picked.
-    fn ask(&self, tool: Value) -> Result<String, Stop> {
+    fn ask_async(&self, tool: Value) -> Receiver<Value> {
+        let rid = self.next.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = mpsc::channel();
+        self.replies.lock().unwrap().insert(rid, tx);
+        self.rids.lock().unwrap().push(rid);
         let options = json!([
             {"optionId": "allow_always", "name": "Always allow", "kind": "allow_always"},
             {"optionId": "allow_once", "name": "Allow", "kind": "allow_once"},
@@ -561,13 +574,22 @@ impl Turn<'_> {
         let p = json!({"sessionId": self.sid, "toolCall": tool, "options": options});
         send(
             self.out,
-            json!({"jsonrpc": "2.0", "id": self.rid, "method": "session/request_permission", "params": p}),
+            json!({"jsonrpc": "2.0", "id": rid, "method": "session/request_permission", "params": p}),
         );
-        let r = self.answer.recv().map_err(err)?;
-        Ok(match r["outcome"]["outcome"].as_str() {
+        rx
+    }
+
+    fn outcome(r: Value) -> String {
+        match r["outcome"]["outcome"].as_str() {
             Some("selected") => r["outcome"]["optionId"].as_str().unwrap_or("?").to_string(),
             other => other.unwrap_or("?").to_string(),
-        })
+        }
+    }
+
+    /// Asks permission for `tool` and returns the option picked.
+    fn ask(&self, tool: Value) -> Result<String, Stop> {
+        let rx = self.ask_async(tool);
+        Ok(Self::outcome(rx.recv().map_err(err)?))
     }
 
     fn step(&self, step: &str) -> Result<(), Stop> {
@@ -732,6 +754,23 @@ impl Turn<'_> {
                     "title": "Write notes.txt", "kind": "edit"}),
                 );
                 self.say(&format!("picked {}", self.ask(tool)?));
+            }
+            "ask-two" => {
+                let first = self.ask_async(json!({
+                    "toolCallId": "t-ask",
+                    "title": "Write first.txt",
+                    "kind": "edit",
+                    "rawInput": {"file_path": "first.txt"},
+                }));
+                let second = self.ask_async(json!({
+                    "toolCallId": "t-ask",
+                    "title": "Write second.txt",
+                    "kind": "edit",
+                    "rawInput": {"file_path": "second.txt"},
+                }));
+                let a = Self::outcome(first.recv().map_err(err)?);
+                let b = Self::outcome(second.recv().map_err(err)?);
+                self.say(&format!("picked {a} {b}"));
             }
             "malformed" => {
                 self.update(json!({"sessionUpdate": "tool_call", "toolCallId": 7, "title": ["not", "text"]}));

@@ -49,6 +49,7 @@ impl DocKind for OverviewDoc {
                 cx.notify();
             }),
             _activity: cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
+            _waiting: cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
         })
         .into()
     }
@@ -85,6 +86,7 @@ struct Overview {
     named: Option<NamedOverview>,
     _workspace: Subscription,
     _activity: Subscription,
+    _waiting: Subscription,
 }
 
 struct NamedOverview {

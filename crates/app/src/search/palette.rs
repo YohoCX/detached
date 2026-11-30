@@ -24,6 +24,7 @@ use kernel::blocking;
 use kernel::doc::Location;
 use kernel::nav;
 use kernel::repo::Repo;
+use kernel::waiting::{Entry, Waiting};
 use kernel::workspace::{Event, Workspace};
 
 #[derive(Clone)]
@@ -38,6 +39,7 @@ enum Item {
     Session(String, String),
     Archived(String, String),
     Tab(String, gpui_kit::base::dock::PanelId),
+    Waiting(String, Entry),
     Checkout {
         name: String,
         path: String,
@@ -52,7 +54,10 @@ impl Item {
             Item::Checkout { name, .. } => name,
             Item::Branch { label, .. } => label,
             Item::Action(a, _) => a.title,
-            Item::Session(_, title) | Item::Archived(_, title) | Item::Tab(title, _) => title,
+            Item::Session(_, title)
+            | Item::Archived(_, title)
+            | Item::Tab(title, _)
+            | Item::Waiting(title, _) => title,
         }
     }
 }
@@ -107,6 +112,7 @@ impl Palette {
         let input = cx.new(|cx| InputState::new(window, cx));
         let subscriptions = vec![
             cx.observe_global_in::<Search>(window, Self::opened),
+            cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
             cx.observe_in(&Workspace::global(cx), window, |this, _, window, cx| {
                 this.sync(window, cx)
             }),
@@ -133,6 +139,7 @@ impl Palette {
             reg("vcs.popup", Group::Vcs, Mode::Vcs),
             reg("file.recent", Group::Navigate, Mode::Recent),
             reg("session.switch", Group::View, Mode::Session),
+            reg("waiting.show", Group::View, Mode::Waiting),
             actions::register(cx, "tabs.switcher", "Switch Tab", Group::View, |_, cx| {
                 open_tabs(1, cx)
             }),
@@ -169,7 +176,7 @@ impl Palette {
         let mode = cx.global::<Search>().mode;
         let previous = self.mode;
         if mode != self.mode {
-            if self.mode.is_none() || matches!(mode, Some(Mode::Checkout(_))) {
+            if self.mode.is_none() || matches!(mode, Some(Mode::Checkout(_) | Mode::Waiting)) {
                 self.input.update(cx, |s, cx| s.set_value("", window, cx));
                 self.branches.clear();
                 self.branch_repo = None;
@@ -222,6 +229,7 @@ impl Palette {
             (Some(Mode::File), _, _) => format!("File name in {}", w.session_name()),
             (Some(Mode::Everywhere), _, _) => format!("Search in {}", w.session_name()),
             (Some(Mode::Session), _, _) => "Switch to a session or a tab".into(),
+            (Some(Mode::Waiting), _, _) => "Search waiting items".into(),
             (Some(Mode::Tabs), _, _) => "Switch to a tab in this pane".into(),
             (Some(Mode::Checkout(_)), _, _) => "Search checkouts".into(),
             _ => "Type to search".into(),
@@ -386,7 +394,18 @@ impl Palette {
                     .collect();
                 hits(&items, &query)
             }
-            Some(Mode::Session) => {
+            Some(Mode::Session | Mode::Waiting) => {
+                let waiting = Waiting::get(cx)
+                    .entries()
+                    .map(|entry| {
+                        let (label, detail, _) = crate::waiting::label(entry, cx);
+                        Item::Waiting(format!("{label} · {detail}"), entry.clone())
+                    })
+                    .collect::<Vec<_>>();
+                let mut rows = hits(&waiting, &query);
+                if self.mode == Some(Mode::Waiting) {
+                    return rows;
+                }
                 let w = Workspace::get(cx);
                 let mut items = vec![Item::Session(
                     detached_core::sessions::MAIN.into(),
@@ -418,7 +437,8 @@ impl Palette {
                         })
                         .filter_map(|id| actions::find(id).map(|a| Item::Action(*a, true))),
                 );
-                hits(&items, &query)
+                rows.extend(hits(&items, &query));
+                rows
             }
             Some(Mode::Everywhere) | None => vec![],
         }
@@ -486,6 +506,7 @@ impl Palette {
                 }
             }
             Item::Tab(_, id) => crate::dock::select_tab(id, window, cx),
+            Item::Waiting(_, entry) => crate::waiting::open(&entry, cx),
             Item::Branch { target, .. } => {
                 if let Some(repo) = Workspace::get(cx).session_current().map(String::from) {
                     repos::checkout(cx, &repo, target).detach();
@@ -508,6 +529,7 @@ impl Palette {
             Item::Session(..) => ("Session".to_string(), false),
             Item::Archived(..) => ("Archived · Resume".to_string(), false),
             Item::Tab(..) => ("Tab".to_string(), false),
+            Item::Waiting(..) => ("Needs you".to_string(), false),
             Item::Action(a, on) => (keymap::chord_for(a.id, cx), !on),
         };
         let on = i == self.sel;
@@ -528,6 +550,10 @@ impl Palette {
                 .child(i.size(px(14.)))
         };
         let small = div().flex_none().text_size(text::SMALL).text_color(t.muted);
+        let waiting = match &row.item {
+            Item::Waiting(_, entry) => Some(entry.clone()),
+            _ => None,
+        };
         let base = div()
             .id(("palette.row", i))
             .role(Role::ListBoxOption)
@@ -548,7 +574,14 @@ impl Palette {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |this, _, window, cx| this.choose(i, window, cx)));
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if let Some(entry) = &waiting {
+                    close(cx);
+                    crate::waiting::open(entry, cx);
+                } else {
+                    this.choose(i, window, cx);
+                }
+            }));
         let row = match &row.item {
             Item::File(_) => {
                 let [(file, file_hits), (dir, dir_hits)] = split(&label, &row.indices);
@@ -567,6 +600,10 @@ impl Palette {
             }
             Item::Branch { .. } | Item::Session(..) | Item::Archived(..) | Item::Tab(..) => base
                 .child(icon(Icon::Branch))
+                .child(name(&label, &row.indices).flex_1().min_w_0().truncate())
+                .child(small.child(detail)),
+            Item::Waiting(_, entry) => base
+                .child(ui::signal_dot(crate::waiting::label(entry, cx).2, cx))
                 .child(name(&label, &row.indices).flex_1().min_w_0().truncate())
                 .child(small.child(detail)),
             Item::Checkout { .. } => base
@@ -650,7 +687,9 @@ impl Render for Palette {
             n,
             cx.processor(|this, range: Range<usize>, _, cx| {
                 let rows = this.rows(cx);
-                range.map(|i| this.row(i, &rows[i], cx)).collect::<Vec<_>>()
+                range
+                    .filter_map(|i| rows.get(i).map(|row| this.row(i, row, cx)))
+                    .collect::<Vec<_>>()
             }),
         )
         .track_scroll(&self.scroll)
@@ -663,6 +702,7 @@ impl Render for Palette {
         let empty = match (mode, self.input.read(cx).value().is_empty()) {
             (Mode::Everywhere, true) => "Search files, branches and actions",
             (Mode::File | Mode::Recent, true) => "No recent files",
+            (Mode::Waiting, true) => "Nothing waiting",
             _ => "Nothing found",
         };
         let empty = div()
