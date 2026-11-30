@@ -8,6 +8,7 @@ use std::time::Duration;
 use detached_core::state::AppState;
 use futures::StreamExt;
 use futures::channel::{mpsc as chan, oneshot};
+use futures::future::AbortHandle;
 use gpui::{App, Task};
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -85,30 +86,60 @@ pub fn stream<T: Send + 'static, R: Send + 'static>(
     })
 }
 
-/// A query id from core; dropping it cancels the query.
+enum QueryTarget {
+    Local(Arc<AppState>, Option<AbortHandle>),
+    Remote(Mutex<Option<oneshot::Sender<()>>>),
+}
+
+/// Dropping the handle cancels its local operation or remote request.
 pub struct QueryId {
     pub id: u64,
-    core: Arc<AppState>,
+    target: QueryTarget,
 }
 
 impl QueryId {
-    pub fn new(cx: &App) -> QueryId {
+    pub fn new(cx: &App) -> Self {
+        Self::local(cx, None)
+    }
+
+    pub(crate) fn local(cx: &App, wake: Option<AbortHandle>) -> Self {
         let core = crate::core(cx).clone();
-        QueryId {
+        Self {
             id: core.ops.id(),
-            core,
+            target: QueryTarget::Local(core, wake),
         }
     }
 
     pub(crate) fn registered(id: u64, cx: &App) -> Self {
         Self {
             id,
-            core: crate::core(cx).clone(),
+            target: QueryTarget::Local(crate::core(cx).clone(), None),
         }
     }
 
+    pub(crate) fn remote(id: u64) -> (Self, oneshot::Receiver<()>) {
+        let (tx, rx) = oneshot::channel();
+        let query = Self {
+            id,
+            target: QueryTarget::Remote(Mutex::new(Some(tx))),
+        };
+        (query, rx)
+    }
+
     pub(crate) fn cancel(&self) {
-        self.core.ops.cancel(self.id);
+        match &self.target {
+            QueryTarget::Local(core, wake) => {
+                core.ops.cancel(self.id);
+                if let Some(wake) = wake {
+                    wake.abort();
+                }
+            }
+            QueryTarget::Remote(tx) => {
+                if let Some(tx) = tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+            }
+        }
     }
 }
 
