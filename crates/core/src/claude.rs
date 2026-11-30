@@ -821,7 +821,10 @@ impl backend::Session for Live {
                 if let Ok(u) = r
                     && before_model
                 {
-                    c.update(Update::Limits(limits(&u["rate_limits"])));
+                    c.update(Update::Limits {
+                        windows: limits(&u["rate_limits"]),
+                        before_turn: true,
+                    });
                 }
             }));
         }
@@ -1325,7 +1328,10 @@ impl Client {
 
     fn limits(&self, wait: Duration) {
         match self.call(json!({"subtype": "get_usage"}), wait) {
-            Ok(Ok(u)) => self.update(Update::Limits(limits(&u["rate_limits"]))),
+            Ok(Ok(u)) => self.update(Update::Limits {
+                windows: limits(&u["rate_limits"]),
+                before_turn: false,
+            }),
             Ok(Err(e)) => self.lost(&e, Piece::Limits),
             Err(_) => {}
         }
@@ -1525,12 +1531,17 @@ fn rejected_reset(info: &Value) -> Option<u64> {
 
 /// The plan's windows, as `/usage` shows them; one without a figure is left out.
 fn limits(r: &Value) -> Vec<Limit> {
+    let read_at = chrono::Utc::now().timestamp_millis() as u64;
     let window = |name: String, w: &Value| {
+        if name.is_empty() {
+            return None;
+        }
         let resets = w["resets_at"].as_str().and_then(|t| t.parse().ok());
         Some(Limit {
             name,
             used: w["utilization"].as_f64()?,
             resets: resets.map(|t: chrono::DateTime<chrono::Utc>| t.timestamp_millis() as u64),
+            read_at,
         })
     };
     let named = [

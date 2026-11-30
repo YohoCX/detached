@@ -36,8 +36,10 @@ defined check and the run-record store.
    stage HEAD again, then save the result, usage across attempts, report and check log id to the
    repository's run-record store. Regenerate STATE before advancing or reporting a failure.
 5. On a failure, send the reason and any check log query to the conductor. A rate limit with
-   a future reset schedules a retry for that time. A failure without a reset pauses for resume.
-   A retry reopens the same worker with the last reason, STATE and any guidance.
+   a future reset schedules a retry for that time. If the failure gives no reset, use the latest
+   future reset among the worker account's exhausted windows in the quota store. A failure
+   without a known reset pauses for resume. A retry reopens the same worker with the last reason,
+   STATE and any guidance.
 6. After two consecutive repeats of the same stage snapshot or gate failing set, pause for
    approval and clear the streak on approved resume. A fifth unsuccessful attempt ends the plan.
    A spent budget also pauses for approval before another dispatch, even after a passing step.
@@ -87,6 +89,8 @@ defined check and the run-record store.
   worker for the next step, saved reports and metrics, and STATE on disk and in the brief after
   approval. It also covers budget approval, patience, the hard stop, reset timing, and chat
   priority before retry, and checkpointing a running step on trust revocation.
+- The session tests also check a worker that sleeps to a saved reset without receiving one from
+  its own connection.
 - `crates/kernel/src/session/plan_loop.rs` replays saved dispatches and checks that a landed
   commit reuses its gate result and a dirty checkout starts the step again with a backup.
 - `crates/app/tests/chat.rs` covers the budget on the launch and continuation cards, the reason

@@ -5,7 +5,7 @@ Use one line per module doc, `- <doc> — <covered paths> — read when <trigger
 PLAN-AGENT-HOST §12 defines the layout.
 
 - docs/crates/acp/src/history.md — crates/acp/src/history.rs — read when changing the parser for Antigravity's transcript files.
-- docs/crates/app/src/chat.md — crates/app/src/chat, crates/kernel/src/session.rs — read when changing mission tabs, worker approval cards, chat restart, hibernation or terminal handoff.
+- docs/crates/app/src/chat.md — crates/app/src/chat, crates/kernel/src/session.rs — read when changing mission tabs, worker approval cards, chat restart, hibernation, composer quota or terminal handoff.
 - docs/crates/app/src/files/content.md — file tabs, image loading, loose Markdown — read when changing how files open or render in a tab.
 - docs/crates/app/src/plugins.md — Settings, plugin dock tabs, commands, and terminal isolation — read when opening a plugin tab, confirming an action, or managing an install.
 - docs/crates/app/src/search/palette.md — session switcher, dock recency, MR number search — read when changing switcher order, shortcuts or session lookup.
@@ -15,6 +15,7 @@ PLAN-AGENT-HOST §12 defines the layout.
 - docs/crates/core/src/docs.md — crates/core/src/docs.rs, crates/kernel/src/docs.rs — read when changing how docs are indexed, routed, flagged stale or offered for an update after a turn, or a docs query that finds the wrong doc.
 - docs/crates/core/src/host.md — crates/core/src/host.rs, crates/core/src/host/http.rs — read when changing the MCP server behind `detached_read` and `detached_act`, action schemas including session assembly, or how tool errors reach the agent.
 - docs/crates/core/src/inbox.md — crates/core/src/inbox.rs — read when changing message storage, the persisted groups, or the on-disk report format.
+- docs/crates/core/src/limits.md — crates/core/src/limits.rs, crates/kernel/src/session/limits.rs, crates/app/src/ui/quota_meter.rs — read when changing saved agent quotas, account selection or quota meters.
 - docs/crates/core/src/os/sleep.md — crates/core/src/os/sleep.rs, crates/kernel/src/keep_awake.rs, crates/app/src/settings/agents.rs — read when changing idle sleep inhibition or the Keep awake setting.
 - docs/crates/core/src/playbooks.md — crates/core/src/playbooks.rs, crates/core/src/playbooks — read when changing mission playbooks, adding repo overrides, or debugging which instructions a conductor sees.
 - docs/crates/core/src/plugins.md — manifest formats, consent, scopes, CLI actions and environment providers — read when authoring a plugin or debugging command refusal or provisioning.

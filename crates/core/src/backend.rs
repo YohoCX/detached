@@ -525,8 +525,10 @@ pub enum Update {
     Commands(Vec<SlashCommand>),
     /// The tasks running now.
     Tasks(Vec<Task>),
-    /// The plan's limits.
-    Limits(Vec<Limit>),
+    Limits {
+        windows: Vec<Limit>,
+        before_turn: bool,
+    },
     /// The agent lacks this piece: it is gone for the session.
     Lacks(Piece),
     /// The agent saw its project config change: the host rechecks the tree's trust now.
@@ -668,7 +670,7 @@ pub struct SlashCommand {
 }
 
 /// A plan limit's window, as `/usage` shows it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Limit {
     /// "5h", "Week", or a model's weekly window by its name.
     pub name: String,
@@ -676,6 +678,8 @@ pub struct Limit {
     pub used: f64,
     /// Milliseconds since the epoch.
     pub resets: Option<u64>,
+    /// Milliseconds since the epoch when the provider reported this window.
+    pub read_at: u64,
 }
 
 #[derive(Debug, Clone, PartialEq)]

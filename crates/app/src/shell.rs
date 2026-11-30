@@ -9,6 +9,7 @@ mod review;
 
 use std::collections::{HashMap, HashSet};
 
+use detached_core::limits::Snapshot;
 use detached_core::plugins::Plugin;
 use gpui_kit::base::{Root, TestSupportExt};
 use gpui_kit::component::TitleBar;
@@ -533,6 +534,7 @@ pub struct Shell {
     overview_state: Entity<overview::OverviewState>,
     review: Entity<review::Review>,
     plugins: (Option<String>, Interest<Vec<Plugin>>),
+    quota: Interest<Snapshot>,
     plugin_tabs: Vec<Registration>,
     plugin_keys: Vec<(String, String)>,
     observed: HashMap<EntityId, Subscription>,
@@ -580,6 +582,9 @@ impl Shell {
             }),
             cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
             cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
+            cx.observe(&kernel::settings::Settings::global(cx), |_, _, cx| {
+                cx.notify()
+            }),
             cx.observe(&session::resources::Resources::global(cx), |_, _, cx| {
                 cx.notify()
             }),
@@ -662,6 +667,7 @@ impl Shell {
             overview_state,
             review: cx.new(review::Review::new),
             plugins: (ws_id, plugins_interest),
+            quota: Interest::shared_view(session::limits::get(cx), cx),
             plugin_tabs: vec![],
             plugin_keys: vec![],
             observed: HashMap::new(),
@@ -1109,7 +1115,6 @@ impl Render for Shell {
                         .loaded(cx)
                         .and_then(|r| r.value.as_deref())
                         .unwrap_or_default();
-                    let quota = data::quota_rows(cx);
                     let chats_count = chat::tabs(cx).len();
                     pane.mr(space::MD).child(rails::full_left(
                         rails::LeftData {
@@ -1118,7 +1123,7 @@ impl Render for Shell {
                             ready_count,
                             chats_count,
                             plugins,
-                            quota: &quota,
+                            quota: self.quota.read(cx).value.as_ref(),
                         },
                         cx,
                     ))

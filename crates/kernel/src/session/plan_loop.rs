@@ -4,10 +4,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use detached_core::adapters::{self, Config, CouncilStart, PROVIDERS};
-use detached_core::backend::{self, Answer, Cause, Mode, Reply, Spec, StopReason, Tool};
+use detached_core::backend::{self, Answer, Cause, Limit, Mode, Reply, Spec, StopReason, Tool};
 use detached_core::council::record::now;
 use detached_core::error::Error;
 use detached_core::host::{Act, ResumeLoop};
+use detached_core::limits::Snapshot;
 use detached_core::processes::gate;
 use detached_core::run_record::{GateResult, Metrics, PlanStep, StepRecord, Store, TurnOutcome};
 use detached_core::sessions::plan_loop::{Guard, Plan, Recovery, StepReport};
@@ -1092,7 +1093,8 @@ impl Run {
                 Ok(())
             })?;
             worker.finish(cx).await;
-            cx.update(|cx| {
+            let mut cached_reset = None;
+            let report = cx.update(|cx| {
                 let s = worker.session.read(cx);
                 let turn = s.last_run();
                 if let Some(turn) = turn {
@@ -1108,12 +1110,18 @@ impl Run {
                             .any(|part| text.contains(part));
                     attempt.reset = match failure.cause {
                         Some(Cause::RateLimited { resets }) => Some(resets),
-                        None if attempt.quota => s.limits.as_deref().and_then(|limits| {
-                            limits
-                                .iter()
-                                .filter(|limit| limit.used >= 100.)
-                                .try_fold(0, |latest, limit| Some(latest.max(limit.resets?)))
-                        }),
+                        None if attempt.quota && s.supports_limits() => {
+                            let (provider, account) = (s.spec.provider.id, s.account.clone());
+                            let core = crate::core(cx).clone();
+                            cached_reset = Some(blocking::run(cx, move || {
+                                let snapshot = Snapshot::load(&core).ok()?;
+                                quota_reset(
+                                    snapshot.windows(provider, account.as_ref()),
+                                    now() as u64,
+                                )
+                            }));
+                            None
+                        }
                         _ => None,
                     };
                 }
@@ -1130,8 +1138,11 @@ impl Run {
                         _ => None,
                     })
                     .ok_or_else(|| "The worker ended without report_step.".into())
-            })
-            .map_err(WorkerError::Failed)
+            });
+            if let Some(reset) = cached_reset {
+                attempt.reset = reset.await;
+            }
+            report.map_err(WorkerError::Failed)
         }
         .await;
         cx.update(|cx| {
@@ -1221,6 +1232,14 @@ fn check_recovery_policy(core: &detached_core::state::AppState) -> Result<(), Er
         ));
     }
     Ok(())
+}
+
+fn quota_reset(limits: &[Limit], now: u64) -> Option<u64> {
+    limits
+        .iter()
+        .filter(|l| l.used >= 100. && l.resets.is_none_or(|reset| reset > now))
+        .try_fold(0, |latest, limit| Some(latest.max(limit.resets?)))
+        .filter(|&latest| latest != 0)
 }
 
 fn reset_deadline(cx: &AsyncApp, at: u64) -> Option<Instant> {

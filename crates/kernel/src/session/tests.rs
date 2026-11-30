@@ -1138,6 +1138,49 @@ fn a_plan_waits_for_its_quota_reset_then_yields_to_chat(cx: &mut TestAppContext)
     assert_eq!(passed.worker, first.worker);
 }
 
+#[cfg(unix)]
+#[gpui::test]
+fn a_plan_sleeps_to_a_reset_reported_by_an_earlier_chat(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    std::fs::write(
+        f.dir.path().join("claude-config/fake.json"),
+        r#"{"lacks":["get_usage"]}"#,
+    )
+    .unwrap();
+    let (chat, checkout) = plan_chat(&f, "true", cx);
+    let (conductor, account) = chat.read_with(cx, |s, _| {
+        (s.id.clone().unwrap(), s.account.clone())
+    });
+    let now = council_record::now() as u64;
+    let reset = now + 600_000;
+    quota::record(
+        &f.core,
+        f.provider.id,
+        account.as_ref(),
+        &[Limit {
+            name: "5h".into(),
+            used: 100.,
+            resets: Some(reset),
+            read_at: now,
+        }],
+    )
+    .unwrap();
+    let launch = json!({"action": "loop", "args": {
+        "repo": checkout, "branch": "loop-tree", "steps": [{
+            "item": "fake: fail rate limit exceeded",
+            "check": "true"
+        }]
+    }});
+    chat.update(cx, |s, cx| s.prompt(format!("act {launch}").into(), cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    answer_plan(&chat, Answer::Once, cx);
+    wait_until(cx, |cx| {
+        inbox::Messages::get(cx).inbox(&conductor).iter().any(|m| {
+            m.report && m.text.contains(&format!("Waiting for the reset at {reset}"))
+        })
+    });
+}
+
 #[gpui::test]
 fn a_chat_checks_its_checkout_and_reads_the_full_log(cx: &mut TestAppContext) {
     use detached_core::council::marks;
@@ -2188,6 +2231,24 @@ pub(crate) fn boot_codex(cx: &mut TestAppContext) -> Fixture {
         env.vars
             .push(("CODEX_HOME".into(), home.display().to_string()));
     })
+}
+
+#[gpui::test]
+fn codex_uses_same_account_windows_for_turn_share_and_the_quota_resource(cx: &mut TestAppContext) {
+    let f = boot_codex(cx);
+    let quota = cx.update(|cx| resource::Interest::new(limits::get(cx), cx));
+    let chat = open(&f, Kind::Chat, cx);
+    assert_eq!(turn(&chat, "say hi", cx), "hi");
+    chat.read_with(cx, |s, _| {
+        let shares = &s.last_run().unwrap().metrics.limit_share;
+        assert_eq!((shares[0].window.as_str(), shares[0].percent), ("5h", 1.));
+    });
+    chat.update(cx, Session::end);
+    wait_until(cx, |cx| {
+        quota.read(cx).value.as_ref().is_some_and(|snapshot| {
+            snapshot.current(CODEX.id).first().is_some_and(|l| l.used == 13.)
+        })
+    });
 }
 
 #[gpui::test]

@@ -41,6 +41,9 @@ Main checkouts.
    live conversation in a tab in the owning session.
 7. While a chat runs a turn or a background task, the room and Working now show its
    [process-tree CPU and memory](../../kernel/src/session/resources.md) when available.
+8. The composer reads saved quota windows for its live account, or the last opened account
+   for a new chat. A wide composer shows the weekly limit inline. More shows the other
+   windows and reset times. The Overview rail uses the same widget and quota store.
 
 ## Gotchas
 
@@ -62,3 +65,4 @@ chat tab. The assembly test in `crates/app/tests/chat.rs` checks that adding the
 opens up the session Overview while keeping the same chat selected.
 `crates/app/tests/chat.rs` also covers the worker card's scope and five-run estimate threshold,
 a declined launch and a report in the conductor's inbox.
+It checks reported quota windows in the composer at different widths and an account with no readings.

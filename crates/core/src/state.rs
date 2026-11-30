@@ -25,6 +25,7 @@ pub struct AppState {
     pub(crate) forge: Arc<forge::Cache>,
     /// Serializes read-modify-write of `accounts.json`.
     pub(crate) accounts_lock: Mutex<()>,
+    pub(crate) limits_lock: Mutex<()>,
     pub(crate) sandbox_probe: Mutex<()>,
 }
 
@@ -59,6 +60,7 @@ impl AppState {
             quick: Default::default(),
             forge: Default::default(),
             accounts_lock: Default::default(),
+            limits_lock: Default::default(),
             sandbox_probe: Default::default(),
         }
     }

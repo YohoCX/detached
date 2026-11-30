@@ -137,9 +137,9 @@ setup, RM34 notifications, RM35 terminal tabs, RM36 docs and parity.
 
 [Decision](docs/decisions/2026-12-01-from-shellio.md).
 
-1. **X1 Agent limits:** the limits core already reads (`claude.rs` `Update::Limits`, `shell/data.rs`) as chips in
-   the status line with the 5-hour and weekly windows, 80 % warn, 90 % alarm, dimmed after 30 minutes; Codex's from
-   its `token_count` events where `core::codex` gets them.
+1. **X1 Limits, one shape for every provider.** Core keeps the provider's reported windows and read times
+   per account across chats and restarts. The rail and composer share `ui::quota_meter`, amber at 10 % left
+   or less and dimmed after 30 minutes. The loop and run records use the same store. Done (2026-12-01).
 2. **X2 Keep awake:** `core::os` holds an idle-sleep inhibitor while any session's turn runs or waits, window or
    not; Auto, On, Off in Settings; released on quit and on crash. Done (2026-12-01).
 3. **X3 AI commit message:** in acceptance (M8), a one-shot agent call drafts the message from the staged diff; tied

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use detached_core::api;
 use detached_core::backend::{
-    Limit, Model, Part, Past, Piece, Prompt, Question, Setting, Tool, TurnConfig, effort_label,
+    Model, Part, Past, Piece, Prompt, Question, Setting, Tool, TurnConfig, effort_label,
     tool_label,
 };
 use gpui_kit::base::{Button, TestSupportExt, TestTextExt};
@@ -24,6 +24,7 @@ use gpui_kit::{
 use detached_core::docs::Need;
 use detached_core::git::snapshot::Skip;
 use detached_core::host::Act;
+use detached_core::limits::Snapshot;
 use detached_core::run_record::{Estimate, MIN_ESTIMATE_RUNS, Scope};
 use detached_core::types::Side;
 
@@ -222,6 +223,7 @@ pub struct ChatView {
     changed_files: HashSet<At>,
     /// The past conversations of the provider it names.
     past: (&'static str, Interest<Vec<Past>>),
+    quota: Interest<Snapshot>,
     /// The provider the box's placeholder names.
     named: &'static str,
     me: WeakEntity<ChatView>,
@@ -333,6 +335,7 @@ impl ChatView {
             picked: HashMap::new(),
             changed_files: HashSet::new(),
             past: (p.id, past),
+            quota: Interest::shared_view(kernel::session::limits::get(cx), cx),
             named: p.id,
             me: cx.weak_entity(),
             unlisted: false,
@@ -944,37 +947,26 @@ impl ChatView {
                     .children(parts),
             )
         });
-        let live = s.filter(|s| !matches!(s.state, State::Ended(_)));
-        let limits = live.and_then(|s| s.limits.as_deref()).unwrap_or_default();
-        let week = (limits.iter())
-            .find(|l| l.name == "Week" && self.room == 2)
-            .map(|l| limit(l, false, cx));
-        let unknown = (limits.is_empty() && live.is_some_and(|s| s.limits_settled())).then(|| {
-            let said = "No plan limits reported";
-            div()
-                .id("chat.limits")
-                .test_support()
-                .aria_label(said)
-                .child(said)
-        });
-        // The week's number may be in the bar already.
-        let limits = (limits.iter())
-            .filter(|l| l.name != "Week" || week.is_none() || l.resets.is_some())
-            .map(|l| {
-                let resets = l.resets.map(|r| {
-                    let left = span(r as i64 / 1000 - now());
-                    div().ml_auto().child(format!("Resets in {left}"))
-                });
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::MD)
-                    .map(|d| match l.name == "Week" && week.is_some() {
-                        true => d.child("Week"),
-                        false => d.child(limit(l, true, cx)),
-                    })
-                    .children(resets)
+        let limits = self
+            .quota
+            .read(cx)
+            .value
+            .as_ref()
+            .map_or(&[][..], |snapshot| match opened {
+                Some(s) if s.supports_limits() => snapshot.windows(p.id, s.account.as_ref()),
+                Some(_) => &[],
+                None if kernel::session::limits::supported(p, cx) => snapshot.current(p.id),
+                None => &[],
             });
+        let week = limits
+            .iter()
+            .find(|l| l.name == "Week" && self.room == 2)
+            .map(|l| ui::quota_meter(l, ui::QuotaLayout::Inline, cx));
+        let limits = limits.iter().filter_map(|l| {
+            let shown_inline = l.name == "Week" && week.is_some();
+            (!shown_inline || l.resets.is_some())
+                .then(|| ui::quota_meter(l, ui::QuotaLayout::Menu { shown_inline }, cx))
+        });
         let meters = div()
             .flex()
             .flex_col()
@@ -982,8 +974,7 @@ impl ChatView {
             .text_size(text::SMALL)
             .text_color(t.muted)
             .children(usage)
-            .children(limits)
-            .children(unknown);
+            .children(limits);
         let session = self.session.clone();
         let me = self.me.clone();
         let mut more = (self.messages(more, cx)).child(meters).separator().item(
@@ -3443,41 +3434,6 @@ fn seconds(ms: u64) -> String {
         0..60_000 => format!("{:.1} s", ms as f64 / 1000.),
         _ => format!("{} min {} s", ms / 60_000, ms % 60_000 / 1000),
     }
-}
-
-/// A plan limit, "Week 11% left", with a bar of what is left when `track`.
-fn limit(l: &Limit, track: bool, cx: &App) -> impl IntoElement + use<> {
-    let t = theme(cx);
-    let used = l.used.clamp(0., 100.);
-    let left = 100. - used;
-    let low = left <= 10.;
-    let name = match l.name.as_str() {
-        "5h" => "5-hour",
-        n => n,
-    };
-    let window = if l.name == "Week" { "Weekly" } else { name };
-    let mut tip = format!("{window} limit: {used:.0}% used");
-    if let Some(r) = l.resets {
-        tip += &format!(", resets in {}", span(r as i64 / 1000 - now()));
-    }
-    div()
-        .id(SharedString::from(format!("chat.limit.{}", l.name)))
-        .test_support()
-        .aria_label(SharedString::from(format!("{} {left:.0}% left", l.name)))
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(space::XS)
-        .text_size(text::SMALL)
-        .text_color(t.muted)
-        .whitespace_nowrap()
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .child(name.to_string())
-        .child(number(format!("{left:.0}%"), low, cx))
-        .child("left")
-        .when(track, |d| {
-            d.child(meter(left as f32, low, cx).ml(space::XXS))
-        })
 }
 
 /// A meter's number: `fg`, or `warning` when it runs low.

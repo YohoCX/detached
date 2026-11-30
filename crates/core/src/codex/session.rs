@@ -124,7 +124,7 @@ enum Request {
     Interrupt,
     Clean(Option<Outcome>),
     Set(Settings, Option<SettingAck>),
-    Limits,
+    Limits(Option<(Outcome, TurnConfig)>),
     Tasks,
     Terminate,
 }
@@ -155,6 +155,7 @@ pub(super) struct Live {
     tasks_at: Option<Instant>,
     tasks_dirty: bool,
     can_list_tasks: bool,
+    can_read_limits: bool,
 }
 
 impl Live {
@@ -185,6 +186,7 @@ impl Live {
             tasks_at: None,
             tasks_dirty: false,
             can_list_tasks: true,
+            can_read_limits: true,
         }
     }
 
@@ -216,8 +218,9 @@ impl Live {
     }
 
     fn run(&mut self, probe: bool) -> Result<bool> {
-        if !probe {
-            self.request("account/rateLimits/read", json!({}), Request::Limits)?;
+        self.can_read_limits = !probe;
+        if self.can_read_limits {
+            self.request("account/rateLimits/read", json!({}), Request::Limits(None))?;
         }
         loop {
             self.tick(Instant::now())?;
@@ -291,10 +294,10 @@ impl Live {
     }
 
     fn dispatch(&mut self) -> Result<()> {
-        while !self
-            .pending
-            .values()
-            .any(|(_, r)| matches!(r, Request::Set(..) | Request::Clean(_)))
+        // The opening quota sample must precede inference.
+        while !self.pending.values().any(|(_, r)| {
+            matches!(r, Request::Set(..) | Request::Clean(_) | Request::Limits(_))
+        })
             && let Some(input) = self.waiting.front()
         {
             if self.turn.is_some() && matches!(input, Input::Prompt(..)) {
@@ -505,10 +508,22 @@ impl Live {
                     ack(result.map(|_| ()));
                 }
             }
-            Request::Limits => match result {
-                Ok(value) => self.update(Update::Limits(wire::limits(value))),
-                Err(_) => self.update(Update::Lacks(Piece::Limits)),
-            },
+            Request::Limits(ended) => {
+                match result {
+                    Ok(value) => self.update(Update::Limits {
+                        windows: wire::limits(value),
+                        before_turn: ended.is_none(),
+                    }),
+                    Err(_) if ended.is_none() => {
+                        self.can_read_limits = false;
+                        self.update(Update::Lacks(Piece::Limits));
+                    }
+                    Err(_) => {}
+                }
+                if let Some((outcome, config)) = ended {
+                    (self.events)(Event::Ended(outcome, config));
+                }
+            }
             Request::Tasks => match result {
                 Ok(value) => {
                     let tasks: Vec<_> = array(&value["data"])
@@ -553,7 +568,10 @@ impl Live {
             "serverRequest/resolved" => {
                 self.asks.remove(&p["requestId"].to_string());
             }
-            "account/rateLimits/updated" => self.update(Update::Limits(wire::limits(p))),
+            "account/rateLimits/updated" => self.update(Update::Limits {
+                windows: wire::limits(p),
+                before_turn: false,
+            }),
             _ if self.turn.is_none() => {}
             "turn/started" => self.turn_id(&p["turn"])?,
             "turn/completed" => {
@@ -715,6 +733,13 @@ impl Live {
                 tokens: turn.tokens,
                 cost: None,
             });
+            if self.can_read_limits
+                && let Ok(id) = self.rpc.request("account/rateLimits/read", json!({}))
+            {
+                let ended = Request::Limits(Some((outcome, turn.config)));
+                self.pending.insert(id, (Instant::now() + WAIT, ended));
+                return;
+            }
             (self.events)(Event::Ended(outcome, turn.config));
         }
     }

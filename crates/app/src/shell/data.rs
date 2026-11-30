@@ -37,44 +37,6 @@ pub(crate) fn remote_host(_cx: &App) -> Option<RemoteHost> {
     None
 }
 
-#[derive(Clone, Debug)]
-pub struct QuotaRow {
-    pub provider: String,
-    pub window: String,
-    pub pct_left: f32,
-    pub low: bool,
-}
-
-/// Replaceable seam for F13/L3 account quota feed: reads plan limits reported by open sessions.
-pub(crate) fn quota_rows(cx: &App) -> Vec<QuotaRow> {
-    let mut seen = HashSet::new();
-    let mut rows = Vec::new();
-    for s in session::all(cx) {
-        let s = s.read(cx);
-        if matches!(s.state, RunState::Ended(_)) {
-            continue;
-        }
-        let Some(limits) = s.limits.as_deref() else {
-            continue;
-        };
-        let provider = s.spec.provider.name;
-        for limit in limits {
-            let key = (provider.to_string(), limit.name.clone());
-            if !seen.insert(key) {
-                continue;
-            }
-            let pct_left = (100.0 - limit.used).clamp(0.0, 100.0) as f32;
-            rows.push(QuotaRow {
-                provider: provider.into(),
-                window: limit.name.clone(),
-                pct_left,
-                low: pct_left <= 20.0,
-            });
-        }
-    }
-    rows
-}
-
 /// Fast count of ready-to-accept sessions without borrowing `Chat` entities.
 pub(crate) fn ready_count(cx: &App) -> usize {
     let w = Workspace::get(cx);

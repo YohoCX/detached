@@ -12,11 +12,13 @@ pub mod menu;
 pub mod overlay;
 pub mod page;
 pub mod popup;
+mod quota_meter;
 pub mod segmented;
 pub mod step;
 pub mod suggest;
 pub mod theme;
 pub mod tree;
+pub use quota_meter::{QuotaLayout, quota_meter};
 
 use std::time::Duration;
 

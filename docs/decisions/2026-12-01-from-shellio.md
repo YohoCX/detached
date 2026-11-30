@@ -5,8 +5,8 @@ ADR-0043, roadmap P2.4, P2.8, P3.4, P1.6). Plan: [PLAN-0.8.0.md](../../PLAN-0.8.
 
 ## Decided
 
-- Agent limits in the status line: 5-hour and weekly windows per provider, warn at 80 %, alarm at 90 %, dimmed when
-  older than 30 minutes.
+- Keep reported limits in one core shape per provider and account. Use one widget in the left rail's quota strip
+  and the composer. Turn amber at 10 % left or less and dim readings older than 30 minutes.
 - Keep awake while agents work: the host holds an idle-sleep inhibitor while any turn runs or waits, window or not
   (logind `Inhibit("idle")` on Linux, `PreventUserIdleSystemSleep` on macOS); Auto by default, On and Off in Settings.
 - An AI commit message in acceptance, tied to HEAD and the tree OID; stale when either moves; never over typed text.
@@ -16,4 +16,5 @@ ADR-0043, roadmap P2.4, P2.8, P3.4, P1.6). Plan: [PLAN-0.8.0.md](../../PLAN-0.8.
 
 ## Rejected
 
+- shellio's status-line chips and its 80 % and 90 % thresholds.
 - Leaving them for 0.8.x: each is small and self-contained.

@@ -72,7 +72,7 @@ impl Fake {
             Some("config/read") => self.config(p),
             Some("account/read") => json!({"account": {"type": "chatgpt", "planType": "pro"}}),
             Some("account/rateLimits/read") => json!({"rateLimits": {
-                "limitId": "codex", "primary": {"usedPercent": 12, "windowDurationMins": 300, "resetsAt": 1800000000}
+                "limitId": "codex", "primary": {"usedPercent": 12 + self.turns.len(), "windowDurationMins": 300, "resetsAt": 1800000000}
             }}),
             Some("model/list") => {
                 if p["cursor"] == "more" {

@@ -46,7 +46,11 @@ impl LimitShare {
                 let resets_at_ms = end.resets?;
                 let start = before
                     .iter()
-                    .find(|l| l.name == end.name && l.resets == Some(resets_at_ms))?;
+                    .find(|l| {
+                        l.name == end.name
+                            && l.resets == Some(resets_at_ms)
+                            && l.read_at <= end.read_at
+                    })?;
                 let percent = end.used - start.used;
                 (percent.is_finite() && percent >= 0.).then(|| Self {
                     window: end.name.clone(),
@@ -537,6 +541,7 @@ mod tests {
             name: name.into(),
             used,
             resets,
+            read_at: 0,
         };
         let before = [
             limit("5h", 12., Some(1)),

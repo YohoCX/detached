@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 
+use detached_core::adapters::PROVIDERS;
+use detached_core::limits::Snapshot;
 use detached_core::plugins::{Plugin, State as PluginState};
 use detached_core::sessions::{MAIN, MemberState, Stage, Workset};
 use detached_core::types::{InProgress, RepoStatus};
@@ -10,14 +12,14 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, FontWeight, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, Role, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, point, prelude::FluentBuilder, relative,
+    Window, div, point, prelude::FluentBuilder,
 };
 use kernel::doc::Doc;
 use kernel::proc::{self, State as ProcState};
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
 
-use super::data::{self, LiveTurn, QuotaRow, RailEvent};
+use super::data::{self, LiveTurn, RailEvent};
 use super::{ShellView, Side};
 use crate::ui::theme::{control, mono, rail, segment};
 use crate::ui::{self, Icon, Signal, radius, space, text, theme};
@@ -29,7 +31,7 @@ pub(super) struct LeftData<'a> {
     pub ready_count: usize,
     pub chats_count: usize,
     pub plugins: &'a [Plugin],
-    pub quota: &'a [QuotaRow],
+    pub quota: Option<&'a Snapshot>,
 }
 
 pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
@@ -260,6 +262,20 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
             b.child(ui::kbd(settings_chord, cx))
         });
 
+    let quota: Vec<_> = d
+        .quota
+        .into_iter()
+        .flat_map(|snapshot| {
+            PROVIDERS
+                .into_iter()
+                .filter(|provider| kernel::session::limits::supported(provider, cx))
+                .flat_map(|provider| {
+                    snapshot.current(provider.id).iter().map(move |window| {
+                        ui::quota_meter(window, ui::QuotaLayout::Rail(provider), cx)
+                    })
+                })
+        })
+        .collect();
     let footer = div()
         .flex()
         .flex_none()
@@ -267,7 +283,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .justify_between()
         .gap(space::XS)
         .pt(space::SM)
-        .when(!d.quota.is_empty(), |f| f.border_t_1().border_color(t.line))
+        .when(!quota.is_empty(), |f| f.border_t_1().border_color(t.line))
         .child(archive_btn)
         .child(settings_btn);
 
@@ -281,7 +297,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .pt(space::MD)
         .border_t_1()
         .border_color(t.line)
-        .children(d.quota.iter().map(|q| quota_row(q, cx)))
+        .children(quota)
         .child(footer);
 
     div()
@@ -888,55 +904,6 @@ fn plugin_row(plugin: &Plugin, cx: &App) -> AnyElement {
                 .on_click(move |_, w, cx| actions::dispatch(w, cx, &id))
                 .child(tab.title.clone())
         }))
-        .into_any_element()
-}
-
-fn quota_row(q: &QuotaRow, cx: &App) -> AnyElement {
-    let t = theme(cx);
-    let pct = (q.pct_left / 100.0).clamp(0.0, 1.0);
-    div()
-        .flex()
-        .flex_col()
-        .gap(space::XXS)
-        .px(space::SM)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .text_size(text::LABEL)
-                .child(
-                    div()
-                        .text_color(t.muted)
-                        .child(format!("{} · {}", q.provider, q.window)),
-                )
-                .child(
-                    div()
-                        .font_family(mono(cx))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if q.low { t.wait } else { t.fg })
-                        .child(format!("{:.0}% left", q.pct_left)),
-                ),
-        )
-        .child(
-            div()
-                .w_full()
-                .h(rail::METER)
-                .rounded(radius::PILL)
-                .bg(t.line)
-                .overflow_hidden()
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(pct))
-                        .rounded(radius::PILL)
-                        .bg(if q.low {
-                            t.wait_dot
-                        } else {
-                            t.fg.opacity(0.72)
-                        }),
-                ),
-        )
         .into_any_element()
 }
 
