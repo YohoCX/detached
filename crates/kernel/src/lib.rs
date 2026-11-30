@@ -7,6 +7,7 @@ pub mod agents;
 pub mod autofetch;
 pub mod blocking;
 pub mod calls;
+pub mod chat;
 pub mod council;
 pub mod crash;
 pub mod diff_notes;

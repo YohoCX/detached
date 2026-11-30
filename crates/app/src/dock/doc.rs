@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 use serde::{Deserialize, Serialize};
 
-use kernel::calls::Machine;
+use kernel::calls::{Machine, ScopeId};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
@@ -55,7 +55,7 @@ pub trait DocKind {
     fn running(&self, _: &Doc, _: Option<&AnyView>, _: &App) -> Option<String> {
         None
     }
-    fn closing(&self, _: &Doc, _: &mut App) {}
+    fn closing(&self, _: &Doc, _: &ScopeId, _: &str, _: &mut App) {}
     fn position(&self, _: &AnyView, _: &App) -> Option<ViewPosition> {
         None
     }
@@ -361,7 +361,12 @@ impl Panel for DocTab {
 
     fn on_removed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.archived {
-            self.kind.closing(&self.doc, cx);
+            let scope = ScopeId {
+                machine: self.machine.clone(),
+                workspace: self.workspace.clone().unwrap_or_default(),
+            };
+            let workset = self.session.as_deref().unwrap_or(detached_core::sessions::MAIN);
+            self.kind.closing(&self.doc, &scope, workset, cx);
         }
         if let Some(v) = &self.view {
             if !self.archived {

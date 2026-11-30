@@ -1,0 +1,1064 @@
+//! Host-owned chats and their session chains.
+
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, HashMap};
+
+use detached_core::adapters::{self, CLAUDE, Config, PROVIDERS, Provider};
+use detached_core::backend::{Kind, Prompt, Setting, SlashCommand, Spec, StopReason, Update, random};
+use detached_core::chat_settings::{Choices, Preset};
+use detached_core::error::{Error, Result};
+use detached_core::trust::{self, Project};
+use detached_core::types::RepoInfo;
+use futures::channel::oneshot;
+use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, Subscription, Task};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::activity::Activity;
+use crate::blocking;
+use crate::calls::ScopeId;
+use crate::session::{self, Answer, End, Item, Session, State as Run};
+use crate::settings::Settings;
+use crate::ui_state;
+
+const COMMANDS: &str = "chat.commands";
+
+/// A trust check's number, what it read, and whether that is trusted.
+type Check = (u64, Project, bool);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    /// A question or a permission waits for the user.
+    Waiting,
+    Working,
+    Done,
+    Stopped,
+    /// No turn yet.
+    Idle,
+}
+
+pub struct Chat {
+    id: String,
+    scope: ScopeId,
+    pub number: u32,
+    pub repo: String,
+    pub owner: Option<(String, String)>,
+    pub checkouts: Vec<RepoInfo>,
+    pub provider: &'static Provider,
+    pub sessions: Vec<Entity<Session>>,
+    pub topic: Option<String>,
+    mode: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    /// The repo's own settings, for the user to trust.
+    pub review: Option<Project>,
+    dismissed: Option<String>,
+    /// Trusted here: a check begun before the save still reads it as not.
+    accepted: Option<String>,
+    /// Checks begun, and the latest whose answer is shown: an older one may finish later.
+    checks: u64,
+    seen: u64,
+    remembered: Option<Vec<SlashCommand>>,
+    configured: bool,
+    /// It shows a past conversation.
+    resumed: bool,
+    visible: bool,
+    pub terminal: bool,
+    was_busy: bool,
+    _watch: Vec<Subscription>,
+    _work: Vec<Task<()>>,
+}
+
+impl Chat {
+    pub fn owner(&self) -> Option<(&str, &str)> {
+        self.owner.as_ref().map(|(w, s)| (w.as_str(), s.as_str()))
+    }
+
+    pub fn owned_by(&self, workspace: &str, session: &str) -> bool {
+        self.owner
+            .as_ref()
+            .is_some_and(|(w, s)| w == workspace && s == session)
+    }
+
+    fn new(
+        scope: ScopeId,
+        repo: String,
+        number: u32,
+        owner: Option<(String, String)>,
+        checkouts: Vec<RepoInfo>,
+        provider: &'static Provider,
+        choices: Choices,
+    ) -> Self {
+        Self {
+            id: random(),
+            scope,
+            number,
+            repo,
+            owner,
+            checkouts,
+            provider,
+            sessions: vec![],
+            topic: None,
+            mode: choices.mode,
+            model: choices.model,
+            effort: choices.effort,
+            review: None,
+            dismissed: None,
+            accepted: None,
+            checks: 0,
+            seen: 0,
+            remembered: None,
+            configured: false,
+            resumed: false,
+            visible: false,
+            terminal: false,
+            was_busy: false,
+            _watch: vec![],
+            _work: vec![],
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn scope(&self) -> &ScopeId {
+        &self.scope
+    }
+
+    pub fn is_mirror(&self) -> bool {
+        !self.scope.is_local()
+    }
+
+    pub fn current(&self) -> Option<&Entity<Session>> {
+        self.sessions.last()
+    }
+
+    pub fn visible(&self) -> bool {
+        self.visible
+    }
+
+    pub fn queued<'a>(&self, cx: &'a App) -> Vec<&'a str> {
+        self.current().map_or_else(Vec::new, |s| s.read(cx).queued_text())
+    }
+
+    pub fn unqueue(&mut self, i: usize, edit: bool, cx: &mut Context<Self>) {
+        let Some(s) = self.current().cloned() else {
+            return;
+        };
+        if let Some(prompt) = s.update(cx, |s, cx| s.unqueue(i, cx)).filter(|_| edit) {
+            cx.emit(Returned(prompt));
+        }
+        cx.notify();
+    }
+
+    fn open(&mut self, past: Option<String>, cx: &mut Context<Self>) -> Entity<Session> {
+        self.remembered = None;
+        let mut spec = Spec::new(self.provider, &self.repo, Kind::Chat);
+        spec.mode = self.mode().into();
+        spec.model = self.model.clone();
+        spec.effort = self.effort.clone();
+        spec.validate_choices = !self.resumed;
+        let repos = self.checkouts.clone();
+        let s = match self.owner.clone() {
+            Some(owner) => Session::open_in_workset(spec, past, repos, owner, cx),
+            None => Session::open_scoped(spec, past, repos, cx),
+        };
+        s.update(cx, |s, cx| s.set_visible(self.visible, cx));
+        self.track(s.clone(), cx);
+        s
+    }
+
+    pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.is_mirror() || self.visible == visible {
+            return;
+        }
+        self.visible = visible;
+        if let Some(s) = self.current() {
+            if visible && !self.terminal && s.read(cx).state == Run::Ended(End::Hibernated) {
+                self.reopen(cx);
+            } else {
+                s.update(cx, |s, cx| s.set_visible(visible, cx));
+            }
+        }
+    }
+
+    fn reopen(&mut self, cx: &mut Context<Self>) {
+        let Some(previous) = self.current().cloned() else {
+            return;
+        };
+        let id = previous.read(cx).id.clone();
+        let s = self.open(id, cx);
+        s.update(cx, |s, cx| s.resume_wake(&previous, cx));
+    }
+
+    pub fn can_restart(&self, cx: &App) -> bool {
+        !self.is_mirror()
+            && !self.terminal
+            && self.current().is_some_and(|s| {
+                matches!(
+                    s.read(cx).state,
+                    Run::Ended(End::Crashed(_) | End::Failed(_))
+                )
+            })
+    }
+
+    pub fn restart(&mut self, cx: &mut Context<Self>) {
+        if self.can_restart(cx) {
+            self.reopen(cx);
+        }
+    }
+
+    pub fn can_continue_in_terminal(&self, cx: &App) -> bool {
+        !self.is_mirror()
+            && !self.terminal
+            && adapters::resume_arg(self.provider).is_some()
+            && self.current().is_some_and(|s| {
+                let s = s.read(cx);
+                s.id.as_deref().is_some_and(|id| self.shows(id, cx))
+                    && s.quiet()
+                    && matches!(s.state, Run::Idle | Run::Ended(_))
+            })
+    }
+
+    pub fn reserve_terminal(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<(Entity<Session>, String, oneshot::Receiver<()>)> {
+        if !self.can_continue_in_terminal(cx) {
+            return None;
+        }
+        let session = self.current()?.clone();
+        let id = session.read(cx).id.clone()?;
+        let ready = session::reserve_terminal(&id, cx)?;
+        self.terminal = true;
+        session.update(cx, |s, cx| s.end(cx));
+        cx.notify();
+        Some((session, id, ready))
+    }
+
+    pub fn finish_terminal(
+        &mut self,
+        session: &Entity<Session>,
+        result: std::result::Result<Vec<Update>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_mirror() {
+            return;
+        }
+        self.terminal = false;
+        if self.current() == Some(session) {
+            session.update(cx, |s, cx| match result {
+                Ok(updates) => s.append_transcript(updates, cx),
+                Err(e) => {
+                    s.fail(format!("Continue in terminal: {e}"));
+                    cx.notify();
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    fn track(&mut self, s: Entity<Session>, cx: &mut Context<Self>) {
+        self._watch
+            .push(cx.observe(&s, |c, s, cx| c.changed(s, cx)));
+        self.sessions.push(s);
+        cx.notify();
+    }
+
+    pub fn attach_worker(&mut self, worker: Entity<Session>, cx: &mut Context<Self>) {
+        if self.is_mirror() {
+            return;
+        }
+        let run = worker.read(cx);
+        self.provider = run.spec.provider;
+
+        self.checkouts = run.who.repos(cx).to_vec();
+        self.track(worker, cx);
+    }
+
+    pub fn live(&self, cx: &App) -> Option<Entity<Session>> {
+        let s = self.current()?;
+        (!matches!(s.read(cx).state, Run::Ended(_))).then(|| s.clone())
+    }
+
+    /// Sends `text` to the session, or to a new one that resumes the conversation.
+    pub fn send(&mut self, prompt: impl Into<Prompt>, cx: &mut Context<Self>) -> bool {
+        if self.is_mirror() || self.terminal || self.live(cx).is_some_and(|s| s.read(cx).is_worker()) {
+            return false;
+        }
+        let prompt = prompt.into();
+        if self.is_new(cx) {
+            if !can_start(cx) {
+                return false;
+            }
+            if !provider_config(cx).shows(self.provider) {
+                Activity::global(cx).update(cx, |a, cx| {
+                    a.say(
+                        format!(
+                            "{} is disabled. Select an enabled provider to send this message.",
+                            self.provider.name
+                        ),
+                        false,
+                        cx,
+                    )
+                });
+                return false;
+            }
+        }
+        let s = self
+            .live(cx)
+            .unwrap_or_else(|| self.open(self.conversation(cx).map(String::from), cx));
+        self.topic
+            .get_or_insert_with(|| match prompt.text.is_empty() {
+                true => prompt
+                    .chips()
+                    .first()
+                    .map_or_else(String::new, |c| c.name.clone()),
+                false => prompt.text.clone(),
+            });
+        s.update(cx, |s, cx| s.prompt_parts(prompt, cx));
+        cx.notify();
+        true
+    }
+
+    fn changed(&mut self, s: Entity<Session>, cx: &mut Context<Self>) {
+        if Some(&s) == self.current() {
+            let run = s.read(cx);
+            if run.wake_requested() && !self.terminal {
+                self.reopen(cx);
+                return;
+            }
+            if !run.is_passive()
+                && self.sessions[0].read(cx).is_passive()
+                && has_messages(&run.items[..run.history])
+                && self.sessions[1..self.sessions.len() - 1]
+                    .iter()
+                    .all(|s| !has_messages(&s.read(cx).items))
+            {
+                drop(self._watch.remove(0));
+                self.sessions.remove(0);
+            }
+            let replayed = !run.is_passive()
+                && run.history != 0
+                && self.sessions[..self.sessions.len() - 1]
+                    .iter()
+                    .any(|s| has_messages(&s.read(cx).items));
+            let (commands, returned, unsent, mut back, ended, kept) = s.update(cx, |s, _| {
+                if replayed {
+                    s.discard_replayed();
+                }
+                let ended = matches!(s.state, Run::Ended(End::Trust));
+                let kept = std::mem::take(&mut s.refused)
+                    .then(|| ["mode", "model", "effort"].map(|k| s.option(k).map(String::from)));
+                let commands = s
+                    .commands
+                    .as_ref()
+                    .filter(|c| Some(*c) != self.remembered.as_ref());
+                let (returned, unsent) = (s.returned.take(), s.unsent.take());
+                let back = match returned.is_some() || unsent.is_some() {
+                    true => std::mem::take(&mut s.kept),
+                    false => vec![],
+                };
+                (commands.cloned(), returned, unsent, back, ended, kept)
+            });
+            if let Some(text) = returned {
+                cx.emit(Returned(Prompt { text, parts: std::mem::take(&mut back) }));
+                if self.first_user(cx).is_none() {
+                    self.topic = None;
+                }
+            }
+            if let Some([mode, model, effort]) = kept {
+                self.mode = mode.or(self.mode.take());
+                (self.model, self.effort) =
+                    (model.or(self.model.take()), effort.or(self.effort.take()));
+            }
+            if let Some(commands) = commands {
+                let key = self.command_key();
+                let saved = ui_state::value(COMMANDS, cx).and_then(Value::as_object);
+                if let Ok(value) = serde_json::to_value(&commands)
+                    && saved.and_then(|all| all.get(&key)) != Some(&value)
+                {
+                    let mut all = saved.cloned().unwrap_or_default();
+                    all.insert(key, value);
+                    ui_state::set(COMMANDS, all, cx);
+                }
+                self.remembered = Some(commands);
+            }
+            if let Some(text) = unsent {
+                let queued = s.update(cx, |s, _| std::mem::take(&mut s.queue));
+                self.send(Prompt { text, parts: back }, cx);
+                for p in queued {
+                    self.send(p, cx);
+                }
+            }
+            let busy = s.read(cx).busy();
+            if (self.was_busy && !busy) || ended {
+                self.check_trust(cx);
+            }
+            self.was_busy = busy;
+        }
+        cx.notify();
+    }
+
+    fn command_key(&self) -> String {
+        format!("{}\0{}", self.provider.id, self.repo)
+    }
+
+    pub fn commands(&self, cx: &App) -> Option<Vec<SlashCommand>> {
+        if let Some(commands) = self.current().and_then(|s| s.read(cx).commands.as_ref()) {
+            return Some(commands.clone());
+        }
+        if self.is_mirror() {
+            return None;
+        }
+        let cached = ui_state::value(COMMANDS, cx);
+        let project = |key: &str| Vec::deserialize(cached?.get(key)?).ok();
+        project(&self.command_key())
+            .or_else(|| {
+                if self.provider.id == CLAUDE.id {
+                    project(&self.repo)
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                let choices = Preset::read(Settings::get(cx))
+                    .providers
+                    .remove(self.provider.id)?;
+                choices.commands.or_else(|| choices.cli.map(|_| Vec::new()))
+            })
+    }
+
+    pub fn busy(&self, cx: &App) -> bool {
+        self.current().is_some_and(|s| s.read(cx).busy())
+    }
+
+    /// Stops the group's turns, returns queued prompts, and closes sessions without per-task stop.
+    pub fn stop(&self, cx: &mut Context<Self>) {
+        if self.is_mirror() {
+            return;
+        }
+        if let Some(s) = self.current() {
+            crate::inbox::stop(cx, s);
+        }
+    }
+
+    pub fn set_provider(&mut self, p: &'static Provider, cx: &mut Context<Self>) {
+        if self.is_mirror() {
+            return;
+        }
+        if self.provider.id == p.id || !self.is_new(cx) || !provider_config(cx).shows(p) {
+            return;
+        }
+        self.end(cx);
+        self.apply(p, choices(&Preset::read(Settings::get(cx)), p));
+        self.configured = true;
+        self.check_trust(cx);
+    }
+
+    fn apply(&mut self, p: &'static Provider, choices: Choices) {
+        (self.provider, self.mode, self.model, self.effort) =
+            (p, choices.mode, choices.model, choices.effort);
+    }
+
+    pub fn mode(&self) -> &str {
+        self.mode
+            .as_deref()
+            .unwrap_or(detached_core::backend::Mode::Auto.as_str())
+    }
+
+    pub fn refresh_defaults(&mut self, cx: &mut Context<Self>) {
+        if self.is_mirror() {
+            return;
+        }
+        let Some((p, choices)) = defaults(cx) else {
+            return;
+        };
+        if p.id == self.provider.id
+            && choices.mode == self.mode
+            && choices.model == self.model
+            && choices.effort == self.effort
+        {
+            return;
+        }
+        self.end(cx);
+        self.apply(p, choices);
+    }
+
+    /// Switches the mode, model or effort, for this session and the next.
+    pub fn set(&mut self, setting: Setting, cx: &mut Context<Self>) {
+        if self.is_mirror() {
+            return;
+        }
+        self.configured = true;
+        match &setting {
+            Setting::Mode(m) => self.mode = Some(m.clone()),
+            Setting::Model(m) => self.model = Some(m.clone()),
+            Setting::Effort(e) => self.effort = Some(e.clone()),
+        }
+        if let Some(s) = self.live(cx) {
+            s.update(cx, |s, cx| {
+                if s.set(setting).is_err() {
+                    cx.notify();
+                }
+            });
+        }
+        cx.notify();
+    }
+
+    pub fn answer(&self, id: &str, answer: Answer, cx: &mut Context<Self>) -> Result<()> {
+        let Some(s) = self.ask_session(id, cx) else {
+            return Err(Error::Other("The ask is no longer waiting.".into()));
+        };
+        s.update(cx, |s, cx| s.answer(id, answer, cx))
+    }
+
+    pub fn answer_questions(
+        &self,
+        id: &str,
+        answers: BTreeMap<String, String>,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        let Some(s) = self.ask_session(id, cx) else {
+            return Err(Error::Other("The ask is no longer waiting.".into()));
+        };
+        s.update(cx, |s, cx| s.answer_questions(id, answers, cx))
+    }
+
+    fn ask_session(&self, id: &str, cx: &App) -> Option<Entity<Session>> {
+        self.sessions
+            .iter()
+            .rev()
+            .find(|s| {
+                s.read(cx)
+                    .items
+                    .iter()
+                    .rev()
+                    .any(|i| matches!(i, Item::Ask { id: ask_id, .. } if ask_id == id))
+            })
+            .cloned()
+    }
+
+    /// Runs `f` on the session at `at.0` with item `at.1`: going back to before a turn.
+    pub fn back(
+        &self,
+        at: (usize, usize),
+        f: fn(&mut Session, usize, &mut Context<Session>),
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(s) = self.sessions.get(at.0) {
+            s.update(cx, |s, cx| f(s, at.1, cx));
+        }
+    }
+
+    pub fn feed<'a>(
+        &'a self,
+        cx: &'a App,
+    ) -> impl DoubleEndedIterator<Item = ((usize, usize), &'a Item)> + 'a {
+        self.sessions.iter().enumerate().flat_map(move |(k, s)| {
+            let s = s.read(cx);
+            let history = if s.history == 0 && s.state == Run::Starting {
+                s.items.len()
+            } else {
+                s.history
+            };
+            let earlier = OnceCell::new();
+            s.items.iter().enumerate().filter_map(move |(i, it)| {
+                let shown = k == 0
+                    || i >= history
+                    || matches!(it, Item::Note(_) | Item::Error(_))
+                    || !earlier.get_or_init(|| {
+                        self.sessions[..k]
+                            .iter()
+                            .any(|s| has_messages(&s.read(cx).items))
+                    });
+                (shown && !matches!(it, Item::Text(t) | Item::Thought(t) if t.trim().is_empty()))
+                    .then_some(((k, i), it))
+            })
+        })
+    }
+
+    /// Where in `feed` the agent last cleared its context: a `/clear` its session lists, whose
+    /// turn ended well.
+    pub fn cleared(&self, feed: &[((usize, usize), &Item)], cx: &App) -> Option<usize> {
+        let lists = |k: usize| {
+            self.sessions
+                .get(k)
+                .and_then(|s| s.read(cx).commands.as_deref())
+                .is_some_and(|commands| commands.iter().any(|c| c.name == "clear"))
+        };
+        let ended = |i: usize| {
+            let end = feed[i + 1..].iter().find_map(|(_, it)| match it {
+                Item::End { stop, .. } => Some(*stop == Some(StopReason::EndTurn)),
+                Item::User(_) => Some(false),
+                _ => None,
+            });
+            end.unwrap_or(false)
+        };
+        (0..feed.len()).rev().find(|&i| {
+            let ((k, _), it) = feed[i];
+            matches!(it, Item::User(t) if t.trim() == "/clear") && lists(k) && ended(i)
+        })
+    }
+
+    /// Reads the repo's own settings and whether the user trusts them.
+    fn check(&mut self, cx: &mut Context<Self>) -> Task<Option<Check>> {
+        self.checks += 1;
+        let n = self.checks;
+        let core = crate::core(cx).clone();
+        let repo = self.repo.clone();
+        blocking::run(cx, move || {
+            let p = trust::project(&core.env(), std::path::Path::new(&repo)).ok()?;
+            let trusted = trust::trusted(&core.config_dir, &repo, &p);
+            Some((n, p, trusted))
+        })
+    }
+
+    /// Shows the repo's settings for review until they are trusted or put off.
+    fn saw(&mut self, (n, p, trusted): Check) {
+        if n < self.seen {
+            return;
+        }
+        self.seen = n;
+        let trusted = trusted || self.accepted.as_ref() == Some(&p.fingerprint);
+        let asked_before = self.dismissed.as_ref() == Some(&p.fingerprint);
+        self.review = (!trusted && !asked_before).then_some(p);
+    }
+
+    pub fn check_trust(&mut self, cx: &mut Context<Self>) {
+        if self.is_mirror() {
+            return;
+        }
+        let check = self.check(cx);
+        self.work(cx, async move |this, cx| {
+            if let Some(c) = check.await {
+                this.update(cx, |s, cx| {
+                    s.saw(c);
+                    cx.notify();
+                })
+                .ok();
+            }
+        });
+    }
+
+    /// Trusts the settings; a session that runs without them ends, and the next message loads them.
+    pub fn trust(&mut self, cx: &mut Context<Self>) {
+        if self.is_mirror() {
+            return;
+        }
+        let Some(p) = self.review.take() else { return };
+        self.accepted = Some(p.fingerprint.clone());
+        let core = crate::core(cx).clone();
+        let repo = self.repo.clone();
+        let saved = blocking::run(cx, move || trust::trust(&core.config_dir, &repo, &p));
+        self.work(cx, async move |this, cx| {
+            let saved = saved.await;
+            this.update(cx, |c, cx| {
+                let live = c.live(cx);
+                match saved {
+                    Ok(()) => {
+                        if let Some(s) = live.filter(|s| !s.read(cx).spec.trusted) {
+                            s.update(cx, |s, cx| {
+                                s.note(
+                                    "Trusted: the repo's settings load from the next message."
+                                        .into(),
+                                );
+                                s.cancel_and_end(cx);
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        c.accepted = None;
+                        let message = format!("Cannot save the trust: {e}");
+                        if let Some(s) = live {
+                            s.update(cx, |s, _| s.fail(message));
+                        } else {
+                            Activity::global(cx).update(cx, |a, cx| a.say(message, true, cx));
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        cx.notify();
+    }
+
+    pub fn not_now(&mut self, cx: &mut Context<Self>) {
+        if self.is_mirror() {
+            return;
+        }
+        self.dismissed = self.review.take().map(|p| p.fingerprint);
+        cx.notify();
+    }
+
+    fn work(
+        &mut self,
+        cx: &mut Context<Self>,
+        f: impl AsyncFnOnce(gpui::WeakEntity<Self>, &mut gpui::AsyncApp) + 'static,
+    ) {
+        self._work.retain(|t| !t.is_ready());
+        self._work.push(cx.spawn(f));
+    }
+
+    /// Shows `p`'s past conversation `id` in place of this one; the next message goes on with it.
+    pub fn open_past(&mut self, p: &'static Provider, id: String, cx: &mut Context<Self>) {
+        if self.is_mirror() {
+            return;
+        }
+        self.end(cx);
+        self.apply(p, Choices::default());
+        self.resumed = true;
+        let s = Session::past(Spec::new(p, &self.repo, Kind::Chat), id, cx);
+        self.track(s, cx);
+    }
+
+    /// Where the chat stands, for its icon in the lists.
+    pub fn state(&self, cx: &App) -> State {
+        let Some(s) = self.current() else {
+            return State::Idle;
+        };
+        if s.read(cx).is_waiting() {
+            return State::Waiting;
+        }
+        let s = s.read(cx);
+        // A background task can wake the agent again, so the chat is not done while one runs.
+        if s.busy() || !s.tasks.is_empty() {
+            return State::Working;
+        }
+        let mut all = (self.sessions.iter().rev()).flat_map(|s| s.read(cx).items.iter().rev());
+        match all.find_map(|i| match i {
+            Item::End { stop, .. } => Some(done(*stop)),
+            _ => None,
+        }) {
+            Some(true) => State::Done,
+            Some(false) => State::Stopped,
+            None => State::Idle,
+        }
+    }
+
+    pub fn shows(&self, id: &str, cx: &App) -> bool {
+        self.conversation(cx) == Some(id)
+    }
+
+    /// The conversation this chat shows or goes on with: once something was said or a past one
+    /// opened.
+    pub fn conversation<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
+        let said = self.sessions.iter().any(|s| {
+            let s = s.read(cx);
+            s.history > 0 || s.items.iter().any(|i| matches!(i, Item::User(_)))
+        });
+        let id = self
+            .sessions
+            .iter()
+            .rev()
+            .find_map(|s| s.read(cx).id.as_deref());
+        id.filter(|_| said || self.resumed)
+    }
+
+    /// Nothing said and nothing loaded yet.
+    pub fn is_new(&self, cx: &App) -> bool {
+        !self.resumed
+            && self.topic(cx).is_none()
+            && !self.busy(cx)
+            && self.conversation(cx).is_none()
+    }
+
+    pub fn untouched(&self, cx: &App) -> bool {
+        !self.configured && self.is_new(cx)
+    }
+
+    /// The first thing the user said, to tell chats apart.
+    pub fn topic<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
+        self.first_user(cx).or(self.topic.as_deref())
+    }
+
+    fn first_user<'a>(&'a self, cx: &'a App) -> Option<&'a str> {
+        self.feed(cx).find_map(|(_, i)| match i {
+            Item::User(t) => Some(t.as_str()),
+            _ => None,
+        })
+    }
+
+    /// Ends the live sessions when the chat closes or changes conversations.
+    pub fn end(&mut self, cx: &mut Context<Self>) {
+        if self.is_mirror() {
+            return;
+        }
+        for s in self.sessions.drain(..) {
+            s.update(cx, |s, cx| s.end(cx));
+        }
+        self._watch.clear();
+        (self.topic, self.resumed) = (None, false);
+        self.configured = false;
+        self.was_busy = false;
+        cx.notify();
+    }
+
+    pub fn reset(&mut self, cx: &mut Context<Self>) {
+        if self.is_mirror() {
+            return;
+        }
+        self.end(cx);
+        if let Some((p, choices)) = defaults(cx) {
+            self.apply(p, choices);
+        }
+        self.check_trust(cx);
+    }
+}
+
+pub struct Returned(pub Prompt);
+
+impl EventEmitter<Returned> for Chat {}
+
+#[derive(Default)]
+pub struct Chats(HashMap<ScopeId, BTreeMap<String, Entity<Chat>>>);
+
+impl Global for Chats {}
+
+pub fn all<'a>(scope: &ScopeId, cx: &'a App) -> impl Iterator<Item = &'a Entity<Chat>> {
+    cx.try_global::<Chats>()
+        .and_then(|chats| chats.0.get(scope))
+        .into_iter()
+        .flat_map(|chats| chats.values())
+}
+
+pub fn locals(cx: &App) -> impl Iterator<Item = &Entity<Chat>> {
+    cx.try_global::<Chats>()
+        .into_iter()
+        .flat_map(|chats| &chats.0)
+        .filter(|(scope, _)| scope.is_local())
+        .flat_map(|(_, chats)| chats.values())
+}
+
+pub fn find(scope: &ScopeId, workset: &str, repo: &str, n: u32, cx: &App) -> Option<Entity<Chat>> {
+    all(scope, cx)
+        .find(|chat| {
+            let chat = chat.read(cx);
+            chat.repo == repo
+                && chat.number == n
+                && chat.owner().is_none_or(|(_, id)| id == workset)
+        })
+        .cloned()
+}
+
+pub fn by_id(scope: &ScopeId, id: &str, cx: &App) -> Option<Entity<Chat>> {
+    cx.try_global::<Chats>()?.0.get(scope)?.get(id).cloned()
+}
+
+pub fn local(
+    workspace: String,
+    workset: String,
+    repo: String,
+    n: u32,
+    checkouts: Vec<RepoInfo>,
+    cx: &mut App,
+) -> Entity<Chat> {
+    let scope = ScopeId::local(workspace.clone());
+    if let Some(chat) = find(&scope, &workset, &repo, n, cx) {
+        return chat;
+    }
+    let owner = (!workspace.is_empty()).then_some((workspace, workset));
+    let (provider, choices) = defaults(cx).unwrap_or((&CLAUDE, Choices::default()));
+    let chat = cx.new(|_| Chat::new(scope.clone(), repo, n, owner, checkouts, provider, choices));
+    cx.observe(&chat, |_, cx| {
+        cx.global_mut::<Chats>();
+    })
+    .detach();
+    insert(scope, chat.clone(), cx);
+    chat
+}
+
+fn insert(scope: ScopeId, chat: Entity<Chat>, cx: &mut App) {
+    let id = chat.read(cx).id.clone();
+    cx.default_global::<Chats>()
+        .0
+        .entry(scope)
+        .or_default()
+        .insert(id, chat);
+}
+
+pub fn close(chat: &Entity<Chat>, cx: &mut App) {
+    let data = chat.read(cx);
+    if data.is_mirror() {
+        return;
+    }
+    let (scope, id) = (data.scope.clone(), data.id.clone());
+    if let Some(chats) = cx.default_global::<Chats>().0.get_mut(&scope) {
+        chats.remove(&id);
+    }
+    chat.update(cx, Chat::end);
+}
+
+pub fn done(stop: Option<StopReason>) -> bool {
+    stop.is_some_and(|s| s != StopReason::Cancelled)
+}
+
+pub fn can_start(cx: &mut App) -> bool {
+    if Settings::ready(cx) && !providers(cx).is_empty() {
+        return true;
+    }
+    let message = if Settings::ready(cx) {
+        "Enable a provider in Settings › Agents to start a chat"
+    } else {
+        "Agent settings are loading"
+    };
+    Activity::global(cx).update(cx, |a, cx| a.say(message, false, cx));
+    false
+}
+
+pub fn provider_config(cx: &App) -> Config {
+    Settings::get(cx).block(adapters::BLOCK).unwrap_or_default()
+}
+
+pub fn providers(cx: &App) -> Vec<&'static Provider> {
+    let config = provider_config(cx);
+    PROVIDERS.into_iter().filter(|p| config.shows(p)).collect()
+}
+
+pub fn provider(id: &str) -> &'static Provider {
+    PROVIDERS.into_iter().find(|p| p.id == id).unwrap_or(&CLAUDE)
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Snapshot {
+    number: u32,
+    repo: String,
+    owner: Option<(String, String)>,
+    checkouts: Vec<RepoInfo>,
+    provider: String,
+    sessions: Vec<session::Snapshot>,
+    topic: Option<String>,
+    mode: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    review: Option<Project>,
+    configured: bool,
+    resumed: bool,
+    terminal: bool,
+}
+
+pub(crate) fn capture(scope: &ScopeId, cx: &App) -> BTreeMap<String, Snapshot> {
+    all(scope, cx)
+        .map(|chat| {
+            let chat = chat.read(cx);
+            let snapshot = Snapshot {
+                number: chat.number,
+                repo: chat.repo.clone(),
+                owner: chat.owner.clone(),
+                checkouts: chat.checkouts.clone(),
+                provider: chat.provider.id.into(),
+                sessions: chat
+                    .sessions
+                    .iter()
+                    .map(|s| session::Snapshot::capture(s.read(cx), cx))
+                    .collect(),
+                topic: chat.topic.clone(),
+                mode: chat.mode.clone(),
+                model: chat.model.clone(),
+                effort: chat.effort.clone(),
+                review: chat.review.clone(),
+                configured: chat.configured,
+                resumed: chat.resumed,
+                terminal: chat.terminal,
+            };
+            (chat.id.clone(), snapshot)
+        })
+        .collect()
+}
+
+pub(crate) fn project(
+    scope: &ScopeId,
+    mut patch: BTreeMap<String, Option<Snapshot>>,
+    fresh: bool,
+    cx: &mut App,
+) {
+    if fresh {
+        for chat in all(scope, cx) {
+            patch.entry(chat.read(cx).id.clone()).or_insert(None);
+        }
+    }
+    for (id, snapshot) in patch {
+        let Some(snapshot) = snapshot else {
+            if let Some(chat) = cx.default_global::<Chats>()
+                .0.get_mut(scope)
+                .and_then(|chats| chats.remove(&id))
+            {
+                chat.update(cx, |_, cx| cx.notify());
+            }
+            continue;
+        };
+        let chat = by_id(scope, &id, cx).unwrap_or_else(|| {
+            let chat = cx.new(|_| {
+                let mut chat = Chat::new(
+                    scope.clone(),
+                    snapshot.repo.clone(),
+                    snapshot.number,
+                    snapshot.owner.clone(),
+                    vec![],
+                    provider(&snapshot.provider),
+                    Choices::default(),
+                );
+                chat.id = id;
+                chat
+            });
+            insert(scope.clone(), chat.clone(), cx);
+            chat
+        });
+        chat.update(cx, |chat, cx| {
+            let mut previous: HashMap<_, _> = chat
+                .sessions
+                .drain(..)
+                .map(|s| (s.read(cx).entry_id().to_owned(), s))
+                .collect();
+            chat.sessions = snapshot
+                .sessions
+                .into_iter()
+                .map(|s| {
+                    let existing = previous.remove(&s.entry_id);
+                    s.project(scope, existing.as_ref(), cx)
+                })
+                .collect();
+            chat.owner = snapshot.owner;
+            chat.checkouts = snapshot.checkouts;
+            chat.provider = provider(&snapshot.provider);
+            chat.topic = snapshot.topic;
+            chat.mode = snapshot.mode;
+            chat.model = snapshot.model;
+            chat.effort = snapshot.effort;
+            chat.review = snapshot.review;
+            chat.configured = snapshot.configured;
+            chat.resumed = snapshot.resumed;
+            chat.terminal = snapshot.terminal;
+            cx.notify();
+        });
+    }
+}
+
+fn has_messages(items: &[Item]) -> bool {
+    items.iter().any(|it| match it {
+        Item::Note(_) | Item::Error(_) => false,
+        Item::Text(t) | Item::Thought(t) => !t.trim().is_empty(),
+        _ => true,
+    })
+}
+
+fn defaults(cx: &App) -> Option<(&'static Provider, Choices)> {
+    let preset = Preset::read(Settings::get(cx));
+    let providers = providers(cx);
+    let p = providers
+        .iter()
+        .copied()
+        .find(|p| p.id == preset.provider)
+        .or_else(|| providers.first().copied())?;
+    Some((p, choices(&preset, p)))
+}
+
+fn choices(preset: &Preset, p: &Provider) -> Choices {
+    let mut choices = preset.providers.get(p.id).cloned().unwrap_or_default();
+    choices.mode = choices
+        .mode
+        .and_then(|m| p.mode(&m).map(|s| s.mode.as_str().into()));
+    choices
+}

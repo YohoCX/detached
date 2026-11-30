@@ -26,6 +26,75 @@ use serde_json::json;
 const HANG: &str = "say Working; wait never";
 const ASK: &str = r#"ask Bash {"command":"rm -rf build"}"#;
 
+#[gpui_kit::test]
+fn a_host_chat_renders_the_full_permission_card(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+
+    use kernel::chat as model;
+    use kernel::remote::{LinkState, Remote};
+    use kernel::workspace::Workspace;
+
+    let host = cx.new_app();
+    let sb = Sandbox::new();
+    let path = repo(&sb, "api").display().to_string();
+    sb.state.add_folder(None, path.clone()).unwrap();
+    claude(&sb, &detached_core::testutil::claude::fake());
+    let ws = sb.state.get_settings().workspaces[0].id.clone();
+    let Sandbox { dir: _host, state } = sb;
+    host.update(|cx| kernel::init(Arc::new(state), cx));
+
+    let app = &mut open_app(cx);
+    let remote = host.read(|server| {
+        app.update(|_, cx| Remote::loopback("Home".into(), ws.clone(), server, cx))
+    });
+    wait_until(app, |app| {
+        app.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+    let command = format!("echo {}", "full command ".repeat(30).trim_end());
+    let input = json!({"command": command, "description": "Run on the host"});
+    let chat = host.update(|cx| {
+        let chat = model::local(ws, detached_core::sessions::MAIN.into(), path.clone(), 0, vec![], cx);
+        chat.update(cx, |c, cx| assert!(c.send(format!("ask Bash {input}"), cx)));
+        chat
+    });
+    let scope = app.update(|_, cx| remote.read(cx).scope().id().clone());
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            model::find(&scope, detached_core::sessions::MAIN, &path, 0, cx)
+                .is_some_and(|chat| chat.read(cx).state(cx) == model::State::Waiting)
+        })
+    });
+    app.update(|_, cx| {
+        Workspace::global(cx).update(cx, |w, cx| {
+            w.show_in_scope(
+                scope,
+                detached_core::sessions::MAIN.into(),
+                Doc::Chat { repo: path.clone(), n: 0 },
+                false,
+                cx,
+            )
+        })
+    });
+
+    wait_for_item(app, "waiting");
+    let i = index_of(app, "waiting");
+    assert_eq!(
+        label(app, ("chat.ask.input", i)),
+        Some(format!("{command}\ndescription: Run on the host"))
+    );
+    assert!(label(app, ("chat.ask.place", i)).unwrap().contains("api"));
+    assert_eq!(
+        label(app, ("chat.ask.always", i)).as_deref(),
+        Some("Always allows this exact command in this session.")
+    );
+    assert!(app.find(("chat.allow", i)).is_none());
+    assert!(app.find("chat.composer").is_none());
+    app.press("secondary-w");
+    wait_until(app, |app| app.find("doc.chat").is_none());
+    host.read(|cx| assert_eq!(chat.read(cx).state(cx), model::State::Waiting));
+    host.update(|cx| model::close(&chat, cx));
+}
+
 fn open_bare(cx: &mut TestAppContext) -> TestApp {
     let mut app = open_app_with(cx, |sb| {
         layout(sb);

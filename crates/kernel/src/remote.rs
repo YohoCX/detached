@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::activity::{Activity, Op};
 use crate::calls::{Pipe, Request, Scope, ScopeId, closed};
+use crate::chat::{self, Chats};
 use crate::invalidate::{self, Interests, WatchSet};
 use crate::resource::{self, Input, On};
 use crate::settings::Settings;
@@ -35,7 +36,7 @@ pub struct Version {
 impl Version {
     pub fn current() -> Self {
         Self {
-            protocol: 3,
+            protocol: 4,
             build: env!("CARGO_PKG_VERSION").into(),
         }
     }
@@ -353,6 +354,7 @@ struct Snapshot {
     statuses: Statuses,
     settings: SettingsView,
     ops: Vec<Op>,
+    chats: BTreeMap<String, chat::Snapshot>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -361,6 +363,7 @@ struct Patch {
     statuses: HashMap<String, Option<Status>>,
     settings: Option<SettingsView>,
     ops: Option<Vec<Op>>,
+    chats: BTreeMap<String, Option<chat::Snapshot>>,
 }
 
 impl Patch {
@@ -369,6 +372,7 @@ impl Patch {
             && self.statuses.is_empty()
             && self.settings.is_none()
             && self.ops.is_none()
+            && self.chats.is_empty()
     }
 }
 
@@ -381,6 +385,7 @@ impl Snapshot {
             statuses,
             settings: (settings.revision()?, (**settings).clone()),
             ops: Activity::global(cx).read(cx).ops_in(scope).cloned().collect(),
+            chats: chat::capture(scope, cx),
         })
     }
 
@@ -398,7 +403,21 @@ impl Snapshot {
                 .filter(|path| !self.statuses.contains_key(*path))
                 .map(|path| (path.clone(), None)),
         );
+        let mut chats: BTreeMap<_, _> = self
+            .chats
+            .iter()
+            .filter(|(id, chat)| before.chats.get(*id) != Some(*chat))
+            .map(|(id, chat)| (id.clone(), Some(chat.clone())))
+            .collect();
+        chats.extend(
+            before
+                .chats
+                .keys()
+                .filter(|id| !self.chats.contains_key(*id))
+                .map(|id| (id.clone(), None)),
+        );
         Patch {
+            chats,
             listing: (before.listing != self.listing).then(|| self.listing.clone()),
             statuses,
             settings: (before.settings.0 != self.settings.0).then(|| self.settings.clone()),
@@ -420,6 +439,11 @@ fn apply(scope: &Scope, ticket: &Ticket, body: Body, opening: bool, cx: &mut App
                     .collect(),
                 settings: Some(snapshot.settings),
                 ops: Some(snapshot.ops),
+                chats: snapshot
+                    .chats
+                    .into_iter()
+                    .map(|(id, chat)| (id, Some(chat)))
+                    .collect(),
             },
             true,
         ),
@@ -461,6 +485,7 @@ fn apply(scope: &Scope, ticket: &Ticket, body: Body, opening: bool, cx: &mut App
             }
         });
     }
+    chat::project(id, patch.chats, fresh, cx);
     if let Some(ops) = patch.ops {
         Activity::global(cx).update(cx, |activity, cx| {
             activity.project_ops(id.clone(), ticket.boot.clone(), ops, cx);
@@ -599,6 +624,10 @@ pub(crate) async fn subscribe(
         let ops = cx.observe(&Activity::global(cx), move |_, _| {
             let _ = signal.borrow_mut().try_send(());
         });
+        let signal = tx.clone();
+        let chats = cx.observe_global::<Chats>(move |_| {
+            let _ = signal.borrow_mut().try_send(());
+        });
         let queue = pending.clone();
         let watch_client = invalidate::watch_client(
             scope.clone(),
@@ -613,7 +642,7 @@ pub(crate) async fn subscribe(
             Subscription::new(scope.clone(), cx),
             dirty,
             watch_client,
-            (changed, settings, ops),
+            (changed, settings, ops, chats),
         )
     });
     let capture = || cx.update(|cx| Snapshot::capture(&scope, cx)).ok_or_else(protocol);
@@ -781,6 +810,7 @@ mod tests {
                 },
             ),
             ops: Vec::new(),
+            chats: BTreeMap::new(),
         }
     }
 

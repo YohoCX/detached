@@ -115,7 +115,7 @@ impl DocKind for ProcessDoc {
         }
     }
 
-    fn closing(&self, doc: &Doc, cx: &mut App) {
+    fn closing(&self, doc: &Doc, _: &kernel::calls::ScopeId, _: &str, cx: &mut App) {
         if let Some(repo) = doc.repo() {
             for name in running(repo, cx) {
                 procs::stop(cx, repo, &name, false).detach();

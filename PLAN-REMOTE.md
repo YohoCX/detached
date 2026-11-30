@@ -1,6 +1,6 @@
 # Detached — remote development plan
 
-**Status (2026-12-01): full desktop access ships in 0.8.0. RM1–RM6 are implemented on loopback. Spikes A and B gate the real network path.**
+**Status (2026-12-01): full desktop access ships in 0.8.0. RM1–RM6, RM10 and RM16 are implemented on loopback. Spikes A and B gate the real network path.**
 
 Decisions: [scope](docs/decisions/2026-11-30-remote-scope.md), [relay](docs/decisions/2026-11-30-remote-relay.md),
 [full access](docs/decisions/2026-11-30-remote-full-access.md), [transport](docs/decisions/2026-11-27-remote-transport.md),
@@ -94,8 +94,8 @@ site. The last column also names calls outside `api.rs`.
 - **Read surface.** `GlobalWorkspace` holds `Workspace` and its `Repo` entities. Views read `Doc`,
   `GlobalActivity` (`Activity`), settings `Snapshot`, `Resources` via `Resource<T>`/`Interest`, `Sessions`
   (`Session`), Waiting's `Index`, `GlobalAgents`, `GlobalMessages`, `Procs`, `Councils`, `Fixes`, acceptance
-  `Runs` and `GlobalUpdate`. Loop state comes through sessions and records. `Chat`/`Chats` and
-  `terminal::Session`/`Terminals` are still in app. Views also reach `Core` through `kernel::core`, plus local
+  `Runs` and `GlobalUpdate`. Loop state comes through sessions and records. The kernel owns
+  `Chat`/`Chats`. `terminal::Session`/`Terminals` are still in app. Views also reach `Core` through `kernel::core`, plus local
   `Nav` and `UiState` and the watcher/invalidation entry points. Keep local and host backing registries apart.
 - **Selection today.** `app/src/repos/workspaces.rs::switch` calls `Workspace::switch`, which sets `to` and
   calls `invalidate::relist`. The listing applies via `kernel/src/workspace.rs` and emits `Event::Switched`;

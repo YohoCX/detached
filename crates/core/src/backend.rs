@@ -262,13 +262,13 @@ pub enum Part {
 }
 
 /// What a prompt part leaves in the transcript: a name and how it went.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Chip {
     pub name: String,
     pub kind: ChipKind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ChipKind {
     Image,
     /// A file whose text went in.
@@ -368,7 +368,7 @@ pub struct Caps {
 
 /// What a session may load of the repo's and the user's settings; every kind has the host's MCP
 /// server alone.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Kind {
     /// The chat, and a trusted subject's finders: the repo's settings once trusted.
     Chat,
@@ -485,7 +485,7 @@ pub struct Account {
 }
 
 /// A select config option and its current value: `mode`, `model`, `effort`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     pub id: String,
     pub value: String,
@@ -533,7 +533,7 @@ pub enum Update {
     Refused(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Piece {
     Context,
     Limits,
@@ -541,7 +541,7 @@ pub enum Piece {
     Effort,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Tool {
     pub id: String,
     pub title: Option<String>,
@@ -644,7 +644,7 @@ impl Model {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Question {
     pub question: String,
     pub header: String,
@@ -652,7 +652,7 @@ pub struct Question {
     pub options: Vec<Choice>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Choice {
     pub label: String,
     pub description: String,
@@ -666,7 +666,7 @@ pub struct SlashCommand {
 }
 
 /// A plan limit's window, as `/usage` shows it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Limit {
     /// "5h", "Week", or a model's weekly window by its name.
     pub name: String,
@@ -676,13 +676,13 @@ pub struct Limit {
     pub resets: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Task {
     pub id: String,
     pub description: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContextPart {
     pub name: String,
     pub tokens: u64,
@@ -733,20 +733,20 @@ pub struct Turn {
     pub tokens: Option<(u64, u64)>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TurnConfig {
     pub model: Option<String>,
     pub effort: Option<String>,
 }
 
 /// A turn that failed: what the agent said, and the cause where the host acts on it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Failure {
     pub text: String,
     pub cause: Option<Cause>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Cause {
     OutOfExtraUsage,
     /// The rejected window's reset in milliseconds since the epoch.

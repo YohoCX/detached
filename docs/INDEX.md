@@ -5,7 +5,7 @@ Use one line per module doc, `- <doc> — <covered paths> — read when <trigger
 PLAN-AGENT-HOST §12 defines the layout.
 
 - docs/crates/acp/src/history.md — crates/acp/src/history.rs — read when changing the parser for Antigravity's transcript files.
-- docs/crates/app/src/chat.md — crates/app/src/chat, crates/kernel/src/session.rs — read when changing mission tabs, worker approval cards, chat restart, hibernation or terminal handoff.
+- docs/crates/app/src/chat.md — crates/app/src/chat, crates/kernel/src/chat.rs, crates/kernel/src/session.rs — read when changing chat ownership, mirrored feeds, mission tabs, worker approval cards, restart, hibernation or terminal handoff.
 - docs/crates/app/src/files/content.md — file tabs, image loading, loose Markdown — read when changing how files open or render in a tab.
 - docs/crates/app/src/plugins.md — Settings, plugin dock tabs, commands, and terminal isolation — read when opening a plugin tab, confirming an action, or managing an install.
 - docs/crates/app/src/repos.md — workspace edits, folder picking, branch actions and sync — read when changing where these actions run or how their results reach the UI.

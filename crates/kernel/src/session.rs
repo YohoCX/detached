@@ -32,6 +32,7 @@ use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
 use futures::future::{Either, select};
 use gpui::{App, AppContext, Context, Entity, Global, Task, WeakEntity};
+use serde::{Deserialize, Serialize};
 
 use crate::activity::Activity;
 use crate::blocking::{self, FRAME};
@@ -67,7 +68,7 @@ const RESTORE_STALE: &str =
 pub const TRUST_STALE: &str = "The repo's agent settings changed mid-turn. The agent keeps the ones \
     it started with, and the session ends with this turn.";
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum State {
     Starting,
     Idle,
@@ -76,7 +77,7 @@ pub enum State {
     Ended(End),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum End {
     /// By the host.
     Closed,
@@ -90,7 +91,7 @@ pub enum End {
 }
 
 /// A permission request's answer.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Answer {
     Waiting,
     Once,
@@ -102,7 +103,7 @@ pub enum Answer {
 }
 
 /// Where going back to before a turn stands.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Back {
     Idle,
     Working,
@@ -116,7 +117,7 @@ pub enum Back {
     Failed(String),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Item {
     User(String),
     /// What the user message before it carried.
@@ -183,6 +184,10 @@ struct ActiveTurn {
 }
 
 pub struct Session {
+    entry_id: String,
+    mirrored_queue: Vec<(String, Vec<Chip>)>,
+    mirrored_worker: bool,
+    mirrored_metrics: Option<Metrics>,
     workspace: ScopeId,
     pub spec: Spec,
     /// Whom its host tools answer as.
@@ -679,9 +684,7 @@ impl Session {
         owner: (String, String),
         cx: &mut App,
     ) -> Entity<Session> {
-        let workset = (spec.kind == backend::Kind::Chat
-            && owner.1 != detached_core::sessions::MAIN)
-            .then_some(owner);
+        let workset = (spec.kind == backend::Kind::Chat).then_some(owner);
         spec.session_chat = workset.as_ref().is_some_and(|(ws, id)| {
             sessions::chat_owner(crate::core(cx), &spec.repo) == Some((ws.as_str(), id.as_str()))
         });
@@ -738,11 +741,54 @@ impl Session {
         })
     }
 
+    pub fn entry_id(&self) -> &str {
+        &self.entry_id
+    }
+
+    pub fn is_mirror(&self) -> bool {
+        !self.workspace.is_local()
+    }
+
+    pub fn is_waiting(&self) -> bool {
+        if self.is_mirror() {
+            self.items.iter().any(|item| {
+                matches!(item, Item::Ask { answer: Answer::Waiting, .. })
+            })
+        } else {
+            !self.replies.is_empty()
+        }
+    }
+
+    pub fn queued_text(&self) -> Vec<&str> {
+        if self.is_mirror() {
+            self.mirrored_queue
+                .iter()
+                .map(|(text, _)| text.as_str())
+                .collect()
+        } else {
+            self.queue.iter().map(|p| p.text.as_str()).collect()
+        }
+    }
+
+    pub fn queued(&self) -> Vec<(String, Vec<Chip>)> {
+        if self.is_mirror() {
+            self.mirrored_queue.clone()
+        } else {
+            self.queue
+                .iter()
+                .map(|p| (p.text.clone(), p.chips()))
+                .collect()
+        }
+    }
+
     pub fn is_passive(&self) -> bool {
         self._held.is_none()
     }
 
     pub fn append_transcript(&mut self, updates: Vec<Update>, cx: &mut Context<Self>) {
+        if self.is_mirror() {
+            return;
+        }
         self.whole = self.items.len();
         for update in updates {
             record(&mut self.items, &mut self.whole, &mut self.tools, update);
@@ -751,6 +797,9 @@ impl Session {
     }
 
     pub fn discard_replayed(&mut self) {
+        if self.is_mirror() {
+            return;
+        }
         let history = std::mem::take(&mut self.history);
         let notes = self
             .items
@@ -773,6 +822,12 @@ impl Session {
         cx: &mut App,
     ) -> Entity<Session> {
         let s = cx.new(|cx| {
+            let workspace = Workspace::global(cx);
+            let scope = workset.as_ref().map_or_else(
+                || workspace.read(cx).local_id().clone(),
+                |(ws, _)| ScopeId::local(ws.clone()),
+            );
+            let workset = workset.filter(|(_, id)| id != sessions::MAIN);
             let mut who = seat
                 .as_ref()
                 .map_or_else(|| Identity::of(spec.kind, &spec.repo), |s| s.who.clone());
@@ -798,17 +853,12 @@ impl Session {
                     &["proc", "gate", "send", "watch", "council", "assemble"]
                 };
             }
-            let workspace = Workspace::global(cx);
             let core = spec.session_chat.then(|| crate::core(cx).clone());
             let repos = if core.is_some() {
                 vec![]
             } else {
                 repos.unwrap_or_else(|| who.repos(cx).to_vec())
             };
-            let scope = workset.as_ref().map_or_else(
-                || workspace.read(cx).local_id().clone(),
-                |(ws, _)| ScopeId::local(ws.clone()),
-            );
             workspace.update(cx, |w, cx| {
                 for repo in &repos {
                     w.hold_in(&scope, &repo.path, cx);
@@ -858,6 +908,10 @@ impl Session {
         let (changed, changes) = mpsc::unbounded();
         let backend = backend(adapters::Config::default().backend(spec.provider));
         Self {
+            entry_id: backend::random(),
+            mirrored_queue: vec![],
+            mirrored_worker: false,
+            mirrored_metrics: None,
             blocks: backend.caps().blocks,
             backend,
             workspace,
@@ -1124,14 +1178,17 @@ impl Session {
 
     /// A turn runs, or waits for the session to start.
     pub fn busy(&self) -> bool {
-        self.state == State::Running || !self.queue.is_empty()
+        self.state == State::Running || !self.queue.is_empty() || !self.mirrored_queue.is_empty()
     }
 
     pub fn quiet(&self) -> bool {
-        !self.busy() && self.replies.is_empty() && self.tasks.is_empty() && self.wake_due.is_none()
+        !self.busy() && !self.is_waiting() && self.tasks.is_empty() && self.wake_due.is_none()
     }
 
     pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.is_mirror() {
+            return;
+        }
         self.hidden = !visible;
         self.arm_hibernation(cx);
     }
@@ -1154,6 +1211,9 @@ impl Session {
     }
 
     pub fn resume_wake(&mut self, previous: &Entity<Self>, cx: &mut Context<Self>) {
+        if self.is_mirror() {
+            return;
+        }
         let why = previous.update(cx, |s, _| {
             if s.wake_requested() {
                 s.wake_due.take()
@@ -1194,7 +1254,7 @@ impl Session {
 
     /// `prompt` with attachments.
     pub fn prompt_parts(&mut self, prompt: Prompt, cx: &mut Context<Self>) {
-        if self.worker.is_some() {
+        if self.is_mirror() || self.worker.is_some() {
             return;
         }
         if matches!(self.state, State::Starting | State::Running) {
@@ -1217,12 +1277,12 @@ impl Session {
     }
 
     pub fn is_worker(&self) -> bool {
-        self.worker.is_some()
+        self.worker.is_some() || self.mirrored_worker
     }
 
     /// New messages: an idle session takes a woken turn in the asking mode, a busy one once idle.
     pub(crate) fn wake(&mut self, why: Wake, cx: &mut Context<Self>) {
-        if self.worker.is_some() {
+        if self.is_mirror() || self.worker.is_some() {
             return;
         }
         if self.state == State::Ended(End::Hibernated) {
@@ -1464,6 +1524,9 @@ impl Session {
 
     /// Drops queued prompt `i` out of the queue and hands it back.
     pub fn unqueue(&mut self, i: usize, cx: &mut Context<Self>) -> Option<Prompt> {
+        if self.is_mirror() {
+            return None;
+        }
         let p = self.queue.remove(i);
         cx.notify();
         p
@@ -1477,6 +1540,9 @@ impl Session {
 
     /// Cancels the running turn and returns the queued prompts.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        if self.is_mirror() {
+            return;
+        }
         self.wake_due = None;
         self.return_queue();
         cx.notify();
@@ -1540,7 +1606,10 @@ impl Session {
     }
 
     pub fn turn_metrics(&self) -> Option<&Metrics> {
-        self.turn.as_ref().map(|t| &t.metrics)
+        self.turn
+            .as_ref()
+            .map(|t| &t.metrics)
+            .or(self.mirrored_metrics.as_ref())
     }
 
     pub fn last_run(&self) -> Option<&TurnRecord> {
@@ -1611,6 +1680,9 @@ impl Session {
     /// Switches the model, effort or mode, at once or, while the session starts or woken turns
     /// run, once that is over; its new value comes as a config update. A model with `auto` takes it back when it was asked for.
     pub fn set(&mut self, setting: Setting) -> Result<()> {
+        if self.is_mirror() {
+            return Err(Error::Other("The session belongs to a remote host.".into()));
+        }
         if matches!(self.worker, Some(Worker::Step(_)))
             && matches!(&setting, Setting::Mode(mode) if Mode::parse(mode) != Some(Mode::Full))
         {
@@ -1659,12 +1731,18 @@ impl Session {
 
     /// Ends the session and the CLI it ran on.
     pub fn end(&mut self, cx: &mut Context<Self>) {
+        if self.is_mirror() {
+            return;
+        }
         self.close(End::Closed, cx);
     }
 
     /// Cancels the running turn and ends the session once the turn has listed its changes; at
     /// once when idle.
     pub fn cancel_and_end(&mut self, cx: &mut Context<Self>) {
+        if self.is_mirror() {
+            return;
+        }
         self.wind_up(End::Closed, cx);
     }
 
@@ -2130,6 +2208,9 @@ impl Session {
     /// Lists what going back to before the turn of the `Changes` at `item` would change, or what
     /// undoing its restore would.
     pub fn plan_back(&mut self, item: usize, cx: &mut Context<Self>) {
+        if self.is_mirror() {
+            return;
+        }
         let Some(Item::Changes {
             repo,
             start,
@@ -2153,6 +2234,9 @@ impl Session {
 
     /// Applies the planned restore; when the files changed since the plan, nothing, and a new plan.
     pub fn confirm_back(&mut self, item: usize, cx: &mut Context<Self>) {
+        if self.is_mirror() {
+            return;
+        }
         let Some(Item::Changes { back, repo, .. }) = self.items.get_mut(item) else {
             return;
         };
@@ -2171,6 +2255,9 @@ impl Session {
     }
 
     pub fn cancel_back(&mut self, item: usize, cx: &mut Context<Self>) {
+        if self.is_mirror() {
+            return;
+        }
         if let Some(Item::Changes { back, .. }) = self.items.get_mut(item) {
             *back = Back::Idle;
         }
@@ -2253,6 +2340,138 @@ impl Session {
     ) {
         self._tasks.retain(|t| !t.is_ready());
         self._tasks.push(cx.spawn(f));
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Snapshot {
+    pub(crate) entry_id: String,
+    provider: String,
+    repo: String,
+    kind: backend::Kind,
+    session_chat: bool,
+    mode: String,
+    model: Option<String>,
+    effort: Option<String>,
+    workset: Option<(String, String)>,
+    repos: Vec<RepoInfo>,
+    worker: bool,
+    metrics: Option<Metrics>,
+    queued: Vec<(String, Vec<Chip>)>,
+    tokens: u64,
+    failure: Option<Failure>,
+    state: State,
+    items: Vec<Item>,
+    id: Option<String>,
+    config: Vec<Config>,
+    usage: Option<(u64, u64)>,
+    cost: Option<f64>,
+    version: Option<String>,
+    models: Vec<Model>,
+    commands: Option<Vec<SlashCommand>>,
+    account: Option<Account>,
+    tasks: Vec<backend::Task>,
+    parts: Vec<ContextPart>,
+    images: bool,
+    limits: Option<Vec<Limit>>,
+    lacks: Vec<Piece>,
+    history: usize,
+    last_run: Option<Arc<TurnRecord>>,
+}
+
+impl Snapshot {
+    pub(crate) fn capture(s: &Session, cx: &App) -> Self {
+        Self {
+            entry_id: s.entry_id.clone(),
+            provider: s.spec.provider.id.into(),
+            repo: s.spec.repo.clone(),
+            kind: s.spec.kind,
+            session_chat: s.spec.session_chat,
+            mode: s.spec.mode.clone(),
+            model: s.spec.model.clone(),
+            effort: s.spec.effort.clone(),
+            workset: s.who.workset.clone(),
+            repos: s.who.repos(cx).to_vec(),
+            worker: s.is_worker(),
+            metrics: s.turn_metrics().cloned(),
+            queued: s.queued(),
+            tokens: s.tokens,
+            failure: s.failure.clone(),
+            state: s.state.clone(),
+            items: s.items.clone(),
+            id: s.id.clone(),
+            config: s.config.clone(),
+            usage: s.usage,
+            cost: s.cost,
+            version: s.version.clone(),
+            models: s.models.clone(),
+            commands: s.commands.clone(),
+            account: s.account.clone(),
+            tasks: s.tasks.clone(),
+            parts: s.parts.clone(),
+            images: s.images,
+            limits: s.limits.clone(),
+            lacks: s.lacks.clone(),
+            history: s.history,
+            last_run: s.last_run.clone(),
+        }
+    }
+
+    pub(crate) fn project(
+        self,
+        scope: &ScopeId,
+        existing: Option<&Entity<Session>>,
+        cx: &mut App,
+    ) -> Entity<Session> {
+        if let Some(session) = existing {
+            session.update(cx, |s, cx| {
+                self.apply(s);
+                cx.notify();
+            });
+            return session.clone();
+        }
+        cx.new(|_| {
+            let spec = Spec::new(crate::chat::provider(&self.provider), &self.repo, self.kind);
+            let mut s = Session::new(spec, None, Identity::owner(), None, scope.clone());
+            s.entry_id.clone_from(&self.entry_id);
+            self.apply(&mut s);
+            s
+        })
+    }
+
+    fn apply(self, s: &mut Session) {
+        s.spec.provider = crate::chat::provider(&self.provider);
+        s.spec.repo = self.repo;
+        s.spec.kind = self.kind;
+        s.spec.session_chat = self.session_chat;
+        s.spec.mode = self.mode;
+        s.spec.model = self.model;
+        s.spec.effort = self.effort;
+        s.who.workset = self.workset;
+        s.who.repos = Some(self.repos);
+        s.mirrored_worker = self.worker;
+        s.mirrored_metrics = self.metrics;
+        s.mirrored_queue = self.queued;
+        s.tokens = self.tokens;
+        s.failure = self.failure;
+        s.state = self.state;
+        s.items = self.items;
+        s.id = self.id;
+        s.config = self.config;
+        s.usage = self.usage;
+        s.cost = self.cost;
+        s.version = self.version;
+        s.models = self.models;
+        s.commands = self.commands;
+        s.account = self.account;
+        s.tasks = self.tasks;
+        s.parts = self.parts;
+        s.images = self.images;
+        s.limits = self.limits;
+        s.lacks = self.lacks;
+        s.history = self.history;
+        s.last_run = self.last_run;
+        s.who.session.clone_from(&s.id);
     }
 }
 

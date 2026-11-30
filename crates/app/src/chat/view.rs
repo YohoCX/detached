@@ -27,7 +27,8 @@ use detached_core::host::Act;
 use detached_core::run_record::{Estimate, MIN_ESTIMATE_RUNS, Scope};
 use detached_core::types::Side;
 
-use super::session::{Chat, cached_efforts};
+use super::Chat;
+use super::session::cached_efforts;
 use crate::files::{DragFile, Links, Markdown};
 use crate::ui::theme::chat as size;
 use crate::ui::{self, DrawnMenu, Icon, radius, space, text, theme};
@@ -221,7 +222,7 @@ pub struct ChatView {
     picked: HashMap<String, Vec<Choice>>,
     changed_files: HashSet<At>,
     /// The past conversations of the provider it names.
-    past: (&'static str, Interest<Vec<Past>>),
+    past: Option<(&'static str, Interest<Vec<Past>>)>,
     /// The provider the box's placeholder names.
     named: &'static str,
     me: WeakEntity<ChatView>,
@@ -247,31 +248,30 @@ enum Row {
 
 impl ChatView {
     pub fn new(session: Entity<Chat>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (p, draft, back) = session.update(cx, |s, _| {
-            s.has_draft = s.draft.is_some();
-            (
-                s.provider,
-                s.draft.take(),
-                std::mem::take(&mut s.draft_parts),
-            )
-        });
-        let attached = back.into_iter().map(Attached::restored).collect();
+        let p = session.read(cx).provider;
+        let local = !session.read(cx).is_mirror();
+        if local {
+            super::session::track(&session, cx);
+        }
+        let draft = super::session::returned(&session, cx).unwrap_or_default();
+        let attached = draft.parts.into_iter().map(Attached::restored).collect();
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .auto_grow(1, 8)
                 .placeholder(placeholder(p.name))
-                .default_value(draft.unwrap_or_default())
+                .default_value(draft.text)
         });
-        input.update(cx, |s, cx| s.focus(window, cx));
+        if local {
+            input.update(cx, |s, cx| s.focus(window, cx));
+        }
         let composer_focus = cx.focus_handle();
         let agents = Agents::global(cx);
         agents.update(cx, |a, cx| a.ensure_loaded(cx));
         let subscriptions = vec![
             cx.observe_in(&session, window, |this, session, window, cx| {
-                if let Some(text) = session.update(cx, |s, _| s.draft.take()) {
-                    let back = session.update(cx, |s, _| std::mem::take(&mut s.draft_parts));
+                if let Some(Prompt { text, parts }) = super::session::returned(&session, cx) {
                     this.attached
-                        .extend(back.into_iter().map(Attached::restored));
+                        .extend(parts.into_iter().map(Attached::restored));
                     this.input.update(cx, |s, cx| {
                         let input = s.value();
                         if input.is_empty() {
@@ -311,9 +311,11 @@ impl ChatView {
                 }
             }),
         ];
-        session.update(cx, |s, cx| s.check_trust(cx));
-        let repo = session.read(cx).repo.clone();
-        let past = Interest::view(kernel::session::past_of(p, &repo, cx), cx);
+        let past = local.then(|| {
+            session.update(cx, |s, cx| s.check_trust(cx));
+            let repo = session.read(cx).repo.clone();
+            (p.id, Interest::view(kernel::session::past_of(p, &repo, cx), cx))
+        });
         let seen = session.read(cx).feed(cx).count();
         ChatView {
             session,
@@ -332,7 +334,7 @@ impl ChatView {
             texts: HashMap::new(),
             picked: HashMap::new(),
             changed_files: HashSet::new(),
-            past: (p.id, past),
+            past,
             named: p.id,
             me: cx.weak_entity(),
             unlisted: false,
@@ -353,14 +355,20 @@ impl ChatView {
             self.input
                 .update(cx, |s, cx| s.set_placeholder(text, window, cx));
         }
-        if self.past.0 != p.id {
+        if self.past.as_ref().is_some_and(|(id, _)| *id != p.id) {
             let past = kernel::session::past_of(p, &repo, cx);
-            self.past = (p.id, Interest::view(past, cx));
+            self.past = Some((p.id, Interest::view(past, cx)));
         }
     }
 
+    pub(crate) fn shows(&self, chat: &Entity<Chat>) -> bool {
+        &self.session == chat
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.input.update(cx, |s, cx| s.focus(window, cx));
+        if !self.session.read(cx).is_mirror() {
+            self.input.update(cx, |s, cx| s.focus(window, cx));
+        }
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -547,13 +555,13 @@ impl ChatView {
     /// One chip per queued prompt: a click takes it back into the input, the × drops it.
     fn queue_rows(&self, cx: &mut Context<Self>) -> Option<Div> {
         let chat = self.session.read(cx);
-        let queue = chat.current().map(|s| s.read(cx).queue.clone());
+        let queue = chat.current().map(|s| s.read(cx).queued());
         let lines: Vec<String> = (queue.iter().flatten())
             .map(
-                |p| match p.text.lines().next().filter(|l| !l.trim().is_empty()) {
+                |(text, chips)| match text.lines().next().filter(|l| !l.trim().is_empty()) {
                     Some(line) => line.to_owned(),
                     None => {
-                        let names: Vec<_> = p.chips().into_iter().map(|c| c.name).collect();
+                        let names: Vec<_> = chips.iter().map(|c| c.name.as_str()).collect();
                         match names.len() {
                             0 | 1 => names.concat(),
                             n => format!("{} +{}", names[0], n - 1),
@@ -586,7 +594,7 @@ impl ChatView {
         let input = self.input.read(cx);
         let has_draft =
             !input.value().is_empty() || !self.pasted.is_empty() || !self.attached.is_empty();
-        self.session.update(cx, |s, _| s.has_draft = has_draft);
+        super::session::set_has_draft(&self.session, has_draft, cx);
         self._files = None;
         if self.refresh_slash(cx) {
             cx.notify();
@@ -989,14 +997,14 @@ impl ChatView {
         let mut more = (self.messages(more, cx)).child(meters).separator().item(
             "Save as default",
             move |window, cx| {
-                session.update(cx, |s, cx| s.save_defaults(cx));
+                super::session::save_defaults(session.read(cx), cx);
                 me.update(cx, |this, cx| this.focus(window, cx)).ok();
             },
         );
         if chat.can_continue_in_terminal(cx) {
             let chat = self.session.clone();
             more = more.item("Continue in terminal", move |window, cx| {
-                chat.update(cx, |chat, cx| chat.continue_in_terminal(window, cx));
+                super::session::continue_in_terminal(&chat, window, cx);
             });
         }
         let busy = chat.busy(cx);
@@ -1820,13 +1828,14 @@ impl ChatView {
 
     /// The file a file tool worked on, to open on a click; None outside the repo.
     fn file_of(&self, name: &str, detail: &str, cx: &App) -> Option<Location> {
-        if !matches!(
+        let chat = self.session.read(cx);
+        if chat.is_mirror() || !matches!(
             name,
             "Read" | "Edit" | "MultiEdit" | "Write" | "NotebookEdit"
         ) {
             return None;
         }
-        let repo = &self.session.read(cx).repo;
+        let repo = &chat.repo;
         let path = detail
             .strip_prefix(repo.as_str())?
             .trim_start_matches(['/', '\\']);
@@ -2063,7 +2072,8 @@ impl ChatView {
                 let _ = session.update(cx, |s, cx| s.answer(&ask_id, answer, cx));
             })
         };
-        let complete = open && self.answers(id, questions, cx).is_some();
+        let interactive = open && !self.session.read(cx).is_mirror();
+        let complete = interactive && self.answers(id, questions, cx).is_some();
         let rows = questions.iter().enumerate().map(|(q, question)| {
             let choice = choices.and_then(|choices| choices.get(q));
             let input = choice
@@ -2081,7 +2091,7 @@ impl ChatView {
                 .aria_label(SharedString::from(c.label.clone()))
                 .flex_col()
                 .items_start()
-                .when(open, |b| {
+                .when(interactive, |b| {
                     b.on_click(move |_, _, cx| {
                         me.update(cx, |v, cx| v.pick(&ask_id, q, o, multi, cx)).ok();
                     })
@@ -2099,7 +2109,7 @@ impl ChatView {
                 )
             });
             let (me, ask_id) = (self.me.clone(), id.to_string());
-            let other = open.then(|| {
+            let other = interactive.then(|| {
                 let multi = question.multi;
                 Button::new(SharedString::from(format!("chat.other.{i}.{q}")))
                     .accessibility_label("Other…")
@@ -2157,7 +2167,7 @@ impl ChatView {
                 .children(field)
                 .children(answered)
         });
-        let buttons = open.then(|| {
+        let buttons = interactive.then(|| {
             let b = div().flex().gap(space::MD);
             match asking {
                 true if resume_plan => b
@@ -2308,11 +2318,16 @@ impl ChatView {
         let workspace = chat
             .owner
             .as_ref()
-            .and_then(|(id, _)| Settings::get(cx).workspaces.iter().find(|w| w.id == *id))
+            .and_then(|(id, _)| {
+                Settings::in_scope(cx, chat.scope())?
+                    .workspaces
+                    .iter()
+                    .find(|w| w.id == *id)
+            })
             .map(|w| w.name.as_str())
             .or_else(|| Workspace::get(cx).name(cx));
         let checkout = super::chat_place(chat, cx);
-        let branch = Repo::get(cx, &chat.repo)
+        let branch = Repo::get_in(cx, chat.scope(), &chat.repo)
             .and_then(Repo::status)
             .and_then(|s| {
                 s.branch
@@ -2437,6 +2452,7 @@ impl ChatView {
         let t = theme(cx);
         let label = needs.iter().map(|n| format!("`{}` {}", n.doc, n.section));
         let label = format!("Docs may need: {}", label.collect::<Vec<_>>().join(", "));
+        let local = !self.session.read(cx).is_mirror();
         let docs = needs.iter().enumerate().map(|(j, n)| {
             let loc = Location {
                 repo: repo.into(),
@@ -2447,15 +2463,17 @@ impl ChatView {
             };
             div()
                 .id(SharedString::from(format!("chat.docs.{i}.{j}")))
-                .cursor_pointer()
                 .font_family(theme::mono(cx))
-                .hover(|s| s.text_color(t.fg))
-                .on_click(move |_, _, cx| kernel::nav::open(cx, loc.clone()))
+                .when(local, |d| {
+                    d.cursor_pointer()
+                        .hover(|s| s.text_color(t.fg))
+                        .on_click(move |_, _, cx| kernel::nav::open(cx, loc.clone()))
+                })
                 .child(format!("{} {}", n.doc, n.section))
         });
         let prompt = kernel::docs::prompt(repo, needs);
         let chat = self.session.clone();
-        let ask = (!chat.read(cx).busy(cx)).then(|| {
+        let ask = (local && !chat.read(cx).busy(cx)).then(|| {
             ui::button(("chat.docs.ask", i), "Ask to update them", cx)
                 .test_support()
                 .on_click(move |_, _, cx| {
@@ -2487,7 +2505,9 @@ impl ChatView {
             unreachable!()
         };
         let t = theme(cx);
-        let busy = self.session.read(cx).busy(cx);
+        let chat = self.session.read(cx);
+        let busy = chat.busy(cx);
+        let local = !chat.is_mirror();
         let n = files.len();
         let mut title = match n {
             1 => "1 file changed".to_string(),
@@ -2513,8 +2533,10 @@ impl ChatView {
                     .aria_label(SharedString::from(f.path.clone()))
                     .h(px(24.))
                     .gap(space::SM)
-                    .on_click(move |_, w, cx| {
-                        crate::dock::open_beside(doc.clone(), false, false, w, cx)
+                    .when(local, |row| {
+                        row.on_click(move |_, w, cx| {
+                            crate::dock::open_beside(doc.clone(), false, false, w, cx)
+                        })
                     })
                     .child(ui::status(status_of(f), cx))
                     .child(
@@ -2544,7 +2566,7 @@ impl ChatView {
                     .on_click(move |_, _, cx| session.update(cx, |s, cx| s.back(at, run, cx)))
             };
         let restore = |label: &'static str| {
-            (!busy)
+            (local && !busy)
                 .then(|| button("chat.back", label.into(), Session::plan_back).into_any_element())
         };
         let (state, action, detail) = match back {
@@ -2611,7 +2633,7 @@ impl ChatView {
                     .child("Ignored files and submodules are not covered. You can undo this.");
                 (
                     "planned",
-                    Some(ask.into_any_element()),
+                    local.then(|| ask.into_any_element()),
                     Some(plan.into_any_element()),
                 )
             }
@@ -2727,7 +2749,7 @@ impl ChatView {
                 .child("Enable a provider in Settings › Agents to start a chat.")
                 .into_any_element();
         }
-        let past = self.past.1.read(cx).value.iter().flatten();
+        let past = self.past.iter().flat_map(|(_, p)| p.read(cx).value.iter().flatten());
         let mut past: Vec<&Past> = past
             .filter(|p| enabled && p.owned && !p.archived())
             .collect();
@@ -2744,7 +2766,7 @@ impl ChatView {
                     .h(px(28.))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let chat = this.session.read(cx);
-                        if chat.has_draft
+                        if super::session::has_draft(&this.session, cx)
                             || !chat.is_new(cx)
                             || super::open(cx)
                                 .iter()
@@ -3194,6 +3216,10 @@ fn tokens(n: u64) -> String {
 
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let chat = self.session.read(cx);
+        if chat.is_mirror() && kernel::chat::by_id(chat.scope(), chat.id(), cx).is_none() {
+            return unavailable(cx).into_any_element();
+        }
         let t = theme(cx);
         self.follow(window, cx);
         self.lay_out(cx);
@@ -3205,34 +3231,8 @@ impl Render for ChatView {
             std::cmp::Ordering::Less => self.list.splice(rows.len()..had, 0),
             std::cmp::Ordering::Equal => {}
         }
-        let empty = rows.is_empty().then(|| self.empty(cx));
-        let review = self.review(cx);
-        let footer = self.footer(cx);
-        let suggestions = self.suggestions(cx);
-        if !self.session.read(cx).is_new(cx) {
-            self.menu = None;
-        }
-        let bar = self.bar(window, cx);
-        let me = self.me.clone();
-        let measure = canvas(
-            move |bounds, _, cx| {
-                let w = bounds.size.width;
-                let room = [size::INLINE, size::WEEK]
-                    .iter()
-                    .filter(|&&t| w >= t)
-                    .count();
-                me.update(cx, |this, cx| {
-                    if this.room != room {
-                        this.room = room;
-                        cx.notify();
-                    }
-                })
-                .ok();
-            },
-            |_, _, _, _| {},
-        )
-        .absolute()
-        .size_full();
+        let local = !self.session.read(cx).is_mirror();
+        let empty = (local && rows.is_empty()).then(|| self.empty(cx));
         let me = self.me.clone();
         let rows = list(self.list.clone(), move |ix, _, cx| {
             let row = rows.get(ix).copied();
@@ -3278,6 +3278,44 @@ impl Render for ChatView {
                     ),
                 None => d.child(rows.size_full()),
             });
+        let panel = div()
+            .id("chat")
+            .test_support()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(t.panel_bg)
+            .child(transcript);
+        if !local {
+            return panel.into_any_element();
+        }
+        let review = self.review(cx);
+        let footer = self.footer(cx);
+        let suggestions = self.suggestions(cx);
+        if !self.session.read(cx).is_new(cx) {
+            self.menu = None;
+        }
+        let bar = self.bar(window, cx);
+        let me = self.me.clone();
+        let measure = canvas(
+            move |bounds, _, cx| {
+                let w = bounds.size.width;
+                let room = [size::INLINE, size::WEEK]
+                    .iter()
+                    .filter(|&&t| w >= t)
+                    .count();
+                me.update(cx, |this, cx| {
+                    if this.room != room {
+                        this.room = room;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
         let composer = div()
             .flex()
             .justify_center()
@@ -3353,16 +3391,20 @@ impl Render for ChatView {
                             .child(bar),
                     ),
             );
-        div()
-            .id("chat")
-            .test_support()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(t.panel_bg)
-            .child(transcript)
-            .child(composer)
+        panel.child(composer).into_any_element()
     }
+}
+
+pub(super) struct Unavailable;
+
+impl Render for Unavailable {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        unavailable(cx)
+    }
+}
+
+fn unavailable(cx: &App) -> Div {
+    div().text_color(theme(cx).muted).p(space::LG).child("Chat unavailable")
 }
 
 /// A picker in the bar: its muted title and its value, opening `menu` into the pane.

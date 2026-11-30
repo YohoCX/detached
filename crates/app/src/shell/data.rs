@@ -282,7 +282,7 @@ pub(crate) fn update_stale_doc(entry: &Entry, cx: &mut App) {
     };
     let need = Need {
         doc: doc.path.clone(),
-        section: "all sections",
+        section: "all sections".into(),
         files: doc.covers.clone(),
     };
     let prompt = kernel::docs::prompt(&chat::label(&entry.repo, cx), &[need]);

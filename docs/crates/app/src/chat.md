@@ -2,12 +2,16 @@
 
 ## Purpose
 
-The chat tab holds the conversation and its settings. The kernel manages agent sessions and
-their lifetime, and the terminal can take over a Claude or Codex conversation.
+The kernel owns each conversation, its settings and its sessions. The chat tab holds the
+composer and supports handing a Claude or Codex conversation to a terminal tab.
 
 ## Public API
 
-- `chat::session(repo, n, cx)` gets or creates a chat tab's state.
+- `chat::session(repo, n, cx)` gets or creates a local kernel chat for a dock tab.
+- `kernel::chat::local(workspace, workset, repo, n, checkouts, cx)` opens a chat on a host.
+  `kernel::chat::by_id(scope, id, cx)` resolves the same live chat or its client mirror.
+- `Chat::feed(cx)` combines the session chain for rendering. `Session::entry_id()` identifies
+  each entry independently of the provider's conversation ID.
 - `chat::resume(cwd, provider, id, cx)` shows a conversation already open or loads its passive history.
 - `Session::set_visible(visible, cx)` controls the idle timer for a chat's agent.
 - `reserve_terminal(id, cx)` waits for the agent to close and reserves the conversation until
@@ -16,7 +20,7 @@ their lifetime, and the terminal can take over a Claude or Codex conversation.
 ## Flow
 
 New mission on the title bar, Overview, or Cmd+N saves a new empty session and opens its first
-chat tab (`crates/app/src/chat/mod.rs:212`). The tab owns the conversation and its scratch path.
+chat tab. The kernel chat keeps its scratch path and workset when the window switches away.
 The session appears in the Sessions rail and Overview when it has a repository. Until then,
 Cmd+K can return to its open chat tab after a session switch. Closing its last tab returns to
 Main checkouts.
@@ -37,11 +41,16 @@ Main checkouts.
    when available. Assembly confirmations can show the proposed scope before any repo is added.
    A worker's permission requests appear in Needs you. Opening a worker's question can show its
    live conversation in a tab in the owning session.
+7. A host workspace's Chats list and tabs use the same kernel read accessors on passive mirrors.
+   The feed includes the ask ID, full tool input, checkout, workset and Always scope.
+   Closing the mirrored tab leaves the host chat running.
 
 ## Gotchas
 
 - An active tab in any visible pane counts as on screen, including an unfocused pane. In Chat
   only, the displayed chat counts as on screen.
+- Chat IDs and session-entry IDs stay stable for their lifetime on the host. A resume keeps the
+  chat ID and adds a session entry. A mirror reuses its entities when those IDs recur.
 - Detached holds the conversation while the CLI is open. The CLI uses its own interactive
   permission and project settings.
 - If the provider rewrites the earlier transcript during the terminal session, close the chat
@@ -58,3 +67,7 @@ chat tab. The assembly test in `crates/app/tests/chat.rs` checks that adding the
 opens up the session Overview while keeping the same chat selected.
 `crates/app/tests/chat.rs` also covers the worker card's scope and five-run estimate threshold,
 a declined launch and a report in the conductor's inbox.
+`crates/kernel/src/session/tests.rs` compares the host and mirrored feeds for two worksets,
+checks the full permission card, and verifies that a resume and reconnect keep the earlier
+session entity. `crates/app/tests/chat.rs` checks the mirrored card and closes its tab while
+the host still waits.

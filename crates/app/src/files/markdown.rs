@@ -229,7 +229,9 @@ impl Markdown {
                 cx.notify();
             });
         } else if let Links::Agent { folder, rev } = &self.links {
-            open_agent_link(&url, folder, rev.clone(), cx).detach();
+            if Workspace::get(cx).scope().id().is_local() {
+                open_agent_link(&url, folder, rev.clone(), cx).detach();
+            }
         } else if let Links::Loose { path } = &self.links {
             if let Some(file) = loose_path(&url, path) {
                 super::open_paths(cx, vec![file]);

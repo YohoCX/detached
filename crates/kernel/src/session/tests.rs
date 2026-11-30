@@ -463,6 +463,128 @@ fn a_session_chat_rechecks_added_checkout_trust_and_reads_only_its_session(
 }
 
 #[gpui::test]
+fn headless_chats_mirror_two_worksets_and_keep_their_session_chain(cx: &mut TestAppContext) {
+    use crate::chat::{self, State as ChatState};
+    use crate::remote::{LinkState, Remote};
+
+    let _client = crate::boot(cx);
+    let mut host = cx.new_app();
+    let f = boot_fake(&mut host, Fake::Claude);
+    f.list(&mut host);
+    let ws = host.read(|cx| Workspace::get(cx).id().unwrap().to_owned());
+    let [(first_set, first_repo), (second_set, second_repo)] = ["first", "second"].map(|name| {
+        let (_, set) = sessions::new_mission(&f.core, Some(&ws)).unwrap();
+        let repo = sessions::chat_root(&f.core, &ws, &set.id)
+            .unwrap()
+            .join(name)
+            .display()
+            .to_string();
+        let id = set.id.clone();
+        host.update(|cx| {
+            Workspace::global(cx).update(cx, |w, cx| w.session_saved(&ws, set, false, cx))
+        });
+        (id, repo)
+    });
+    let first = host.update(|cx| {
+        chat::local(ws.clone(), first_set.clone(), first_repo.clone(), 0, vec![], cx)
+    });
+    let (client_id, local) = cx.update(|cx| {
+        let workspace = Workspace::get(cx).local_id().workspace.clone();
+        let local = chat::local(workspace, sessions::MAIN.into(), first_repo.clone(), 0, vec![], cx);
+        (local.read(cx).id().to_owned(), local)
+    });
+
+    assert!(first.update(&mut host, |c, cx| c.send("say first turn", cx)));
+    wait_until(&mut host, |cx| first.read(cx).state(cx) == ChatState::Done);
+
+    let first_id = host.read(|cx| first.read(cx).id().to_owned());
+    let remote = host.read(|server| {
+        cx.update(|cx| Remote::loopback("home".into(), ws.clone(), server, cx))
+    });
+    wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+    let scope = cx.read(|cx| remote.read(cx).scope().id().clone());
+    let (mirror, earlier) = cx.read(|cx| {
+        let mirror = chat::find(&scope, &first_set, &first_repo, 0, cx).unwrap();
+        let earlier = mirror.read(cx).current().unwrap().clone();
+        assert_ne!(mirror.read(cx).id(), client_id);
+        assert_eq!(local.read(cx).repo, mirror.read(cx).repo);
+        assert!(local.read(cx).current().is_none());
+        (mirror, earlier)
+    });
+
+    let run = host.read(|cx| first.read(cx).current().unwrap().clone());
+    run.update(&mut host, Session::end);
+    assert!(first.update(&mut host, |c, cx| c.send("say resumed turn", cx)));
+    let second = host.update(|cx| {
+        chat::local(ws.clone(), second_set.clone(), second_repo.clone(), 0, vec![], cx)
+    });
+    let command = format!("echo first line\necho {}", "full input ".repeat(30));
+    let input = json!({"command": command, "description": "All of the input"});
+    assert!(second.update(&mut host, |c, cx| c.send(format!("ask Bash {input}"), cx)));
+    wait_until(&mut host, |cx| {
+        first.read(cx).state(cx) == ChatState::Done
+            && second.read(cx).state(cx) == ChatState::Waiting
+    });
+
+    let feed = |c: &chat::Chat, cx: &App| {
+        c.feed(cx).map(|(at, item)| (at, item.clone())).collect::<Vec<_>>()
+    };
+    let (expected_first, expected_second, entries) = host.read(|cx| {
+        let first = first.read(cx);
+        let ids = first.sessions.iter().map(|s| s.read(cx).entry_id().to_owned()).collect::<Vec<_>>();
+        assert_eq!(ids.len(), 2);
+        assert_ne!(ids[0], ids[1]);
+        (feed(first, cx), feed(second.read(cx), cx), ids)
+    });
+    let second_id = host.read(|cx| second.read(cx).id().to_owned());
+    wait_until(cx, |cx| {
+        feed(mirror.read(cx), cx) == expected_first
+            && chat::by_id(&scope, &second_id, cx)
+                .is_some_and(|chat| feed(chat.read(cx), cx) == expected_second)
+    });
+    let mirrored_second = cx.read(|cx| {
+        let c = mirror.read(cx);
+        assert_eq!(chat::by_id(&scope, &first_id, cx).as_ref(), Some(&mirror));
+        assert_eq!(c.sessions[0], earlier);
+        assert_eq!(c.sessions.iter().map(|s| s.read(cx).entry_id()).collect::<Vec<_>>(), entries);
+        assert!(c.sessions.iter().all(|s| s.read(cx).is_passive() && s.read(cx).is_mirror()));
+        assert!(all(cx).next().is_none());
+
+        let second = chat::find(&scope, &second_set, &second_repo, 0, cx).unwrap();
+        let c = second.read(cx);
+        assert_eq!(c.owner(), Some((ws.as_str(), second_set.as_str())));
+        assert_eq!(c.state(cx), ChatState::Waiting);
+        let run = c.current().unwrap().read(cx);
+        assert_eq!(run.spec.repo, second_repo);
+        assert!(run.items.iter().any(|item| matches!(
+            item,
+            Item::Ask { id, tool, always: Some(always), answer: Answer::Waiting, .. }
+                if tool.input.as_ref() == Some(&input)
+                    && always == "this exact command in this session"
+                    && run.ask_rule(id).is_none()
+        )));
+        second
+    });
+    assert!(!mirrored_second.update(cx, |c, cx| c.send("say on client", cx)));
+    drop(remote);
+    let remote = host.read(|server| {
+        cx.update(|cx| Remote::loopback("home".into(), ws, server, cx))
+    });
+    wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+    cx.read(|cx| {
+        assert_eq!(chat::by_id(&scope, &first_id, cx).as_ref(), Some(&mirror));
+        assert_eq!(mirror.read(cx).sessions[0], earlier);
+        assert_eq!(feed(mirror.read(cx), cx), expected_first);
+        assert_eq!(feed(mirrored_second.read(cx), cx), expected_second);
+    });
+
+    host.update(|cx| chat::close(&first, cx));
+    wait_until(cx, |cx| chat::by_id(&scope, &first_id, cx).is_none());
+    cx.read(|cx| assert_eq!(chat::by_id(&scope, &second_id, cx), Some(mirrored_second)));
+    host.update(|cx| chat::close(&second, cx));
+}
+
+#[gpui::test]
 fn a_named_chat_keeps_its_workspace_and_stop_clears_its_assembly_ask(cx: &mut TestAppContext) {
     use detached_core::sessions::{self, Request};
 
@@ -2075,7 +2197,7 @@ fn a_turn_that_changed_a_covered_file_says_which_doc_may_need_an_update(cx: &mut
     let (at, got) = needs(&s, cx);
     let want = detached_core::docs::Need {
         doc: "docs/src.md".into(),
-        section: "Flow",
+        section: "Flow".into(),
         files: vec!["src/a.rs".into()],
     };
     assert_eq!(got, Some(vec![want]));

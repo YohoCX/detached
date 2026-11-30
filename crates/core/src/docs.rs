@@ -4,6 +4,8 @@
 use std::fs;
 use std::path::{Component, Path};
 
+use serde::{Deserialize, Serialize};
+
 use crate::env::Env;
 use crate::git::status::commits;
 use crate::types::CommitSummary;
@@ -74,10 +76,10 @@ pub struct Hit<'a> {
 }
 
 /// A doc whose covered files a turn changed and the section that may need an update.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Need {
     pub doc: String,
-    pub section: &'static str,
+    pub section: String,
     pub files: Vec<String>,
 }
 
@@ -198,7 +200,7 @@ impl Docs {
             };
             (!files.is_empty()).then(|| Need {
                 doc: d.path.clone(),
-                section,
+                section: section.into(),
                 files,
             })
         });
@@ -628,10 +630,13 @@ mod tests {
             changed(&["src/watch.rs", "README.md"]),
             [Need {
                 doc: "docs/watch.md".into(),
-                section: "Flow",
+                section: "Flow".into(),
                 files: vec!["src/watch.rs".into()],
             }]
         );
+        let needs = changed(&["src/watch.rs"]);
+        let encoded = serde_json::to_vec(&needs).unwrap();
+        assert_eq!(serde_json::from_slice::<Vec<Need>>(&encoded).unwrap(), needs);
         assert!(changed(&["src/watch.rs", "docs/watch.md"]).is_empty());
         assert!(changed(&["src/watch.rsx", "PLAN-X.md"]).is_empty());
         let r = sb.path("repo");

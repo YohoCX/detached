@@ -3,7 +3,7 @@
 ## Purpose
 
 `Remote` subscribes to the host kernel from a client workspace. It applies repository listings,
-sessions, repository status, settings and running operations to the existing kernel entities.
+worksets, chats, repository status, settings and running operations to the existing kernel entities.
 
 ## Public API
 
@@ -24,6 +24,8 @@ sessions, repository status, settings and running operations to the existing ker
    workspace listing, then sends a snapshot under a ticket carrying the boot and subscription IDs.
 2. The client checks both versions, applies the snapshot on the GPUI context, then enables calls.
    Snapshots install the scoped route and preserve existing repo entities for retained paths.
+   Chat upserts and removals are keyed by scoped host IDs. Each chat reuses retained session
+   entries by their IDs and keeps the feed order.
 3. The host batches changes per frame and waits for each state frame's acknowledgment. Dirtiness
    accumulates as one signal. A reader that falls behind receives a fresh snapshot after it acks.
    The same feed sends coalesced resource invalidations even if projected values stay equal.
@@ -43,6 +45,9 @@ sessions, repository status, settings and running operations to the existing ker
 - Each subscription stores one unacknowledged frame and one pending state-change signal.
   Pending invalidations are deduplicated by kind and watched path. Calls have independent pipes for
   ordered rows and final results.
+- Chat snapshots carry display data, including full permission requests and queued attachment
+  names. Client sessions are passive and hold no backend handles, timers, watchers or replies.
+  Chat snapshots and updates share the call layer's 32 MiB frame limit.
 - Host op IDs belong to a workspace and a boot. Cancellation checks the ticket and the host's
   current operation list. The status bar displays the selected host workspace's progress and sends
   cancellation with the scope and boot ID captured from the row.
@@ -55,3 +60,5 @@ sessions, repository status, settings and running operations to the existing ker
 frames, status removal, boot changes, silent links, version mismatch and a stalled reader.
 `crates/kernel/src/calls.rs` drops a write acknowledgment, reconnects, then cancels the original
 host operation once.
+`crates/kernel/src/session/tests.rs` uses a headless host and `fake_claude` to compare
+scoped chat feeds, including a resumed chain and the full permission payload.

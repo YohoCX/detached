@@ -317,6 +317,12 @@ impl ChatList {
     /// Holds the past conversations of the checkouts in scope.
     fn watch(&mut self, cx: &mut Context<Self>) {
         let w = Workspace::get(cx);
+        if !w.scope().id().is_local() {
+            self.past.clear();
+            self.deleting = None;
+            cx.notify();
+            return;
+        }
         let (workspace, session) = (w.id().map(String::from), w.session_id().to_string());
         let room = workspace
             .as_deref()
@@ -414,12 +420,18 @@ impl ChatList {
 
     /// The conversation a row stands for, its folder and its provider.
     fn conversation(&self, key: &Key, cx: &App) -> Option<(String, String, &'static Provider)> {
+        if !Workspace::get(cx).scope().id().is_local() {
+            return None;
+        }
         match key {
             Key::Open(repo, n, owner) => {
-                let s = super::find(repo, *n, cx)?.read(cx);
-                if &s.owner != owner {
-                    return None;
-                }
+                let chat = match owner {
+                    Some((ws, workset)) => kernel::chat::find(
+                        &kernel::calls::ScopeId::local(ws.clone()), workset, repo, *n, cx,
+                    ),
+                    None => super::find(repo, *n, cx),
+                }?;
+                let s = chat.read(cx);
                 let id = s.conversation(cx)?.to_string();
                 Some((repo.clone(), id, s.provider))
             }
@@ -842,7 +854,9 @@ impl ChatList {
                 if self.deleting.as_ref() == Some(&key) {
                     return self.confirm(i, key, title, ground, cx);
                 }
-                let end = self.button(("chats.open.end", i), Icon::Close, "End chat", &key, cx);
+                let end = Workspace::get(cx).scope().id().is_local().then(|| {
+                    self.button(("chats.open.end", i), Icon::Close, "End chat", &key, cx)
+                });
                 let ink = match state {
                     State::Working => t.accent,
                     State::Waiting => t.warning,
@@ -868,7 +882,7 @@ impl ChatList {
                     ("chats.open.title", i),
                     title,
                     meta,
-                    side(*at, vec![end], ground),
+                    side(*at, end.into_iter().collect(), ground),
                     cx,
                 )
             }
@@ -957,6 +971,9 @@ impl ChatList {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !Workspace::get(cx).scope().id().is_local() {
+            return;
+        }
         let this = cx.weak_entity();
         let act = |f: fn(&mut Self, &Key, &mut Window, &mut Context<Self>)| {
             let (this, key) = (this.clone(), key.clone());
