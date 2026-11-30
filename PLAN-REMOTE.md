@@ -4,12 +4,17 @@ Detached stays on at home on a Linux machine, one process without a window; the 
 office, later from a phone. The agents, the repos and the logins never leave the home machine; every other device
 is a client to it.
 
-**Status (2026-11-27): rewritten for the one-process host and iroh; nothing implemented; spikes A and B pending.**
+**Status (2026-11-30): full access and equal clients decided, relay choice and `detached-server` decided; the
+rulings below predate them and get rewritten once the R1 scope is settled; nothing implemented; spikes A and B
+pending.**
 
 Decisions: [2026-11-23-remote](docs/decisions/2026-11-23-remote.md) (equal owner, whole chats first, access changes
 at home only), [2026-11-27-remote-transport](docs/decisions/2026-11-27-remote-transport.md) (one process, iroh,
 pairing), [2026-11-27-release-0.8.0](docs/decisions/2026-11-27-release-0.8.0.md) (R1 ships in 0.8.0),
-[2026-11-27-missions](docs/decisions/2026-11-27-missions.md) (the session chat). Release plan:
+[2026-11-27-missions](docs/decisions/2026-11-27-missions.md) (the session chat). Superseding in part: [2026-11-30-remote-full-access](docs/decisions/2026-11-30-remote-full-access.md)
+(everything remote, the host's terminal over the link, every client equal, one layer),
+[2026-11-30-remote-relay](docs/decisions/2026-11-30-remote-relay.md) (no central service, relay of the user's
+choosing, `detached-server`). Release plan:
 [PLAN-0.8.0.md](PLAN-0.8.0.md), phase 5.
 
 ## Rulings
