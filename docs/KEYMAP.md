@@ -23,7 +23,8 @@ parse unbinds the action. M3 rows keep their chords free until their actions exi
 | `panel.projectTab` | Project app | — | 0.7.1 | V2 |
 | `panel.events` | Events app | — | 0.7.1 | F |
 | `panel.repositories` | Repositories app | — | 0.7.1 | V1 |
-| `session.new` | New Session… | Cmd+N | Sessions | F |
+| `mission.new` | New mission | Cmd+N | 0.8.0 | M1 |
+| `session.new` | New Session… | — | Sessions | F |
 | `session.adopt` | Adopt Worktrees… | — | Sessions | F |
 | `session.addRepo` | Add Repository… | — | Sessions | F |
 | `session.archiveCurrent` | Archive Session… | — | Sessions | F |

@@ -9,6 +9,7 @@ use detached_core::processes::{self, Definition};
 use detached_core::sessions;
 use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext, px, size};
 use kernel::activity::Level;
+use kernel::doc::Doc;
 
 fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
     cx.find(id).and_then(|e| e.label().map(String::from))
@@ -110,6 +111,60 @@ fn overview_renders_the_three_zone_frame_title_bar_and_left_and_right_rails(
     assert!(app.find("settings").is_some_and(|e| e.visible()));
     app.press("escape");
     assert!(app.find("settings").is_none());
+}
+
+#[gpui_kit::test]
+fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click("title.newMission");
+    wait_until(app, |app| app.find("chat.composer").is_some());
+    let (id, doc) = app.workspace(|w, _| {
+        assert!(w.session_tab_only());
+        assert!(w.session_repos().is_empty());
+        assert!(matches!(w.shown(), Some(Doc::Chat { n: 0, .. })));
+        (w.session_id().to_owned(), w.shown().cloned())
+    });
+    assert_eq!(label(app, "doc.chat").as_deref(), Some("New mission"));
+    assert_eq!(
+        label(app, "tabs.noRepos").as_deref(),
+        Some("No repos attached")
+    );
+    assert!(app.find("doc.session-overview").is_none());
+    assert!(app.find("sessions.provision").is_none());
+
+    app.click("rail.overview");
+    let row = SharedString::from(format!("sessions.row.{id}"));
+    assert!(app.find(row).is_none());
+    assert!(app.find("overview.ready").is_none());
+    assert!(app.find("overview.working").is_none());
+    app.click("sessions.row.main");
+    assert!(app.workspace(|w, _| w.session_id() == sessions::MAIN));
+    app.press("secondary-k");
+    app.input("New mission");
+    let chat_row = |app: &mut VisualTestContext| {
+        (0usize..4).find(|&i| {
+            app.find(("palette.row", i))
+                .is_some_and(|r| r.label() == Some("New mission") && r.description() == Some("Tab"))
+        })
+    };
+    wait_until(app, |app| chat_row(app).is_some());
+    let index = chat_row(app).unwrap();
+    app.click(("palette.row", index));
+    wait_until(app, |app| app.find("chat.composer").is_some());
+    assert!(app.workspace(|w, _| w.session_id() == id && w.shown() == doc.as_ref()));
+
+    app.click("rail.overview");
+    app.click("overview.newMission");
+    wait_until(app, |app| {
+        app.workspace(|w, _| w.session_tab_only() && w.session_id() != id)
+            && app.find("chat.composer").is_some()
+    });
+    app.press("secondary-w");
+    wait_until(app, |app| app.workspace(|w, _| w.session_id() == sessions::MAIN));
 }
 
 #[gpui_kit::test]

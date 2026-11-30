@@ -135,6 +135,10 @@ impl Workspace {
         self.to.clone().or(self.id.clone())
     }
 
+    pub fn switching(&self) -> bool {
+        self.to.is_some()
+    }
+
     /// Makes workspace `id` current once its repos are listed; that listing emits `Switched`.
     pub fn switch(&mut self, id: String, cx: &mut Context<Self>) {
         if self.wanted().as_deref() != Some(&id) {
@@ -163,6 +167,12 @@ impl Workspace {
 
     pub fn session_id(&self) -> &str {
         &self.session
+    }
+
+    pub fn session_tab_only(&self) -> bool {
+        self.sessions
+            .iter()
+            .any(|s| s.id == self.session && s.tab_only())
     }
 
     pub fn session_name(&self) -> &str {
@@ -664,6 +674,40 @@ mod tests {
     fn rescan(cx: &mut TestAppContext) {
         cx.update(crate::invalidate::rescan);
         wait_until(cx, |cx| !crate::invalidate::rescanning(cx));
+    }
+
+    #[gpui::test]
+    fn an_empty_mission_is_selectable_and_survives_a_rescan(cx: &mut TestAppContext) {
+        use detached_core::sessions;
+
+        let (_dir, a, _) = boot(cx);
+        let (core, ws) = cx.read(|cx| {
+            let w = Workspace::get(cx);
+            assert_eq!(w.session_current(), Some(a.as_str()));
+            (crate::core(cx).clone(), w.id().unwrap().to_owned())
+        });
+        let (_, set) = sessions::new_mission(&core, Some(&ws)).unwrap();
+        let id = set.id.clone();
+        let cwd = sessions::chat_root(&core, &ws, &id).unwrap().join("chat");
+        let doc = Doc::Chat {
+            repo: cwd.to_string_lossy().into_owned(),
+            n: 0,
+        };
+        cx.update(|cx| {
+            Workspace::global(cx).update(cx, |w, cx| {
+                w.session_saved(&ws, set, false, cx);
+                w.show_in_session(ws, id.clone(), doc.clone(), cx);
+            });
+        });
+        rescan(cx);
+        cx.read(|cx| {
+            let w = Workspace::get(cx);
+            assert_eq!(w.session_id(), id);
+            assert!(w.session_tab_only());
+            assert!(w.session_repos().is_empty());
+            assert_eq!(w.session_current(), None);
+            assert_eq!(w.shown(), Some(&doc));
+        });
     }
 
     #[gpui::test]

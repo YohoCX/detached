@@ -22,10 +22,11 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_doc(cx, "past-chat", archive::ArchiveDocs);
     [
         (
-            "session.new",
-            "New Session…",
-            provision::new as fn(&mut Window, &mut App),
+            "mission.new",
+            "New mission",
+            crate::chat::new_mission as fn(&mut Window, &mut App),
         ),
+        ("session.new", "New Session…", provision::new),
         ("session.adopt", "Adopt Worktrees…", sheet::adopt),
         ("session.addRepo", "Add Repository…", provision::add),
         (
@@ -53,7 +54,7 @@ fn step(by: isize, window: &mut Window, cx: &mut App) {
         .chain(
             w.sessions()
                 .iter()
-                .filter(|s| s.visible())
+                .filter(|s| s.listed())
                 .map(|s| s.id.as_str()),
         )
         .collect();
@@ -95,9 +96,12 @@ pub(crate) fn shared_branch(set: &Workset) -> Option<&str> {
 pub(crate) fn more(window: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
     let w = Workspace::get(cx);
     let main = w.session_id() == MAIN;
-    let mut menu = ui::DrawnMenu::default().item("Overview", |w, cx| {
-        dock::open_doc(Doc::SessionOverview, true, w, cx)
-    });
+    let mut menu = ui::DrawnMenu::default();
+    if !w.session_tab_only() {
+        menu = menu.item("Overview", |w, cx| {
+            dock::open_doc(Doc::SessionOverview, true, w, cx)
+        });
+    }
     if main {
         menu = menu.item("Add a folder…", |_, cx| crate::repos::add_folders(cx));
     } else {

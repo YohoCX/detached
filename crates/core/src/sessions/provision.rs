@@ -109,7 +109,7 @@ fn plan_assembly(
         if let Some(i) = old {
             set.members[i] = member;
         } else {
-            set.members.push(member);
+            set.add_member(member);
         }
         worktrees.push(ProposedWorktree {
             request,
@@ -282,6 +282,32 @@ fn save(path: &Path, set: &Workset) -> Result<()> {
     crate::store::atomic(path, &serde_json::to_vec_pretty(set)?)
 }
 
+pub fn new_mission(core: &AppState, workspace: Option<&str>) -> Result<(String, Workset)> {
+    let _guard = lock(core)?;
+    let ws = if let Some(ws) = workspace {
+        ws.to_owned()
+    } else {
+        let saved = core.saved_workspaces()?;
+        if let Some(ws) = saved.iter().find(|ws| ws.active).or(saved.first()) {
+            ws.id.clone()
+        } else {
+            core.save_workspace("Default".into(), None)?
+        }
+    };
+    let set = Workset {
+        id: crate::backend::random()[..16].into(),
+        name: "New mission".into(),
+        members: vec![],
+        branch: None,
+        archived: None,
+        draft: false,
+        awaiting_repos: true,
+        created: crate::os::now(),
+    };
+    save_new(core, &ws, &set)?;
+    Ok((ws, set))
+}
+
 pub fn begin(
     core: &AppState,
     ws: &str,
@@ -301,20 +327,25 @@ pub fn begin(
         branch: Some(branch.into()),
         archived: None,
         draft: true,
+        awaiting_repos: false,
         created: crate::os::now(),
     };
     for request in requests {
         let member = pending(core, ws, &set, request, None)?;
-        set.members.push(member);
+        set.add_member(member);
     }
+    save_new(core, ws, &set)?;
+    Ok(set)
+}
+
+fn save_new(core: &AppState, ws: &str, set: &Workset) -> Result<()> {
     let path = path(core, ws, &set.id)?;
     let dir = path
         .parent()
         .ok_or_else(|| Error::Other("Invalid session path".into()))?;
     fs::create_dir_all(dir.parent().unwrap_or(dir))?;
     fs::create_dir(dir)?;
-    save(&path, &set)?;
-    Ok(set)
+    save(&path, set)
 }
 
 pub fn discard_draft(core: &AppState, ws: &str, id: &str) -> Result<bool> {
@@ -391,7 +422,7 @@ pub fn begin_add(core: &AppState, ws: &str, id: &str, request: &Request) -> Resu
     let mut set = load(&path)?;
     active(&set)?;
     let member = pending(core, ws, &set, request, None)?;
-    set.members.push(member);
+    set.add_member(member);
     save(&path, &set)?;
     Ok(set)
 }
@@ -414,7 +445,7 @@ pub fn add_existing(core: &AppState, ws: &str, id: &str, worktree: &str) -> Resu
             "This repository is already in the session".into(),
         ));
     }
-    set.members.push(row.into_member(core)?);
+    set.add_member(row.into_member(core)?);
     save(&path, &set)?;
     Ok(set)
 }

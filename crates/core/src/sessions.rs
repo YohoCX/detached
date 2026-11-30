@@ -35,6 +35,8 @@ pub struct Workset {
     pub archived: Option<i64>,
     #[serde(default)]
     pub draft: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    awaiting_repos: bool,
     created: i64,
 }
 
@@ -144,6 +146,19 @@ fn holds_claim(core: &AppState, member: &Member) -> bool {
 impl Workset {
     pub fn visible(&self) -> bool {
         self.archived.is_none() && !self.draft
+    }
+
+    pub fn listed(&self) -> bool {
+        self.visible() && !self.tab_only()
+    }
+
+    pub fn tab_only(&self) -> bool {
+        self.awaiting_repos
+    }
+
+    fn add_member(&mut self, member: Member) {
+        self.members.push(member);
+        self.awaiting_repos = false;
     }
 
     pub fn default_branch(&self) -> Option<&str> {
@@ -718,6 +733,7 @@ pub fn adopt(core: &AppState, workspace: &str, label: &str, paths: &[String]) ->
         branch: None,
         archived: None,
         draft: false,
+        awaiting_repos: false,
         created: crate::council::record::now(),
     };
     let parent = root(core).join(workspace).join("sessions");

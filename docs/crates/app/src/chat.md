@@ -15,6 +15,12 @@ their lifetime, and the terminal can take over a Claude or Codex conversation.
 
 ## Flow
 
+New mission on the title bar, Overview, or Cmd+N saves a new empty session and opens its first
+chat tab (`crates/app/src/chat/mod.rs:212`). The tab owns the conversation and its scratch path.
+The session appears in the Sessions rail and Overview when it has a repository. Until then,
+Cmd+K can return to its open chat tab after a session switch. Closing its last tab returns to
+Main checkouts.
+
 1. Restart opens a new agent with the chat's folder, settings and existing conversation ID.
    The feed retains the earlier turns.
 2. An idle chat off screen for 30 minutes closes its agent. A queued turn, an unanswered ask
@@ -42,3 +48,6 @@ their lifetime, and the terminal can take over a Claude or Codex conversation.
 ordering. `crates/app/tests/chat.rs` covers Restart, reopening a hibernated tab, and bringing
 terminal transcript additions back into chat. `crates/app/tests/session_room.rs` covers the room's
 first prompt creating a session chat.
+`crates/app/tests/shell_overview.rs` checks opening and switching back to an empty mission's
+chat tab. The assembly test in `crates/app/tests/chat.rs` checks that adding the first repository
+opens up the session Overview while keeping the same chat selected.

@@ -35,7 +35,7 @@ fn the_palette_opens_chats_without_an_agent_provider(cx: &mut TestAppContext) {
             .unwrap();
     });
     assert!(cx.update(|_, cx| chat::providers(cx).is_empty()));
-    cx.press("secondary-n");
+    new_session_form(cx);
     assert!(cx.find("sessions.provisional").unwrap().visible());
     assert!(cx.find("tab.chats").is_none());
     cx.press("secondary-shift-a");
@@ -498,7 +498,7 @@ fn session_rows_show_open_chats_and_their_highest_priority_state(cx: &mut TestAp
 
     cx.click(row(1));
     assert_eq!(cx.find(row(1)).unwrap().selected(), Some(true));
-    cx.press("secondary-n");
+    new_session_form(cx);
     assert!(cx.find("sessions.provisional").unwrap().visible());
     assert_eq!(cx.find(row(1)).unwrap().selected(), Some(false));
     cx.click(row(0));
@@ -531,7 +531,7 @@ fn chats_dismiss_the_finished_new_session_page(cx: &mut TestAppContext) {
     cx.update(|_, cx| chat::new_chat(repo, cx));
     cx.press("secondary-2");
     for name in ["From Chats action", "From sidebar"] {
-        cx.press("secondary-n");
+        new_session_form(cx);
         cx.input(name);
         cx.click(("sessions.repository", 0usize));
         wait_until(cx, |cx| {

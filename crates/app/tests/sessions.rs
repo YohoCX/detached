@@ -412,7 +412,7 @@ fn adopts_one_worktree_per_repo_and_keeps_the_name_editable(cx: &mut TestAppCont
             ],
         );
     });
-    cx.press("secondary-n");
+    new_session_form(cx);
     cx.click("sessions.mode.adopt");
     wait_until(cx, |cx| cx.find(("sessions.candidate", 1usize)).is_some());
     cx.input("Release");
@@ -464,7 +464,7 @@ fn the_draft_stays_intact_when_leaving_the_worktree_picker(cx: &mut TestAppConte
         }
     });
     app.click(SharedString::from(format!("sessions.row.{original}")));
-    app.press("secondary-n");
+    new_session_form(app);
     app.update(|w, cx| {
         w.resize(size(px(900.), px(600.)));
         w.bounds_changed(cx);
@@ -530,7 +530,7 @@ fn the_draft_stays_intact_when_leaving_the_worktree_picker(cx: &mut TestAppConte
             Some(true)
         );
     }
-    app.press("secondary-n");
+    new_session_form(app);
     assert_eq!(
         value(app, "sessions.new.name".into()).as_deref(),
         Some("feature/app-maintenance")
@@ -599,7 +599,7 @@ fn empty_and_invalid_branches_cannot_create_a_session(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
     });
-    app.press("secondary-n");
+    new_session_form(app);
     app.click(("sessions.repository", 0usize));
     assert!(app.find(("sessions.refusal", 0usize)).is_none());
     assert_eq!(
@@ -643,7 +643,7 @@ fn the_base_picker_keeps_the_remote_ref_when_a_tag_has_the_same_name(cx: &mut Te
         sb.commit(&repo, "main", "main\n", "main moves");
         sb.git(&repo, &["tag", "origin/release"]);
     });
-    app.press("secondary-n");
+    new_session_form(app);
     app.update(|w, cx| w.within("sessions.new.name").click("input-state", cx));
     app.input("Renewal");
     app.click(("sessions.repository", 0usize));
@@ -913,7 +913,7 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
         repo(sb, "web");
     });
     let ws = workspace(&app.sb);
-    app.press("secondary-n");
+    new_session_form(&mut app);
     assert!(app.find("sessions.provision").is_some());
     assert_eq!(
         app.find("sessions.row.main").unwrap().selected(),
@@ -1431,7 +1431,7 @@ fn failed_creation_restores_the_editable_form_without_claiming_a_session(cx: &mu
     let mut app = open_app_with(cx, |sb| {
         repo(sb, "api");
     });
-    app.press("secondary-n");
+    new_session_form(&mut app);
     app.input("Blocked");
     app.click(("sessions.repository", 0usize));
     wait_until(&mut app, |cx| {

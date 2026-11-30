@@ -4,7 +4,7 @@ The new design, missions (the chat as conductor, the plan loop) and remote R1, o
 tech debt and backlog row done or dropped.
 
 **Status (2026-11-30): phase 0 done but spikes A and B (the owner's machines). Phases 1 and 2 done and merged
-to main (design approved 2026-11-27); phase 3 running; phases 4–6 not started.**
+to main (design approved 2026-11-27); phase 3 running (M1 done); phases 4–6 not started.**
 
 Decisions: [release](docs/decisions/2026-11-27-release-0.8.0.md), [missions](docs/decisions/2026-11-27-missions.md),
 [remote transport](docs/decisions/2026-11-27-remote-transport.md), [Codex app-server](docs/decisions/2026-11-27-codex-app-server.md), [design](docs/decisions/2026-11-27-design-stillness.md), [Windows paused](docs/decisions/2026-11-30-windows-paused.md). Remote details: [PLAN-REMOTE.md](PLAN-REMOTE.md).

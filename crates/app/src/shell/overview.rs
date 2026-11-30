@@ -219,7 +219,7 @@ pub(super) fn render(
                             ui::primary_button("overview.newMission", "New mission", cx)
                                 .test_support()
                                 .h(segment::HEIGHT)
-                                .on_click(|_, w, cx| actions::dispatch(w, cx, "session.new")),
+                                .on_click(|_, w, cx| actions::dispatch(w, cx, "mission.new")),
                         ),
                 )
         });

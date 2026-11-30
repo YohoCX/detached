@@ -434,15 +434,8 @@ fn build_area(key: String, window: &mut Window, cx: &mut App) -> Entity<DockArea
             dock.bottom_dock = None;
             let _ = area.load(dock, window, cx);
         }
-        let shown = active(&area);
-        if !docs(&area)
-            .iter()
-            .any(|(_, t)| t.read(cx).doc == Doc::SessionOverview)
-        {
-            panes::initialize(&mut area, window, cx);
-            if let Some(id) = shown.first() {
-                area.select_panel(*id, window, cx);
-            }
+        if needs_overview(&area, cx) {
+            initialize_overview(&mut area, window, cx);
         }
         area
     });
@@ -470,6 +463,29 @@ fn build_area(key: String, window: &mut Window, cx: &mut App) -> Entity<DockArea
     })
     .detach();
     area
+}
+
+fn needs_overview(area: &DockArea, cx: &App) -> bool {
+    !Workspace::get(cx).session_tab_only()
+        && !docs(area)
+            .iter()
+            .any(|(_, t)| t.read(cx).doc == Doc::SessionOverview)
+}
+
+fn initialize_overview(area: &mut DockArea, window: &mut Window, cx: &mut Context<DockArea>) {
+    let shown = active(area);
+    panes::initialize(area, window, cx);
+    if let Some(id) = shown.first() {
+        area.select_panel(*id, window, cx);
+    }
+}
+
+pub(crate) fn ensure_overview(window: &mut Window, cx: &mut App) {
+    if let Some(area) = current_area(cx)
+        && needs_overview(area.read(cx), cx)
+    {
+        area.update(cx, |a, cx| initialize_overview(a, window, cx));
+    }
 }
 
 fn with(cx: &mut App, f: impl FnOnce(&mut DockArea, &mut Context<DockArea>)) {

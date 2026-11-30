@@ -39,6 +39,7 @@ enum Item {
     Session(String, String),
     Archived(String, String),
     Tab(String, gpui_kit::base::dock::PanelId),
+    Chat(String, String, u32),
     Waiting(String, Entry),
     Checkout {
         name: String,
@@ -57,6 +58,7 @@ impl Item {
             Item::Session(_, title)
             | Item::Archived(_, title)
             | Item::Tab(title, _)
+            | Item::Chat(title, ..)
             | Item::Waiting(title, _) => title,
         }
     }
@@ -409,7 +411,7 @@ impl Palette {
                 items.extend(
                     w.sessions()
                         .iter()
-                        .filter(|s| s.visible())
+                        .filter(|s| s.listed())
                         .map(|s| Item::Session(s.id.clone(), s.name.clone())),
                 );
                 items.extend(
@@ -417,6 +419,16 @@ impl Palette {
                         .into_iter()
                         .map(|(id, title)| Item::Tab(title, id)),
                 );
+                if let Some(ws) = w.id() {
+                    for set in w.sessions().iter().filter(|s| {
+                        s.visible() && s.tab_only() && s.id != w.session_id()
+                    }) {
+                        for (repo, n) in crate::dock::session_chats(ws, &set.id, cx) {
+                            let title = crate::chat::tab_title(&repo, n, cx);
+                            items.push(Item::Chat(title.to_string(), repo, n));
+                        }
+                    }
+                }
                 items.extend(
                     w.sessions()
                         .iter()
@@ -424,13 +436,17 @@ impl Palette {
                         .map(|s| Item::Archived(s.id.clone(), s.name.clone())),
                 );
                 items.extend(
-                    ["session.new", "session.addRepo", "session.archive"]
-                        .into_iter()
-                        .filter(|id| {
-                            *id != "session.addRepo"
-                                || w.session_id() != detached_core::sessions::MAIN
-                        })
-                        .filter_map(|id| actions::find(id).map(|a| Item::Action(*a, true))),
+                    [
+                        "mission.new",
+                        "session.new",
+                        "session.addRepo",
+                        "session.archive",
+                    ]
+                    .into_iter()
+                    .filter(|id| {
+                        *id != "session.addRepo" || w.session_id() != detached_core::sessions::MAIN
+                    })
+                    .filter_map(|id| actions::find(id).map(|a| Item::Action(*a, true))),
                 );
                 rows.extend(hits(&items, &query));
                 rows
@@ -501,6 +517,7 @@ impl Palette {
                 }
             }
             Item::Tab(_, id) => crate::dock::select_tab(id, window, cx),
+            Item::Chat(_, repo, n) => crate::chat::foreground(repo, n, cx),
             Item::Waiting(_, entry) => crate::waiting::open(&entry, cx),
             Item::Branch { target, .. } => {
                 if let Some(repo) = Workspace::get(cx).session_current().map(String::from) {
@@ -523,7 +540,7 @@ impl Palette {
             Item::Checkout { path, .. } => (path.clone(), false),
             Item::Session(..) => ("Session".to_string(), false),
             Item::Archived(..) => ("Archived · Resume".to_string(), false),
-            Item::Tab(..) => ("Tab".to_string(), false),
+            Item::Tab(..) | Item::Chat(..) => ("Tab".to_string(), false),
             Item::Waiting(..) => ("Needs you".to_string(), false),
             Item::Action(a, on) => (keymap::chord_for(a.id, cx), !on),
         };
@@ -593,7 +610,11 @@ impl Palette {
                     )
                     .child(small.child(detail))
             }
-            Item::Branch { .. } | Item::Session(..) | Item::Archived(..) | Item::Tab(..) => base
+            Item::Branch { .. }
+            | Item::Session(..)
+            | Item::Archived(..)
+            | Item::Tab(..)
+            | Item::Chat(..) => base
                 .child(icon(Icon::Branch))
                 .child(name(&label, &row.indices).flex_1().min_w_0().truncate())
                 .child(small.child(detail)),

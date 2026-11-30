@@ -150,7 +150,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                     .child(name),
             )
         })
-        .children(w.sessions().iter().filter(|s| s.visible()).map(|set| {
+        .children(w.sessions().iter().filter(|s| s.listed()).map(|set| {
             session_row(
                 Some(set),
                 d.view,

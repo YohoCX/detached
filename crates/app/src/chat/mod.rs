@@ -27,6 +27,7 @@ use detached_core::adapters::{CLAUDE, Config, PROVIDERS, Provider};
 use detached_core::backend::StopReason;
 use detached_core::sessions::{self, MAIN, Workset};
 use kernel::activity::Activity;
+use kernel::blocking;
 use kernel::doc::Doc;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
@@ -36,6 +37,10 @@ use kernel::workspace::Workspace;
 struct Chats(BTreeMap<(String, u32), Entity<Chat>>);
 
 impl Global for Chats {}
+
+struct CreatingMission;
+
+impl Global for CreatingMission {}
 
 /// Whether a turn that ended so went to its end.
 pub fn done(stop: Option<StopReason>) -> bool {
@@ -160,12 +165,15 @@ fn owned_here(chat: &Chat, cx: &App) -> bool {
 pub(crate) fn foreground(repo: String, n: u32, cx: &mut App) {
     let owner = match find(&repo, n, cx) {
         Some(chat) => chat.read(cx).owner.clone(),
-        None => {
-            let Some(tab) = tabs(cx).into_iter().find(|t| t.repo == repo && t.n == n) else {
-                return;
-            };
-            tab.owner
-        }
+        None => match sessions::chat_owner(kernel::core(cx), &repo) {
+            Some((ws, id)) => Some((ws.into(), id.into())),
+            None => {
+                let Some(tab) = tabs(cx).into_iter().find(|t| t.repo == repo && t.n == n) else {
+                    return;
+                };
+                tab.owner
+            }
+        },
     };
     show_owned(owner, Doc::Chat { repo, n }, cx);
 }
@@ -199,6 +207,47 @@ fn can_open_here(repo: &str, cx: &mut App) -> bool {
         )
     });
     false
+}
+
+pub(crate) fn new_mission(_: &mut Window, cx: &mut App) {
+    if cx.has_global::<CreatingMission>()
+        || Workspace::get(cx).switching()
+        || !can_start(cx)
+        || !crate::sessions::provision::dismiss_new(cx)
+    {
+        return;
+    }
+    let ws = Workspace::get(cx).id().map(str::to_owned);
+    let core = kernel::core(cx).clone();
+    cx.set_global(CreatingMission);
+    let created = blocking::run(cx, move || sessions::new_mission(&core, ws.as_deref()));
+    cx.spawn(async move |cx| {
+        let created = created.await;
+        cx.update(|cx| {
+            cx.remove_global::<CreatingMission>();
+            let (ws, set) = match created {
+                Ok(created) => created,
+                Err(error) => {
+                    Activity::global(cx).update(cx, |a, cx| a.say(error.to_string(), true, cx));
+                    return;
+                }
+            };
+            let id = set.id.clone();
+            let Some(root) = sessions::chat_root(kernel::core(cx), &ws, &id) else {
+                return;
+            };
+            let doc = Doc::Chat {
+                repo: session_chat_path(&root),
+                n: 0,
+            };
+            Workspace::global(cx).update(cx, |w, cx| {
+                w.switch(ws.clone(), cx);
+                w.session_saved(&ws, set, false, cx);
+                w.show_in_session(ws, id, doc, cx);
+            });
+        });
+    })
+    .detach();
 }
 
 pub(crate) fn new_session_chat(cx: &mut App) {
@@ -504,7 +553,11 @@ fn tabs_in(only_session: Option<&str>, cx: &App) -> Vec<Tab> {
         return vec![];
     };
     let mut tabs = Vec::new();
-    for set in std::iter::once(None).chain(w.sessions().iter().filter(|s| s.visible()).map(Some)) {
+    let sets = w
+        .sessions()
+        .iter()
+        .filter(|s| s.listed() || (only_session == Some(s.id.as_str()) && s.visible()));
+    for set in std::iter::once(None).chain(sets.map(Some)) {
         let session = set.map_or(MAIN, |s| s.id.as_str());
         if only_session.is_some_and(|id| id != session) {
             continue;
@@ -537,12 +590,14 @@ fn place_in(repo: &str, set: Option<&Workset>, cx: &App) -> String {
 
 fn session_place(repo: &str, cx: &App) -> Option<String> {
     let (ws, id) = sessions::chat_owner(kernel::core(cx), repo)?;
+    Some(session_workset(ws, id, cx).map_or_else(|| "Session".into(), |s| s.name.clone()))
+}
+
+fn session_workset<'a>(ws: &str, id: &str, cx: &'a App) -> Option<&'a Workset> {
     let w = Workspace::get(cx);
-    let set = w
-        .sessions()
+    w.sessions()
         .iter()
-        .find(|s| w.id() == Some(ws) && s.id == id);
-    Some(set.map_or_else(|| "Session".into(), |s| s.name.clone()))
+        .find(|s| w.id() == Some(ws) && s.id == id)
 }
 
 fn repo_label(repo: &str, path: &str, cx: &App) -> String {
@@ -621,7 +676,21 @@ pub(crate) fn state_icon(state: State, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// A chat's tab.
+pub(crate) fn tab_title(repo: &str, n: u32, cx: &App) -> SharedString {
+    let chat = find(repo, n, cx);
+    if let Some(topic) = chat.as_ref().and_then(|s| s.read(cx).topic(cx)) {
+        return first_line(topic).into();
+    }
+    if sessions::chat_owner(kernel::core(cx), repo)
+        .and_then(|(ws, id)| session_workset(ws, id, cx))
+        .is_some_and(Workset::tab_only)
+    {
+        "New mission".into()
+    } else {
+        "New chat".into()
+    }
+}
+
 struct ChatDocs;
 
 impl DocKind for ChatDocs {
@@ -648,9 +717,7 @@ impl DocKind for ChatDocs {
         let Doc::Chat { repo, n } = doc else {
             unreachable!()
         };
-        let chat = find(repo, *n, cx);
-        let topic = chat.as_ref().and_then(|s| s.read(cx).topic(cx));
-        topic.map_or("New chat".into(), |t| first_line(t).into())
+        tab_title(repo, *n, cx)
     }
 
     fn tip(&self, doc: &Doc, cx: &App) -> Option<SharedString> {

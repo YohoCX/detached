@@ -15,6 +15,25 @@ fn setup() -> (Sandbox, String, PathBuf, String) {
 }
 
 #[test]
+fn a_mission_starts_live_with_a_chat_and_no_repositories() {
+    let sb = Sandbox::new();
+    assert!(new_mission(&sb.state, Some("unknown")).is_err());
+    let (ws, first) = new_mission(&sb.state, None).unwrap();
+    let (same_ws, second) = new_mission(&sb.state, None).unwrap();
+    assert_eq!(ws, same_ws);
+    assert_ne!(first.id, second.id);
+    let saved = list(&sb.state, &ws).unwrap().sets;
+    assert!(saved.contains(&first) && saved.contains(&second));
+    assert!(saved.iter().all(|s| s.visible() && !s.listed()));
+    for set in &saved {
+        assert!(chat_repos(&sb.state, &ws, &set.id).unwrap().is_empty());
+        let cwd = chat_root(&sb.state, &ws, &set.id).unwrap().join("chat");
+        prepare_chat(&sb.state, cwd.to_str().unwrap()).unwrap();
+        assert!(cwd.is_dir());
+    }
+}
+
+#[test]
 fn a_chat_folder_stays_with_its_session_and_is_kept_on_reopen() {
     let (sb, ws, _, path) = setup();
     let set = adopt(&sb.state, &ws, "Renewal", &[path]).unwrap();
@@ -82,19 +101,12 @@ fn assembly_previews_without_writes_and_keeps_ready_worktrees_on_cancel() {
         branch: branch.map(str::to_string),
         base: Some("HEAD".into()),
     };
-    let set = Workset {
-        id: "mission".into(),
-        name: "Mission".into(),
-        members: vec![],
-        branch: None,
-        archived: None,
-        draft: false,
-        created: 0,
-    };
-    let dir = root(&sb.state).join(&ws).join("sessions").join(&set.id);
-    fs::create_dir_all(&dir).unwrap();
-    let file = dir.join(MANIFEST);
-    crate::store::atomic(&file, &serde_json::to_vec(&set).unwrap()).unwrap();
+    let (_, set) = new_mission(&sb.state, Some(&ws)).unwrap();
+    let file = root(&sb.state)
+        .join(&ws)
+        .join("sessions")
+        .join(&set.id)
+        .join(MANIFEST);
     let mut act = AssembleAct {
         branch: Some("mission/topic".into()),
         repos: vec![row(&repo, None), row(&web, Some("mission/web"))],
@@ -134,6 +146,7 @@ fn assembly_previews_without_writes_and_keeps_ready_worktrees_on_cancel() {
         }
     })
     .unwrap();
+    assert!(partial.listed());
     assert_eq!(partial.members[0].stage, Stage::Ready);
     assert_eq!(partial.members[1].stage, Stage::Pending);
     assert!(Path::new(&partial.members[0].path).is_dir());
@@ -188,7 +201,8 @@ fn an_adopted_member_keeps_its_base_after_origin_moves() {
     assert_eq!(cmp.merge_base, original);
     assert_eq!((cmp.ahead, cmp.behind), (1, 0));
 
-    drop_member(&sb.state, &ws, &set.id, &set.members[0].repo).unwrap();
+    let empty = drop_member(&sb.state, &ws, &set.id, &set.members[0].repo).unwrap();
+    assert!(empty.listed());
     let added = add_existing(&sb.state, &ws, &set.id, &path).unwrap();
     let base = crate::api::compare_session_base(&sb.state, &added.members[0]).unwrap();
     assert_eq!(base.reference, "origin/HEAD");

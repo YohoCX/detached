@@ -999,6 +999,17 @@ pub(super) fn confirm_close(
                 }
             }
         });
+        if super::current_area(cx).as_ref() == Some(&area)
+            && Workspace::get(cx).session_tab_only()
+            && area
+                .read(cx)
+                .layout(DockPlacement::Center)
+                .is_none_or(|tree| tree.panels().next().is_none())
+        {
+            Workspace::global(cx).update(cx, |w, cx| {
+                w.switch_session(detached_core::sessions::MAIN, cx);
+            });
+        }
     };
     let stop = move |w: &mut Window, cx: &mut App| {
         if busy.is_empty() {

@@ -40,7 +40,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("nav.back", "Cmd+["),
     ("nav.forward", "Cmd+]"),
     ("panel.project", "Cmd+1"),
-    ("session.new", "Cmd+N"),
+    ("mission.new", "Cmd+N"),
     ("vcs.popup", "Ctrl+V"),
     ("diff.show", "Cmd+D"),
     ("diff.next", "F7"),

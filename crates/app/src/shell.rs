@@ -490,7 +490,10 @@ impl Shell {
                 };
                 dock::set_chat_visibility(visible, cx);
             }),
-            cx.observe(&workspace, |_, _, cx| cx.notify()),
+            cx.observe_in(&workspace, window, |_, _, window, cx| {
+                dock::ensure_overview(window, cx);
+                cx.notify();
+            }),
             cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
             cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
             cx.observe(&overview_state, |_, _, cx| cx.notify()),
@@ -863,7 +866,7 @@ impl Shell {
             .on_click(|_, w, cx| actions::dispatch(w, cx, "session.chatOnly"))
         });
 
-        let new_chord = keymap::chord_for("session.new", cx);
+        let new_chord = keymap::chord_for("mission.new", cx);
         let new_mission = ui::primary_button("title.newMission", "New mission", cx)
             .test_support()
             .role(Role::Button)
@@ -871,7 +874,7 @@ impl Shell {
             .h(segment::HEIGHT)
             .px(space::LG)
             .gap(space::SM)
-            .on_click(|_, w, cx| actions::dispatch(w, cx, "session.new"))
+            .on_click(|_, w, cx| actions::dispatch(w, cx, "mission.new"))
             .when(!new_chord.is_empty(), |b| {
                 b.child(kbd_primary(new_chord, cx))
             });

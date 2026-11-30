@@ -310,6 +310,7 @@ impl ChatList {
         let (workspace, session) = (w.id().map(String::from), w.session_id().to_string());
         let room = workspace
             .as_deref()
+            .filter(|_| !w.session_tab_only())
             .and_then(|ws| detached_core::sessions::chat_root(kernel::core(cx), ws, &session))
             .map(|p| p.to_string_lossy().into_owned());
         let mut places: Vec<_> = w.session_repos().iter().map(|r| r.path.clone()).collect();

@@ -90,7 +90,7 @@ pub(crate) fn ready_count(cx: &App) -> usize {
     w.sessions()
         .iter()
         .filter(|set| {
-            set.visible()
+            set.listed()
                 && set.members.iter().all(|m| {
                     m.state == MemberState::Ready
                         && !busy_cwds.contains(m.path.as_str())
@@ -570,7 +570,7 @@ pub(crate) fn mission_cards(cx: &App) -> (Vec<MissionCard>, Vec<MissionCard>) {
     let mut ready = Vec::new();
     let mut working = Vec::new();
 
-    for set in w.sessions().iter().filter(|s| s.visible()) {
+    for set in w.sessions().iter().filter(|s| s.listed()) {
         let asks = session_asks(ws, &set.id, cx).count();
         let running = chat::open(cx)
             .into_iter()

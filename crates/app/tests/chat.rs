@@ -3997,19 +3997,15 @@ fn councils_per(council: CouncilStart) -> impl FnOnce(&Sandbox) {
 
 #[gpui_kit::test]
 fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut TestAppContext) {
-    let mut session = String::new();
-    let cx = &mut open_seeded(cx, |sb| {
-        let path = sb.root().join("mission-checkout").display().to_string();
-        sb.git(&sb.solo(), &["worktree", "add", "-b", "mission", &path]);
-        let ws = &sb.state.get_settings().workspaces[0].id;
-        session = detached_core::sessions::adopt(&sb.state, ws, "Mission", &[path])
-            .unwrap()
-            .id;
-        councils_per(CouncilStart::Free)(sb);
+    let cx = &mut open_seeded(cx, councils_per(CouncilStart::Free));
+    cx.press("secondary-n");
+    wait_until(cx, |cx| {
+        cx.workspace(|w, _| w.session_tab_only()) && cx.find("chat.composer").is_some()
     });
-    cx.workspace(|w, cx| w.switch_session(&session, cx));
-    new_chat(cx);
-    wait_until(cx, |cx| cx.find("chat.composer").is_some());
+    let session = cx.workspace(|w, _| {
+        assert!(w.session_tab_only());
+        w.session_id().to_owned()
+    });
     let repo = cx.workspace(|w, _| {
         w.repos()
             .iter()
@@ -4018,7 +4014,7 @@ fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut
             .path
             .clone()
     });
-    let act = json!({"action": "assemble", "args": {"repos": [
+    let act = json!({"action": "assemble", "args": {"branch": "mission", "repos": [
         {"repo": repo, "branch": "mission-api", "base": "HEAD"}
     ]}});
     let prompt = format!("act {act}");
@@ -4042,8 +4038,12 @@ fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut
     let i = index_of(cx, "waiting");
     cx.click(("chat.assemble", i));
     wait_for_item(cx, "1 of 1 worktrees ready.");
+    wait_until(cx, |cx| cx.find("doc.session-overview").is_some());
+    assert!(cx.find("tabs.noRepos").is_none());
     let added = cx.workspace(|w, _| {
         assert_eq!(w.session_id(), session);
+        assert!(!w.session_tab_only());
+        assert!(matches!(w.shown(), Some(Doc::Chat { .. })));
         w.session_repos()
             .iter()
             .find(|r| r.worktree_of.as_deref() == Some(repo.as_str()))
@@ -4060,6 +4060,12 @@ fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut
     idle(cx);
     say(cx, "argv");
     wait_for_item(cx, &format!(r#""--add-dir",{path}"#));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    cx.click("rail.overview");
+    assert!(
+        cx.find(SharedString::from(format!("sessions.row.{session}")))
+            .is_some()
+    );
 }
 
 #[gpui_kit::test]
