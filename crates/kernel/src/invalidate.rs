@@ -208,6 +208,43 @@ pub(crate) fn publish(cx: &mut App, scope: &ScopeId, inputs: BTreeSet<On>) {
     }
 }
 
+pub(crate) fn process_definitions_changed(cx: &mut App, scope: &ScopeId, repo: &str) {
+    let w = Workspace::get(cx);
+    let root = |id: &ScopeId, path: &str| {
+        let path = w.path_key_in(id, path);
+        let main = w
+            .repos_in(id)
+            .iter()
+            .find(|r| w.path_key_in(id, &r.path) == path)
+            .and_then(|r| r.worktree_of.as_deref())
+            .or_else(|| {
+                w.sessions_in(id)
+                    .iter()
+                    .flat_map(|s| &s.members)
+                    .find(|m| w.path_key_in(id, &m.path) == path)
+                    .map(|m| m.repo.as_str())
+            });
+        w.path_key_in(id, main.unwrap_or(path)).to_owned()
+    };
+    let main = root(scope, repo);
+    let mut targets: HashMap<_, BTreeSet<_>> = HashMap::new();
+    for interest in interests(cx).filter(|i| i.scope.is_local()) {
+        for path in &interest.paths {
+            if let WatchPath::Repo(path) = path
+                && (path == repo || root(&interest.scope, path) == main)
+            {
+                targets
+                    .entry(interest.scope.clone())
+                    .or_default()
+                    .insert(On::ProcessDefinitions(path.clone()));
+            }
+        }
+    }
+    for (id, inputs) in targets {
+        publish(cx, &id, inputs);
+    }
+}
+
 pub struct RepoList {
     pub(crate) repos: Vec<RepoInfo>,
     pub(crate) aliases: HashMap<String, String>,

@@ -294,13 +294,16 @@ impl Overview {
                 }
             }
             if named.lens == Lens::Processes {
+                let scope = Workspace::get(cx).scope().clone();
                 let active: HashSet<&str> = repos.iter().map(|r| r.path.as_str()).collect();
                 named.proc_defs.retain(|p, _| active.contains(p.as_str()));
                 for r in &repos {
                     named
                         .proc_defs
                         .entry(r.path.clone())
-                        .or_insert_with(|| Interest::view(procs::definitions(cx, &r.path), cx));
+                        .or_insert_with(|| {
+                            Interest::view(procs::definitions_in(cx, scope.clone(), &r.path), cx)
+                        });
                 }
             }
             (waiting, running, statuses, named.lens, named.narrow)

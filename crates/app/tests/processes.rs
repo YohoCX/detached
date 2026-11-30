@@ -142,6 +142,7 @@ fn a_defined_process_runs_to_ready_stops_and_another_shows_its_exit_and_error(
     type_in(cx, "processes.ready", "listening on \\d+");
     cx.click("processes.save");
     wait_label(cx, "processes.row.web", "web · Stopped");
+    wait_until(cx, |cx| cx.find("processes.start").is_some());
     cx.click("processes.start");
     wait_label(cx, "processes.state", "Running · ready");
     assert_eq!(label(cx, "processes.log").trim(), "listening on 3000");
@@ -157,11 +158,71 @@ fn a_defined_process_runs_to_ready_stops_and_another_shows_its_exit_and_error(
     );
     cx.click("processes.save");
     wait_label(cx, "processes.row.fail", "fail · Stopped");
+    wait_until(cx, |cx| cx.find("processes.start").is_some());
     cx.click("processes.start");
     wait_label(cx, "processes.state", "Exited with 3");
     assert_eq!(label(cx, "processes.log").trim(), "Error: port 3000 in use");
     let def = processes::get(&core(cx), &cx.sb.path("repos/main"), "fail").unwrap();
     assert_eq!((def.agents, def.profile), (Agents::Off, None));
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn the_process_panel_uses_the_selected_host_for_edits_controls_and_logs(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+
+    use detached_core::api;
+    use kernel::remote::{LinkState, Remote};
+
+    let host = cx.new_app();
+    let sb = Sandbox::new();
+    let checkout = repo(&sb, "host");
+    let path = checkout.display().to_string();
+    let (workspace, _) = api::add_folder_in(&sb.state, None, path.clone()).unwrap();
+    host.update(|cx| kernel::init(Arc::new(sb.state), cx));
+
+    let cx = &mut open(cx, |sb, main| {
+        let def = Definition {
+            name: "local".into(),
+            command: "echo local".into(),
+            ..Default::default()
+        };
+        processes::save(&sb.state, main, &def).unwrap();
+    });
+    wait_label(cx, "processes.row.local", "local · Stopped");
+    let remote = host.read(|server| {
+        cx.update(|_, cx| Remote::loopback("home".into(), workspace, server, cx))
+    });
+    wait_until(cx, |cx| cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online));
+    let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
+    cx.workspace(|w, cx| {
+        w.switch_scope(&scope, cx);
+        w.set_current(Some(path.clone()), cx);
+    });
+    open_tab(cx, "bottom.Processes");
+    assert!(cx.find("processes.row.local").is_none());
+    cx.click("processes.new");
+    type_in(cx, "processes.name", "web");
+    type_in(cx, "processes.command", "echo from-host; exec sleep 60");
+    type_in(cx, "processes.ready", "from-host");
+    cx.click("processes.save");
+    wait_label(cx, "processes.row.web", "web · Stopped");
+    wait_until(cx, |cx| cx.find("processes.start").is_some());
+    cx.click("processes.start");
+    wait_label(cx, "processes.state", "Running · ready");
+    wait_label(cx, "processes.log", "from-host");
+    host.read(|cx| assert!(kernel::proc::get(cx, &path, "web").unwrap().read(cx).running()));
+
+    cx.click("processes.stop");
+    wait_until(cx, |cx| !label(cx, "processes.row.web").contains("Running"));
+    host.read(|cx| {
+        let host = kernel::core(cx);
+        let definition = processes::get(host, &checkout, "web").unwrap();
+        assert_eq!(definition.ready.as_deref(), Some("from-host"));
+    });
+    let local = cx.sb.path("repos/main");
+    assert!(processes::get(&core(cx), &local, "local").is_ok());
+    assert!(processes::get(&core(cx), &local, "web").is_err());
 }
 
 #[gpui_kit::test]

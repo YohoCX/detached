@@ -565,7 +565,8 @@ pub(super) fn right_rail(
                 )
         }));
 
-    let mut procs = proc::all(cx);
+    let w = Workspace::get(cx);
+    let mut procs = proc::all_in(cx, w.scope().id()).to_vec();
     procs.sort_by_key(|p| {
         let p = p.read(cx);
         (!p.running(), p.name.clone())
@@ -583,7 +584,6 @@ pub(super) fn right_rail(
             cx,
         ));
 
-    let w = Workspace::get(cx);
     let proc_rows: Vec<_> = procs
         .into_iter()
         .enumerate()

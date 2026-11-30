@@ -3,7 +3,7 @@
 ## Purpose
 
 `Remote` subscribes to the host kernel from a client workspace. It applies repository listings,
-sessions, repository status, settings and running operations to the existing kernel entities.
+sessions, repository status, settings, process runs and running operations to the existing kernel entities.
 
 ## Public API
 
@@ -38,6 +38,8 @@ sessions, repository status, settings and running operations to the existing ker
 7. Each client sends changes to its held repo and file watch set over the subscription and replays
    the set after reconnecting. The host watches the union and drops each subscription's contribution
    on disconnect. The client refreshes held resources after a fresh connection.
+8. The feed projects process state and readiness for the workspace's checkouts. A changed log
+   revision refreshes its held log resource through a separate call.
 
 ## Gotchas
 

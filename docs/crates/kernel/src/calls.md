@@ -48,6 +48,8 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
   change profiles or overrides on the selected kernel. The settings snapshot carries global names.
 - `Scope::read_sharing` and `edit_sharing` — load repository sharing and apply item, default,
   acceptance or Council edits on the selected kernel.
+- `Scope::process_definitions` and `edit_process` — read definitions and apply definition or run
+  changes on the selected kernel.
 - `Pipe` — bounded send and receive channels of complete byte frames.
 - `Pipe::pair()` — creates two connected ends.
 - `serve(cx, pipe)` — serves one named request or one workspace subscription on the owning kernel.
@@ -79,6 +81,8 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 9. Env and Sharing reads resolve paths on the serving kernel. Repository sharing writes
    invalidate status there. Item moves and acceptance check the current content against the
    hash sent by the editor.
+10. Process definition queries read the serving store. Start, stop and restart run on the serving
+    GPUI context. Definition edits invalidate the held definition resources across clients.
 
 ## Gotchas
 

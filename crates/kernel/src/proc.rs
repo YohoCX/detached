@@ -1,27 +1,30 @@
 //! Defined processes: each repo's definitions as a resource, and the runs started, each with its
 //! state, readiness and the end of its log, already redacted by core.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use detached_core::error::{Error, Result};
 use detached_core::host::{Op, ProcAct};
-use detached_core::processes::{self, Agents, Entry, Output, Run};
+use detached_core::processes::{self, Agents, Definition, Entry, Output, Run};
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
 use gpui::{App, AppContext, Context, Entity, Global, Subscription, Task};
+use serde::{Deserialize, Serialize};
 
 use crate::activity::{Activity, Level};
 use crate::blocking::{self, FRAME};
+use crate::calls::{Scope, ScopeId};
 use crate::host::Identity;
 use crate::resource::{self, On, Policy, Resource};
+use crate::workspace::Workspace;
 
 /// The lines of a run's log kept.
 pub const LOG: usize = 2000;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum State {
     /// Not started yet.
     Stopped,
@@ -38,6 +41,8 @@ pub struct Proc {
     pub state: State,
     pub ready: bool,
     pub log: VecDeque<String>,
+    log_revision: u64,
+    mirrored_running: Option<bool>,
     run: Option<Run>,
     /// Bumped by each stop: a start or restart from before one does not run.
     stops: u64,
@@ -50,9 +55,27 @@ pub struct Proc {
 }
 
 impl Proc {
+    fn new(repo: String, name: String) -> Self {
+        Self {
+            repo,
+            name,
+            state: State::Stopped,
+            ready: false,
+            log: VecDeque::new(),
+            log_revision: 0,
+            mirrored_running: None,
+            run: None,
+            stops: 0,
+            busy: 0,
+            idle: vec![],
+            _drain: None,
+        }
+    }
+
     /// Started and not stopped: its exit may not have come in yet.
     pub fn running(&self) -> bool {
-        self.run.is_some() || self.state == State::Starting
+        self.mirrored_running
+            .unwrap_or_else(|| self.run.is_some() || self.state == State::Starting)
     }
 
     fn done(&mut self) {
@@ -66,6 +89,7 @@ impl Proc {
         for o in batch {
             match o {
                 Output::Line(l) => {
+                    self.log_revision += 1;
                     if self.log.len() == LOG {
                         self.log.pop_front();
                     }
@@ -78,14 +102,27 @@ impl Proc {
                 }
             }
         }
-        cx.notify();
+        changed(cx);
     }
 }
 
 #[derive(Default)]
-struct Procs(Vec<Entity<Proc>>);
+struct Procs {
+    local: Vec<Entity<Proc>>,
+    mirrors: HashMap<ScopeId, Vec<Entity<Proc>>>,
+    deleting: HashSet<(String, String)>,
+}
 
 impl Global for Procs {}
+
+fn changed(cx: &mut Context<Proc>) {
+    cx.global_mut::<Procs>();
+    cx.notify();
+}
+
+pub(crate) fn observe_host(cx: &mut App, mut wake: impl FnMut() + 'static) -> Subscription {
+    cx.observe_global::<Procs>(move |_| wake())
+}
 
 pub fn observe_runs<V: 'static>(cx: &mut Context<V>) -> Subscription {
     cx.observe_global::<Procs>(|_, cx| cx.notify())
@@ -93,63 +130,240 @@ pub fn observe_runs<V: 'static>(cx: &mut Context<V>) -> Subscription {
 
 /// `repo`'s definitions.
 pub fn definitions(cx: &mut App, repo: &str) -> Entity<Resource<Vec<Entry>>> {
-    let repo = repo.to_string();
-    resource::get(cx, format!("processes:{repo}"), || {
-        let policy = Policy {
+    let scope = Scope::local(Workspace::get(cx).local_id().workspace.clone());
+    definitions_in(cx, scope, repo)
+}
+
+pub fn definitions_in(cx: &mut App, scope: Scope, repo: &str) -> Entity<Resource<Vec<Entry>>> {
+    let repo = repo.to_owned();
+    resource::named_for_view(
+        cx,
+        scope,
+        format!("processes:{repo}"),
+        Policy {
             fresh_for: Some(Duration::ZERO),
             poll: None,
-        };
-        let on = On::Status(repo.clone());
-        Resource::new(policy, move |cx| {
-            let (core, repo) = (crate::core(cx).clone(), repo.clone());
-            move || processes::list(&core, Path::new(&repo))
-        })
-        .on(on)
-    })
+        },
+        vec![On::Status(repo.clone()), On::ProcessDefinitions(repo.clone())],
+        move |scope, cx| scope.process_definitions(cx, repo.clone()),
+    )
 }
 
-/// The run of `name` in `repo`, once it was started.
+/// A local run, including when the active workspace is remote.
 pub fn get(cx: &App, repo: &str, name: &str) -> Option<Entity<Proc>> {
-    let all = &cx.try_global::<Procs>()?.0;
-    let found = all.iter().find(|p| {
-        let p = p.read(cx);
-        p.repo == repo && p.name == name
-    });
-    found.cloned()
+    get_in(cx, Workspace::get(cx).local_id(), repo, name)
 }
 
-/// Every process run started in this session, across all repos.
-pub fn all(cx: &App) -> Vec<Entity<Proc>> {
-    cx.try_global::<Procs>()
-        .map_or_else(Vec::new, |p| p.0.clone())
+pub fn get_in(cx: &App, scope: &ScopeId, repo: &str, name: &str) -> Option<Entity<Proc>> {
+    runs_in(cx, scope, repo).find(|p| p.read(cx).name == name)
 }
 
-/// The runs of `repo`'s processes, once started; a run keeps its handle whatever becomes of its
-/// definition.
-pub fn runs<'a>(cx: &'a App, repo: &'a str) -> impl Iterator<Item = Entity<Proc>> + 'a {
-    let all = cx
-        .try_global::<Procs>()
-        .map(|p| p.0.as_slice())
-        .unwrap_or_default();
-    all.iter().filter(move |p| p.read(cx).repo == repo).cloned()
+pub fn all_in<'a>(cx: &'a App, scope: &ScopeId) -> &'a [Entity<Proc>] {
+    match cx.try_global::<Procs>() {
+        Some(procs) if scope.is_local() => &procs.local,
+        Some(procs) => procs.mirrors.get(scope).map_or(&[], Vec::as_slice),
+        None => &[],
+    }
+}
+
+pub fn runs_in<'a>(
+    cx: &'a App,
+    scope: &ScopeId,
+    repo: &'a str,
+) -> impl Iterator<Item = Entity<Proc>> + 'a {
+    all_in(cx, scope)
+        .iter()
+        .filter(move |p| p.read(cx).repo == repo)
+        .cloned()
 }
 
 fn entity(cx: &mut App, repo: &str, name: &str) -> Entity<Proc> {
     get(cx, repo, name).unwrap_or_else(|| {
-        let p = cx.new(|_| Proc {
-            repo: repo.into(),
-            name: name.into(),
-            state: State::Stopped,
-            ready: false,
-            log: VecDeque::new(),
-            run: None,
-            stops: 0,
-            busy: 0,
-            idle: vec![],
-            _drain: None,
-        });
-        cx.default_global::<Procs>().0.push(p.clone());
+        let p = cx.new(|_| Proc::new(repo.into(), name.into()));
+        cx.default_global::<Procs>().local.push(p.clone());
         p
+    })
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct RunView {
+    repo: String,
+    name: String,
+    state: State,
+    running: bool,
+    ready: bool,
+    log_revision: u64,
+}
+
+fn paths<'a>(scope: &'a ScopeId, w: &'a Workspace) -> impl Iterator<Item = &'a str> {
+    w.repos_in(scope)
+        .iter()
+        .map(|r| r.path.as_str())
+        .chain(
+            w.sessions_in(scope)
+                .iter()
+                .flat_map(|s| s.members.iter().map(|m| m.path.as_str())),
+        )
+        .map(move |path| w.path_key_in(scope, path))
+}
+
+pub(crate) fn capture(scope: &ScopeId, cx: &App) -> Vec<RunView> {
+    let w = Workspace::get(cx);
+    let paths: HashSet<_> = paths(scope, w).collect();
+    all_in(cx, scope)
+        .iter()
+        .map(|p| p.read(cx))
+        .filter(|p| paths.contains(w.path_key_in(scope, &p.repo)))
+        .map(|p| RunView {
+            repo: p.repo.clone(),
+            name: p.name.clone(),
+            state: p.state.clone(),
+            running: p.running(),
+            ready: p.ready,
+            log_revision: p.log_revision,
+        })
+        .collect()
+}
+
+pub(crate) fn project(scope: &ScopeId, views: Vec<RunView>, cx: &mut App) {
+    let mut previous: HashMap<_, _> = all_in(cx, scope)
+        .iter()
+        .map(|p| {
+            let run = p.read(cx);
+            ((run.repo.clone(), run.name.clone()), p.clone())
+        })
+        .collect();
+    let mut runs = Vec::with_capacity(views.len());
+    let mut added = false;
+    for view in views {
+        let key = (view.repo, view.name);
+        let p = previous.remove(&key).unwrap_or_else(|| {
+            added = true;
+            cx.new(|_| Proc::new(key.0.clone(), key.1.clone()))
+        });
+        let run = p.read(cx);
+        let log_changed = run.log_revision != view.log_revision;
+        if log_changed
+            || run.state != view.state
+            || run.ready != view.ready
+            || run.mirrored_running != Some(view.running)
+        {
+            p.update(cx, |run, cx| {
+                run.state = view.state;
+                run.ready = view.ready;
+                run.mirrored_running = Some(view.running);
+                run.log_revision = view.log_revision;
+                cx.notify();
+            });
+        }
+        runs.push(p);
+        if log_changed {
+            refresh_log(scope, &key.0, &key.1, cx);
+        }
+    }
+    if added || !previous.is_empty() {
+        cx.default_global::<Procs>().mirrors.insert(scope.clone(), runs);
+        for (repo, name) in previous.into_keys() {
+            refresh_log(scope, &repo, &name, cx);
+        }
+    }
+}
+
+fn log_key(repo: &str, name: &str) -> String {
+    format!("process-log:{repo}:{name}")
+}
+
+fn refresh_log(scope: &ScopeId, repo: &str, name: &str, cx: &mut App) {
+    if let Some(resource) = resource::find_named::<Vec<String>>(cx, scope, &log_key(repo, name)) {
+        resource.update(cx, |log, cx| log.refresh(cx));
+    }
+}
+
+pub fn log_in(cx: &mut App, scope: Scope, repo: &str, name: &str) -> Entity<Resource<Vec<String>>> {
+    let key = log_key(repo, name);
+    let (repo, name) = (repo.to_owned(), name.to_owned());
+    resource::named_for_view(
+        cx,
+        scope,
+        key,
+        Policy {
+            fresh_for: None,
+            poll: None,
+        },
+        vec![],
+        move |scope, cx| scope.process_log(cx, repo.clone(), name.clone()),
+    )
+}
+
+pub(crate) fn log_tail(cx: &App, scope: &ScopeId, repo: &str, name: &str) -> Vec<String> {
+    let w = Workspace::get(cx);
+    let path = w.path_key_in(scope, repo);
+    let Some(run) = get(cx, repo, name).filter(|_| paths(scope, w).any(|p| p == path)) else {
+        return vec![];
+    };
+    // JSON escaping can expand each byte sixfold.
+    let mut left: usize = 4 * 1024 * 1024;
+    let mut tail: Vec<_> = run
+        .read(cx)
+        .log
+        .iter()
+        .rev()
+        .map_while(|line| {
+            left = left.checked_sub(line.len() + 1)?;
+            Some(line.clone())
+        })
+        .collect();
+    tail.reverse();
+    tail
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum Edit {
+    Save { name: String, def: Definition },
+    Delete(String),
+    Control { name: String, op: Op },
+}
+
+pub(crate) fn edit(cx: &mut App, scope: &ScopeId, repo: String, edit: Edit) -> Task<Result<()>> {
+    let core = crate::core(cx).clone();
+    let work = match edit {
+        Edit::Control { name, op } => {
+            return match op {
+                Op::Start => start(cx, &repo, &name, false),
+                Op::Stop => stop(cx, &repo, &name, false),
+                Op::Restart => restart(cx, &repo, &name, false),
+            };
+        }
+        Edit::Save { name, mut def } => {
+            def.name = name;
+            let repo = repo.clone();
+            blocking::run(cx, move || processes::save(&core, Path::new(&repo), &def))
+        }
+        Edit::Delete(name) => {
+            let key = (repo.clone(), name.clone());
+            if !cx.default_global::<Procs>().deleting.insert(key.clone()) {
+                return Task::ready(Err(Error::Other(format!("{name} is being deleted."))));
+            }
+            let stopped = get(cx, &repo, &name).map(|p| halt(cx, p));
+            let repo = repo.clone();
+            cx.spawn(async move |cx| {
+                if let Some(stopped) = stopped {
+                    stopped.await;
+                }
+                let done = cx.update(|cx| {
+                    blocking::run(cx, move || processes::remove(&core, Path::new(&repo), &name))
+                });
+                let result = done.await;
+                cx.update(|cx| cx.global_mut::<Procs>().deleting.remove(&key));
+                result
+            })
+        }
+    };
+    let scope = scope.clone();
+    cx.spawn(async move |cx| {
+        let result = work.await;
+        cx.update(|cx| crate::invalidate::process_definitions_changed(cx, &scope, &repo));
+        result
     })
 }
 
@@ -257,8 +471,13 @@ fn run(
     repo: &str,
     name: &str,
 ) -> Task<Result<()>> {
+    let deleting = cx
+        .global::<Procs>()
+        .deleting
+        .contains(&(repo.into(), name.into()));
     let refused = match p.read(cx) {
         p if p.stops != since => Some(stopped(name)),
+        _ if deleting => Some(Error::Other(format!("{name} is being deleted."))),
         p if p.busy > 0 || p.running() => {
             Some(Error::Other(format!("{name} is running or stopping.")))
         }
@@ -271,7 +490,8 @@ fn run(
         (p.state, p.ready) = (State::Starting, false);
         p.busy += 1;
         p.log.clear();
-        cx.notify();
+        p.log_revision += 1;
+        changed(cx);
     });
     let (core, repo, name) = (crate::core(cx).clone(), repo.to_string(), name.to_string());
     let queue = Arc::new(Mutex::new(Queue::default()));
@@ -297,7 +517,7 @@ fn run(
     cx.spawn(async move |cx| {
         let run = started.await;
         p.update(cx, |p, cx| {
-            cx.notify();
+            changed(cx);
             p.done();
             let run = run.inspect_err(|e| p.state = State::Failed(e.to_string()))?;
             (p.state, p.run) = (State::Running, Some(run));
@@ -339,9 +559,10 @@ fn halt(cx: &mut App, p: Entity<Proc>) -> Task<u64> {
         if let Some(stopper) = stopper {
             cx.update(|cx| blocking::run(cx, move || stopper.stop()))
                 .await;
-            p.update(cx, |p, _| {
+            p.update(cx, |p, cx| {
                 p.run = None;
                 p.done();
+                changed(cx);
             });
         }
         stops
@@ -410,6 +631,158 @@ pub fn act(cx: &mut App, who: &Identity, act: &ProcAct) -> Task<Result<String>> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn the_host_process_keeps_its_run_and_log_through_a_dropped_subscription(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use std::sync::Arc;
+
+        use detached_core::git::testutil::Sandbox;
+
+        use crate::calls::{Pipe, serve};
+        use crate::remote::{LinkState, Remote};
+        use crate::resource::Interest;
+
+        let _client = crate::boot(cx);
+        let mut host = cx.new_app();
+        let sb = Sandbox::new();
+        let checkout = sb.clone_pair("repo");
+        let repo = checkout.display().to_string();
+        let (workspace, _) =
+            detached_core::api::add_folder_in(&sb.state, None, repo.clone()).unwrap();
+        host.update(|cx| crate::init(Arc::new(sb.state), cx));
+        let next_feed = Rc::new(Cell::new(true));
+        let (tx, mut pipes) = mpsc::unbounded();
+        let remote = host.read(|server| {
+            let calls = Scope::loopback("home".into(), workspace.clone(), server);
+            let next_feed = next_feed.clone();
+            cx.update(|cx| {
+                Remote::connect(
+                    "home".into(),
+                    workspace,
+                    move || {
+                        let calls = calls.clone();
+                        let tx = tx.clone();
+                        let feed = next_feed.replace(false);
+                        async move {
+                            if feed {
+                                let (client, host) = Pipe::pair();
+                                tx.unbounded_send(host).unwrap();
+                                Ok(client)
+                            } else {
+                                calls.open().await
+                            }
+                        }
+                    },
+                    cx,
+                )
+            })
+        });
+        let exec = cx.foreground_executor().clone();
+        let pipe = exec.block_test(pipes.next()).unwrap();
+        let feed = host.update(|cx| serve(cx, pipe));
+        crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+        let scope = cx.read(|cx| remote.read(cx).scope().clone());
+        let local = cx.update(|cx| entity(cx, &repo, "web"));
+        let (defs, log) = cx.update(|cx| {
+            let defs = definitions_in(cx, scope.clone(), &repo);
+            let log = log_in(cx, scope.clone(), &repo, "web");
+            (Interest::new(defs, cx), Interest::new(log, cx))
+        });
+        let write = |cx: &mut gpui::TestAppContext, edit| {
+            exec.block_test(cx.update(|cx| scope.edit_process(cx, repo.clone(), edit)))
+        };
+        let control = |op| Edit::Control {
+            name: "web".into(),
+            op,
+        };
+        crate::wait_until(cx, |cx| defs.read(cx).value.as_ref().is_some_and(Vec::is_empty));
+        let def = Definition {
+            name: "web".into(),
+            command: concat!(
+                "echo up; while [ ! -f resume ]; do sleep 0.1; done; ",
+                "echo resumed; exec sleep 60"
+            )
+            .into(),
+            ready: Some("^up$".into()),
+            ..Default::default()
+        };
+        write(
+            cx,
+            Edit::Save {
+                name: def.name.clone(),
+                def: def.clone(),
+            },
+        )
+        .unwrap();
+        crate::wait_until(cx, |cx| {
+            defs.read(cx).value.as_ref().is_some_and(|entries| {
+                entries.iter().any(|e| e.def.as_ref() == Ok(&def))
+            })
+        });
+        write(cx, control(Op::Start)).unwrap();
+        crate::wait_until(cx, |cx| {
+            get_in(cx, scope.id(), &repo, "web").is_some_and(|p| p.read(cx).ready)
+                && log.read(cx).value.as_deref().is_some_and(|lines| lines == ["up"])
+        });
+        let mirror = cx.read(|cx| get_in(cx, scope.id(), &repo, "web").unwrap());
+        assert_ne!(mirror, local);
+        let pid = host.read(|cx| {
+            get(cx, &repo, "web")
+                .unwrap()
+                .read(cx)
+                .run
+                .as_ref()
+                .unwrap()
+                .pid()
+        });
+
+        cx.run_until_parked();
+        next_feed.set(true);
+        drop(feed);
+        crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Reconnecting);
+        assert!(write(cx, control(Op::Stop)).is_err());
+        std::fs::write(checkout.join("resume"), "").unwrap();
+        crate::wait_until(&mut host, |cx| {
+            let run = get(cx, &repo, "web").unwrap();
+            run.read(cx).log.back().is_some_and(|line| line == "resumed")
+        });
+        cx.read(|cx| assert_eq!(log.read(cx).value.as_deref().unwrap(), ["up"]));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        let pipe = exec.block_test(pipes.next()).unwrap();
+        let _feed = host.update(|cx| serve(cx, pipe));
+        crate::wait_until(cx, |cx| {
+            remote.read(cx).state() == &LinkState::Online
+                && log.read(cx).value.as_deref().is_some_and(|lines| lines == ["up", "resumed"])
+        });
+        cx.read(|cx| {
+            let current = get_in(cx, scope.id(), &repo, "web").unwrap();
+            assert_eq!(current, mirror);
+            assert_eq!(current.read(cx).state, State::Running);
+            assert!(current.read(cx).running() && current.read(cx).ready);
+            assert!(!local.read(cx).running());
+        });
+        host.read(|cx| {
+            let run = get(cx, &repo, "web").unwrap();
+            assert_eq!(run.read(cx).run.as_ref().unwrap().pid(), pid);
+        });
+
+        std::fs::remove_file(checkout.join("resume")).unwrap();
+        write(cx, control(Op::Restart)).unwrap();
+        crate::wait_until(cx, |cx| {
+            mirror.read(cx).running()
+                && mirror.read(cx).ready
+                && log.read(cx).value.as_deref().is_some_and(|lines| lines == ["up"])
+        });
+        write(cx, Edit::Delete("web".into())).unwrap();
+        crate::wait_until(cx, |cx| {
+            !mirror.read(cx).running() && defs.read(cx).value.as_ref().is_some_and(Vec::is_empty)
+        });
+    }
 
     /// The kernel on a repo with `slow`, which runs `command` and lets agents start it.
     #[cfg(unix)]

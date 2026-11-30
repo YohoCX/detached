@@ -1015,7 +1015,7 @@ fn blocker(set: &Workset, repos: &[String], cx: &App) -> Option<String> {
         }
     }
     for path in &paths {
-        for process in kernel::proc::runs(cx, path) {
+        for process in kernel::proc::runs_in(cx, Workspace::get(cx).scope().id(), path) {
             let p = process.read(cx);
             if p.running() {
                 return Some(format!("{} is running.", p.name));

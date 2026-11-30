@@ -819,7 +819,7 @@ impl DocKind for ChatDocs {
             .then(|| format!("{} is working.", self.title(doc, None, cx)))
     }
 
-    fn closing(&self, doc: &Doc, cx: &mut App) {
+    fn closing(&self, doc: &Doc, _: &kernel::calls::ScopeId, cx: &mut App) {
         if let Doc::Chat { repo, n } = doc
             && let Some(chat) = cx.default_global::<Chats>().0.remove(&(repo.clone(), *n))
         {

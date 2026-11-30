@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::activity::Activity;
 use crate::blocking::{self, QueryId};
 use crate::doc::{DiffDoc, Location};
+use crate::proc;
 use crate::remote::{self, Connection, Gate, Ticket, Version, within};
 use crate::secrets::EnvEdit;
 use crate::sharing::{Sharing, SharingEdit};
@@ -98,6 +99,8 @@ pub enum Call {
     SessionsForMr { number: u64 },
     ReadSettings { repo: Option<String> },
     EnvOverrides { checkout: String },
+    ProcessDefinitions { repo: String },
+    ProcessLog { repo: String, name: String },
     ReadSharing { repo: String },
     VerifyAccount(String),
     Folders { path: Option<String> },
@@ -111,6 +114,7 @@ pub enum Call {
     EditFileSettings(FileSettingsEdit),
     EditSettings(SettingsEdit),
     EditEnv(EnvEdit),
+    EditProcess { repo: String, edit: proc::Edit },
     EditSharing(SharingEdit),
     EditWorkspace(WorkspaceEdit),
     EditBranch { repo: String, edit: BranchEdit },
@@ -164,6 +168,8 @@ impl Call {
             | Self::SessionsForMr { .. }
             | Self::ReadSettings { .. }
             | Self::EnvOverrides { .. }
+            | Self::ProcessDefinitions { .. }
+            | Self::ProcessLog { .. }
             | Self::ReadSharing { .. }
             | Self::VerifyAccount(_)
             | Self::Folders { .. }
@@ -173,6 +179,7 @@ impl Call {
             | Self::EditFileSettings(_)
             | Self::EditSettings(_)
             | Self::EditEnv(_)
+            | Self::EditProcess { .. }
             | Self::EditSharing(_)
             | Self::EditWorkspace(_)
             | Self::EditBranch { .. }
@@ -363,6 +370,40 @@ impl Scope {
 
     pub fn edit_env(&self, cx: &App, edit: EnvEdit) -> Task<Result<()>> {
         self.edit(cx, Call::EditEnv(edit), written)
+    }
+
+    pub fn process_definitions(
+        &self,
+        cx: &App,
+        repo: String,
+    ) -> Task<Result<Vec<detached_core::processes::Entry>>> {
+        self.query(cx, Call::ProcessDefinitions { repo }, |reply| match reply {
+            Reply::ProcessDefinitions(mut entries) => {
+                for entry in &mut entries {
+                    if let Ok(def) = &mut entry.def {
+                        def.name.clone_from(&entry.name);
+                    }
+                }
+                Ok(entries)
+            }
+            _ => Err(invalid()),
+        })
+    }
+
+    pub(crate) fn process_log(
+        &self,
+        cx: &App,
+        repo: String,
+        name: String,
+    ) -> Task<Result<Vec<String>>> {
+        self.query(cx, Call::ProcessLog { repo, name }, |reply| match reply {
+            Reply::ProcessLog(lines) => Ok(lines),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn edit_process(&self, cx: &App, repo: String, edit: proc::Edit) -> Task<Result<()>> {
+        self.edit(cx, Call::EditProcess { repo, edit }, written)
     }
 
     pub fn read_sharing(&self, cx: &App, repo: String) -> Task<Result<Sharing>> {
@@ -659,6 +700,8 @@ enum Reply {
     WorktreeRecipe(Option<WorktreeRecipe>),
     SettingsPage(Box<SettingsPage>),
     EnvOverrides([detached_core::secrets::Profiles; 2]),
+    ProcessDefinitions(Vec<detached_core::processes::Entry>),
+    ProcessLog(Vec<String>),
     Sharing(Sharing),
     AccountSaved(detached_core::types::Account),
     AccountVerified(detached_core::types::VerifyResult),
@@ -841,6 +884,10 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
             let core = crate::core(cx).clone();
             blocking::run(cx, move || crate::secrets::edit(&core, edit).map(|()| Reply::Written))
         }
+        Call::EditProcess { repo, edit } => {
+            let done = proc::edit(cx, scope, repo, edit);
+            cx.spawn(async move |_| done.await.map(|()| Reply::Written))
+        }
         Call::EditSharing(edit) => {
             let repo = edit.repo().map(str::to_owned);
             let core = crate::core(cx).clone();
@@ -908,6 +955,10 @@ fn dispatch(
         Call::SessionsForMr { .. } => Workspace::get(cx).sessions_in(scope).to_vec(),
         _ => vec![],
     };
+    let log = match &call {
+        Call::ProcessLog { repo, name } if !cancelled => proc::log_tail(cx, scope, repo, name),
+        _ => vec![],
+    };
     let done = blocking::run(cx, move || {
         let result = if cancel.load(Ordering::SeqCst) {
             Err(Error::Cancelled)
@@ -972,6 +1023,11 @@ fn dispatch(
                     detached_core::secrets::overrides(&core, checkout.as_ref())
                         .map(Reply::EnvOverrides)
                 }
+                Call::ProcessDefinitions { repo } => {
+                    detached_core::processes::list(&core, repo.as_ref())
+                        .map(Reply::ProcessDefinitions)
+                }
+                Call::ProcessLog { .. } => Ok(Reply::ProcessLog(log)),
                 Call::ReadSharing { repo } => crate::sharing::read(&core, &repo).map(Reply::Sharing),
                 Call::VerifyAccount(id) => {
                     api::verify_account(&core, &id).map(Reply::AccountVerified)

@@ -55,7 +55,7 @@ pub struct Definition {
 }
 
 /// A definition as the repo's store lists it; one that does not load says why.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Entry {
     pub name: String,
     pub item: Item,

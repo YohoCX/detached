@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::activity::{Activity, Op};
 use crate::calls::{Pipe, Request, Scope, ScopeId, closed};
 use crate::invalidate::{self, Interests, WatchSet};
+use crate::proc::{self, RunView};
 use crate::resource::{self, Input, On};
 use crate::settings::Settings;
 use crate::workspace::{ProjectionChanged, Workspace};
@@ -35,7 +36,7 @@ pub struct Version {
 impl Version {
     pub fn current() -> Self {
         Self {
-            protocol: 5,
+            protocol: 6,
             build: env!("CARGO_PKG_VERSION").into(),
         }
     }
@@ -353,6 +354,7 @@ struct Snapshot {
     statuses: Statuses,
     settings: SettingsView,
     ops: Vec<Op>,
+    processes: Vec<RunView>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -361,6 +363,7 @@ struct Patch {
     statuses: HashMap<String, Option<Status>>,
     settings: Option<SettingsView>,
     ops: Option<Vec<Op>>,
+    processes: Option<Vec<RunView>>,
 }
 
 impl Patch {
@@ -369,6 +372,7 @@ impl Patch {
             && self.statuses.is_empty()
             && self.settings.is_none()
             && self.ops.is_none()
+            && self.processes.is_none()
     }
 }
 
@@ -381,6 +385,7 @@ impl Snapshot {
             statuses,
             settings: (settings.revision()?, (**settings).clone()),
             ops: Activity::global(cx).read(cx).ops_in(scope).cloned().collect(),
+            processes: proc::capture(scope, cx),
         })
     }
 
@@ -403,6 +408,7 @@ impl Snapshot {
             statuses,
             settings: (before.settings.0 != self.settings.0).then(|| self.settings.clone()),
             ops: (before.ops != self.ops).then(|| self.ops.clone()),
+            processes: (before.processes != self.processes).then(|| self.processes.clone()),
         }
     }
 }
@@ -420,6 +426,7 @@ fn apply(scope: &Scope, ticket: &Ticket, body: Body, opening: bool, cx: &mut App
                     .collect(),
                 settings: Some(snapshot.settings),
                 ops: Some(snapshot.ops),
+                processes: Some(snapshot.processes),
             },
             true,
         ),
@@ -465,6 +472,9 @@ fn apply(scope: &Scope, ticket: &Ticket, body: Body, opening: bool, cx: &mut App
         Activity::global(cx).update(cx, |activity, cx| {
             activity.project_ops(id.clone(), ticket.boot.clone(), ops, cx);
         });
+    }
+    if let Some(processes) = patch.processes {
+        proc::project(id, processes, cx);
     }
 }
 
@@ -599,6 +609,10 @@ pub(crate) async fn subscribe(
         let ops = cx.observe(&Activity::global(cx), move |_, _| {
             let _ = signal.borrow_mut().try_send(());
         });
+        let signal = tx.clone();
+        let processes = proc::observe_host(cx, move || {
+            let _ = signal.borrow_mut().try_send(());
+        });
         let queue = pending.clone();
         let watch_client = invalidate::watch_client(
             scope.clone(),
@@ -613,7 +627,7 @@ pub(crate) async fn subscribe(
             Subscription::new(scope.clone(), cx),
             dirty,
             watch_client,
-            (changed, settings, ops),
+            (changed, settings, ops, processes),
         )
     });
     let capture = || cx.update(|cx| Snapshot::capture(&scope, cx)).ok_or_else(protocol);
@@ -781,6 +795,7 @@ mod tests {
                 },
             ),
             ops: Vec::new(),
+            processes: Vec::new(),
         }
     }
 

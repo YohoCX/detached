@@ -389,6 +389,7 @@ pub(super) fn session_processes(
     cx: &App,
 ) -> Vec<RoomProcess> {
     let mut out = Vec::new();
+    let scope = Workspace::get(cx).scope().id();
     for repo in repos {
         let mut seen = HashSet::new();
         if let Some(entries) = defs
@@ -399,7 +400,7 @@ pub(super) fn session_processes(
         {
             for entry in entries {
                 seen.insert(entry.name.clone());
-                let run = procs::get(cx, &repo.path, &entry.name);
+                let run = procs::get_in(cx, scope, &repo.path, &entry.name);
                 let (running, signal, state_text) = match run.as_ref().map(|p| p.read(cx)) {
                     Some(p) => proc_status(p),
                     None => (false, Signal::Neutral, "stopped".into()),
@@ -426,7 +427,7 @@ pub(super) fn session_processes(
                 });
             }
         }
-        for p in procs::runs(cx, &repo.path) {
+        for p in procs::runs_in(cx, scope, &repo.path) {
             let p = p.read(cx);
             if p.running() && seen.insert(p.name.clone()) {
                 let (running, signal, state_text) = proc_status(p);
@@ -1455,6 +1456,7 @@ pub(super) fn processes_files_lens(
         .children(procs_list.iter().enumerate().map(|(i, p)| {
             let (log_repo, log_name) = (p.repo.clone(), p.name.clone());
             let (act_repo, act_name) = (p.repo.clone(), p.name.clone());
+            let scope = Workspace::get(cx).scope().clone();
             let running = p.running;
             ui::card(div(), cx)
                 .id(("room.proc", i))
@@ -1500,7 +1502,13 @@ pub(super) fn processes_files_lens(
                         .test_support()
                         .h(room::CHIP)
                         .on_click(move |_, _, cx| {
-                            procs::stop(cx, &act_repo, &act_name, false).detach();
+                            processes::control(
+                                &scope,
+                                act_repo.clone(),
+                                act_name.clone(),
+                                detached_core::host::Op::Stop,
+                                cx,
+                            );
                         })
                         .into_any_element()
                 } else {
@@ -1508,7 +1516,13 @@ pub(super) fn processes_files_lens(
                         .test_support()
                         .h(room::CHIP)
                         .on_click(move |_, _, cx| {
-                            procs::start(cx, &act_repo, &act_name, false).detach();
+                            processes::control(
+                                &scope,
+                                act_repo.clone(),
+                                act_name.clone(),
+                                detached_core::host::Op::Start,
+                                cx,
+                            );
                         })
                         .into_any_element()
                 })

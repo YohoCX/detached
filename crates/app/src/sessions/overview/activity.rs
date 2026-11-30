@@ -188,7 +188,8 @@ impl OverviewActivity {
         }
         self.repos.retain(|r, _| in_session(r).is_some());
         for (index, repo) in repos.iter().enumerate() {
-            let processes = proc::runs(cx, &repo.path).collect::<Vec<_>>();
+            let scope = Workspace::get(cx).scope().id();
+            let processes = proc::runs_in(cx, scope, &repo.path).collect::<Vec<_>>();
             for p in processes {
                 self.watch(&p, &mut seen, cx);
                 let p = p.read(cx);

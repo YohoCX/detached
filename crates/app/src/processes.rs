@@ -2,11 +2,11 @@
 //! the selected one's log and what agents may do with it, and a form that defines one. A shell is
 //! not a process: agents never read or type into one.
 
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
 
 use detached_core::error::Result;
-use detached_core::processes::{self, Agents, Definition, Entry};
+use detached_core::host::Op;
+use detached_core::processes::{Agents, Definition, Entry};
 use detached_core::secrets::{self, Profiles};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::IndexPath;
@@ -18,8 +18,9 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
     px,
 };
-use kernel::blocking;
-use kernel::proc::{self as procs, Proc, State};
+use kernel::activity::Activity;
+use kernel::calls::{Scope, ScopeId};
+use kernel::proc::{self as procs, Edit, Proc, State};
 use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
@@ -62,12 +63,13 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
 struct ProcessDoc;
 
 #[derive(Default)]
-struct RevealRun(Option<(String, String)>);
+struct RevealRun(Option<(ScopeId, String, String)>);
 
 impl Global for RevealRun {}
 
 pub(crate) fn show_run(repo: String, name: String, w: &mut Window, cx: &mut App) {
-    cx.default_global::<RevealRun>().0 = Some((repo.clone(), name));
+    let scope = Workspace::get(cx).scope().id().clone();
+    cx.default_global::<RevealRun>().0 = Some((scope, repo.clone(), name));
     dock::open_doc(Doc::Process { repo }, true, w, cx);
 }
 
@@ -97,14 +99,19 @@ impl DocKind for ProcessDoc {
         .into()
     }
 
-    fn running(&self, doc: &Doc, _: Option<&AnyView>, cx: &App) -> Option<String> {
-        let names = running(doc.repo()?, cx);
+    fn running(&self, doc: &Doc, view: Option<&AnyView>, cx: &App) -> Option<String> {
+        let view = view.and_then(|v| v.clone().downcast::<Processes>().ok());
+        let scope = view
+            .as_ref()
+            .map_or(Workspace::get(cx).scope(), |v| &v.read(cx).scope);
+        let names = running(scope.id(), doc.repo()?, cx);
         (!names.is_empty()).then(|| format!("Running: {}", names.join(", ")))
     }
 
     fn activated(&self, view: &AnyView, _: &mut Window, cx: &mut App) {
         if let Ok(view) = view.clone().downcast::<Processes>()
-            && let Some((repo, name)) = cx.try_global::<RevealRun>().and_then(|r| r.0.clone())
+            && let Some((scope, repo, name)) = cx.try_global::<RevealRun>().and_then(|r| r.0.clone())
+            && view.read(cx).scope.id() == &scope
             && view.read(cx).fixed.as_ref() == Some(&repo)
         {
             cx.default_global::<RevealRun>().0 = None;
@@ -115,22 +122,36 @@ impl DocKind for ProcessDoc {
         }
     }
 
-    fn closing(&self, doc: &Doc, cx: &mut App) {
-        if let Some(repo) = doc.repo() {
-            for name in running(repo, cx) {
-                procs::stop(cx, repo, &name, false).detach();
+    fn closing(&self, doc: &Doc, id: &ScopeId, cx: &mut App) {
+        if let Some(repo) = doc.repo()
+            && let Some(scope) = Workspace::get(cx).scope_in(id).cloned()
+        {
+            for name in running(id, repo, cx) {
+                control(&scope, repo.into(), name, Op::Stop, cx);
             }
         }
     }
 }
 
-fn running(repo: &str, cx: &App) -> Vec<String> {
-    procs::runs(cx, repo)
+fn running(scope: &ScopeId, repo: &str, cx: &App) -> Vec<String> {
+    procs::runs_in(cx, scope, repo)
         .filter_map(|p| {
             let p = p.read(cx);
             p.running().then(|| p.name.clone())
         })
         .collect()
+}
+
+pub(crate) fn control(scope: &Scope, repo: String, name: String, op: Op, cx: &App) {
+    let done = scope.edit_process(cx, repo, Edit::Control { name, op });
+    cx.spawn(async move |cx| {
+        if let Err(error) = done.await {
+            cx.update(|cx| {
+                Activity::global(cx).update(cx, |a, cx| a.say(error.to_string(), true, cx));
+            });
+        }
+    })
+    .detach();
 }
 
 struct Form {
@@ -146,48 +167,69 @@ struct Form {
 
 struct Processes {
     fixed: Option<String>,
+    scope: Scope,
     repo: Option<String>,
     defs: Option<Interest<Vec<Entry>>>,
     env_overrides: Option<Interest<[Profiles; 2]>>,
     selected: Option<String>,
+    log: Option<(String, Interest<Vec<String>>)>,
     form: Option<Form>,
     error: Option<String>,
     busy: bool,
+    job: u64,
     runs: HashMap<EntityId, Subscription>,
     _workspace: Subscription,
     _settings: Subscription,
+    _runs: Subscription,
 }
 
 impl Processes {
     fn new(_: &mut Window, fixed: Option<String>, cx: &mut Context<Self>) -> Self {
         let mut this = Processes {
             fixed,
+            scope: Workspace::get(cx).scope().clone(),
             repo: None,
             defs: None,
             env_overrides: None,
             selected: None,
+            log: None,
             form: None,
             error: None,
             busy: false,
+            job: 0,
             runs: HashMap::new(),
             _workspace: Workspace::observe(cx, |this: &mut Self, cx| this.follow(cx)),
             _settings: cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
+            _runs: procs::observe_runs(cx),
         };
         this.follow(cx);
         this
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
+        let workspace = Workspace::get(cx);
+        let scope = if self.fixed.is_some() {
+            workspace.scope_in(self.scope.id()).unwrap_or(&self.scope)
+        } else {
+            workspace.scope()
+        };
         let repo = self
             .fixed
             .clone()
-            .or_else(|| Workspace::get(cx).current().map(String::from));
-        if self.repo != repo {
-            self.defs = (repo.as_ref()).map(|r| Interest::view(procs::definitions(cx, r), cx));
-            self.env_overrides = repo
+            .or_else(|| workspace.current().map(String::from));
+        let switched = self.scope.id() != scope.id();
+        self.scope = scope.clone();
+        if self.repo != repo || switched {
+            self.defs = repo
                 .as_ref()
-                .map(|r| Interest::shared_view(kernel::secrets::overrides(cx, r), cx));
+                .map(|r| Interest::view(procs::definitions_in(cx, self.scope.clone(), r), cx));
+            self.env_overrides = repo.as_ref().map(|r| {
+                Interest::shared_view(kernel::secrets::overrides_in(cx, self.scope.clone(), r), cx)
+            });
             (self.repo, self.selected, self.form, self.error) = (repo, None, None, None);
+            self.log = None;
+            self.busy = false;
+            self.job += 1;
         }
         cx.notify();
     }
@@ -201,7 +243,7 @@ impl Processes {
         });
         let mut rows: Vec<Row> = defs.collect();
         let repo = self.repo.as_deref().unwrap_or_default();
-        for p in procs::runs(cx, repo) {
+        for p in procs::runs_in(cx, self.scope.id(), repo) {
             let p = p.read(cx);
             if p.running() && !rows.iter().any(|r| r.name == p.name) {
                 let def = Err("Its definition is gone.".to_string());
@@ -216,13 +258,21 @@ impl Processes {
 
     /// Shows what `task` failed with, or closes the form it started from, and the definitions as
     /// they are after it.
-    fn after(&mut self, task: Task<Result<()>>, cx: &mut Context<Self>) {
+    fn after(&mut self, task: Task<Result<()>>, refresh: bool, cx: &mut Context<Self>) {
+        self.job += 1;
+        let job = self.job;
         self.busy = true;
         self.error = None;
         let form = self.form.as_ref().map(|f| f.name.entity_id());
         cx.spawn(async move |this, cx| {
             let done = task.await;
             this.update(cx, |this, cx| {
+                if this.job != job {
+                    if let Err(error) = done {
+                        Activity::global(cx).update(cx, |a, cx| a.say(error.to_string(), true, cx));
+                    }
+                    return;
+                }
                 this.busy = false;
                 match done {
                     Ok(()) if this.form.as_ref().map(|f| f.name.entity_id()) == form => {
@@ -231,7 +281,7 @@ impl Processes {
                     Ok(()) => {}
                     Err(e) => this.error = Some(e.to_string()),
                 }
-                if let Some(d) = &this.defs {
+                if refresh && let Some(d) = &this.defs {
                     d.refresh(cx);
                 }
                 cx.notify();
@@ -244,38 +294,25 @@ impl Processes {
 
     /// Saves `def` and selects it.
     fn save(&mut self, def: Definition, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else {
-            return;
-        };
-        let core = kernel::core(cx).clone();
-        self.selected = Some(def.name.clone());
-        let saved = blocking::run(cx, move || processes::save(&core, Path::new(&repo), &def));
-        self.after(saved, cx);
+        let name = def.name.clone();
+        self.selected = Some(name.clone());
+        self.edit_process(Edit::Save { name, def }, true, cx);
     }
 
-    fn op(&mut self, name: &str, op: Op, cx: &mut Context<Self>) {
+    fn edit_process(&mut self, edit: Edit, refresh: bool, cx: &mut Context<Self>) {
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        let task = match op {
-            Op::Start => procs::start(cx, &repo, name, false),
-            Op::Stop => procs::stop(cx, &repo, name, false),
-            Op::Restart => procs::restart(cx, &repo, name, false),
-            Op::Delete => {
-                let (core, name) = (kernel::core(cx).clone(), name.to_string());
-                let stopped = procs::stop(cx, &repo, &name, false);
-                let remove = move || processes::remove(&core, Path::new(&repo), &name);
-                cx.spawn(async move |_, cx| {
-                    stopped.await?;
-                    cx.update(|cx| blocking::run(cx, remove)).await
-                })
-            }
-        };
-        self.after(task, cx);
+        if !self.busy {
+            let task = self.scope.edit_process(cx, repo, edit);
+            self.after(task, refresh, cx);
+        }
     }
 
     fn profiles(&self, cx: &App) -> Profiles {
-        let mut profiles: Profiles = Settings::get(cx).block(secrets::BLOCK).unwrap_or_default();
+        let mut profiles: Profiles = Settings::in_scope(cx, self.scope.id())
+            .and_then(|s| s.block(secrets::BLOCK))
+            .unwrap_or_default();
         let layers = self
             .env_overrides
             .as_ref()
@@ -339,7 +376,10 @@ impl Processes {
 
     fn list(&self, entries: &[Row], cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let rows = entries.iter().map(|e| {
-            let run = (self.repo.as_ref()).and_then(|r| procs::get(cx, r, &e.name));
+            let run = self
+                .repo
+                .as_ref()
+                .and_then(|r| procs::get_in(cx, self.scope.id(), r, &e.name));
             let (color, said) = match (&e.def, &run) {
                 (Err(why), _) => (theme(cx).warning, why.clone()),
                 (Ok(_), Some(p)) => summary(p.read(cx), cx),
@@ -387,13 +427,18 @@ impl Processes {
 
     fn detail(&self, e: &Row, cx: &mut Context<Self>) -> AnyElement {
         let repo = self.repo.clone().unwrap_or_default();
+        let run = procs::get_in(cx, self.scope.id(), &repo, &e.name).map(|p| p.read(cx));
+        let running = run.is_some_and(Proc::running);
+        let lines = if self.scope.id().is_local() {
+            run.map_or(vec![], |p| shown(p.log.iter()))
+        } else {
+            self.log.as_ref()
+                .and_then(|(_, log)| log.read(cx).value.as_ref())
+                .map_or(vec![], |lines| shown(lines.iter()))
+        };
         let def = match &e.def {
             Ok(def) => def.clone(),
-            // A run outlives its definition's change: it keeps Stop and its log.
             Err(why) => {
-                let run = procs::get(cx, &repo, &e.name).map(|p| p.read(cx));
-                let running = run.is_some_and(Proc::running);
-                let lines = run.map_or(vec![], shown);
                 let name = e.name.clone();
                 let said = format!("{}: {why} Accept or fix it on the Sharing page.", e.name);
                 return div()
@@ -408,7 +453,16 @@ impl Processes {
                         row()
                             .when(running, |r| {
                                 r.child(button("processes.stop", "Stop", !self.busy, cx, {
-                                    move |this, _, cx| this.op(&name, Op::Stop, cx)
+                                    move |this, _, cx| {
+                                        this.edit_process(
+                                            Edit::Control {
+                                                name: name.clone(),
+                                                op: Op::Stop,
+                                            },
+                                            false,
+                                            cx,
+                                        );
+                                    }
                                 }))
                             })
                             .child(button("processes.sharing", "Open Sharing", true, cx, {
@@ -419,15 +473,22 @@ impl Processes {
                     .into_any_element();
             }
         };
-        let run = procs::get(cx, &repo, &def.name).map(|p| p.read(cx));
-        let running = run.is_some_and(Proc::running);
         let said = run.map_or("Stopped".into(), |p| summary(p, cx).1);
-        let lines = run.map_or(vec![], shown);
         let name = def.name.clone();
         let opn = |op: Op| {
             let name = name.clone();
-            move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| this.op(&name, op, cx)
+            move |this: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+                this.edit_process(
+                    Edit::Control {
+                        name: name.clone(),
+                        op,
+                    },
+                    false,
+                    cx,
+                )
+            }
         };
+        let delete = name.clone();
         let edit = def.clone();
         let buttons = row()
             .when(!running, |r| {
@@ -467,7 +528,7 @@ impl Processes {
                 "Delete",
                 !self.busy,
                 cx,
-                opn(Op::Delete),
+                move |this, _, cx| this.edit_process(Edit::Delete(delete.clone()), true, cx),
             ));
         let (level, command) = (def.agents, def.command.clone());
         let this = cx.weak_entity();
@@ -584,14 +645,6 @@ impl Processes {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Op {
-    Start,
-    Stop,
-    Restart,
-    Delete,
-}
-
 /// A definition, or a run whose definition no longer loads.
 struct Row {
     name: String,
@@ -599,9 +652,9 @@ struct Row {
 }
 
 /// The end of a run's log that is drawn.
-fn shown(p: &Proc) -> Vec<String> {
-    let skip = p.log.len().saturating_sub(SHOWN);
-    p.log.iter().skip(skip).cloned().collect()
+fn shown<'a>(lines: impl ExactSizeIterator<Item = &'a String>) -> Vec<String> {
+    let skip = lines.len().saturating_sub(SHOWN);
+    lines.skip(skip).cloned().collect()
 }
 
 fn log(lines: Vec<String>, cx: &App) -> impl IntoElement {
@@ -659,13 +712,27 @@ fn warning(e: &Row, profiles: &Profiles) -> String {
 impl Render for Processes {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entries = self.entries(cx);
+        let mut seen = HashSet::new();
         if let Some(repo) = &self.repo {
             for e in &entries {
-                if let Some(p) = procs::get(cx, repo, &e.name) {
+                if let Some(p) = procs::get_in(cx, self.scope.id(), repo, &e.name) {
+                    seen.insert(p.entity_id());
                     (self.runs.entry(p.entity_id()))
                         .or_insert_with(|| cx.observe(&p, |_, _, cx| cx.notify()));
                 }
             }
+        }
+        self.runs.retain(|id, _| seen.contains(id));
+        let log = self.repo.as_ref().zip(self.selected.as_ref()).filter(|(_, name)| {
+            !self.scope.id().is_local() && entries.iter().any(|e| &e.name == *name)
+        });
+        match log {
+            Some((repo, name)) if self.log.as_ref().is_none_or(|(old, _)| old != name) => {
+                let log = procs::log_in(cx, self.scope.clone(), repo, name);
+                self.log = Some((name.clone(), Interest::shared_view(log, cx)));
+            }
+            None => self.log = None,
+            _ => {}
         }
         let loading = self.defs.as_ref().map(|d| d.read(cx));
         let note = match (&self.repo, loading) {
