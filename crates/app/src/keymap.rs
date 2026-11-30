@@ -223,11 +223,13 @@ pub fn bindings(overrides: &BTreeMap<String, String>, mac: bool) -> Vec<(&'stati
     let mut out: Vec<(&'static str, Option<Chord>)> =
         defaults(mac).map(|(id, s)| (id, parse(s, mac))).collect();
     for (id, s) in overrides {
-        let Some(a) = actions::find(id) else { continue };
+        let Some(id) = actions::find(id).map(|a| a.id).or_else(|| actions::plugin_id(id)) else {
+            continue;
+        };
         let c = parse(s, mac);
-        match out.iter_mut().find(|(i, _)| *i == a.id) {
+        match out.iter_mut().find(|(i, _)| *i == id) {
             Some(slot) => slot.1 = c,
-            None => out.push((a.id, c)),
+            None => out.push((id, c)),
         }
     }
     out.into_iter()
@@ -333,6 +335,20 @@ pub fn bind(overrides: &BTreeMap<String, String>, cx: &mut App) {
             );
         }
     }
+    let switcher = KeyBindingContextPredicate::parse(SWITCHER).ok().map(Rc::new);
+    for i in 0..6 {
+        keys.extend(
+            KeyBinding::load(
+                &format!("secondary-{}", i + 1),
+                Box::new(actions::JumpRecent(i)),
+                switcher.clone(),
+                false,
+                None,
+                cx,
+            )
+            .ok(),
+        );
+    }
     cx.bind_keys(keys);
     if let Some(&(id, _)) = bound.iter().find(|(_, c)| *c == Chord::DoubleShift) {
         cx.observe_keystrokes(move |e, window, cx| {
@@ -345,6 +361,8 @@ pub fn bind(overrides: &BTreeMap<String, String>, cx: &mut App) {
     }
     cx.set_global(Bound(bound));
 }
+
+pub(crate) const SWITCHER: &str = "SessionSwitcher";
 
 /// The Keymap page of Settings: every action by group, with its id and chord.
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
@@ -371,8 +389,9 @@ impl Render for Page {
         .test_support()
         .aria_label(note)
         .child(path("settings.keymapFile", file.display().to_string(), cx));
-        let groups = [Search, Navigate, Vcs, Diff, View].map(|g| {
-            let rows = actions::ACTIONS.iter().filter(|a| a.group == g).map(|a| {
+        let all = actions::all(cx);
+        let groups = [Search, Navigate, Vcs, Diff, View, Plugins].map(|g| {
+            let rows = all.iter().map(|(a, _)| a).filter(|a| a.group == g).map(|a| {
                 let chord = chord_for(a.id, cx);
                 item(a.title, None, cx)
                     .min_h(px(34.))

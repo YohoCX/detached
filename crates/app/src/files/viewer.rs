@@ -185,6 +185,20 @@ pub(super) fn header(path: &str, repo: impl Into<SharedString>, cx: &App) -> Div
         .child(muted("viewer.repo", repo.into()))
 }
 
+pub(super) fn markdown_toggle(
+    on: bool,
+    change: impl Fn(bool, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    ui::segmented(
+        "viewer.md",
+        &[(false, "Source"), (true, "Preview")],
+        on,
+        change,
+        cx,
+    )
+}
+
 pub(super) fn conflict_bar(cx: &App) -> impl IntoElement {
     let t = theme(cx);
     let text = "This file has merge conflicts.";

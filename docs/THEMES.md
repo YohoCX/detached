@@ -65,3 +65,6 @@ full `selected` tint. The derived `popover_selected` surface blends that tint ov
 with a 7% alpha cap in dark mode. The formulas are in `Theme::derive` in `ui/theme.rs`.
 
 Syntax colors are not part of a theme yet.
+
+Enabled global folder plugins can contribute theme JSON files listed in their manifests. Your
+theme files take precedence over bundled themes, followed by plugin themes in plugin id order.

@@ -17,8 +17,8 @@ use crate::shell::popups::waiting_hud;
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
-        let dir = kernel::core(cx).config_dir.join("themes");
-        let loaded = blocking::run(cx, move || theme::previews(&dir));
+        let core = kernel::core(cx).clone();
+        let loaded = blocking::run(cx, move || theme::previews(&core));
         cx.spawn(async move |this, cx| {
             let previews = loaded.await;
             this.update(cx, |a: &mut Appearance, cx| {

@@ -16,6 +16,7 @@ last error and load time. An `Interest<T>` holds it; while at least one is alive
   load succeeded.
 - `On` (`crates/kernel/src/resource.rs:26`) includes `Status(repo)` after a status load,
   `Head(repo)` on a head or branch move and `Refs(repo)` when the watcher sees a ref change.
+  `Fetched(repo)` refreshes the branch's merge request after automatic fetch.
 - `find(cx, key)`: the resource under `key` if it was already created, without creating or loading it.
 - `get(cx, key, make)`: the resource under `key`, made by
   `make` the first time and registered in the `Resources` global. Loads nothing.

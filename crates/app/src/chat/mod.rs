@@ -239,6 +239,32 @@ fn can_open_here(repo: &str, cx: &mut App) -> bool {
     false
 }
 
+pub(crate) fn worktree_repo(path: &str, cx: &App) -> Option<String> {
+    let w = Workspace::get(cx);
+    let providers = kernel::plugins::loaded(cx, w.id())?;
+    if !providers.iter().any(|p| {
+        !p.shadowed
+            && p.state == detached_core::plugins::State::On
+            && p.manifest.worktree.is_some()
+    }) {
+        return None;
+    }
+    let target = w.session_repos().iter().find(|r| r.path == path)?;
+    let main = target.worktree_of.as_ref().unwrap_or(&target.path);
+    w.repos()
+        .iter()
+        .any(|r| r.path == *main && r.worktree_of.is_none())
+        .then(|| main.clone())
+}
+
+pub(crate) fn new_worktree_chat(path: String, window: &mut Window, cx: &mut App) {
+    if let Some(repo) = worktree_repo(&path, cx)
+        && can_start(cx)
+    {
+        crate::sessions::provision::new_chat(repo, window, cx);
+    }
+}
+
 pub(crate) fn new_mission(_: &mut Window, cx: &mut App) {
     if cx.has_global::<CreatingMission>()
         || Workspace::get(cx).switching()

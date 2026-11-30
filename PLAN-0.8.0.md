@@ -119,7 +119,7 @@ reconnect contract; host resilience (`Restart=`, restarted agents, "host down").
 ## Phase 6: the rest and the release
 
 1. **P1 Files:** markdown preview in a loose-file tab; image files open in a tab.
-2. **P2 Git:** auto-fetch (300 s, quiet); the smarter switcher (recent and waiting first, `!123`).
+2. **P2 Git:** auto-fetch (300 s, quiet); the smarter switcher (recent and waiting first, `!123`). Done (2026-11-30).
 3. **P3 Plugins for DHP:** the manifest tables and TUI tabs DHP needs, the DHP plugin (`wt`, pg-dev, redis-dev as
    an environment provider), the env store's overrides it uses.
 4. **P4 Platforms:** Linux packages started on a desktop; adapters.yml's first build (if M14 is no-go); the GitHub token pull checked.

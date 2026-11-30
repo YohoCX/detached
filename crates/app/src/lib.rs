@@ -11,6 +11,7 @@ pub mod keymap;
 pub mod nav;
 pub mod notices;
 pub mod owner;
+mod plugins;
 pub mod processes;
 pub mod repos;
 pub mod search;
@@ -44,6 +45,7 @@ pub fn register(cx: &mut App) {
         council::register(cx),
         docs::register(cx),
         processes::register(cx),
+        plugins::register(cx),
         sessions::register(cx),
     ];
     cx.set_global(Kept {

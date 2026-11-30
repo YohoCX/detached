@@ -214,7 +214,7 @@ fn start_run(
 ) -> Result<Run> {
     check(def)?;
     let values = match &def.profile {
-        Some(p) => secrets::values(state, p)?,
+        Some(p) => secrets::values_for(state, p, repo)?,
         None => vec![],
     };
     let ready = def.ready.as_deref().map(Regex::new).transpose();

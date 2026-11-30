@@ -179,6 +179,20 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
     app.click("sessions.row.main");
     assert!(app.workspace(|w, _| w.session_id() == sessions::MAIN));
     app.press("secondary-k");
+    wait_until(app, |app| {
+        app.find(("palette.row", 0usize)).is_some_and(|r| {
+            r.label() == Some("New mission") && r.description() == Some("Chat")
+        })
+    });
+    assert_eq!(
+        (0usize..)
+            .map_while(|i| app.find(("palette.row", i)))
+            .filter(|r| {
+                r.label() == Some("New mission") && matches!(r.description(), Some("Chat" | "Tab"))
+            })
+            .count(),
+        1
+    );
     app.input("New mission");
     let chat_row = |app: &mut VisualTestContext| {
         (0usize..4).find(|&i| {

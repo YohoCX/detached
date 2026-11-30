@@ -55,6 +55,7 @@ pub fn overlay(window: &mut Window, cx: &mut App) -> AnyView {
             error: None,
             retries: HashMap::new(),
             previous: None,
+            chat_repo: None,
         }
     });
     cx.set_global(Controller(sheet.downgrade()));
@@ -103,11 +104,24 @@ fn sheet(cx: &App) -> Option<Entity<Sheet>> {
 }
 
 pub fn new(window: &mut Window, cx: &mut App) {
+    new_named("", window, cx);
+}
+
+pub(crate) fn new_named(name: &str, window: &mut Window, cx: &mut App) {
     crate::shell::enter_session(window, cx);
-    if sheet(cx).is_some_and(|sheet| sheet.read(cx).new_form()) {
+    if let Some(sheet) = sheet(cx)
+        && sheet.read(cx).new_form()
+    {
+        if !name.is_empty() && !sheet.read(cx).busy {
+            let input = sheet.read(cx).name.clone();
+            input.update(cx, |input, cx| {
+                input.set_value(name, window, cx);
+                input.focus(window, cx);
+            });
+        }
         return;
     }
-    form(None, window, cx);
+    form(None, name, None, window, cx);
 }
 
 pub(crate) fn dismiss_new(cx: &mut App) -> bool {
@@ -136,7 +150,7 @@ pub(super) fn focus_new(window: &mut Window, cx: &mut App) {
 
 pub fn add(window: &mut Window, cx: &mut App) {
     if let Some(set) = selected(cx) {
-        form(Some(set), window, cx);
+        form(Some(set), "", None, window, cx);
     }
 }
 
@@ -148,7 +162,18 @@ fn selected(cx: &App) -> Option<Workset> {
         .cloned()
 }
 
-fn form(set: Option<Workset>, window: &mut Window, cx: &mut App) {
+pub(crate) fn new_chat(repo: String, window: &mut Window, cx: &mut App) {
+    crate::shell::enter_session(window, cx);
+    form(None, "", Some(repo), window, cx);
+}
+
+fn form(
+    set: Option<Workset>,
+    name: &str,
+    chat_repo: Option<String>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let w = Workspace::get(cx);
     let Some(ws) = w.id().map(String::from) else {
         return;
@@ -158,6 +183,7 @@ fn form(set: Option<Workset>, window: &mut Window, cx: &mut App) {
         .iter()
         .filter(|r| {
             r.worktree_of.is_none()
+                && chat_repo.as_ref().is_none_or(|p| *p == r.path)
                 && !set
                     .as_ref()
                     .is_some_and(|s| s.members.iter().any(|m| m.repo == r.path))
@@ -170,11 +196,12 @@ fn form(set: Option<Workset>, window: &mut Window, cx: &mut App) {
                 return;
             }
             s.dialog = None;
+            s.chat_repo = chat_repo.clone();
             let branch = set.as_ref().and_then(Workset::default_branch).unwrap_or("");
             s.branch
                 .update(cx, |input, cx| input.set_value(branch, window, cx));
             s.name.update(cx, |input, cx| {
-                input.set_value("", window, cx);
+                input.set_value(name, window, cx);
                 if set.is_none() {
                     input.focus(window, cx);
                 }
@@ -198,7 +225,7 @@ fn form(set: Option<Workset>, window: &mut Window, cx: &mut App) {
                         i,
                         branch,
                         base,
-                        checked: false,
+                        checked: chat_repo.is_some(),
                         customize: false,
                         preview: None,
                         adopt: false,
@@ -221,6 +248,9 @@ fn form(set: Option<Workset>, window: &mut Window, cx: &mut App) {
                 existing: vec![],
                 failures: HashMap::new(),
             }));
+            if !name.is_empty() {
+                s.name_changed(window, cx);
+            }
             if let Some(id) = adding {
                 let core = kernel::core(cx).clone();
                 let task = blocking::run(cx, {
@@ -257,6 +287,7 @@ fn manage(set: Workset, mode: Manage, cx: &mut App) {
             }
             s.loading = None;
             s.error = None;
+            s.chat_repo = None;
             s.dialog = Some(Dialog::Manage(Management {
                 ws,
                 set,
@@ -301,6 +332,7 @@ pub(crate) fn recover(set: Workset, window: &mut Window, cx: &mut App) {
     if let Some((ws, sheet)) = Workspace::get(cx).id().map(String::from).zip(sheet(cx)) {
         sheet.update(cx, |s, cx| {
             if !s.busy {
+                s.chat_repo = None;
                 let open = set.draft;
                 s.error = None;
                 s.loading = None;
@@ -384,6 +416,7 @@ struct Sheet {
     error: Option<String>,
     retries: HashMap<String, Entity<InputState>>,
     previous: Option<Form>,
+    chat_repo: Option<String>,
 }
 
 impl Sheet {
@@ -785,6 +818,18 @@ impl Sheet {
                 if s.stop {
                     s.error = Some("Cancelled. No further worktrees were changed.".into());
                 }
+                if !s.stop
+                    && matches!(action, Change::Provision(_))
+                    && let Some(repo) = &s.chat_repo
+                    && let Some(member) = set.members.iter().find(|m| &m.repo == repo && m.stage == Stage::Ready)
+                    && Workspace::get(cx).id() == Some(ws.as_str())
+                {
+                    let path = member.path.clone();
+                    save(&ws, set, true, cx);
+                    s.close(cx);
+                    crate::chat::new_chat(path, cx);
+                    return;
+                }
                 match &s.dialog {
                     Some(Dialog::Manage(m)) => {
                         if matches!(m.mode, Manage::Cleanup(Some(_)))
@@ -859,6 +904,7 @@ impl Sheet {
             self.loading = None;
             self.previous = None;
             self.dialog = None;
+            self.chat_repo = None;
         }
         cx.refresh_windows();
     }

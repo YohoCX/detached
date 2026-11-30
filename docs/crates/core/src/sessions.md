@@ -53,17 +53,21 @@ manifests through the kernel and calls core to adopt, provision, archive, and re
 
 ## Flow
 
-A mission starts with an empty manifest (`crates/core/src/sessions/provision.rs:285`).
+A mission starts with an empty manifest (`crates/core/src/sessions/provision.rs:330`).
 Its chat uses the named session's scratch path and can assemble the first repository into the
 same manifest. Recording the first member ends the tab-only stage.
 
 1. Creation and addition resolve each member's comparison base from its override, the repository's
-   accepted worktree recipe, or `refs/remotes/origin/HEAD`
-   (`crates/core/src/sessions.rs:111`). The manifest saves the resulting label and commit or error.
+   accepted recipe (including the selected plugin provider), or `refs/remotes/origin/HEAD`
+   (`crates/core/src/sessions.rs:118`). The manifest saves the resulting label and commit or error.
 2. Provisioning journals worktree creation, copying, and installation in the manifest. Retries,
    branch overrides, and recreation keep the saved comparison base. Assembly retries keep it
-   when the requested base is unchanged (`crates/core/src/sessions/provision.rs:104`).
-3. The kernel refreshes the Overview comparison on worktree and repository status loads
+   when the requested base is unchanged.
+3. If the repository has no recipe, the session records the selected plugin provider's scope
+   and id before adding the worktree. Assembly previews the provider's install and reuses the
+   saved provider on retry. Setup and removal recheck consent. Cleanup shows the declared
+   teardown and keeps the branch. A failed provider teardown keeps the worktree for retry.
+4. The kernel refreshes the Overview comparison on worktree and repository status loads
    (`crates/kernel/src/workset.rs:66`). Core compares the worktree's current `HEAD` to the saved
    commit (`crates/core/src/api.rs:233`).
 
@@ -81,8 +85,9 @@ same manifest. Recording the first member ends the tab-only stage.
 ## Tests
 
 Core tests in `crates/core/src/sessions/tests.rs` cover empty mission creation, moved refs,
-overrides, assembly retries, recreation from older manifests and worker checkout eligibility.
+overrides, assembly and provisioning retries, recreation from older manifests, worker checkout
+eligibility, and provider setup and teardown with an encrypted override.
 `crates/kernel/src/workspace.rs` checks that an empty mission stays selected across a rescan.
 `crates/kernel/src/workset.rs` checks a held comparison through recipe acceptance and worktree
 updates. The headless UI tests in `crates/app/tests/session_status.rs` check the Overview counts
-and error label.
+and error label. All run through the workspace `make check` gate.

@@ -12,11 +12,26 @@ use detached_core::proc::pty::CommandBuilder;
 use futures::channel::oneshot;
 use gpui_kit::{
     AnyView, AnyWindowHandle, App, AppContext, AsyncApp, Context, Entity, EntityId, FocusHandle,
-    Global, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div,
+    Global, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, WeakEntity,
+    Window, div,
 };
 
 pub use ghostty::Rgb;
 pub use session::Session;
+pub(crate) use session::Started;
+
+pub(crate) fn start_plugin(spec: detached_core::proc::Spec) -> std::io::Result<Started> {
+    session::start_plugin(spec)
+}
+
+pub(crate) fn plugin(started: Started, cx: &mut App) -> Entity<Session> {
+    let session = cx.new(|cx| Session::new(started, cx));
+    Terminals::global(cx).update(cx, |t, _| {
+        t.plugins.retain(|s| s.upgrade().is_some());
+        t.plugins.push(session.downgrade());
+    });
+    session
+}
 
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, DocKind};
@@ -45,6 +60,7 @@ const PASS: &[&str] = &[
 #[derive(Default)]
 pub struct Terminals {
     pub docked: Vec<Entity<Session>>,
+    plugins: Vec<WeakEntity<Session>>,
     subscriptions: HashMap<EntityId, Subscription>,
 }
 
@@ -194,6 +210,12 @@ pub(crate) fn live_in(paths: &[&str], cx: &App) -> Option<String> {
         .map(|s| s.title().to_owned())
 }
 
+pub(crate) fn cwd(id: u64, cx: &App) -> Option<PathBuf> {
+    cx.try_global::<Global_>()?.0.read(cx).docked.iter()
+        .find(|s| s.entity_id().as_u64() == id)
+        .map(|s| s.read(cx).cwd.clone())
+}
+
 pub(crate) fn docked(id: u64, cx: &App) -> bool {
     cx.try_global::<Global_>().is_some_and(|t| {
         t.0.read(cx)
@@ -319,11 +341,10 @@ fn intercept(cx: &mut App) {
             return;
         };
         let t = g.0.read(cx);
-        let focused = t
-            .docked
-            .iter()
+        let focused = t.docked.iter().cloned()
+            .chain(t.plugins.iter().filter_map(WeakEntity::upgrade))
             .find(|s| s.read(cx).focus.is_focused(window));
-        let Some(session) = focused.cloned() else {
+        let Some(session) = focused else {
             return;
         };
         let k = &e.keystroke;

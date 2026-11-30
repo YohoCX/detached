@@ -3,10 +3,11 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use common::*;
-use detached_app::{dock, files, shell};
+use detached_app::{actions, dock, files, shell};
 use detached_core::drafts;
 use detached_core::os::canonical;
 use detached_core::sessions;
+use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext};
 use kernel::doc::Doc;
@@ -81,6 +82,84 @@ fn a_file_outside_every_repo_opens_as_a_plain_tab(cx: &mut TestAppContext) {
             .is_some()
     );
     assert!(cx.find("loose.add").is_none());
+}
+
+#[gpui_kit::test]
+fn loose_markdown_previews_edits_and_reloads_from_disk(cx: &mut TestAppContext) {
+    let cx = &mut open_app(cx);
+    let file = cx.sb.path("notes.MARKDOWN");
+    std::fs::write(&file, "# Original").unwrap();
+    open(cx, &file);
+    let heading = |cx: &mut VisualTestContext, title: &str| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            texts(w).iter().any(|t| t.visible() && t.text() == title)
+        })
+    };
+    wait_until(cx, |cx| cx.find("markdown").is_some() && heading(cx, "Original"));
+
+    cx.update(|w, cx| w.within("viewer.md").click(0usize, cx));
+    wait_until(cx, |cx| editor_text(cx).as_deref() == Some("# Original"));
+    cx.press("secondary-a");
+    cx.input("# Draft");
+    wait_until(cx, |cx| changed(cx, &file));
+    cx.update(|w, cx| actions::run(w, cx, "markdown.preview"));
+    wait_until(cx, |cx| heading(cx, "Draft"));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "# Original");
+    assert!(changed(cx, &file));
+
+    cx.press("secondary-s");
+    wait_until(cx, |cx| !changed(cx, &file));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "# Draft");
+    std::fs::write(&file, "# Changed on disk").unwrap();
+    cx.update(|_, cx| invalidate::activated(cx));
+    wait_until(cx, |cx| heading(cx, "Changed on disk"));
+}
+
+#[gpui_kit::test]
+fn images_open_in_loose_and_repo_tabs(cx: &mut TestAppContext) {
+    let mut rev = String::new();
+    let cx = &mut open_app_with(cx, |sb| {
+        let root = repo(sb, "api");
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"/>"#;
+        rev = sb.commit(&root, "logo.svg", svg, "image");
+    });
+    let loose = cx.sb.path("sample.PPM");
+    std::fs::write(&loose, b"P6\n1 1\n255\n\xff\x00\x00").unwrap();
+    open(cx, &loose);
+    wait_until(cx, |cx| cx.find("file.image").is_some());
+    assert!(cx.find(loose_id(&loose)).is_some());
+    assert!(editor_text(cx).is_none());
+
+    std::fs::write(&loose, "broken").unwrap();
+    cx.update(|_, cx| invalidate::activated(cx));
+    wait_until(cx, |cx| cx.find("file.placeholder").is_some());
+    assert!(cx.find("file.image").is_none());
+
+    let repo = cx.sb.repo("api");
+    let logo = repo.join("logo.svg");
+    open(cx, &logo);
+    wait_until(cx, |cx| cx.find("file.image").is_some());
+    assert!(cx.find("doc.file.logo.svg").is_some());
+    assert!(editor_text(cx).is_none());
+
+    std::fs::remove_file(&logo).unwrap();
+    cx.update(|_, cx| invalidate::status(cx, repo.to_str().unwrap()).detach());
+    wait_until(cx, |cx| cx.find("file.placeholder").is_some());
+    cx.update(|_, cx| {
+        files::open(
+            cx,
+            files::Location {
+                repo: repo.display().to_string(),
+                rev: Some(rev),
+                path: "logo.svg".into(),
+                line: None,
+                doc: None,
+            },
+        )
+    });
+    wait_until(cx, |cx| cx.find("file.image").is_some());
+    assert!(cx.workspace(|w, _| matches!(w.shown(), Some(Doc::File(l)) if l.rev.is_some())));
 }
 
 #[gpui_kit::test]
