@@ -30,6 +30,11 @@ A session provider can populate a checkout's override as part of worktree setup.
 3. Plugin provider setup can write a checkout layer from JSON stdout. The process picker
    includes profiles present only in the active checkout. Successful managed worktree
    removal clears its checkout layer.
+4. A Linux host started with `--host-service` keeps the env store key in a private
+   `env-store.key` file in its data directory. For an existing store, the host copies the
+   key on its first successful read after the keyring is available. For a new store it
+   creates the file on the first save. A standalone launch using that directory reuses
+   the same key file.
 
 ## Gotchas
 
@@ -37,8 +42,13 @@ A session provider can populate a checkout's override as part of worktree setup.
   is keyed by its canonical path. Repository values therefore follow linked worktrees.
 - Values and scoped profile metadata live in the encrypted store. Global variable names
   stay in the settings block. Provider JSON stdout stays out of session progress and logs.
+- The Linux host key file is owner-readable and writable only. Protect it with the data
+  directory. An existing encrypted store with a missing key requires its original key.
+  Forge tokens stay in Secret Service.
 
 ## Tests
 
 Core tests in `crates/core/src/secrets.rs` check encryption, the key-missing error, and
 scope precedence. Session tests cover provider-created overrides and their removal.
+Linux cases cover preparing the private key file, reopening the store without a keyring,
+and refusing to create a key over an existing store whose key is missing.

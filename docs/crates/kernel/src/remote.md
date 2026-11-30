@@ -17,6 +17,7 @@ The host authorizes connections and manages paired devices.
 - `devices::local(cx, command)` — runs the same commands on the trusted host path, including recovery with zero clients.
 - `devices::pending_invite(cx, code)` — finds the knock for a live invitation or reports that the invitation has expired or been resolved.
 - `devices::snapshot(cx)` and `devices::observe(cx, changed)` — read and watch the host authority for local settings and relay synchronization.
+- `owner::service::set_start_at_login(enabled)` — enables linger and the user unit on Linux, or disables the unit's boot startup. Call it from a blocking job.
 - `remote::knock(pipe, code, name, cx)` — submits an invitation on a pipe to the authenticated host. `Pairing::wait()` returns the decision.
 - `Remote::last_seen()` — returns the client's monotonic time of the last accepted frame.
 - `Version::current()` — returns the protocol and build versions used for the handshake.
@@ -55,6 +56,21 @@ The host authorizes connections and manages paired devices.
     against the host process's effective UID. `pair` prints the authority's invitation code,
     waits for its knock, and asks the owner to compare the endpoint and approve it in the terminal.
     Approval and denial use the exact knock ID.
+11. On Linux, `packaging/detached.service` runs `detached --host-service`. Detached claims the
+    data directory before boot, then reports readiness when its owner socket begins serving.
+    From a TTY with the unit installed, quit any standalone owner, run `loginctl enable-linger`,
+    then run `systemctl --user enable --now detached.service`. Linger keeps the user manager
+    running after logout and starts it at boot.
+12. A graphical `detached` launch sends its display environment to the running owner. The
+    owner opens or activates its window and gives newly launched children the attached display
+    variables. Closing the last window detaches the display while the same kernel and socket
+    keep running.
+13. The user unit restarts on failure and reports a competing owner as exit status 73. A
+    deliberate `systemctl --user restart detached.service` asks the main process to quit
+    through GPUI so its quit hook saves drafts. The replacement claims the same data directory.
+14. The service checks Secret Service without requesting an unlock. A locked or unavailable
+    keyring is reported in `systemctl --user status detached.service` and in Activity. The owner
+    socket stays up. The status is refreshed every 30 seconds.
 
 ## Gotchas
 
@@ -72,6 +88,9 @@ The host authorizes connections and manages paired devices.
   host even when a relay continues opening pipes for a revoked endpoint.
 - TTY recovery uses the host's `DETACHED_CONFIG_DIR` and `DETACHED_DATA_DIR` settings for socket
   discovery. `q` and `env run` still require a registered Detached terminal tab.
+- A custom data directory must match in the service and in launchers. Disabling boot startup
+  leaves linger enabled for the user's other services. The service's clean Quit leaves it
+  stopped until started again.
 
 ## Tests
 
@@ -85,3 +104,6 @@ authorization and tab scoping. `crates/app/tests/cli.rs` pairs and revokes a rep
 through a local PTY and loopback connection with a windowless host.
 `crates/kernel/src/calls.rs` drops a write acknowledgment, reconnects, then cancels the original
 host operation once.
+`crates/app/src/owner.rs` uses fake windowing to exercise show, display propagation and close to
+headless. `crates/app/src/main.rs` covers a competing owner, graphical launch and reclaim after a
+stale socket. `crates/app/src/owner/service.rs` checks the unit, linger commands and keyring status.

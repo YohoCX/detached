@@ -18,6 +18,35 @@ pub struct SystemStore(Mutex<HashMap<String, Option<String>>>);
 /// The app's former name, kept so saved tokens still resolve.
 const SERVICE: &str = "workbench";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyringStatus {
+    Available,
+    Locked,
+    Unavailable,
+}
+
+#[cfg(target_os = "linux")]
+pub fn keyring_status() -> KeyringStatus {
+    use secret_service::{EncryptionType, Error, blocking::SecretService};
+
+    let locked = || -> std::result::Result<bool, Error> {
+        let service = SecretService::connect(EncryptionType::Dh)?;
+        if !service.search_items(HashMap::from([("service", SERVICE)]))?.locked.is_empty() {
+            return Ok(true);
+        }
+        match service.get_default_collection() {
+            Ok(collection) => collection.is_locked(),
+            Err(Error::NoResult) => Ok(false),
+            Err(e) => Err(e),
+        }
+    };
+    match locked() {
+        Ok(true) | Err(Error::Locked) => KeyringStatus::Locked,
+        Ok(false) => KeyringStatus::Available,
+        Err(_) => KeyringStatus::Unavailable,
+    }
+}
+
 impl TokenStore for SystemStore {
     fn get(&self, id: &str) -> Result<Option<String>> {
         let mut cache = self.0.lock().unwrap();
@@ -79,6 +108,9 @@ mod native {
 
 #[cfg(not(target_os = "macos"))]
 mod native {
+    #[cfg(target_os = "linux")]
+    use keyring_core::{Entry, Error as K, api::CredentialStoreApi};
+    #[cfg(not(target_os = "linux"))]
     use keyring::{Entry, Error as K};
 
     use super::SERVICE;
@@ -88,6 +120,16 @@ mod native {
         Error::Other(format!("Credential store: {e}"))
     }
 
+    #[cfg(target_os = "linux")]
+    fn entry(id: &str) -> Result<Entry> {
+        use zbus_secret_service_keyring_store::Store;
+
+        Store::new()
+            .and_then(|store| store.build(SERVICE, id, None))
+            .map_err(fail)
+    }
+
+    #[cfg(not(target_os = "linux"))]
     fn entry(id: &str) -> Result<Entry> {
         Entry::new(SERVICE, id).map_err(fail)
     }

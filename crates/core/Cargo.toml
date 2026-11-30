@@ -69,5 +69,10 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-[target.'cfg(not(target_os = "macos"))'.dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring-core = "1.0"
+secret-service = "5.2"
+zbus-secret-service-keyring-store = "1.0"
+
+[target.'cfg(not(any(target_os = "linux", target_os = "macos")))'.dependencies]
 keyring = "4.2"

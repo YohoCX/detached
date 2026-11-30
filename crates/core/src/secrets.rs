@@ -1,5 +1,5 @@
 //! The env store: each profile's variable names in Settings, their values encrypted in
-//! `data/secrets` under a key kept in the system's credential store.
+//! `data/secrets` under a key kept in the credential store or the Linux host's data directory.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -16,6 +16,8 @@ use crate::state::AppState;
 pub const BLOCK: &str = "envProfiles";
 const KEY: &str = "env-store-key";
 const FILE: &str = "secrets";
+#[cfg(target_os = "linux")]
+const HOST_KEY: &str = "env-store.key";
 
 type Values = BTreeMap<String, BTreeMap<String, String>>;
 pub type Profiles = BTreeMap<String, Vec<String>>;
@@ -225,44 +227,121 @@ pub fn remove(state: &AppState, profile: &str) -> Result<()> {
 }
 
 fn cipher(state: &AppState, create: bool) -> Result<Option<LessSafeKey>> {
+    #[cfg(target_os = "linux")]
+    if let Some(bytes) = host_key(state, create)? {
+        return make_cipher(&bytes).map(Some);
+    }
+    let Some(bytes) = keyring_key(state, create)? else {
+        return Ok(None);
+    };
+    make_cipher(&bytes).map(Some)
+}
+
+fn keyring_key(state: &AppState, create: bool) -> Result<Option<Vec<u8>>> {
     let bytes = match state.tokens.get(KEY)? {
         Some(k) => STANDARD
             .decode(k)
             .map_err(|e| Error::Other(e.to_string()))?,
         None if !create => return Ok(None),
         None => {
-            let mut k = [0; 32];
-            SystemRandom::new().fill(&mut k).map_err(|_| failed())?;
+            let k = new_key()?;
             state.tokens.set(KEY, &STANDARD.encode(k))?;
             k.to_vec()
         }
     };
-    let key = UnboundKey::new(&CHACHA20_POLY1305, &bytes).map_err(|_| failed())?;
-    Ok(Some(LessSafeKey::new(key)))
+    Ok(Some(bytes))
+}
+
+fn new_key() -> Result<[u8; 32]> {
+    let mut key = [0; 32];
+    SystemRandom::new().fill(&mut key).map_err(|_| failed())?;
+    Ok(key)
+}
+
+fn make_cipher(bytes: &[u8]) -> Result<LessSafeKey> {
+    let key = UnboundKey::new(&CHACHA20_POLY1305, bytes).map_err(|_| failed())?;
+    Ok(LessSafeKey::new(key))
+}
+
+#[cfg(target_os = "linux")]
+pub fn prepare_host_key(state: &AppState) -> Result<()> {
+    let lock = state.locks.get(&state.data_dir.join(FILE));
+    let _guard = lock.lock().unwrap();
+    host_key(state, false).map(drop)
+}
+
+#[cfg(target_os = "linux")]
+fn host_key(state: &AppState, create: bool) -> Result<Option<Vec<u8>>> {
+    use std::io::{ErrorKind, Read, Write};
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let path = state.data_dir.join(HOST_KEY);
+    match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&path)
+    {
+        Ok(file) => {
+            let meta = file.metadata()?;
+            if !meta.is_file() || meta.permissions().mode() & 0o077 != 0 || meta.len() != 32 {
+                return Err(Error::Other(
+                    "The host env store key must be a private 32-byte file.".into(),
+                ));
+            }
+            let mut key = [0; 32];
+            (&file).read_exact(&mut key)?;
+            return Ok(Some(key.to_vec()));
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    if !state.host_env_key {
+        return Ok(None);
+    }
+    let key = match std::fs::read(state.data_dir.join(FILE)) {
+        Ok(mut data) => {
+            let key = keyring_key(state, false)?.ok_or_else(missing_key)?;
+            decrypt(&mut data, make_cipher(&key)?)?;
+            key
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            if !create {
+                return Ok(None);
+            }
+            new_key()?.to_vec()
+        }
+        Err(e) => return Err(e.into()),
+    };
+    std::fs::create_dir_all(&state.data_dir)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(&state.data_dir)?;
+    tmp.write_all(&key)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist_noclobber(path).map_err(|e| e.error)?;
+    Ok(Some(key))
 }
 
 fn failed() -> Error {
     Error::Other("The env store cannot be read: its key does not open it.".into())
 }
 
+fn missing_key() -> Error {
+    Error::Other("The env store's key is gone from the system's credential store.".into())
+}
+
 fn read(state: &AppState) -> Result<Values> {
-    let data = match std::fs::read(state.data_dir.join(FILE)) {
+    let mut data = match std::fs::read(state.data_dir.join(FILE)) {
         Ok(d) => d,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Values::new()),
         Err(e) => return Err(e.into()),
     };
-    let Some(key) = cipher(state, false)? else {
-        return Err(Error::Other(
-            "The env store's key is gone from the system's credential store.".into(),
-        ));
-    };
-    if data.len() < NONCE_LEN {
-        return Err(failed());
-    }
-    let (nonce, sealed) = data.split_at(NONCE_LEN);
+    let key = cipher(state, false)?.ok_or_else(missing_key)?;
+    decrypt(&mut data, key)
+}
+
+fn decrypt(data: &mut [u8], key: LessSafeKey) -> Result<Values> {
+    let (nonce, sealed) = data.split_at_mut_checked(NONCE_LEN).ok_or_else(failed)?;
     let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| failed())?;
-    let mut sealed = sealed.to_vec();
-    let plain = (key.open_in_place(nonce, Aad::empty(), &mut sealed)).map_err(|_| failed())?;
+    let plain = key.open_in_place(nonce, Aad::empty(), sealed).map_err(|_| failed())?;
     Ok(serde_json::from_slice(plain)?)
 }
 
@@ -369,5 +448,52 @@ mod tests {
         sb.state.tokens.delete(KEY).unwrap();
         let e = values(&sb.state, "dev").unwrap_err().to_string();
         assert!(e.contains("key is gone"), "{e}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_host_env_key_survives_restart_without_the_keyring() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let Sandbox { state, dir: _dir } = Sandbox::new();
+        let expected = vars(&[("A", "b")]);
+        save(&state, "dev", &expected).unwrap();
+        let encrypted = std::fs::read(state.data_dir.join(FILE)).unwrap();
+        let mut host = AppState::new(
+            state.config_dir.clone(),
+            state.get_settings(),
+            state.env(),
+            state.tokens.clone(),
+        );
+        host.use_host_env_key();
+        prepare_host_key(&host).unwrap();
+        assert_eq!(std::fs::read(state.data_dir.join(FILE)).unwrap(), encrypted);
+        let private = std::fs::metadata(state.data_dir.join(HOST_KEY)).unwrap();
+        assert_eq!(private.permissions().mode() & 0o777, 0o600);
+        drop(host);
+        state.tokens.delete(KEY).unwrap();
+        assert_eq!(values(&state, "dev").unwrap(), expected);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_host_can_save_a_new_profile_without_a_keyring_but_cannot_replace_a_lost_key() {
+        let mut sb = Sandbox::new();
+        let expected = vars(&[("A", "b")]);
+        save(&sb.state, "old", &expected).unwrap();
+        sb.state.tokens.delete(KEY).unwrap();
+        sb.state.use_host_env_key();
+        let key = sb.state.data_dir.join(HOST_KEY);
+        assert!(prepare_host_key(&sb.state).is_err());
+        assert!(!key.exists());
+        sb.state.tokens.set(KEY, &STANDARD.encode([0; 32])).unwrap();
+        assert!(prepare_host_key(&sb.state).is_err());
+        assert!(!key.exists());
+        sb.state.tokens.delete(KEY).unwrap();
+        std::fs::remove_file(sb.state.data_dir.join(FILE)).unwrap();
+        save(&sb.state, "new", &expected).unwrap();
+        assert!(key.is_file());
+        assert!(sb.state.tokens.get(KEY).unwrap().is_none());
+        assert_eq!(values(&sb.state, "new").unwrap(), expected);
     }
 }

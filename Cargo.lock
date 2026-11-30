@@ -1966,6 +1966,7 @@ dependencies = [
 name = "detached-app"
 version = "0.7.2"
 dependencies = [
+ "async-signal",
  "base64 0.23.1",
  "block2 0.6.2",
  "cc",
@@ -2008,6 +2009,7 @@ dependencies = [
  "ignore",
  "imara-diff",
  "keyring",
+ "keyring-core",
  "libc",
  "minisign",
  "minisign-verify",
@@ -2018,6 +2020,7 @@ dependencies = [
  "portable-pty",
  "regex",
  "ring",
+ "secret-service",
  "security-framework",
  "semver",
  "serde",
@@ -2030,6 +2033,7 @@ dependencies = [
  "ureq",
  "walkdir",
  "windows-sys 0.61.2",
+ "zbus-secret-service-keyring-store",
  "zstd",
 ]
 
