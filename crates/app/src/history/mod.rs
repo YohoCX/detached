@@ -13,11 +13,12 @@ use detached_core::types::LogRow;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyView, App, AppContext, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    StatefulInteractiveElement, Styled, Window, div,
 };
 
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, AppSpec, DocKind};
+use crate::ui::space;
 use kernel::{doc::Doc, workspace::Workspace};
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
@@ -81,8 +82,8 @@ fn message(id: &'static str, label: impl Into<SharedString>, color: Hsla) -> imp
         .test_support()
         .aria_label(label.clone())
         .flex_1()
-        .px(px(16.))
-        .py(px(12.))
+        .px(space::XL)
+        .py(space::LG)
         .text_color(color)
         .child(label)
 }

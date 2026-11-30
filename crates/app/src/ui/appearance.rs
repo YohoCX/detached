@@ -46,9 +46,9 @@ impl Appearance {
             div()
                 .flex()
                 .h(px(72.))
-                .pt(px(10.))
-                .pr(px(10.))
-                .pl(px(18.))
+                .pt(space::MD)
+                .pr(space::MD)
+                .pl(space::XL)
                 .rounded(radius::ICON_BUTTON)
                 .bg(o.window_bg)
                 .child(

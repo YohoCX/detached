@@ -17,7 +17,7 @@ use gpui_kit::{
 
 use super::message;
 use crate::files::{self, DiffDoc};
-use crate::ui::{self, text, theme};
+use crate::ui::{self, space, text, theme};
 use crate::util::{self, Status, base_name, dir_name, status_of, when};
 use kernel::blocking;
 
@@ -86,7 +86,7 @@ fn selectable(id: &'static str, s: impl Into<SharedString>) -> ObservedElement<S
 fn field(name: &'static str, value: impl IntoElement, cx: &App) -> Div {
     div()
         .flex()
-        .gap(px(12.))
+        .gap(space::LG)
         .child(
             div()
                 .flex_none()
@@ -303,8 +303,8 @@ impl CommitDetails {
         let fields = div()
             .flex()
             .flex_col()
-            .gap(px(3.))
-            .mt(px(10.))
+            .gap(space::XS)
+            .mt(space::MD)
             .text_size(text::SMALL)
             .child(field(
                 "Commit",
@@ -328,7 +328,7 @@ impl CommitDetails {
                     .text_size(text::TITLE),
             )
             .when(!body.is_empty(), |d| {
-                d.child(selectable("details.body", body.to_string()).mt(px(6.)))
+                d.child(selectable("details.body", body.to_string()).mt(space::SM))
             })
             .child(fields)
     }
@@ -360,8 +360,8 @@ impl CommitDetails {
                     .aria_label(c.path.clone())
                     .aria_description(tip.clone())
                     .aria_selected(on)
-                    .h(px(28.))
-                    .px(px(8.))
+                    .h(ui::theme::control::HEIGHT)
+                    .px(space::MD)
                     .whitespace_nowrap()
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                     .child(
@@ -426,8 +426,8 @@ impl Render for CommitDetails {
                 .flex_none()
                 .max_h(relative(0.5))
                 .overflow_y_scroll()
-                .px(px(16.))
-                .py(px(10.))
+                .px(space::XL)
+                .py(space::MD)
                 .border_b_1()
                 .border_color(t.line)
                 .child(info),
@@ -438,8 +438,8 @@ impl Render for CommitDetails {
                 .test_support()
                 .aria_label(head.clone())
                 .flex_none()
-                .px(px(16.))
-                .py(px(6.))
+                .px(space::XL)
+                .py(space::SM)
                 .text_size(text::LABEL)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.muted)
@@ -454,7 +454,7 @@ impl Render for CommitDetails {
                 .flex()
                 .flex_1()
                 .min_h_0()
-                .pb(px(6.))
+                .pb(space::SM)
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
                     if this.key(&e.keystroke.key, w, cx) {
                         cx.stop_propagation();
@@ -464,7 +464,7 @@ impl Render for CommitDetails {
                     uniform_list("details.rows", n, list)
                         .track_scroll(&self.scroll)
                         .flex_1()
-                        .px(px(6.)),
+                        .px(space::SM),
                 ),
         )
     }

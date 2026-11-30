@@ -806,7 +806,7 @@ pub(super) fn participants(council: &Entity<Council>, cx: &App) -> AnyElement {
                 div()
                     .flex()
                     .min_w_0()
-                    .gap(px(6.))
+                    .gap(space::SM)
                     .items_center()
                     .child(ui::dot(color))
                     .child(
@@ -999,7 +999,7 @@ pub fn status(cx: &App) -> Vec<AnyElement> {
                 .aria_label(text.clone())
                 .flex()
                 .items_center()
-                .gap(px(4.))
+                .gap(space::XS)
                 .max_w(px(360.))
                 .child(div().min_w_0().truncate().text_color(t.fg).child(text))
                 .child(

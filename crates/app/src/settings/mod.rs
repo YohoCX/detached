@@ -169,13 +169,13 @@ impl Dialog {
             .size_full()
             .flex()
             .flex_col()
-            .gap(px(2.))
-            .py(px(18.))
-            .px(px(10.))
+            .gap(ui::space::XXS)
+            .py(ui::space::XL)
+            .px(ui::space::MD)
             .child(
                 div()
-                    .px(px(10.))
-                    .pb(px(6.))
+                    .px(ui::space::MD)
+                    .pb(ui::space::SM)
                     .text_size(text::HEADING)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Settings"),
@@ -185,7 +185,11 @@ impl Dialog {
             if group != Some(p.group) {
                 let title = p.group.title();
                 let id = ("settings.group", p.group as usize);
-                let top = if group.is_some() { px(16.) } else { px(4.) };
+                let top = if group.is_some() {
+                    ui::space::XL
+                } else {
+                    ui::space::XS
+                };
                 group = Some(p.group);
                 nav = nav.child(
                     page::heading(title, cx)
@@ -193,8 +197,8 @@ impl Dialog {
                         .test_support()
                         .aria_label(title)
                         .pt(top)
-                        .pb(px(4.))
-                        .px(px(10.)),
+                        .pb(ui::space::XS)
+                        .px(ui::space::MD),
                 );
             }
             let (id, title, on) = (p.id, p.title, self.page == p.id);
@@ -202,7 +206,7 @@ impl Dialog {
                 ui::row(format!("settings.nav.{id}"), on, cx)
                     .test_support()
                     .flex_none()
-                    .h(px(28.))
+                    .h(ui::theme::control::HEIGHT)
                     .role(Role::Tab)
                     .aria_label(title)
                     .aria_selected(on)
@@ -238,10 +242,10 @@ impl Render for Dialog {
             .track_scroll(&self.scroll)
             .overflow_y_scroll()
             .size_full()
-            .pt(px(28.))
-            .pr(px(56.))
-            .pb(px(40.))
-            .pl(px(32.))
+            .pt(ui::space::XXL)
+            .pr(ui::space::PAGE + ui::space::XXL)
+            .pb(ui::space::PAGE + ui::space::MD)
+            .pl(ui::space::PAGE)
             .child(
                 div()
                     .flex()

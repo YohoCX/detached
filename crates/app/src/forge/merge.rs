@@ -3,12 +3,12 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::{
     Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
 
 use super::mr::is_gitlab;
 use super::mr_page::MrPage;
-use crate::ui::{self, radius, theme};
+use crate::ui::{self, radius, space, theme};
 use kernel::forge::active;
 
 /// The merge status and controls of an open MR; its choices last while its Overview shows.
@@ -96,7 +96,7 @@ impl MergeWidget {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(12.))
+            .gap(space::LG)
             .when(options.len() > 1, |d| {
                 d.child(ui::segmented("merge.method", &options, at, pick, cx))
             })
@@ -130,9 +130,9 @@ impl MergeWidget {
         div()
             .flex()
             .flex_col()
-            .gap(px(10.))
-            .px(px(14.))
-            .py(px(12.))
+            .gap(space::MD)
+            .px(space::LG)
+            .py(space::LG)
             .border_1()
             .border_color(t.line)
             .rounded(radius::FIELD)
@@ -144,7 +144,7 @@ impl MergeWidget {
                     .aria_label(status.clone())
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(space::MD)
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(ui::dot(dot))
                     .child(status),

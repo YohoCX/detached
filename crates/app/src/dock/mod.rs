@@ -25,7 +25,7 @@ use gpui_kit::{
 
 use crate::actions::{self, Group, Registration};
 use crate::files::{ExplorerMode, choose_explorer};
-use crate::ui::theme;
+use crate::ui::{self, space, theme};
 use kernel::doc::Doc;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
@@ -228,7 +228,7 @@ impl Render for Missing {
             .size_full()
             .items_center()
             .justify_center()
-            .p(px(16.))
+            .p(space::XL)
             .text_color(theme(cx).muted)
             .child(text)
     }
@@ -541,9 +541,9 @@ pub struct DragDoc {
 
 impl Render for DragDoc {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::ui::glass(div(), cx)
-            .px(px(10.))
-            .py(px(4.))
+        ui::glass(div(), cx)
+            .px(ui::theme::segment::PAD)
+            .py(space::XS)
             .child(self.title.clone())
     }
 }

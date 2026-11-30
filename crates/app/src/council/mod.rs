@@ -24,7 +24,7 @@ use kernel::workspace::Workspace;
 use crate::actions::Registration;
 use crate::dock::{self, AppSpec, DocKind};
 use crate::files::{DiffOptions, DiffView, Side};
-use crate::ui::theme::{GAP, text};
+use crate::ui::theme::{GAP, space, text};
 use crate::ui::{self, theme};
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
@@ -168,9 +168,9 @@ impl Render for List {
                         shown_day = group;
                         rows.push(
                             div()
-                                .px(px(10.))
-                                .pt(px(10.))
-                                .pb(px(4.))
+                                .px(space::MD)
+                                .pt(space::MD)
+                                .pb(space::XS)
                                 .text_size(text::LABEL)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.muted)
@@ -216,7 +216,7 @@ impl Render for List {
                 }
                 rows.extend(rounds.errors.iter().map(|e| {
                     div()
-                        .px(px(10.))
+                        .px(space::MD)
                         .text_size(text::SMALL)
                         .text_color(t.error)
                         .child(e.clone())
@@ -235,10 +235,10 @@ impl Render for List {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(space::SM)
                     .h(px(44.))
-                    .px(px(12.))
-                    .mb(px(4.))
+                    .px(space::LG)
+                    .mb(space::XS)
                     .child(
                         div()
                             .flex_1()
@@ -292,10 +292,10 @@ impl Render for List {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(px(4.))
-                    .pb(px(6.))
+                    .px(space::XS)
+                    .pb(space::SM)
                     .when(rows.is_empty(), |d| {
-                        d.child(div().px(px(6.)).text_color(t.muted).child(message))
+                        d.child(div().px(space::SM).text_color(t.muted).child(message))
                     })
                     .children(rows),
             )
@@ -339,7 +339,7 @@ fn confirm(
 ) -> gpui_kit::Div {
     div()
         .flex()
-        .gap(px(6.))
+        .gap(space::SM)
         .child(
             ui::button("council.confirm.cancel", "Cancel", cx)
                 .test_support()

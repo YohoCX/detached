@@ -141,9 +141,9 @@ impl Page {
             rows.push(
                 div()
                     .flex()
-                    .gap(px(8.))
-                    .px(px(14.))
-                    .py(px(8.))
+                    .gap(ui::space::MD)
+                    .px(ui::space::LG)
+                    .py(ui::space::MD)
                     .child(div().w_1_3().child(ui::input(name, cx).id(id("name"))))
                     .child(div().flex_1().child(ui::input(value, cx).id(id("value"))))
                     .into_any_element(),
@@ -177,7 +177,7 @@ impl Page {
             .flex_col()
             .child(
                 labeled("env.editing", title)
-                    .px(px(4.))
+                    .px(ui::space::XS)
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .child(card(None, None, rows, cx))

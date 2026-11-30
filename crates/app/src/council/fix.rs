@@ -41,7 +41,7 @@ fn card(ready: bool, cx: &App) -> gpui_kit::Div {
         .flex()
         .flex_col()
         .gap(GAP)
-        .p(px(12.))
+        .p(space::LG)
         .rounded(theme::radius::FIELD)
         .bg(t.header_bg)
         .border_1()
@@ -252,7 +252,7 @@ impl FixCard {
                 .text_color(t.muted)
                 .child(lands),
         );
-        let mut row = div().flex().flex_wrap().gap(px(6.)).items_center();
+        let mut row = div().flex().flex_wrap().gap(space::SM).items_center();
         if !pv.accepted {
             let shown = pv.clone();
             out = out
@@ -413,7 +413,7 @@ impl Render for FixCard {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(6.))
+            .gap(space::SM)
             .when(busy || checking, |d| d.child(ui::spinner(t.accent)))
             .when(!busy && !checking && (passed || fixing.merged), |d| {
                 d.child(
@@ -468,7 +468,7 @@ impl Render for FixCard {
                 cx.notify();
             })
         };
-        let mut row = div().flex().flex_wrap().gap(px(6.)).items_center();
+        let mut row = div().flex().flex_wrap().gap(space::SM).items_center();
         let subject = s.started.as_ref().map(|s| s.subject.clone());
         let subject = subject.filter(|_| !busy && !commits.is_empty());
         let ids = || self.ids().map(String::from);

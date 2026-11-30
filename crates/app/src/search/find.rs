@@ -21,7 +21,7 @@ use gpui_kit::{
 use super::Search;
 use crate::actions::{self, Group, Registration};
 use crate::files;
-use crate::ui::{self, radius, text, theme};
+use crate::ui::{self, radius, space, text, theme};
 use crate::util::{base_name, dir_name};
 use kernel::blocking::{self, QueryId};
 use kernel::doc::Location;
@@ -332,9 +332,9 @@ impl Find {
                     .w_full()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(space::SM)
                     .h(px(24.))
-                    .px(px(8.))
+                    .px(space::MD)
                     .whitespace_nowrap()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
                     .child(
@@ -385,10 +385,10 @@ impl Find {
             .w_full()
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(space::MD)
             .h(px(24.))
-            .pl(px(20.))
-            .pr(px(8.))
+            .pl(space::XL)
+            .pr(space::MD)
             .rounded(radius::SEGMENT)
             .font_family(theme::mono(cx))
             .text_size(text::SMALL)
@@ -473,11 +473,11 @@ impl Render for Find {
         let head = div()
             .flex()
             .items_center()
-            .gap(px(12.))
-            .pt(px(12.))
-            .pr(px(16.))
-            .pb(px(6.))
-            .pl(px(18.))
+            .gap(space::LG)
+            .pt(space::LG)
+            .pr(space::XL)
+            .pb(space::SM)
+            .pl(space::XL)
             .child(
                 div()
                     .text_size(text::TITLE)
@@ -508,14 +508,14 @@ impl Render for Find {
             div()
                 .flex()
                 .items_center()
-                .gap(px(4.))
-                .py(px(4.))
-                .px(px(12.))
+                .gap(space::XS)
+                .py(space::XS)
+                .px(space::LG)
         };
         // `Input::h` sizes only multi-line inputs.
         let input = Styled::h(Input::new(&self.input).id("find.text"), px(40.))
             .flex_1()
-            .px(px(12.))
+            .px(space::LG)
             .font_family(theme::mono(cx))
             .text_size(text::TITLE)
             .rounded(radius::FIELD)
@@ -551,7 +551,7 @@ impl Render for Find {
         });
         let glob = Styled::h(Input::new(&self.glob).id("find.glob"), px(28.))
             .w(px(280.))
-            .px(px(9.))
+            .px(space::MD)
             .text_size(text::SMALL)
             .rounded(radius::ITEM)
             .bg(t.input);
@@ -575,9 +575,9 @@ impl Render for Find {
         .track_scroll(&self.scroll)
         .flex_1()
         .min_h_0()
-        .mt(px(6.))
-        .py(px(4.))
-        .px(px(8.))
+        .mt(space::SM)
+        .py(space::XS)
+        .px(space::MD)
         .border_t_1()
         .border_color(t.line)
         .bg(t.code);
@@ -590,8 +590,8 @@ impl Render for Find {
                 .id("find.note")
                 .test_support()
                 .aria_label(note.clone())
-                .py(px(8.))
-                .px(px(16.))
+                .py(space::MD)
+                .px(space::XL)
                 .border_t_1()
                 .border_color(t.line)
                 .text_size(text::SMALL)

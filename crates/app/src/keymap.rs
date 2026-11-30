@@ -17,7 +17,7 @@ use gpui_kit::{
 
 use crate::actions::{self, Run};
 use crate::ui::page::{card, item, layout, path};
-use crate::ui::{self, text, theme, theme::mono};
+use crate::ui::{self, space, text, theme, theme::mono};
 use kernel::blocking;
 
 const MAC: bool = cfg!(target_os = "macos");
@@ -363,7 +363,7 @@ impl Render for Page {
                 let chord = chord_for(a.id, cx);
                 item(a.title, None, cx)
                     .min_h(px(34.))
-                    .py(px(4.))
+                    .py(space::XS)
                     .id(SharedString::from(format!("keymap.{}", a.id)))
                     .test_support()
                     .aria_label(a.title)

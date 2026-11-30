@@ -26,7 +26,7 @@ use super::{Chip, CommitDetails, Pick, chip, lanes, message, pick};
 use crate::actions::{self, Group, Registration};
 use crate::dock;
 use crate::repos::{self, CheckoutTarget};
-use crate::ui::{self, Edge, Icon, radius, text, theme};
+use crate::ui::{self, Edge, Icon, radius, space, text, theme};
 use crate::util::{ago, now, when};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::blocking::{self, QueryId};
@@ -558,9 +558,9 @@ impl Log {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.))
-            .px(px(10.))
-            .py(px(6.))
+            .gap(space::SM)
+            .px(space::MD)
+            .py(space::SM)
             .border_b_1()
             .border_color(t.line)
             .text_size(text::SMALL)
@@ -571,7 +571,7 @@ impl Log {
                     .test_support()
                     .aria_label(format!("New branch at {short}"))
                     .flex()
-                    .gap(px(4.))
+                    .gap(space::XS)
                     .text_color(t.muted)
                     .child("New branch at")
                     .child(div().font_family(theme::mono(cx)).child(short)),
@@ -621,7 +621,7 @@ impl Log {
                 .aria_label(tip.clone())
                 .min_w_0()
                 .max_w(px(120.))
-                .px(px(6.))
+                .px(space::SM)
                 .rounded(radius::KBD)
                 .border_1()
                 .border_color(color.opacity(0.35))
@@ -670,9 +670,9 @@ impl Log {
                     .aria_selected(on)
                     .w_full()
                     .h(px(ROW))
-                    .gap(px(10.))
-                    .pl(px(4.))
-                    .pr(px(8.))
+                    .gap(space::MD)
+                    .pl(space::XS)
+                    .pr(space::MD)
                     .whitespace_nowrap()
                     .when(graph, |row| {
                         row.child(
@@ -692,7 +692,7 @@ impl Log {
                             .flex_1()
                             .min_w_0()
                             .items_center()
-                            .gap(px(4.))
+                            .gap(space::XS)
                             .overflow_hidden()
                             .when(!r.refs.is_empty(), |d| {
                                 d.child(
@@ -706,7 +706,7 @@ impl Log {
                                             d.style().flex_shrink = Some(3.);
                                             d
                                         })
-                                        .gap(px(4.))
+                                        .gap(space::XS)
                                         .overflow_hidden()
                                         .children(chips)
                                         .children(more),
@@ -809,9 +809,9 @@ impl Render for Log {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.))
+            .gap(space::SM)
             .h(px(44.))
-            .px(px(12.))
+            .px(space::LG)
             .text_size(text::SMALL)
             .child(div().flex_none().w(px(180.)).child(refs))
             .children(inputs)
@@ -926,7 +926,7 @@ impl Render for Log {
                     uniform_list("log.rows", self.rows.len(), list)
                         .track_scroll(&self.scroll)
                         .flex_1()
-                        .px(px(6.)),
+                        .px(space::SM),
                 )
                 .into_any_element()
         };

@@ -203,10 +203,10 @@ impl Workspaces {
             .group(ui::HOVER)
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(ui::space::MD)
             .h(px(32.))
-            .mx(px(8.))
-            .px(px(6.))
+            .mx(ui::space::MD)
+            .px(ui::space::SM)
             .rounded(radius::ITEM)
             .hover(|s| s.bg(t.hover))
             .tab_index(0)
@@ -265,7 +265,7 @@ impl Workspaces {
             ui::pressable(id)
                 .test_support()
                 .h(px(20.))
-                .px(px(8.))
+                .px(ui::space::MD)
                 .rounded(radius::ICON_BUTTON)
                 .text_size(text::SMALL)
                 .font_weight(FontWeight::SEMIBOLD)
@@ -278,10 +278,10 @@ impl Workspaces {
             .test_support()
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(ui::space::MD)
             .h(px(32.))
-            .mx(px(8.))
-            .px(px(6.))
+            .mx(ui::space::MD)
+            .px(ui::space::SM)
             .rounded(radius::ITEM)
             .bg(t.hover)
             .child(
@@ -337,10 +337,10 @@ impl Workspaces {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .mt(px(4.))
-                    .pt(px(4.))
-                    .px(px(8.))
+                    .gap(ui::space::SM)
+                    .mt(ui::space::XS)
+                    .pt(ui::space::XS)
+                    .px(ui::space::MD)
                     .border_t_1()
                     .border_color(theme(cx).line)
                     .text_color(theme(cx).muted)
@@ -357,7 +357,7 @@ impl Workspaces {
 }
 
 fn field(input: impl IntoElement) -> Div {
-    div().px(px(8.)).pt(px(4.)).child(input)
+    div().px(ui::space::MD).pt(ui::space::XS).child(input)
 }
 
 fn hover_button(

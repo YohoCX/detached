@@ -3,12 +3,12 @@
 use detached_core::update::{Install, RELEASES};
 use gpui_kit::{
     AnyView, App, AppContext, Context, FontWeight, IntoElement, ParentElement, Render, Styled,
-    Subscription, Window, div, prelude::FluentBuilder, px,
+    Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::update::{State, Update};
 
 use crate::ui::page::{button, card, item, labeled, layout, primary};
-use crate::ui::{text, theme};
+use crate::ui::{space, text, theme};
 use crate::{chat, terminal};
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
@@ -67,7 +67,7 @@ impl Render for Updates {
         let label = div()
             .flex()
             .flex_col()
-            .gap(px(1.))
+            .gap(space::XXS)
             .child(labeled("settings.update.version", version).font_weight(FontWeight::MEDIUM))
             .child(
                 labeled("settings.update.state", status(u))

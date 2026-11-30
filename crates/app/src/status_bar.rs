@@ -13,7 +13,7 @@ use detached_core::update::Install;
 
 use crate::dock;
 use crate::settings;
-use crate::ui::{self, Icon, radius, text, theme};
+use crate::ui::{self, Icon, radius, space, text, theme};
 use kernel::activity::{Activity, Level};
 use kernel::doc::Doc;
 use kernel::update::{State, Update};
@@ -74,7 +74,7 @@ impl Render for StatusBar {
                 .id(("op", id as usize))
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(space::SM)
                 .min_w_0()
                 .max_w(px(320.))
                 .text_color(t.fg)
@@ -103,7 +103,7 @@ impl Render for StatusBar {
                         .test_support()
                         .h(px(16.))
                         .min_w(px(16.))
-                        .px(px(3.))
+                        .px(space::XXS)
                         .tooltip(|window, cx| Tooltip::new("Cancel").build(window, cx))
                         .on_click(move |_, _, cx| Activity::cancel_op(id, cx)),
                 );
@@ -124,8 +124,8 @@ impl Render for StatusBar {
             ui::pressable("status.events")
                 .test_support()
                 .aria_label(SharedString::from(tip.clone()))
-                .gap(px(4.))
-                .px(px(6.))
+                .gap(space::XS)
+                .px(space::SM)
                 .h(px(20.))
                 .rounded(radius::ICON_BUTTON)
                 .hover(|s| s.bg(t.hover))
@@ -158,8 +158,8 @@ impl Render for StatusBar {
             .min_w_0()
             .h(px(24.))
             .items_center()
-            .gap(px(12.))
-            .px(px(8.))
+            .gap(space::LG)
+            .px(space::MD)
             .text_size(text::SMALL)
             .text_color(t.muted)
             .when(message.is_none(), |d| {
@@ -203,7 +203,7 @@ fn update(cx: &App) -> Option<impl IntoElement + use<>> {
     Some(
         ui::pressable("update")
             .test_support()
-            .gap(px(4.))
+            .gap(space::XS)
             .role(Role::Button)
             .aria_label(label.clone())
             .text_color(t.accent)

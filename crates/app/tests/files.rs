@@ -833,11 +833,16 @@ fn markdown_previews_code_diagrams_anchors_and_links_and_source_sticks(cx: &mut 
     cx.sb.commit_files(&lib, "docs", files);
     open(cx, &lib, None, "docs/guide.md", None);
     wait_until(cx, |cx| visible(cx, "Guide"));
-    let (h1, done) = (
+    let (h1, usage, done) = (
         painted(cx, "Guide")[0].bounds(),
+        painted(cx, "Usage")[0].bounds(),
         painted(cx, "done")[0].bounds(),
     );
     assert!(h1.size.height > done.size.height * 1.3, "a large h1");
+    assert!(
+        usage.top() - h1.bottom() >= px(16.),
+        "space under the h1 rule"
+    );
     assert!(
         painted(cx, "[x] done").is_empty(),
         "the task box is no text"
@@ -869,6 +874,22 @@ fn markdown_previews_code_diagrams_anchors_and_links_and_source_sticks(cx: &mut 
     click_text(cx, "Usage", 0.5);
     wait_until(cx, |cx| visible(cx, "end"));
     assert!(!visible(cx, "Guide"), "scrolled to the h2");
+    let (h2, end) = (
+        painted(cx, "Usage")
+            .into_iter()
+            .find(|t| t.visible())
+            .unwrap()
+            .bounds(),
+        painted(cx, "end")
+            .into_iter()
+            .find(|t| t.visible())
+            .unwrap()
+            .bounds(),
+    );
+    assert!(
+        end.top() - h2.bottom() >= px(16.),
+        "space under the h2 rule"
+    );
 
     open(cx, &lib, None, "docs/guide.md", None);
     wait_until(cx, |cx| visible(cx, "Other"));

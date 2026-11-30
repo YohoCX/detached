@@ -3,13 +3,13 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     Context, InteractiveElement, IntoElement, ParentElement, Render, Role,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
+    StatefulInteractiveElement, Styled, Subscription, Window, div,
 };
 
 use super::{color, glyph, name, pipelines::Session};
 use crate::actions::{self, Group, Registration};
 use crate::dock;
-use crate::ui::{self, radius, theme};
+use crate::ui::{self, radius, space, theme};
 use kernel::forge;
 use kernel::repo::Repo;
 use kernel::resource::Interest;
@@ -87,9 +87,9 @@ impl Render for PipelineBadge {
             .test_support()
             .role(Role::Button)
             .aria_label(format!("{glyph}{status}"))
-            .gap(px(6.))
-            .h(px(28.))
-            .px(px(8.))
+            .gap(space::SM)
+            .h(ui::theme::control::HEIGHT)
+            .px(space::MD)
             .rounded(radius::WIDGET)
             .whitespace_nowrap()
             .hover(|s| s.bg(t.hover))

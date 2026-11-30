@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 
 use super::{DocTab, DragDoc, Missing, missing, panes};
-use crate::ui::{self, DrawnMenu, Icon, TAB_TITLE, radius, text, theme};
+use crate::ui::{self, DrawnMenu, Icon, TAB_TITLE, radius, space, text, theme};
 use crate::{actions, keymap};
 
 pub struct Skin {
@@ -297,10 +297,14 @@ impl TabGroupRenderer for Group {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(4.))
-                    .pl(px(10.))
-                    .pr(px(if closable { 4. } else { 10. }))
-                    .h(px(28.))
+                    .gap(space::XS)
+                    .pl(ui::theme::segment::PAD)
+                    .pr(if closable {
+                        space::XS
+                    } else {
+                        ui::theme::segment::PAD
+                    })
+                    .h(ui::theme::control::HEIGHT)
                     .rounded(radius::KBD)
                     .text_size(text::SMALL)
                     .when(preview, |d| d.italic())
@@ -408,7 +412,7 @@ impl TabGroupRenderer for Group {
             .flex_1()
             .min_w_0()
             .items_center()
-            .gap(px(4.))
+            .gap(space::XS)
             .overflow_hidden()
             .children(tabs)
             .child(div().id("tabs.end").flex_1().h(px(24.)).on_drop(
@@ -423,9 +427,9 @@ impl TabGroupRenderer for Group {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(4.))
+            .gap(space::XS)
             .h(px(32.))
-            .px(px(8.))
+            .px(space::MD)
             .drag_over::<DragDoc>({
                 let hover = t.hover;
                 move |d, _, _, _| d.bg(hover)
@@ -474,6 +478,7 @@ impl TabGroupRenderer for Group {
             .get()
             .filter(|(n, _)| *n == node && cx.has_active_drag());
         let fit = self.1.clone();
+        let drop_fit = self.1.clone();
         // Keyed by the view, so reordering or closing other tabs keeps its state.
         let id = ("panel.in", panel.entity_id().as_u64() as usize);
         div()
@@ -488,16 +493,19 @@ impl TabGroupRenderer for Group {
                 let style = theme(cx);
                 d.relative()
                     .on_drag_move::<panes::Drag>(move |e, w, _| {
-                        let zone = e
-                            .bounds
-                            .contains(&e.event.position)
-                            .then(|| (node, panes::zone(e.bounds, e.event.position)));
-                        if zone.is_some() && fit.drop.replace(zone) != zone {
+                        let inside = e.bounds.contains(&e.event.position);
+                        let next = inside.then(|| (node, panes::zone(e.bounds, e.event.position)));
+                        let clear = !inside && fit.drop.get().is_some_and(|(n, _)| n == node);
+                        if (inside || clear) && fit.drop.replace(next) != next {
                             w.refresh();
                         }
                     })
                     .on_drop(move |drag: &panes::Drag, w, cx| {
-                        let side = highlight.and_then(|(_, side)| side);
+                        let side = drop_fit
+                            .drop
+                            .take()
+                            .filter(|(n, _)| *n == node)
+                            .and_then(|(_, side)| side);
                         panes::drop_tab(drag, node, None, side, w, cx);
                     })
                     .when_some(highlight, |d, (_, side)| {
@@ -554,8 +562,8 @@ struct Preview(SharedString);
 impl Render for Preview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         ui::glass(div(), cx)
-            .px(px(10.))
-            .py(px(4.))
+            .px(ui::theme::segment::PAD)
+            .py(space::XS)
             .child(self.0.clone())
     }
 }
@@ -578,10 +586,10 @@ pub(super) fn hints(cx: &App) -> Div {
             .aria_description(chord.clone())
             .flex()
             .items_center()
-            .gap(px(16.))
+            .gap(space::XL)
             .w(px(260.))
-            .h(px(28.))
-            .px(px(10.))
+            .h(ui::theme::control::HEIGHT)
+            .px(ui::theme::segment::PAD)
             .rounded(radius::ITEM)
             .hover(|s| s.bg(t.hover))
             .on_click(move |_, window, cx| actions::dispatch(window, cx, id))
@@ -593,7 +601,7 @@ pub(super) fn hints(cx: &App) -> Div {
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(px(4.))
+        .gap(space::XS)
         .font_weight(FontWeight::MEDIUM)
         .text_color(t.muted)
         .children(hints.into_iter().enumerate().map(row))

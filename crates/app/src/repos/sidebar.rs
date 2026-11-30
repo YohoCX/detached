@@ -312,7 +312,7 @@ impl Sidebar {
         };
         let t = theme(cx);
         let chat = folder.to_string();
-        let actions = div().flex().gap(px(2.)).children([
+        let actions = div().flex().gap(ui::space::XXS).children([
             ui::hover_button("newChat", Icon::Chat.size(px(12.)), "New chat here", cx)
                 .test_support()
                 .on_click(move |_, _, cx| crate::chat::new_chat(chat.clone(), cx)),
@@ -453,7 +453,7 @@ impl Sidebar {
             .flex()
             .min_w_0()
             .items_center()
-            .gap(px(6.))
+            .gap(ui::space::SM)
             .text_size(text::SMALL)
             .text_color(t.muted)
             .when(!said.is_empty(), |d| {
@@ -469,7 +469,7 @@ impl Sidebar {
             let r = path.clone();
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| sync_one(kind, r.clone(), cx)
         };
-        let actions = div().flex().gap(px(2.)).children([
+        let actions = div().flex().gap(ui::space::XXS).children([
             ui::hover_button("fetch", Icon::Fetch.size(px(12.)), "Fetch", cx)
                 .test_support()
                 .on_click(one(Kind::Fetch)),
@@ -525,9 +525,9 @@ impl Render for Sidebar {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(4.))
+            .gap(ui::space::XS)
             .h(px(44.))
-            .px(px(12.))
+            .px(ui::space::LG)
             .child(
                 div()
                     .id("sidebar.filter")
@@ -584,7 +584,7 @@ impl Render for Sidebar {
             .flex_col()
             .size_full()
             .min_w_0()
-            .pb(px(6.))
+            .pb(ui::space::SM)
             .child(toolbar)
             .child(body)
     }
@@ -597,10 +597,10 @@ fn line(ix: usize, depth: usize) -> ObservedElement<Stateful<Div>> {
         .test_support()
         .flex()
         .items_center()
-        .gap(px(4.))
+        .gap(ui::space::XS)
         .h(ROW)
-        .mx(px(6.))
-        .pr(px(8.))
+        .mx(ui::space::SM)
+        .pr(ui::space::MD)
         .rounded(radius::WIDGET);
     nest(row, depth)
 }
@@ -626,7 +626,7 @@ fn changed(n: usize, t: &Theme) -> impl IntoElement {
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(2.))
+        .gap(ui::space::XXS)
         .text_size(text::LABEL)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(t.warning)
@@ -673,9 +673,9 @@ fn empty(text: &'static str, cx: &App) -> ObservedElement<Stateful<Div>> {
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(12.))
-        .px(px(12.))
-        .py(px(24.))
+        .gap(ui::space::LG)
+        .px(ui::space::LG)
+        .py(ui::space::XXL)
         .text_color(theme(cx).muted)
         .child(text)
 }

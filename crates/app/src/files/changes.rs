@@ -18,7 +18,7 @@ use gpui_kit::{
 
 use super::api::{DiffDoc, Location, Side, show_companion_diff};
 use crate::ui::suggest::Commit;
-use crate::ui::{self, Icon, Suggest, text, theme};
+use crate::ui::{self, Icon, Suggest, space, text, theme};
 use crate::util::{Status, base_name, dir_name, status_of};
 use kernel::doc::Doc;
 use kernel::invalidate;
@@ -311,9 +311,9 @@ impl Changes {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(4.))
+            .gap(space::XS)
             .h(px(44.))
-            .px(px(12.))
+            .px(space::LG)
             .child(
                 div()
                     .flex_1()
@@ -350,9 +350,9 @@ impl Changes {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.))
-            .px(px(12.))
-            .pb(px(8.))
+            .gap(space::SM)
+            .px(space::LG)
+            .pb(space::MD)
             .text_size(text::SMALL)
             .child(div().text_color(t.muted).child("with"))
             .child(
@@ -392,10 +392,10 @@ impl Changes {
             .aria_expanded(open)
             .flex()
             .items_center()
-            .gap(px(4.))
+            .gap(space::XS)
             .w_full()
-            .h(px(28.))
-            .px(px(6.))
+            .h(ui::theme::control::HEIGHT)
+            .px(space::SM)
             .text_size(text::LABEL)
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(t.muted)
@@ -432,9 +432,9 @@ impl Changes {
             .aria_description(format!("{st:?}").to_lowercase())
             .aria_selected(on)
             .w_full()
-            .h(px(28.))
-            .pl(px(14.))
-            .pr(px(8.))
+            .h(ui::theme::control::HEIGHT)
+            .pl(space::LG)
+            .pr(space::MD)
             .whitespace_nowrap()
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
@@ -474,8 +474,8 @@ impl Render for Changes {
                 .id("changes.empty")
                 .test_support()
                 .aria_label(text.clone())
-                .px(px(16.))
-                .py(px(12.))
+                .px(space::XL)
+                .py(space::LG)
                 .text_color(if error { t.error } else { t.muted })
                 .child(text)
                 .into_any_element()
@@ -517,7 +517,7 @@ impl Render for Changes {
                 )
                 .track_scroll(&self.scroll)
                 .size_full()
-                .px(px(6.));
+                .px(space::SM);
                 div()
                     .id("changes.rows")
                     .test_support()
@@ -535,7 +535,7 @@ impl Render for Changes {
             .flex()
             .flex_col()
             .size_full()
-            .pb(px(6.))
+            .pb(space::SM)
             .child(self.header(cx))
             .when(self.key.is_some(), |d| d.child(self.base_row(cx)))
             .child(body)

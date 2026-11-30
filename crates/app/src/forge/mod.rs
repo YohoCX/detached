@@ -18,7 +18,7 @@ use detached_core::types::PipelineStatus;
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Div, Hsla, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div, px,
+    ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled, Window, div,
 };
 
 pub use badge::PipelineBadge;
@@ -216,8 +216,8 @@ fn labelled(id: &'static str, label: impl Into<SharedString>) -> ObservedElement
 /// A line of text in place of content.
 fn note(id: &'static str, text: impl Into<SharedString>, color: Hsla) -> AnyElement {
     labeled(id, text)
-        .px(px(16.))
-        .py(px(12.))
+        .px(ui::space::XL)
+        .py(ui::space::LG)
         .text_color(color)
         .into_any_element()
 }
@@ -228,9 +228,9 @@ fn setup_note(id: &'static str, button: &'static str, text: String, cx: &App) ->
         .flex()
         .flex_col()
         .items_start()
-        .gap(px(10.))
-        .px(px(16.))
-        .py(px(12.))
+        .gap(ui::space::MD)
+        .px(ui::space::XL)
+        .py(ui::space::LG)
         .child(div().text_color(theme(cx).muted).child(text))
         .child(
             ui::button(button, "Open Settings", cx)

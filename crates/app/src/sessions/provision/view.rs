@@ -301,8 +301,8 @@ impl Sheet {
         let card = div()
             .flex()
             .flex_col()
-            .gap(px(4.))
-            .py(px(4.))
+            .gap(ui::space::XS)
+            .py(ui::space::XS)
             .border_b_1()
             .border_color(t.line)
             .child(

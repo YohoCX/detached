@@ -20,7 +20,7 @@ use gpui_kit::{
 
 use super::{State, label};
 use crate::ui::tree::chevron;
-use crate::ui::{self, DrawnMenu, Icon, Menu, text, theme};
+use crate::ui::{self, DrawnMenu, Icon, Menu, space, text, theme};
 use crate::util::{age, clip, in_folder, now};
 use kernel::activity::Activity;
 use kernel::doc::Doc;
@@ -777,8 +777,8 @@ impl ChatList {
                 };
                 let first = n[0] == 0;
                 row(("chats.group", tick(&mut n[0])).into(), name.clone(), cx)
-                    .when(!first, |r| r.mt(px(6.)))
-                    .gap(px(6.))
+                    .when(!first, |r| r.mt(space::SM))
+                    .gap(space::SM)
                     .text_size(text::SMALL)
                     .aria_expanded(*open)
                     .aria_description(SharedString::from(said.clone()))
@@ -819,7 +819,7 @@ impl ChatList {
                 let meta = div()
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(space::SM)
                     .child(ui::dot(ink))
                     .child(
                         div()
@@ -877,8 +877,8 @@ impl ChatList {
             Line::Archived(count) => {
                 let said = format!("Archived ({count})");
                 row("chats.archived".into(), said.clone(), cx)
-                    .mt(px(8.))
-                    .gap(px(6.))
+                    .mt(space::MD)
+                    .gap(space::SM)
                     .text_size(text::LABEL)
                     .text_color(t.muted)
                     .aria_expanded(self.show_archived)
@@ -975,11 +975,11 @@ impl ChatList {
                 "chats.delete.cancel",
             ),
         };
-        let small = |b: gpui_kit::Stateful<Div>| b.test_support().h(px(20.)).px(px(8.));
+        let small = |b: gpui_kit::Stateful<Div>| b.test_support().h(px(20.)).px(space::MD);
         let buttons = div()
             .flex()
             .flex_none()
-            .gap(px(4.))
+            .gap(space::XS)
             .child(
                 small(ui::button((no, ix), "Cancel", cx)).on_click(cx.listener(|l, _, _, cx| {
                     l.deleting = None;
@@ -995,7 +995,7 @@ impl ChatList {
             .test_support()
             .flex()
             .items_center()
-            .px(px(10.))
+            .px(space::MD)
             .rounded(ui::radius::ITEM)
             .bg(ground);
         two_lines(
@@ -1012,7 +1012,7 @@ impl ChatList {
 /// A chat row's age, covered by its actions on hover.
 fn side(at: Option<u64>, buttons: Vec<AnyElement>, ground: Hsla) -> Div {
     let ago = at.map(|ms| age((now() - ms as i64 / 1000).max(0)));
-    let buttons = div().flex().gap(px(2.)).children(buttons);
+    let buttons = div().flex().gap(space::XXS).children(buttons);
     ui::hover_slot(div().children(ago), buttons, ground)
 }
 
@@ -1042,7 +1042,7 @@ fn two_lines(
     let meta = div()
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(space::SM)
         .h(px(16.))
         .text_size(text::LABEL)
         .text_color(t.muted)
@@ -1055,7 +1055,7 @@ fn two_lines(
                 .flex_col()
                 .flex_1()
                 .min_w_0()
-                .gap(px(2.))
+                .gap(space::XXS)
                 .child(title)
                 .child(meta),
         )
@@ -1105,7 +1105,7 @@ impl Render for ChatList {
         let search = div()
             .flex()
             .items_center()
-            .gap(px(2.))
+            .gap(space::XXS)
             .child(
                 div()
                     .id("chats.search")
@@ -1134,9 +1134,9 @@ impl Render for ChatList {
                     .flex()
                     .flex_col()
                     .flex_none()
-                    .gap(px(4.))
-                    .px(px(8.))
-                    .py(px(6.))
+                    .gap(space::XS)
+                    .px(space::MD)
+                    .py(space::SM)
                     .child(search)
                     .child(div().flex().child(filter)),
             )
@@ -1150,13 +1150,13 @@ impl Render for ChatList {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .px(px(6.))
-                    .pb(px(8.))
+                    .px(space::SM)
+                    .pb(space::MD)
                     .overflow_y_scroll()
                     .track_scroll(&self.scroll)
                     .children(rows)
                     .when(lines.is_empty(), |d| {
-                        d.child(div().p(px(16.)).text_color(t.muted).child(empty))
+                        d.child(div().p(space::XL).text_color(t.muted).child(empty))
                     }),
             )
     }
