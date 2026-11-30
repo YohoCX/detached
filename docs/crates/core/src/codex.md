@@ -25,6 +25,8 @@ Detached.
 5. The passive archive reads Codex's active and archived rollouts without launching a process.
   Resume keeps the thread ID and replays paginated turns, with the rollout as a fallback.
   Deleting an owned chat archives its Codex thread.
+6. Continue in terminal passes the thread ID to the configured CLI as `codex resume <id>`
+  after Detached closes its thread connection. The chat reads new rollout entries on CLI exit.
 
 ## Gotchas
 

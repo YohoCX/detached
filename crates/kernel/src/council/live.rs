@@ -667,7 +667,7 @@ impl Council {
                         }
                         e
                     }
-                    session::End::Closed => "Its session closed.".into(),
+                    session::End::Closed | session::End::Hibernated => "Its session closed.".into(),
                 };
                 self.fail(name, cause, cx);
             }

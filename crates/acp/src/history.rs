@@ -159,8 +159,12 @@ pub(super) fn transcript(core: &AppState, id: &str) -> Result<Vec<Update>> {
     let path = antigravity_log(&home, id).ok_or_else(missing)?;
     let mut out = vec![];
     let mut seq = 0usize;
+    let mut batch = None;
     for row in records(BufReader::new(File::open(&path)?)) {
         let row = row?;
+        if row["type"] != "GENERIC" {
+            batch = None;
+        }
         match row["type"].as_str() {
             Some("USER_INPUT") => {
                 if let Some(content) = row["content"].as_str() {
@@ -175,6 +179,7 @@ pub(super) fn transcript(core: &AppState, id: &str) -> Result<Vec<Update>> {
                     out.extend([Update::Thought(thinking.trim().into()), Update::Break]);
                 }
                 if let Some(calls) = row["tool_calls"].as_array() {
+                    let first = out.len();
                     for call in calls {
                         seq += 1;
                         let name = call["name"].as_str().unwrap_or("tool");
@@ -187,9 +192,36 @@ pub(super) fn transcript(core: &AppState, id: &str) -> Result<Vec<Update>> {
                             ..Tool::default()
                         })));
                     }
+                    batch = row["step_index"]
+                        .as_u64()
+                        .map(|step| (step, first..out.len()));
                 }
                 if let Some(content) = row["content"].as_str().filter(|s| !s.trim().is_empty()) {
                     out.extend([Update::Text(content.into()), Update::Break]);
+                }
+            }
+            Some("GENERIC") if row["source"] == "MODEL" => {
+                // A batch's results use the steps immediately after its planner response.
+                if let Some((step, calls)) = &batch
+                    && let Some(offset) = row["step_index"]
+                        .as_u64()
+                        .and_then(|result| result.checked_sub(*step))
+                        .and_then(|offset| offset.checked_sub(1))
+                        .and_then(|offset| usize::try_from(offset).ok())
+                    && let Some(at) = calls.start.checked_add(offset).filter(|at| calls.contains(at))
+                    && let Update::Tool(tool) = &mut out[at]
+                {
+                    tool.output = row
+                        .get("content")
+                        .filter(|v| v.as_str().is_some_and(|s| !s.is_empty()))
+                        .or_else(|| row.get("error"))
+                        .cloned();
+                    let status = match row["status"].as_str() {
+                        Some("ERROR") => "failed",
+                        Some("RUNNING") => "in_progress",
+                        _ => "completed",
+                    };
+                    tool.status = Some(status.into());
                 }
             }
             _ => {}

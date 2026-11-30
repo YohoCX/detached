@@ -175,8 +175,18 @@ fn deliver(cx: &mut App, to: &str, from: &str, text: String, reply_to: Option<St
         cx.notify();
         m.wake.contains(to)
     });
-    if let Some(s) = live(cx, to).filter(|_| wake) {
-        s.update(cx, |s, cx| s.wake(cx));
+    if wake {
+        let sleeper = || {
+            session::all(cx)
+                .filter(|s| {
+                    let s = s.read(cx);
+                    s.id.as_deref() == Some(to) && s.state == State::Ended(session::End::Hibernated)
+                })
+                .last()
+        };
+        if let Some(s) = live(cx, to).or_else(sleeper) {
+            s.update(cx, |s, cx| s.wake(cx));
+        }
     }
 }
 

@@ -984,13 +984,19 @@ impl ChatView {
             .children(unknown);
         let session = self.session.clone();
         let me = self.me.clone();
-        let more = (self.messages(more, cx)).child(meters).separator().item(
+        let mut more = (self.messages(more, cx)).child(meters).separator().item(
             "Save as default",
             move |window, cx| {
                 session.update(cx, |s, cx| s.save_defaults(cx));
                 me.update(cx, |this, cx| this.focus(window, cx)).ok();
             },
         );
+        if chat.can_continue_in_terminal(cx) {
+            let chat = self.session.clone();
+            more = more.item("Continue in terminal", move |window, cx| {
+                chat.update(cx, |chat, cx| chat.continue_in_terminal(window, cx));
+            });
+        }
         let busy = chat.busy(cx);
         let empty = self.input.read(cx).value().trim().is_empty()
             && self.pasted.is_empty()
@@ -1011,6 +1017,17 @@ impl ChatView {
                 }))
                 .into_any_element()
         });
+        let restart = chat.can_restart(cx).then(|| {
+            ui::button("chat.restart", "Restart", cx)
+                .role(Role::Button)
+                .aria_label("Restart")
+                .test_support()
+                .flex_none()
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.session.update(cx, |chat, cx| chat.restart(cx));
+                    this.focus(window, cx);
+                }))
+        });
         let send = {
             let send = match empty {
                 true => ui::pill("chat.send", "Send")
@@ -1030,7 +1047,7 @@ impl ChatView {
                     this.send(window, cx);
                     this.focus(window, cx);
                 }));
-            ui::disabled(send, empty).test_support().into_any_element()
+            ui::disabled(send, empty || chat.terminal).test_support().into_any_element()
         };
         let more_button = ui::titled(
             ui::icon_button("chat.more", Icon::More.size(px(14.)), cx),
@@ -1062,6 +1079,8 @@ impl ChatView {
             .child(pickers)
             .children(week)
             .children(stop)
+            .children(restart)
+            .when(chat.terminal, |bar| bar.child("In terminal"))
             .child(send)
     }
 

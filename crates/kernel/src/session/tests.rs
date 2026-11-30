@@ -752,6 +752,68 @@ fn a_start_that_ends_during_replay_keeps_only_its_diagnostics(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn hibernation_requires_thirty_quiet_minutes_off_screen(cx: &mut TestAppContext) {
+    let delay = Duration::from_secs(30 * 60);
+    let s = cx.update(|cx| {
+        let spec = Spec::new(&CLAUDE, ".", Kind::Chat);
+        let who = Identity::of(spec.kind, &spec.repo);
+        cx.new(|_| {
+            let mut s = Session::new(spec, Some("past".into()), who, None);
+            s.state = State::Idle;
+            s
+        })
+    });
+    s.update(cx, |s, cx| s.set_visible(false, cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(delay - Duration::from_secs(1));
+    assert_eq!(state(&s, cx), State::Idle);
+    s.update(cx, |s, cx| s.set_visible(true, cx));
+    cx.executor().advance_clock(delay);
+    assert_eq!(state(&s, cx), State::Idle);
+
+    s.update(cx, |s, cx| {
+        s.replies.insert("ask".into(), (backend::Reply::new(|_| {}), None));
+        s.set_visible(false, cx);
+    });
+    cx.executor().advance_clock(delay);
+    assert_eq!(state(&s, cx), State::Idle);
+    s.update(cx, |s, cx| {
+        s.drop_replies();
+        s.on(Event::Update(Update::Tasks(vec![backend::Task {
+            id: "worker".into(),
+            description: "Working".into(),
+        }])), cx);
+    });
+    cx.executor().advance_clock(delay);
+    assert_eq!(state(&s, cx), State::Idle);
+    s.update(cx, |s, cx| s.on(Event::Update(Update::Tasks(vec![])), cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(delay);
+    assert_eq!(state(&s, cx), State::Ended(End::Hibernated));
+}
+
+#[gpui::test]
+fn terminal_reserves_a_conversation_through_agent_teardown_and_cli_exit(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let s = open(&f, Kind::Chat, cx);
+    assert_eq!(turn(&s, "say hi", cx), "hi");
+    let id = s.read_with(cx, |s, _| s.id.clone().unwrap());
+    let (mut ready, loaded) = cx.update(|cx| {
+        let mut ready = reserve_terminal(&id, cx).unwrap();
+        assert_eq!(ready.try_recv().unwrap(), None);
+        s.update(cx, |s, cx| s.end(cx));
+        let loaded = Session::open(f.spec(Kind::Chat), Some(id.clone()), cx);
+        (ready, loaded)
+    });
+    wait_until(cx, |cx| cx.global::<Sessions>().terminal[&id].is_none());
+    assert_eq!(ready.try_recv().unwrap(), Some(()));
+    assert_eq!(state(&loaded, cx), State::Starting);
+    cx.update(|cx| release_terminal(&id, cx));
+    wait_until(cx, |cx| loaded.read(cx).state == State::Idle);
+    assert_eq!(turn(&loaded, "say back", cx), "back");
+}
+
+#[gpui::test]
 fn a_queued_prompt_comes_back_with_its_attachments(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let spec = Spec::new(&CLAUDE, ".", Kind::Chat);

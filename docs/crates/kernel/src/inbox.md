@@ -26,7 +26,7 @@ wake with its cap, a group's Stop, and `watch`. A message is data the receiver r
 
 ## Flow
 1. `deliver` appends to the receiver's inbox and, with its wake on, calls `Session::wake` on its
-   open session.
+   open session. A hibernated chat resumes before taking the wake turn.
 2. `Session::wake`: busy or starting, it sets `wake_due` and is woken when its turn ends; idle,
    `spend` counts the turn against the group's cap (a lone session counts alone), the backend's
    mode switch sets `ASKING` before every wake prompt, and the turn runs with `WAKE` and an

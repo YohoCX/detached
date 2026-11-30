@@ -3,13 +3,13 @@
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
 
-use detached_core::adapters::{CLAUDE, Provider};
+use detached_core::adapters::{self, CLAUDE, Provider};
 use detached_core::backend::{Kind, Model, Part, Prompt, Setting, SlashCommand, Spec, StopReason};
 use detached_core::chat_settings::{Choices, Preset};
 use detached_core::error::{Error, Result};
 use detached_core::trust::{self, Project};
 use detached_core::types::RepoInfo;
-use gpui_kit::{App, Context, Entity, Subscription, Task};
+use gpui_kit::{App, Context, Entity, Subscription, Task, Window};
 use kernel::activity::Activity;
 use kernel::blocking;
 use kernel::session::{Answer, End, Item, Session, State as Run};
@@ -66,6 +66,8 @@ pub struct Chat {
     configured: bool,
     /// It shows a past conversation.
     resumed: bool,
+    visible: bool,
+    pub(super) terminal: bool,
     /// Where it stood at the last change, for the alert and the turn's end.
     was: (State, bool),
     _watch: Vec<Subscription>,
@@ -110,6 +112,8 @@ impl Chat {
             seen: 0,
             configured: false,
             resumed: false,
+            visible: false,
+            terminal: false,
             was: (State::Idle, false),
             _watch: vec![],
             _work: vec![],
@@ -151,8 +155,130 @@ impl Chat {
             Some(owner) => Session::open_in_workset(spec, past, repos, owner, cx),
             None => Session::open_scoped(spec, past, repos, cx),
         };
+        s.update(cx, |s, cx| s.set_visible(self.visible, cx));
         self.track(s.clone(), cx);
         s
+    }
+
+    pub(super) fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.visible == visible {
+            return;
+        }
+        self.visible = visible;
+        if let Some(s) = self.current() {
+            if visible && !self.terminal && s.read(cx).state == Run::Ended(End::Hibernated) {
+                self.reopen(cx);
+            } else {
+                s.update(cx, |s, cx| s.set_visible(visible, cx));
+            }
+        }
+    }
+
+    fn reopen(&mut self, cx: &mut Context<Self>) {
+        let Some(previous) = self.current().map(|s| s.read(cx)) else {
+            return;
+        };
+        let (id, wake) = (previous.id.clone(), previous.wake_requested());
+        let s = self.open(id, cx);
+        if wake {
+            s.update(cx, |s, cx| s.wake(cx));
+        }
+    }
+
+    pub(super) fn can_restart(&self, cx: &App) -> bool {
+        !self.terminal
+            && self.current().is_some_and(|s| {
+                matches!(s.read(cx).state, Run::Ended(End::Crashed(_) | End::Failed(_)))
+            })
+    }
+
+    pub(super) fn restart(&mut self, cx: &mut Context<Self>) {
+        if self.can_restart(cx) {
+            self.reopen(cx);
+        }
+    }
+
+    pub(super) fn can_continue_in_terminal(&self, cx: &App) -> bool {
+        !self.terminal
+            && adapters::resume_arg(self.provider).is_some()
+            && self.current().is_some_and(|s| {
+                let s = s.read(cx);
+                s.id.as_deref().is_some_and(|id| self.shows(id, cx))
+                    && s.quiet()
+                    && matches!(s.state, Run::Idle | Run::Ended(_))
+            })
+    }
+
+    pub(super) fn continue_in_terminal(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.can_continue_in_terminal(cx) {
+            return;
+        }
+        let Some(session) = self.current().cloned() else {
+            return;
+        };
+        let Some(id) = session.read(cx).id.clone() else {
+            return;
+        };
+        let Some(ready) = kernel::session::reserve_terminal(&id, cx) else {
+            return;
+        };
+        self.terminal = true;
+        session.update(cx, |s, cx| s.end(cx));
+        let (provider, cwd, window) = (self.provider, self.repo.clone(), window.window_handle());
+        let (core, conversation) = (kernel::core(cx).clone(), id.clone());
+        let command =
+            blocking::run(cx, move || adapters::resume_command(&core, provider, &conversation));
+        cx.spawn(async move |this, cx| {
+            let result = async {
+                let command = command.await.map_err(|e| e.to_string())?;
+                ready.await.map_err(|e| e.to_string())?;
+                let before = cx
+                    .update(|cx| {
+                        kernel::session::transcript(
+                            provider, cwd.clone(), id.clone(), |rows| rows, cx,
+                        )
+                    })
+                    .await;
+                crate::terminal::run_command(command, cwd.clone(), window, cx).await?;
+                let before = before.map_err(|e| e.to_string())?;
+                cx.update(|cx| {
+                    kernel::session::transcript(
+                        provider,
+                        cwd,
+                        id.clone(),
+                        move |mut rows| {
+                            rows.starts_with(&before)
+                                .then(|| rows.split_off(before.len()))
+                                .ok_or_else(|| {
+                                    "The provider rewrote its transcript. Close this tab and reopen the conversation from Chats."
+                                        .to_string()
+                                })
+                        },
+                        cx,
+                    )
+                })
+                .await
+                .map_err(|e| e.to_string())?
+            }
+            .await;
+            cx.update(|cx| kernel::session::release_terminal(&id, cx));
+            this.update(cx, |chat, cx| {
+                chat.terminal = false;
+                if chat.current() == Some(&session) {
+                    session.update(cx, |s, cx| match result {
+                        Ok(updates) => s.append_transcript(updates, cx),
+                        Err(e) => {
+                            s.fail(format!("Continue in terminal: {e}"));
+                            cx.notify();
+                        }
+                    });
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     fn track(&mut self, s: Entity<Session>, cx: &mut Context<Self>) {
@@ -169,6 +295,9 @@ impl Chat {
 
     /// Sends `text` to the session, or to a new one that resumes the conversation.
     pub fn send(&mut self, prompt: impl Into<Prompt>, cx: &mut Context<Self>) -> bool {
+        if self.terminal {
+            return false;
+        }
         let prompt = prompt.into();
         if self.is_new(cx) {
             if !super::can_start(cx) {
@@ -214,6 +343,10 @@ impl Chat {
     fn changed(&mut self, s: Entity<Session>, cx: &mut Context<Self>) {
         if Some(&s) == self.current() {
             let run = s.read(cx);
+            if run.wake_requested() && !self.terminal {
+                self.reopen(cx);
+                return;
+            }
             if !run.is_passive()
                 && self.sessions[0].read(cx).is_passive()
                 && has_messages(&run.items[..run.history])
@@ -224,7 +357,15 @@ impl Chat {
                 drop(self._watch.remove(0));
                 self.sessions.remove(0);
             }
+            let replayed = !run.is_passive()
+                && run.history != 0
+                && self.sessions[..self.sessions.len() - 1]
+                    .iter()
+                    .any(|s| has_messages(&s.read(cx).items));
             let (commands, returned, unsent, mut back, ended, kept) = s.update(cx, |s, _| {
+                if replayed {
+                    s.discard_replayed();
+                }
                 let ended = matches!(s.state, Run::Ended(End::Trust));
                 let kept = std::mem::take(&mut s.refused)
                     .then(|| ["mode", "model", "effort"].map(|k| s.option(k).map(String::from)));

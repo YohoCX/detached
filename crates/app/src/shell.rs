@@ -270,7 +270,8 @@ impl Shell {
                 }
             }),
             cx.observe_window_visibility(window, |_, v, _, cx| {
-                invalidate::set_visible(cx, v.is_visible())
+                invalidate::set_visible(cx, v.is_visible());
+                dock::set_visible(v.is_visible(), cx);
             }),
         ];
         subscriptions.extend(

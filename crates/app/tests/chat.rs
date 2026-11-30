@@ -868,6 +868,103 @@ fn a_crash_says_why_and_the_next_message_resumes(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn restart_reopens_an_exited_agent_without_sending_a_prompt(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    say(cx, "hello");
+    wait_for_item(cx, "said hello");
+    idle(cx);
+    let conversation = id(cx, 0);
+    say(cx, "die");
+    wait_until(cx, |cx| cx.find("chat.restart").is_some());
+    let log = cx.sb.path("claude/fake.log");
+    let prompts = || {
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .filter(|&line| line == "user")
+            .count()
+    };
+    let before = prompts();
+    cx.click("chat.restart");
+    let cwd = cx.sb.solo().display().to_string();
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            let chat = chat::find(&cwd, 0, cx).unwrap();
+            let s = chat.read(cx).current().unwrap().read(cx);
+            s.state == Run::Idle && s.id.as_deref() == Some(conversation.as_str())
+        })
+    });
+    assert!(cx.find("chat.restart").is_none());
+    assert_eq!(prompts(), before);
+    say(cx, "session; after");
+    wait_for_item(cx, &format!("resumed {conversation}"));
+    wait_for_item(cx, "said after");
+}
+
+#[gpui_kit::test]
+fn the_hidden_idle_chat_hibernates_and_resumes_when_its_tab_is_shown(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    say(cx, "hello");
+    wait_for_item(cx, "said hello");
+    idle(cx);
+    let conversation = id(cx, 0);
+    let cwd = cx.sb.solo().display().to_string();
+    cx.click("doc.session-overview");
+    assert!(cx.find("chat").is_none());
+    cx.advance_clock(Duration::from_secs(30 * 60));
+    let state = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let chat = chat::find(&cwd, 0, cx).unwrap();
+            chat.read(cx).current().unwrap().read(cx).state.clone()
+        })
+    };
+    assert_eq!(state(cx), Run::Ended(kernel::session::End::Hibernated));
+    cx.click("doc.chat");
+    wait_until(cx, |cx| state(cx) == Run::Idle);
+    say(cx, "session; again");
+    wait_for_item(cx, &format!("resumed {conversation}"));
+    wait_for_item(cx, "said again");
+}
+
+#[gpui_kit::test]
+fn continuing_in_a_terminal_uses_the_chat_folder_and_imports_new_turns(cx: &mut TestAppContext) {
+    use std::io::Write;
+
+    use detached_app::terminal::Terminals;
+
+    let conversation = "8b4f99d2-e4dc-4632-be03-2368d7643272";
+    let cx = &mut open_seeded(cx, |sb| {
+        past(sb, &sb.solo(), conversation, "In the terminal", 0);
+    });
+    let cwd = cx.sb.solo();
+    cx.update(|_, cx| chat::resume(cwd.display().to_string(), &CLAUDE, conversation.into(), cx));
+    wait_for_item(cx, "fixed");
+    pick(cx, "chat.more", "Continue in terminal");
+    wait_until(cx, |cx| cx.find("terminal").is_some());
+    cx.update(|_, cx| {
+        let terminals = Terminals::global(cx);
+        assert_eq!(terminals.read(cx).docked[0].read(cx).cwd, cwd);
+    });
+    let path = project(&cx.sb, &cwd).join(format!("{conversation}.jsonl"));
+    let mut transcript = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    let row = json!({
+        "type": "user", "uuid": format!("{conversation}-3"),
+        "parentUuid": format!("{conversation}-2"), "sessionId": conversation,
+        "message": {"role": "user", "content": "Typed in the terminal"}
+    });
+    writeln!(transcript, "{row}").unwrap();
+    drop(transcript);
+    cx.update(|window, cx| {
+        let terminals = Terminals::global(cx);
+        let terminal = terminals.read(cx).docked[0].clone();
+        terminals.update(cx, |t, cx| t.close(&terminal, window, cx));
+    });
+    cx.click("doc.chat");
+    wait_for_item(cx, "Typed in the terminal");
+    assert_eq!(items(cx).iter().filter(|i| i.contains("fix it")).count(), 1);
+}
+
+#[gpui_kit::test]
 fn a_model_without_auto_is_marked_and_the_mode_drop_reported(cx: &mut TestAppContext) {
     let cx = &mut open_seeded(cx, |sb| {
         sb.state

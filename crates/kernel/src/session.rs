@@ -27,7 +27,7 @@ use detached_core::state::AppState;
 use detached_core::trust;
 use detached_core::types::{FileChange, RepoInfo, Side};
 use futures::StreamExt;
-use futures::channel::mpsc;
+use futures::channel::{mpsc, oneshot};
 use gpui::{App, AppContext, Context, Entity, Global, Task, WeakEntity};
 
 use crate::activity::Activity;
@@ -69,6 +69,7 @@ pub enum State {
 pub enum End {
     /// By the host.
     Closed,
+    Hibernated,
     /// Its agent exited: what it said.
     Crashed(String),
     /// A trust item of its tree changed.
@@ -239,6 +240,8 @@ pub struct Session {
     _watch: Vec<trust::Watch>,
     _held: Option<gpui::Subscription>,
     _tasks: Vec<Task<()>>,
+    hidden: bool,
+    hibernation: Option<Task<()>>,
 }
 
 /// Work for the UI thread: backends' events, and starts' results after the events sent before them.
@@ -252,6 +255,7 @@ struct Sessions {
     loading: HashSet<String>,
     /// Resumes of an id still loading or open, which start once that is over.
     waiting: Vec<WeakEntity<Session>>,
+    terminal: HashMap<String, Option<oneshot::Sender<()>>>,
     all: Vec<WeakEntity<Session>>,
 }
 
@@ -264,6 +268,7 @@ pub(crate) fn init(cx: &mut App) {
         open: HashSet::new(),
         loading: HashSet::new(),
         waiting: vec![],
+        terminal: HashMap::new(),
         all: vec![],
     });
     cx.spawn(async move |cx| {
@@ -492,10 +497,37 @@ fn deliver(cx: &mut App, me: &WeakEntity<Session>, id: Option<String>, e: Event)
 
 /// Starts the resumes that waited; one whose id is still loading or open waits on.
 fn wake(cx: &mut App) {
-    let waiting = std::mem::take(&mut cx.global_mut::<Sessions>().waiting);
+    let sessions = cx.global_mut::<Sessions>();
+    for (id, ready) in &mut sessions.terminal {
+        if !sessions.open.contains(id)
+            && !sessions.loading.contains(id)
+            && let Some(ready) = ready.take()
+        {
+            _ = ready.send(());
+        }
+    }
+    let waiting = std::mem::take(&mut sessions.waiting);
     for s in waiting.iter().filter_map(WeakEntity::upgrade) {
         s.update(cx, |s, cx| s.start(cx));
     }
+}
+
+pub fn reserve_terminal(id: &str, cx: &mut App) -> Option<oneshot::Receiver<()>> {
+    let std::collections::hash_map::Entry::Vacant(slot) =
+        cx.global_mut::<Sessions>().terminal.entry(id.into())
+    else {
+        return None;
+    };
+    let (tx, rx) = oneshot::channel();
+    slot.insert(Some(tx));
+    wake(cx);
+    Some(rx)
+}
+
+pub fn release_terminal(id: &str, cx: &mut App) {
+    cx.global_mut::<Sessions>().terminal.remove(id);
+    resource::input(cx, resource::Input::On(resource::On::ChatHistory));
+    wake(cx);
 }
 
 /// The cause an agent's exit gives its session.
@@ -584,7 +616,11 @@ impl Session {
                 let read = read.await;
                 this.update(cx, |s, cx| {
                     match read {
-                        Ok(items) => (s.history, s.items) = (items.len(), items),
+                        Ok(items) => {
+                            s.history = items.len();
+                            s.items.splice(0..0, items);
+                            s.reindex_tools(0);
+                        }
                         Err(e) => s.fail(e.to_string()),
                     }
                     cx.notify();
@@ -597,6 +633,27 @@ impl Session {
 
     pub fn is_passive(&self) -> bool {
         self._held.is_none()
+    }
+
+    pub fn append_transcript(&mut self, updates: Vec<Update>, cx: &mut Context<Self>) {
+        self.whole = self.items.len();
+        for update in updates {
+            record(&mut self.items, &mut self.whole, &mut self.tools, update);
+        }
+        cx.notify();
+    }
+
+    pub fn discard_replayed(&mut self) {
+        let history = std::mem::take(&mut self.history);
+        let notes = self
+            .items
+            .drain(..history)
+            .filter(|i| matches!(i, Item::Note(_) | Item::Error(_)))
+            .collect::<Vec<_>>();
+        self.whole = self.whole.saturating_sub(history - notes.len());
+        self.items.splice(0..0, notes);
+        self.tools.clear();
+        self.reindex_tools(0);
     }
 
     fn open_with(
@@ -690,6 +747,8 @@ impl Session {
             _watch: vec![],
             _held: None,
             _tasks: vec![],
+            hidden: false,
+            hibernation: None,
         }
     }
 
@@ -702,7 +761,7 @@ impl Session {
         let (core, me, past) = (crate::core(cx).clone(), cx.weak_entity(), self.id.clone());
         let g = cx.global_mut::<Sessions>();
         if let Some(id) = &past
-            && (g.open.contains(id) || !g.loading.insert(id.clone()))
+            && (g.open.contains(id) || g.terminal.contains_key(id) || !g.loading.insert(id.clone()))
         {
             return g.waiting.push(me);
         }
@@ -873,11 +932,38 @@ impl Session {
         if self.wake_due {
             self.wake(cx);
         }
+        self.arm_hibernation(cx);
     }
 
     /// A turn runs, or waits for the session to start.
     pub fn busy(&self) -> bool {
         self.state == State::Running || !self.queue.is_empty()
+    }
+
+    pub fn quiet(&self) -> bool {
+        !self.busy() && self.replies.is_empty() && self.tasks.is_empty() && !self.wake_due
+    }
+
+    pub fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.hidden = !visible;
+        self.arm_hibernation(cx);
+    }
+
+    fn arm_hibernation(&mut self, cx: &mut Context<Self>) {
+        if !self.hidden || self.state != State::Idle || self.id.is_none() || !self.quiet() {
+            self.hibernation = None;
+        } else if self.hibernation.is_none() {
+            self.hibernation = Some(cx.spawn(async |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_secs(30 * 60))
+                    .await;
+                this.update(cx, |s, cx| s.close(End::Hibernated, cx)).ok();
+            }));
+        }
+    }
+
+    pub fn wake_requested(&self) -> bool {
+        self.state == State::Ended(End::Hibernated) && self.wake_due
     }
 
     /// The repos the session snapshots: its own, or each one of its workspace in its folder.
@@ -928,7 +1014,11 @@ impl Session {
     }
 
     /// New messages: an idle session takes a woken turn in the asking mode, a busy one once idle.
-    pub(crate) fn wake(&mut self, cx: &mut Context<Self>) {
+    pub fn wake(&mut self, cx: &mut Context<Self>) {
+        if self.state == State::Ended(End::Hibernated) {
+            self.wake_due = true;
+            return cx.notify();
+        }
         if self.state != State::Idle || !self.queue.is_empty() {
             self.wake_due = !matches!(self.state, State::Ended(_));
             return;
@@ -973,6 +1063,7 @@ impl Session {
 
     fn begin(&mut self, prompt: Prompt, cx: &mut Context<Self>) {
         (self.state, self.cancelled, self.done) = (State::Running, false, false);
+        self.hibernation = None;
         let core = crate::core(cx).clone();
         let (spec, was) = (self.spec.clone(), self.access.clone());
         let repos = match self.seat {
@@ -1074,6 +1165,7 @@ impl Session {
                 self.unwake();
             }
         }
+        self.arm_hibernation(cx);
         cx.notify();
     }
 
@@ -1305,6 +1397,8 @@ impl Session {
             _ => self.return_queue(),
         }
         (self._watch, self.turn, self.ending) = (vec![], None, None);
+        self.tasks.clear();
+        self.hibernation = None;
         self.state = State::Ended(end);
         cx.notify();
     }
@@ -1421,6 +1515,7 @@ impl Session {
         if opened && self.open.is_some() {
             self.ready(cx);
         }
+        self.arm_hibernation(cx);
         cx.notify();
     }
 
@@ -1593,6 +1688,7 @@ impl Session {
                     }
                     None => {}
                 }
+                s.arm_hibernation(cx);
                 cx.notify();
             })
             .ok();
@@ -2021,7 +2117,14 @@ pub fn delete(spec: Spec, id: String, cx: &App) -> Task<Result<()>> {
                 cx.background_executor().timer(FRAME).await;
             }
         }
-        let delete = cx.update(|cx| blocking::run(cx, delete));
+        let delete = cx.update(|cx| {
+            if cx.global::<Sessions>().terminal.contains_key(&waiting_for) {
+                return Err(Error::Other(
+                    "Close the terminal before deleting this chat.".into(),
+                ));
+            }
+            Ok(blocking::run(cx, delete))
+        })?;
         delete.await?;
         cx.update(|cx| resource::input(cx, resource::Input::On(resource::On::ChatHistory)));
         Ok(())

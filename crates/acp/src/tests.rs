@@ -1267,8 +1267,29 @@ fn antigravity_past_and_transcript_read_passively_from_disk_and_delete_is_local(
         }),
         json!({
             "type": "PLANNER_RESPONSE",
+            "step_index": 7,
             "thinking": "Checking files",
-            "tool_calls": [{"name": "read_file", "args": {"Path": "src/lib.rs"}}],
+            "tool_calls": [
+                {"name": "read_file", "args": {"Path": "src/lib.rs"}},
+                {"name": "find", "args": {"query": "test"}},
+                {"name": "run", "args": {"command": "check"}}
+            ],
+        }),
+        json!({
+            "type": "GENERIC", "source": "MODEL", "step_index": 8,
+            "status": "DONE", "content": "fn main() {}"
+        }),
+        json!({
+            "type": "GENERIC", "source": "MODEL", "step_index": 10,
+            "status": "ERROR", "error": "check failed"
+        }),
+        json!({"type": "SYSTEM_MESSAGE", "step_index": 11}),
+        json!({
+            "type": "GENERIC", "source": "MODEL", "step_index": 9,
+            "status": "DONE", "content": "unmatched"
+        }),
+        json!({
+            "type": "PLANNER_RESPONSE", "step_index": 13,
             "content": "All fixed."
         }),
     ];
@@ -1295,11 +1316,19 @@ fn antigravity_past_and_transcript_read_passively_from_disk_and_delete_is_local(
             .iter()
             .any(|u| matches!(u, Update::Thought(s) if s == "Checking files"))
     );
-    assert!(
-        updates
-            .iter()
-            .any(|u| matches!(u, Update::Tool(t) if t.title.as_deref() == Some("read_file")))
-    );
+    let tools: Vec<_> = updates
+        .iter()
+        .filter_map(|u| match u {
+            Update::Tool(t) => Some(t.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tools.len(), 3);
+    assert_eq!(tools[0].title.as_deref(), Some("read_file"));
+    assert_eq!(tools[0].output_text(), "fn main() {}");
+    assert!(tools[1].output.is_none());
+    assert_eq!(tools[2].output_text(), "check failed");
+    assert_eq!(tools[2].status.as_deref(), Some("failed"));
     assert!(
         updates
             .iter()

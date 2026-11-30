@@ -20,7 +20,7 @@ use gpui_kit::base::dock::{
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
     Global, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window, div, px,
+    StatefulInteractiveElement, Styled, Task, Window, WindowId, div, px,
 };
 
 use crate::actions::{self, Group, Registration};
@@ -75,8 +75,11 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     register_doc(cx, "tool", ToolDocs);
     let mut all = tabs::register(cx);
     all.extend(panes::register(cx));
-    cx.on_window_closed(|cx, _| {
+    cx.on_window_closed(|cx, id| {
         save_current(cx);
+        if cx.try_global::<Layouts>().and_then(|z| z.window) == Some(id) {
+            set_visible(false, cx);
+        }
         if cx.windows().is_empty() {
             panes::reset_asking(cx);
             save_drafts(cx);
@@ -267,6 +270,8 @@ fn missing(state: &PanelState, cx: &mut App) -> Arc<dyn PanelView> {
 #[derive(Default)]
 struct Layouts {
     current: String,
+    window: Option<WindowId>,
+    visible: bool,
     areas: HashMap<String, Entity<DockArea>>,
     saved_chats: RefCell<HashMap<String, Vec<(String, u32)>>>,
 }
@@ -300,6 +305,8 @@ pub(super) fn new_window(window: &mut Window, cx: &mut App) {
         cx.remove_global::<Layouts>();
     }
     restore(window, cx);
+    cx.global_mut::<Layouts>().window = Some(window.window_handle().window_id());
+    set_visible(window.is_visible(), cx);
 }
 
 pub fn area(window: &mut Window, cx: &mut App) -> Entity<DockArea> {
@@ -441,6 +448,15 @@ fn build_area(key: String, window: &mut Window, cx: &mut App) -> Entity<DockArea
     cx.subscribe(&area, move |area, e: &DockEvent, cx| {
         if matches!(e, DockEvent::LayoutChanged) {
             save(&area, cx);
+        }
+    })
+    .detach();
+    let mut zoom = area.read(cx).zoomed_group();
+    cx.observe(&area, move |area, cx| {
+        let now = area.read(cx).zoomed_group();
+        if zoom != now {
+            zoom = now;
+            sync_chat_visibility(cx);
         }
     })
     .detach();
@@ -820,6 +836,34 @@ fn active(area: &DockArea) -> Vec<PanelId> {
         });
     }
     active
+}
+
+pub(crate) fn set_visible(visible: bool, cx: &mut App) {
+    cx.default_global::<Layouts>().visible = visible;
+    sync_chat_visibility(cx);
+}
+
+pub(crate) fn sync_chat_visibility(cx: &mut App) {
+    let mut shown = vec![];
+    if let Some(area) = current_area(cx).filter(|_| cx.global::<Layouts>().visible) {
+        let area = area.read(cx);
+        let zoomed = area.zoomed_group();
+        for (node, tabs, selected) in panes::groups(area) {
+            if zoomed.is_some_and(|zoomed| zoomed != node) {
+                continue;
+            }
+            if let Some(tab) = tabs
+                .get(selected)
+                .and_then(|id| area.panel(*id))
+                .and_then(|p| p.view().downcast::<DocTab>().ok())
+                && let Doc::Chat { repo, n } = &tab.read(cx).doc
+                && !tab.read(cx).archived()
+            {
+                shown.push((repo.clone(), *n));
+            }
+        }
+    }
+    crate::chat::visibility(&shown, cx);
 }
 
 pub(crate) fn switchable_tabs(cx: &App) -> Vec<(PanelId, String)> {

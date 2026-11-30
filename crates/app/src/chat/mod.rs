@@ -49,11 +49,24 @@ pub fn session(repo: &str, n: u32, cx: &mut App) -> Entity<Chat> {
     cx.default_global::<Chats>()
         .0
         .insert((repo.into(), n), s.clone());
+    cx.defer(dock::sync_chat_visibility);
     s
 }
 
 pub fn find(repo: &str, n: u32, cx: &App) -> Option<Entity<Chat>> {
     cx.try_global::<Chats>()?.0.get(&(repo.into(), n)).cloned()
+}
+
+pub(crate) fn visibility(shown: &[(String, u32)], cx: &mut App) {
+    let chats: Vec<_> = registered(cx)
+        .map(|(repo, n, s)| {
+            let visible = shown.iter().any(|(path, i)| path == repo && *i == n);
+            (s.clone(), visible)
+        })
+        .collect();
+    for (chat, visible) in chats {
+        chat.update(cx, |chat, cx| chat.set_visible(visible, cx));
+    }
 }
 
 /// A chat's place by name: the repo's, or the folder's with a slash.
