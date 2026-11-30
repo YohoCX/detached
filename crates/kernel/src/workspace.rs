@@ -253,6 +253,34 @@ impl Workspace {
         }
     }
 
+    /// Selects a local workspace or a remote scope, installing an empty source when not yet projected.
+    pub fn open_scope(&mut self, scope: Scope, cx: &mut Context<Self>) {
+        let id = scope.id().clone();
+        if id.is_local() {
+            return self.switch(id.workspace, cx);
+        }
+        self.sources
+            .entry(id.clone())
+            .or_insert_with(|| Source::new(scope));
+        self.to = None;
+        self.reveal = None;
+        self.activate(id, cx);
+    }
+
+    /// Removes a remote scope, returning to the local workspace when it was active.
+    pub fn remove_scope(&mut self, id: &ScopeId, cx: &mut Context<Self>) {
+        if id.is_local() {
+            return;
+        }
+        if self.active == *id {
+            let local = self.local.clone();
+            self.activate(local, cx);
+        }
+        if self.sources.remove(id).is_some() {
+            cx.notify();
+        }
+    }
+
     #[cfg(test)]
     fn set_repos(&mut self, repos: Vec<RepoInfo>, cx: &mut Context<Self>) {
         let source = self.sources.get_mut(&self.active).unwrap();
@@ -1626,5 +1654,33 @@ mod tests {
         cx.executor()
             .advance_clock(std::time::Duration::from_secs(60));
         assert_eq!(outcome(cx), Some(false));
+    }
+
+    #[gpui::test]
+    fn open_scope_switches_before_projection_and_remove_scope_returns_to_local(
+        cx: &mut TestAppContext,
+    ) {
+        let (_dir, _, _) = boot(cx);
+        let local = cx.read(|cx| Workspace::get(cx).local_id().clone());
+        let remote = Scope::remote("home".into(), "ws".into(), || async {
+            Err(detached_core::error::Error::Other("offline".into()))
+        });
+        let remote_id = remote.id().clone();
+        cx.update(|cx| {
+            Workspace::global(cx).update(cx, |w, cx| w.open_scope(remote, cx));
+        });
+        cx.read(|cx| {
+            let w = Workspace::get(cx);
+            assert_eq!(w.scope().id(), &remote_id);
+            assert!(!w.loaded());
+        });
+        cx.update(|cx| {
+            Workspace::global(cx).update(cx, |w, cx| w.remove_scope(&remote_id, cx));
+        });
+        cx.read(|cx| {
+            let w = Workspace::get(cx);
+            assert_eq!(w.scope().id(), &local);
+            assert!(w.scope_in(&remote_id).is_none());
+        });
     }
 }

@@ -44,6 +44,7 @@ struct State {
     hosts: HashMap<ScopeId, Entity<Remote>>,
     selection: Option<Subscription>,
     branches: Option<Intent>,
+    workspaces_toggle: u64,
     _actions: Vec<Registration>,
 }
 
@@ -63,6 +64,7 @@ impl State {
             hosts: HashMap::new(),
             selection: None,
             branches: None,
+            workspaces_toggle: 0,
             _actions: register_actions(cx),
         });
         cx.set_global(GlobalState(state.clone()));
@@ -80,7 +82,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         shown: None,
     };
     dock::register_app(cx, repos);
-    shell::top_bar(cx, TopBar::Workspace, 0, |_, cx| workspaces(cx));
+    shell::top_bar(cx, TopBar::Workspace, 0, workspaces);
     shell::top_bar(cx, TopBar::Branch, 0, branches);
     shell::top_bar(cx, TopBar::Right, 1, |_, cx| sync_buttons(cx));
     pages::register(cx);
@@ -141,6 +143,25 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
         register(cx, "app.settings", "Settings…", View, |_, cx| {
             settings::open(cx, "accounts")
         }),
+        register(
+            cx,
+            "workspace.switch",
+            "Switch Workspace or Host",
+            View,
+            |_, cx| {
+                State::global(cx).update(cx, |s, cx| {
+                    s.workspaces_toggle = s.workspaces_toggle.wrapping_add(1);
+                    cx.notify();
+                });
+            },
+        ),
+        register(
+            cx,
+            "remote.connect",
+            "Connect to a Host…",
+            View,
+            |window, cx| crate::remote::open_connect(window, cx),
+        ),
     ]
 }
 
@@ -191,19 +212,33 @@ pub(crate) fn workspace_then(
     })
 }
 
+pub(crate) fn remove_host_scopes(host: &str, cx: &mut App) {
+    if let Some(g) = cx.try_global::<GlobalState>() {
+        g.0.clone().update(cx, |s, _| {
+            s.hosts
+                .retain(|id, _| !matches!(&id.machine, kernel::calls::Machine::Host(h) if h == host));
+        });
+    }
+}
+
+fn select_local(workspace: String, cx: &mut App) {
+    State::global(cx).update(cx, |s, _| s.selection = None);
+    switch_workspace(&ScopeId::local(workspace), cx);
+}
+
 fn select_workspace(scope: &Scope, workspace: String, cx: &mut App) {
     let from = scope.id().clone();
+    if from.is_local() {
+        return select_local(workspace, cx);
+    }
     if Workspace::get(cx).scope().id() != &from || workspace == from.workspace {
         return;
     }
     let state = State::global(cx);
-    if from.is_local() {
-        state.update(cx, |s, _| s.selection = None);
-        return switch_workspace(&ScopeId::local(workspace), cx);
-    }
     let remote = Remote::workspace(scope, workspace, cx);
     let target = remote.read(cx).scope().id().clone();
     let selection = if remote.read(cx).state() == &LinkState::Online {
+        crate::remote::update_host_remote(remote.clone(), cx);
         switch_workspace(&target, cx);
         None
     } else {
@@ -212,6 +247,7 @@ fn select_workspace(scope: &Scope, workspace: String, cx: &mut App) {
             if remote.read(cx).state() == &LinkState::Online {
                 State::global(cx).update(cx, |s, _| s.selection = None);
                 if Workspace::get(cx).scope().id() == &from {
+                    crate::remote::update_host_remote(remote, cx);
                     switch_workspace(&target, cx);
                 }
             }

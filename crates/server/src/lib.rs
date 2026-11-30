@@ -34,12 +34,16 @@ pub struct Identity {
     pub fingerprint: [String; 4],
 }
 
+pub fn fingerprint(bytes: &[u8]) -> [String; 4] {
+    let hash = blake3::hash(bytes);
+    std::array::from_fn(|i| WORDS[usize::from(hash.as_bytes()[i])].into())
+}
+
 impl Identity {
     pub fn new(relay: EndpointId) -> Self {
-        let hash = blake3::hash(relay.as_bytes());
         Self {
             relay,
-            fingerprint: std::array::from_fn(|i| WORDS[usize::from(hash.as_bytes()[i])].into()),
+            fingerprint: fingerprint(relay.as_bytes()),
         }
     }
 }

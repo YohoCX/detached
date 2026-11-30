@@ -25,18 +25,6 @@ use kernel::workspace::Workspace;
 use crate::ui::Signal;
 use crate::{chat, dock, sessions, util, waiting};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RemoteHost {
-    pub name: String,
-    pub transport: String,
-    pub connected: bool,
-}
-
-/// Replaceable seam for R1 remote transport: returns `Some` when attached to a remote host.
-pub(crate) fn remote_host(_cx: &App) -> Option<RemoteHost> {
-    None
-}
-
 #[derive(Clone, Debug)]
 pub struct QuotaRow {
     pub provider: String,

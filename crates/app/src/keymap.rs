@@ -83,6 +83,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("review.confirm", "Enter"),
     ("review.next", "J"),
     ("review.prev", "K"),
+    ("workspace.switch", "Cmd+Shift+H"),
+    ("remote.connect", "Cmd+Shift+C"),
 ];
 
 /// Chords kept free for actions that do not exist yet.

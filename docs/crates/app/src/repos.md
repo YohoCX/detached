@@ -13,16 +13,22 @@ and `checkout` use the same named kernel calls for local and host checkouts.
 
 ## Flow
 
-1. Workspace edits capture a route. The sidebar reads the corresponding settings and repository
-   projections. The workspace popup selects a sibling host workspace when its subscription is online.
-2. Adding local folders uses the native picker. A host folder sheet starts at the host's home
+1. Workspace edits capture a route. The workspace switcher (`workspace.switch`, `Cmd+Shift+H`) groups
+   local workspaces and remote hosts, shows host link state and waiting counts, and ends with
+   `Connect to a host…` (`remote.connect`, `Cmd+Shift+C`). Selecting a host opens its scope in any link
+   state; selecting a sibling workspace on an online host switches once its subscription is online.
+2. Host workspaces show a quiet title bar host chip (`title.host`) linking to Settings › Remote; local
+   workspaces show no chip. Direct and relayed paths stay banner-free. Connecting and reconnecting show a
+   thin strip under the title bar; down shows last seen, last known work, cached-read browsing, local
+   switch and retry; revoked shows the four-word client key fingerprint with Switch, Remove and Pair again.
+3. Adding local folders uses the native picker. A host folder sheet starts at the host's home
    directory, lists subfolders, and accepts an absolute host path on Enter.
-3. The branches popup lists and edits branches through its captured scope. Create and checkout share
+4. The branches popup lists and edits branches through its captured scope. Create and checkout share
    one request. Checkout results feed the original success, warning, refusal and stash notices.
-4. Fetch, pull and prune send named writes to the captured workspace. A bulk sync runs up to four
+5. Fetch, pull and prune send named writes to the captured workspace. A bulk sync runs up to four
    repositories at once and updates their outcomes in that workspace. Session pull sends the status
    shown for each checkout so the host can recheck it before applying the pull.
-5. The Accounts, Repository and Git pages share a model owned by the settings dialog's window.
+6. The Accounts, Repository and Git pages share a model owned by the settings dialog's window.
    They capture the workspace and repository on open. They read the selected machine's account
    list, Git environment and repository pickers again when that machine's settings revision moves.
 
@@ -41,3 +47,7 @@ and the original client branch. The owner's UI test gate runs the case.
 The session pull case changes a host checkout after the prompt and verifies that the host refuses it.
 The settings case saves and edits an account from both windows, checks the host token against the
 fake forge, and sees a Git setting from the home window reach the remote window.
+`crates/app/tests/remote_states.rs` covers the grouped switcher, `Cmd+Shift+H` / `Cmd+Shift+C`,
+host-only chip, banner-free direct and relayed links, connecting/reconnecting strips, down with
+last seen and live work, cached-read browsing, retry, revocation with fingerprint and removal,
+remote-off and version mismatch.

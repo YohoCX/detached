@@ -92,6 +92,8 @@ default chords.
 | `pane.focusDown` | Focus Pane Down | Cmd+Alt+Down / Alt+Down on Windows and Linux | Sessions | F |
 | `pane.resizeDown` | Resize Pane Down | Ctrl+Cmd+Down / Alt+Shift+Down on Windows and Linux | Sessions | F |
 | `tab.moveDown` | Move Tab Down | Cmd+Alt+Shift+Down / Ctrl+Alt+Shift+Down on Windows and Linux | Sessions | F |
+| `workspace.switch` | Switch workspace or host | Cmd+Shift+H | 0.8.0 | RM31 |
+| `remote.connect` | Connect to a host… | Cmd+Shift+C | 0.8.0 | RM31 |
 
 Chords are bound in the window's context, so a focused text field or editor keeps its own binding
 of a chord: Cmd+[ and Cmd+] (outdent, indent) in an editable multi-line field, and on macOS

@@ -14,6 +14,8 @@ use the same scope to keep their state with the workspace that owns it.
   and `local_id()` returns the local backing selection for local jobs.
 - `Workspace::project(scope, repos, aliases, sessions, cx)` installs a host listing and route.
 - `Workspace::switch_scope(id, cx)` selects a known host projection or starts a local relist.
+  `open_scope(scope, cx)` switches to a remote scope even before its first snapshot arrives, and
+  `remove_scope(id, cx)` drops a remote scope and returns to local when active.
   `switch(id, cx)` selects a local workspace by ID.
 - `Workspace::select_saved_session(scope, id, cx)` selects a saved session in the initiating
   client's workspace. It can wait for the manifest to arrive in the host listing.

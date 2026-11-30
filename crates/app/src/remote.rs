@@ -1,19 +1,703 @@
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use detached_core::error::{Error, Result};
-use detached_remote::{BytePipe, EndpointAddr, Link, Relays, Roster, SecretKey, TransportAddr};
+use detached_remote::{
+    BytePipe, EndpointAddr, EndpointId, Link, PathKind, Relays, Roster, SecretKey, TransportAddr,
+    fingerprint,
+};
 use futures::StreamExt;
 use futures::channel::mpsc;
 use futures::future::{Either, select};
 use futures::lock::Mutex;
-use gpui_kit::{App, Entity, Global, Task};
+use gpui_kit::base::TestSupportExt;
+use gpui_kit::{
+    AnyElement, App, AppContext, Context, Entity, FontWeight, Global, InteractiveElement,
+    IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Subscription, Task,
+    Window, div, px,
+};
 use kernel::activity::Activity;
 use kernel::calls::{self, Machine, Pipe, ScopeId};
-use kernel::remote::{Remote, devices};
+use kernel::remote::devices::Access;
+use kernel::remote::{LinkState, Remote, devices};
 use kernel::settings::Settings;
-use kernel::{blocking, core};
+use kernel::waiting::{Kind as WaitKind, Waiting};
+use kernel::workspace::Workspace;
+use kernel::{blocking, chat as kernel_chat, core, proc};
+
+use crate::ui::theme::mono;
+use crate::ui::{self, Signal, space, text, theme};
 
 pub const RELAY_BLOCK: &str = "remote_relays";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PathInfo {
+    pub kind: PathKind,
+    pub latency_ms: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastWork {
+    pub title: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct HostView {
+    pub id: String,
+    pub name: String,
+    pub scope: ScopeId,
+    pub remote: Entity<Remote>,
+    pub state: LinkState,
+    pub attempt: u32,
+    pub path: Option<PathInfo>,
+    pub last_seen_at: Option<i64>,
+    pub last_work: Vec<LastWork>,
+    pub revoked_at: Option<i64>,
+    pub fingerprint: [String; 4],
+    pub browse_cached: bool,
+}
+
+impl HostView {
+    pub fn signal(&self) -> Signal {
+        match &self.state {
+            LinkState::Online => match self.path.as_ref().map(|p| p.kind) {
+                Some(PathKind::Relayed) => Signal::Neutral,
+                _ => Signal::Ready,
+            },
+            LinkState::Connecting => Signal::Pulse,
+            LinkState::Reconnecting => Signal::Wait,
+            LinkState::Down | LinkState::Refused(_) | LinkState::Incompatible { .. } => {
+                Signal::Fail
+            }
+        }
+    }
+
+    pub fn chip_meta(&self) -> String {
+        match &self.state {
+            LinkState::Online => match &self.path {
+                Some(PathInfo {
+                    kind: PathKind::Relayed,
+                    latency_ms: Some(ms),
+                }) => format!("relay · {ms} ms"),
+                Some(PathInfo {
+                    kind: PathKind::Relayed,
+                    latency_ms: None,
+                }) => "relay".into(),
+                Some(PathInfo {
+                    latency_ms: Some(ms),
+                    ..
+                }) => format!("{ms} ms"),
+                _ => "direct".into(),
+            },
+            LinkState::Connecting => "connecting…".into(),
+            LinkState::Reconnecting => "reconnecting…".into(),
+            LinkState::Down => "down".into(),
+            LinkState::Refused(Access::Revoked) => "revoked".into(),
+            LinkState::Refused(Access::Off) => "remote off".into(),
+            LinkState::Refused(Access::Unknown) => "not paired".into(),
+            LinkState::Incompatible { .. } => "version mismatch".into(),
+        }
+    }
+
+    pub fn state_tag(&self) -> &'static str {
+        match &self.state {
+            LinkState::Online => match self.path.as_ref().map(|p| p.kind) {
+                Some(PathKind::Relayed) => "relayed",
+                _ => "direct",
+            },
+            LinkState::Connecting => "connecting",
+            LinkState::Reconnecting => "reconnecting",
+            LinkState::Down => "down",
+            LinkState::Refused(Access::Revoked) => "revoked",
+            LinkState::Refused(Access::Off) => "off",
+            LinkState::Refused(Access::Unknown) => "unknown",
+            LinkState::Incompatible { .. } => "incompatible",
+        }
+    }
+
+    pub fn path_label(&self) -> Option<String> {
+        match &self.path {
+            Some(PathInfo {
+                kind: PathKind::Relayed,
+                latency_ms: Some(ms),
+            }) => Some(format!("via relay {ms} ms")),
+            Some(PathInfo {
+                kind: PathKind::Relayed,
+                latency_ms: None,
+            }) => Some("via relay".into()),
+            Some(PathInfo {
+                latency_ms: Some(ms),
+                ..
+            }) => Some(format!("direct {ms} ms")),
+            Some(_) => Some("direct".into()),
+            None => None,
+        }
+    }
+
+    pub fn switcher_subtitle(&self, workspace_name: Option<&str>, now: i64) -> String {
+        let ws = workspace_name.filter(|s| !s.is_empty());
+        let with_ws = |s: String| match ws {
+            Some(w) => format!("{w} · {s}"),
+            None => s,
+        };
+        match &self.state {
+            LinkState::Online => with_ws(
+                self.path_label()
+                    .unwrap_or_else(|| "direct".into()),
+            ),
+            LinkState::Connecting => "connecting…".into(),
+            LinkState::Reconnecting => {
+                if self.attempt > 0 {
+                    format!("reconnecting… (attempt {})", self.attempt)
+                } else {
+                    "reconnecting…".into()
+                }
+            }
+            LinkState::Down => match self.last_seen_at {
+                Some(ts) => format!("down · last seen {}", crate::util::ago_text(ts, now)),
+                None => "down".into(),
+            },
+            LinkState::Refused(Access::Revoked) => "revoked".into(),
+            LinkState::Refused(Access::Off) => "remote off".into(),
+            LinkState::Refused(Access::Unknown) => "not paired".into(),
+            LinkState::Incompatible { .. } => "version mismatch".into(),
+        }
+    }
+
+    pub fn shows_banner(&self) -> bool {
+        matches!(self.state, LinkState::Connecting | LinkState::Reconnecting)
+            || (self.state == LinkState::Down && self.browse_cached)
+    }
+
+    pub fn blocks_workspace(&self) -> bool {
+        matches!(
+            self.state,
+            LinkState::Refused(_) | LinkState::Incompatible { .. }
+        ) || (self.state == LinkState::Down && !self.browse_cached)
+    }
+}
+
+struct HostRecord {
+    name: String,
+    remote: Entity<Remote>,
+    last_state: LinkState,
+    path_override: Option<PathInfo>,
+    last_seen_at: Option<i64>,
+    last_work: Vec<LastWork>,
+    revoked_at: Option<i64>,
+    _sub: Subscription,
+}
+
+#[derive(Default)]
+pub struct Hosts {
+    order: Vec<String>,
+    entries: HashMap<String, HostRecord>,
+    browse_cached: HashSet<String>,
+    removed: HashSet<String>,
+    client_id: Option<String>,
+    connect_opener: Option<fn(&mut Window, &mut App)>,
+}
+
+struct GlobalHosts(Entity<Hosts>);
+
+impl Global for GlobalHosts {}
+
+impl Hosts {
+    pub fn global(cx: &mut App) -> Entity<Self> {
+        if let Some(g) = cx.try_global::<GlobalHosts>() {
+            return g.0.clone();
+        }
+        let hosts = cx.new(|_| Self::default());
+        cx.set_global(GlobalHosts(hosts.clone()));
+        hosts
+    }
+
+    fn on_remote(&mut self, host_id: &str, remote: Entity<Remote>, cx: &mut Context<Self>) {
+        let state = remote.read(cx).state().clone();
+        let scope = remote.read(cx).scope().id().clone();
+        let Some(rec) = self.entries.get_mut(host_id) else {
+            return;
+        };
+        if rec.remote != remote {
+            return;
+        }
+        let prev = rec.last_state.clone();
+        match &state {
+            LinkState::Online => {
+                rec.last_seen_at = Some(crate::util::now());
+                rec.revoked_at = None;
+                rec.last_work = collect_work(&scope, cx);
+                self.browse_cached.remove(host_id);
+            }
+            LinkState::Reconnecting | LinkState::Down => {
+                if prev == LinkState::Online {
+                    rec.last_seen_at.get_or_insert_with(crate::util::now);
+                    let work = collect_work(&scope, cx);
+                    if !work.is_empty() {
+                        rec.last_work = work;
+                    }
+                } else if rec.last_work.is_empty() {
+                    rec.last_work = collect_work(&scope, cx);
+                }
+            }
+            LinkState::Refused(Access::Revoked) => {
+                if prev != state {
+                    rec.revoked_at = Some(crate::util::now());
+                }
+                rec.last_work.clear();
+                self.browse_cached.remove(host_id);
+            }
+            _ => {}
+        }
+        rec.last_state = state;
+        cx.notify();
+    }
+}
+
+pub fn register_host(name: String, remote: Entity<Remote>, cx: &mut App) {
+    let Machine::Host(host_id) = remote.read(cx).scope().id().machine.clone() else {
+        return;
+    };
+    let hosts = Hosts::global(cx);
+    hosts.update(cx, |hosts, cx| {
+        let state = remote.read(cx).state().clone();
+        let scope = remote.read(cx).scope().id().clone();
+        let prev = hosts.entries.remove(&host_id);
+        let id = host_id.clone();
+        let sub = cx.observe(&remote, move |this, remote, cx| {
+            this.on_remote(&id, remote, cx);
+        });
+        let now = crate::util::now();
+        let (path_override, mut last_seen_at, mut last_work, mut revoked_at) = match prev {
+            Some(p) => (p.path_override, p.last_seen_at, p.last_work, p.revoked_at),
+            None => (None, None, Vec::new(), None),
+        };
+        if state == LinkState::Online {
+            last_seen_at = Some(now);
+            revoked_at = None;
+            last_work = collect_work(&scope, cx);
+            hosts.browse_cached.remove(&host_id);
+        } else if state == LinkState::Refused(Access::Revoked) {
+            revoked_at.get_or_insert(now);
+            last_work.clear();
+            hosts.browse_cached.remove(&host_id);
+        }
+        hosts.removed.remove(&host_id);
+        if !hosts.order.contains(&host_id) {
+            hosts.order.push(host_id.clone());
+        }
+        hosts.entries.insert(
+            host_id,
+            HostRecord {
+                name,
+                remote,
+                last_state: state,
+                path_override,
+                last_seen_at,
+                last_work,
+                revoked_at,
+                _sub: sub,
+            },
+        );
+        cx.notify();
+    });
+}
+
+pub fn update_host_remote(remote: Entity<Remote>, cx: &mut App) {
+    let Machine::Host(host_id) = remote.read(cx).scope().id().machine.clone() else {
+        return;
+    };
+    let Some(name) = cx
+        .try_global::<GlobalHosts>()
+        .and_then(|g| g.0.read(cx).entries.get(&host_id).map(|r| r.name.clone()))
+    else {
+        return;
+    };
+    register_host(name, remote, cx);
+}
+
+pub fn set_host_path(host_id: &str, path: Option<PathInfo>, cx: &mut App) {
+    let hosts = Hosts::global(cx);
+    hosts.update(cx, |hosts, cx| {
+        if let Some(rec) = hosts.entries.get_mut(host_id) {
+            rec.path_override = path;
+            cx.notify();
+        }
+    });
+}
+
+pub fn set_client_id(id: impl Into<String>, cx: &mut App) {
+    let hosts = Hosts::global(cx);
+    hosts.update(cx, |hosts, cx| {
+        hosts.client_id = Some(id.into());
+        cx.notify();
+    });
+}
+
+pub fn set_connect_opener(opener: fn(&mut Window, &mut App), cx: &mut App) {
+    let hosts = Hosts::global(cx);
+    hosts.update(cx, |hosts, _| hosts.connect_opener = Some(opener));
+}
+
+pub fn set_browse_cached(host_id: &str, on: bool, cx: &mut App) {
+    let hosts = Hosts::global(cx);
+    hosts.update(cx, |hosts, cx| {
+        let changed = if on {
+            hosts.browse_cached.insert(host_id.to_owned())
+        } else {
+            hosts.browse_cached.remove(host_id)
+        };
+        if changed {
+            cx.notify();
+        }
+    });
+}
+
+pub fn fingerprint_for(id: &str) -> [String; 4] {
+    match id.parse::<EndpointId>() {
+        Ok(endpoint) => fingerprint(endpoint.as_bytes()),
+        Err(_) => fingerprint(id.as_bytes()),
+    }
+}
+
+pub fn client_fingerprint(cx: &App) -> [String; 4] {
+    if let Some(id) = cx
+        .try_global::<GlobalHosts>()
+        .and_then(|g| g.0.read(cx).client_id.as_deref())
+    {
+        return fingerprint_for(id);
+    }
+    if let Some(id) = cx
+        .try_global::<Transport>()
+        .and_then(|t| t.client.try_lock().and_then(|g| g.as_ref().map(Link::id)))
+    {
+        return fingerprint(id.as_bytes());
+    }
+    fingerprint(core(cx).data_dir.to_string_lossy().as_bytes())
+}
+
+pub fn live_path(host_id: &str, cx: &App) -> Option<PathInfo> {
+    if let Some(path) = cx
+        .try_global::<GlobalHosts>()
+        .and_then(|g| g.0.read(cx).entries.get(host_id)?.path_override.clone())
+    {
+        return Some(path);
+    }
+    let peer: EndpointId = host_id.parse().ok()?;
+    let transport = cx.try_global::<Transport>()?;
+    let guard = transport.client.try_lock()?;
+    let path = guard.as_ref()?.path(peer)?;
+    Some(PathInfo {
+        kind: path.kind,
+        latency_ms: Some(path.latency.as_millis() as u32),
+    })
+}
+
+fn build_view(
+    host_id: &str,
+    name: String,
+    remote: Entity<Remote>,
+    rec: Option<&HostRecord>,
+    cx: &App,
+) -> HostView {
+    let r = remote.read(cx);
+    let scope = r.scope().id().clone();
+    let state = r.state().clone();
+    let attempt = r.attempt();
+    let path = live_path(host_id, cx);
+    let last_seen_at = rec.and_then(|rec| rec.last_seen_at);
+    let revoked_at = rec.and_then(|rec| rec.revoked_at);
+    let browse_cached = state == LinkState::Down
+        && cx
+            .try_global::<GlobalHosts>()
+            .is_some_and(|g| g.0.read(cx).browse_cached.contains(host_id));
+    let mut last_work = rec.map(|rec| rec.last_work.clone()).unwrap_or_default();
+    if state == LinkState::Down && last_work.is_empty() {
+        last_work = collect_work(&scope, cx);
+    }
+    HostView {
+        id: host_id.to_owned(),
+        name,
+        scope,
+        remote,
+        state,
+        attempt,
+        path,
+        last_seen_at,
+        last_work,
+        revoked_at,
+        fingerprint: client_fingerprint(cx),
+        browse_cached,
+    }
+}
+
+pub fn hosts(cx: &App) -> Vec<HostView> {
+    let mut out = Vec::new();
+    let mut seen = Vec::new();
+    if let Some(g) = cx.try_global::<GlobalHosts>() {
+        let hosts = g.0.read(cx);
+        for id in &hosts.order {
+            if let Some(rec) = hosts.entries.get(id) {
+                seen.push(id.clone());
+                out.push(build_view(
+                    id,
+                    rec.name.clone(),
+                    rec.remote.clone(),
+                    Some(rec),
+                    cx,
+                ));
+            }
+        }
+    }
+    let active = Workspace::get(cx).scope().id();
+    let removed = cx
+        .try_global::<GlobalHosts>()
+        .map(|g| g.0.read(cx).removed.clone())
+        .unwrap_or_default();
+    let mut extra: HashMap<String, Entity<Remote>> = HashMap::new();
+    for remote in Remote::all(cx) {
+        let scope = remote.read(cx).scope().id();
+        let Machine::Host(id) = &scope.machine else {
+            continue;
+        };
+        if seen.contains(id) || removed.contains(id) {
+            continue;
+        }
+        let replace = scope == active || !extra.contains_key(id);
+        if replace {
+            extra.insert(id.clone(), remote);
+        }
+    }
+    let mut ids: Vec<_> = extra.keys().cloned().collect();
+    ids.sort();
+    for id in ids {
+        if let Some(remote) = extra.remove(&id) {
+            out.push(build_view(&id, id.clone(), remote, None, cx));
+        }
+    }
+    out
+}
+
+pub fn host_for(scope: &ScopeId, cx: &App) -> Option<HostView> {
+    let Machine::Host(host_id) = &scope.machine else {
+        return None;
+    };
+    let rec = cx.try_global::<GlobalHosts>().map(|g| g.0.read(cx));
+    let record = rec.as_ref().and_then(|h| h.entries.get(host_id));
+    let remote = Remote::get(scope, cx)
+        .or_else(|| record.map(|r| r.remote.clone()))
+        .or_else(|| {
+            Remote::all(cx)
+                .into_iter()
+                .find(|r| r.read(cx).scope().id().machine == scope.machine)
+        })?;
+    let name = record
+        .map(|r| r.name.clone())
+        .unwrap_or_else(|| host_id.clone());
+    Some(build_view(host_id, name, remote, record, cx))
+}
+
+pub fn active_host(cx: &App) -> Option<HostView> {
+    let scope = Workspace::get(cx).scope().id();
+    if scope.is_local() {
+        return None;
+    }
+    host_for(scope, cx)
+}
+
+pub fn switch_to_host(remote: Entity<Remote>, cx: &mut App) {
+    let scope = remote.read(cx).scope().clone();
+    Workspace::global(cx).update(cx, |w, cx| w.open_scope(scope, cx));
+}
+
+pub fn switch_to_local(cx: &mut App) {
+    let local = Workspace::get(cx).local_id().clone();
+    if !local.workspace.is_empty() {
+        Workspace::global(cx).update(cx, |w, cx| w.switch_scope(&local, cx));
+    } else if let Some(first) = Settings::get(cx).workspaces.first() {
+        let id = first.id.clone();
+        Workspace::global(cx).update(cx, |w, cx| w.switch(id, cx));
+    } else {
+        Workspace::global(cx).update(cx, |w, cx| w.switch_scope(&local, cx));
+    }
+}
+
+pub fn remove_host(host_id: &str, window: &mut Window, cx: &mut App) {
+    let mut scopes = Vec::new();
+    let entity = Hosts::global(cx);
+    entity.update(cx, |hosts, cx| {
+        hosts.order.retain(|id| id != host_id);
+        hosts.browse_cached.remove(host_id);
+        hosts.removed.insert(host_id.to_owned());
+        if let Some(rec) = hosts.entries.remove(host_id) {
+            scopes.push(rec.remote.read(cx).scope().id().clone());
+        }
+        cx.notify();
+    });
+    for remote in Remote::all(cx) {
+        let scope = remote.read(cx).scope().id().clone();
+        if matches!(&scope.machine, Machine::Host(id) if id == host_id) && !scopes.contains(&scope)
+        {
+            scopes.push(scope);
+        }
+    }
+    crate::repos::remove_host_scopes(host_id, cx);
+    for scope in &scopes {
+        crate::dock::forget_workspace_in(scope, window, cx);
+        Workspace::global(cx).update(cx, |w, cx| w.remove_scope(scope, cx));
+    }
+    let active = Workspace::get(cx).scope().id().clone();
+    if matches!(&active.machine, Machine::Host(id) if id == host_id) {
+        crate::dock::forget_workspace_in(&active, window, cx);
+        Workspace::global(cx).update(cx, |w, cx| w.remove_scope(&active, cx));
+    }
+}
+
+pub fn open_connect(window: &mut Window, cx: &mut App) {
+    if let Some(opener) = cx
+        .try_global::<GlobalHosts>()
+        .and_then(|g| g.0.read(cx).connect_opener)
+    {
+        return opener(window, cx);
+    }
+    let layer = ui::Layer::new(
+        "remote.connect",
+        "Connect to a host",
+        ui::overlay::Kind::sheet(px(540.)),
+        connect_sheet,
+    )
+    .trigger_key("secondary-shift-c");
+    crate::shell::open_overlay(layer, window, cx);
+}
+
+fn connect_sheet(_window: &mut Window, cx: &mut App) -> AnyElement {
+    let t = theme(cx);
+    let words = client_fingerprint(cx);
+    let fp_label = words.join(" · ");
+    div()
+        .id("remote.connect.sheet")
+        .test_support()
+        .flex()
+        .flex_col()
+        .gap(space::LG)
+        .p(space::XL)
+        .child(
+            div()
+                .text_size(text::BODY)
+                .text_color(t.muted)
+                .child("Paste an invitation from Settings › Remote on a paired device or run detached-cli pair on your Linux host."),
+        )
+        .child(
+            ui::card(div(), cx)
+                .p(space::LG)
+                .flex()
+                .flex_col()
+                .gap(space::SM)
+                .child(
+                    div()
+                        .text_size(text::LABEL)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.muted)
+                        .child("This device fingerprint"),
+                )
+                .child(
+                    div()
+                        .id("remote.connect.fingerprint")
+                        .test_support()
+                        .aria_label(fp_label)
+                        .flex()
+                        .flex_wrap()
+                        .gap(space::SM)
+                        .children(words.into_iter().map(|word| {
+                            ui::card_inset(div(), cx)
+                                .px(space::MD)
+                                .py(space::XS)
+                                .font_family(mono(cx))
+                                .text_size(text::SMALL)
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(t.fg)
+                                .child(word)
+                        })),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .child(
+                    ui::quiet_button("remote.connect.close", "Close", cx)
+                        .test_support()
+                        .role(Role::Button)
+                        .aria_label("Close")
+                        .on_click(|_, window, cx| crate::shell::close_overlay(window, cx)),
+                ),
+        )
+        .into_any_element()
+}
+
+fn collect_work(scope: &ScopeId, cx: &App) -> Vec<LastWork> {
+    let mut out = Vec::new();
+    for entry in Waiting::get(cx)
+        .entries()
+        .filter(|e| e.scope.as_ref() == Some(scope))
+    {
+        let (title, detail) = match &entry.kind {
+            WaitKind::Ask {
+                title, question, ..
+            } => (
+                title.clone(),
+                if *question {
+                    "question waiting".into()
+                } else {
+                    "ask waiting".into()
+                },
+            ),
+            WaitKind::Fix { title, .. } => (title.clone(), "fix ready".into()),
+            WaitKind::Doc { .. } => continue,
+        };
+        out.push(LastWork { title, detail });
+    }
+    for chat in kernel_chat::all(scope, cx) {
+        let c = chat.read(cx);
+        if c.state(cx) != kernel_chat::State::Working {
+            continue;
+        }
+        let title = c.topic(cx).map_or_else(
+            || crate::util::folder_name(&c.repo).to_string(),
+            crate::util::first_line,
+        );
+        out.push(LastWork {
+            title,
+            detail: "running turn".into(),
+        });
+    }
+    let term_titles: Vec<String> = crate::dock::tabs_in(scope, cx)
+        .into_iter()
+        .filter(|tab| {
+            let tab = tab.read(cx);
+            !tab.archived() && matches!(tab.doc, kernel::doc::Doc::Terminal { .. })
+        })
+        .map(|tab| tab.read(cx).title(cx).to_string())
+        .collect();
+    if !term_titles.is_empty() {
+        let n = term_titles.len();
+        out.push(LastWork {
+            title: format!("{n} host terminal tab{}", if n == 1 { "" } else { "s" }),
+            detail: term_titles.into_iter().take(3).collect::<Vec<_>>().join(", "),
+        });
+    }
+    for p in proc::all_in(cx, scope) {
+        let p = p.read(cx);
+        if matches!(p.state, proc::State::Running | proc::State::Starting) {
+            out.push(LastWork {
+                title: p.name.clone(),
+                detail: "process running".into(),
+            });
+        }
+    }
+    out
+}
 
 #[derive(Default)]
 struct Transport {
@@ -151,6 +835,10 @@ fn endpoint(serve: bool, cx: &App) -> Task<Result<Link>> {
             })
             .detach();
         }
+        if !serve {
+            let id = started.id().to_string();
+            cx.update(|cx| set_client_id(id, cx));
+        }
         *link = Some(started.clone());
         Ok(started)
     })
@@ -271,5 +959,56 @@ mod tests {
         }
         std::fs::write(path, b"damaged").unwrap();
         assert!(host_key(data.path()).is_err());
+    }
+
+    #[test]
+    fn host_state_maps_signals_meta_and_banner_visibility() {
+        let key = SecretKey::generate().public();
+        assert_eq!(
+            fingerprint_for(&key.to_string()),
+            detached_remote::RelayIdentity::new(key).fingerprint
+        );
+        let check = |state: LinkState, path: Option<PathInfo>, browse_cached: bool| {
+            let signal = match &state {
+                LinkState::Online => match path.as_ref().map(|p| p.kind) {
+                    Some(PathKind::Relayed) => Signal::Neutral,
+                    _ => Signal::Ready,
+                },
+                LinkState::Connecting => Signal::Pulse,
+                LinkState::Reconnecting => Signal::Wait,
+                LinkState::Down | LinkState::Refused(_) | LinkState::Incompatible { .. } => {
+                    Signal::Fail
+                }
+            };
+            let banner = matches!(state, LinkState::Connecting | LinkState::Reconnecting)
+                || (state == LinkState::Down && browse_cached);
+            let blocks = matches!(state, LinkState::Refused(_) | LinkState::Incompatible { .. })
+                || (state == LinkState::Down && !browse_cached);
+            (signal, banner, blocks)
+        };
+        assert_eq!(
+            check(
+                LinkState::Online,
+                Some(PathInfo { kind: PathKind::Direct, latency_ms: Some(9) }),
+                false
+            ),
+            (Signal::Ready, false, false)
+        );
+        assert_eq!(
+            check(
+                LinkState::Online,
+                Some(PathInfo { kind: PathKind::Relayed, latency_ms: Some(48) }),
+                false
+            ),
+            (Signal::Neutral, false, false)
+        );
+        assert_eq!(check(LinkState::Connecting, None, false), (Signal::Pulse, true, false));
+        assert_eq!(check(LinkState::Reconnecting, None, false), (Signal::Wait, true, false));
+        assert_eq!(check(LinkState::Down, None, false), (Signal::Fail, false, true));
+        assert_eq!(check(LinkState::Down, None, true), (Signal::Fail, true, false));
+        assert_eq!(
+            check(LinkState::Refused(Access::Revoked), None, false),
+            (Signal::Fail, false, true)
+        );
     }
 }

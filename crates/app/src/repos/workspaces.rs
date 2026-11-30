@@ -1,4 +1,4 @@
-//! The top bar's workspace switcher and its popup: switch, rename, delete, create.
+//! The top bar's workspace and host switcher popup.
 
 use detached_core::settings;
 use gpui_kit::base::{ObservedElement, TestSupportExt};
@@ -11,49 +11,75 @@ use gpui_kit::{
     prelude::FluentBuilder, px,
 };
 
-use super::{State, caret, select_workspace, widget, workspace_then};
-use crate::ui::{self, Icon, radius, text, theme};
+use super::{State, caret, select_local, select_workspace, widget, workspace_then};
+use crate::remote::{self, HostView, Hosts};
+use crate::ui::theme::mono;
+use crate::ui::{self, Icon, Signal, radius, space, text, theme};
+use crate::{actions, keymap};
 use kernel::calls::{Scope, ScopeId, WorkspaceEdit};
+use kernel::remote::LinkState;
+use kernel::remote::devices::Access;
 use kernel::settings::Settings;
+use kernel::waiting::{Kind as WaitKind, Waiting};
 use kernel::workspace::Workspace;
 
-/// The widget, shown while there are workspaces.
-pub fn workspaces(cx: &mut App) -> AnyView {
-    cx.new(|cx| Workspaces {
-        open: None,
-        _subs: [
-            cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
-            Workspace::observe(cx, |this: &mut Workspaces, cx| {
-                if this.open.as_ref().is_some_and(|open| {
-                    open.scope.id() != Workspace::get(cx).scope().id()
-                }) {
-                    this.open = None;
-                }
-                cx.notify();
-            }),
-        ],
+const LOCAL_HEADER: &str = if cfg!(target_os = "macos") {
+    "Local · This Mac"
+} else {
+    "Local · This machine"
+};
+
+pub fn workspaces(window: &mut Window, cx: &mut App) -> AnyView {
+    cx.new(|cx| {
+        let state = State::global(cx);
+        let seen_toggle = state.read(cx).workspaces_toggle;
+        let hosts = Hosts::global(cx);
+        Workspaces {
+            open: None,
+            seen_toggle,
+            _subs: [
+                cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
+                cx.observe(&hosts, |_, _, cx| cx.notify()),
+                cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
+                Workspace::observe(cx, |this: &mut Workspaces, cx| {
+                    if this.open.as_ref().is_some_and(|open| {
+                        open.scope.id() != Workspace::get(cx).scope().id()
+                    }) {
+                        this.open = None;
+                    }
+                    cx.notify();
+                }),
+                cx.observe_in(&state, window, |this: &mut Workspaces, state, window, cx| {
+                    let next = state.read(cx).workspaces_toggle;
+                    if next != this.seen_toggle {
+                        this.seen_toggle = next;
+                        this.toggle(window, cx);
+                    }
+                }),
+            ],
+        }
     })
     .into()
 }
 
 struct Workspaces {
     open: Option<Open>,
-    _subs: [Subscription; 2],
+    seen_toggle: u64,
+    _subs: [Subscription; 5],
 }
 
 struct Open {
     scope: Scope,
-    /// The popup's; it takes Escape wherever focus is inside.
+    /// Takes Escape wherever focus sits inside the popup.
     focus: FocusHandle,
     new: Entity<InputState>,
     rename: Option<Rename>,
-    /// The workspace whose delete waits for a confirm.
-    deleting: Option<String>,
+    deleting: Option<(Scope, String)>,
     _new: Subscription,
 }
 
 struct Rename {
-    /// The workspace's id.
+    scope: Scope,
     from: String,
     input: Entity<InputState>,
     _input: Subscription,
@@ -85,7 +111,8 @@ impl Workspaces {
                             _ = this.update(cx, |this, cx| this.switch(&route, id, cx));
                         }
                     },
-                ).detach();
+                )
+                .detach();
             });
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
@@ -101,7 +128,6 @@ impl Workspaces {
         cx.notify();
     }
 
-    /// Cancels a rename or a delete, otherwise closes.
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else { return };
         match (open.rename.take(), open.deleting.take()) {
@@ -113,23 +139,26 @@ impl Workspaces {
     }
 
     fn switch(&mut self, scope: &Scope, id: String, cx: &mut Context<Self>) {
-        if Workspace::get(cx).scope().id() != scope.id() {
-            return;
-        }
         self.open = None;
-        select_workspace(scope, id, cx);
+        if scope.id().is_local() {
+            select_local(id, cx);
+        } else if Workspace::get(cx).scope().id() == scope.id() {
+            select_workspace(scope, id, cx);
+        }
         cx.notify();
     }
 
-    /// Refused while a docked terminal of it runs; otherwise its tabs close with it.
-    fn delete(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn delete(&mut self, scope: Scope, id: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else { return };
         open.deleting = None;
-        let scope = open.scope.clone();
-        let removed = ScopeId { workspace: id.clone(), ..scope.id().clone() };
+        let removed = ScopeId {
+            workspace: id.clone(),
+            ..scope.id().clone()
+        };
         cx.notify();
         let tabs = crate::dock::tabs_in(&removed, cx);
-        let terminals: Vec<_> = (tabs.iter())
+        let terminals: Vec<_> = tabs
+            .iter()
             .filter(|t| {
                 matches!(t.read(cx).doc, kernel::doc::Doc::Terminal { id, .. }
                 if removed.is_local() && !t.read(cx).archived() && crate::terminal::docked(id, cx))
@@ -140,9 +169,9 @@ impl Workspaces {
             let said = format!("Close its terminal tabs first: {}", terminals.join(", "));
             return super::say(said, true, cx);
         }
-        let fallback = Settings::in_scope(cx, scope.id()).and_then(|s| {
-            s.workspaces.iter().find(|w| w.id != id).map(|w| w.id.clone())
-        }).unwrap_or_default();
+        let fallback = Settings::in_scope(cx, scope.id())
+            .and_then(|s| s.workspaces.iter().find(|w| w.id != id).map(|w| w.id.clone()))
+            .unwrap_or_default();
         let window = window.window_handle();
         let this = cx.weak_entity();
         let route = scope.clone();
@@ -158,11 +187,14 @@ impl Workspaces {
         .detach();
     }
 
-    fn rename(&mut self, from: String, window: &mut Window, cx: &mut Context<Self>) {
+    fn rename(&mut self, scope: Scope, from: String, window: &mut Window, cx: &mut Context<Self>) {
         self.commit(window, cx);
         let Some(open) = &mut self.open else { return };
-        let name = Settings::in_scope(cx, open.scope.id()).and_then(|s| {
-            s.workspaces.iter().find(|w| w.id == from).map(|w| w.name.clone())
+        let name = Settings::in_scope(cx, scope.id()).and_then(|s| {
+            s.workspaces
+                .iter()
+                .find(|w| w.id == from)
+                .map(|w| w.name.clone())
         });
         let input =
             cx.new(|cx| InputState::new(window, cx).default_value(name.unwrap_or_default()));
@@ -176,6 +208,7 @@ impl Workspaces {
             }
         });
         open.rename = Some(Rename {
+            scope,
             from,
             input,
             _input: sub,
@@ -183,56 +216,74 @@ impl Workspaces {
         cx.notify();
     }
 
-    /// Saves the new name when it is one.
     fn commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = &mut self.open else { return };
-        let Some(Rename { from, input, .. }) = open.rename.take() else {
+        let Some(Rename {
+            scope, from, input, ..
+        }) = open.rename.take()
+        else {
             return;
         };
-        // Enter leaves focus on the input that goes away; a blur has moved it already.
         if input.focus_handle(cx).is_focused(window) {
             window.focus(&open.focus, cx);
         }
         let to = input.read(cx).value().trim().to_string();
-        let was = Settings::in_scope(cx, open.scope.id())
+        let was = Settings::in_scope(cx, scope.id())
             .and_then(|s| s.workspaces.iter().find(|w| w.id == from));
         if !to.is_empty() && was.is_some_and(|w| w.name != to) {
-            let edit = WorkspaceEdit::Save { name: to, from: Some(from) };
-            workspace_then(&open.scope, edit, cx, |_, _| {}).detach();
+            let edit = WorkspaceEdit::Save {
+                name: to,
+                from: Some(from),
+            };
+            workspace_then(&scope, edit, cx, |_, _| {}).detach();
         }
         cx.notify();
     }
 
-    fn row(&self, i: usize, w: &settings::Workspace, cx: &mut Context<Self>) -> AnyElement {
+    fn workspace_row(
+        &self,
+        id_prefix: &'static str,
+        i: usize,
+        scope: Scope,
+        w: &settings::Workspace,
+        indented: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = theme(cx);
         let open = self.open.as_ref();
         if let Some(r) = open
             .and_then(|o| o.rename.as_ref())
-            .filter(|r| r.from == w.id)
+            .filter(|r| r.scope.id().machine == scope.id().machine && r.from == w.id)
         {
             let input = ui::input(&r.input, cx)
                 .id("workspaces.rename")
                 .aria_label("Workspace name");
             return field(input).into_any_element();
         }
-        if open.and_then(|o| o.deleting.as_ref()) == Some(&w.id) {
-            return self.confirm(i, w, cx);
+        if open
+            .and_then(|o| o.deleting.as_ref())
+            .is_some_and(|(s, id)| s.id().machine == scope.id().machine && id == &w.id)
+        {
+            return self.confirm(i, scope, w, cx);
         }
-        let current = Workspace::get(cx).id() == Some(w.id.as_str());
+        let active = Workspace::get(cx);
+        let current =
+            active.scope().id().machine == scope.id().machine && active.id() == Some(w.id.as_str());
         let tip = SharedString::from(w.folders.join("\n"));
         let n = w.folders.len();
-        let (id, rename, remove) = (w.id.clone(), w.id.clone(), w.id.clone());
-        let scope = Workspace::get(cx).scope().clone();
+        let (id, rename_id, remove_id) = (w.id.clone(), w.id.clone(), w.id.clone());
+        let (rename_scope, remove_scope) = (scope.clone(), scope.clone());
         div()
-            .id(("workspaces.row", i))
+            .id((id_prefix, i))
             .test_support()
             .group(ui::HOVER)
             .flex()
             .items_center()
-            .gap(ui::space::MD)
+            .gap(space::MD)
             .h(px(32.))
-            .mx(ui::space::MD)
-            .px(ui::space::SM)
+            .mx(space::MD)
+            .when(indented, |d| d.ml(space::XL))
+            .px(space::SM)
             .rounded(radius::ITEM)
             .hover(|s| s.bg(t.hover))
             .tab_index(0)
@@ -241,7 +292,6 @@ impl Workspaces {
             .aria_label(w.name.clone())
             .aria_description(tip.clone())
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            // GPUI clicks a focused element on Space and Enter.
             .on_click(cx.listener(move |this, _, _, cx| this.switch(&scope, id.clone(), cx)))
             .child(
                 div()
@@ -267,7 +317,9 @@ impl Workspaces {
             )
             .child(
                 hover_button("rename", Icon::Edit, format!("Rename {}", w.name), cx).on_click(
-                    cx.listener(move |this, _, window, cx| this.rename(rename.clone(), window, cx)),
+                    cx.listener(move |this, _, window, cx| {
+                        this.rename(rename_scope.clone(), rename_id.clone(), window, cx)
+                    }),
                 ),
             )
             .child(
@@ -275,7 +327,7 @@ impl Workspaces {
                     cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         if let Some(o) = &mut this.open {
-                            o.deleting = Some(remove.clone());
+                            o.deleting = Some((remove_scope.clone(), remove_id.clone()));
                         }
                         cx.notify();
                     }),
@@ -284,14 +336,19 @@ impl Workspaces {
             .into_any_element()
     }
 
-    /// A delete's confirm in place of the row: its folders and repos stay where they are.
-    fn confirm(&self, i: usize, w: &settings::Workspace, cx: &mut Context<Self>) -> AnyElement {
+    fn confirm(
+        &self,
+        i: usize,
+        scope: Scope,
+        w: &settings::Workspace,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = theme(cx);
         let small = |id: &'static str, label: &'static str| {
             ui::pressable(id)
                 .test_support()
                 .h(px(20.))
-                .px(ui::space::MD)
+                .px(space::MD)
                 .rounded(radius::ICON_BUTTON)
                 .text_size(text::SMALL)
                 .font_weight(FontWeight::SEMIBOLD)
@@ -304,10 +361,10 @@ impl Workspaces {
             .test_support()
             .flex()
             .items_center()
-            .gap(ui::space::MD)
+            .gap(space::MD)
             .h(px(32.))
-            .mx(ui::space::MD)
-            .px(ui::space::SM)
+            .mx(space::MD)
+            .px(space::SM)
             .rounded(radius::ITEM)
             .bg(t.hover)
             .child(
@@ -320,9 +377,9 @@ impl Workspaces {
             .child(
                 small("workspaces.delete.confirm", "Delete")
                     .text_color(t.error)
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| this.delete(id.clone(), window, cx)),
-                    ),
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.delete(scope.clone(), id.clone(), window, cx)
+                    })),
             )
             .child(
                 small("workspaces.delete.cancel", "Cancel").on_click(cx.listener(
@@ -337,55 +394,256 @@ impl Workspaces {
             .into_any_element()
     }
 
+    fn host_row(&self, i: usize, host: &HostView, now: i64, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme(cx);
+        let active = Workspace::get(cx).scope().id().machine == host.scope.machine;
+        let ws_name = Settings::in_scope(cx, &host.scope).and_then(|s| {
+            s.workspaces
+                .iter()
+                .find(|w| w.id == host.scope.workspace)
+                .map(|w| w.name.as_str())
+        });
+        let sub = host.switcher_subtitle(ws_name, now);
+        let asks = Waiting::get(cx)
+            .entries()
+            .filter(|e| {
+                matches!(e.kind, WaitKind::Ask { .. })
+                    && e.scope
+                        .as_ref()
+                        .is_some_and(|s| s.machine == host.scope.machine)
+            })
+            .count();
+        let trailing: Option<AnyElement> = match &host.state {
+            LinkState::Online if asks > 0 => Some(
+                ui::signal_pill(
+                    Signal::Wait,
+                    format!("{asks} ask{}", if asks == 1 { "" } else { "s" }),
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            LinkState::Online => host.path.as_ref().and_then(|p| p.latency_ms).map(|ms| {
+                div()
+                    .flex_none()
+                    .font_family(mono(cx))
+                    .text_size(text::LABEL)
+                    .text_color(t.muted)
+                    .child(format!("{ms} ms"))
+                    .into_any_element()
+            }),
+            LinkState::Connecting => None,
+            LinkState::Reconnecting => Some(ui::signal_pill(Signal::Wait, "retry", cx).into_any_element()),
+            LinkState::Down => Some(ui::signal_pill(Signal::Fail, "down", cx).into_any_element()),
+            LinkState::Refused(Access::Revoked) => {
+                Some(ui::signal_pill(Signal::Fail, "revoked", cx).into_any_element())
+            }
+            LinkState::Refused(_) | LinkState::Incompatible { .. } => {
+                Some(ui::signal_pill(Signal::Fail, "offline", cx).into_any_element())
+            }
+        };
+        let remote = host.remote.clone();
+        div()
+            .id(("workspaces.host", i))
+            .test_support()
+            .flex()
+            .items_center()
+            .gap(space::MD)
+            .min_h(px(40.))
+            .mx(space::MD)
+            .px(space::SM)
+            .py(space::XS)
+            .rounded(radius::ITEM)
+            .when(active, |d| d.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
+            .when(!active, |d| d.hover(|s| s.bg(t.hover)))
+            .tab_index(0)
+            .role(Role::RadioButton)
+            .aria_toggled(active.into())
+            .aria_label(host.name.clone())
+            .aria_description(sub.clone())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.open = None;
+                remote::switch_to_host(remote.clone(), cx);
+                cx.notify();
+            }))
+            .child(ui::signal_dot(host.signal(), cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.fg)
+                            .child(host.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(text::LABEL)
+                            .text_color(t.muted)
+                            .child(sub),
+                    ),
+            )
+            .children(trailing)
+            .into_any_element()
+    }
+
+    fn new_field(&self, open: &Open, cx: &Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .items_center()
+            .gap(space::SM)
+            .mt(space::XS)
+            .px(space::MD)
+            .text_color(theme(cx).muted)
+            .child(Icon::Plus.size(px(14.)))
+            .child(
+                ui::input(&open.new, cx)
+                    .id("workspaces.new")
+                    .flex_1()
+                    .bg(theme(cx).popover_bg),
+            )
+            .into_any_element()
+    }
+
     fn popup(&self, open: &Open, cx: &mut Context<Self>) -> AnyElement {
-        let workspaces = Settings::in_scope(cx, open.scope.id())
-            .map(|s| s.workspaces.clone())
-            .unwrap_or_default();
+        let t = theme(cx);
+        let now = crate::util::now();
+        let local_workspaces = Settings::get(cx).workspaces.clone();
+        let local_scope = Scope::local(Workspace::get(cx).local_id().workspace.clone());
+        let hosts = remote::hosts(cx);
+        let active_scope = Workspace::get(cx).scope().id().clone();
+        let active_remote_online = !open.scope.id().is_local() && open.scope.is_connected();
+
+        let mut remote_rows: Vec<AnyElement> = Vec::new();
+        for (i, host) in hosts.iter().enumerate() {
+            remote_rows.push(self.host_row(i, host, now, cx));
+            if active_scope.machine == host.scope.machine && host.state == LinkState::Online {
+                let host_ws = Settings::in_scope(cx, &host.scope)
+                    .map(|s| s.workspaces.clone())
+                    .unwrap_or_default();
+                if host_ws.len() > 1 {
+                    for (j, w) in host_ws.iter().enumerate() {
+                        remote_rows.push(self.workspace_row(
+                            "workspaces.hostRow",
+                            j,
+                            open.scope.clone(),
+                            w,
+                            true,
+                            cx,
+                        ));
+                    }
+                }
+                if active_remote_online {
+                    remote_rows.push(self.new_field(open, cx));
+                }
+            }
+        }
+
+        let connect_chord = keymap::chord_for("remote.connect", cx);
+        let connect = ui::pressable("workspaces.connect")
+            .test_support()
+            .role(Role::Button)
+            .aria_label("Connect to a host…")
+            .h(px(32.))
+            .mx(space::MD)
+            .px(space::SM)
+            .gap(space::MD)
+            .rounded(radius::ITEM)
+            .text_color(t.fg)
+            .hover(|s| s.bg(t.hover))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open = None;
+                cx.notify();
+                actions::dispatch(window, cx, "remote.connect");
+            }))
+            .child(div().text_color(t.muted).child(Icon::Plus.size(px(14.))))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("Connect to a host…"),
+            )
+            .when(!connect_chord.is_empty(), |d| {
+                d.child(ui::kbd(connect_chord, cx))
+            });
+
         div()
             .id("workspaces.popup")
             .test_support()
             .track_focus(&open.focus)
             .role(Role::Dialog)
-            .aria_label("Workspaces")
+            .aria_label("Workspace and host switcher")
             .flex()
             .flex_col()
-            .w(px(320.))
+            .gap(space::XXS)
+            .w(px(340.))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "escape" {
                     this.escape(window, cx)
                 }
             }))
-            .children(
-                workspaces
-                    .iter()
-                    .enumerate()
-                    .map(|(i, w)| self.row(i, w, cx)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(ui::space::SM)
-                    .mt(ui::space::XS)
-                    .pt(ui::space::XS)
-                    .px(ui::space::MD)
-                    .border_t_1()
-                    .border_color(theme(cx).line)
-                    .text_color(theme(cx).muted)
-                    .child(Icon::Plus.size(px(14.)))
-                    .child(
-                        ui::input(&open.new, cx)
-                            .id("workspaces.new")
-                            .flex_1()
-                            .bg(theme(cx).popover_bg),
-                    ),
-            )
+            .child(section_header("workspaces.localHeader", LOCAL_HEADER, None, cx))
+            .children(local_workspaces.iter().enumerate().map(|(i, w)| {
+                self.workspace_row("workspaces.row", i, local_scope.clone(), w, false, cx)
+            }))
+            .when(open.scope.id().is_local(), |d| d.child(self.new_field(open, cx)))
+            .child(divider(cx))
+            .child(section_header(
+                "workspaces.remoteHeader",
+                "Remote hosts",
+                Some("iroh"),
+                cx,
+            ))
+            .children(remote_rows)
+            .child(divider(cx))
+            .child(connect)
             .into_any_element()
     }
 }
 
+fn section_header(
+    id: &'static str,
+    left: &'static str,
+    right: Option<&'static str>,
+    cx: &App,
+) -> impl IntoElement {
+    let t = theme(cx);
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(left)
+        .flex()
+        .items_center()
+        .justify_between()
+        .px(space::LG)
+        .pt(space::XS)
+        .pb(space::XXS)
+        .text_size(text::LABEL)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(t.muted)
+        .child(left)
+        .when_some(right, |d, r| {
+            d.child(div().font_family(mono(cx)).font_weight(FontWeight::NORMAL).child(r))
+        })
+}
+
+fn divider(cx: &App) -> Div {
+    div()
+        .flex_none()
+        .h(px(1.))
+        .my(space::XS)
+        .mx(space::MD)
+        .bg(theme(cx).line)
+}
+
 fn field(input: impl IntoElement) -> Div {
-    div().px(ui::space::MD).pt(ui::space::XS).child(input)
+    div().px(space::MD).pt(space::XS).child(input)
 }
 
 fn hover_button(
@@ -403,16 +661,14 @@ fn hover_button(
 impl Render for Workspaces {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let w = Workspace::get(cx);
-        if w.scope().id().is_local() && Settings::get(cx).workspaces.is_empty() {
-            return div().into_any_element();
-        }
-        let label = Workspace::get(cx)
+        let label = w
             .name(cx)
-            .unwrap_or("Workspaces")
-            .to_string();
+            .map(str::to_owned)
+            .or_else(|| remote::active_host(cx).map(|h| h.name))
+            .unwrap_or_else(|| "Workspaces".into());
         let trigger = widget(
             "workspaces",
-            "Workspace",
+            "Switch workspace or host",
             label.clone(),
             self.open.is_some(),
             cx,

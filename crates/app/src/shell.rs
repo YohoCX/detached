@@ -5,6 +5,7 @@ mod data;
 mod overview;
 pub(crate) mod popups;
 mod rails;
+mod remote_state;
 mod review;
 
 use std::collections::{HashMap, HashSet};
@@ -581,6 +582,7 @@ impl Shell {
             }),
             cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
             cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
+            cx.observe(&crate::remote::Hosts::global(cx), |_, _, cx| cx.notify()),
             cx.observe(&overview_state, |_, _, cx| cx.notify()),
             chat::observe_open(cx),
             proc::observe_runs(cx),
@@ -722,6 +724,9 @@ impl Shell {
         for f in fixes::all(cx).collect::<Vec<_>>() {
             self.watch(&f, &mut seen, cx);
         }
+        for r in kernel::remote::Remote::all(cx) {
+            self.watch(&r, &mut seen, cx);
+        }
         self.observed.retain(|id, _| seen.contains(id));
     }
 
@@ -849,34 +854,11 @@ impl Shell {
         &self,
         waiting_count: usize,
         files_open: bool,
+        active_host: Option<&crate::remote::HostView>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let t = theme(cx);
-        let host = data::remote_host(cx).map(|h| {
-            let dot = if h.connected {
-                Signal::Ready
-            } else {
-                Signal::Fail
-            };
-            div()
-                .id("title.host")
-                .test_support()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(space::SM)
-                .h(segment::HEIGHT)
-                .px(space::MD)
-                .rounded(radius::PILL)
-                .border_1()
-                .border_color(t.line)
-                .bg(t.panel_bg)
-                .font_family(mono(cx))
-                .text_size(text::LABEL)
-                .text_color(t.muted)
-                .child(ui::signal_dot(dot, cx))
-                .child(format!("{} · {}", h.name, h.transport))
-        });
+        let host = active_host.map(|h| remote_state::host_chip(h, cx));
 
         let jump_chord = keymap::chord_for("waiting.show", cx);
         let needs_label = if waiting_count > 0 {
@@ -961,6 +943,7 @@ impl Shell {
                                 .text_color(t.fg)
                                 .child(session_name),
                         )
+                        .children(host)
                         .child(div().flex_1())
                         .child(
                             div()
@@ -1134,66 +1117,79 @@ impl Render for Shell {
                 })
         });
 
-        let explorer = (!creating && !review && self.view != ShellView::Overview).then(|| {
-            Side::Explorer
-                .pane(files_size, files)
-                .when(files.is_some(), |pane| {
-                    pane.mr(space::MD).child(
-                        div()
-                            .id("session.explorer")
-                            .test_support()
-                            .size_full()
-                            .child(
-                                ui::panel(div(), cx)
-                                    .size_full()
-                                    .overflow_hidden()
-                                    .child(self.explorer.clone()),
-                            ),
-                    )
-                })
-        });
+        let active_host = crate::remote::active_host(cx);
+        let link_banner = active_host
+            .as_ref()
+            .and_then(|h| remote_state::link_banner(h, cx));
+        let blocking = active_host
+            .as_ref()
+            .and_then(|h| remote_state::blocking_view(h, cx));
+        let blocked = blocking.is_some();
 
-        let center_body: gpui_kit::AnyElement = match self.view {
-            ShellView::Review => self.review.clone().into_any_element(),
-            ShellView::Overview => {
-                let center_w = window.viewport_size().width
-                    - list.unwrap_or(rail::WIDTH)
-                    - right_col.unwrap_or_default();
-                overview::render(
-                    &waiting,
-                    &ready_cards,
-                    &working_cards,
-                    turns.len(),
-                    center_w >= rail::TWO_COL,
-                    &self.overview_state,
-                    cx,
-                )
-            }
-            ShellView::ChatOnly => {
-                let chat_view = self.chat_only.as_ref().map(|(_, v)| v.clone());
-                div()
-                    .id("chat.only")
-                    .test_support()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .children(chat_view)
-                    .into_any_element()
-            }
-            ShellView::Session => {
-                let dock = dock::area(window, cx);
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .min_w_0()
-                    .child(dock)
-                    .into_any_element()
-            }
+        let explorer = (!blocked && !creating && !review && self.view != ShellView::Overview)
+            .then(|| {
+                Side::Explorer
+                    .pane(files_size, files)
+                    .when(files.is_some(), |pane| {
+                        pane.mr(space::MD).child(
+                            div()
+                                .id("session.explorer")
+                                .test_support()
+                                .size_full()
+                                .child(
+                                    ui::panel(div(), cx)
+                                        .size_full()
+                                        .overflow_hidden()
+                                        .child(self.explorer.clone()),
+                                ),
+                        )
+                    })
+            });
+
+        let center_body: gpui_kit::AnyElement = match blocking {
+            Some(view) => view,
+            None => match self.view {
+                ShellView::Review => self.review.clone().into_any_element(),
+                ShellView::Overview => {
+                    let center_w = window.viewport_size().width
+                        - list.unwrap_or(rail::WIDTH)
+                        - right_col.unwrap_or_default();
+                    overview::render(
+                        &waiting,
+                        &ready_cards,
+                        &working_cards,
+                        turns.len(),
+                        center_w >= rail::TWO_COL,
+                        &self.overview_state,
+                        cx,
+                    )
+                }
+                ShellView::ChatOnly => {
+                    let chat_view = self.chat_only.as_ref().map(|(_, v)| v.clone());
+                    div()
+                        .id("chat.only")
+                        .test_support()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .children(chat_view)
+                        .into_any_element()
+                }
+                ShellView::Session => {
+                    let dock = dock::area(window, cx);
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .child(dock)
+                        .into_any_element()
+                }
+            },
         };
 
-        let right_zone = (!chat_only).then(|| {
+        let right_zone = (!chat_only && !blocked).then(|| {
             let events = if right_col.is_some() {
                 data::right_rail_events(cx, &waiting)
             } else {
@@ -1236,7 +1232,8 @@ impl Render for Shell {
             .text_size(text::BODY)
             .line_height(relative(1.4))
             .font_weight(FontWeight::NORMAL)
-            .child(self.title_bar(waiting_count, files.is_some(), cx))
+            .child(self.title_bar(waiting_count, files.is_some(), active_host.as_ref(), cx))
+            .children(link_banner)
             .child(
                 div()
                     .flex()

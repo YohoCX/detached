@@ -110,7 +110,9 @@ pub struct Remote {
     gate: Gate,
     state: LinkState,
     last_seen: Option<Instant>,
+    attempt: u32,
     devices: Option<Devices>,
+    retry: mpsc::Sender<()>,
     _follow: Task<()>,
 }
 
@@ -135,6 +137,19 @@ impl Remote {
         Self::start(scope.for_workspace(workspace), cx)
     }
 
+    pub fn get(id: &ScopeId, cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<Remotes>()?
+            .0
+            .get(id)
+            .and_then(WeakEntity::upgrade)
+    }
+
+    pub fn all(cx: &App) -> Vec<Entity<Self>> {
+        cx.try_global::<Remotes>()
+            .map(|remotes| remotes.0.values().filter_map(WeakEntity::upgrade).collect())
+            .unwrap_or_default()
+    }
+
     fn start(scope: Scope, cx: &mut App) -> Entity<Self> {
         let id = scope.id().clone();
         if let Some(existing) = cx
@@ -147,6 +162,7 @@ impl Remote {
         }
         let gate = Gate::default();
         let scope = scope.with_gate(gate.clone());
+        let (retry, retries) = mpsc::channel(1);
         let entity = cx.new(|cx: &mut Context<Self>| {
             let route = scope.clone();
             Self {
@@ -154,8 +170,10 @@ impl Remote {
                 gate,
                 state: LinkState::Connecting,
                 last_seen: None,
+                attempt: 0,
                 devices: None,
-                _follow: cx.spawn(async move |this, cx| follow(this, route, cx).await),
+                retry,
+                _follow: cx.spawn(async move |this, cx| follow(this, route, retries, cx).await),
             }
         });
         cx.global_mut::<Remotes>().0.insert(id, entity.downgrade());
@@ -172,6 +190,14 @@ impl Remote {
 
     pub fn last_seen(&self) -> Option<Instant> {
         self.last_seen
+    }
+
+    pub fn attempt(&self) -> u32 {
+        self.attempt
+    }
+
+    pub fn retry(&self) {
+        let _ = self.retry.clone().try_send(());
     }
 
     pub fn devices(&self) -> Option<&Devices> {
@@ -256,14 +282,20 @@ impl Drop for Remote {
     }
 }
 
-async fn follow(this: WeakEntity<Remote>, scope: Scope, cx: &mut AsyncApp) {
+async fn follow(
+    this: WeakEntity<Remote>,
+    scope: Scope,
+    mut retries: mpsc::Receiver<()>,
+    cx: &mut AsyncApp,
+) {
     let started = cx.background_executor().now();
+    let mut down_base = None;
     let mut retry = false;
     loop {
         let now = cx.background_executor().now();
-        let Ok(down_at) = this.update(cx, |remote, cx| {
+        let Ok(mut down_at) = this.update(cx, |remote, cx| {
             remote.gate.borrow_mut().take();
-            let last_seen = remote.last_seen.unwrap_or(started);
+            let last_seen = down_base.or(remote.last_seen).unwrap_or(started);
             let down_at = last_seen + DOWN_AFTER;
             if !matches!(remote.state, LinkState::Refused(_)) {
                 let state = if now >= down_at {
@@ -273,6 +305,10 @@ async fn follow(this: WeakEntity<Remote>, scope: Scope, cx: &mut AsyncApp) {
                 } else {
                     LinkState::Connecting
                 };
+                if retry && matches!(state, LinkState::Reconnecting | LinkState::Connecting) {
+                    remote.attempt = remote.attempt.saturating_add(1);
+                    cx.notify();
+                }
                 remote.set_state(state, cx);
             }
             down_at
@@ -286,8 +322,36 @@ async fn follow(this: WeakEntity<Remote>, scope: Scope, cx: &mut AsyncApp) {
             } else {
                 RETRY.min(until_down)
             };
-            cx.background_executor().timer(delay).await;
-            if cx.background_executor().now() >= down_at {
+            let timer = cx.background_executor().timer(delay);
+            let wake = retries.next();
+            pin_mut!(timer, wake);
+            let manual = match select(timer, wake).await {
+                Either::Left(_) => false,
+                Either::Right((Some(()), _)) => true,
+                Either::Right((None, _)) => return,
+            };
+            if manual {
+                let now = cx.background_executor().now();
+                down_base = Some(now);
+                down_at = now + DOWN_AFTER;
+                if this
+                    .update(cx, |remote, cx| {
+                        if !matches!(remote.state, LinkState::Refused(Access::Revoked)) {
+                            let state = if remote.last_seen.is_some() {
+                                LinkState::Reconnecting
+                            } else {
+                                LinkState::Connecting
+                            };
+                            remote.attempt = remote.attempt.saturating_add(1);
+                            cx.notify();
+                            remote.set_state(state, cx);
+                        }
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            } else if cx.background_executor().now() >= down_at {
                 this.update(cx, |remote, cx| {
                     if !matches!(remote.state, LinkState::Refused(_)) {
                         remote.set_state(LinkState::Down, cx);
@@ -349,19 +413,30 @@ async fn follow(this: WeakEntity<Remote>, scope: Scope, cx: &mut AsyncApp) {
                 continue;
             }
             (Welcome::Version(host), None) => {
-                this.update(cx, |remote, cx| {
-                    remote.set_state(LinkState::Incompatible { client, host }, cx);
-                })
-                .ok();
-                return;
+                if this
+                    .update(cx, |remote, cx| {
+                        remote.set_state(LinkState::Incompatible { client, host }, cx);
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+                if retries.next().await.is_none() {
+                    return;
+                }
+                down_base = Some(cx.background_executor().now());
+                retry = false;
+                continue;
             }
             _ => continue,
         };
+        down_base = None;
         let applied = this.update(cx, |remote, cx| {
             let devices = apply(&scope, &ticket, snapshot, true, cx)?;
             remote.set_devices(devices, cx);
             *remote.gate.borrow_mut() = Some(Connection::new(ticket.clone()));
             resource::input(cx, Input::Reconnected(&scope));
+            remote.attempt = 0;
             remote.last_seen = Some(cx.background_executor().now());
             remote.set_state(LinkState::Online, cx);
             Ok::<_, Error>(())
@@ -1756,5 +1831,38 @@ mod tests {
         assert!(matches!(frame, Frame { ticket, seq: 1, body: Body::Snapshot(snapshot), .. }
             if ticket == first && snapshot.statuses.get(&path) == Some(&Err("63".into()))));
         assert!(matches!(reader.rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    }
+
+    #[gpui::test]
+    fn retry_wakes_a_down_remote_and_resets_attempts_on_reconnect(cx: &mut TestAppContext) {
+        let _client = crate::boot(cx);
+        let (remote, mut pipes) = mock(cx);
+        let scope = cx.read(|cx| remote.read(cx).scope().id().clone());
+        cx.read(|cx| {
+            assert_eq!(Remote::get(&scope, cx), Some(remote.clone()));
+            assert!(Remote::all(cx).contains(&remote));
+        });
+        let foreground = cx.foreground_executor();
+        let mut feed = foreground.block_test(pipes.next()).unwrap();
+        foreground.block_test(welcome(&mut feed, &ticket("boot", 1), snapshot("v1", 1, REPO)));
+        cx.read(|cx| assert_eq!(remote.read(cx).attempt(), 0));
+
+        tick(cx, SILENCE);
+        tick(cx, DOWN_AFTER - SILENCE);
+        cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Down));
+
+        while pipes.try_recv().is_ok() {}
+        cx.read(|cx| remote.read(cx).retry());
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(remote.read(cx).state(), &LinkState::Reconnecting);
+            assert!(remote.read(cx).attempt() >= 1);
+        });
+        let mut fresh = foreground.block_test(pipes.next()).unwrap();
+        foreground.block_test(welcome(&mut fresh, &ticket("boot", 2), snapshot("v2", 2, REPO)));
+        cx.read(|cx| {
+            assert_eq!(remote.read(cx).state(), &LinkState::Online);
+            assert_eq!(remote.read(cx).attempt(), 0);
+        });
     }
 }

@@ -13,7 +13,9 @@ and operations, including agent adapter progress. The host authorizes connection
 - `Remote::workspace(scope, workspace, cx)` — uses a host route to subscribe to another workspace
   on the same machine.
 - `Remote::scope()` — captures a route that opens calls against the current subscription.
-- `Remote::state()` and `LinkState` — expose connection, version mismatch and access refusal states.
+- `Remote::get(id, cx)` and `Remote::all(cx)` — look up live remote subscriptions.
+- `Remote::state()`, `Remote::attempt()`, `Remote::retry()` and `LinkState` — expose connection,
+  retry count, manual reconnect wakeup, version mismatch and access refusal states.
 - `Remote::devices()` — returns the host's last published device roster and pending knocks.
 - `Remote::manage(command, cx)` — sends a device command from a paired client with a live subscription.
 - `devices::local(cx, command)` — runs the same commands on the trusted host path, including recovery with zero clients.
