@@ -363,7 +363,7 @@ fn serve(
             "tools/call" => {
                 let (name, args) = (p["name"].as_str().unwrap_or_default(), &p["arguments"]);
                 let call = match name {
-                    READ => args["query"]
+                    READ if !step => args["query"]
                         .as_str()
                         .map(|q| Call::Read(q.into()))
                         .ok_or_else(|| "detached_read takes a `query` string".to_string()),
@@ -372,7 +372,12 @@ fn serve(
                         .map_err(|e| format!("detached_act: {e}")),
                     _ => Err(format!("No tool {name}")),
                 };
-                let (text, error) = match call.and_then(&answer) {
+                let (text, error) = match call.and_then(|call| {
+                    if step && !matches!(call, Call::Act(Act::Proc(_) | Act::ReportStep(_))) {
+                        return Err("A plan step can only call proc or report_step.".into());
+                    }
+                    answer(call)
+                }) {
                     Ok(Value::String(s)) => (s, false),
                     Ok(v) => (v.to_string(), false),
                     Err(e) => (e, true),
@@ -472,12 +477,8 @@ fn tools(mission: bool, step: bool) -> Value {
             json!({"action": one_of(&["proc", "report_step"]), "args": {"anyOf": [proc, report]}}),
             &["action", "args"],
         );
-        return json!({"tools": [
-            {"name": READ, "inputSchema": read,
-                "description": "Read the scoped repository's data and check logs using GraphQL."},
-            {"name": ACT, "inputSchema": act,
-                "description": "Manage a defined process with proc or report the step's committed SHA and summary."},
-        ]});
+        return json!({"tools": [{"name": ACT, "inputSchema": act,
+            "description": "Manage a defined process with proc or report the step's committed SHA and summary."}]});
     }
     let send = object(
         json!({"to": s("A session's id from `group`"), "text": s("The message"),
@@ -599,7 +600,7 @@ fn tools(mission: bool, step: bool) -> Value {
         act_description.push_str(
             " `loop` asks the user to confirm a sequential plan and returns its plan id. Its progress \
              and any pause arrive as inbox reports. Use `resume_loop` to retry a paused step with \
-             the same worker conversation. Resuming after a patience or token budget pause requires approval.",
+             the same worker conversation. Resuming after a trust checkpoint or a patience or token budget pause requires approval.",
         );
         read_description.push_str(
             " As the mission conductor, ask the owner for the goal, limits, what done looks like, \
@@ -730,12 +731,16 @@ mod tests {
                 report.check()?;
                 Ok(json!(report))
             }
-            _ => Err("Expected report_step".into()),
+            Call::Act(Act::Proc(_)) => Ok(Value::Null),
+            _ => panic!("The step server dispatched a forbidden call"),
         });
         let list = json!({"id": 1, "method": "tools/list"});
         let schema = worker(list.clone());
+        let tools = schema["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0]["name"], ACT);
         assert_eq!(
-            schema["result"]["tools"][1]["inputSchema"]["properties"]["action"]["enum"],
+            tools[0]["inputSchema"]["properties"]["action"]["enum"],
             json!(["proc", "report_step"]),
         );
         let mission = server_with_mission(true, |_| Ok(Value::Null));
@@ -751,6 +756,11 @@ mod tests {
         assert_eq!(call(&worker, ACT, args.clone())["isError"], false);
         args["args"]["sha"] = json!("HEAD");
         assert_eq!(call(&worker, ACT, args)["isError"], true);
+        let proc = json!({"action": "proc", "args": {"op": "start", "repo": "/stage", "name": "dev"}});
+        assert_eq!(call(&worker, ACT, proc)["isError"], false);
+        assert_eq!(call(&worker, READ, json!({"query": "{ schema }"}))["isError"], true);
+        let gate = json!({"action": "gate", "args": {"repo": "/stage"}});
+        assert_eq!(call(&worker, ACT, gate)["isError"], true);
     }
 
     #[test]

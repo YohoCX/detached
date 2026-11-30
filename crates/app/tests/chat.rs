@@ -4199,6 +4199,15 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
 
 #[gpui_kit::test]
 fn a_plan_loop_shows_its_stage_branch_steps_and_budget_before_launch(cx: &mut TestAppContext) {
+    plan_loop_confirmation(cx, false);
+}
+
+#[gpui_kit::test]
+fn a_plan_loop_shows_why_trust_needs_a_new_confirmation(cx: &mut TestAppContext) {
+    plan_loop_confirmation(cx, true);
+}
+
+fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
     use detached_core::council::marks;
     use detached_core::processes::{self, Agents, Definition, gate};
 
@@ -4262,26 +4271,44 @@ fn a_plan_loop_shows_its_stage_branch_steps_and_budget_before_launch(cx: &mut Te
     };
     wait_until(cx, |cx| next_ask(cx).is_some());
     let next = next_ask(cx).unwrap();
+    let reason = if revoke_trust {
+        let changed = cx.update(|_, cx| {
+            let core = kernel::core(cx).clone();
+            kernel::blocking::run(cx, move || {
+                marks::change(&core, |m| m.repos.retain(|r| r.name != repo))
+            })
+        });
+        cx.foreground_executor().block_test(changed).unwrap();
+        "trusted checkout"
+    } else {
+        "budget of 50 tokens"
+    };
     cx.click(("chat.loop.start", next));
     wait_until(cx, |cx| {
         cx.update(|_, cx| {
             kernel::inbox::Messages::get(cx).saved.inboxes.values().any(|inbox| {
-                inbox.messages.iter().any(|m| m.report && m.text.contains("budget of 50 tokens"))
+                inbox.messages.iter().any(|m| m.report && m.text.contains(reason))
             })
         })
     });
-    let step = store.steps().unwrap().remove(0).step.unwrap();
-    assert!(step.failure.unwrap().contains("budget of 50 tokens"));
+    let (id, _) = store.active_plans::<serde_json::Value>().unwrap().remove(0).unwrap();
     idle(cx);
-    let resume = json!({"action": "resume_loop", "args": {"plan": step.plan}});
+    let resume = json!({"action": "resume_loop", "args": {"plan": id}});
     say(cx, &format!("act {resume}"));
     let i = index_of(cx, "asks to continue the plan loop");
     assert!(cx.find(("chat.loop.resume", i)).is_some());
     let shown = cx.find(("chat.ask.input", i)).unwrap();
-    assert!(shown.label().unwrap().contains("budget of 50 tokens"));
+    assert!(shown.label().unwrap().contains(reason));
     cx.click(("chat.loop.decline", i));
     idle(cx);
-    assert_eq!(store.steps().unwrap()[0].step.as_ref().unwrap().attempts, 1);
+    let steps = store.steps().unwrap();
+    if revoke_trust {
+        assert!(steps.is_empty());
+    } else {
+        let step = steps[0].step.as_ref().unwrap();
+        assert_eq!(step.attempts, 1);
+        assert!(step.failure.as_ref().unwrap().contains(reason));
+    }
 }
 
 #[gpui_kit::test]

@@ -209,7 +209,7 @@ fn run_check(
     let capture = Arc::new(Mutex::new(Some(Ok(BufWriter::new(file)))));
     let sink = capture.clone();
     let (send, recv) = mpsc::channel();
-    let run = start_run(state, repo, &def, Some(cancel), move |out| match out {
+    let run = start_run(state, repo, &def, Some(cancel), dispatch.is_some(), move |out| match out {
         Output::Line(line) => {
             let mut capture = sink.lock().unwrap();
             if let Some(Ok(writer)) = capture.as_mut()

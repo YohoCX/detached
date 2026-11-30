@@ -10,8 +10,9 @@ in the chat.
 
 The runner dispatches one step at a time in a fresh worker session, resuming that session
 for retries within the step. The worker commits on the stage branch and returns a typed
-`report_step`. The runner verifies the SHA and runs the gate before advancing. Use the
-inbox reports for progress. Bring a blocked step or necessary decision back to the owner.
-Use `resume_loop` with the plan id and any guidance to retry a paused step. A patience pause
-or spent budget requires the owner's confirmation to continue. After five failed attempts at
-one step the plan stops. Let a rate-limited plan with a known reset wake on its own.
+`report_step`. Leave all other refs and pushes to the owner. The runner verifies the SHA and
+runs the gate before advancing. Use the inbox reports for progress. Bring a blocked step or
+necessary decision back to the owner.
+Use `resume_loop` with the plan id and any guidance to retry a paused step. A trust checkpoint,
+patience pause or spent budget requires the owner's confirmation to continue. After five failed
+attempts at one step the plan stops. Let a rate-limited plan with a known reset wake on its own.

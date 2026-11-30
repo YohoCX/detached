@@ -17,23 +17,24 @@ defined check and the run-record store.
   positive `budget` counts reported input and output tokens for the whole plan.
 - `report_step` takes the full commit `sha` and a `summary`. Each worker attempt can submit one.
 - `resume_loop` takes the returned `plan` id and an optional retry `hint`. Patience and budget
-  pauses require approval in the conductor chat. Reports go to its inbox.
+  pauses and trust checkpoints require approval in the conductor chat. Reports go to its inbox.
 
 ## Flow
 
-1. Verify the checkout is a clean, trusted worktree in the mission and that its defined check
-   allows agent starts. Show the plan, checkout, stage branch and starting SHA for confirmation,
-   then publish the initial STATE.
+1. Verify the checkout is a clean, trusted worktree in the mission, its agent settings are trusted
+   and its defined check allows agent starts. Capture the trust fingerprint and protected refs.
+   Show the plan, checkout, stage branch and starting SHA for confirmation, then publish initial STATE.
 2. Wait for active chats using the same provider before dispatching a step or retry. Open a
-   fresh worker conversation for each step, with the conductor's provider and model choices.
+   fresh worker conversation for each step in orchestrator mode, with the conductor's provider
+   and model choices. Its host actions are `proc` on the stage checkout and `report_step`.
    Save the worker in the conductor's group. Give it the item, check, current STATE summary,
    branch, SHA, previous verified report and matching `Docs::may_need` references. Save the
    dispatch and its starting HEAD before sending the brief.
 3. Wait for the worker to end its turn and for its process to exit. Require a typed report that
    names the clean stage HEAD and a commit descended from the step's starting point.
-4. Run the defined check on that commit and verify the stage HEAD again. Save the result, usage
-   across attempts, report and check log id to the repository's run-record store. Regenerate STATE
-   from the saved records before advancing or reporting a failure.
+4. Verify the trust fingerprint and protected refs before and after the defined check. Verify
+   stage HEAD again, then save the result, usage across attempts, report and check log id to the
+   repository's run-record store. Regenerate STATE before advancing or reporting a failure.
 5. On a failure, send the reason and any check log query to the conductor. A rate limit with
    a future reset schedules a retry for that time. A failure without a reset pauses for resume.
    A retry reopens the same worker with the last reason, STATE and any guidance.
@@ -51,6 +52,15 @@ defined check and the run-record store.
 
 - The launch always requires a one-time confirmation. The Council launch setting can refuse it.
 - One plan loop owns the checkout until it completes or stops. The worker commits its changes.
+- The worker, its defined processes and the plan's check start with Git transports disabled
+  through `GIT_ALLOW_PROTOCOL`. Orchestrator mode gives the worker a full shell.
+- The runner compares refs in the stage repository to the approved baseline. The stage branch
+  and Detached's turn and recovery refs may move. A change to any other ref pauses the plan,
+  including a change made from another checkout. The owner must restore those refs before
+  continuing.
+- A trust change ends the active worker and saves a checkpoint. Resuming rechecks checkout
+  trust and agent settings before accepting the current fingerprint. A saved plan from before
+  trust baselines were recorded also requires confirmation before continuing.
 - The stage snapshot hashes the same checkout contents used for turn restore. The hash ignores
   commit metadata and includes working changes. Each step tracks its own streak.
 - Budget checks use completed-turn records, so a turn can exceed the threshold before the plan
@@ -69,14 +79,15 @@ defined check and the run-record store.
 ## Tests
 
 - `crates/core/src/sessions/plan_loop.rs` covers brief content, checkout and report validation,
-  rejecting a check that changes the worktree, and classifying interrupted dispatches.
+  rejecting a check that changes the worktree, detecting changed trust and protected refs,
+  blocking a Git push from a plan check, and classifying interrupted dispatches.
 - `crates/core/src/git/snapshot.rs` checks that both staged and working contents are backed up
   before cleanup and ignored files are kept.
 - `crates/kernel/src/session/tests.rs` covers a failed gate, the resumed conversation, a fresh
   worker for the next step, saved reports and metrics, and STATE on disk and in the brief after
   approval. It also covers budget approval, patience, the hard stop, reset timing, and chat
-  priority before retry.
+  priority before retry, and checkpointing a running step on trust revocation.
 - `crates/kernel/src/session/plan_loop.rs` replays saved dispatches and checks that a landed
   commit reuses its gate result and a dirty checkout starts the step again with a backup.
-- `crates/app/tests/chat.rs` covers the budget on the launch and continuation cards and
-  declining either action.
+- `crates/app/tests/chat.rs` covers the budget on the launch and continuation cards, the reason
+  for a trust checkpoint and declining either action.

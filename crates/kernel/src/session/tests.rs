@@ -808,6 +808,67 @@ fn a_plan_retries_a_failed_gate_in_place_then_dispatches_a_fresh_worker(cx: &mut
 
 #[cfg(unix)]
 #[gpui::test]
+fn a_plan_checkpoints_when_a_running_steps_trust_is_revoked(cx: &mut TestAppContext) {
+    use detached_core::council::marks;
+
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, checkout) = plan_chat(&f, "echo checked > ../gate-ran", cx);
+    let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    let plan = json!({"action": "loop", "args": {
+        "repo": checkout, "branch": "loop-tree", "steps": [{
+            "item": "fake: bash echo orchestrated; wait trusted; write result.txt done; commit result; report-step Done",
+            "check": "Check the result"
+        }]
+    }});
+    let prompt = format!("act {}", plan.to_string().replace(';', r"\u003b"));
+    chat.update(cx, |s, cx| s.prompt(prompt, cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    answer_plan(&chat, Answer::Once, cx);
+    wait_until(cx, |cx| {
+        all(cx).any(|s| {
+            let s = s.read(cx);
+            s.is_worker() && s.items.iter().any(|i| {
+                matches!(i, Item::Text(t) if t.contains("ran echo orchestrated"))
+            })
+        })
+    });
+    let set_trust = |cx: &mut TestAppContext, trusted| {
+        let (core, repo) = (f.core.clone(), f.repo.clone());
+        let change = cx.update(|cx| blocking::run(cx, move || {
+            if trusted {
+                marks::mark_repo(&core, &repo)
+            } else {
+                marks::change(&core, |m| m.repos.retain(|r| r.name != repo))
+            }
+        }));
+        cx.foreground_executor().block_test(change).unwrap();
+    };
+    set_trust(cx, false);
+    let reported = |cx: &App, text: &str| {
+        inbox::Messages::get(cx).inbox(&conductor).iter().any(|m| m.report && m.text.contains(text))
+    };
+    wait_until(cx, |cx| reported(cx, "paused at a checkpoint") && chat.read(cx).state == State::Idle);
+    let store = run_record::Store::open(&f.core, Path::new(&checkout)).unwrap();
+    assert!(store.steps().unwrap().is_empty());
+    let (id, saved) = store.active_plans::<Value>().unwrap().remove(0).unwrap();
+    assert!(saved[1]["checkpoint"].as_str().unwrap().contains("trusted checkout"));
+    assert!(!f.dir.path().join("gate-ran").exists());
+    assert!(!Path::new(&checkout).join("result.txt").exists());
+
+    set_trust(cx, true);
+    let resume = format!("act {}", json!({"action": "resume_loop", "args": {"plan": id}}));
+    chat.update(cx, |s, cx| s.prompt(resume, cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    assert!(chat.read_with(cx, |s, _| matches!(s.items.last(), Some(Item::Ask { tool, .. })
+        if tool.input.as_ref().is_some_and(|input| input["resume_reason"].is_string()))));
+    answer_plan(&chat, Answer::Once, cx);
+    std::fs::write(f.dir.path().join("claude-config/trusted"), "").unwrap();
+    wait_until(cx, |cx| reported(cx, "passed step 1 of 1"));
+    assert!(f.dir.path().join("gate-ran").exists());
+}
+
+#[cfg(unix)]
+#[gpui::test]
 fn a_stalled_plan_requires_approval_and_hard_stops_at_five_attempts(cx: &mut TestAppContext) {
     let f = boot_fake(cx, Fake::Claude);
     let (chat, checkout) = plan_chat(&f, "echo 'error: still broken'; exit 7", cx);

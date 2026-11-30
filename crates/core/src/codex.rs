@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::adapters::{self, BLOCK, CODEX, Cli};
 use crate::backend::{
-    self, Account, Backend, Caps, Event, Events, History, Kind, Mode, Opened, Past, Prompt,
+    self, Account, Backend, Caps, Events, History, Kind, Mode, Opened, Past, Prompt,
     Setting, Spec, Update,
 };
 use crate::chat_index;
@@ -129,6 +129,9 @@ fn connect(
         )));
     }
     let mut vars = proc::env(CODEX.env, proc::parent(&env));
+    if spec.local_git {
+        vars.push((crate::git::ALLOW_PROTOCOL.into(), "".into()));
+    }
     if spec.kind == Kind::Untrusted {
         let tmp = spec.sandbox.as_ref().and_then(|s| s.tmp.as_deref());
         let tmp = tmp.ok_or_else(|| {
@@ -251,6 +254,10 @@ fn start(
         "approvalsReviewer": reviewer,
         "config": {"mcp_servers": config["mcp_servers"], "features": {"apps": false, "plugins": false}}
     });
+    if spec.local_git {
+        params["config"]["shell_environment_policy"] =
+            json!({"set": {(crate::git::ALLOW_PROTOCOL): ""}});
+    }
     if spec.session_chat {
         params["developerInstructions"] = json!(backend::SESSION_CHAT_INSTRUCTIONS);
         params["config"]["sandbox_workspace_write"] = json!({"writable_roots": spec.extra_dirs});

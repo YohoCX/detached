@@ -5,7 +5,7 @@ tech debt and backlog row done or dropped.
 
 **Status (2026-11-30): phase 0 done but spikes A and B (the owner's machines). Phases 1 and 2 done and merged
 to main (design approved 2026-11-27). Phase 3 is running (M1, M5 and M7–M10 done).
-Phase 4's runner, generated STATE, retry limits and recovery (L1–L4) are implemented.
+Phase 4's runner, generated STATE, retry limits, recovery and trust checks (L1–L5) are implemented.
 Phases 5 and 6 have yet to start.**
 
 Decisions: [release](docs/decisions/2026-11-27-release-0.8.0.md), [missions](docs/decisions/2026-11-27-missions.md),

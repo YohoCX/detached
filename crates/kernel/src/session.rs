@@ -186,7 +186,7 @@ pub struct Session {
     /// Whom its host tools answer as.
     pub who: Identity,
     pub seat: Option<Seat>,
-    worker: bool,
+    worker: Option<Worker>,
     worker_scope: Option<run_record::Scope>,
     step_tree: Option<String>,
     /// Input and output tokens of its turns.
@@ -355,6 +355,10 @@ fn host_tools(
             Call::Act(Act::Proc(p)) => {
                 who.may(&Act::Proc(p.clone()))?;
                 Box::new(move |cx| {
+                    if step && !me.upgrade().is_some_and(|s| s.read(cx).step_active()) {
+                        _ = said.send(Err("The plan step is no longer running.".into()));
+                        return;
+                    }
                     let done = crate::proc::act(cx, &who, &p);
                     cx.spawn(async move |cx| {
                         let done = done.await;
@@ -641,13 +645,13 @@ struct Access {
 
 struct Room {
     owner: (String, String),
-    worker: bool,
+    worker: Option<Worker>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Worker {
     Brief,
-    Step,
+    Step(String),
 }
 
 impl Session {
@@ -767,9 +771,9 @@ impl Session {
             let mut who = seat
                 .as_ref()
                 .map_or_else(|| Identity::of(spec.kind, &spec.repo), |s| s.who.clone());
-            if let Some(worker) = worker {
+            if let Some(worker) = &worker {
                 who = Identity::fix();
-                if matches!(worker, Worker::Step) {
+                if matches!(worker, Worker::Step(_)) {
                     who.can = &["proc", "report_step"];
                 }
             } else if workset.is_some() {
@@ -803,7 +807,13 @@ impl Session {
             let tx = cx.global::<Sessions>().tx.clone();
             spec.tools = Some(host_tools(who.clone(), cx.weak_entity(), tx, core));
             let mut s = Self::new(spec, past, who, seat);
-            s.worker = worker.is_some();
+            s.worker = worker;
+            if matches!(s.worker, Some(Worker::Step(_))) {
+                cx.observe(&crate::settings::Settings::global(cx), |s, _, _| {
+                    _ = s.changed.unbounded_send(());
+                })
+                .detach();
+            }
             s._held = Some(held);
             s.start(cx);
             s
@@ -823,7 +833,7 @@ impl Session {
             spec,
             who,
             seat,
-            worker: false,
+            worker: None,
             worker_scope: None,
             step_tree: None,
             tokens: 0,
@@ -996,10 +1006,10 @@ impl Session {
         self.who
             .workset
             .clone()
-            .filter(|_| self.spec.session_chat || self.worker)
+            .filter(|_| self.spec.session_chat || self.worker.is_some())
             .map(|owner| Room {
                 owner,
-                worker: self.worker,
+                worker: self.worker.clone(),
             })
     }
 
@@ -1149,7 +1159,7 @@ impl Session {
 
     /// `prompt` with attachments.
     pub fn prompt_parts(&mut self, prompt: Prompt, cx: &mut Context<Self>) {
-        if self.worker {
+        if self.worker.is_some() {
             return;
         }
         if matches!(self.state, State::Starting | State::Running) {
@@ -1172,12 +1182,12 @@ impl Session {
     }
 
     pub fn is_worker(&self) -> bool {
-        self.worker
+        self.worker.is_some()
     }
 
     /// New messages: an idle session takes a woken turn in the asking mode, a busy one once idle.
     pub(crate) fn wake(&mut self, why: Wake, cx: &mut Context<Self>) {
-        if self.worker {
+        if self.worker.is_some() {
             return;
         }
         if self.state == State::Ended(End::Hibernated) {
@@ -1310,13 +1320,13 @@ impl Session {
         let end = match (ready, self.ending.take()) {
             (None, _) => Some(End::Trust),
             (Some(_), Some(end)) => Some(end),
-            (Some(_), None) if self.worker && self.cancelled => Some(End::Closed),
+            (Some(_), None) if self.worker.is_some() && self.cancelled => Some(End::Closed),
             (Some(_), None) if self.woken && self.cancelled => {
                 return self.wake_cancelled(cx);
             }
             (Some(trees), None) => return self.prompted(trees, prompt, cx),
         };
-        if !self.woken && !self.worker {
+        if !self.woken && self.worker.is_none() {
             self.retract(&prompt);
             (self.unsent, self.kept) = (Some(prompt.text), prompt.parts);
         }
@@ -1500,6 +1510,10 @@ impl Session {
         !self.cancelled && self.turn_at() == at
     }
 
+    fn step_active(&self) -> bool {
+        self.ending.is_none() && !self.cancelled && self.turn.is_some()
+    }
+
     pub(crate) fn ask_action(
         &mut self,
         tool: Tool,
@@ -1552,6 +1566,11 @@ impl Session {
     /// Switches the model, effort or mode, at once or, while the session starts or woken turns
     /// run, once that is over; its new value comes as a config update. A model with `auto` takes it back when it was asked for.
     pub fn set(&mut self, setting: Setting) -> Result<()> {
+        if matches!(self.worker, Some(Worker::Step(_)))
+            && matches!(&setting, Setting::Mode(mode) if Mode::parse(mode) != Some(Mode::Full))
+        {
+            return Err(Error::Other("Plan steps run in orchestrator mode.".into()));
+        }
         if self.state == State::Starting || self.woken {
             self.picked.push(setting);
             return Ok(());
@@ -1662,6 +1681,15 @@ impl Session {
     /// A trust file changed: a different fingerprint cancels the turn and ends the session, unless
     /// the backend blocks every path that moved; then the turn goes on and its end re-hash ends it.
     fn recheck(&mut self, found: Option<Access>, cx: &mut Context<Self>) {
+        if matches!(self.worker, Some(Worker::Step(_))) {
+            if self.state != State::Starting
+                && self.ending.is_none()
+                && found.as_ref() != Some(&self.access)
+            {
+                self.wind_up(End::Trust, cx);
+            }
+            return;
+        }
         let Some(found) = found.filter(|f| *f != self.access && self.ending.is_none()) else {
             return;
         };
@@ -1766,7 +1794,11 @@ impl Session {
             let asked = Mode::parse(&self.spec.mode).map_or(&*self.spec.mode, |m| m.label());
             let actual = Mode::parse(now).map_or(now, |m| m.label());
             let note = format!("Asked for {asked}, the session runs in {actual}.");
-            self.note(note);
+            if matches!(self.worker, Some(Worker::Step(_))) && self.state == State::Running {
+                self.wind_up(End::Failed(note), cx);
+            } else {
+                self.note(note);
+            }
         }
         // After the check: what `ready` applies has not reached the config yet.
         if opened && self.open.is_some() {
@@ -2228,8 +2260,17 @@ fn access(
 ) -> Result<Access> {
     let mut access = Access::default();
     let env = core.env();
-    if let Some(Room { owner: (ws, id), worker: true }) = room {
+    if let Some(Room { owner: (ws, id), worker: Some(worker) }) = room {
         sessions::worker_checkout(core, ws, id, &spec.repo)?;
+        if let Worker::Step(expected) = worker {
+            let actual = sessions::plan_loop::trusted_project(core, &spec.repo, spec.provider)?;
+            if actual != *expected {
+                return Err(Error::Other("The stage checkout's agent settings changed.".into()));
+            }
+            access.trusted = true;
+            access.trees.push((spec.repo.clone(), actual));
+            return Ok(access);
+        }
     }
     if let Some(accept) = accept {
         let project = trust::project(&env, Path::new(&spec.repo))?;
@@ -2242,7 +2283,7 @@ fn access(
         access.trusted = trust::trusted(&core.config_dir, accept, &project);
         access.trees.push((spec.repo.clone(), project.fingerprint));
     }
-    if let Some(Room { owner: (ws, id), worker: false }) = room {
+    if let Some(Room { owner: (ws, id), worker: None }) = room {
         let repos = sessions::chat_repos(core, ws, id)?;
         for repo in &repos {
             if let Ok(project) = trust::project(&env, Path::new(&repo.path)) {

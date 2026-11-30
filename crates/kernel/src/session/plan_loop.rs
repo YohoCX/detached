@@ -4,13 +4,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use detached_core::adapters::{self, Config, CouncilStart, PROVIDERS};
-use detached_core::backend::{self, Answer, Cause, Reply, Spec, StopReason, Tool};
+use detached_core::backend::{self, Answer, Cause, Mode, Reply, Spec, StopReason, Tool};
 use detached_core::council::record::now;
 use detached_core::error::Error;
 use detached_core::host::{Act, ResumeLoop};
 use detached_core::processes::gate;
 use detached_core::run_record::{GateResult, Metrics, PlanStep, StepRecord, Store, TurnOutcome};
-use detached_core::sessions::plan_loop::{Plan, Recovery, StepReport};
+use detached_core::sessions::plan_loop::{Guard, Plan, Recovery, StepReport};
 use futures::channel::{mpsc, oneshot};
 use futures::future::{Either, FutureExt, Shared, select};
 use futures::stream::StreamExt;
@@ -18,7 +18,7 @@ use gpui::{App, AsyncApp, Context, Entity, Task, WeakEntity};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Item, Session, Sessions, State, Worker, all, work};
+use super::{End, Item, Session, Sessions, State, Worker, all, work};
 use crate::activity::Activity;
 use crate::{blocking, inbox};
 
@@ -157,14 +157,16 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
     let spec = work::spec(s, &plan.repo);
     let prepared = {
         let (core, owner, plan) = (crate::core(cx).clone(), owner.clone(), plan.clone());
+        let provider = spec.provider;
         blocking::run(cx, move || {
             let base = plan.prepare(&core, &owner)?;
+            let guard = plan.guard(&core, &owner, provider)?;
             let store = Store::open(&core, Path::new(&plan.repo))?;
-            Ok::<_, Error>((base, Arc::new(store)))
+            Ok::<_, Error>((base, guard, Arc::new(store)))
         })
     };
     cx.spawn(async move |cx| {
-        let (base, store) = prepared.await.map_err(|e| e.to_string())?;
+        let (base, guard, store) = prepared.await.map_err(|e| e.to_string())?;
         let answer = cx.update(|cx| {
             allowed(cx, &me, &plan.repo)?;
             let (said, answer) = oneshot::channel();
@@ -203,7 +205,8 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
                 effort: spec.effort.clone(),
                 start: base,
             };
-            let progress = Progress::first(&id, &launch);
+            let mut progress = Progress::first(&id, &launch);
+            progress.guard = Some(guard);
             launch_run(cx, id, launch, spec, store, progress);
             Ok(result)
         })
@@ -214,10 +217,12 @@ fn launch_run(
     cx: &mut App,
     id: String,
     launch: Launch,
-    spec: Spec,
+    mut spec: Spec,
     store: Arc<Store>,
     progress: Progress,
 ) {
+    spec.mode = Mode::Full.as_str().into();
+    spec.local_git = true;
     let (stop, cancelled) = oneshot::channel();
     cx.global_mut::<Sessions>().loops.insert(
         id.clone(),
@@ -310,9 +315,7 @@ pub(super) fn report(
     mut report: StepReport,
 ) -> Result<Value, String> {
     report.check()?;
-    let at = s.turn_at();
-    if at.is_none()
-        || !s.same_turn(at)
+    if !s.step_active()
         || s.items.iter().any(|i| matches!(i, Item::Act(Act::ReportStep(_))))
     {
         return Err("The running step accepts one report per attempt.".into());
@@ -348,6 +351,8 @@ struct Attempt {
     failing_set: Option<String>,
     quota: bool,
     reset: Option<u64>,
+    #[serde(skip)]
+    trust_changed: bool,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -366,6 +371,10 @@ struct Progress {
     patience: Patience,
     recovery_head: Option<String>,
     phase: Phase,
+    #[serde(default)]
+    guard: Option<Guard>,
+    #[serde(default)]
+    checkpoint: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -402,6 +411,8 @@ impl Progress {
             patience: Patience::default(),
             recovery_head: None,
             phase: Phase::Ready { hint: None, reset: None },
+            guard: None,
+            checkpoint: None,
         }
     }
 
@@ -505,9 +516,14 @@ impl Run {
         self.save(cx, &p).await?;
         let mut state = self.save_progress(cx, None).await?;
         loop {
-            if !matches!(p.phase, Phase::Settled { .. }) && cx.update(|cx| self.running(cx)).is_err() {
+            let running = cx.update(|cx| self.running(cx)).is_ok();
+            if running && !self.checkpoint(cx, &mut p).await? {
                 break;
             }
+            if !running && !matches!(p.phase, Phase::Settled { .. }) {
+                break;
+            }
+            let guard = p.guard.clone();
             match p.phase.clone() {
                 Phase::Ready { reset, .. } => {
                     if let Some(at) = reset
@@ -534,27 +550,37 @@ impl Run {
                                 *saved = attempt.clone();
                             }
                             self.save(cx, &p).await?;
-                            self.verify(cx, &mut p.step, &mut attempt, &id).await
+                            let guard = guard.as_ref().expect("a dispatch has a trust checkpoint");
+                            self.verify(cx, &mut p.step, &mut attempt, &id, guard).await
                         }
                         Err(WorkerError::Failed(why)) => Err(why),
                         Err(WorkerError::Checkpoint(error)) => return Err(error),
                     };
+                    if self.interrupted(cx, &mut p, &attempt).await? {
+                        continue;
+                    }
                     self.settle(cx, &mut p, attempt, result).await?;
                 }
                 Phase::Dispatched { id, head, mut attempt } => {
+                    let guard = guard.as_ref().expect("recovery has a trust checkpoint");
                     let recovered = cx.update(|cx| {
                         let core = crate::core(cx).clone();
                         let launch = self.launch.clone();
                         let report = p.step.report.clone();
                         let dispatch = id.clone();
+                        let (guard, provider) = (guard.clone(), self.spec.provider);
                         blocking::run(cx, move || {
                             check_recovery_policy(&core)?;
+                            guard.check(&launch.plan.guard(&core, &launch.owner, provider)?)?;
                             launch.plan.recover(&core, &launch.owner, &head, &dispatch, report)
                         })
                     }).await;
                     let recovered = match recovered {
                         Ok(recovered) => recovered,
                         Err(error) => {
+                            if self.interrupted(cx, &mut p, &attempt).await? {
+                                continue;
+                            }
                             let resume = cx.update(|cx| {
                                 self.running(cx).ok()?;
                                 let (reply, resume) = oneshot::channel();
@@ -572,7 +598,10 @@ impl Run {
                     match recovered {
                         Recovery::Verify(report) => {
                             p.step.report = Some(report);
-                            let result = self.verify(cx, &mut p.step, &mut attempt, &id).await;
+                            let result = self.verify(cx, &mut p.step, &mut attempt, &id, guard).await;
+                            if self.interrupted(cx, &mut p, &attempt).await? {
+                                continue;
+                            }
                             self.settle(cx, &mut p, attempt, result).await?;
                         }
                         Recovery::Rerun { head, backup } => {
@@ -643,6 +672,98 @@ impl Run {
 
         let (store, id) = (self.store.clone(), self.id.clone());
         cx.update(|cx| blocking::run(cx, move || store.finish_plan(&id))).await
+    }
+
+    async fn guard(&self, cx: &mut AsyncApp) -> Result<Guard, Error> {
+        let (launch, provider) = (self.launch.clone(), self.spec.provider);
+        cx.update(|cx| {
+            let core = crate::core(cx).clone();
+            blocking::run(cx, move || launch.plan.guard(&core, &launch.owner, provider))
+        })
+        .await
+    }
+
+    async fn guard_issue(&self, cx: &mut AsyncApp, p: &Progress) -> Option<String> {
+        match (p.guard.as_ref(), self.guard(cx).await) {
+            (_, Err(e)) => Some(e.to_string()),
+            (Some(guard), Ok(current)) => guard.check(&current).err().map(|e| e.to_string()),
+            (None, Ok(_)) => Some("This saved plan needs a trust and ref checkpoint.".into()),
+        }
+    }
+
+    async fn interrupted(
+        &self,
+        cx: &mut AsyncApp,
+        p: &mut Progress,
+        attempt: &Attempt,
+    ) -> Result<bool, Error> {
+        if cx.update(|cx| self.running(cx)).is_err() {
+            return Ok(false);
+        }
+        let reason = self.guard_issue(cx, p).await.or_else(|| {
+            attempt.trust_changed.then(|| "The plan worker's checkout or trust changed.".into())
+        });
+        let Some(reason) = reason else { return Ok(false) };
+        if let Phase::Dispatched { attempt: saved, .. } = &mut p.phase {
+            *saved = attempt.clone();
+        } else {
+            p.step.attempts -= 1;
+        }
+        p.checkpoint = Some(reason);
+        self.save(cx, p).await?;
+        Ok(true)
+    }
+
+    async fn checkpoint(&self, cx: &mut AsyncApp, p: &mut Progress) -> Result<bool, Error> {
+        if p.checkpoint.is_none() {
+            p.checkpoint = self.guard_issue(cx, p).await;
+        }
+        while let Some(reason) = p.checkpoint.clone() {
+            self.save(cx, p).await?;
+            let resume = cx.update(|cx| {
+                self.running(cx).ok()?;
+                let (reply, resume) = oneshot::channel();
+                self.control(cx).resume = Some(Pause {
+                    reply,
+                    approval: Some(reason.clone()),
+                });
+                Some(resume)
+            });
+            let Some(resume) = resume else { return Ok(false) };
+            let text = format!(
+                "Plan {} paused at a checkpoint in step {}. {reason}",
+                self.id, p.step.index,
+            );
+            let saved = cx.update(|cx| {
+                let conductor = &self.launch.conductor;
+                inbox::report_as(
+                    cx, conductor, conductor, format!("report:{}", backend::random()), text,
+                )
+            });
+            if let Err(e) = saved.await {
+                cx.update(|cx| notice(cx, format!("Could not save the plan report. {e}")));
+            }
+            let Ok(hint) = resume.await else { return Ok(false) };
+            match self.guard(cx).await {
+                Ok(current) if p.guard.as_ref().is_none_or(|guard| guard.refs == current.refs) => {
+                    p.guard = Some(current);
+                    p.checkpoint = None;
+                    if let Phase::Ready { hint: previous, .. } = &mut p.phase
+                        && hint.is_some()
+                    {
+                        *previous = hint;
+                    }
+                    self.save(cx, p).await?;
+                }
+                Ok(current) => {
+                    p.checkpoint = p.guard.as_ref()
+                        .and_then(|guard| guard.check(&current).err())
+                        .map(|e| e.to_string());
+                }
+                Err(e) => p.checkpoint = Some(e.to_string()),
+            }
+        }
+        Ok(cx.update(|cx| self.running(cx)).is_ok())
     }
 
     async fn settle(
@@ -761,6 +882,8 @@ impl Run {
             unreachable!("dispatch starts from a ready step");
         };
         let step = &mut p.step;
+        let guard = p.guard.clone().expect("a dispatch has a trust checkpoint");
+        let trust = guard.trust.clone();
         let past = step.worker.clone();
         let retry = step.failure.take();
         step.report = None;
@@ -774,8 +897,10 @@ impl Run {
             );
             let state = state.to_owned();
             let previous = p.previous.clone();
+            let provider = self.spec.provider;
             blocking::run(cx, move || {
                 check_recovery_policy(&core)?;
+                guard.check(&launch.plan.guard(&core, &launch.owner, provider)?)?;
                 let (checkout, head) = launch.plan.step_checkout(&core, &launch.owner, &base, resuming)?;
                 let brief = launch.plan.brief(index, &head, &state, previous.as_ref());
                 Ok::<_, Error>((checkout, head, brief))
@@ -786,7 +911,8 @@ impl Run {
             (Some(why), Some(_)) => format!(
                 concat!(
                     "Retry this step in the same checkout at {head}.\n{why}\n{}\n\nSTATE\n{}\n\n",
-                    "Commit any correction and call report_step with the full SHA and a summary."
+                    "Commit any correction on the stage branch. Keep all other refs unchanged and leave pushing to the owner. \
+                     Call report_step with the full SHA and a summary."
                 ),
                 hint.as_deref().unwrap_or_default(),
                 state.trim_end(),
@@ -804,8 +930,9 @@ impl Run {
             work::policy(cx)?;
             let mut spec = self.spec.clone();
             spec.exit_guard = Some(Arc::new(closed));
-            let worker =
-                work::Live::open(spec, past.clone(), checkout, self.launch.owner.clone(), Worker::Step, cx);
+            let worker = work::Live::open(
+                spec, past.clone(), checkout, self.launch.owner.clone(), Worker::Step(trust), cx,
+            );
             self.control(cx).worker = Some(worker.session.downgrade());
             Ok::<_, String>(worker)
         })?;
@@ -831,8 +958,12 @@ impl Run {
             cx.update(|cx| {
                 self.running(cx)?;
                 work::policy(cx)?;
-                if worker.session.read(cx).state != State::Idle {
+                let s = worker.session.read(cx);
+                if s.state != State::Idle {
                     return Err("The worker closed before it received its brief.".to_string());
+                }
+                if s.option("mode").and_then(Mode::parse) != Some(Mode::Full) {
+                    return Err("The worker did not enter orchestrator mode.".into());
                 }
                 worker.begin(prompt, None, cx);
                 Ok(())
@@ -879,7 +1010,10 @@ impl Run {
             }).map_err(WorkerError::Failed)
         }
         .await;
-        cx.update(|cx| worker.session.update(cx, Session::end));
+        cx.update(|cx| {
+            attempt.trust_changed = worker.session.read(cx).state == State::Ended(End::Trust);
+            worker.session.update(cx, Session::end);
+        });
         // The backend holds the guard until its process exits.
         let _ = exit.await;
         cx.update(|cx| self.control(cx).worker = None);
@@ -892,6 +1026,7 @@ impl Run {
         step: &mut PlanStep,
         attempt: &mut Attempt,
         dispatch: &str,
+        guard: &Guard,
     ) -> Result<(), String> {
         let report = step.report.clone().expect("verification requires a report");
         let dispatch = dispatch.to_owned();
@@ -901,14 +1036,17 @@ impl Run {
             let id = op.id;
             self.control(cx).gate = Some(op);
             let (core, launch) = (crate::core(cx).clone(), self.launch.clone());
+            let (guard, provider) = (guard.clone(), self.spec.provider);
             let base = step.base_sha.clone();
             Ok::<_, String>(blocking::run(cx, move || {
                 core.op(id, |cancel| {
                     let plan = &launch.plan;
+                    guard.check(&plan.guard(&core, &launch.owner, provider)?)?;
                     plan.verify(&core, &launch.owner, &base, &report)?;
                     let gate = gate::run_once_on(
                         &core, Path::new(&plan.repo), &plan.branch, &report.sha, &dispatch, cancel,
                     )?;
+                    guard.check(&plan.guard(&core, &launch.owner, provider)?)?;
                     plan.verify(&core, &launch.owner, &base, &report)?;
                     Ok::<_, Error>(gate)
                 })
@@ -1013,6 +1151,7 @@ mod tests {
         };
         let store = Store::open(&f.core, Path::new(&repo)).unwrap();
         let mut p = Progress::first("plan", &launch);
+        p.guard = Some(launch.plan.guard(&f.core, &launch.owner, &CLAUDE).unwrap());
         p.step.attempts = 1;
         p.phase = Phase::Dispatched { id: "dispatch".into(), head: start, attempt: Attempt::default() };
         store.save_plan("plan", &(&launch, p)).unwrap();

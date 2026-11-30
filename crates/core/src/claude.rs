@@ -193,6 +193,9 @@ impl Backend for Direct {
 fn env(core: &AppState, spec: &Spec) -> Vec<(String, OsString)> {
     let p = spec.provider;
     let mut vars = proc::env(p.env, proc::parent(&core.env()));
+    if spec.local_git {
+        vars.push((crate::git::ALLOW_PROTOCOL.into(), OsString::new()));
+    }
     if let Some(tmp) = spec.sandbox.as_ref().and_then(|s| s.tmp.clone()) {
         vars.retain(|(k, _)| k != "CLAUDE_CODE_TMPDIR");
         vars.push(("CLAUDE_CODE_TMPDIR".into(), tmp.into()));

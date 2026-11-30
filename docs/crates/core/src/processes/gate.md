@@ -16,7 +16,7 @@ Runs a checkout's configured check for the host and saves its diagnostics and re
 - `run_on(state, repo, branch, head, cancel)` runs a plan step's check against the given clean
   stage commit and requires the checkout and definition to match at completion.
 - `run_once_on` also takes a dispatch id and reuses its recorded result when the checkout and
-  check definition still match.
+  check definition still match. It disables Git transports in the check's environment.
 - `Report` carries the exit code, the failure summary, a failing-set fingerprint when available,
   and the log's id and path.
 - `status(state, repo, branch, head)` reports whether a configured check passed or failed

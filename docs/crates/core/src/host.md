@@ -54,13 +54,12 @@ Streamable HTTP on 127.0.0.1 with a secret path per session.
   string the agent sees (`crates/core/src/host.rs:300`).
 - `server_with_mission(mission, answer)` advertises `work`, `loop`, `resume_loop` and playbook
   instructions to mission conductors. [Plan loop](../../kernel/src/session/plan_loop.md)
-- `step_server(answer)` advertises `proc` and the typed `report_step` to a step worker.
+- `step_server(answer)` exposes `detached_act` with `proc` and `report_step` to a step worker.
 - `http::Route::new(tools, breach)` opens a private loopback path. Dropping the route revokes it.
 
 ## Flow
 1. `initialize` echoes the client's `protocolVersion`, declares `tools`, names `detached-host`.
-2. `tools/list` returns both tools with their JSON schemas and descriptions
-   (`crates/core/src/host.rs:294`).
+2. `tools/list` returns the caller's tools with their JSON schemas and descriptions.
 3. `tools/call`: `detached_read` takes `arguments.query` as a string; `detached_act` deserializes
    `arguments` into `Act`; any other name is an error.
 4. The parsed `Call` goes to `answer`. A string result is the text as is; other JSON is
@@ -77,7 +76,8 @@ Streamable HTTP on 127.0.0.1 with a secret path per session.
   `Act`'s serde shape and the kernel's SDL (`crates/kernel/src/host/schema.graphql`).
 - The `args` schema is an `anyOf`. Serde ties `args` to `action` during deserialization.
 - Notifications are answered with a result object anyway; the transport decides whether to send it.
-- The kernel dispatch checks permissions. `assemble` takes its workspace and session ids from
+- The step server refuses calls outside its two actions before dispatch. The kernel dispatch
+  checks permissions and the active step. `assemble` takes its workspace and session ids from
   the chat's host tools.
 
 ## Tests
@@ -92,7 +92,8 @@ Streamable HTTP on 127.0.0.1 with a secret path per session.
 - `the_gate_action_takes_only_the_checkout_path` checks discovery and rejects command overrides.
 - `work_is_advertised_to_conductors_and_requires_a_checkout_and_brief` covers discovery, dispatch
   shape, typed scope and malformed arguments (`crates/core/src/host.rs`).
-- `only_the_step_worker_lists_the_typed_step_report` covers loop discovery and report validation.
+- `only_the_step_worker_lists_the_typed_step_report` covers step discovery, report validation
+  and refusal of other tools and actions.
 - Run: `cargo test -p detached-core host::`. How `Tools` reach the CLI is tested with a stub, not
   this server: `the_host_tools_answer_on_the_session_s_own_pipes_with_nothing_in_argv`
   (`crates/core/src/claude/tests.rs:168`); over HTTP by `crates/acp`'s

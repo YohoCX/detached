@@ -13,7 +13,7 @@ use crate::git::runner::{Kind, Opts, out, run};
 use crate::git::{arg, locked};
 use crate::state::AppState;
 
-const REFS: &str = "refs/detached/turns/";
+pub(crate) const REFS: &str = "refs/detached/turns/";
 const KEEP: usize = 200;
 /// Paths per `checkout-index`, well under any command line limit.
 const CHUNK: usize = 500;
