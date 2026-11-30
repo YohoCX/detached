@@ -71,8 +71,7 @@ impl Menu {
                 let Some(run) = cx.global::<Picks>().0.get(p.0).map(|e| e.run.clone()) else {
                     return;
                 };
-                let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied())
-                else {
+                let Some(window) = crate::shell::main_window(cx) else {
                     return;
                 };
                 // The window is still dispatching the pick: run once it is free.

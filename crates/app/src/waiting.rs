@@ -70,6 +70,11 @@ pub(crate) fn in_session(entry: &Entry, workspace: &str, session_id: &str, cx: &
         if let Some((_, _, chat)) = owning_chat(id, cx) {
             return chat.read(cx).owned_by(workspace, session_id);
         }
+        if let Some(run) = session.upgrade()
+            && let Some((ws, sid)) = &run.read(cx).who.workset
+        {
+            return ws == workspace && sid == session_id;
+        }
         if let Some(doc) = council_doc(id, cx) {
             return doc.repo().is_some_and(contains);
         }
@@ -84,6 +89,11 @@ pub(crate) fn owner(entry: &Entry, cx: &App) -> Option<(String, String)> {
             && let Some((ws, sid)) = chat.read(cx).owner()
         {
             return Some((ws.into(), sid.into()));
+        }
+        if let Some(run) = session.upgrade()
+            && let Some(place) = &run.read(cx).who.workset
+        {
+            return Some(place.clone());
         }
         council_doc(id, cx)
             .and_then(|doc| doc.repo().map(String::from))

@@ -1,6 +1,6 @@
 //! Read-only data feeds for the Stillness shell (left rail, right rail, Overview, title bar).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use detached_core::backend::{Question, Tool};
@@ -136,7 +136,21 @@ pub(crate) fn answer_question(entry: &Entry, choice: Option<&str>, cx: &mut App)
         return false;
     };
     let choice = choice.unwrap_or(&q.options[0].label);
-    let answers = std::collections::BTreeMap::from([(q.question.clone(), choice.to_owned())]);
+    let answers = BTreeMap::from([(q.question.clone(), choice.to_owned())]);
+    answer_questions(entry, answers, cx)
+}
+
+pub(crate) fn answer_questions(
+    entry: &Entry,
+    answers: BTreeMap<String, String>,
+    cx: &mut App,
+) -> bool {
+    let Kind::Ask { id, session, .. } = &entry.kind else {
+        return false;
+    };
+    let Some(session) = session.upgrade() else {
+        return false;
+    };
     let result = session.update(cx, |s, cx| s.answer_questions(id, answers, cx));
     report_result(result, None, cx)
 }
@@ -148,8 +162,29 @@ pub(crate) fn answer(entry: &Entry, answer: Answer, cx: &mut App) -> bool {
     let Some(session) = session.upgrade() else {
         return false;
     };
+    let run = session.read(cx);
+    let Some((tool, rule, _)) = ask_item(run, id) else {
+        return false;
+    };
+    if council_blocked(tool) && answer != Answer::Rejected {
+        return false;
+    }
+    if answer == Answer::Always && rule.or_else(|| run.ask_rule(id)).is_none() {
+        return false;
+    }
+    let save_council = answer == Answer::Always
+        && tool.kind.as_deref() == Some(kernel::council::launch::KIND);
     let result = session.update(cx, |s, cx| s.answer(id, answer, cx));
-    report_result(result, None, cx)
+    let answered = report_result(result, None, cx);
+    if answered && save_council {
+        kernel::agents::set_council(cx, detached_core::adapters::CouncilStart::Free).detach();
+    }
+    answered
+}
+
+pub(crate) fn council_blocked(tool: &Tool) -> bool {
+    tool.kind.as_deref() == Some(kernel::council::launch::KIND)
+        && tool.input.as_ref().and_then(|i| i["blocked"].as_bool()) == Some(true)
 }
 
 fn report_result(

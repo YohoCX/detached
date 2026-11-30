@@ -1,52 +1,67 @@
-//! Centered Ask sheet (⌘J or a Needs-you card): full command, workspace, checkout, Always scope;
-//! A allow once, W always, D deny slides the next waiting item in.
-
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
+use detached_core::backend::Question;
 use gpui_kit::base::{SelectableText, TestSupportExt};
+use gpui_kit::component::input::{Enter, InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, Task,
-    Window, div, prelude::FluentBuilder,
+    AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, div, prelude::FluentBuilder,
 };
 use kernel::activity::Activity;
 use kernel::session::Answer;
 use kernel::waiting::{Entry, Kind as WaitingKind, Waiting};
 use kernel::workspace::Workspace;
 
-use super::mission_peek::kbd_on_primary;
+use super::{mission_peek::kbd_on_primary, waiting_hud};
 use crate::shell::rails::section_label;
 use crate::shell::{self, data};
 use crate::ui::overlay::{Kind, Layer, size};
 use crate::ui::theme::{mono, segment};
-use crate::ui::{self, Signal, space, text, theme};
+use crate::ui::{self, Icon, Signal, space, text, theme};
 use crate::{chat, waiting};
 
 pub(crate) const ID: &str = "popup.ask";
 
-struct AskSheet {
+#[derive(Default)]
+struct Response {
+    options: BTreeSet<usize>,
+    other: Option<(Entity<InputState>, Subscription)>,
+}
+
+pub(super) struct AskSheet {
+    native: bool,
     key: Option<String>,
     index: usize,
     slide_gen: usize,
-    picked: HashMap<String, String>,
+    picked: HashMap<String, BTreeMap<usize, Response>>,
     auto_close: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
 
 impl AskSheet {
-    fn new(key: Option<String>, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(key: Option<String>, native: bool, cx: &mut Context<Self>) -> Self {
         let _subs = vec![
             cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
             cx.observe(&Workspace::global(cx), |_, _, cx| cx.notify()),
         ];
         Self {
+            native,
             key,
             index: 0,
             slide_gen: 0,
             picked: HashMap::new(),
             auto_close: None,
             _subs,
+        }
+    }
+
+    fn items<'a>(&self, window: &Window, cx: &'a App) -> Vec<&'a Entry> {
+        if self.native {
+            shell::desktop_waiting(cx).collect()
+        } else {
+            shell::waiting_entries(window, cx).collect()
         }
     }
 
@@ -59,14 +74,133 @@ impl AskSheet {
 
     fn selected(&self, window: &Window, cx: &App) -> Option<Entry> {
         let key = self.key.as_ref()?;
-        shell::waiting_entries(window, cx)
+        self.items(window, cx)
+            .into_iter()
             .find(|entry| waiting::key(entry) == *key)
             .cloned()
     }
 
+    fn answers(
+        &self,
+        id: &str,
+        questions: &[Question],
+        cx: &App,
+    ) -> Option<BTreeMap<String, String>> {
+        questions
+            .iter()
+            .enumerate()
+            .map(|(i, q)| {
+                let response = self.picked.get(id).and_then(|answers| answers.get(&i));
+                let options = response
+                    .into_iter()
+                    .flat_map(|r| r.options.iter().map(|&i| q.options[i].label.as_str()));
+                let typed = response
+                    .and_then(|r| r.other.as_ref())
+                    .map(|(input, _)| input.read(cx).value());
+                let mut parts = options
+                    .chain(typed.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+                    .collect::<Vec<_>>();
+                if response.is_none()
+                    && !q.multi
+                    && let Some(first) = q.options.first()
+                {
+                    parts.push(&first.label);
+                }
+                (!parts.is_empty()).then(|| (q.question.clone(), parts.join(", ")))
+            })
+            .collect()
+    }
+
+    fn question_fields(&self, id: &str, questions: &[Question], cx: &Context<Self>) -> AnyElement {
+        let t = theme(cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::MD)
+            .children(questions.iter().enumerate().map(|(i, q)| {
+                let picked = self.picked.get(id).and_then(|answers| answers.get(&i));
+                let multi = q.multi;
+                let input = picked.and_then(|r| r.other.as_ref()).map(|(input, _)| input);
+                let question_id = id.to_owned();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::XS)
+                    .child(q.question.clone())
+                    .children(q.options.iter().enumerate().map(|(o, option)| {
+                        let on = picked.map_or(!multi && o == 0, |r| r.options.contains(&o));
+                        let id = question_id.clone();
+                        ui::row(SharedString::from(format!("ask.sheet.option.{i}.{o}")), on, cx)
+                            .test_support()
+                            .aria_label(option.label.clone())
+                            .aria_selected(on)
+                            .flex_col()
+                            .items_start()
+                            .child(option.label.clone())
+                            .when(!option.description.is_empty(), |row| {
+                                row.child(
+                                    div()
+                                        .text_size(text::SMALL)
+                                        .text_color(t.muted)
+                                        .child(option.description.clone()),
+                                )
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let picked = this.picked.entry(id.clone()).or_default()
+                                    .entry(i).or_default();
+                                if !multi {
+                                    picked.options.clear();
+                                    picked.other = None;
+                                }
+                                if !picked.options.remove(&o) {
+                                    picked.options.insert(o);
+                                }
+                                cx.notify();
+                            }))
+                    }))
+                    .when(!self.native && input.is_none(), |row| {
+                        let id = question_id.clone();
+                        row.child(
+                            ui::quiet_button(("ask.sheet.other", i), "Other…", cx)
+                                .test_support()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let picked = this.picked.entry(id.clone()).or_default()
+                                        .entry(i).or_default();
+                                    if !multi {
+                                        picked.options.clear();
+                                    }
+                                    let input = cx.new(|cx| {
+                                        InputState::new(window, cx).placeholder("Type your answer…")
+                                    });
+                                    let sub =
+                                        cx.subscribe(&input, |_, _, _: &InputEvent, cx| cx.notify());
+                                    input.update(cx, |input, cx| input.focus(window, cx));
+                                    picked.other = Some((input, sub));
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .when_some(input, |row, input| {
+                        row.child(
+                            div()
+                                .id(("ask.sheet.input", i))
+                                .test_support()
+                                .capture_action(cx.listener(|this, _: &Enter, w, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(entry) = this.selected(w, cx) {
+                                        this.act_allow(&entry, w, cx);
+                                    }
+                                }))
+                                .child(ui::input(input, cx).aria_label("Your answer")),
+                        )
+                    })
+            }))
+            .into_any_element()
+    }
+
     fn advance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.slide_gen += 1;
-        if shell::waiting_entries(window, cx).next().is_none() {
+        if !self.native && shell::waiting_entries(window, cx).next().is_none() {
             self.auto_close = Some(cx.spawn_in(window, async move |_, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(450))
@@ -85,7 +219,7 @@ impl AskSheet {
     }
 
     fn step(&mut self, delta: isize, window: &Window, cx: &mut Context<Self>) {
-        let items = shell::waiting_entries(window, cx).collect::<Vec<_>>();
+        let items = self.items(window, cx);
         if let Some(i) = self.current(&items).filter(|_| items.len() > 1) {
             self.index = (i as isize + delta).rem_euclid(items.len() as isize) as usize;
             self.key = Some(waiting::key(items[self.index]));
@@ -103,19 +237,38 @@ impl AskSheet {
                     self.advance(window, cx);
                 }
             }
-            WaitingKind::Ask { id, .. } => {
-                if data::answer_question(entry, self.picked.get(id).map(String::as_str), cx) {
+            WaitingKind::Ask { id, session, .. } => {
+                let Some((_, _, questions)) = session
+                    .upgrade()
+                    .and_then(|s| data::ask_item(s.read(cx), id))
+                else {
+                    return;
+                };
+                if self.native && questions.iter().any(|q| q.options.is_empty()) {
+                    waiting_hud::open_sheet(Some(waiting::key(entry)), cx);
+                } else if let Some(answers) = self.answers(id, questions, cx)
+                    && data::answer_questions(entry, answers, cx)
+                {
                     self.picked.remove(id);
                     self.advance(window, cx);
-                } else {
-                    shell::close_overlay(window, cx);
-                    waiting::open(entry, cx);
                 }
             }
             WaitingKind::Fix { .. } => data::act_on_fix(entry, true, cx),
             WaitingKind::Doc { .. } => {
-                shell::close_overlay(window, cx);
-                data::update_stale_doc(entry, cx);
+                if self.native {
+                    let entry = entry.clone();
+                    cx.defer(move |cx| {
+                        waiting_hud::dismiss(cx);
+                        if let Some(main) = shell::main_window(cx) {
+                            main.update(cx, |_, w, _| w.activate_window()).ok();
+                            cx.activate(true);
+                        }
+                        data::update_stale_doc(&entry, cx);
+                    });
+                } else {
+                    shell::close_overlay(window, cx);
+                    data::update_stale_doc(entry, cx);
+                }
             }
         }
     }
@@ -143,7 +296,15 @@ impl AskSheet {
             }
             WaitingKind::Fix { .. } => data::act_on_fix(entry, false, cx),
             WaitingKind::Doc { path, .. } => {
-                shell::ignore_stale_doc(entry.repo.clone(), path.clone(), window, cx);
+                let (repo, path) = (entry.repo.clone(), path.clone());
+                if self.native {
+                    if let Some(main) = shell::main_window(cx) {
+                        main.update(cx, |_, w, cx| shell::ignore_stale_doc(repo, path, w, cx))
+                            .ok();
+                    }
+                } else {
+                    shell::ignore_stale_doc(repo, path, window, cx);
+                }
                 self.advance(window, cx);
             }
         }
@@ -156,7 +317,15 @@ impl AskSheet {
         cx: &mut Context<Self>,
     ) -> bool {
         let m = &e.keystroke.modifiers;
-        if m.control || m.alt || m.platform {
+        if m.control
+            || m.alt
+            || m.platform
+            || self.picked.values().flat_map(|answers| answers.values()).any(|r| {
+                r.other.as_ref().is_some_and(|(input, _)| {
+                    input.read(cx).focus_handle(cx).is_focused(window)
+                })
+            })
+        {
             return false;
         }
         match e.keystroke.key.as_str() {
@@ -192,16 +361,17 @@ impl AskSheet {
 
     fn render_header(&self, me: Entity<Self>, window: &Window, cx: &App) -> AnyElement {
         let t = theme(cx);
-        let items = shell::waiting_entries(window, cx).collect::<Vec<_>>();
+        let items = self.items(window, cx);
         let (dot, kicker, tag) = match self.current(&items) {
             Some(idx) => {
                 let entry = items[idx];
                 let (label, _, signal) = waiting::label(entry, cx);
-                (
-                    signal,
-                    format!("Needs you · {} of {}", idx + 1, items.len()),
-                    label,
-                )
+                let kicker = if self.native {
+                    format!("Needs you · {}", items.len())
+                } else {
+                    format!("Needs you · {} of {}", idx + 1, items.len())
+                };
+                (signal, kicker, label)
             }
             None => (Signal::Ready, "Needs you · 0 remaining".into(), "Caught up"),
         };
@@ -231,13 +401,15 @@ impl AskSheet {
                             .text_color(t.fg)
                             .child(kicker),
                     )
-                    .child(
-                        div()
-                            .font_family(mono(cx))
-                            .text_size(text::LABEL)
-                            .text_color(t.muted)
-                            .child(tag),
-                    ),
+                    .when(!self.native, |d| {
+                        d.child(
+                            div()
+                                .font_family(mono(cx))
+                                .text_size(text::LABEL)
+                                .text_color(t.muted)
+                                .child(tag),
+                        )
+                    }),
             )
             .when(items.len() > 1, |h| {
                 h.child(
@@ -271,7 +443,8 @@ impl AskSheet {
 impl Render for AskSheet {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let items = shell::waiting_entries(window, cx).collect::<Vec<_>>();
+        let items = self.items(window, cx);
+        let padding = if self.native { space::MD } else { space::XL };
         let Some(index) = self.current(&items) else {
             self.key = None;
             return div()
@@ -343,6 +516,7 @@ impl Render for AskSheet {
         let mut checkout = data::checkout_label(&entry.repo, cx);
         let mut scope = None;
         let mut always = false;
+        let mut can_submit = true;
         let mut primary = "Open";
         let mut secondary = "Dismiss";
         let mut detail = div().flex().flex_col().gap(space::SM);
@@ -358,33 +532,23 @@ impl Render for AskSheet {
                     checkout = data::checkout_label(&s.spec.repo, cx);
                     if let Some((tool, rule, questions)) = data::ask_item(s, id) {
                         if *question {
-                            primary = "Open question";
-                            if let Some(q) = data::single_choice(questions) {
-                                primary = "Send answer";
-                                let picked = self.picked.get(id).unwrap_or(&q.options[0].label);
-                                let me = cx.entity();
-                                let id = id.clone();
-                                detail = detail.child(shell::overview::question_choices(
-                                    q,
-                                    picked,
-                                    "ask.sheet.opt",
-                                    move |label, cx| {
-                                        me.update(cx, |this, cx| {
-                                            this.picked.insert(id.clone(), label);
-                                            cx.notify();
-                                        });
-                                    },
-                                    cx,
-                                ));
-                            }
+                            secondary = "Skip";
+                            let handoff =
+                                self.native && questions.iter().any(|q| q.options.is_empty());
+                            primary = if handoff {
+                                "Answer in Detached"
+                            } else {
+                                "Send answer"
+                            };
+                            can_submit = handoff || self.answers(id, questions, cx).is_some();
+                            detail = detail.child(self.question_fields(id, questions, cx));
                         } else {
-                            always = true;
+                            let rule = rule.or_else(|| s.ask_rule(id));
+                            always = rule.is_some();
+                            can_submit = !data::council_blocked(tool);
                             primary = "Allow once";
                             secondary = "Deny";
-                            scope = Some(rule.or_else(|| s.ask_rule(id)).map_or_else(
-                                || "Applies to this request only.".into(),
-                                |rule| format!("Always allows {rule}."),
-                            ));
+                            scope = rule.map(|rule| format!("Always allows {rule}."));
                             let command = chat::ask_input(tool)
                                 .map(|(text, _)| text)
                                 .or_else(|| tool.title.clone())
@@ -410,6 +574,7 @@ impl Render for AskSheet {
             }
             WaitingKind::Fix { .. } => {
                 primary = "Merge fix";
+                secondary = "Dismiss fix";
                 if let Some((_, branch, _)) = data::fix_details(entry, cx) {
                     detail = detail.child(format!("Fix branch · {branch}"));
                 }
@@ -429,7 +594,7 @@ impl Render for AskSheet {
             .flex()
             .flex_col()
             .gap(space::SM)
-            .p(space::LG)
+            .p(padding)
             .child(
                 div()
                     .text_size(text::TITLE)
@@ -450,22 +615,27 @@ impl Render for AskSheet {
             .flex()
             .items_center()
             .gap(space::SM)
-            .child(
-                ui::quiet_button("ask.sheet.open", "Open", cx)
+            .when(!self.native, |d| {
+                let label = if matches!(&entry.kind, WaitingKind::Fix { .. }) {
+                    "Diff"
+                } else {
+                    "Open"
+                };
+                d.child(ui::quiet_button("ask.sheet.open", label, cx)
                     .test_support()
                     .h(segment::HEIGHT)
                     .on_click(move |_, w, cx| {
                         shell::close_overlay(w, cx);
                         waiting::open(&open, cx);
-                    }),
-            )
+                    }))
+            })
             .child(
                 ui::quiet_button("ask.sheet.deny", secondary, cx)
                     .test_support()
                     .h(segment::HEIGHT)
                     .gap(space::XS)
                     .on_click(cx.listener(move |this, _, w, cx| this.act_deny(&deny, w, cx)))
-                    .child(ui::kbd("D", cx)),
+                    .when(!self.native, |b| b.child(ui::kbd("D", cx))),
             )
             .when(always, |d| {
                 d.child(
@@ -476,7 +646,7 @@ impl Render for AskSheet {
                         .on_click(
                             cx.listener(move |this, _, w, cx| this.act_always(&permit, w, cx)),
                         )
-                        .child(ui::kbd("W", cx)),
+                        .when(!self.native, |b| b.child(ui::kbd("W", cx))),
                 )
             })
             .child(
@@ -485,8 +655,11 @@ impl Render for AskSheet {
                     .h(segment::HEIGHT)
                     .px(space::LG)
                     .gap(space::XS)
-                    .on_click(cx.listener(move |this, _, w, cx| this.act_allow(&allow, w, cx)))
-                    .child(kbd_on_primary("A", cx)),
+                    .when(can_submit, |b| {
+                        b.on_click(cx.listener(move |this, _, w, cx| this.act_allow(&allow, w, cx)))
+                    })
+                    .when(!can_submit, |b| b.opacity(0.5).cursor_default())
+                    .when(!self.native, |b| b.child(kbd_on_primary("A", cx))),
             );
 
         let meta_grid = div()
@@ -501,7 +674,7 @@ impl Render for AskSheet {
                     .flex()
                     .flex_col()
                     .gap(space::XS)
-                    .p(space::LG)
+                    .p(padding)
                     .child(section_label("Workspace", cx))
                     .child(
                         div()
@@ -519,7 +692,7 @@ impl Render for AskSheet {
                     .flex()
                     .flex_col()
                     .gap(space::XS)
-                    .p(space::LG)
+                    .p(padding)
                     .child(section_label("Checkout", cx))
                     .child(
                         div()
@@ -538,7 +711,7 @@ impl Render for AskSheet {
                 .flex()
                 .flex_col()
                 .gap(space::XS)
-                .p(space::LG)
+                .p(padding)
                 .child(section_label("What \"Always\" allows", cx))
                 .child(div().text_size(text::SMALL).text_color(t.fg).child(scope))
         });
@@ -552,7 +725,7 @@ impl Render for AskSheet {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .p(space::XL)
+                .p(padding)
                 .gap(space::MD)
                 .child(main_block)
                 .child(meta_grid)
@@ -565,23 +738,26 @@ impl Render for AskSheet {
             .flex()
             .flex_none()
             .items_center()
-            .justify_between()
+            .when(self.native, |d| d.justify_end())
+            .when(!self.native, |d| d.justify_between())
             .gap(space::MD)
-            .px(space::XL)
+            .px(padding)
             .py(space::MD)
             .border_t_1()
             .border_color(t.line)
             .bg(t.card)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::XS)
-                    .text_size(text::LABEL)
-                    .text_color(t.muted)
-                    .child(ui::kbd("Esc", cx))
-                    .child("close"),
-            )
+            .when(!self.native, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::XS)
+                        .text_size(text::LABEL)
+                        .text_color(t.muted)
+                        .child(ui::kbd("Esc", cx))
+                        .child("close"),
+                )
+            })
             .child(foot_right);
 
         div()
@@ -591,6 +767,40 @@ impl Render for AskSheet {
             .flex_col()
             .flex_1()
             .min_h_0()
+            .when(self.native, |d| {
+                let key = self.key.clone();
+                d.size_full()
+                    .bg(t.panel_bg)
+                    .text_color(t.fg)
+                    .text_size(text::BODY)
+                    .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape" {
+                            cx.defer(waiting_hud::dismiss);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::SM)
+                            .p(space::MD)
+                            .child(self.render_header(cx.entity(), window, cx))
+                            .child(
+                                ui::quiet_button("waiting.hud.open", "Open Detached", cx)
+                                    .test_support()
+                                    .on_click(move |_, _, cx| {
+                                        waiting_hud::open_sheet(key.clone(), cx);
+                                    }),
+                            )
+                            .child(
+                                ui::icon_button("waiting.hud.close", Icon::Close, cx)
+                                    .test_support()
+                                    .aria_label("Hide Needs you")
+                                    .on_click(|_, _, cx| cx.defer(waiting_hud::dismiss)),
+                            ),
+                    )
+            })
             .child(body)
             .child(footer)
             .into_any_element()
@@ -603,7 +813,7 @@ pub(crate) fn open(key: Option<String>, window: &mut Window, cx: &mut App) {
     {
         return;
     }
-    let view = cx.new(|cx| AskSheet::new(key, cx));
+    let view = cx.new(|cx| AskSheet::new(key, false, cx));
     let header_view = view.clone();
     let body_view = view.clone();
     let key_view = view.clone();

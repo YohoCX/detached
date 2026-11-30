@@ -74,6 +74,27 @@ pub(crate) fn visibility(shown: &[(String, u32)], cx: &mut App) {
     for (chat, visible) in chats {
         chat.update(cx, |chat, cx| chat.set_visible(visible, cx));
     }
+    cx.defer(|cx| {
+        let seen: Vec<_> = registered(cx)
+            .map(|(.., chat)| chat)
+            .filter(|chat| chat.read(cx).unseen && chat.read(cx).visible())
+            .cloned()
+            .collect();
+        if !seen.is_empty() && crate::shell::main_active(cx) {
+            for chat in seen {
+                chat.update(cx, |chat, cx| {
+                    chat.unseen = false;
+                    cx.notify();
+                });
+            }
+            crate::shell::popups::waiting_hud::refresh(cx);
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn unseen_count(cx: &App) -> usize {
+    registered(cx).filter(|(.., chat)| chat.read(cx).unseen).count()
 }
 
 /// A chat's place by name: the repo's, or the folder's with a slash.
@@ -620,7 +641,7 @@ fn repo_label(repo: &str, path: &str, cx: &App) -> String {
         )
 }
 
-pub(super) fn chat_place(chat: &Chat, cx: &App) -> String {
+pub(crate) fn chat_place(chat: &Chat, cx: &App) -> String {
     if let Some(name) = session_place(&chat.repo, cx) {
         return name;
     }
@@ -799,23 +820,11 @@ impl DocKind for ChatDocs {
     }
 }
 
-/// Tells the system that a chat that was working now waits for the user or is done, when no
-/// window of ours has focus.
-fn alert(chat: &Chat, state: State, me: &Entity<Chat>, cx: &mut App) {
+fn alert_completion(chat: &Chat, me: &Entity<Chat>, cx: &mut App) {
     let (repo, name) = (&chat.repo, chat.provider.name);
-    let title = match state {
-        State::Waiting => format!("{name} is waiting for you"),
-        State::Done => format!("{name} is done"),
-        _ => return,
-    };
-    let windows = cx.windows();
-    let focused = windows.iter().any(|w| {
-        w.update(cx, |_, w, _| w.is_window_active())
-            .unwrap_or(false)
-    });
     let chats = cx.try_global::<Chats>().map(|c| &c.0);
     let found = chats.and_then(|c| c.iter().find(|(_, e)| *e == me));
-    let Some(((.., n), _)) = found.filter(|_| !focused) else {
+    let Some(((.., n), _)) = found else {
         return;
     };
     let body = format!(
@@ -825,11 +834,11 @@ fn alert(chat: &Chat, state: State, me: &Entity<Chat>, cx: &mut App) {
     );
     cx.show_system_notification(SystemNotification {
         tag: format!("chat:{n}:{repo}").into(),
-        title: title.into(),
+        title: format!("{name} is done").into(),
         body: body.into(),
         actions: vec![],
     });
-    for w in windows {
+    if let Some(w) = crate::shell::main_window(cx) {
         w.update(cx, |_, w, _| w.request_attention()).ok();
     }
 }

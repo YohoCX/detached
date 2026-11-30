@@ -26,6 +26,41 @@ fn worktree(sb: &Sandbox, name: &str, branch: &str) -> PathBuf {
 }
 
 #[gpui_kit::test]
+fn overview_lists_working_and_done_chats_from_another_workspace(cx: &mut TestAppContext) {
+    let mut other = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        claude(sb, &detached_core::testutil::claude::fake());
+        other = sb.state.save_workspace("Other".into(), None).unwrap();
+    });
+    let (original, repo) = app.workspace(|w, _| {
+        (w.id().unwrap().to_owned(), w.repos()[0].path.clone())
+    });
+    app.update(|_, cx| chat::ask(repo.clone(), "wait overview-gate; say Job complete".into(), cx));
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            chat::find(&repo, 0, cx).is_some_and(|chat| chat.read(cx).state(cx) == chat::State::Working)
+        })
+    });
+    app.workspace(|w, cx| w.switch(other.clone(), cx));
+    wait_until(app, |app| app.workspace(|w, _| w.id() == Some(other.as_str())));
+    app.click("rail.overview");
+    assert!(app.find(("overview.workingChats", 0usize)).is_some());
+
+    std::fs::write(app.sb.path("claude/overview-gate"), "").unwrap();
+    wait_until(app, |app| app.find(("overview.doneChats", 0usize)).is_some());
+    assert!(app.find(("overview.workingChats", 0usize)).is_none());
+    assert_eq!(label(app, "overview.chatMessage").as_deref(), Some("Job complete"));
+    app.click(("overview.doneChats", 0usize));
+    wait_until(app, |app| {
+        app.workspace(|w, _| {
+            w.id() == Some(original.as_str())
+                && matches!(w.shown(), Some(Doc::Chat { repo: shown, n: 0 }) if shown == &repo)
+        })
+    });
+}
+
+#[gpui_kit::test]
 fn overview_renders_the_three_zone_frame_title_bar_and_left_and_right_rails(
     cx: &mut TestAppContext,
 ) {

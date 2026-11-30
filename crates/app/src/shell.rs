@@ -167,6 +167,28 @@ pub fn open(cx: &mut App) -> gpui_kit::Result<AnyWindowHandle> {
     Ok(window)
 }
 
+pub fn main_window(cx: &App) -> Option<AnyWindowHandle> {
+    cx.active_window()
+        .into_iter()
+        .chain(cx.windows())
+        .find(|w| w.downcast::<Root>().is_some())
+}
+
+pub(crate) fn main_active(cx: &mut App) -> bool {
+    main_window(cx).is_some_and(|w| {
+        w.update(cx, |_, w, _| w.is_window_active() && w.is_visible())
+            .unwrap_or(false)
+    })
+}
+
+pub fn start_waiting_alerts(cx: &mut App) {
+    popups::waiting_hud::start(cx);
+}
+
+pub fn dismiss_waiting_hud(cx: &mut App) {
+    popups::waiting_hud::dismiss(cx);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Side {
     Sessions,
@@ -351,6 +373,15 @@ fn waiting_entries<'a>(window: &Window, cx: &'a App) -> impl Iterator<Item = &'a
     visible_waiting(ignored, cx)
 }
 
+fn desktop_waiting(cx: &App) -> impl Iterator<Item = &Entry> {
+    let ignored = main_window(cx)
+        .and_then(|w| w.downcast::<Root>())
+        .and_then(|w| w.read(cx).ok())
+        .and_then(|root| root.view().clone().downcast::<Shell>().ok())
+        .map(|shell| &shell.read(cx).overview_state.read(cx).ignored_docs);
+    visible_waiting(ignored, cx)
+}
+
 fn visible_waiting<'a>(
     ignored: Option<&'a HashMap<String, HashSet<String>>>,
     cx: &'a App,
@@ -415,6 +446,7 @@ pub(crate) fn ignore_stale_doc(repo: String, path: String, window: &Window, cx: 
             st.ignored_docs.entry(repo).or_default().insert(path);
             cx.notify();
         });
+        cx.defer(popups::waiting_hud::refresh);
     }
 }
 
@@ -578,6 +610,10 @@ impl Shell {
             cx.observe_window_activation(window, |_, window, cx| {
                 if window.is_window_active() {
                     invalidate::activated(cx);
+                    cx.defer(|cx| {
+                        popups::waiting_hud::dismiss(cx);
+                        dock::sync_chat_visibility(cx);
+                    });
                 } else {
                     invalidate::deactivated(cx);
                 }

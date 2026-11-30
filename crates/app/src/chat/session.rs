@@ -68,6 +68,7 @@ pub struct Chat {
     /// It shows a past conversation.
     resumed: bool,
     visible: bool,
+    pub(super) unseen: bool,
     pub(super) terminal: bool,
     /// Where it stood at the last change, for the alert and the turn's end.
     was: (State, bool),
@@ -118,6 +119,7 @@ impl Chat {
             configured: false,
             resumed: false,
             visible: false,
+            unseen: false,
             terminal: false,
             was: (State::Idle, false),
             _watch: vec![],
@@ -127,6 +129,10 @@ impl Chat {
 
     pub fn current(&self) -> Option<&Entity<Session>> {
         self.sessions.last()
+    }
+
+    pub(super) fn visible(&self) -> bool {
+        self.visible
     }
 
     pub(crate) fn queued<'a>(&self, cx: &'a App) -> Vec<&'a str> {
@@ -426,8 +432,15 @@ impl Chat {
                 self.check_trust(cx);
             }
             let state = self.state(cx);
-            if self.was.0 == State::Working && state != State::Working {
-                super::alert(self, state, &cx.entity(), cx);
+            if matches!(self.was.0, State::Working | State::Waiting) && state == State::Done {
+                let focused = crate::shell::main_active(cx);
+                if !focused || !self.visible {
+                    self.unseen = true;
+                    cx.defer(crate::shell::popups::waiting_hud::refresh);
+                }
+                if !focused {
+                    super::alert_completion(self, &cx.entity(), cx);
+                }
             }
             self.was = (state, busy);
         }
@@ -824,6 +837,9 @@ impl Chat {
         (self.topic, self.resumed) = (None, false);
         self.configured = false;
         self.was = (State::Idle, false);
+        if std::mem::take(&mut self.unseen) {
+            cx.defer(crate::shell::popups::waiting_hud::refresh);
+        }
         cx.notify();
     }
 

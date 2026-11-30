@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use common::*;
-use detached_app::chat;
+use detached_app::{chat, shell};
 use detached_core::council::record::{End, Event, Gate, Record, Started, Subject};
 use detached_core::council::run;
 use detached_core::host::{Class, Finding as HostFinding, Judged, Severity, Verdict};
@@ -293,6 +293,60 @@ fn the_ask_sheet_keeps_its_selection_when_an_earlier_ask_is_answered(cx: &mut Te
             matches!(item, Item::Ask { id, answer: Answer::Once, .. } if id == &asks[1].0)
         }));
     });
+}
+
+#[gpui_kit::test]
+fn the_ask_sheet_sends_multiple_choices_and_custom_text_in_place(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    let repo = app.workspace(|w, _| w.repos()[0].path.clone());
+    app.update(|_, cx| chat::ask(repo.clone(), "question multi".into(), cx));
+    wait_until(app, |app| {
+        app.update(|_, cx| Waiting::get(cx).entries().next().is_some())
+    });
+    app.click("rail.overview");
+    app.press("secondary-j");
+    app.click("ask.sheet.option.0.0");
+    app.click("ask.sheet.option.0.1");
+    app.click(("ask.sheet.other", 0usize));
+    app.input("Somewhere");
+    app.press("enter");
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            chat::find(&repo, 0, cx).is_some_and(|chat| {
+                chat.read(cx).feed(cx).any(|(_, item)| {
+                    matches!(item, kernel::session::Item::Text(t) if t.contains("Left, Right, Somewhere"))
+                })
+            })
+        })
+    });
+    assert!(app.find("overview.page").is_some());
+}
+
+#[gpui_kit::test]
+fn the_background_hud_answers_and_goes_away_when_the_queue_clears(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    let repo = app.workspace(|w, _| w.repos()[0].path.clone());
+    let main = app.update(|w, cx| {
+        shell::start_waiting_alerts(cx);
+        chat::ask(repo, "ask Bash {\"command\":\"echo waiting\"}".into(), cx);
+        w.window_handle()
+    });
+    let hud = |app: &mut VisualTestContext| {
+        app.update(|_, cx| cx.windows().into_iter().find(|w| *w != main))
+    };
+    wait_until(app, |app| hud(app).is_some());
+    let mut popup = VisualTestContext::from_window(hud(app).unwrap(), cx);
+    assert_eq!(label(&mut popup, "ask.sheet.command").as_deref(), Some("echo waiting"));
+    popup.click("ask.sheet.allow");
+    wait_until(app, |app| hud(app).is_none());
+    assert!(app.update(|_, cx| Waiting::get(cx).entries().next().is_none()));
 }
 
 #[gpui_kit::test]

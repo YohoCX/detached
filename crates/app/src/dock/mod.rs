@@ -76,8 +76,8 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     let mut all = tabs::register(cx);
     all.extend(panes::register(cx));
     cx.on_window_closed(|cx, id| {
-        save_current(cx);
         if cx.try_global::<Layouts>().and_then(|z| z.window) == Some(id) {
+            save_current(cx);
             set_visible(false, cx);
         }
         if cx.windows().is_empty() {
@@ -693,7 +693,7 @@ pub fn confirm_window_close(window: &mut Window, cx: &mut App) -> bool {
 pub fn quit(cx: &mut App) {
     let tabs = unsaved_tabs(cx);
     let live = crate::chat::live(cx);
-    let window = cx.active_window().or_else(|| cx.windows().first().copied());
+    let window = crate::shell::main_window(cx);
     match window.filter(|_| !tabs.is_empty() || !live.is_empty()) {
         Some(window) => cx.defer(move |cx| {
             window
