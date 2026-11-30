@@ -278,6 +278,7 @@ fn save_update_and_remove() {
         token: token.map(String::from),
     };
     let a = save(&state, input(None, Some(" tok "))).unwrap();
+    assert_eq!(state.revision(), 1);
     assert_eq!(a.base_url, "https://git.example.com/gitlab");
     assert_eq!(state.tokens.get(&a.id).unwrap().as_deref(), Some("tok"));
     let b = save(&state, input(None, None)).unwrap();
@@ -294,10 +295,12 @@ fn save_update_and_remove() {
     let mut http = input(None, None);
     http.base_url = "http://git.example.com".into();
     assert!(save(&state, http).is_err());
+    assert_eq!(state.revision(), 3);
 
     set_override(&state, "/r1", &a.id);
     set_override(&state, "/r2", &b.id);
     remove(&state, &a.id).unwrap();
+    assert_eq!(state.revision(), 4);
     assert_eq!(load(&state.config_dir).unwrap(), vec![b.clone()]);
     assert_eq!(state.tokens.get(&a.id).unwrap(), None);
     let saved = Settings::load(&state.config_dir);

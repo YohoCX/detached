@@ -47,7 +47,8 @@ use the same scope to keep their state with the workspace that owns it.
   source during a host switch. Host watch interests travel over the subscription and use the
   host kernel's watcher.
 - Host settings revisions are per machine and host boot. A fresh subscription can apply a
-  lower revision after the host restarts.
+  lower revision after the host restarts. Account saves advance the revision even when
+  `settings.json` stays the same, so open account pages reload their lists on both machines.
 - Existing local workspace, session and dock keys retain their format. The first local listing
   imports the old shared recent-file list into that workspace.
 
@@ -55,5 +56,6 @@ use the same scope to keep their state with the workspace that owns it.
 
 `crates/kernel/src/workspace.rs` covers equal paths and IDs across machines, late status results,
 projection ordering and subscriptions across switches. `crates/kernel/src/settings.rs` covers
-independent settings revisions. `crates/kernel/src/nav.rs` covers history and recent files.
+independent settings revisions and account and Git edits over loopback.
+`crates/kernel/src/nav.rs` covers history and recent files.
 `crates/app/tests/dock.rs` covers separate layouts for equal workspace IDs.

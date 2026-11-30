@@ -42,6 +42,8 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 - `Scope::sessions_for_mr(cx, number)` — matches the serving workspace's sessions by MR number.
 - `Scope::create_mr`, `edit_forge` and `mr_comparison` — submit forge forms and actions or compare an
   MR on the selected kernel, with a named fetch for missing refs.
+- `Scope::read_settings`, `edit_settings` and `verify_account` — load account and Git page data,
+  save account or Git options, and validate credentials on the selected kernel.
 - `Pipe` — bounded send and receive channels of complete byte frames.
 - `Pipe::pair()` — creates two connected ends.
 - `serve(cx, pipe)` — serves one named request or one workspace subscription on the owning kernel.
@@ -68,6 +70,8 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
    host's listing. Worktree edits trigger a host rescan, including after a partial failure.
 7. Forge writes use the selected kernel's forge configuration and publish scoped resource
    invalidations. An MR fetch runs as a cancellable Activity operation on that kernel.
+8. Account and Git writes run against the selected kernel's core. Account replies carry metadata
+   and verification results. The host settings subscription publishes the revision after a save.
 
 ## Gotchas
 

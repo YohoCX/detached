@@ -15,8 +15,8 @@ use gpui_kit::base::{POPUP_PRIORITY, TestSupportExt};
 use gpui_kit::{
     AnyView, App, AppContext, ClickEvent, Context, DismissEvent, Entity, EventEmitter, FocusHandle,
     FontWeight, Global, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, Role,
-    ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window, anchored, deferred,
-    div, point, prelude::FluentBuilder, px,
+    ScrollHandle, StatefulInteractiveElement, Styled, Subscription, Window, WindowId, anchored,
+    deferred, div, point, prelude::FluentBuilder, px,
 };
 
 use crate::actions::Registration;
@@ -38,9 +38,9 @@ struct Pages(Vec<Page>);
 impl Global for Pages {}
 
 /// Asks for the layer at a page, opening it if needed.
-struct Open(&'static str);
+struct Open(&'static str, Option<WindowId>);
 
-struct Close;
+struct Close(Option<WindowId>);
 
 struct Opener;
 
@@ -77,11 +77,15 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
 /// Holds the dialog while it is open; it takes no room.
 fn layer(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
+        let id = window.window_handle().window_id();
         let opener = cx.global::<GlobalOpener>().0.clone();
         let _open = cx.subscribe_in(
             &opener,
             window,
-            |host: &mut Host, _, e: &Open, window, cx| {
+            move |host: &mut Host, _, e: &Open, window, cx| {
+                if e.1.is_some_and(|target| target != id) {
+                    return;
+                }
                 if let Some((dialog, _)) = &host.dialog {
                     return dialog.update(cx, |d, cx| d.show(e.0, cx));
                 }
@@ -94,9 +98,11 @@ fn layer(window: &mut Window, cx: &mut App) -> AnyView {
                 cx.notify();
             },
         );
-        let _close = cx.subscribe(&opener, |host: &mut Host, _, _: &Close, cx| {
-            host.dialog = None;
-            cx.notify();
+        let _close = cx.subscribe(&opener, move |host: &mut Host, _, e: &Close, cx| {
+            if e.0.is_none_or(|target| target == id) {
+                host.dialog = None;
+                cx.notify();
+            }
         });
         Host {
             dialog: None,

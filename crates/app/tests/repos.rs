@@ -1267,6 +1267,71 @@ fn open_accounts(cx: &mut TestAppContext) -> (TestApp, Forge) {
 }
 
 #[gpui_kit::test]
+fn settings_saves_from_either_window_reach_the_host(cx: &mut TestAppContext) {
+    let mut host_app = cx.new_app();
+    let sandbox = Sandbox::new();
+    let home = api::save_workspace(&sandbox.state, "Home".into(), None).unwrap();
+    let fake = Forge::start().unwrap();
+    fake.reset(Seed {
+        user: "tester".into(),
+        projects: vec![],
+    });
+    let mut host = boot_app(&mut host_app, &sandbox);
+    let mut client = open_app(cx);
+    let remote = host_app.read(|server| {
+        client.update(|_, cx| Remote::loopback("home".into(), home.clone(), server, cx))
+    });
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+    let scope = client.update(|_, cx| remote.read(cx).scope().id().clone());
+    client.workspace(|w, cx| w.switch_scope(&scope, cx));
+    host.update(|_, cx| settings::open(cx, "accounts"));
+    client.update(|_, cx| settings::open(cx, "accounts"));
+    client.click("accounts.add");
+    click_option(&mut client, "accounts.provider", "GitLab self-hosted");
+    type_into(&mut client, "accounts.base", &fake.gitlab());
+    type_into(&mut client, "accounts.user", "tester");
+    type_into(&mut client, "accounts.label", "Home forge");
+    type_into(&mut client, "accounts.token", "gitlab-token");
+    client.click("accounts.save");
+    wait_until(&mut client, |cx| check_of(cx, 0) == "Token ok: tester");
+    wait_until(&mut host, |cx| labels(cx, "accounts.row") == ["Home forge"]);
+    let account = api::list_accounts(&sandbox.state).unwrap().remove(0);
+    assert_eq!(
+        sandbox.state.tokens.get(&account.id).unwrap().as_deref(),
+        Some("gitlab-token")
+    );
+    assert_eq!(client.sb.state.tokens.get(&account.id).unwrap(), None);
+    assert!(api::list_accounts(&client.sb.state).unwrap().is_empty());
+
+    in_account(&mut host, 0, "edit");
+    type_into(&mut host, "accounts.label", " updated");
+    host.click("accounts.save");
+    wait_until(&mut client, |cx| labels(cx, "accounts.row") == ["Home forge updated"]);
+    in_account(&mut client, 0, "verify");
+    wait_until(&mut client, |cx| check_of(cx, 0) == "Token ok: tester");
+
+    host.click("settings.nav.git");
+    client.click("settings.nav.git");
+    let seconds = "settings.autoFetchSeconds";
+    wait_until(&mut host, |cx| {
+        cx.find(seconds).is_some_and(|field| field.value() == Some("300"))
+    });
+    host.click(seconds);
+    host.press("secondary-a");
+    host.input("0");
+    host.click("settings.applyAutoFetch");
+    wait_until(&mut client, |cx| {
+        cx.find(seconds).is_some_and(|field| field.value() == Some("0"))
+    });
+    assert_eq!(
+        client.settings(detached_core::git::pull::auto_fetch_seconds),
+        300
+    );
+}
+
+#[gpui_kit::test]
 fn settings_opens_from_its_chord_and_the_strip_and_closes_on_escape_close_and_the_scrim(
     cx: &mut TestAppContext,
 ) {

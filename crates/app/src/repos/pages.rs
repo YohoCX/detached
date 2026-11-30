@@ -1,17 +1,8 @@
-//! The Settings pages of accounts, the current repo and git. They share one state while Settings
-//! is open, so a change on one shows on the others.
-
 use std::collections::HashMap;
 use std::iter::once;
 
-use detached_core::api;
-use detached_core::error::Result;
-use detached_core::git::pull::{auto_fetch_seconds, set_auto_fetch_seconds};
-use detached_core::settings::Settings;
-use detached_core::state::AppState;
-use detached_core::types::{
-    Account, AccountInput, EnvInfo, ForgeHosts, HostAccount, Provider, VerifyResult,
-};
+use detached_core::git::pull::auto_fetch_seconds;
+use detached_core::types::{Account, AccountInput, HostAccount, Provider, VerifyResult};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::input::{Enter, InputState};
@@ -19,8 +10,8 @@ use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyView, App, AppContext, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Global,
-    InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window, div,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, WindowId, div,
     prelude::FluentBuilder, px,
 };
 
@@ -31,8 +22,7 @@ use crate::ui::page::{
     select, tag,
 };
 use crate::ui::{self, radius, text, theme, theme::mono};
-use kernel::blocking;
-use kernel::calls::WorkspaceEdit;
+use kernel::calls::{Machine, Scope, SettingsEdit, SettingsPage, WorkspaceEdit};
 use kernel::settings::Settings as Snapshot;
 use kernel::workspace::Workspace;
 
@@ -53,29 +43,29 @@ pub(super) fn register(cx: &mut App) {
     register_page(cx, "git", "Git", Group::App, |w, cx| page(Kind::Git, w, cx));
 }
 
-/// The state of the pages of the Settings open now.
-struct Open(WeakEntity<Model>);
+#[derive(Default)]
+struct Open(HashMap<WindowId, WeakEntity<Model>>);
 
 impl Global for Open {}
 
 fn page(kind: Kind, window: &mut Window, cx: &mut App) -> AnyView {
-    let model = match cx.try_global::<Open>().and_then(|o| o.0.upgrade()) {
+    let id = window.window_handle().window_id();
+    let model = match cx
+        .default_global::<Open>()
+        .0
+        .get(&id)
+        .and_then(WeakEntity::upgrade)
+    {
         Some(m) => m,
         None => {
             let m = cx.new(|cx| Model::new(window, cx));
-            cx.set_global(Open(m.downgrade()));
+            cx.global_mut::<Open>().0.insert(id, m.downgrade());
             m
         }
     };
     cx.new(|cx| Page {
         kind,
         _model: cx.observe(&model, |_, _, cx| cx.notify()),
-        _membership: matches!(kind, Kind::Repository).then(|| {
-            Subscription::join(
-                cx.observe(&Snapshot::global(cx), |_, _, cx| cx.notify()),
-                Workspace::observe(cx, |_, cx| cx.notify()),
-            )
-        }),
         model,
     })
     .into()
@@ -85,14 +75,16 @@ struct Page {
     kind: Kind,
     model: Entity<Model>,
     _model: Subscription,
-    _membership: Option<Subscription>,
 }
 
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let kind = self.kind;
         self.model.update(cx, |m, cx| {
-            let page = div().track_focus(&m.focus).flex().flex_col();
+            let mut page = div().track_focus(&m.focus).flex().flex_col();
+            if let Machine::Host(host) = &m.scope.id().machine {
+                page = page.child(div().pb(ui::space::SM).child(tag(host.clone(), cx)));
+            }
             match kind {
                 Kind::Accounts => page.child(m.accounts_view(cx)),
                 Kind::Repository => {
@@ -145,27 +137,6 @@ fn name(a: &Account) -> String {
     }
 }
 
-/// What a reload reads.
-#[derive(Clone, Default)]
-struct Data {
-    settings: Settings,
-    accounts: Vec<Account>,
-    hosts: Vec<HostAccount>,
-    forge: Option<ForgeHosts>,
-    env: Option<EnvInfo>,
-}
-
-/// Stops at the first error, keeping what it read before and the rest from `d`.
-fn load(core: &AppState, repo: Option<&str>, d: &mut Data) -> Result<()> {
-    d.settings = api::get_settings(core);
-    d.accounts = api::list_accounts(core)?;
-    if let Some(r) = repo {
-        d.hosts = api::repo_accounts(core, r)?;
-        d.forge = Some(api::forge_hosts(core, r)?);
-    }
-    Ok(())
-}
-
 /// The selects of the repo sections, made anew from each reload.
 #[derive(Default)]
 struct Picks {
@@ -185,7 +156,7 @@ impl Picks {
     }
 }
 
-fn picks(d: &Data, repo: &str, window: &mut Window, cx: &mut Context<Model>) -> Picks {
+fn picks(d: &SettingsPage, repo: &str, window: &mut Window, cx: &mut Context<Model>) -> Picks {
     let mut subs = vec![];
     let opt = |v: &str, title: String| Opt(v.to_string(), title.into());
     let hosts = d.hosts.iter().map(|h| {
@@ -199,7 +170,10 @@ fn picks(d: &Data, repo: &str, window: &mut Window, cx: &mut Context<Model>) -> 
             .collect();
         let r = repo.to_string();
         let value = h.account_id.as_deref().unwrap_or_default();
-        let set = move |core: &AppState, id| api::set_repo_account(core, r.clone(), id);
+        let set = move |account| SettingsEdit::RepoAccount {
+            repo: r.clone(),
+            account,
+        };
         pick(opts, value, set, &mut subs, window, cx)
     });
     let hosts = hosts.collect();
@@ -214,7 +188,10 @@ fn picks(d: &Data, repo: &str, window: &mut Window, cx: &mut Context<Model>) -> 
             .collect();
         let value = d.settings.mr_remotes.get(repo).map_or("", String::as_str);
         let r = repo.to_string();
-        let set = move |core: &AppState, v| api::set_mr_remote(core, r.clone(), v);
+        let set = move |remote| SettingsEdit::MrRemote {
+            repo: r.clone(),
+            remote,
+        };
         let remote = pick(opts, value, set, &mut subs, window, cx);
         let chosen = d.settings.forge_accounts.get(repo);
         let hosts = f.hosts.iter().map(|h| {
@@ -233,8 +210,10 @@ fn picks(d: &Data, repo: &str, window: &mut Window, cx: &mut Context<Model>) -> 
                 .and_then(|c| c.get(&h.host))
                 .map_or("", String::as_str);
             let (r, host) = (repo.to_string(), h.host.clone());
-            let set = move |core: &AppState, id| {
-                api::set_forge_account(core, r.clone(), host.clone(), id)
+            let set = move |account| SettingsEdit::ForgeAccount {
+                repo: r.clone(),
+                host: host.clone(),
+                account,
             };
             pick(opts, value, set, &mut subs, window, cx)
         });
@@ -252,7 +231,7 @@ fn picks(d: &Data, repo: &str, window: &mut Window, cx: &mut Context<Model>) -> 
 fn pick(
     opts: Vec<Opt<String>>,
     value: &str,
-    set: impl Fn(&AppState, Option<String>) -> Result<Settings> + Clone + Send + 'static,
+    edit: impl Fn(Option<String>) -> SettingsEdit + 'static,
     subs: &mut Vec<Subscription>,
     window: &mut Window,
     cx: &mut Context<Model>,
@@ -264,14 +243,8 @@ fn pick(
         window,
         move |this, _, e: &SelectEvent<Vec<Opt<String>>>, window, cx| {
             if let SelectEvent::Confirm(Some(v)) = e {
-                let (set, v) = (set.clone(), Some(v.clone()).filter(|v| !v.is_empty()));
-                this.call(
-                    false,
-                    move |core| set(core, v).map(drop),
-                    |_, (), _, _| {},
-                    window,
-                    cx,
-                );
+                let value = Some(v.clone()).filter(|v| !v.is_empty());
+                this.write(edit(value), false, |_, _, _, _| {}, window, cx);
             }
         },
     ));
@@ -341,12 +314,15 @@ impl Form {
 }
 
 struct Model {
+    scope: Scope,
     repo: Option<String>,
     /// The shown page's, where focus goes back to.
     focus: FocusHandle,
     /// The Accounts page's: focus coming into it reloads.
     accounts: FocusHandle,
-    data: Data,
+    data: SettingsPage,
+    _load: Task<()>,
+    writing: bool,
     picks: Picks,
     git: Entity<InputState>,
     auto_fetch: Entity<InputState>,
@@ -357,18 +333,29 @@ struct Model {
     error: Option<String>,
     form: Option<Form>,
     _focus_in: Subscription,
+    _settings: Option<Subscription>,
 }
 
 impl Model {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (focus, accounts) = (cx.focus_handle(), cx.focus_handle());
         let git = "git binary (empty: from your shell PATH)";
+        let scope = Workspace::get(cx).scope().clone();
+        let _settings = Snapshot::entity_in(cx, scope.id()).map(|settings| {
+            cx.observe_in(&settings, window, |this, _, window, cx| {
+                this.reload(window, cx);
+            })
+        });
         let mut this = Model {
+            scope,
             repo: Workspace::get(cx).current().map(String::from),
             _focus_in: cx.on_focus_in(&accounts, window, Self::reload),
+            _settings,
             focus,
             accounts,
-            data: Data::default(),
+            data: SettingsPage::default(),
+            _load: Task::ready(()),
+            writing: false,
             picks: Picks::default(),
             git: field(String::new(), git, window, cx),
             auto_fetch: field(String::new(), "Seconds", window, cx),
@@ -377,78 +364,91 @@ impl Model {
             error: None,
             form: None,
         };
-        // The Accounts page also shows its list's error inline on open.
-        let open = |core: &AppState| {
-            let error = api::list_accounts(core).err().map(|e| e.to_string());
-            Ok((api::env_info(core), error))
-        };
-        let then = |this: &mut Self, (env, error), _: &mut Window, _: &mut Context<Self>| {
-            this.data.env = Some(env);
-            this.error = error;
-        };
-        this.call(false, open, then, window, cx);
+        this.reload(window, cx);
         this
     }
 
-    /// Runs `f`, then reloads and hands `then` what `f` returned. Its error goes to the Accounts
-    /// page when `inline`, else to the status bar.
-    fn call<T: Send + 'static>(
+    fn write(
         &mut self,
+        edit: SettingsEdit,
         inline: bool,
-        f: impl FnOnce(&AppState) -> Result<T> + Send + 'static,
-        then: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+        then: impl FnOnce(&mut Self, Option<Account>, &mut Window, &mut Context<Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.writing {
+            return;
+        }
+        self.writing = true;
         if inline {
             self.error = None;
         }
-        let core = kernel::core(cx).clone();
-        let (repo, mut data) = (self.repo.clone(), self.data.clone());
-        let done = blocking::run(cx, move || {
-            f(&core).map(|t| {
-                let loaded = load(&core, repo.as_deref(), &mut data);
-                (t, data, loaded)
-            })
-        });
+        let done = self.scope.edit_settings(cx, edit);
         cx.spawn_in(window, async move |this, cx| {
             let done = done.await;
             this.update_in(cx, |this, window, cx| {
+                this.writing = false;
                 match done {
-                    Ok((t, data, loaded)) => {
-                        this.apply(data, window, cx);
-                        if let Err(e) = loaded {
-                            say(e.to_string(), true, cx);
-                        }
-                        then(this, t, window, cx);
+                    Ok(saved) => {
+                        then(this, saved, window, cx);
+                        this.reload(window, cx);
                     }
                     Err(e) if inline => this.error = Some(e.to_string()),
-                    Err(e) => say(e.to_string(), true, cx),
+                    Err(e) => {
+                        this.update_picks(window, cx);
+                        say(e.to_string(), true, cx);
+                    }
                 }
                 cx.notify();
             })
             .ok();
         })
         .detach();
+        cx.notify();
     }
 
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.call(false, |_| Ok(()), |_, (), _, _| {}, window, cx);
+        let done = self.scope.read_settings(cx, self.repo.clone());
+        self._load = cx.spawn_in(window, async move |this, cx| {
+            let done = done.await;
+            this.update_in(cx, |this, window, cx| {
+                match done {
+                    Ok(data) => {
+                        if let Some(error) = data.accounts_error.as_ref().or(data.repo_error.as_ref())
+                        {
+                            say(error.clone(), true, cx);
+                        }
+                        this.apply(data, window, cx);
+                    }
+                    Err(error) => say(error.to_string(), true, cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        });
     }
 
-    fn apply(&mut self, data: Data, window: &mut Window, cx: &mut Context<Self>) {
-        let git = data.settings.git_path.clone().unwrap_or_default();
-        self.git.update(cx, |s, cx| s.set_value(git, window, cx));
-        let seconds = auto_fetch_seconds(&data.settings).to_string();
-        self.auto_fetch
-            .update(cx, |s, cx| s.set_value(seconds, window, cx));
-        // A select made anew takes over the focus of the one it replaces, else focus leaves it.
+    fn apply(&mut self, data: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
+        if self.data.env.is_none() || data.settings.git_path != self.data.settings.git_path {
+            let git = data.settings.git_path.clone().unwrap_or_default();
+            self.git.update(cx, |s, cx| s.set_value(git, window, cx));
+        }
+        let seconds = auto_fetch_seconds(&data.settings);
+        if self.data.env.is_none() || seconds != auto_fetch_seconds(&self.data.settings) {
+            self.auto_fetch
+                .update(cx, |s, cx| s.set_value(seconds.to_string(), window, cx));
+        }
+        self.data = data;
+        self.update_picks(window, cx);
+    }
+
+    fn update_picks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let was = self
             .picks
             .all()
             .position(|p| p.focus_handle(cx).contains_focused(window, cx));
         self.picks = match &self.repo {
-            Some(r) => picks(&data, r, window, cx),
+            Some(r) => picks(&self.data, r, window, cx),
             None => Picks::default(),
         };
         if let Some(i) = was {
@@ -459,13 +459,11 @@ impl Model {
                 .map_or(self.focus.clone(), |p| p.focus_handle(cx));
             window.focus(&focus, cx);
         }
-        self.data = data;
     }
 
     fn check(&mut self, id: String, cx: &mut Context<Self>) {
         self.checks.insert(id.clone(), None);
-        let (core, i) = (kernel::core(cx).clone(), id.clone());
-        let done = blocking::run(cx, move || api::verify_account(&core, &i));
+        let done = self.scope.verify_account(cx, id.clone());
         cx.spawn(async move |this, cx| {
             let r = done.await.unwrap_or_else(|e| VerifyResult::Failed {
                 status: None,
@@ -482,6 +480,9 @@ impl Model {
     }
 
     fn edit(&mut self, a: Option<&Account>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.writing {
+            return;
+        }
         self.removing = None;
         self.form = Some(Form::new(a, window, cx));
         cx.notify();
@@ -501,6 +502,7 @@ impl Model {
         }
         let value = |i: &Entity<InputState>| i.read(cx).value().to_string();
         let token = Some(value(&f.token).trim().to_string()).filter(|t| !t.is_empty());
+        let check = token.is_some();
         let input = AccountInput {
             id: f.id.clone(),
             provider: f
@@ -512,16 +514,18 @@ impl Model {
             base_url: value(&f.base),
             username: value(&f.user),
             label: value(&f.label),
-            token: token.clone(),
+            token,
         };
-        self.call(
+        self.write(
+            SettingsEdit::SaveAccount(input),
             true,
-            move |core| api::save_account(core, input),
             move |this, saved, window, cx| {
-                this.close_form(window, cx);
-                this.checks.remove(&saved.id);
-                if token.is_some() {
-                    this.check(saved.id, cx);
+                if let Some(saved) = saved {
+                    this.close_form(window, cx);
+                    this.checks.remove(&saved.id);
+                    if check {
+                        this.check(saved.id, cx);
+                    }
                 }
             },
             window,
@@ -530,11 +534,10 @@ impl Model {
     }
 
     fn remove(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let i = id.clone();
-        self.call(
+        self.write(
+            SettingsEdit::RemoveAccount(id.clone()),
             true,
-            move |core| api::remove_account(core, &i),
-            move |this, (), _, _| {
+            move |this, _, _, _| {
                 this.removing = None;
                 this.checks.remove(&id);
             },
@@ -616,7 +619,7 @@ impl Model {
                 .child(button(
                     "edit",
                     "Edit",
-                    !editing,
+                    !editing && !self.writing,
                     cx,
                     move |this, window, cx| this.edit(Some(&edit), window, cx),
                 ))
@@ -627,7 +630,7 @@ impl Model {
         let add = button(
             "accounts.add",
             "Add account",
-            !editing,
+            !editing && !self.writing,
             cx,
             |this, window, cx| this.edit(None, window, cx),
         );
@@ -644,12 +647,17 @@ impl Model {
         .when(self.data.accounts.is_empty() && !editing, |d| {
             d.child(labeled("accounts.empty", empty).text_color(t.muted))
         })
-        .children(self.form.as_ref().map(|f| form_view(f, cx)))
-        .children(self.error.clone().map(|e| error("accounts.error", e, cx)))
+        .children(self.form.as_ref().map(|f| form_view(f, !self.writing, cx)))
+        .children(
+            self.error
+                .as_ref()
+                .or(self.data.accounts_error.as_ref())
+                .map(|e| error("accounts.error", e.clone(), cx)),
+        )
     }
 
     fn repo_view(&self, repo: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let name = Workspace::get(cx).name_of(repo).to_string();
+        let name = Workspace::get(cx).name_of_in(self.scope.id(), repo);
         let rows = self.data.hosts.iter().zip(&self.picks.hosts).enumerate();
         let rows: Vec<_> = rows
             .map(|(i, (h, p))| host(h, select(p, ("settings.account", i), cx), cx))
@@ -665,7 +673,7 @@ impl Model {
     }
 
     fn mrs_view(&self, repo: &str, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let name = Workspace::get(cx).name_of(repo).to_string();
+        let name = Workspace::get(cx).name_of_in(self.scope.id(), repo);
         let title = format!("Merge requests for {name}");
         let (Some(f), Some((remote, picks))) = (&self.data.forge, &self.picks.forge) else {
             let none = item(muted("No remote is on GitLab or GitHub.", cx), None, cx);
@@ -686,7 +694,7 @@ impl Model {
     }
 
     fn removed_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let scope = Workspace::get(cx).scope().clone();
+        let scope = &self.scope;
         let workspaces = Snapshot::in_scope(cx, scope.id())
             .map_or(&[][..], |s| s.workspaces.as_slice());
         let several = workspaces.len() > 1;
@@ -754,16 +762,15 @@ impl Model {
         .child(primary(
             "settings.apply",
             "Apply",
-            true,
+            !self.writing,
             cx,
             |this, window, cx| {
                 let path = this.git.read(cx).value().trim().to_string();
                 let path = Some(path).filter(|p| !p.is_empty());
-                let set = move |core: &AppState| api::set_git_path(core, path);
-                this.call(
+                this.write(
+                    SettingsEdit::GitPath(path),
                     false,
-                    set,
-                    |this, env, _, _| this.data.env = Some(env),
+                    |_, _, _, _| {},
                     window,
                     cx,
                 );
@@ -782,7 +789,7 @@ impl Model {
         .child(button(
             "settings.applyAutoFetch",
             "Apply",
-            true,
+            !self.writing,
             cx,
             |this, window, cx| {
                 let Ok(seconds) = this.auto_fetch.read(cx).value().trim().parse::<u32>() else {
@@ -793,9 +800,9 @@ impl Model {
                     );
                     return;
                 };
-                this.call(
+                this.write(
+                    SettingsEdit::AutoFetchSeconds(seconds),
                     false,
-                    move |core| set_auto_fetch_seconds(core, seconds),
                     |_, _, _, _| {},
                     window,
                     cx,
@@ -814,7 +821,7 @@ impl Model {
     }
 }
 
-fn form_view(f: &Form, cx: &mut Context<Model>) -> impl IntoElement + use<> {
+fn form_view(f: &Form, enabled: bool, cx: &mut Context<Model>) -> impl IntoElement + use<> {
     let t = theme(cx);
     let p = f.provider.read(cx).selected_value().cloned();
     let fixed = p.is_some_and(|p| !provider(&p).1.is_empty());
@@ -858,12 +865,7 @@ fn form_view(f: &Form, cx: &mut Context<Model>) -> impl IntoElement + use<> {
             div()
                 .flex()
                 .gap(ui::space::SM)
-                .child(
-                    ui::primary_button("accounts.save", "Save", cx)
-                        .test_support()
-                        .role(Role::Button)
-                        .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
-                )
+                .child(primary("accounts.save", "Save", enabled, cx, Model::save))
                 .child(button(
                     "accounts.cancel",
                     "Cancel",

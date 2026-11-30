@@ -1,0 +1,118 @@
+use detached_core::api;
+use detached_core::error::Result;
+use detached_core::git::pull::set_auto_fetch_seconds;
+use detached_core::settings::Settings;
+use detached_core::state::AppState;
+use detached_core::types::{Account, AccountInput, EnvInfo, ForgeHosts, HostAccount, VerifyResult};
+use gpui::{App, Task};
+use serde::{Deserialize, Serialize};
+
+use super::{Call, Reply, Scope, invalid};
+use crate::blocking;
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct SettingsPage {
+    pub settings: Settings,
+    pub accounts: Vec<Account>,
+    pub accounts_error: Option<String>,
+    pub hosts: Vec<HostAccount>,
+    pub forge: Option<ForgeHosts>,
+    pub repo_error: Option<String>,
+    pub env: Option<EnvInfo>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum SettingsEdit {
+    SaveAccount(AccountInput),
+    RemoveAccount(String),
+    RepoAccount {
+        repo: String,
+        account: Option<String>,
+    },
+    ForgeAccount {
+        repo: String,
+        host: String,
+        account: Option<String>,
+    },
+    MrRemote {
+        repo: String,
+        remote: Option<String>,
+    },
+    GitPath(Option<String>),
+    AutoFetchSeconds(u32),
+}
+
+impl Scope {
+    pub fn read_settings(&self, cx: &App, repo: Option<String>) -> Task<Result<SettingsPage>> {
+        self.query(cx, Call::ReadSettings { repo }, |reply| match reply {
+            Reply::SettingsPage(page) => Ok(*page),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn edit_settings(&self, cx: &App, edit: SettingsEdit) -> Task<Result<Option<Account>>> {
+        self.edit(cx, Call::EditSettings(edit), |reply| match reply {
+            Reply::Written => Ok(None),
+            Reply::AccountSaved(account) => Ok(Some(account)),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn verify_account(&self, cx: &App, id: String) -> Task<Result<VerifyResult>> {
+        self.query(cx, Call::VerifyAccount(id), |reply| match reply {
+            Reply::AccountVerified(result) => Ok(result),
+            _ => Err(invalid()),
+        })
+    }
+}
+
+pub(super) fn read(core: &AppState, repo: Option<&str>) -> Reply {
+    let mut page = SettingsPage {
+        settings: api::get_settings(core),
+        env: Some(api::env_info(core)),
+        ..SettingsPage::default()
+    };
+    match api::list_accounts(core) {
+        Ok(accounts) => page.accounts = accounts,
+        Err(error) => page.accounts_error = Some(error.to_string()),
+    }
+    if let Some(repo) = repo.filter(|_| page.accounts_error.is_none()) {
+        let result = api::repo_accounts(core, repo).and_then(|hosts| {
+            page.hosts = hosts;
+            api::forge_hosts(core, repo)
+        });
+        match result {
+            Ok(forge) => page.forge = Some(forge),
+            Err(error) => page.repo_error = Some(error.to_string()),
+        }
+    }
+    Reply::SettingsPage(Box::new(page))
+}
+
+pub(super) fn edit(edit: SettingsEdit, cx: &App) -> Task<Result<Reply>> {
+    let core = crate::core(cx).clone();
+    blocking::run(cx, move || {
+        match edit {
+            SettingsEdit::SaveAccount(input) => {
+                return api::save_account(&core, input).map(Reply::AccountSaved);
+            }
+            SettingsEdit::RemoveAccount(id) => api::remove_account(&core, &id)?,
+            SettingsEdit::RepoAccount { repo, account } => {
+                api::set_repo_account(&core, repo, account)?;
+            }
+            SettingsEdit::ForgeAccount { repo, host, account } => {
+                api::set_forge_account(&core, repo, host, account)?;
+            }
+            SettingsEdit::MrRemote { repo, remote } => {
+                api::set_mr_remote(&core, repo, remote)?;
+            }
+            SettingsEdit::GitPath(path) => {
+                api::set_git_path(&core, path)?;
+            }
+            SettingsEdit::AutoFetchSeconds(seconds) => {
+                set_auto_fetch_seconds(&core, seconds)?;
+            }
+        }
+        Ok(Reply::Written)
+    })
+}

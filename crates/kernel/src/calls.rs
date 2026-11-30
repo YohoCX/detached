@@ -26,6 +26,7 @@ mod forge;
 mod git;
 mod history;
 mod repos;
+mod settings;
 pub use detached_core::git::diff::TextWrite;
 pub use detached_core::types::Folders;
 pub use files::{FileData, FileRead, FileSettingsEdit, FileSource, OpenedFile};
@@ -35,6 +36,7 @@ pub use forge::{
 pub use git::{SyncOp, WorktreeEdit, WorktreeRecipe};
 pub use history::{CommitComparison, CommitView, EMPTY_TREE, FindMatch};
 pub use repos::{BranchEdit, BranchResult, WorkspaceEdit};
+pub use settings::{SettingsEdit, SettingsPage};
 
 const BUFFER: usize = 4;
 const BATCH_ITEMS: usize = 512;
@@ -92,6 +94,8 @@ pub enum Call {
     },
     Forge { repo: String, read: ForgeRead },
     SessionsForMr { number: u64 },
+    ReadSettings { repo: Option<String> },
+    VerifyAccount(String),
     Folders { path: Option<String> },
     Branches { repo: String },
     WorktreeRecipe { repo: String },
@@ -101,6 +105,7 @@ pub enum Call {
         base: Option<[u8; 32]>,
     },
     EditFileSettings(FileSettingsEdit),
+    EditSettings(SettingsEdit),
     EditWorkspace(WorkspaceEdit),
     EditBranch { repo: String, edit: BranchEdit },
     Sync { repo: String, op: SyncOp },
@@ -151,11 +156,14 @@ impl Call {
             | Self::ResolveFiles { .. }
             | Self::Forge { .. }
             | Self::SessionsForMr { .. }
+            | Self::ReadSettings { .. }
+            | Self::VerifyAccount(_)
             | Self::Folders { .. }
             | Self::Branches { .. }
             | Self::WorktreeRecipe { .. } => false,
             Self::SaveFile { .. }
             | Self::EditFileSettings(_)
+            | Self::EditSettings(_)
             | Self::EditWorkspace(_)
             | Self::EditBranch { .. }
             | Self::Sync { .. }
@@ -609,6 +617,9 @@ enum Reply {
     Folders(Folders),
     Branches(detached_core::types::Branches),
     WorktreeRecipe(Option<WorktreeRecipe>),
+    SettingsPage(Box<SettingsPage>),
+    AccountSaved(detached_core::types::Account),
+    AccountVerified(detached_core::types::VerifyResult),
     FileSaved(TextWrite),
     WorkspaceEdited(Option<String>),
     BranchEdited(BranchResult),
@@ -783,6 +794,7 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
             files::save(source, text, remote.then_some(base), scope, cx)
         }
         Call::EditFileSettings(edit) => files::edit_settings(edit, cx),
+        Call::EditSettings(edit) => settings::edit(edit, cx),
         Call::EditWorkspace(edit) => repos::edit_workspace(edit, scope, cx),
         Call::EditBranch { repo, edit } => repos::edit_branch(repo, edit, scope, cx),
         Call::Sync { repo, op } => git::sync(repo, op, scope, cx),
@@ -895,6 +907,10 @@ fn dispatch(
                 Call::Forge { repo, read } => forge::read(&core, &repo, read),
                 Call::SessionsForMr { number } => {
                     Ok(Reply::SessionsForMr(api::sessions_for_mr(&core, &sessions, number, id)))
+                }
+                Call::ReadSettings { repo } => Ok(settings::read(&core, repo.as_deref())),
+                Call::VerifyAccount(id) => {
+                    api::verify_account(&core, &id).map(Reply::AccountVerified)
                 }
                 Call::Folders { path } => api::browse_folders(&core, path).map(Reply::Folders),
                 Call::Branches { repo } => api::list_branches(&core, &repo).map(Reply::Branches),

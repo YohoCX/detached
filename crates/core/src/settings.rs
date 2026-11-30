@@ -227,6 +227,14 @@ impl AppState {
 
     /// Memory keeps the old settings when the save fails.
     pub(crate) fn update(&self, f: impl FnOnce(&mut Settings) -> Result<()>) -> Result<Settings> {
+        self.update_with(f, || {})
+    }
+
+    fn update_with(
+        &self,
+        f: impl FnOnce(&mut Settings) -> Result<()>,
+        saved: impl FnOnce(),
+    ) -> Result<Settings> {
         let _sessions = crate::sessions::lock(self)?;
         let mut s = self.settings.lock().unwrap();
         let mut next = if self.config_dir.join(FILE).try_exists()? {
@@ -237,8 +245,13 @@ impl AppState {
         f(&mut next)?;
         next.save(&self.config_dir)?;
         *s = next.clone();
-        self.revision.fetch_add(1, Ordering::SeqCst);
+        saved();
+        self.settings_changed();
         Ok(next)
+    }
+
+    pub(crate) fn settings_changed(&self) {
+        self.revision.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Bumped by each saved change.
@@ -476,11 +489,21 @@ impl AppState {
     }
 
     pub fn set_git_path(&self, path: Option<String>) -> Result<EnvInfo> {
-        let s = self.update_field("gitPath", |s| s.git_path = path)?;
-        let (env, _) = Env::detect(s.git_path.as_deref());
-        let info = env.info();
-        *self.env.write().unwrap() = env;
-        Ok(info)
+        let (mut env, _) = Env::detect(path.as_deref());
+        self.update_with(
+            |s| {
+                s.recovery.invalid.remove("gitPath");
+                s.git_path = path;
+                Ok(())
+            },
+            || {
+                let mut live = self.env.write().unwrap();
+                env.display = live.display.take();
+                env.vars = std::mem::take(&mut live.vars);
+                *live = env.clone();
+            },
+        )?;
+        Ok(env.info())
     }
 
     /// User overrides from `keymap.json`: action id -> chord, e.g. `"file.goto": "Cmd+Shift+N"`.
