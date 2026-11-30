@@ -4,6 +4,7 @@ mod api;
 mod changes;
 mod chats;
 mod code;
+mod content;
 mod diff;
 mod file;
 mod goto;

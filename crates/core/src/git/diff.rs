@@ -1,6 +1,7 @@
 //! Change lists and the content of one side of a diff.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Component, Path};
 
 use base64::Engine;
@@ -303,6 +304,16 @@ pub fn image(
         Some("bmp") => "image/bmp",
         _ => return Ok(None),
     };
+    Ok(image_bytes(state, repo, rev, path)?
+        .map(|bytes| format!("data:{mime};base64,{}", STANDARD.encode(bytes))))
+}
+
+pub fn image_bytes(
+    state: &AppState,
+    repo: &Path,
+    rev: Option<&str>,
+    path: &str,
+) -> Result<Option<Vec<u8>>> {
     if !Path::new(path)
         .components()
         .all(|c| matches!(c, Component::Normal(_)))
@@ -326,10 +337,7 @@ pub fn image(
             {
                 return Ok(None);
             }
-            match fs::metadata(&target) {
-                Ok(m) if m.is_file() && m.len() <= MAX_SIZE => fs::read(target)?,
-                _ => return Ok(None),
-            }
+            return loose_image(&target);
         }
         Some(rev) => {
             let cred = lfs_cred(state, repo, arg(rev)?)?;
@@ -351,13 +359,18 @@ pub fn image(
             o.stdout
         }
     };
-    if bytes.len() as u64 > MAX_SIZE {
+    Ok((bytes.len() as u64 <= MAX_SIZE).then_some(bytes))
+}
+
+pub fn loose_image(path: &Path) -> Result<Option<Vec<u8>>> {
+    if !fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= MAX_SIZE) {
         return Ok(None);
     }
-    Ok(Some(format!(
-        "data:{mime};base64,{}",
-        STANDARD.encode(bytes)
-    )))
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(MAX_SIZE + 1)
+        .read_to_end(&mut bytes)?;
+    Ok((bytes.len() as u64 <= MAX_SIZE).then_some(bytes))
 }
 
 fn classify(bytes: Vec<u8>) -> Content {
@@ -846,5 +859,22 @@ mod tests {
         assert_eq!(loose(&f).unwrap(), Content::Binary);
         std::fs::write(&f, vec![b'x'; MAX_SIZE as usize + 1]).unwrap();
         assert_eq!(loose(&f).unwrap(), Content::TooLarge { size: MAX_SIZE + 1 });
+    }
+
+    #[test]
+    fn loose_images_read_bytes_up_to_the_viewer_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("image.png");
+        assert_eq!(loose_image(dir.path()).unwrap(), None);
+        assert_eq!(loose_image(&file).unwrap(), None);
+        fs::write(&file, [0xff, 0x00]).unwrap();
+        assert_eq!(loose_image(&file).unwrap(), Some(vec![0xff, 0x00]));
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_len(MAX_SIZE + 1)
+            .unwrap();
+        assert_eq!(loose_image(&file).unwrap(), None);
     }
 }

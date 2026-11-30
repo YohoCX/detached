@@ -4,6 +4,7 @@ One line per module doc: `- <doc> — <covered paths> — read when <trigger>.` 
 through the read tool's `docs(query)`, which routes by these lines; PLAN-AGENT-HOST §12 has the
 layout.
 
+- docs/crates/app/src/files/content.md — file tabs, image loading, loose Markdown — read when changing how files open or render in a tab.
 - docs/crates/core/src/crash.md — crates/core/src/crash.rs, crates/core/src/crash, crates/kernel/src/crash.rs — read when changing how crashes are recorded or reported on the next start.
 - docs/crates/core/src/docs.md — crates/core/src/docs.rs, crates/kernel/src/docs.rs — read when changing how docs are indexed, routed, flagged stale or offered for an update after a turn, or a docs query that finds the wrong doc.
 - docs/crates/core/src/host.md — crates/core/src/host.rs — read when changing the MCP server behind `detached_read` and `detached_act`, the actions (finding, verdict, done, proc) and their JSON schemas, or how tool errors reach the agent.

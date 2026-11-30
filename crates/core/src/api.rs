@@ -296,6 +296,21 @@ pub fn read_image(
     diff::image(s, Path::new(repo), rev, path)
 }
 
+/// Reads image bytes within the selected checkout or revision, up to the file viewer's limit.
+pub fn read_image_bytes(
+    s: &AppState,
+    repo: &str,
+    rev: Option<&str>,
+    path: &str,
+) -> Result<Option<Vec<u8>>> {
+    diff::image_bytes(s, Path::new(repo), rev, path)
+}
+
+/// Reads image bytes from a loose file, up to the file viewer's limit.
+pub fn read_loose_image(file: &Path) -> Result<Option<Vec<u8>>> {
+    diff::loose_image(file)
+}
+
 /// Errors arrive as `LogEvent::Error`.
 pub fn log(
     s: &AppState,
