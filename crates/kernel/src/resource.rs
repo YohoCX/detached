@@ -100,6 +100,7 @@ pub(crate) enum Input<'a> {
     Reset(On),
     Scoped(&'a ScopeId, &'a BTreeSet<On>),
     Reconnected(&'a Scope),
+    Revoked(&'a ScopeId),
 }
 
 type Apply = fn(AnyEntity, &Input<'_>, &mut App);
@@ -170,7 +171,7 @@ pub(crate) fn input(cx: &mut App, input: Input<'_>) {
         .map_or(vec![], |r| {
             r.0.iter()
                 .filter(|((scope, _), _)| match &input {
-                    Input::Scoped(id, _) => scope.as_ref() == Some(id),
+                    Input::Scoped(id, _) | Input::Revoked(id) => scope.as_ref() == Some(id),
                     Input::Reconnected(route) => scope.as_ref() == Some(route.id()),
                     Input::Activated => true,
                     Input::On(_) | Input::Reset(_) => scope.is_none(),
@@ -311,6 +312,13 @@ impl<T: Send + 'static> Resource<T> {
                 }
                 self.discard_load = self.loading();
                 true
+            }
+            Input::Revoked(_) => {
+                (self.value, self.error, self.at) = (None, None, None);
+                self.again = false;
+                self.discard_load = self.loading();
+                cx.notify();
+                false
             }
             Input::Reconnected(scope) => {
                 self.scope = Some((*scope).clone());

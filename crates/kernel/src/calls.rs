@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use crate::activity::Activity;
 use crate::blocking::{self, QueryId};
 use crate::pty::{self, Ptys};
+use crate::remote::devices;
 use crate::remote::{self, Connection, Gate, Ticket, Version, within};
 
 const BUFFER: usize = 4;
@@ -206,7 +207,7 @@ impl Scope {
         let (tx, mut rx) = mpsc::channel(BUFFER);
         host.spawn(async move |cx| {
             while let Some(pipe) = rx.next().await {
-                cx.update(|cx| serve(cx, pipe)).detach();
+                cx.update(|cx| serve_local(cx, pipe)).detach();
             }
         })
         .detach();
@@ -515,6 +516,15 @@ pub(crate) enum Request {
         workspace: String,
         version: Version,
     },
+    Devices {
+        version: Version,
+        command: devices::Command,
+    },
+    Knock {
+        version: Version,
+        code: String,
+        name: String,
+    },
     AttachPty {
         workspace: String,
         version: Version,
@@ -591,13 +601,48 @@ pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     serde_json::from_slice(body).map_err(|_| invalid())
 }
 
-/// Serve one call or workspace subscription on the owning kernel.
-pub fn serve(cx: &App, mut pipe: Pipe) -> Task<Result<()>> {
+/// The endpoint comes from the authenticated transport.
+pub fn serve(cx: &App, pipe: Pipe, endpoint: String) -> Task<Result<()>> {
+    serve_peer(cx, pipe, Some(endpoint))
+}
+
+pub fn serve_local(cx: &App, pipe: Pipe) -> Task<Result<()>> {
+    serve_peer(cx, pipe, None)
+}
+
+fn serve_peer(cx: &App, mut pipe: Pipe, peer: Option<String>) -> Task<Result<()>> {
     cx.spawn(async move |cx| {
         let first = within(cx, OPEN_TIMEOUT, pipe.recv()).await?;
         let first = match first {
+            Request::Knock {
+                version,
+                code,
+                name,
+            } => {
+                return remote::serve_knock(pipe, peer, version, code, name, cx).await;
+            }
+            Request::Devices { version, command } => {
+                let reply = if version == Version::current() {
+                    cx.update(|cx| devices::execute(cx, peer, command)).await
+                } else {
+                    Err(invalid())
+                };
+                let reply = reply.map_err(|error| error.to_string());
+                return within(cx, OPEN_TIMEOUT, pipe.send(&reply)).await;
+            }
+            first => first,
+        };
+        if peer.is_some() {
+            devices::ready(cx).await?;
+        }
+        let check = || cx.update(|cx| peer.as_deref().map_or(Ok(()), |id| devices::access(cx, id)));
+        let first = match first {
             Request::Subscribe { workspace, version } => {
-                return remote::subscribe(pipe, workspace, version, cx).await;
+                if let Err(access) = check() {
+                    let reply = remote::Welcome::Refused { refused: access };
+                    return within(cx, OPEN_TIMEOUT, pipe.send(&reply)).await;
+                }
+                return remote::subscribe(pipe, workspace, version, peer, cx).await;
             }
             Request::AttachPty {
                 workspace,
@@ -607,7 +652,12 @@ pub fn serve(cx: &App, mut pipe: Pipe) -> Task<Result<()>> {
                 offset,
             } => {
                 let scope = ScopeId::local(workspace.clone());
-                let connection = cx.update(|cx| remote::host_connection(&ticket, &scope, cx));
+                if let Err(access) = check() {
+                    let reply = Err::<(), _>(Error::from(access).to_string());
+                    return within(cx, OPEN_TIMEOUT, pipe.send(&reply)).await;
+                }
+                let connection =
+                    cx.update(|cx| remote::host_connection(&ticket, &scope, peer.as_deref(), cx));
                 if let Some(connection) = connection
                     && version == Version::current()
                 {
@@ -630,18 +680,20 @@ pub fn serve(cx: &App, mut pipe: Pipe) -> Task<Result<()>> {
             return Err(invalid());
         };
         let scope = ScopeId::local(workspace);
-        let connection = ticket
-            .as_ref()
-            .and_then(|ticket| cx.update(|cx| remote::host_connection(ticket, &scope, cx)));
-        let refusal = if version != Version::current() {
-            Some("host protocol or build version differs")
-        } else if (ticket.is_some() || call.is_write()) && connection.is_none() {
-            Some("host workspace subscription expired")
+        let connection = ticket.as_ref().and_then(|ticket| {
+            cx.update(|cx| remote::host_connection(ticket, &scope, peer.as_deref(), cx))
+        });
+        let refusal = if let Err(access) = check() {
+            Some(Error::from(access).to_string())
+        } else if version != Version::current() {
+            Some("host protocol or build version differs".into())
+        } else if (peer.is_some() || ticket.is_some() || call.is_write()) && connection.is_none() {
+            Some("host workspace subscription expired".into())
         } else {
             None
         };
         if let Some(message) = refusal {
-            let reply = Reply::Refused(message.into());
+            let reply = Reply::Refused(message);
             return within(cx, OPEN_TIMEOUT, pipe.send(&Response { id, reply })).await;
         }
         let Pipe { mut tx, mut rx } = pipe;
@@ -1081,7 +1133,7 @@ mod tests {
         });
         let foreground = cx.foreground_executor();
         let pipe = foreground.block_test(pipes.next()).unwrap();
-        let feed = host.update(|cx| serve(cx, pipe));
+        let feed = host.update(|cx| serve_local(cx, pipe));
         cx.run_until_parked();
         let (scope, boot) = cx.read(|cx| {
             let route = remote.read(cx);
@@ -1095,7 +1147,7 @@ mod tests {
         let old_ticket = scope.stamp().flatten().unwrap();
         let write = cx.read(|cx| scope.write(cx, Some(&boot), Call::TestWrite, written));
         let pipe = foreground.block_test(pipes.next()).unwrap();
-        let ack = host.update(|cx| serve(cx, pipe));
+        let ack = host.update(|cx| serve_local(cx, pipe));
         cx.run_until_parked();
         let id = host.read(|cx| {
             assert_eq!(cx.global::<TestWrite>().started, 1);
@@ -1111,7 +1163,7 @@ mod tests {
 
         cx.executor().advance_clock(Duration::from_secs(1));
         let pipe = foreground.block_test(pipes.next()).unwrap();
-        let _feed = host.update(|cx| serve(cx, pipe));
+        let _feed = host.update(|cx| serve_local(cx, pipe));
         cx.run_until_parked();
         cx.read(|cx| {
             assert_eq!(remote.read(cx).state(), &LinkState::Online);
@@ -1122,7 +1174,7 @@ mod tests {
         });
 
         let (mut stale, pipe) = Pipe::pair();
-        let _stale = host.update(|cx| serve(cx, pipe));
+        let _stale = host.update(|cx| serve_local(cx, pipe));
         let outcome = foreground.block_test(async {
             stale.send(&Request::Start {
                 id: request_id(),
@@ -1140,7 +1192,7 @@ mod tests {
 
         let cancel = cx.read(|cx| Activity::cancel_host_op(&scope, &boot, id, cx));
         let pipe = foreground.block_test(pipes.next()).unwrap();
-        let _ack = host.update(|cx| serve(cx, pipe));
+        let _ack = host.update(|cx| serve_local(cx, pipe));
         assert!(matches!(
             foreground.block_test(cancel),
             WriteOutcome::Confirmed(())

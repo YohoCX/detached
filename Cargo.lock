@@ -2052,6 +2052,7 @@ dependencies = [
  "detached-core",
  "detached-forge-fake",
  "futures",
+ "getrandom 0.3.4",
  "gpui-pre",
  "graphql-parser",
  "serde",

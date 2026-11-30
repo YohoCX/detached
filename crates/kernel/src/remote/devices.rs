@@ -1,0 +1,420 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, File};
+use std::path::Path;
+use std::rc::Rc;
+use std::time::{Duration, Instant, SystemTime};
+
+use detached_core::error::{Error, Result};
+use futures::channel::oneshot;
+use futures::lock::{Mutex, MutexGuard};
+use gpui::{App, AsyncApp, Global, Subscription, Task};
+use serde::{Deserialize, Serialize};
+
+use crate::blocking;
+
+const LIFETIME: Duration = Duration::from_secs(300);
+const FILE: &str = "remote-devices.json";
+
+type Resolution = std::result::Result<(), String>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Access {
+    Off,
+    Unknown,
+    Revoked,
+}
+
+impl From<Access> for Error {
+    fn from(access: Access) -> Self {
+        Self::Other(
+            match access {
+                Access::Off => "Remote access is off",
+                Access::Unknown => "This device is unknown to the host",
+                Access::Revoked => "This device was revoked",
+            }
+            .into(),
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Knock {
+    pub id: String,
+    pub endpoint: String,
+    pub name: String,
+    pub expires_at: SystemTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Devices {
+    pub enabled: bool,
+    pub revision: u64,
+    pub paired: BTreeMap<String, String>,
+    pub pending: Vec<Knock>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct Invite {
+    pub code: String,
+    pub expires_at: SystemTime,
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum Command {
+    List,
+    SetEnabled(bool),
+    Invite,
+    Approve { knock: String },
+    Deny { knock: String },
+    Revoke { endpoint: String },
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum Reply {
+    List(Devices),
+    Invite(Invite),
+    Done,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Stored {
+    enabled: bool,
+    revision: u64,
+    paired: BTreeMap<String, String>,
+    revoked: BTreeSet<String>,
+}
+
+impl Stored {
+    fn load(path: &Path) -> Result<Self> {
+        match fs::read(path) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn save(&self, path: &Path) -> Result<std::io::Result<()>> {
+        let parent = path
+            .parent()
+            .ok_or_else(|| Error::Other("Missing device directory".into()))?;
+        fs::create_dir_all(parent)?;
+        let dir = File::open(parent)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+        serde_json::to_writer(&mut tmp, self)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist(path).map_err(|error| error.error)?;
+        // A failed directory sync cannot undo the rename.
+        Ok(dir.sync_all())
+    }
+}
+
+struct Pending {
+    issuer: Option<String>,
+    deadline: Instant,
+    expires_at: SystemTime,
+    knock: Option<(Knock, oneshot::Sender<Resolution>)>,
+}
+
+#[derive(Default)]
+struct Authority {
+    serial: Rc<Mutex<()>>,
+    stored: Option<Stored>,
+    invites: BTreeMap<String, Pending>,
+}
+
+impl Global for Authority {}
+
+pub(crate) fn access(cx: &App, endpoint: &str) -> std::result::Result<(), Access> {
+    let stored = cx
+        .try_global::<Authority>()
+        .and_then(|state| state.stored.as_ref());
+    match stored {
+        Some(state) if state.revoked.contains(endpoint) => Err(Access::Revoked),
+        Some(state) if state.enabled && state.paired.contains_key(endpoint) => Ok(()),
+        Some(state) if state.enabled => Err(Access::Unknown),
+        _ => Err(Access::Off),
+    }
+}
+
+pub fn snapshot(cx: &App) -> Option<Devices> {
+    let state = cx.try_global::<Authority>()?;
+    let stored = state.stored.as_ref()?;
+    let now = cx.background_executor().now();
+    Some(Devices {
+        enabled: stored.enabled,
+        revision: stored.revision,
+        paired: stored.paired.clone(),
+        pending: state
+            .invites
+            .values()
+            .filter(|invite| invite.deadline > now)
+            .filter_map(|invite| invite.knock.as_ref().map(|(knock, _)| knock.clone()))
+            .collect(),
+    })
+}
+
+pub fn observe(cx: &mut App, changed: impl FnMut(&mut App) + 'static) -> Subscription {
+    cx.observe_global::<Authority>(changed)
+}
+
+fn serial(cx: &mut App) -> Rc<Mutex<()>> {
+    cx.try_global::<Authority>()
+        .map(|state| state.serial.clone())
+        .unwrap_or_else(|| cx.default_global::<Authority>().serial.clone())
+}
+
+async fn load(cx: &AsyncApp, _guard: &MutexGuard<'_, ()>) -> Result<()> {
+    let load = cx.update(|cx| {
+        if cx.global::<Authority>().stored.is_some() {
+            return None;
+        }
+        let path = crate::core(cx).data_dir.join(FILE);
+        Some(blocking::run(cx, move || Stored::load(&path)))
+    });
+    if let Some(load) = load {
+        let stored = load.await?;
+        cx.update(|cx| cx.global_mut::<Authority>().stored = Some(stored));
+    }
+    Ok(())
+}
+
+pub(crate) async fn ready(cx: &AsyncApp) -> Result<()> {
+    if cx.update(|cx| {
+        cx.try_global::<Authority>()
+            .is_some_and(|state| state.stored.is_some())
+    }) {
+        return Ok(());
+    }
+    let serial = cx.update(serial);
+    let guard = serial.lock().await;
+    load(cx, &guard).await
+}
+
+pub fn local(cx: &mut App, command: Command) -> Task<Result<Reply>> {
+    execute(cx, None, command)
+}
+
+pub(crate) fn execute(cx: &mut App, peer: Option<String>, command: Command) -> Task<Result<Reply>> {
+    let serial = serial(cx);
+    let (send, receive) = oneshot::channel();
+    cx.spawn(async move |cx| {
+        let guard = serial.lock().await;
+        let result = async {
+            load(cx, &guard).await?;
+            command_on_host(cx, peer, command).await
+        }
+        .await;
+        let _ = send.send(result);
+    })
+    .detach();
+    cx.spawn(async move |_| receive.await.map_err(|_| crate::calls::closed())?)
+}
+
+async fn command_on_host(cx: &AsyncApp, peer: Option<String>, command: Command) -> Result<Reply> {
+    if let Some(endpoint) = &peer {
+        cx.update(|cx| access(cx, endpoint))?;
+    }
+    let mut next = cx
+        .update(|cx| cx.global::<Authority>().stored.clone())
+        .ok_or_else(crate::calls::closed)?;
+    let mut resolved = None;
+    let mut revoked = None;
+    match command {
+        Command::List => {
+            return cx
+                .update(|cx| snapshot(cx))
+                .map(Reply::List)
+                .ok_or_else(crate::calls::closed);
+        }
+        Command::SetEnabled(enabled) => next.enabled = enabled,
+        Command::Invite => {
+            if !next.enabled {
+                return Err(Access::Off.into());
+            }
+            let code = random_code()?;
+            let deadline = cx.background_executor().now() + LIFETIME;
+            let expires_at = SystemTime::now() + LIFETIME;
+            cx.update(|cx| {
+                cx.global_mut::<Authority>().invites.insert(
+                    code.clone(),
+                    Pending {
+                        issuer: peer,
+                        deadline,
+                        expires_at,
+                        knock: None,
+                    },
+                );
+                expire(cx, code.clone(), deadline);
+            });
+            return Ok(Reply::Invite(Invite { code, expires_at }));
+        }
+        Command::Approve { ref knock } | Command::Deny { ref knock } => {
+            let now = cx.background_executor().now();
+            let (code, device) = cx
+                .update(|cx| {
+                    cx.global::<Authority>()
+                        .invites
+                        .iter()
+                        .find_map(|(code, invite)| {
+                            let (pending, _) = invite.knock.as_ref()?;
+                            (pending.id == *knock && invite.deadline > now)
+                                .then(|| (code.clone(), pending.clone()))
+                        })
+                })
+                .ok_or_else(|| Error::Other("Pairing request expired or was already resolved".into()))?;
+            let approved = matches!(command, Command::Approve { .. });
+            if approved {
+                next.revoked.remove(&device.endpoint);
+                next.paired.insert(device.endpoint, device.name);
+            }
+            resolved = Some((code, approved));
+        }
+        Command::Revoke { endpoint } => {
+            if next.paired.remove(&endpoint).is_none() {
+                return Err(Error::Other("This device is not paired".into()));
+            }
+            next.revoked.insert(endpoint.clone());
+            revoked = Some(endpoint);
+        }
+    }
+    let changed = cx.update(|cx| cx.global::<Authority>().stored.as_ref() != Some(&next));
+    let enabled = next.enabled;
+    let mut synced = Ok(());
+    if changed {
+        next.revision += 1;
+        let path = cx.update(|cx| crate::core(cx).data_dir.join(FILE));
+        let save = next.clone();
+        synced = cx
+            .update(|cx| blocking::run(cx, move || save.save(&path)))
+            .await?;
+    }
+    cx.update(|cx| {
+        let state = cx.global_mut::<Authority>();
+        state.stored = Some(next);
+        if let Some((code, approved)) = resolved {
+            resolve(
+                state.invites.remove(&code),
+                approved.then_some(()).ok_or("Pairing denied"),
+            );
+        }
+        if !enabled || revoked.is_some() {
+            state.invites.retain(|_, invite| {
+                let remove = !enabled || invite.issuer.as_ref() == revoked.as_ref();
+                if remove && let Some((_, result)) = invite.knock.take() {
+                    let _ = result.send(Err("Invitation cancelled".into()));
+                }
+                !remove
+            });
+        }
+        if changed {
+            super::disconnect(cx);
+        }
+    });
+    synced?;
+    Ok(Reply::Done)
+}
+
+fn expire(cx: &mut App, code: String, deadline: Instant) {
+    let serial = serial(cx);
+    cx.spawn(async move |cx| {
+        let executor = cx.background_executor();
+        executor
+            .timer(deadline.saturating_duration_since(executor.now()))
+            .await;
+        let _guard = serial.lock().await;
+        cx.update(|cx| {
+            let state = cx.global_mut::<Authority>();
+            resolve(state.invites.remove(&code), Err("Invitation expired"));
+        });
+    })
+    .detach();
+}
+
+fn resolve(invite: Option<Pending>, result: std::result::Result<(), &str>) {
+    if let Some((_, pending)) = invite.and_then(|invite| invite.knock) {
+        let _ = pending.send(result.map_err(str::to_owned));
+    }
+}
+
+pub(super) async fn knock(
+    cx: &AsyncApp,
+    endpoint: String,
+    code: String,
+    name: String,
+) -> Result<(Knock, oneshot::Receiver<Resolution>)> {
+    let serial = cx.update(serial);
+    let guard = serial.lock().await;
+    load(cx, &guard).await?;
+    let name = name.trim();
+    if name.is_empty() || name.len() > 128 {
+        return Err(Error::Other("Invalid device name".into()));
+    }
+    let now = cx.background_executor().now();
+    cx.update(|cx| {
+        match access(cx, &endpoint) {
+            Ok(()) => return Err(Error::Other("This device is already paired".into())),
+            Err(Access::Off) => return Err(Access::Off.into()),
+            Err(Access::Unknown | Access::Revoked) => {}
+        }
+        let state = cx.global_mut::<Authority>();
+        if !state.stored.as_ref().is_some_and(|state| state.enabled) {
+            return Err(Access::Off.into());
+        }
+        if state.invites.values().any(|invite| {
+            invite.deadline > now
+                && invite
+                    .knock
+                    .as_ref()
+                    .is_some_and(|(knock, _)| knock.endpoint == endpoint)
+        }) {
+            return Err(Error::Other("This device already has a pending request".into()));
+        }
+        let invite = state
+            .invites
+            .get_mut(&code)
+            .filter(|invite| invite.deadline > now && invite.knock.is_none())
+            .ok_or_else(|| Error::Other("Invitation is invalid, expired or already used".into()))?;
+        let knock = Knock {
+            id: random_code()?,
+            endpoint,
+            name: name.to_owned(),
+            expires_at: invite.expires_at,
+        };
+        let (send, receive) = oneshot::channel();
+        invite.knock = Some((knock.clone(), send));
+        Ok((knock, receive))
+    })
+}
+
+fn random_code() -> Result<String> {
+    let mut bytes = [0; 32];
+    getrandom::fill(&mut bytes).map_err(|error| Error::Other(error.to_string()))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    #[gpui::test]
+    fn a_failed_device_save_keeps_the_authority_unchanged(cx: &mut TestAppContext) {
+        let _host = crate::boot(cx);
+        let path = cx.read(|cx| crate::core(cx).data_dir.join(FILE));
+        let foreground = cx.foreground_executor();
+        let run = |command| foreground.block_test(cx.update(|cx| local(cx, command)));
+        run(Command::List).unwrap();
+        fs::create_dir_all(&path).unwrap();
+        assert!(run(Command::SetEnabled(true)).is_err());
+        assert_eq!(cx.read(|cx| access(cx, "unknown")), Err(Access::Off));
+        assert_eq!(cx.read(|cx| snapshot(cx).unwrap().revision), 0);
+
+        fs::remove_dir(&path).unwrap();
+        run(Command::SetEnabled(true)).unwrap();
+        assert_eq!(cx.read(|cx| access(cx, "unknown")), Err(Access::Unknown));
+        let stored = Stored::load(&path).unwrap();
+        assert!(stored.enabled);
+        assert_eq!(stored.revision, 1);
+    }
+}

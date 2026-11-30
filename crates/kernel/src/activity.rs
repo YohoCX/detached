@@ -143,6 +143,12 @@ impl Activity {
         cx.notify();
     }
 
+    pub(crate) fn clear_host_ops(&mut self, scope: &ScopeId, cx: &mut Context<Self>) {
+        if self.host_ops.remove(scope).is_some() {
+            cx.notify();
+        }
+    }
+
     pub(crate) fn ops_in(&self, scope: &ScopeId) -> impl Iterator<Item = &Op> {
         self.ops
             .iter()

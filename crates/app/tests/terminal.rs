@@ -444,7 +444,7 @@ fn reattaching_restores_the_host_screen_without_replaying_clipboard_or_input(cx:
         cx.spawn(async move |cx| {
             while let Some((pipe, abort)) = incoming.next().await {
                 cx.spawn(async move |cx| {
-                    let serve = cx.update(|cx| calls::serve(cx, pipe));
+                    let serve = cx.update(|cx| calls::serve_local(cx, pipe));
                     let _ = Abortable::new(serve, abort).await;
                 })
                 .detach();

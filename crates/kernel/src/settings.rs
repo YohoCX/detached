@@ -73,6 +73,18 @@ impl Settings {
         Self::project_snapshot(cx, machine, Some((boot, opening)), revision, value);
     }
 
+    pub(crate) fn clear_remote(cx: &mut App, machine: &Machine) {
+        if let Machine::Host(host) = machine
+            && let Some(entity) = cx.default_global::<HostSettings>().0.remove(host)
+        {
+            entity.update(cx, |settings, cx| {
+                settings.value = Default::default();
+                settings.revision = None;
+                cx.notify();
+            });
+        }
+    }
+
     fn project_snapshot(
         cx: &mut App,
         machine: &Machine,

@@ -20,14 +20,16 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
   truncation flag. Calls `on_batch` on the client's app context.
 - `Pipe` — bounded send and receive channels of complete byte frames.
 - `Pipe::pair()` — creates two connected ends.
-- `serve(cx, pipe)` — serves a named request, workspace subscription or PTY attachment on the owning kernel.
+- `serve(cx, pipe, endpoint)` — serves one request from an endpoint authenticated by the transport.
+- `serve_local(cx, pipe)` — serves a trusted, in-process pipe.
 - `Scope::open_pty`, `attach_pty` and `close_pty` open, subscribe to and stop a [hosted terminal](pty.md).
 - `WriteOutcome<T>` — confirmed result, refusal, or unknown outcome after a lost acknowledgment.
 
 ## Flow
 
 1. A remote query opens a pipe and sends its request ID, workspace, version and call arguments.
-   A route from `Remote::scope()` includes the current subscription ticket.
+   A route from `Remote::scope()` includes the current subscription ticket. The host requires
+   a live ticket from the same endpoint and workspace for network calls and PTY attachments.
 2. The serving kernel allocates its own core operation ID and dispatches the call on a blocking
    worker. The machine selects the client's route and the workspace travels with the request.
    Status, working line counts and log use the supplied repository path.
