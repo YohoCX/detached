@@ -571,8 +571,9 @@ impl Shell {
                 };
                 dock::set_chat_visibility(visible, cx);
             }),
+            // Deferred: dock calls back into the shell, which is mid-update here.
             cx.observe_in(&workspace, window, |_, _, window, cx| {
-                dock::ensure_overview(window, cx);
+                window.defer(cx, dock::ensure_overview);
                 cx.notify();
             }),
             cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
@@ -596,15 +597,16 @@ impl Shell {
                         cx.notify();
                     } else {
                         this.view = ShellView::Session;
-                        dock::open_doc(doc, *keep, window, cx);
+                        let keep = *keep;
+                        window.defer(cx, move |w, cx| dock::open_doc(doc, keep, w, cx));
                     }
                 } else if matches!(e, Event::SessionChanged) {
                     this.view = ShellView::Session;
                     this.chat_only = None;
-                    dock::restore(window, cx);
+                    window.defer(cx, dock::restore);
                 } else if matches!(e, Event::Switched) {
                     this.chat_only = None;
-                    dock::restore(window, cx);
+                    window.defer(cx, dock::restore);
                 }
             }),
             cx.observe_window_bounds(window, |_, window, _| window.refresh()),
