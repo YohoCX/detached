@@ -191,6 +191,15 @@ pub(crate) fn show_owned(owner: Option<(String, String)>, doc: Doc, cx: &mut App
     });
 }
 
+pub(crate) fn foreground_worker(worker: Entity<kernel::session::Session>, cx: &mut App) {
+    let run = worker.read(cx);
+    let repo = run.spec.repo.clone();
+    let owner = run.who.workset.clone();
+    let n = fresh(&repo, cx);
+    session(&repo, n, cx).update(cx, |chat, cx| chat.attach_worker(worker, cx));
+    show_owned(owner, Doc::Chat { repo, n }, cx);
+}
+
 fn can_open_here(repo: &str, cx: &mut App) -> bool {
     let w = Workspace::get(cx);
     if let Some((ws, id)) = sessions::chat_owner(kernel::core(cx), repo) {

@@ -37,6 +37,7 @@ pub enum Act {
     Watch(WatchAct),
     Council(CouncilAct),
     Assemble(AssembleAct),
+    Work(WorkAct),
 }
 
 impl Act {
@@ -56,6 +57,7 @@ impl Act {
             Act::Watch(_) => "watch",
             Act::Council(_) => "council",
             Act::Assemble(_) => "assemble",
+            Act::Work(_) => "work",
         }
     }
 }
@@ -238,6 +240,13 @@ pub struct ProcAct {
 #[serde(deny_unknown_fields)]
 pub struct GateAct {
     pub repo: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkAct {
+    pub repo: String,
+    pub brief: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -456,14 +465,40 @@ fn tools(mission: bool) -> Value {
         &["query"],
     );
     let gate = object(json!({"repo": s("The scoped checkout's absolute path")}), &["repo"]);
-    let act = object(
-        json!({"action": one_of(&["report_finding", "report_verdict", "report_group",
-                "report_outcome", "report_synthesis", "report_idea", "report_rank", "done", "proc",
-                "gate", "send", "watch", "council", "assemble"]),
-            "args": {"anyOf": [finding, verdict, group, outcome, synthesis, idea, rank, done, proc,
-                gate, send, watch, council, assemble],
-                "description": "The action's arguments"}}),
-        &["action", "args"],
+    let mut actions = vec![
+        "report_finding",
+        "report_verdict",
+        "report_group",
+        "report_outcome",
+        "report_synthesis",
+        "report_idea",
+        "report_rank",
+        "done",
+        "proc",
+        "gate",
+        "send",
+        "watch",
+        "council",
+        "assemble",
+    ];
+    let mut args = vec![
+        finding, verdict, group, outcome, synthesis, idea, rank, done, proc, gate, send, watch,
+        council, assemble,
+    ];
+    let mut act_description = String::from(
+        "Reports to Detached: a finding, a verdict on a finding, a group of duplicate findings \
+         or ideas, a triage's outcome, a dialectic's synthesis, an idea, an idea's rank, or `done` \
+         at the end of the work, which every turn of a council ends with; `proc` starts, stops or \
+         restarts a defined process where its definition lets agents; `gate` runs a trusted \
+         checkout's agent-enabled `check` process and waits for its exit result and failure summary. \
+         Use the returned `logQuery` in `detached_read` for its log. `send` messages a session of \
+         this one's group; `watch` puts one message into this session's inbox when a process is \
+         ready or a pipeline ends; `council` starts a Council, several agents that review a branch, \
+         MR, issue or document or argue a question, as the person's setting allows: it may ask them \
+         first, and the answer is the run's id, whose results `councils` in `detached_read` gives. \
+         A Council's own participants cannot. `assemble` adds repositories in managed worktrees \
+         to this chat's named session after the user confirms. Call it with `repos: []` to list \
+         its workspace's repositories.",
     );
     let mut read_description = String::from(
         "Reads Detached's data: its repos, their status, merge requests, skills, docs and defined \
@@ -473,6 +508,17 @@ fn tools(mission: bool) -> Value {
          without fragments, variables, directives or introspection; at most 8 deep and 256 KB of result.",
     );
     if mission {
+        actions.push("work");
+        args.push(object(
+            json!({"repo": s("The session worktree's absolute path"),
+                "brief": s("Goal, allowed changes, expected result and check")}),
+            &["repo", "brief"],
+        ));
+        act_description.push_str(
+            " `work` launches a worker in a trusted worktree of this session under the Council \
+             launch policy. It returns the worker's conversation id on dispatch. Read its final \
+             report through `detached_read`'s `inbox`.",
+        );
         read_description.push_str(
             " As the mission conductor, ask the owner for the goal, limits, what done looks like, \
              and how to check it. Before proposing a way of working, read its playbook, \
@@ -483,21 +529,13 @@ fn tools(mission: bool) -> Value {
              change the owner asks you to make directly.",
         );
     }
+    let act = object(
+        json!({"action": one_of(&actions), "args": {"anyOf": args, "description": "The action's arguments"}}),
+        &["action", "args"],
+    );
     json!({"tools": [
         {"name": READ, "inputSchema": read, "description": read_description},
-        {"name": ACT, "inputSchema": act, "description": "Reports to Detached: a finding, a \
-            verdict on a finding, a group of duplicate findings or ideas, a triage's outcome, a \
-            dialectic's synthesis, an idea, an idea's rank, or `done` at the end of the work, which \
-            every turn of a council ends with; `proc` starts, stops or restarts a defined process where its definition \
-            lets agents; `gate` runs a trusted checkout's agent-enabled `check` process and waits \
-            for its exit result and failure summary. Use the returned `logQuery` in `detached_read` \
-            for its log. `send` messages a session of this one's group; `watch` puts one message \
-            into this session's inbox when a process is ready or a pipeline ends; `council` starts a \
-            Council, several agents that review a branch, MR, issue or document or argue a question, as \
-            the person's setting allows: it may ask them first, and the answer is the run's id, \
-            whose results `councils` in `detached_read` gives. A Council's own participants cannot. \
-            `assemble` adds repositories in managed worktrees to this chat's named session after \
-            the user confirms. Call it with `repos: []` to list its workspace's repositories."},
+        {"name": ACT, "inputSchema": act, "description": act_description},
     ]})
 }
 
@@ -562,6 +600,34 @@ mod tests {
         let args = json!({"action": "gate", "args": {"repo": "/api"}});
         assert_eq!(call(&tools, ACT, args)["content"][0]["text"], "/api");
         let extra = json!({"action": "gate", "args": {"repo": "/api", "command": "echo replaced"}});
+        assert_eq!(call(&tools, ACT, extra)["isError"], true);
+    }
+
+    #[test]
+    fn work_is_advertised_to_conductors_and_requires_a_checkout_and_brief() {
+        let server = |mission| {
+            server_with_mission(mission, |call| match call {
+                Call::Act(act @ Act::Work(_)) => Ok(json!(act)),
+                _ => Err("Expected work".into()),
+            })
+        };
+        for mission in [false, true] {
+            let listed = server(mission)(json!({"id": 1, "method": "tools/list"}));
+            let properties = &listed["result"]["tools"][1]["inputSchema"]["properties"];
+            let actions = properties["action"]["enum"].as_array().unwrap();
+            assert_eq!(actions.contains(&json!("work")), mission);
+        }
+        let tools = server(true);
+        let args = json!({"action": "work", "args": {"repo": "/checkout", "brief": "Change it\nCheck it"}});
+        let answer = call(&tools, ACT, args.clone());
+        assert_eq!(answer["isError"], false);
+        let got: Value =
+            serde_json::from_str(answer["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(got, args);
+        let missing = json!({"action": "work", "args": {"repo": "/checkout"}});
+        assert_eq!(call(&tools, ACT, missing)["isError"], true);
+        let extra = json!({"action": "work", "args": {"repo": "/checkout", "brief": "Check it",
+            "mode": "full"}});
         assert_eq!(call(&tools, ACT, extra)["isError"], true);
     }
 

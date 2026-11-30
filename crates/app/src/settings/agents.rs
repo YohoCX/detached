@@ -319,11 +319,8 @@ impl Render for Page {
             (CouncilStart::Never, "Never"),
         ];
         let council = item(
-            "Agents start a Council",
-            Some(
-                "A chat's agent asks Detached to start a Council; trust rules stay as they are"
-                    .into(),
-            ),
+            "Agents start Councils and workers",
+            Some("Choose whether Detached asks before an agent launches work".into()),
             cx,
         )
         .child(ui::segmented(

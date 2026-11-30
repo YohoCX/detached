@@ -237,6 +237,26 @@ pub fn chat_repos(core: &AppState, workspace: &str, session: &str) -> Result<Vec
         .collect())
 }
 
+pub fn worker_checkout(
+    core: &AppState,
+    workspace: &str,
+    session: &str,
+    repo: &str,
+) -> Result<RepoInfo> {
+    let checkout = chat_repos(core, workspace, session)?
+        .into_iter()
+        .find(|r| r.path == repo)
+        .ok_or_else(|| Error::Other(format!("{repo} is not a usable worktree of this session.")))?;
+    let trust = crate::council::marks::checkout(core, Path::new(repo))?;
+    if !trust.trusted {
+        return Err(Error::Other(format!(
+            "A worker needs a trusted checkout: {repo} is {}.",
+            trust.why
+        )));
+    }
+    Ok(checkout)
+}
+
 pub fn prepare_chat(core: &AppState, cwd: &str) -> Result<()> {
     let (workspace, session) = chat_owner(core, cwd)
         .ok_or_else(|| Error::Other("Invalid session chat folder".into()))?;

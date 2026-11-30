@@ -60,6 +60,32 @@ fn a_chat_folder_stays_with_its_session_and_is_kept_on_reopen() {
 }
 
 #[test]
+fn work_requires_an_active_member_with_a_trusted_branch() {
+    use crate::council::marks;
+
+    let (sb, ws, _, path) = setup();
+    let set = adopt(&sb.state, &ws, "Renewal", &[path]).unwrap();
+    let member = &set.members[0];
+    let check = |repo| worker_checkout(&sb.state, &ws, &set.id, repo);
+    assert!(
+        check(&member.path)
+            .unwrap_err()
+            .to_string()
+            .contains("trusted checkout")
+    );
+    marks::mark_repo(&sb.state, &member.repo).unwrap();
+    assert_eq!(check(&member.path).unwrap().path, member.path);
+    assert!(
+        check(&member.repo)
+            .unwrap_err()
+            .to_string()
+            .contains("worktree of this session")
+    );
+    archive(&sb.state, &ws, &set.id).unwrap();
+    assert!(check(&member.path).is_err());
+}
+
+#[test]
 fn adopts_without_touching_the_checkout_and_renames_by_id() {
     let (sb, ws, repo, path) = setup();
     let before = sb.git(&repo, &["worktree", "list", "--porcelain"]);

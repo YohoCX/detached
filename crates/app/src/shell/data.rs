@@ -84,7 +84,7 @@ pub(crate) fn ready_count(cx: &App) -> usize {
             let active = s.state == RunState::Running
                 || !s.tasks.is_empty()
                 || waiting.has_ask(session.entity_id());
-            active.then_some(s.spec.cwd.as_str())
+            active.then_some(s.spec.repo.as_str())
         })
         .collect();
     w.sessions()

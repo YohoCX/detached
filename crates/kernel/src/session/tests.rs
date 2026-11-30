@@ -531,6 +531,114 @@ fn a_named_chat_keeps_its_workspace_and_stop_clears_its_assembly_ask(cx: &mut Te
 }
 
 #[gpui::test]
+fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut TestAppContext) {
+    use detached_core::adapters::CouncilStart;
+    use detached_core::council::marks;
+    use detached_core::git::runner::{Kind as Git, out};
+    use detached_core::inbox::Store;
+
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let ws = cx.update(|cx| Workspace::get(cx).id().unwrap().to_string());
+    let checkout = f.dir.path().join("worker-tree");
+    out(
+        &f.core.env(),
+        Path::new(&f.repo),
+        &["worktree", "add", "-b", "worker-tree", checkout.to_str().unwrap()],
+        Git::Write,
+    )
+    .unwrap();
+    let set = sessions::adopt(
+        &f.core,
+        &ws,
+        "Work",
+        &[checkout.to_str().unwrap().into()],
+    )
+    .unwrap();
+    let member = &set.members[0];
+    marks::mark_repo(&f.core, &member.repo).unwrap();
+    let root = sessions::chat_root(&f.core, &ws, &set.id).unwrap().join("chat");
+    let spec = Spec::new(f.provider, root.to_str().unwrap(), Kind::Chat);
+    let chat = cx.update(|cx| Session::open_in_workset(spec, None, vec![], (ws, set.id.clone()), cx));
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    cx.update(|cx| inbox::join(cx, &conductor, Some("Team".into())));
+    let set_policy = |cx: &mut TestAppContext, policy| {
+        let set = cx.update(|cx| crate::agents::set_council(cx, policy));
+        assert!(cx.foreground_executor().block_test(set));
+        wait_until(cx, |cx| {
+            Settings::get(cx)
+                .block::<Config>(BLOCK)
+                .unwrap()
+                .council == policy
+        });
+    };
+    let dispatch = |brief| {
+        let act = json!({"action": "work", "args": {"repo": member.path, "brief": brief}});
+        format!("act {}", act.to_string().replace(';', r"\u003b"))
+    };
+    let prompt = dispatch("fake: bash echo worker; write result.txt updated; say Worker finished.");
+    set_policy(cx, CouncilStart::Never);
+    assert!(turn(&chat, &prompt, cx).contains("does not let agents start workers"));
+    assert!(!checkout.join("result.txt").exists());
+
+    set_policy(cx, CouncilStart::Free);
+    let result: Value = serde_json::from_str(&turn(&chat, &prompt, cx)).unwrap();
+    let id = result["worker"].as_str().unwrap();
+    assert_ne!(id, conductor);
+    assert_eq!(result["repo"], member.path);
+    wait_until(cx, |cx| {
+        all(cx).any(|s| {
+            s.read(cx).id.as_deref() == Some(id)
+                && waiting::Waiting::get(cx).has_ask(s.entity_id())
+        })
+    });
+    let worker = cx.update(|cx| all(cx).find(|s| s.read(cx).id.as_deref() == Some(id)).unwrap());
+    let store = Store::open(&f.core).unwrap();
+    let saved = store.load().unwrap();
+    assert_eq!(saved.groups[0].name, "Team");
+    assert_eq!(saved.groups[0].members, [conductor.as_str(), id]);
+    assert!(!checkout.join("result.txt").exists());
+    cx.update(|cx| inbox::join(cx, &conductor, Some("Review".into())));
+    wait_until(cx, |cx| {
+        inbox::Messages::get(cx)
+            .group(&conductor)
+            .is_some_and(|g| g.name == "Review")
+    });
+    worker.update(cx, |s, cx| {
+        assert_eq!(s.repos(cx), [member.path.clone()]);
+        let ask = s.replies.keys().next().unwrap().clone();
+        s.answer(&ask, Answer::Once, cx).unwrap();
+    });
+    wait_until(cx, |cx| worker.read(cx).state == State::Ended(End::Closed));
+    let saved = store.load().unwrap();
+    let reports = &saved.inboxes[&conductor].messages;
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].from, id);
+    assert!(reports[0].report && reports[0].text.ends_with("Worker finished."));
+    assert_eq!(std::fs::read_to_string(checkout.join("result.txt")).unwrap(), "updated");
+    assert!(!Path::new(&f.repo).join("result.txt").exists());
+    worker.read_with(cx, |s, _| {
+        assert!(s.last_run().is_some());
+        assert!(s.items.iter().any(|i| matches!(i, Item::Changes { repo, .. } if *repo == member.path)));
+    });
+
+    let result: Value =
+        serde_json::from_str(&turn(&chat, &dispatch("fake: wait never"), cx)).unwrap();
+    let stopped = result["worker"].as_str().unwrap();
+    wait_until(cx, |cx| {
+        all(cx).any(|s| s.read(cx).id.as_deref() == Some(stopped) && s.read(cx).turn_at().is_some())
+    });
+    cx.update(|cx| inbox::stop(cx, &chat));
+    wait_until(cx, |cx| {
+        inbox::Messages::get(cx)
+            .inbox(&conductor)
+            .iter()
+            .any(|m| m.from == stopped && m.report && m.text.contains("stopped"))
+    });
+}
+
+#[gpui::test]
 fn a_chat_checks_its_checkout_and_reads_the_full_log(cx: &mut TestAppContext) {
     use detached_core::council::marks;
     use detached_core::processes::{self, Agents, Definition};

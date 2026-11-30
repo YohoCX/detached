@@ -7,11 +7,10 @@ covers:
 # kernel::host
 
 ## Purpose
-The host tools' identity, `detached_read` query execution, session assembly and checks through
+The host tools' identity, `detached_read` query execution, session assembly, workers and checks through
 `detached_act`. A query is checked against the SDL in
 `crates/kernel/src/host/schema.graphql` and run over a snapshot of the kernel's state on the pool.
-Callers: a session's host tools (`crates/kernel/src/session.rs:264`) and the owner socket that
-answers `detached-cli q` (`crates/app/src/main.rs:60`). The MCP wrapping is `core::host`.
+The session's host tools and `detached-cli q` use this execution path. `core::host` wraps it for MCP.
 
 ## Public API
 - `Identity { subject, can, council, session, workset, repos }` — the caller's subject,
@@ -36,6 +35,7 @@ answers `detached-cli q` (`crates/app/src/main.rs:60`). The MCP wrapping is `cor
   repo names and main checkout paths.
 - `gate` takes a checkout path in the chat's scope and returns `passed`, `exitCode`, `summary`,
   `logPath` and `logQuery` once the check exits (`crates/kernel/src/session.rs:335`).
+- `work` dispatches a mission worker. See [worker dispatch](session/work.md).
 
 ## Flow
 1. `query` builds a `Snap` on the main thread with an empty `Held`: repos, current repo,

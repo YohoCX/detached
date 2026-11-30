@@ -41,6 +41,8 @@ use crate::resource::{self, Policy, Resource};
 use crate::waiting;
 use crate::workspace::Workspace;
 
+pub mod work;
+
 /// The mode that `set` takes back after a model without it.
 pub const AUTO: &str = Mode::Auto.as_str();
 
@@ -181,6 +183,7 @@ pub struct Session {
     /// Whom its host tools answer as.
     pub who: Identity,
     pub seat: Option<Seat>,
+    worker: bool,
     /// Input and output tokens of its turns.
     pub tokens: u64,
     /// How the last turn failed, if it did.
@@ -423,6 +426,7 @@ fn host_tools(
             Call::Act(Act::Assemble(act)) => {
                 let (ws, id) = who
                     .workset
+                    .filter(|_| who.can.contains(&"assemble"))
                     .ok_or("Only a named session's chat can assemble it.")?;
                 Box::new(move |cx| {
                     let Some(me) = me.upgrade() else {
@@ -430,6 +434,17 @@ fn host_tools(
                         return;
                     };
                     let done = crate::workset::assembly::start(cx, me, ws, id, act);
+                    cx.spawn(async move |_| _ = said.send(done.await)).detach();
+                })
+            }
+            Call::Act(Act::Work(act)) => {
+                who.may(&Act::Work(act.clone()))?;
+                Box::new(move |cx| {
+                    let Some(me) = me.upgrade() else {
+                        _ = said.send(Err("The session is gone.".into()));
+                        return;
+                    };
+                    let done = work::start(cx, me, act);
                     cx.spawn(async move |_| _ = said.send(done.await)).detach();
                 })
             }
@@ -576,6 +591,11 @@ struct Access {
     repos: Option<Vec<RepoInfo>>,
 }
 
+struct Room {
+    owner: (String, String),
+    worker: bool,
+}
+
 impl Session {
     /// Starts a session, or resumes the past session `past`, with its kind's host tools.
     pub fn open(spec: Spec, past: Option<String>, cx: &mut App) -> Entity<Session> {
@@ -588,7 +608,7 @@ impl Session {
         repos: Vec<RepoInfo>,
         cx: &mut App,
     ) -> Entity<Session> {
-        Self::open_with(spec, past, None, Some(repos), None, cx)
+        Self::open_with(spec, past, None, Some(repos), None, false, cx)
     }
 
     pub fn open_in_workset(
@@ -603,7 +623,7 @@ impl Session {
         spec.session_chat = workset.as_ref().is_some_and(|(ws, id)| {
             sessions::chat_owner(crate::core(cx), &spec.repo) == Some((ws.as_str(), id.as_str()))
         });
-        Self::open_with(spec, past, None, Some(repos), workset, cx)
+        Self::open_with(spec, past, None, Some(repos), workset, false, cx)
     }
 
     /// `open` for a council participant in its seat.
@@ -613,7 +633,7 @@ impl Session {
         seat: Option<Seat>,
         cx: &mut App,
     ) -> Entity<Session> {
-        Self::open_with(spec, past, seat, None, None, cx)
+        Self::open_with(spec, past, seat, None, None, false, cx)
     }
 
     /// Stays closed and notifies when its transcript or read error is ready.
@@ -686,12 +706,22 @@ impl Session {
         seat: Option<Seat>,
         repos: Option<Vec<RepoInfo>>,
         workset: Option<(String, String)>,
+        worker: bool,
         cx: &mut App,
     ) -> Entity<Session> {
         let s = cx.new(|cx| {
             let mut who = seat
                 .as_ref()
                 .map_or_else(|| Identity::of(spec.kind, &spec.repo), |s| s.who.clone());
+            if worker {
+                who = Identity::fix();
+            } else if workset.is_some() {
+                who.can = if spec.session_chat {
+                    &["proc", "gate", "send", "watch", "council", "assemble", "work"]
+                } else {
+                    &["proc", "gate", "send", "watch", "council", "assemble"]
+                };
+            }
             let workspace = Workspace::global(cx);
             let core = spec.session_chat.then(|| crate::core(cx).clone());
             let repos = if core.is_some() {
@@ -713,6 +743,7 @@ impl Session {
             let tx = cx.global::<Sessions>().tx.clone();
             spec.tools = Some(host_tools(who.clone(), cx.weak_entity(), tx, core));
             let mut s = Self::new(spec, past, who, seat);
+            s.worker = worker;
             s._held = Some(held);
             s.start(cx);
             s
@@ -732,6 +763,7 @@ impl Session {
             spec,
             who,
             seat,
+            worker: false,
             tokens: 0,
             failure: None,
             state: State::Starting,
@@ -898,8 +930,15 @@ impl Session {
         });
     }
 
-    fn room(&self) -> Option<(String, String)> {
-        self.who.workset.clone().filter(|_| self.spec.session_chat)
+    fn room(&self) -> Option<Room> {
+        self.who
+            .workset
+            .clone()
+            .filter(|_| self.spec.session_chat || self.worker)
+            .map(|owner| Room {
+                owner,
+                worker: self.worker,
+            })
     }
 
     fn accept(&self) -> Option<String> {
@@ -1048,6 +1087,9 @@ impl Session {
 
     /// `prompt` with attachments.
     pub fn prompt_parts(&mut self, prompt: Prompt, cx: &mut Context<Self>) {
+        if self.worker {
+            return;
+        }
         if matches!(self.state, State::Starting | State::Running) {
             self.queue.push_back(prompt);
             return cx.notify();
@@ -1067,8 +1109,15 @@ impl Session {
         self.begin(prompt, cx);
     }
 
+    pub fn is_worker(&self) -> bool {
+        self.worker
+    }
+
     /// New messages: an idle session takes a woken turn in the asking mode, a busy one once idle.
     pub(crate) fn wake(&mut self, why: Wake, cx: &mut Context<Self>) {
+        if self.worker {
+            return;
+        }
         if self.state == State::Ended(End::Hibernated) {
             self.wake_due = self.wake_due.max(Some(why));
             return cx.notify();
@@ -1199,12 +1248,13 @@ impl Session {
         let end = match (ready, self.ending.take()) {
             (None, _) => Some(End::Trust),
             (Some(_), Some(end)) => Some(end),
+            (Some(_), None) if self.worker && self.cancelled => Some(End::Closed),
             (Some(_), None) if self.woken && self.cancelled => {
                 return self.wake_cancelled(cx);
             }
             (Some(trees), None) => return self.prompted(trees, prompt, cx),
         };
-        if !self.woken {
+        if !self.woken && !self.worker {
             self.retract(&prompt);
             (self.unsent, self.kept) = (Some(prompt.text), prompt.parts);
         }
@@ -2103,10 +2153,13 @@ fn access(
     core: &AppState,
     spec: &Spec,
     accept: Option<&str>,
-    room: Option<&(String, String)>,
+    room: Option<&Room>,
 ) -> Result<Access> {
     let mut access = Access::default();
     let env = core.env();
+    if let Some(Room { owner: (ws, id), worker: true }) = room {
+        sessions::worker_checkout(core, ws, id, &spec.repo)?;
+    }
     if let Some(accept) = accept {
         let project = trust::project(&env, Path::new(&spec.repo))?;
         if let Some(why) = project.refuses(spec.provider.trust) {
@@ -2118,7 +2171,7 @@ fn access(
         access.trusted = trust::trusted(&core.config_dir, accept, &project);
         access.trees.push((spec.repo.clone(), project.fingerprint));
     }
-    if let Some((ws, id)) = room {
+    if let Some(Room { owner: (ws, id), worker: false }) = room {
         let repos = sessions::chat_repos(core, ws, id)?;
         for repo in &repos {
             if let Ok(project) = trust::project(&env, Path::new(&repo.path)) {
@@ -2142,7 +2195,7 @@ fn start(
     past: Option<&str>,
     events: Events,
     accept: Option<String>,
-    room: Option<(String, String)>,
+    room: Option<Room>,
 ) -> Result<Started> {
     if spec.session_chat {
         sessions::prepare_chat(core, &spec.repo)?;

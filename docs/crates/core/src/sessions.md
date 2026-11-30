@@ -40,6 +40,8 @@ manifests through the kernel and calls core to adopt, provision, archive, and re
 - `begin_add(core, ws, id, request)` records a pending member in an open session.
 - `preview_assembly` previews a mission's worktrees. `assemble` revalidates the approved plan
   under the sessions lock, records pending members and provisions them.
+- `worker_checkout(core, ws, id, repo)` gets the specified usable worktree of a live session
+  if its checked-out branch satisfies the Council trust marks (`crates/core/src/sessions/provision.rs:240`).
 - `add_existing(core, ws, id, worktree)` adopts a linked worktree into an open session.
 - `discard_draft(core, ws, id)` removes a draft if it still owns no worktrees.
 - `provision(core, job, override_branch)` creates, recreates, or finishes one member's checkout.
@@ -79,7 +81,7 @@ same manifest. Recording the first member ends the tab-only stage.
 ## Tests
 
 Core tests in `crates/core/src/sessions/tests.rs` cover empty mission creation, moved refs,
-overrides, assembly retries and recreation from older manifests. The kernel test in
+overrides, assembly retries, recreation from older manifests and worker checkout eligibility.
 `crates/kernel/src/workspace.rs` checks that an empty mission stays selected across a rescan.
 `crates/kernel/src/workset.rs` checks a held comparison through recipe acceptance and worktree
 updates. The headless UI tests in `crates/app/tests/session_status.rs` check the Overview counts

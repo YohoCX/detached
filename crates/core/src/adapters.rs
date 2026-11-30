@@ -49,7 +49,7 @@ pub struct Config {
     pub codex: bool,
     pub codex_acp: bool,
     pub antigravity: bool,
-    /// Whether a chat's agent may start a Council.
+    /// Whether a chat's agent may start a Council or worker.
     pub council: CouncilStart,
     #[serde(flatten)]
     pub other: BTreeMap<String, serde_json::Value>,

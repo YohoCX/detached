@@ -1788,6 +1788,7 @@ impl ChatView {
                 let text = match act {
                     Act::Proc(p) => format!("{:?} the process {} in {}", p.op, p.name, p.repo),
                     Act::Gate(g) => format!("Checked {}", g.repo),
+                    Act::Work(work) => format!("Started a worker in {}", work.repo),
                     Act::Send(m) => format!("To {}: {}", super::name_of(&m.to, cx), m.text),
                     Act::Watch(w) => match &w.process {
                         Some(p) => format!("Watching the process {p} in {}", w.repo),
@@ -1916,6 +1917,7 @@ impl ChatView {
         let asking = questions.is_empty();
         let council = tool.kind.as_deref() == Some(launch::KIND);
         let assembly = tool.kind.as_deref() == Some(kernel::workset::assembly::KIND);
+        let work = tool.kind.as_deref() == Some(kernel::session::work::KIND);
         let blocked = tool.input.as_ref().and_then(|i| i["blocked"].as_bool()) == Some(true);
         let state = match (council, assembly, answer) {
             (true, _, Answer::Once) => "started",
@@ -1928,6 +1930,7 @@ impl ChatView {
         let title = match (council, assembly, asking) {
             (true, _, _) => format!("{name} asks to start a Council"),
             (_, true, _) => format!("{name} asks to assemble this session"),
+            _ if work => format!("{name} asks to start a worker"),
             (_, _, true) => format!("{name} asks to use {}", kind(tool)),
             _ => format!("{name} asks"),
         };
@@ -2136,6 +2139,9 @@ impl ChatView {
         let buttons = open.then(|| {
             let b = div().flex().gap(space::MD);
             match asking {
+                true if work => b
+                    .child(button("chat.work.start", "Start worker", true, Answer::Once))
+                    .child(button("chat.work.decline", "Decline", false, Answer::Rejected)),
                 true if assembly => b
                     .child(button("chat.assemble", "Add worktrees", true, Answer::Once))
                     .child(button(
@@ -2911,7 +2917,8 @@ pub(crate) fn ask_input(tool: &Tool) -> Option<(String, bool)> {
             .join("\n"),
         _ => serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string()),
     };
-    (!text.is_empty()).then_some((text, bash))
+    let full = bash || tool.kind.as_deref() == Some(kernel::session::work::KIND);
+    (!text.is_empty()).then_some((text, full))
 }
 
 fn format_field(k: &str, v: &Value) -> String {

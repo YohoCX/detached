@@ -5,7 +5,7 @@ Use one line per module doc, `- <doc> — <covered paths> — read when <trigger
 PLAN-AGENT-HOST §12 defines the layout.
 
 - docs/crates/acp/src/history.md — crates/acp/src/history.rs — read when changing the parser for Antigravity's transcript files.
-- docs/crates/app/src/chat.md — crates/app/src/chat, crates/kernel/src/session.rs — read when changing new mission tabs, chat restart, hibernation or terminal handoff.
+- docs/crates/app/src/chat.md — crates/app/src/chat, crates/kernel/src/session.rs — read when changing mission tabs, worker approval cards, chat restart, hibernation or terminal handoff.
 - docs/crates/app/src/sessions/overview/changes/notes.md — crates/app/src/sessions/overview/changes, crates/app/src/files/diff.rs, crates/kernel/src/diff_notes.rs, crates/core/src/git/patch.rs — read when changing Diff Notes, their line anchors or sending a review to chat.
 - docs/crates/core/src/codex.md — crates/core/src/codex.rs, crates/core/src/codex — read when changing how direct Codex starts, switches settings, streams a turn, handles approvals or Stop, or finds and resumes a conversation.
 - docs/crates/core/src/crash.md — crates/core/src/crash.rs, crates/core/src/crash, crates/kernel/src/crash.rs — read when changing how crashes are recorded or reported on the next start.
@@ -23,4 +23,5 @@ PLAN-AGENT-HOST §12 defines the layout.
 - docs/crates/kernel/src/host.md — crates/kernel/src/host.rs, crates/kernel/src/host, crates/kernel/src/workset/assembly.rs — read when adding a GraphQL field, changing a session's scope, assembling a session, running a check through `detached_act`, or debugging a refused query.
 - docs/crates/kernel/src/inbox.md — crates/kernel/src/inbox.rs, crates/kernel/src/inbox, crates/app/src/sessions/overview/room.rs — read when changing messages between sessions, worker reports, groups, wake and its cap, a group's Stop or `watch`, or debugging a session woken too often, never, or in the wrong mode.
 - docs/crates/kernel/src/resource.md — crates/kernel/src/resource.rs — read when adding or changing a kernel Resource or Interest, or debugging a value that reloads too often or never (reload on status or head change, window activation, polling, stale data, Refresh button).
+- docs/crates/kernel/src/session/work.md — crates/kernel/src/session/work.rs — read when changing worker dispatch, its launch policy, checkout scope or final report.
 - docs/crates/kernel/src/waiting.md — crates/kernel/src/waiting.rs, crates/app/src/waiting.rs, crates/app/src/shell — read when changing Needs you, the Dock badge or waiting-first chat and session lists.

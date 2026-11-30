@@ -145,6 +145,10 @@ pub(crate) fn open(entry: &Entry, cx: &mut App) {
                 chat::foreground(repo, n, cx);
                 return;
             }
+            if let Some(worker) = session.upgrade().filter(|s| s.read(cx).is_worker()) {
+                chat::foreground_worker(worker, cx);
+                return;
+            }
             let Some(doc) = council_doc(id, cx) else {
                 return;
             };

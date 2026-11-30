@@ -4069,6 +4069,80 @@ fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut
 }
 
 #[gpui_kit::test]
+fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut TestAppContext) {
+    use detached_core::council::marks;
+
+    let cx = &mut open_seeded(cx, |sb| {
+        councils_per(CouncilStart::Ask)(sb);
+        marks::mark_repo(&sb.state, sb.repo("app").to_str().unwrap()).unwrap();
+    });
+    cx.press("secondary-n");
+    wait_until(cx, |cx| {
+        cx.workspace(|w, _| w.session_tab_only()) && cx.find("chat.composer").is_some()
+    });
+    let repo = cx.sb.repo("app").display().to_string();
+    let assemble = json!({"action": "assemble", "args": {"branch": "worker-test", "repos": [
+        {"repo": repo, "base": "HEAD"}
+    ]}});
+    say(cx, &format!("act {assemble}"));
+    let i = index_of(cx, "asks to assemble this session");
+    cx.click(("chat.assemble", i));
+    wait_until(cx, |cx| cx.find("doc.session-overview").is_some());
+    idle(cx);
+    let checkout = cx.workspace(|w, _| w.session_repos()[0].path.clone());
+    let conductor = cx.workspace(|w, _| w.shown().unwrap().clone());
+    let brief = "fake: question multi; say Worker report is ready\nConfirm the full brief is shown.";
+    let work = json!({"action": "work", "args": {"repo": checkout, "brief": brief}});
+    let prompt = format!("act {}", work.to_string().replace(';', r"\u003b"));
+    say(cx, &prompt);
+    let i = index_of(cx, "asks to start a worker");
+    let input = cx.find(("chat.ask.input", i)).unwrap();
+    let shown = input.label().unwrap();
+    assert!(shown.contains(&checkout) && shown.contains(brief));
+    cx.click(("chat.work.decline", i));
+    wait_for_item(cx, "Declined by the user.");
+    idle(cx);
+
+    say(cx, &prompt);
+    let i = index_of(cx, "waiting");
+    cx.click(("chat.work.start", i));
+    wait_for_item(cx, "Started a worker in");
+    idle(cx);
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            kernel::waiting::Waiting::get(cx).entries().any(|entry| {
+                entry.repo == checkout
+                    && matches!(entry.kind, kernel::waiting::Kind::Ask { question: true, .. })
+            })
+        })
+    });
+    cx.press("secondary-j");
+    cx.click("ask.sheet.allow");
+    wait_until(cx, |cx| {
+        cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Chat { repo, .. }) if *repo == checkout))
+    });
+    let i = index_of(cx, &format!("{} asks", CLAUDE.name));
+    cx.click(SharedString::from(format!("chat.option.{i}.0.1")));
+    cx.click(("chat.allow", i));
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            kernel::inbox::Messages::get(cx)
+                .saved
+                .inboxes
+                .values()
+                .any(|inbox| inbox.messages.iter().any(|m| m.report))
+        })
+    });
+    cx.workspace(|w, cx| w.show(conductor, cx));
+    say(cx, "query { inbox { text report } group }");
+    wait_until(cx, |cx| {
+        items(cx)
+            .iter()
+            .any(|text| text.contains(r#""report":true"#) && text.contains("Worker report is ready"))
+    });
+}
+
+#[gpui_kit::test]
 fn a_chat_shows_its_completed_check_and_failure_summary(cx: &mut TestAppContext) {
     use detached_core::council::marks;
     use detached_core::processes::{self, Agents, Definition, gate};

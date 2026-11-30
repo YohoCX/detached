@@ -280,6 +280,26 @@ pub fn new_group(cx: &mut App, id: &str) {
     move_to(cx, id, |saved| Some(fresh_name(saved)));
 }
 
+pub(super) fn join_worker(cx: &App, conductor: String, worker: String) -> Task<Result<()>> {
+    write(
+        cx,
+        move |saved| {
+            leave(saved, &worker);
+            if let Some(g) = saved.groups.iter_mut().find(|g| g.members.contains(&conductor)) {
+                g.members.push(worker);
+            } else {
+                let name = fresh_name(saved);
+                saved.groups.push(Group {
+                    name,
+                    members: vec![conductor, worker],
+                });
+            }
+            Ok(true)
+        },
+        None,
+    )
+}
+
 fn move_to(cx: &App, id: &str, name: impl FnOnce(&Saved) -> Option<String> + 'static) {
     let id = id.to_string();
     let done = write(
@@ -349,7 +369,7 @@ pub fn report(cx: &App, from: &str, to: &str, text: String) -> Task<Result<()>> 
     deliver(
         cx,
         to.into(),
-        true,
+        false,
         Message {
             id: format!("report:{from}"),
             from: from.into(),
@@ -502,7 +522,7 @@ pub fn stop(cx: &mut App, s: &Entity<Session>) {
     }
     for s in all {
         s.update(cx, |s, cx| {
-            if s.can_stop_tasks() {
+            if s.can_stop_tasks() && !s.is_worker() {
                 s.cancel(cx);
             } else {
                 if s.state == State::Starting {

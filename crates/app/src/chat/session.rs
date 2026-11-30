@@ -291,6 +291,14 @@ impl Chat {
         cx.notify();
     }
 
+    pub(super) fn attach_worker(&mut self, worker: Entity<Session>, cx: &mut Context<Self>) {
+        let run = worker.read(cx);
+        self.provider = run.spec.provider;
+        self.owner.clone_from(&run.who.workset);
+        self.checkouts = run.who.repos(cx).to_vec();
+        self.track(worker, cx);
+    }
+
     pub(super) fn live(&self, cx: &App) -> Option<Entity<Session>> {
         let s = self.current()?;
         (!matches!(s.read(cx).state, Run::Ended(_))).then(|| s.clone())
@@ -298,7 +306,7 @@ impl Chat {
 
     /// Sends `text` to the session, or to a new one that resumes the conversation.
     pub fn send(&mut self, prompt: impl Into<Prompt>, cx: &mut Context<Self>) -> bool {
-        if self.terminal {
+        if self.terminal || self.live(cx).is_some_and(|s| s.read(cx).is_worker()) {
             return false;
         }
         let prompt = prompt.into();

@@ -19,8 +19,9 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
 - `new_group(cx, id)` creates a group with the first available name and puts `id` in it.
 - `set_wake(cx, id, on)`.
 - `send(cx, from, &SendAct) -> Task<Result<String>>` saves a message for another member of the sender's group.
-- `report(cx, from, to, text) -> Task<Result<()>>` saves a worker's final report for its conductor in the same group.
-  The host calls this with the worker and conductor it assigned. Repeating the same report is idempotent.
+- `join_worker(cx, conductor, worker)` saves both IDs in the conductor's existing group or creates one.
+- `report(cx, from, to, text) -> Task<Result<()>>` saves a worker's final report for its assigned conductor.
+  It follows that assignment across group changes. Repeating the same report is idempotent.
 - `watch(cx, watcher, &WatchAct) -> Result<String>` — one message once a running process is ready
   (or exits or fails first), or once a pipeline ends.
 - `stop(cx, &session)` — cancels the running turns of the session's group and holds its wakes.
