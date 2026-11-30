@@ -20,7 +20,8 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
   truncation flag. Calls `on_batch` on the client's app context.
 - `Pipe` — bounded send and receive channels of complete byte frames.
 - `Pipe::pair()` — creates two connected ends.
-- `serve(cx, pipe)` — serves one named request or one workspace subscription on the owning kernel.
+- `serve(cx, pipe)` — serves a named request, workspace subscription or PTY attachment on the owning kernel.
+- `Scope::open_pty`, `attach_pty` and `close_pty` open, subscribe to and stop a [hosted terminal](pty.md).
 - `WriteOutcome<T>` — confirmed result, refusal, or unknown outcome after a lost acknowledgment.
 
 ## Flow

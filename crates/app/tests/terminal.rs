@@ -220,9 +220,15 @@ fn closing_a_shell_that_ignores_the_hangup_still_ends_its_session(cx: &mut TestA
     run(cx, "trap '' HUP");
     run(cx, ANSWER);
     wait_for_line(cx, "answer-42");
+    wait_until(cx, |cx| session(cx, |s| s.pty_id().is_some()));
+    let (id, cwd) = session(cx, |s| (s.pty_id().unwrap(), s.cwd.clone()));
+    cx.update(|_, cx| {
+        assert_eq!(kernel::pty::Ptys::get(cx).cwd(id.as_u64()), Some(cwd));
+    });
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "tab.close"));
     wait_until(cx, |cx| sessions(cx) == 0);
     wait_until(cx, |_| term.strong_count() == 0);
+    assert!(cx.update(|_, cx| kernel::pty::Ptys::get(cx).cwd(id.as_u64()).is_none()));
 }
 
 struct Cell {

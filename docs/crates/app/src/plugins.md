@@ -25,8 +25,9 @@ with the current session checkout as their command folder.
 2. Open a plugin tab from the rail or action palette. A table reads rows from its source and
    reloads after Refresh or after an action. A destructive action with a manifest confirmation
    shows the filled message and resolved argv first (`crates/app/src/plugins/tab.rs:196`).
-3. A TUI starts from the reviewed argv on its own PTY. Disabling the install or closing its
-   tab ends the session. A restored live tab starts the command again.
+3. A TUI starts from the reviewed argv on a [kernel-owned PTY](../../kernel/src/pty.md).
+   A local view holds a lease, so disabling the install or closing its tab ends the session.
+   A restored local tab starts the command again.
 4. With a workspace provider enabled, choose New chat in a worktree from the pane menu
    or the Chats menu. The form preselects the repository and opens a chat after setup succeeds
    (`crates/app/src/chat/list.rs:221`). Chat deletion can open the session cleanup sheet to

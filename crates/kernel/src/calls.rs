@@ -1,4 +1,5 @@
 use std::future::{Future, pending};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,6 +16,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::activity::Activity;
 use crate::blocking::{self, QueryId};
+use crate::pty::{self, Ptys};
 use crate::remote::{self, Connection, Gate, Ticket, Version, within};
 
 const BUFFER: usize = 4;
@@ -29,6 +31,8 @@ pub enum Call {
     WorkingLineCounts { repo: String },
     Log { repo: String, query: LogQuery },
     CancelOp { op: u64 },
+    OpenPty { cwd: PathBuf },
+    ClosePty { pty: pty::Id },
     #[cfg(test)]
     TestWrite,
 }
@@ -44,10 +48,31 @@ impl Call {
     fn is_write(&self) -> bool {
         match self {
             Self::Status { .. } | Self::WorkingLineCounts { .. } | Self::Log { .. } => false,
-            Self::CancelOp { .. } => true,
+            Self::CancelOp { .. } | Self::OpenPty { .. } | Self::ClosePty { .. } => true,
             #[cfg(test)]
             Self::TestWrite => true,
         }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct HostedPty {
+    pub id: pty::Id,
+    boot: String,
+}
+
+pub struct PtyLink {
+    pipe: Pipe,
+    connection: Connection,
+}
+
+impl PtyLink {
+    pub async fn send(&mut self, control: pty::Control) -> Result<()> {
+        until_disconnect(Some(&self.connection), self.pipe.send(&control)).await?
+    }
+
+    pub async fn recv(&mut self) -> Result<pty::Event> {
+        until_disconnect(Some(&self.connection), self.pipe.recv()).await?
     }
 }
 
@@ -283,12 +308,57 @@ impl Scope {
     }
 
     pub(crate) fn cancel_host_op(&self, cx: &App, boot: &str, op: u64) -> Task<WriteOutcome<()>> {
-        self.write(cx, boot, Call::CancelOp { op })
+        self.write(cx, Some(boot), Call::CancelOp { op }, written)
     }
 
-    fn write(&self, cx: &App, boot: &str, call: Call) -> Task<WriteOutcome<()>> {
+    pub fn open_pty(&self, cx: &App, cwd: PathBuf) -> Task<WriteOutcome<HostedPty>> {
+        self.write(cx, None, Call::OpenPty { cwd }, |reply, boot| match reply {
+            Reply::PtyOpened(id) => Some(HostedPty { id, boot }),
+            _ => None,
+        })
+    }
+
+    pub fn close_pty(&self, cx: &App, pty: &HostedPty) -> Task<WriteOutcome<()>> {
+        self.write(cx, Some(&pty.boot), Call::ClosePty { pty: pty.id }, written)
+    }
+
+    pub fn attach_pty(&self, cx: &App, pty: &HostedPty) -> Task<Result<PtyLink>> {
         let connection = match self.connection() {
-            Ok(Some(connection)) if connection.ticket.boot == boot => connection,
+            Ok(Some(connection)) if connection.ticket.boot == pty.boot => connection,
+            _ => return Task::ready(Err(offline())),
+        };
+        let scope = self.clone();
+        let request = Request::AttachPty {
+            workspace: self.id.workspace.clone(),
+            version: Version::current(),
+            ticket: connection.ticket.clone(),
+            pty: pty.id,
+        };
+        cx.spawn(async move |cx| {
+            let open = within(cx, OPEN_TIMEOUT, async {
+                let mut pipe = scope.open().await?;
+                pipe.send(&request).await?;
+                pipe.recv::<std::result::Result<(), String>>()
+                    .await?
+                    .map_err(Error::Other)?;
+                Ok(pipe)
+            });
+            let pipe = until_disconnect(Some(&connection), open).await??;
+            Ok(PtyLink { pipe, connection })
+        })
+    }
+
+    fn write<T: 'static>(
+        &self,
+        cx: &App,
+        boot: Option<&str>,
+        call: Call,
+        result: impl FnOnce(Reply, String) -> Option<T> + 'static,
+    ) -> Task<WriteOutcome<T>> {
+        let connection = match self.connection() {
+            Ok(Some(connection)) if boot.is_none_or(|boot| connection.ticket.boot == boot) => {
+                connection
+            }
             _ => return Task::ready(WriteOutcome::Refused(offline())),
         };
         let scope = self.clone();
@@ -305,13 +375,20 @@ impl Scope {
                 response(id, pipe.recv().await?)
             });
             match until_disconnect(Some(&connection), send).await {
-                Ok(Ok(Reply::Written)) => WriteOutcome::Confirmed(()),
                 Ok(Ok(Reply::Refused(message))) => WriteOutcome::Refused(Error::Other(message)),
                 Ok(Ok(Reply::Cancelled)) => WriteOutcome::Refused(Error::Cancelled),
+                Ok(Ok(reply)) => match result(reply, connection.ticket.boot) {
+                    Some(value) => WriteOutcome::Confirmed(value),
+                    None => WriteOutcome::Unknown,
+                },
                 _ => WriteOutcome::Unknown,
             }
         })
     }
+}
+
+fn written(reply: Reply, _: String) -> Option<()> {
+    matches!(reply, Reply::Written).then_some(())
 }
 
 fn request_id() -> u64 {
@@ -374,6 +451,12 @@ pub(crate) enum Request {
         workspace: String,
         version: Version,
     },
+    AttachPty {
+        workspace: String,
+        version: Version,
+        ticket: Ticket,
+        pty: pty::Id,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -390,6 +473,7 @@ enum Reply {
     WorkingLineCounts(WorkingLineCounts),
     Log { truncated: bool },
     Written,
+    PtyOpened(pty::Id),
     Cancelled,
     Refused(String),
 }
@@ -423,7 +507,7 @@ fn invalid() -> Error {
     Error::Other("invalid call frame".into())
 }
 
-fn encode(value: &impl Serialize) -> Result<Vec<u8>> {
+pub(crate) fn encode(value: &impl Serialize) -> Result<Vec<u8>> {
     let mut bytes = vec![0; 4];
     serde_json::to_writer(&mut bytes, value)?;
     let len = bytes.len() - 4;
@@ -434,7 +518,7 @@ fn encode(value: &impl Serialize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     let (len, body) = bytes.split_first_chunk::<4>().ok_or_else(invalid)?;
     if body.len() != u32::from_be_bytes(*len) as usize || body.len() > MAX_FRAME {
         return Err(invalid());
@@ -449,6 +533,23 @@ pub fn serve(cx: &App, mut pipe: Pipe) -> Task<Result<()>> {
         let first = match first {
             Request::Subscribe { workspace, version } => {
                 return remote::subscribe(pipe, workspace, version, cx).await;
+            }
+            Request::AttachPty {
+                workspace,
+                version,
+                ticket,
+                pty,
+            } => {
+                let scope = ScopeId::local(workspace.clone());
+                let connection = cx.update(|cx| remote::host_connection(&ticket, &scope, cx));
+                if let Some(connection) = connection
+                    && version == Version::current()
+                {
+                    let attachment = pty::serve(pipe, workspace, pty, cx);
+                    return until_disconnect(Some(&connection), attachment).await?;
+                }
+                let failed = Err::<(), _>("host workspace subscription expired or version differs");
+                return within(cx, OPEN_TIMEOUT, pipe.send(&failed)).await;
             }
             first => first,
         };
@@ -499,10 +600,7 @@ pub fn serve(cx: &App, mut pipe: Pipe) -> Task<Result<()>> {
             })
             .detach();
             let send = async {
-                let reply = wait
-                    .await
-                    .map_err(|_| closed())?
-                    .map_or_else(Reply::from, |()| Reply::Written);
+                let reply = wait.await.map_err(|_| closed())?.unwrap_or_else(Reply::from);
                 tx.send(encode(&Response { id, reply })?)
                     .await
                     .map_err(|_| closed())
@@ -548,7 +646,7 @@ pub fn serve(cx: &App, mut pipe: Pipe) -> Task<Result<()>> {
     })
 }
 
-fn dispatch_write(call: Call, scope: &ScopeId, cx: &mut App) -> Task<Result<()>> {
+fn dispatch_write(call: Call, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>> {
     match call {
         Call::CancelOp { op } => {
             if Activity::global(cx)
@@ -557,13 +655,30 @@ fn dispatch_write(call: Call, scope: &ScopeId, cx: &mut App) -> Task<Result<()>>
                 .any(|current| current.id == op)
             {
                 Activity::cancel_op(op, cx);
-                Task::ready(Ok(()))
+                Task::ready(Ok(Reply::Written))
             } else {
                 Task::ready(Err(Error::Other("host operation has ended".into())))
             }
         }
+        Call::OpenPty { cwd } => {
+            let ptys = Ptys::get(cx);
+            let core = crate::core(cx).clone();
+            let workspace = scope.workspace.clone();
+            blocking::run(cx, move || {
+                let id = ptys.open_shell(workspace, cwd, None, core.env().display)?;
+                Ok(Reply::PtyOpened(id))
+            })
+        }
+        Call::ClosePty { pty } => {
+            let ptys = Ptys::get(cx);
+            let workspace = scope.workspace.clone();
+            blocking::run(cx, move || ptys.close(&workspace, pty).map(|()| Reply::Written))
+        }
         #[cfg(test)]
-        Call::TestWrite => tests::test_write(cx, scope),
+        Call::TestWrite => {
+            let write = tests::test_write(cx, scope);
+            cx.spawn(async move |_| write.await.map(|()| Reply::Written))
+        }
         _ => unreachable!("a write call was checked before dispatch"),
     }
 }
@@ -683,6 +798,111 @@ mod tests {
     use crate::remote::{LinkState, Remote};
     use crate::workspace::Workspace;
 
+    #[cfg(unix)]
+    #[gpui::test]
+    fn a_host_pty_keeps_its_shell_and_size_when_the_client_leaves(cx: &mut TestAppContext) {
+        use std::cell::Cell;
+
+        use detached_core::proc::pty::{CommandBuilder, PtySize};
+
+        let mut host = cx.new_app();
+        let host_dir = crate::boot(&mut host);
+        let _client = crate::boot(cx);
+        let workspace = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+        let connect = |cx: &mut TestAppContext| {
+            let remote = host.read(|host| {
+                cx.update(|cx| Remote::loopback("home".into(), workspace.clone(), host, cx))
+            });
+            crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+            let scope = cx.read(|cx| remote.read(cx).scope().clone());
+            (remote, scope)
+        };
+        let (remote, scope) = connect(cx);
+        let started = host.read(|cx| {
+            let ptys = Ptys::get(cx);
+            let workspace = workspace.clone();
+            let cwd = host_dir.path().to_path_buf();
+            blocking::run(cx, move || {
+                let mut command = CommandBuilder::new("/bin/sh");
+                command.args([
+                    "-c",
+                    "stty -echo
+                     n=0
+                     while IFS= read -r line; do
+                         n=$((n+1))
+                         printf 'reply %s %s %s\\n' \"$n\" \"$line\" \"$(stty size)\"
+                     done",
+                ]);
+                ptys.open_shell(workspace, cwd, Some(command), None)
+            })
+        });
+        let foreground = cx.foreground_executor().clone();
+        let pty = HostedPty {
+            id: foreground.block_test(started).unwrap(),
+            boot: scope.stamp().flatten().unwrap().boot,
+        };
+        assert_eq!(
+            host.read(|cx| Ptys::get(cx).cwd(pty.id.as_u64())).as_deref(),
+            Some(host_dir.path())
+        );
+        assert!(cx.read(|cx| Ptys::get(cx).cwd(pty.id.as_u64())).is_none());
+        assert!(host.read(|cx| Ptys::get(cx).close("other", pty.id)).is_err());
+
+        let attach = |cx: &TestAppContext, scope: &Scope| {
+            let task = cx.read(|cx| scope.attach_pty(cx, &pty));
+            foreground.block_test(task).unwrap()
+        };
+        let mut link = attach(cx, &scope);
+        let size = PtySize {
+            rows: 31,
+            cols: 92,
+            pixel_width: 736,
+            pixel_height: 496,
+        };
+        foreground.block_test(link.send(size.into())).unwrap();
+        let send_and_read =
+            |cx: &mut TestAppContext, mut link: PtyLink, input: &'static str, expected: &'static str| {
+                let done = Rc::new(Cell::new(false));
+                let finished = done.clone();
+                let reply = cx.read(|cx| {
+                    cx.spawn(async move |_| {
+                        let result: Result<()> = async {
+                            link.send(pty::Control::Input(input.as_bytes().to_vec())).await?;
+                            let mut output = Vec::new();
+                            while let pty::Event::Output(bytes) = link.recv().await? {
+                                output.extend(bytes);
+                                if String::from_utf8_lossy(&output).contains(expected) {
+                                    return Ok(());
+                                }
+                            }
+                            Err(Error::Other(format!("PTY exited before printing {expected}")))
+                        }
+                        .await;
+                        finished.set(true);
+                        result.map(|()| link)
+                    })
+                });
+                crate::wait_until(cx, |_| done.get());
+                foreground.block_test(reply).unwrap()
+            };
+        let link = send_and_read(cx, link, "alpha\n", "reply 1 alpha 31 92");
+        drop(link);
+        drop(remote);
+        cx.update(|_| ());
+        cx.run_until_parked();
+        let offline = cx.read(|cx| scope.close_pty(cx, &pty));
+        assert!(matches!(foreground.block_test(offline), WriteOutcome::Refused(_)));
+
+        let (_remote, scope) = connect(cx);
+        let link = attach(cx, &scope);
+        let mut link = send_and_read(cx, link, "beta\n", "reply 2 beta 31 92");
+        let close = cx.read(|cx| scope.close_pty(cx, &pty));
+        assert!(matches!(foreground.block_test(close), WriteOutcome::Confirmed(())));
+        assert!(matches!(foreground.block_test(link.recv()).unwrap(), pty::Event::Exited));
+        let invalid = cx.read(|cx| scope.open_pty(cx, host_dir.path().join("missing")));
+        assert!(matches!(foreground.block_test(invalid), WriteOutcome::Refused(_)));
+    }
+
     struct TestWrite {
         started: usize,
         release: Option<sync::Receiver<()>>,
@@ -757,7 +977,7 @@ mod tests {
             (scope, boot.to_owned())
         });
         let old_ticket = scope.stamp().flatten().unwrap();
-        let write = cx.read(|cx| scope.write(cx, &boot, Call::TestWrite));
+        let write = cx.read(|cx| scope.write(cx, Some(&boot), Call::TestWrite, written));
         let pipe = foreground.block_test(pipes.next()).unwrap();
         let ack = host.update(|cx| serve(cx, pipe));
         cx.run_until_parked();
@@ -770,7 +990,7 @@ mod tests {
         assert!(matches!(foreground.block_test(write), WriteOutcome::Unknown));
         cx.run_until_parked();
         cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Reconnecting));
-        let offline = cx.read(|cx| scope.write(cx, &boot, Call::TestWrite));
+        let offline = cx.read(|cx| scope.write(cx, Some(&boot), Call::TestWrite, written));
         assert!(matches!(foreground.block_test(offline), WriteOutcome::Refused(_)));
 
         cx.executor().advance_clock(Duration::from_secs(1));

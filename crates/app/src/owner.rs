@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::sync::mpsc as reply;
 
 use detached_core::error::{Error, Result};
-use detached_core::os;
 use detached_core::owner::{self, Ask, Bound, DisplayEnv, Server, Tabs};
 use detached_core::secrets;
 use futures::channel::mpsc;
@@ -42,8 +41,6 @@ impl Default for Windowing {
 type Transition = Shared<Task<std::result::Result<(), String>>>;
 
 struct Owner {
-    socket: PathBuf,
-    tabs: Arc<Tabs>,
     /// Each tab's answer to `env run`, asked once and shared while it waits.
     allowed: HashMap<u64, Shared<Task<std::result::Result<(), &'static str>>>>,
     /// Serializes windowing transitions (`Show` and returning to headless).
@@ -71,9 +68,8 @@ fn setup(
         tx.unbounded_send((tab, ask, send)).map_err(|_| closing())?;
         answer.recv().map_err(|_| closing())?
     });
+    kernel::pty::Ptys::get(cx).set_socket(socket, tabs.clone());
     cx.set_global(Owner {
-        socket,
-        tabs: tabs.clone(),
         allowed: HashMap::new(),
         transition: None,
         showing: None,
@@ -315,19 +311,14 @@ pub fn go_headless(cx: &mut App) {
     .detach();
 }
 
-/// The socket a new shell is told, once `start` ran.
 pub fn socket(cx: &App) -> Option<PathBuf> {
-    cx.try_global::<Owner>().map(|o| o.socket.clone())
-}
-
-/// Lets the processes of terminal tab `id` connect while `shell` lives.
-pub fn add_tab(id: u64, shell: &Arc<os::Session>, cx: &App) {
-    if let Some(o) = cx.try_global::<Owner>() {
-        o.tabs.add(id, shell);
-    }
+    kernel::pty::Ptys::socket(cx)
 }
 
 fn env(tab: u64, profile: String, cx: &mut App) -> Task<Result<Value>> {
+    let Some(cwd) = kernel::pty::Ptys::get(cx).cwd(tab) else {
+        return Task::ready(Err(Error::Other(owner::REFUSED.into())));
+    };
     let allowed = match cx.global::<Owner>().allowed.get(&tab) {
         Some(allowed) => allowed.clone(),
         None => {
@@ -339,15 +330,10 @@ fn env(tab: u64, profile: String, cx: &mut App) -> Task<Result<Value>> {
         }
     };
     let core = kernel::core(cx).clone();
-    let cwd = crate::terminal::cwd(tab, cx);
     cx.spawn(async move |cx| {
         allowed.await.map_err(|e| Error::Other(e.into()))?;
-        let values = cx.update(|cx| {
-            blocking::run(cx, move || match cwd {
-                Some(path) => secrets::values_for(&core, &profile, &path),
-                None => secrets::values(&core, &profile),
-            })
-        });
+        let values =
+            cx.update(|cx| blocking::run(cx, move || secrets::values_for(&core, &profile, &cwd)));
         let values = values
             .await?
             .into_iter()

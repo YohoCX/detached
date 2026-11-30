@@ -1,22 +1,27 @@
-//! One shell on a PTY: the emulator, the threads around the PTY, and their events on the UI thread.
+//! Terminal emulator and input for one PTY.
 
-use std::io::{self, Read, Write};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc as channel};
+use std::sync::Arc;
 use std::time::Duration;
 
 use detached_core::os;
 use detached_core::proc::Spec;
-use detached_core::proc::pty::{self, ChildKiller, CommandBuilder, Pty, PtySize};
-use futures::StreamExt;
+use detached_core::proc::pty::{CommandBuilder, PtySize};
 use futures::channel::{mpsc, oneshot};
-use gpui_kit::{Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Pixels, Task};
+use futures::future::Shared;
+use futures::{FutureExt, StreamExt};
+use gpui_kit::{
+    App, AppContext, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Pixels, Task,
+};
 use parking_lot::Mutex;
 
 use super::ghostty::{Mode, Term};
 use super::keys;
-use kernel::blocking;
+use kernel::activity::Activity;
+use kernel::pty::{self, Control, Input, Io, Local, Ptys};
+use kernel::workspace::Workspace;
+use kernel::{blocking, core};
 
 const SCROLLBACK: usize = 1000;
 const MEMORY_EVERY: Duration = Duration::from_secs(2);
@@ -26,14 +31,13 @@ pub enum Event {
     Title(Option<String>),
     Clipboard(String),
     Wakeup,
-    Exit,
 }
 
 /// Where the emulator sends its events, and its replies to the shell.
 #[derive(Clone)]
 pub struct Listener {
     events: mpsc::UnboundedSender<Event>,
-    pty: channel::Sender<Vec<u8>>,
+    input: Input,
 }
 
 impl Listener {
@@ -42,7 +46,7 @@ impl Listener {
     }
 
     pub fn write(&self, bytes: Vec<u8>) {
-        let _ = self.pty.send(bytes);
+        self.input.send(Control::Input(bytes));
     }
 }
 
@@ -58,7 +62,7 @@ pub struct Exited;
 
 pub struct Session {
     pub term: Arc<Mutex<Term>>,
-    run: PtyRun,
+    run: Option<Local>,
     listener: Listener,
     shell: String,
     command: bool,
@@ -75,220 +79,151 @@ pub struct Session {
     /// Wheel lines not scrolled yet.
     pub scrolled: f32,
     _tasks: [Task<()>; 2],
+    _memory: Option<Task<()>>,
 }
 
 impl EventEmitter<Exited> for Session {}
 
-/// A shell started on its PTY, not yet on the UI thread.
+type Exit = Shared<oneshot::Receiver<()>>;
+type Launch = (Local, oneshot::Receiver<()>);
+
 pub struct Started {
-    term: Arc<Mutex<Term>>,
-    run: PtyRun,
-    listener: Listener,
-    program: Option<String>,
-    plugin: bool,
+    screen: Screen,
+    run: Local,
+    pub(super) exited: Exit,
+    program: String,
     cwd: PathBuf,
+}
+
+struct Screen {
+    term: Arc<Mutex<Term>>,
+    listener: Listener,
     rx: mpsc::UnboundedReceiver<Event>,
 }
 
-struct PtyRun {
-    pty: Pty,
-    killer: Box<dyn ChildKiller + Send + Sync>,
-    #[cfg(unix)]
-    pid: u32,
-    processes: Arc<os::Session>,
-    ended: Arc<AtomicBool>,
-}
+const GRID: Grid = Grid {
+    cols: pty::INITIAL_SIZE.cols as usize,
+    rows: pty::INITIAL_SIZE.rows as usize,
+};
 
-impl Drop for PtyRun {
-    fn drop(&mut self) {
-        if self.ended.load(Ordering::Acquire) {
-            return;
-        }
-        let processes = self.processes.clone();
-        let _ = thread("PTY close", move || processes.terminate());
-        self.pty.kill_foreground();
-        let _ = self.killer.kill();
-    }
-}
-
-pub(super) fn start_plugin(spec: Spec) -> io::Result<Started> {
-    let mut cmd = CommandBuilder::new(spec.program);
-    cmd.args(spec.args);
-    cmd.env_clear();
-    for (key, value) in spec.env {
-        cmd.env(key, value);
-    }
-    cmd.cwd(&spec.cwd);
-    spawn(cmd, spec.cwd, None, true)
-}
-
-/// The shell in `cwd`, a thread reading its output into the emulator, one writing its input and
-/// one waiting for its exit. `socket` is the owner socket's, for `detached-cli`.
-pub fn start(
-    cwd: PathBuf,
-    socket: Option<PathBuf>,
-    graphical: Option<gpui_kit::GraphicalEnvironment>,
-    command: Option<(CommandBuilder, oneshot::Sender<()>)>,
-) -> io::Result<Started> {
-    let (mut cmd, done) = match command {
-        Some((cmd, done)) => (cmd, Some(done)),
-        None if cfg!(windows) => (CommandBuilder::new("powershell"), None),
-        None => (CommandBuilder::new_default_prog(), None),
-    };
-    cmd.cwd(&cwd);
-    cmd.env("TERM", "xterm-256color");
-    cmd.env("COLORTERM", "truecolor");
-    if let Some(env) = graphical {
-        apply_graphical(&mut cmd, &env);
-    }
-    if let Some(socket) = socket {
-        cmd.env(detached_core::owner::SOCKET_VAR, socket);
-    }
-    spawn(cmd, cwd, done, false)
-}
-
-fn spawn(
-    cmd: CommandBuilder,
-    cwd: PathBuf,
-    done: Option<oneshot::Sender<()>>,
-    plugin: bool,
-) -> io::Result<Started> {
-    let program = (plugin || done.is_some()).then(|| {
-        let program = &cmd.get_argv()[0];
-        Path::new(program)
-            .file_name()
-            .unwrap_or(program)
-            .to_string_lossy()
-            .into_owned()
-    });
-    let grid = Grid { cols: 80, rows: 24 };
-    let pty::Spawned {
-        pty,
-        mut reader,
-        mut writer,
-        mut child,
-    } = pty::spawn(cmd, pty_size(grid, (8, 16)))?;
-    let pid = child.process_id().unwrap_or(0);
-    let ended = Arc::new(AtomicBool::new(false));
-    let run = PtyRun {
-        pty,
-        killer: child.clone_killer(),
-        #[cfg(unix)]
-        pid,
-        processes: Arc::new(os::Session::new(pid)),
-        ended: ended.clone(),
-    };
-    let (tx, rx) = mpsc::unbounded();
-    let (to_pty, input) = channel::channel::<Vec<u8>>();
-    let listener = Listener {
-        events: tx,
-        pty: to_pty,
-    };
-    let term = Arc::new(Mutex::new(Term::new(grid, SCROLLBACK, listener.clone())?));
-    let (t, events) = (term.clone(), listener.events.clone());
-    thread("PTY read", move || {
-        let mut buf = vec![0; 1 << 16];
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) => return,
-                Ok(n) => {
-                    let wake = t.lock().advance(&buf[..n]);
-                    if wake {
-                        let _ = events.unbounded_send(Event::Wakeup);
-                    }
-                }
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => return,
+impl Screen {
+    fn new() -> io::Result<(Self, Io)> {
+        let mut io = Io::new();
+        let (events, rx) = mpsc::unbounded();
+        let listener = Listener {
+            events,
+            input: io.input(),
+        };
+        let term = Arc::new(Mutex::new(Term::new(GRID, SCROLLBACK, listener.clone())?));
+        let screen = term.clone();
+        let events = listener.events.clone();
+        io.on_output(move |bytes| {
+            if screen.lock().advance(bytes) {
+                let _ = events.unbounded_send(Event::Wakeup);
             }
-        }
-    })?;
-    // Ends once the session and its emulator are gone, the holders of the input's senders.
-    thread("PTY write", move || {
-        for bytes in input {
-            if writer.write_all(&bytes).is_err() {
-                return;
-            }
-        }
-    })?;
-    let events = listener.events.clone();
-    let processes = run.processes.clone();
-    thread("PTY wait", move || {
-        if child.wait().is_ok() {
-            ended.store(true, Ordering::Release);
-            processes.terminate();
-        }
-        if let Some(done) = done {
-            let _ = done.send(());
-        }
-        let _ = events.unbounded_send(Event::Exit);
-    })?;
+        });
+        Ok((Self { term, listener, rx }, io))
+    }
+}
+
+pub(crate) fn start_plugin(ptys: Ptys, workspace: String, spec: Spec) -> io::Result<Started> {
+    let program = program_name(&spec.program);
+    let cwd = spec.cwd.clone();
+    let (screen, io) = Screen::new()?;
+    let (run, exited) = ptys.local_plugin(workspace, spec, io)?;
     Ok(Started {
-        term,
+        screen,
         run,
-        listener,
+        exited: exited.shared(),
         program,
-        plugin,
         cwd,
-        rx,
     })
 }
 
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
-fn apply_graphical(cmd: &mut CommandBuilder, env: &gpui_kit::GraphicalEnvironment) {
-    for (name, value) in [
-        ("WAYLAND_DISPLAY", &env.wayland_display),
-        ("DISPLAY", &env.x11_display),
-        ("XDG_RUNTIME_DIR", &env.xdg_runtime_dir),
-    ] {
-        match value {
-            Some(v) => cmd.env(name, v),
-            None => cmd.env_remove(name),
-        }
-    }
+pub(super) fn start_command(
+    ptys: Ptys,
+    workspace: String,
+    cwd: PathBuf,
+    command: CommandBuilder,
+    display: Option<detached_core::owner::DisplayEnv>,
+) -> io::Result<Started> {
+    let program = program_name(Path::new(&command.get_argv()[0]));
+    let (screen, io) = Screen::new()?;
+    let (run, exited) = ptys.local_shell(workspace, cwd.clone(), Some(command), display, io)?;
+    Ok(Started {
+        screen,
+        run,
+        exited: exited.shared(),
+        program,
+        cwd,
+    })
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
-fn apply_graphical(_: &mut CommandBuilder, _: &gpui_kit::GraphicalEnvironment) {}
-
-fn thread(name: &str, f: impl FnOnce() + Send + 'static) -> io::Result<()> {
-    std::thread::Builder::new()
-        .name(name.into())
-        .spawn(f)
-        .map(drop)
+fn program_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 impl Session {
-    pub fn new(s: Started, cx: &mut Context<Self>) -> Self {
-        if !s.plugin {
-            crate::owner::add_tab(cx.entity_id().as_u64(), &s.run.processes, cx);
-        }
-        let memory = memory(s.run.processes.clone(), cx);
-        Session {
+    pub(super) fn open(cwd: PathBuf, cx: &mut App) -> io::Result<Entity<Self>> {
+        let (screen, io) = Screen::new()?;
+        let workspace = Workspace::get(cx).scope().id().workspace.clone();
+        let host = Ptys::get(cx);
+        let core = core(cx).clone();
+        let folder = cwd.clone();
+        let launch = blocking::run(cx, move || {
+            host.local_shell(workspace, folder, None, core.env().display, io)
+        });
+        Ok(cx.new(|cx| {
+            let lifecycle = lifecycle(launch, cx);
+            Self::with_screen(screen, cwd, None, None, lifecycle, cx)
+        }))
+    }
+
+    pub(super) fn new(s: Started, cx: &mut Context<Self>) -> Self {
+        let exited = exit_task(s.exited, cx);
+        Self::with_screen(s.screen, s.cwd, Some(s.program), Some(s.run), exited, cx)
+    }
+
+    fn with_screen(
+        s: Screen,
+        cwd: PathBuf,
+        program: Option<String>,
+        run: Option<Local>,
+        lifecycle: Task<()>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let memory = run
+            .as_ref()
+            .and_then(Local::processes)
+            .map(|s| memory(s, cx));
+        Self {
             term: s.term,
-            run: s.run,
+            run,
             listener: s.listener,
-            command: s.program.is_some(),
-            shell: s.program.unwrap_or_else(shell_name),
-            cwd: s.cwd,
+            command: program.is_some(),
+            shell: program.unwrap_or_else(shell_name),
+            cwd,
             title: None,
             memory: None,
             focus: cx.focus_handle(),
-            grid: Grid { cols: 80, rows: 24 },
+            grid: GRID,
             layout: None,
             pressed: false,
             scrolled: 0.,
-            _tasks: [events(s.rx, cx), memory],
+            _tasks: [events(s.rx, cx), lifecycle],
+            _memory: memory,
         }
     }
 
+    pub fn pty_id(&self) -> Option<pty::Id> {
+        self.run.as_ref().map(Local::id)
+    }
+
     pub fn running(&self) -> bool {
-        if self.command {
-            return true;
-        }
-        #[cfg(unix)]
-        return self.run.pty.foreground_job(self.run.pid);
-        #[cfg(windows)]
-        return self.run.processes.has_children();
+        self.command || self.run.as_ref().is_some_and(Local::foreground)
     }
 
     pub fn title(&self) -> &str {
@@ -335,7 +270,7 @@ impl Session {
             self.grid = grid;
             let cell = (f32::from(cell.width) as u16, f32::from(cell.height) as u16);
             self.term.lock().resize(grid, cell.0, cell.1);
-            let _ = self.run.pty.resize(pty_size(grid, cell));
+            self.listener.input.send(pty_size(grid, cell).into());
         }
     }
 
@@ -343,11 +278,47 @@ impl Session {
         match e {
             Event::Title(t) => self.title = t,
             Event::Clipboard(s) => cx.write_to_clipboard(ClipboardItem::new_string(s)),
-            Event::Exit => cx.emit(Exited),
             Event::Wakeup => {}
         }
         cx.notify();
     }
+
+    fn exited(&mut self, cx: &mut Context<Self>) {
+        self._memory = None;
+        cx.emit(Exited);
+    }
+}
+
+fn lifecycle(launch: Task<io::Result<Launch>>, cx: &mut Context<Session>) -> Task<()> {
+    cx.spawn(async move |this, cx| {
+        match launch.await {
+            Ok((run, exited)) => {
+                let attached = this.update(cx, |s, cx| {
+                    s._memory = run.processes().map(|p| memory(p, cx));
+                    s.run = Some(run);
+                    cx.notify();
+                });
+                if attached.is_err() {
+                    return;
+                }
+                let _ = exited.await;
+            }
+            Err(e) => {
+                cx.update(|cx| {
+                    let message = format!("Cannot start the shell: {e}");
+                    Activity::global(cx).update(cx, |a, cx| a.say(message, true, cx));
+                });
+            }
+        }
+        let _ = this.update(cx, Session::exited);
+    })
+}
+
+fn exit_task(exited: Exit, cx: &mut Context<Session>) -> Task<()> {
+    cx.spawn(async move |this, cx| {
+        let _ = exited.await;
+        let _ = this.update(cx, Session::exited);
+    })
 }
 
 /// Coalesces what arrived since the last frame into one update.

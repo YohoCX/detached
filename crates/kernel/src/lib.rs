@@ -19,6 +19,7 @@ pub mod invalidate;
 pub mod nav;
 pub mod plugins;
 pub mod proc;
+pub mod pty;
 pub mod remote;
 pub mod repo;
 pub mod resource;
@@ -44,6 +45,7 @@ impl Global for Core {}
 
 pub fn init(core: Arc<AppState>, cx: &mut App) {
     cx.set_global(Core(core));
+    pty::init(cx);
     activity::init(cx);
     crash::check(cx).detach();
     settings::init(cx);
