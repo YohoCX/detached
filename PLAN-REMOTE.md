@@ -214,6 +214,12 @@ App tests use the headless harness. Use loopback first and local fakes for any a
   Build a versioned Docker image and relay .deb. Install the host unit and update action in the host .deb.
   Keep relay artifacts separate from the desktop update feed. Done when package checks and local TLS smoke cover both relay
   installs and the release job publishes matching versions. Needs RM27, RM28.
+- **RM37 Port prediction.** Crate `remote`. Spike first: read iroh 1.5's hole punching and whether a client can
+  advertise its predicted ports (`add_external_addr` or the candidates sent through the relay) and how many; else
+  punch with our own socket over the relay's signaling and hand the port to iroh, or `unstable-custom-transports`.
+  Then the client advertises the next ports above its STUN mapping in ascending order and the host probes them.
+  Done when a local fixture with a sequential per-destination NAT and an address-and-port filtering NAT gets a direct
+  path, and the path state reports it. Needs RM29.
 - **RM31 Switcher and states (1, 5, 8, 10).** App `repos/workspaces.rs`, `shell.rs`, `actions.rs`,
   `keymap.rs`. Group Local/Remote hosts, add Connect and a quiet host chip linking to Remote settings. Show
   connecting/reconnecting strip, cached-read view, down with last seen/work, and revoked with fingerprint,
@@ -248,8 +254,13 @@ App tests use the headless harness. Use loopback first and local fakes for any a
   building's equipment is the ISP's and stays untouched): UPnP on the Xiaomi opens nothing outside.
 - Spike A, first run (2026-11-30, `iroh-doctor`): home UDP open, endpoint-independent mapping, no IPv6; the Mac on a
   mobile hotspot behind symmetric NAT stayed relayed through n0's Frankfurt relay, about 120 KiB/s; relay latency
-  110 ms from home, 160 ms from mobile. The office run is left: an office NAT that is not symmetric may punch
-  through to home's endpoint-independent mapping.
+  110 ms from home, 160 ms from mobile.
+- Why stock punching fails here (`natprobe.py`, 2026-11-30): home's ISP NAT maps endpoint-independently but filters by
+  address and port; the mobile carrier maps per destination but allocates sequentially (+96..+118 from the last STUN
+  mapping). Predicting the port works: home sprays the Mac's next ports, direct both ways in 0.25–7 s with random order,
+  RTT 23 ms min, 33 ms median, against about 270 ms relayed. Ascending order from the STUN port should take about
+  100 probes. ZeroTier worked from the parents' home because that NAT kept one port; nothing had to be guessed.
+  The office run is left.
 - Direct comes from UDP hole punching or IPv6 on both sides. iroh's port mapping (UPnP/NAT-PMP/PCP) stays on, but
   behind CGNAT it reaches only the home router.
 - Relayed through Germany a keystroke costs about 150–250 ms round trip. If A shows the office path is mostly relayed,
