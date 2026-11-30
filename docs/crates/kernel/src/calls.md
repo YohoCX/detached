@@ -40,6 +40,8 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
   compare files on the named kernel. `Scope::resolve_files` matches absolute paths to session
   checkouts or loose files on that machine.
 - `Scope::sessions_for_mr(cx, number)` — matches the serving workspace's sessions by MR number.
+- `Scope::create_mr`, `edit_forge` and `mr_comparison` — submit forge forms and actions or compare an
+  MR on the selected kernel, with a named fetch for missing refs.
 - `Pipe` — bounded send and receive channels of complete byte frames.
 - `Pipe::pair()` — creates two connected ends.
 - `serve(cx, pipe)` — serves one named request or one workspace subscription on the owning kernel.
@@ -64,6 +66,8 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
    core locks and cancellation flag. Confirmed pulls compare the preview against the live checkout
    under the Git locks. Worktree creation resolves the main checkout and managed root from the
    host's listing. Worktree edits trigger a host rescan, including after a partial failure.
+7. Forge writes use the selected kernel's forge configuration and publish scoped resource
+   invalidations. An MR fetch runs as a cancellable Activity operation on that kernel.
 
 ## Gotchas
 

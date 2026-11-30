@@ -11,9 +11,7 @@ mod mr_page;
 mod pipelines;
 mod thread;
 
-use std::sync::Arc;
-
-use detached_core::state::AppState;
+use detached_core::error::Result;
 use detached_core::types::PipelineStatus;
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
@@ -36,6 +34,7 @@ use crate::shell::{self, TopBar};
 use crate::ui::page::labeled;
 use crate::ui::{self, theme};
 use crate::util::{first_line, now};
+use kernel::activity::{Activity, Level, Notice};
 use kernel::doc::Doc;
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
@@ -207,8 +206,21 @@ pub fn took(secs: Option<u64>) -> String {
     }
 }
 
-fn core(cx: &App) -> Arc<AppState> {
-    kernel::core(cx).clone()
+fn action_notice<T>(result: &Result<T>, success: &str, failure: &str, cx: &mut App) {
+    Activity::global(cx).update(cx, |a, cx| match result {
+        Ok(_) => a.say(success, false, cx),
+        Err(error) => {
+            a.notify(
+                Notice {
+                    level: Level::Error,
+                    title: failure.into(),
+                    body: Some(error.to_string()),
+                    ..Notice::default()
+                },
+                cx,
+            );
+        }
+    });
 }
 
 /// An element tests find by `id` and read by `label`.

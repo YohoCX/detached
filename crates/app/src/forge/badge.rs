@@ -33,9 +33,6 @@ impl PipelineBadge {
             "Run Pipeline…",
             Group::Vcs,
             |window, cx| {
-                if !Workspace::get(cx).scope().id().is_local() {
-                    return;
-                }
                 cx.default_global::<Session>().run = true;
                 dock::open("pipelines", window, cx);
             },

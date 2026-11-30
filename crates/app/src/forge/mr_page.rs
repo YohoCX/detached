@@ -1,20 +1,16 @@
 use std::cell::RefCell;
 use std::mem;
 use std::rc::Rc;
-use std::sync::Arc;
 
-use detached_core::api;
-use detached_core::error::{Error, Result};
-use detached_core::state::AppState;
+use detached_core::error::Result;
 use detached_core::types::{
     self, FileChange, Hunk, MergeRequest, MrAction, MrState, Side,
 };
-use futures::channel::oneshot;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, App, AppContext, AsyncApp, Context, Div, Entity, FontWeight, Hsla,
+    AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Hsla,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
     px,
@@ -23,15 +19,14 @@ use gpui_kit::{
 use super::merge::MergeWidget;
 use super::mr::{bare_title, is_gitlab, links};
 use super::thread::Thread;
-use super::{Pipelines, color, core, glyph, labeled, labelled, name, note, now};
+use super::{Pipelines, action_notice, color, glyph, labeled, labelled, name, note, now};
 use crate::files::{Annotation, DiffDoc, DiffOptions, DiffSide, DiffView, Links, Markdown};
 use crate::history::CommitDetails;
 use crate::ui::page::{self, button};
 use crate::ui::{self, Edge, Icon, radius, text, theme};
 use crate::util::{ago, ago_text, base_name, dir_name, status_of, when};
 use kernel::activity::Activity;
-use kernel::blocking;
-use kernel::calls::{ForgeRead, ForgeView, MrComparison, MrDetail, Scope};
+use kernel::calls::{ForgeEdit, ForgeRead, ForgeView, MrComparison, MrDetail, Scope};
 use kernel::forge;
 use kernel::resource::Interest;
 use kernel::settings::Settings;
@@ -156,7 +151,7 @@ impl MrPage {
             cx.notify();
         });
         MrPage {
-            read_only: read_only || !scope.id().is_local(),
+            read_only,
             repo,
             scope,
             detail: Interest::new(detail, cx),
@@ -191,7 +186,7 @@ impl MrPage {
         let changed = self.mr.as_ref().is_none_or(|old| {
             (&old.base_sha, &old.head_sha) != (&m.base_sha, &m.head_sha)
         });
-        if changed || (!self.scope.id().is_local() && matches!(self.refs, Refs::Failed(_))) {
+        if changed {
             self.refs = Refs::Unresolved;
         }
         let old = mem::take(&mut self.threads);
@@ -225,10 +220,9 @@ impl MrPage {
         let Some(m) = self.mr.clone().filter(|_| wanted) else {
             return;
         };
-        let (scope, repo) = (self.scope.clone(), self.repo.clone());
-        let core = (!self.read_only).then(|| core(cx));
+        let done = self.scope.mr_comparison(cx, self.repo.clone(), m, !self.read_only);
         let task = cx.spawn(async move |this, cx| {
-            let r = resolve(scope, core, repo, m, cx).await;
+            let r = done.await;
             this.update(cx, |this, cx| this.resolved(r, cx)).ok();
         });
         self.refs = Refs::Loading { _task: task };
@@ -411,21 +405,29 @@ impl MrPage {
         cx.notify();
     }
 
-    /// Returns whether the action succeeded and refreshes the detail.
     pub(super) fn act(&mut self, a: MrAction, cx: &mut Context<Self>) -> Task<bool> {
-        if self.read_only {
+        if self.read_only || self.busy {
             return Task::ready(false);
         }
+        let Some(mr) = &self.mr else {
+            return Task::ready(false);
+        };
+        let edit = ForgeEdit::Review {
+            project: mr.target_project.clone(),
+            number: self.number,
+            action: a,
+        };
         self.busy = true;
         cx.notify();
-        let (core, repo, n) = (core(cx), self.repo.clone(), self.number);
-        let done = blocking::run(cx, move || api::mr_action(&core, &repo, n, &a));
+        let done = self.scope.edit_forge(cx, self.repo.clone(), edit);
         cx.spawn(async move |this, cx| {
             let r = done.await;
             let ok = r.is_ok();
+            cx.update(|cx| {
+                action_notice(&r, "Merge request updated", "Could not update merge request", cx)
+            });
             this.update(cx, |this, cx| {
                 (this.busy, this.failure) = (false, r.err().map(|e| e.to_string()));
-                this.detail.refresh(cx);
                 cx.notify();
             })
             .ok();
@@ -592,6 +594,7 @@ impl MrPage {
             .child(div().flex_none().text_color(t.muted).child(updated))
             .child(
                 ui::pressable("mr.open")
+                    .test_support()
                     .ml_auto()
                     .pl(ui::space::MD)
                     .text_color(t.accent)
@@ -1039,59 +1042,6 @@ fn views(
 
 /// Commits and files between the MR's base and head, fetching them when they are not local, and
 /// the MR again when the fetched head is not the one it had.
-async fn resolve(
-    scope: Scope,
-    core: Option<Arc<AppState>>,
-    repo: String,
-    m: MergeRequest,
-    cx: &mut AsyncApp,
-) -> Result<(MrComparison, Option<MergeRequest>)> {
-    let mut head = m.head_sha.clone();
-    let remote = if let Some(core) = core {
-        let (r, base, head) = (repo.clone(), m.base_sha.clone(), head.clone());
-        cx.update(|cx| {
-            blocking::run(cx, move || {
-                if api::merge_base(&core, &r, &base, &head).is_ok() {
-                    return Ok(None);
-                }
-                let remote = api::forge_hosts(&core, &r)?.mr_remote;
-                let none = || Error::Other("No MR remote; choose one in Settings".into());
-                remote.map(Some).ok_or_else(none)
-            })
-        })
-        .await?
-    } else {
-        None
-    };
-    if let Some(remote) = remote {
-        let (r, n, target) = (repo.clone(), m.number, m.target_branch.clone());
-        let head_ref = match is_gitlab(&m) {
-            true => format!("refs/merge-requests/{n}/head"),
-            false => format!("refs/pull/{n}/head"),
-        };
-        let fetch = move |core: &AppState, id, progress: &(dyn Fn(&str) + Sync)| {
-            api::fetch_mr(core, &r, &remote, &head_ref, &target, id, progress)
-        };
-        let label = format!("Fetch !{n}");
-        let op = |a: &mut Activity, cx: &mut Context<Activity>| a.run_op(&repo, &label, fetch, cx);
-        let (tx, rx) = oneshot::channel();
-        // Detached, so the op still leaves the status bar when the page goes first.
-        cx.update(|cx| {
-            let fetch = Activity::global(cx).update(cx, op);
-            cx.spawn(async move |_| tx.send(fetch.await).ok()).detach();
-        });
-        head = rx.await.map_err(|_| Error::Cancelled)??;
-    }
-    cx.update(|cx| {
-        let read = ForgeRead::Comparison { mr: Box::new(m), head };
-        scope.forge_read(cx, repo, read, |view| match view {
-            ForgeView::Comparison(ready, reloaded) => Some((ready, reloaded)),
-            _ => None,
-        })
-    })
-    .await
-}
-
 /// A thread still on `f`, under its new or old name.
 fn on_file(t: &types::Thread, f: &FileChange) -> bool {
     let at = |p: &String| *p == f.path || f.orig_path.as_ref() == Some(p);
@@ -1164,6 +1114,7 @@ fn pill(
 mod tests {
     use std::fs;
 
+    use detached_core::api;
     use detached_core::git::testutil::Sandbox;
 
     use super::*;

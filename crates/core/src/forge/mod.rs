@@ -291,10 +291,25 @@ pub fn mr_remote(state: &AppState, repo: &Path) -> Result<String> {
 }
 
 pub fn mr_action(state: &AppState, repo: &Path, number: u64, action: &MrAction) -> Result<()> {
+    mr_action_on(state, repo, None, number, action)
+}
+
+pub(crate) fn mr_action_on(
+    state: &AppState,
+    repo: &Path,
+    target: Option<&Project>,
+    number: u64,
+    action: &MrAction,
+) -> Result<()> {
     let r = project::mr(state, repo)?;
+    let (f, p) = open(state, &r)?;
+    if target.is_some_and(|target| target != &p) {
+        return Err(Error::Other(
+            "The merge request project changed. Reopen the merge request.".into(),
+        ));
+    }
     let key = done_key(&r, number)?;
     state.forge.done.lock().unwrap().remove(&key);
-    let (f, p) = open(state, &r)?;
     f.act(&p, number, action)
 }
 
@@ -316,7 +331,32 @@ pub fn new_mr(state: &AppState, repo: &Path) -> Result<NewMr> {
 }
 
 pub fn create_mr(state: &AppState, repo: &Path, input: &CreateMr) -> Result<MergeRequest> {
+    create_from(state, repo, input, None)
+}
+
+pub(crate) fn create_mr_from(
+    state: &AppState,
+    repo: &Path,
+    input: &CreateMr,
+    source: &NewMr,
+) -> Result<MergeRequest> {
+    create_from(state, repo, input, Some(source))
+}
+
+fn create_from(
+    state: &AppState,
+    repo: &Path,
+    input: &CreateMr,
+    source: Option<&NewMr>,
+) -> Result<MergeRequest> {
     let (f, p, src, branch) = new_from(state, repo)?;
+    if source.is_some_and(|s| {
+        (&s.target_project, &s.source_project, &s.source_branch) != (&p, &src, &branch)
+    }) {
+        return Err(Error::Other(
+            "The merge request source or project changed. Reopen the form.".into(),
+        ));
+    }
     f.create(&p, &src, &branch, input)
 }
 

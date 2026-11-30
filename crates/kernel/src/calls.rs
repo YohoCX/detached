@@ -29,7 +29,9 @@ mod repos;
 pub use detached_core::git::diff::TextWrite;
 pub use detached_core::types::Folders;
 pub use files::{FileData, FileRead, FileSettingsEdit, FileSource, OpenedFile};
-pub use forge::{ForgeRead, ForgeView, MrComparison, MrDetail, PipelineHosts};
+pub use forge::{
+    ForgeEdit, ForgeRead, ForgeView, MrComparison, MrDetail, PipelineHosts, PipelineRunOptions,
+};
 pub use git::{SyncOp, WorktreeEdit, WorktreeRecipe};
 pub use history::{CommitComparison, CommitView, EMPTY_TREE, FindMatch};
 pub use repos::{BranchEdit, BranchResult, WorkspaceEdit};
@@ -103,6 +105,20 @@ pub enum Call {
     EditBranch { repo: String, edit: BranchEdit },
     Sync { repo: String, op: SyncOp },
     EditWorktree { repo: String, edit: WorktreeEdit },
+    CreateMr {
+        repo: String,
+        input: detached_core::types::CreateMr,
+        source: Box<detached_core::types::NewMr>,
+    },
+    EditForge {
+        repo: String,
+        edit: ForgeEdit,
+    },
+    FetchMr {
+        repo: String,
+        project: detached_core::types::Project,
+        number: u64,
+    },
     CancelOp { op: u64 },
     #[cfg(test)]
     TestWrite,
@@ -144,6 +160,9 @@ impl Call {
             | Self::EditBranch { .. }
             | Self::Sync { .. }
             | Self::EditWorktree { .. }
+            | Self::CreateMr { .. }
+            | Self::EditForge { .. }
+            | Self::FetchMr { .. }
             | Self::CancelOp { .. } => true,
             #[cfg(test)]
             Self::TestWrite => true,
@@ -584,6 +603,8 @@ enum Reply {
     OpenedFiles(Vec<OpenedFile>),
     AvailableFiles(Vec<Location>),
     Forge(Box<ForgeView>),
+    MrCreated(Box<detached_core::types::MergeRequest>),
+    MrFetched(String),
     SessionsForMr(Vec<String>),
     Folders(Folders),
     Branches(detached_core::types::Branches),
@@ -766,6 +787,9 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
         Call::EditBranch { repo, edit } => repos::edit_branch(repo, edit, scope, cx),
         Call::Sync { repo, op } => git::sync(repo, op, scope, cx),
         Call::EditWorktree { repo, edit } => git::edit_worktree(repo, edit, scope, cx),
+        Call::CreateMr { repo, input, source } => forge::create(repo, input, *source, scope, cx),
+        Call::EditForge { repo, edit } => forge::edit(repo, edit, scope, cx),
+        Call::FetchMr { repo, project, number } => forge::fetch(repo, project, number, scope, cx),
         Call::CancelOp { op } => {
             if Activity::global(cx)
                 .read(cx)

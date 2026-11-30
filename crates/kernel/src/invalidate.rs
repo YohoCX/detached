@@ -195,7 +195,7 @@ pub(crate) fn saved_file(cx: &mut App, scope: &ScopeId, path: &Path, repo: Optio
     }
 }
 
-fn publish(cx: &mut App, scope: &ScopeId, inputs: BTreeSet<On>) {
+pub(crate) fn publish(cx: &mut App, scope: &ScopeId, inputs: BTreeSet<On>) {
     resource::input(cx, Input::Scoped(scope, &inputs));
     for entry in interests(cx).filter(|entry| &entry.scope == scope) {
         if let Some(feed) = &entry.feed {

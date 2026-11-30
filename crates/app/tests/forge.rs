@@ -1289,7 +1289,7 @@ fn the_live_frame_opens_failed_pipelines_and_merge_requests(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
-fn loopback_forge_uses_host_credentials_and_resumes_a_live_job_log(cx: &mut TestAppContext) {
+fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppContext) {
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::sync::Arc;
@@ -1307,11 +1307,15 @@ fn loopback_forge_uses_host_credentials_and_resumes_a_live_job_log(cx: &mut Test
         let repo = repo(sb, "project");
         let origin = format!("{}/group/app.git", forge.gitlab());
         sb.git(&repo, &["remote", "add", "origin", &origin]);
+        sb.git(&repo, &["switch", "-qc", "feature"]);
+        sb.git(&repo, &["update-ref", "refs/remotes/origin/feature", "HEAD"]);
+        sb.git(&repo, &["branch", "--set-upstream-to", "origin/feature"]);
     });
     let path = app.sb.path("repos/project").canonicalize().unwrap();
     let repo = path.display().to_string();
     let base = sb.git(&path, &["rev-parse", "HEAD"]);
     let head = sb.commit(&path, "feature.txt", "remote feature\n", "host feature");
+    sb.git(&path, &["update-ref", "refs/remotes/origin/feature", "HEAD"]);
     let cx = &mut app;
     forge.reset(Seed {
         user: "tester".into(),
@@ -1326,7 +1330,7 @@ fn loopback_forge_uses_host_credentials_and_resumes_a_live_job_log(cx: &mut Test
                 author: "tester".into(),
                 state: MrState::Open,
                 draft: false,
-                source_branch: "feature".into(),
+                source_branch: "review".into(),
                 target_branch: "main".into(),
                 base_sha: base,
                 head_sha: head.clone(),
@@ -1421,4 +1425,57 @@ fn loopback_forge_uses_host_credentials_and_resumes_a_live_job_log(cx: &mut Test
     assert_eq!(label(cx, line(0)).as_deref(), Some("host λ"));
     assert!(cx.find(line(2)).is_none());
     assert!(cx.find("job.following").is_none());
+
+    open_mr(cx, "project");
+    click_in(cx, "mr.tabs", 0usize);
+    cx.click("mr.open");
+    assert_eq!(
+        cx.opened_url(),
+        Some(format!("{}/group/app/-/merge_requests/1", forge.gitlab()))
+    );
+    cx.click("mr.approve");
+    wait_until(cx, |cx| {
+        label(cx, "mr.approve").as_deref() == Some("Unapprove")
+            && said(cx).as_deref() == Some("Merge request updated")
+    });
+    assert!(wrote(&forge, &format!("{GL_MR}/approve"), None));
+
+    cx.update(|window, cx| actions::dispatch(window, cx, "pipeline.run"));
+    wait_until(cx, |cx| value(cx, "run.branch").as_deref() == Some("feature"));
+    cx.click("run.start");
+    let project = "/gitlab/api/v4/projects/group/app";
+    wait_until(cx, |cx| cx.find("run.branch").is_none());
+    assert!(wrote(&forge, &format!("{project}/pipeline"), None));
+    wait_until(cx, |cx| find_in(cx, pipeline, "cancel").is_some());
+    click_in(cx, pipeline, "cancel");
+    wait_until(cx, |_| wrote(&forge, &format!("{project}/pipelines/100/cancel"), None));
+    wait_until(cx, |cx| find_in(cx, pipeline, "cancel").is_none());
+
+    forge.append(Kind::Gitlab, "group/app", 101, "failed\n", Some(Status::Failed));
+    click_in(cx, pipeline, "toggle");
+    wait_until(cx, |cx| find_in(cx, job, "retry").is_some());
+    click_in(cx, job, "retry");
+    wait_until(cx, |_| wrote(&forge, &format!("{project}/jobs/101/retry"), None));
+    wait_until(cx, |cx| said(cx).as_deref() == Some("Job updated"));
+
+    pane_item(cx, "Create merge request…");
+    wait_until(cx, |cx| value(cx, "mr.title").as_deref() == Some("host feature"));
+    type_into(cx, "mr.description", "Published from the client");
+    cx.click("mr.submit");
+    wait_until(cx, |cx| shown_mr(cx) == Some(2));
+    assert!(wrote(&forge, &format!("{project}/merge_requests"), Some(json!({
+        "source_branch": "feature", "target_branch": "main", "title": "host feature",
+        "description": "Published from the client",
+    }))));
+
+    open_mr(cx, "project");
+    click_in(cx, "mr.tabs", 0usize);
+    host.read(|cx| api::mr_action(kernel::core(cx), &repo, 1, &MrAction::Close)).unwrap();
+    cx.click("merge.submit");
+    wait_until(cx, |cx| cx.activity(|a, _| {
+        a.notices.iter().any(|n| n.title == "Could not update merge request")
+            && a.log.iter().any(|event| {
+                event.text.contains("Could not update merge request") && event.text.contains("405")
+            })
+    }));
 }

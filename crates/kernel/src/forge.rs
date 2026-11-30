@@ -41,7 +41,7 @@ pub fn active(s: &PipelineStatus) -> bool {
 
 pub fn mrs(cx: &mut App, scope: Scope, repo: &str, filter: MrFilter) -> Entity<Resource<Listed>> {
     let key = format!("mrs\0{repo}\0{filter:?}");
-    let on = vec![On::MrRemote(repo.into())];
+    let on = vec![On::MrRemote(repo.into()), On::Mrs(repo.into())];
     let repo = repo.to_string();
     resource::named(cx, scope, key, MRS, on, move |scope, cx| {
         scope.forge_read(cx, repo.clone(), ForgeRead::Mrs(filter.clone()), |view| match view {
@@ -58,7 +58,11 @@ pub fn current_mr(
     branch: &str,
 ) -> Entity<Resource<Option<MergeRequest>>> {
     let key = format!("mr\0{repo}\0{branch}");
-    let on = vec![On::MrRemote(repo.into()), On::Fetched(repo.into())];
+    let on = vec![
+        On::MrRemote(repo.into()),
+        On::Fetched(repo.into()),
+        On::Mrs(repo.into()),
+    ];
     let repo = repo.to_string();
     resource::named(cx, scope, key, MR, on, move |scope, cx| {
         scope.forge_read(cx, repo.clone(), ForgeRead::CurrentMr, |view| match view {
@@ -70,7 +74,7 @@ pub fn current_mr(
 
 pub fn mr(cx: &mut App, scope: Scope, repo: &str, number: u64) -> Entity<Resource<MrDetail>> {
     let key = format!("mr-detail\0{repo}\0{number}");
-    let on = vec![On::MrRemote(repo.into())];
+    let on = vec![On::MrRemote(repo.into()), On::Mrs(repo.into())];
     let repo = repo.to_string();
     let policy = Policy { fresh_for: None, poll: None };
     resource::named_for_view(cx, scope, key, policy, on, move |scope, cx| {
@@ -94,7 +98,11 @@ pub fn pipelines(
 ) -> Entity<Resource<Vec<Pipeline>>> {
     let all = mr.is_none() && all;
     let key = format!("pipelines\0{repo}\0{mr:?}\0{all}");
-    let on = vec![On::Head(repo.into()), On::MrRemote(repo.into())];
+    let on = vec![
+        On::Head(repo.into()),
+        On::MrRemote(repo.into()),
+        On::Pipelines(repo.into()),
+    ];
     let repo = repo.to_string();
     resource::named(cx, scope, key, PIPELINES, on, move |scope, cx| {
         scope.forge_read(cx, repo.clone(), ForgeRead::Pipelines { mr, all }, |view| match view {
@@ -168,6 +176,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::calls::ForgeEdit;
     use crate::remote::{LinkState, Remote};
     use crate::resource::Interest;
     use crate::workspace::Workspace;
@@ -415,6 +424,29 @@ mod tests {
         let next = read(&mut client, &scope, mirror.5.next).5;
         assert_eq!((next.text.as_str(), next.next, next.complete), ("two\n", 11, true));
 
+        let review = |project| {
+            let edit = ForgeEdit::Review {
+                project,
+                number: 1,
+                action: MrAction::Approve,
+            };
+            let done = client.read(|cx| scope.edit_forge(cx, path.into(), edit));
+            client.foreground_executor().block_test(done)
+        };
+        let project = home.1.target_project.clone();
+        let stale = detached_core::types::Project {
+            path: "group/old".into(),
+            ..project.clone()
+        };
+        let approved = || forge.writes().iter().any(|w| w.path.ends_with("/merge_requests/1/approve"));
+        assert!(review(stale).unwrap_err().to_string().contains("project changed"));
+        assert!(!approved());
+        review(project).unwrap();
+        assert!(approved());
+        wait_until(cx, |cx| {
+            chip.read(cx).value.as_ref().and_then(Option::as_ref).is_some_and(|mr| mr.approved)
+        });
+
         seed.projects[0].mrs.clear();
         forge.reset(seed);
         cx.update(|cx| {
@@ -423,6 +455,92 @@ mod tests {
         });
         settle(cx, &chip);
         assert!(cx.read(|cx| matches!(chip.read(cx).value, Some(None))));
+    }
+
+    #[gpui::test]
+    fn mr_comparison_fetches_missing_objects_on_the_host(cx: &mut TestAppContext) {
+        let _client = crate::boot(cx);
+        let sb = Sandbox::new();
+        let forge = Forge::start().unwrap();
+        let checkout = sb.clone_pair("host").canonicalize().unwrap();
+        let seed = sb.path("seed");
+        let base = sb.git(&checkout, &["rev-parse", "HEAD"]);
+        let head = sb.commit(&seed, "review.txt", "review\n", "Review change");
+        sb.git(&seed, &["push", "-q", "origin", "HEAD:refs/merge-requests/1/head"]);
+        let bare = sb.path("origin.git");
+        sb.git(&bare, &["update-server-info"]);
+        sb.git(
+            &checkout,
+            &["remote", "set-url", "origin", &format!("{}/group/app.git", forge.gitlab())],
+        );
+        let refs = sb.git(&checkout, &["for-each-ref"]);
+        forge.reset(Seed {
+            user: "tester".into(),
+            projects: vec![Project {
+                forge: Kind::Gitlab,
+                path: "group/app".into(),
+                default_branch: "main".into(),
+                mrs: vec![Mr {
+                    number: 1,
+                    title: "Review change".into(),
+                    description: String::new(),
+                    author: "tester".into(),
+                    state: MrState::Open,
+                    draft: false,
+                    source_branch: "review".into(),
+                    target_branch: "main".into(),
+                    base_sha: base.clone(),
+                    head_sha: head.clone(),
+                    source: None,
+                }],
+                pipelines: vec![],
+                issues: vec![],
+                git: Some(bare.display().to_string()),
+            }],
+        });
+        api::save_account(
+            &sb.state,
+            AccountInput {
+                id: None,
+                provider: Provider::GitlabSelfHosted,
+                base_url: forge.gitlab(),
+                username: "tester".into(),
+                label: "GitLab".into(),
+                token: Some("gitlab-token".into()),
+            },
+        )
+        .unwrap();
+        let path = checkout.display().to_string();
+        let mr = api::get_mr(&sb.state, &path, 1).unwrap();
+        assert!(api::merge_base(&sb.state, &path, &base, &head).is_err());
+        let (workspace, _) = api::add_folder_in(&sb.state, None, path.clone()).unwrap();
+        let Sandbox { dir: _host, state } = sb;
+        let core = Arc::new(state);
+        let host = cx.new_app();
+        host.update(|cx| crate::init(core.clone(), cx));
+        let remote = host.read(|host| {
+            cx.update(|cx| Remote::loopback("home".into(), workspace, host, cx))
+        });
+        wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+        let scope = cx.read(|cx| remote.read(cx).scope().clone());
+        let compare = |fetch| {
+            let task = cx.read(|cx| scope.mr_comparison(cx, path.clone(), mr.clone(), fetch));
+            cx.foreground_executor().block_test(task)
+        };
+        assert!(compare(false).is_err());
+        let (diff, _) = compare(true).unwrap();
+        assert_eq!((diff.base, diff.head), (base, head));
+        assert_eq!(diff.files[0].path, "review.txt");
+        let fetched = std::fs::read_to_string(checkout.join(".git/FETCH_HEAD")).unwrap();
+        assert_eq!(fetched.split_whitespace().next(), Some(mr.head_sha.as_str()));
+        let after = detached_core::git::runner::out(
+            &core.env(),
+            &checkout,
+            &["for-each-ref"],
+            detached_core::git::runner::Kind::Read,
+        )
+        .unwrap();
+        assert_eq!(after.trim(), refs);
     }
 
     #[test]

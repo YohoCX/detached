@@ -1095,13 +1095,17 @@ fn github_create_from_a_fork_uses_owner_and_branch() {
         ("main", "Add feature")
     );
     let (me, owner) = (t.project("me/app"), t.project("owner/app"));
-    assert_eq!((n.source_project, n.target_project), (me, owner));
+    assert_eq!((&n.source_project, &n.target_project), (&me, &owner));
     let input = CreateMr {
         title: "T".into(),
         description: "D".into(),
         target_branch: "main".into(),
         draft: true,
     };
+    let stale = NewMr { source_branch: "old-feature".into(), ..n };
+    let error = create_mr_from(&t.sb.state, &t.repo, &input, &stale).unwrap_err();
+    assert!(error.to_string().contains("source or project changed"));
+    assert!(t.fake.writes().is_empty());
     create_mr(&t.sb.state, &t.repo, &input).unwrap();
     assert_eq!(
         t.fake.writes()[0].2,

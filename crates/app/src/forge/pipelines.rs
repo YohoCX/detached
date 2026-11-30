@@ -1,11 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use detached_core::api;
-use detached_core::error::Result;
-use detached_core::state::AppState;
 use detached_core::types::{
-    Job, JobAction, Pipeline, PipelineAction, PipelineStatus, Project, Provider, RunPipeline,
-    Stage, Workflow,
+    Job, JobAction, Pipeline, PipelineAction, PipelineStatus, Project, RunPipeline, Stage, Workflow,
 };
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::Sizable;
@@ -17,14 +13,13 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
 
-use super::{color, core, glyph, name, note, now, setup_note, took};
+use super::{action_notice, color, glyph, name, note, now, setup_note, took};
 use crate::settings;
 use crate::ui::{self, Icon, Menu, radius, text, theme};
 use crate::util;
-use kernel::blocking;
-use kernel::calls::{PipelineHosts, Scope};
+use kernel::calls::{ForgeEdit, ForgeRead, ForgeView, PipelineHosts, Scope};
 use kernel::doc::{DocRef, Location};
-use kernel::forge::{self, setup_problem};
+use kernel::forge;
 use kernel::nav;
 use kernel::repo::Repo;
 use kernel::resource::{Interest, Resource};
@@ -109,10 +104,6 @@ impl Pipelines {
         self.mr.is_none() && cx.try_global::<Session>().is_some_and(|s| s.all)
     }
 
-    fn read_only(&self) -> bool {
-        self.read_only || !self.scope.id().is_local()
-    }
-
     fn sync(&mut self, cx: &mut Context<Self>) {
         let w = Workspace::get(cx);
         let (scope, repo) = match &self.fixed {
@@ -179,14 +170,8 @@ impl Pipelines {
         cx.notify();
     }
 
-    /// Runs `f` with every action disabled, its error in the note; `then` runs on success.
-    fn act(
-        &mut self,
-        f: impl FnOnce(&AppState, &str) -> Result<()> + Send + 'static,
-        then: fn(&mut Self),
-        cx: &mut Context<Self>,
-    ) {
-        if self.read_only() {
+    fn act(&mut self, edit: ForgeEdit, cx: &mut Context<Self>) {
+        if self.read_only || self.busy {
             return;
         }
         let Some(repo) = self.repo.clone() else {
@@ -194,21 +179,29 @@ impl Pipelines {
         };
         (self.busy, self.note) = (true, None);
         cx.notify();
-        let core = core(cx);
-        let (scope, target) = (self.scope.id().clone(), repo.clone());
-        let done = blocking::run(cx, move || f(&core, &repo));
+        let scope = self.scope.id().clone();
+        let start = matches!(edit, ForgeEdit::Run(_));
+        let (success, failure) = match &edit {
+            ForgeEdit::Run(_) => ("Pipeline started", "Could not start pipeline"),
+            ForgeEdit::Pipeline { .. } => ("Pipeline updated", "Could not update pipeline"),
+            ForgeEdit::Job { .. } => ("Job updated", "Could not update job"),
+            ForgeEdit::Review { .. } => unreachable!(),
+        };
+        let done = self.scope.edit_forge(cx, repo.clone(), edit);
         cx.spawn(async move |this, cx| {
             let r = done.await;
+            cx.update(|cx| action_notice(&r, success, failure, cx));
             this.update(cx, |this, cx| {
-                if this.scope.id() != &scope || this.repo.as_ref() != Some(&target) {
+                if this.scope.id() != &scope || this.repo.as_ref() != Some(&repo) {
                     return;
                 }
                 this.busy = false;
                 match r {
-                    Ok(()) => then(this),
+                    Ok(()) if start => this.run = None,
+                    Ok(()) => {}
                     Err(e) => this.note = Some(e.to_string()),
                 }
-                this.refresh(cx);
+                cx.notify();
             })
             .ok();
         })
@@ -216,7 +209,7 @@ impl Pipelines {
     }
 
     fn take_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.read_only()
+        if !self.read_only
             && self.mr.is_none()
             && cx.try_global::<Session>().is_some_and(|s| s.run)
         {
@@ -226,7 +219,7 @@ impl Pipelines {
     }
 
     fn open_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.read_only() {
+        if self.read_only || self.busy {
             return;
         }
         let Some(repo) = self.repo.clone() else {
@@ -236,25 +229,18 @@ impl Pipelines {
             .list
             .as_ref()
             .and_then(|l| Some(l.read(cx).value.as_ref()?.first()?.project.clone()));
-        let st = Repo::get(cx, &repo).and_then(Repo::status);
+        let st = Repo::get_in(cx, self.scope.id(), &repo).and_then(Repo::status);
         let branch = st.and_then(|s| s.branch.clone()).unwrap_or_default();
-        let (core, r) = (core(cx), repo.clone());
         let scope = self.scope.id().clone();
-        let form = blocking::run(cx, move || -> Result<_> {
-            let (github, setup) = hosts(&core, &r)?;
-            let project = match (listed, setup) {
-                (Some(p), _) => p,
-                // The panel says why in its body.
-                (None, Some(_)) => return Ok(None),
-                (None, None) => api::new_mr(&core, &r)?.source_project,
-            };
-            let github = github.contains(&project.host);
-            let workflows = match github {
-                true => api::workflows(&core, &r, &project)?,
-                false => vec![],
-            };
-            Ok(Some((project, github, workflows)))
-        });
+        let form = self.scope.forge_read(
+            cx,
+            repo.clone(),
+            ForgeRead::RunOptions(listed),
+            |view| match view {
+                ForgeView::RunOptions(form) => Some(form),
+                _ => None,
+            },
+        );
         cx.spawn_in(window, async move |this, cx| {
             let form = form.await;
             cx.update(|window, cx| {
@@ -264,16 +250,16 @@ impl Pipelines {
                     }
                     match form {
                         Ok(None) => {}
-                        Ok(Some((project, github, workflows))) => {
+                        Ok(Some(form)) => {
                             let branch =
                                 cx.new(|cx| InputState::new(window, cx).default_value(branch));
                             this.run = Some(RunForm {
                                 _branch: cx
                                     .subscribe(&branch, |_, _, _: &InputEvent, cx| cx.notify()),
-                                project,
-                                github,
+                                project: form.project,
+                                github: form.github,
                                 branch,
-                                workflows,
+                                workflows: form.workflows,
                                 workflow: 0,
                                 vars: vec![],
                             });
@@ -330,9 +316,7 @@ impl Pipelines {
                 .map(|w| w.id.clone()),
             variables: variables.filter(|(k, _)| !k.trim().is_empty()).collect(),
         };
-        let run =
-            move |core: &AppState, repo: &str| api::run_pipeline(core, repo, &input).map(drop);
-        self.act(run, |this| this.run = None, cx);
+        self.act(ForgeEdit::Run(input), cx);
     }
 
     fn pipeline_action(
@@ -342,19 +326,11 @@ impl Pipelines {
         a: PipelineAction,
         cx: &mut Context<Self>,
     ) {
-        self.act(
-            move |core, repo| api::pipeline_action(core, repo, &project, id, a),
-            |_| {},
-            cx,
-        );
+        self.act(ForgeEdit::Pipeline { project, id, action: a }, cx);
     }
 
     fn job_action(&mut self, project: Project, id: u64, a: JobAction, cx: &mut Context<Self>) {
-        self.act(
-            move |core, repo| api::job_action(core, repo, &project, id, a),
-            |_| {},
-            cx,
-        );
+        self.act(ForgeEdit::Job { project, id, action: a }, cx);
     }
 
     /// A small pill; while busy it shows disabled and does nothing.
@@ -423,7 +399,7 @@ impl Pipelines {
                     })
                     .child(note),
             )
-            .when(self.mr.is_none() && !self.read_only(), |d| {
+            .when(self.mr.is_none() && !self.read_only, |d| {
                 let off = off || self.busy;
                 let run = ui::button("pipelines.run", "Run Pipeline…", cx)
                     .when(off, |b| b.opacity(0.5))
@@ -612,17 +588,17 @@ impl Pipelines {
                     )
                     .child(div().min_w_0().truncate().text_color(t.muted).child(meta)),
             )
-            .when(!self.read_only() && retry_failed, |d| {
+            .when(!self.read_only && retry_failed, |d| {
                 d.child(button(
                     "retry-failed",
                     "Retry Failed",
                     PipelineAction::RetryFailed,
                 ))
             })
-            .when(!self.read_only() && p.retryable, |d| {
+            .when(!self.read_only && p.retryable, |d| {
                 d.child(button("retry", "Retry", PipelineAction::Retry))
             })
-            .when(!self.read_only() && p.cancellable, |d| {
+            .when(!self.read_only && p.cancellable, |d| {
                 d.child(button("cancel", "Cancel", PipelineAction::Cancel))
             })
     }
@@ -699,13 +675,13 @@ impl Pipelines {
                     })
                     .child(div().text_color(t.muted).child(duration)),
             )
-            .when(!self.read_only() && j.playable, |d| {
+            .when(!self.read_only && j.playable, |d| {
                 d.child(button("play", "Play", JobAction::Play))
             })
-            .when(!self.read_only() && j.retryable, |d| {
+            .when(!self.read_only && j.retryable, |d| {
                 d.child(button("retry", "Retry", JobAction::Retry))
             })
-            .when(!self.read_only() && j.cancellable, |d| {
+            .when(!self.read_only && j.cancellable, |d| {
                 d.child(button("cancel", "Cancel", JobAction::Cancel))
             })
     }
@@ -784,11 +760,12 @@ impl Render for Pipelines {
             .as_ref()
             .filter(|_| list.is_none())
             .and_then(|hosts| hosts.read(cx).value.as_ref()?.setup.clone());
+        let can_setup = !self.read_only && self.scope.id().is_local();
         let body = match (&list, error.clone(), setup.clone()) {
-            (None, _, Some(s)) if self.read_only() => note("pipelines.setup", &s, t.muted),
+            (None, _, Some(s)) if !can_setup => note("pipelines.setup", &s, t.muted),
             (None, _, Some(s)) => setup_note("pipelines.setup", "pipelines.settings", s, cx),
             (None, Some(e), None) => {
-                let settings = !self.read_only() && e.ends_with("in Settings");
+                let settings = can_setup && e.ends_with("in Settings");
                 div()
                     .id("pipelines.error")
                     .test_support()
@@ -842,21 +819,6 @@ impl Render for Pipelines {
             )
             .into_any_element()
     }
-}
-
-/// Hosts whose account is GitHub's, which alone retry failed jobs and dispatch workflows, and
-/// why the repo has no forge.
-fn hosts(core: &AppState, repo: &str) -> Result<(HashSet<String>, Option<String>)> {
-    let github = |p: &Provider| matches!(p, Provider::Github | Provider::GithubEnterprise);
-    let accounts = api::list_accounts(core)?
-        .into_iter()
-        .filter(|a| github(&a.provider));
-    let ids: HashSet<_> = accounts.map(|a| a.id).collect();
-    let hosts = api::forge_hosts(core, repo)?;
-    let setup = setup_problem(&hosts);
-    let ours = |id: &Option<String>| id.as_ref().is_some_and(|id| ids.contains(id));
-    let github = hosts.hosts.into_iter().filter(|h| ours(&h.account_id));
-    Ok((github.map(|h| h.host).collect(), setup))
 }
 
 /// A status glyph in its color, the status as its tooltip.

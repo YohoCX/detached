@@ -1,18 +1,24 @@
 use std::collections::HashSet;
 
-use detached_core::api;
-use detached_core::error::Result;
+use detached_core::error::{Error, Result};
 use detached_core::state::AppState;
 use detached_core::types::{
-    CommitSummary, FileChange, Hunk, JobLogChunk, MergeRequest, MrFilter, Pipeline, Project,
-    Provider, Side, Stage, Thread,
+    CommitSummary, CreateMr, FileChange, Hunk, JobAction, JobLogChunk, MergeRequest, MrAction,
+    MrFilter, NewMr, Pipeline, PipelineAction, Project, Provider, RunPipeline, Side, Stage, Thread,
+    Workflow,
 };
+use detached_core::{api, forge};
+use futures::channel::oneshot;
 use gpui::{App, Task};
 use serde::{Deserialize, Serialize};
 
-use super::{Call, Reply, Scope, invalid};
+use super::{Call, Reply, Scope, ScopeId, invalid};
+use crate::activity::Activity;
+use crate::blocking;
 use crate::doc::DiffDoc;
 use crate::forge::{Listed, setup_problem};
+use crate::invalidate;
+use crate::resource::On;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,6 +30,9 @@ pub enum ForgeRead {
     PipelineHosts,
     Jobs { project: Project, pipeline: u64 },
     Log { project: Project, job: u64, offset: u64 },
+    NewMr,
+    RunOptions(Option<Project>),
+    NeedsMrFetch { base: String, head: String },
     Comparison { mr: Box<MergeRequest>, head: String },
     Hunks(DiffDoc),
 }
@@ -38,8 +47,32 @@ pub enum ForgeView {
     PipelineHosts(PipelineHosts),
     Jobs(Vec<Stage>),
     Log(JobLogChunk),
+    NewMr(std::result::Result<NewMr, String>),
+    RunOptions(Option<PipelineRunOptions>),
+    NeedsMrFetch(bool),
     Comparison(MrComparison, Option<MergeRequest>),
     Hunks(Vec<Hunk>),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ForgeEdit {
+    Review {
+        project: Project,
+        number: u64,
+        action: MrAction,
+    },
+    Run(RunPipeline),
+    Pipeline {
+        project: Project,
+        id: u64,
+        action: PipelineAction,
+    },
+    Job {
+        project: Project,
+        id: u64,
+        action: JobAction,
+    },
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -52,6 +85,13 @@ pub struct MrDetail {
 pub struct PipelineHosts {
     pub github: HashSet<String>,
     pub setup: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct PipelineRunOptions {
+    pub project: Project,
+    pub github: bool,
+    pub workflows: Vec<Workflow>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -103,6 +143,85 @@ impl Scope {
             _ => None,
         })
     }
+
+    pub fn create_mr(
+        &self,
+        cx: &App,
+        repo: String,
+        input: CreateMr,
+        source: NewMr,
+    ) -> Task<Result<MergeRequest>> {
+        self.edit(
+            cx,
+            Call::CreateMr {
+                repo,
+                input,
+                source: Box::new(source),
+            },
+            |reply| match reply {
+                Reply::MrCreated(mr) => Ok(*mr),
+                _ => Err(invalid()),
+            },
+        )
+    }
+
+    pub fn edit_forge(&self, cx: &App, repo: String, edit: ForgeEdit) -> Task<Result<()>> {
+        self.edit(cx, Call::EditForge { repo, edit }, |reply| match reply {
+            Reply::Written => Ok(()),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn mr_comparison(
+        &self,
+        cx: &App,
+        repo: String,
+        mr: MergeRequest,
+        fetch_missing: bool,
+    ) -> Task<Result<(MrComparison, Option<MergeRequest>)>> {
+        let scope = self.clone();
+        cx.spawn(async move |cx| {
+            let mut head = mr.head_sha.clone();
+            if fetch_missing {
+                let read = ForgeRead::NeedsMrFetch {
+                    base: mr.base_sha.clone(),
+                    head: head.clone(),
+                };
+                let missing = cx
+                    .update(|cx| scope.forge_read(cx, repo.clone(), read, |view| match view {
+                        ForgeView::NeedsMrFetch(missing) => Some(missing),
+                        _ => None,
+                    }))
+                    .await?;
+                if missing {
+                    let (tx, rx) = oneshot::channel();
+                    cx.update(|cx| {
+                        let call = Call::FetchMr {
+                            repo: repo.clone(),
+                            project: mr.target_project.clone(),
+                            number: mr.number,
+                        };
+                        let done = scope.edit(cx, call, |reply| match reply {
+                            Reply::MrFetched(head) => Ok(head),
+                            _ => Err(invalid()),
+                        });
+                        // The fetch can outlive the tab that started it.
+                        cx.spawn(async move |_| _ = tx.send(done.await)).detach();
+                    });
+                    head = rx.await.map_err(|_| Error::Cancelled)??;
+                }
+            }
+            cx
+                .update(|cx| {
+                    let read = ForgeRead::Comparison { mr: Box::new(mr), head };
+                    scope.forge_read(cx, repo, read, |view| match view {
+                        ForgeView::Comparison(ready, reloaded) => Some((ready, reloaded)),
+                        _ => None,
+                    })
+                })
+                .await
+        })
+    }
 }
 
 pub(super) fn read(core: &AppState, repo: &str, read: ForgeRead) -> Result<Reply> {
@@ -127,6 +246,14 @@ pub(super) fn read(core: &AppState, repo: &str, read: ForgeRead) -> Result<Reply
         ForgeRead::Log { project, job, offset } => {
             ForgeView::Log(api::job_log_page(core, repo, &project, job, offset)?)
         }
+        ForgeRead::NewMr => ForgeView::NewMr(match setup_problem(&api::forge_hosts(core, repo)?) {
+            Some(hint) => Err(hint),
+            None => Ok(api::new_mr(core, repo)?),
+        }),
+        ForgeRead::RunOptions(project) => ForgeView::RunOptions(run_options(core, repo, project)?),
+        ForgeRead::NeedsMrFetch { base, head } => {
+            ForgeView::NeedsMrFetch(api::merge_base(core, repo, &base, &head).is_err())
+        }
         ForgeRead::Comparison { mr, head } => comparison(core, repo, &mr, head)?,
         ForgeRead::Hunks(doc) => {
             let (Side::Rev { rev: base }, Side::Rev { rev: head }) = (doc.left, doc.right) else {
@@ -138,6 +265,30 @@ pub(super) fn read(core: &AppState, repo: &str, read: ForgeRead) -> Result<Reply
         }
     };
     Ok(Reply::Forge(Box::new(view)))
+}
+
+fn run_options(
+    core: &AppState,
+    repo: &str,
+    project: Option<Project>,
+) -> Result<Option<PipelineRunOptions>> {
+    let hosts = pipeline_hosts(core, repo)?;
+    let project = match project {
+        Some(project) => project,
+        None if hosts.setup.is_some() => return Ok(None),
+        None => api::new_mr(core, repo)?.source_project,
+    };
+    let github = hosts.github.contains(&project.host);
+    let workflows = if github {
+        api::workflows(core, repo, &project)?
+    } else {
+        vec![]
+    };
+    Ok(Some(PipelineRunOptions {
+        project,
+        github,
+        workflows,
+    }))
 }
 
 fn pipeline_hosts(core: &AppState, repo: &str) -> Result<PipelineHosts> {
@@ -172,4 +323,77 @@ fn comparison(core: &AppState, repo: &str, mr: &MergeRequest, head: String) -> R
     files.sort_by_cached_key(|f| (f.path.to_lowercase(), f.path.clone()));
     let moved = head != mr.head_sha;
     Ok(ForgeView::Comparison(MrComparison { base, head, moved, commits, files }, reloaded))
+}
+
+pub(super) fn create(
+    repo: String,
+    input: CreateMr,
+    source: NewMr,
+    scope: &ScopeId,
+    cx: &mut App,
+) -> Task<Result<Reply>> {
+    let core = crate::core(cx).clone();
+    let (path, scope) = (repo.clone(), scope.clone());
+    let done = blocking::run(cx, move || api::create_mr_from(&core, &path, &input, &source));
+    cx.spawn(async move |cx| {
+        let result = done.await;
+        cx.update(|cx| invalidate::publish(cx, &scope, [On::Mrs(repo)].into()));
+        result.map(|mr| Reply::MrCreated(Box::new(mr)))
+    })
+}
+
+pub(super) fn edit(repo: String, edit: ForgeEdit, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>> {
+    let core = crate::core(cx).clone();
+    let (path, scope) = (repo.clone(), scope.clone());
+    let on = match &edit {
+        ForgeEdit::Review { .. } => On::Mrs(repo),
+        _ => On::Pipelines(repo),
+    };
+    let done = blocking::run(cx, move || match edit {
+        ForgeEdit::Review { project, number, action } => {
+            api::mr_action_on(&core, &path, &project, number, &action)
+        }
+        ForgeEdit::Run(input) => api::run_pipeline(&core, &path, &input).map(drop),
+        ForgeEdit::Pipeline { project, id, action } => {
+            api::pipeline_action(&core, &path, &project, id, action)
+        }
+        ForgeEdit::Job { project, id, action } => api::job_action(&core, &path, &project, id, action),
+    });
+    cx.spawn(async move |cx| {
+        let result = done.await;
+        cx.update(|cx| invalidate::publish(cx, &scope, [on].into()));
+        result.map(|()| Reply::Written)
+    })
+}
+
+pub(super) fn fetch(
+    repo: String,
+    project: Project,
+    number: u64,
+    scope: &ScopeId,
+    cx: &mut App,
+) -> Task<Result<Reply>> {
+    let path = repo.clone();
+    Activity::global(cx).update(cx, |activity, cx| {
+        activity.run_op_in(
+            scope.clone(),
+            &repo,
+            &format!("Fetch !{number}"),
+            move |core, id, progress| {
+                let remote = api::forge_hosts(core, &path)?
+                    .mr_remote
+                    .ok_or_else(|| Error::Other("No MR remote; choose one in Settings".into()))?;
+                let mr = api::get_mr(core, &path, number)?;
+                if mr.target_project != project {
+                    return Err(Error::Other(
+                        "The merge request project changed. Reopen the merge request.".into(),
+                    ));
+                }
+                let head = forge::head_ref(&mr);
+                api::fetch_mr(core, &path, &remote, &head, &mr.target_branch, id, progress)
+                    .map(Reply::MrFetched)
+            },
+            cx,
+        )
+    })
 }

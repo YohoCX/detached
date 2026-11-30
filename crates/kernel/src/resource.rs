@@ -32,6 +32,8 @@ pub enum On {
     ChatHistory,
     Fetched(String),
     MrRemote(String),
+    Mrs(String),
+    Pipelines(String),
     /// The repo's status loaded: its worktree may have changed.
     Status(String),
     /// The repo's head or branch moved.
@@ -51,6 +53,8 @@ impl On {
             | Self::Refs(path)
             | Self::Fetched(path)
             | Self::MrRemote(path)
+            | Self::Mrs(path)
+            | Self::Pipelines(path)
             | Self::RepoWatched(path) => Some(WatchPath::Repo(path.clone())),
             Self::File(path) => Some(WatchPath::File(path.clone())),
             Self::ChatHistory => None,

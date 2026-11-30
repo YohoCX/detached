@@ -250,6 +250,12 @@ impl EventPopover {
             }),
             _ => None,
         };
+        let url = match &self.ci_log {
+            Some(CiLogState::Loaded { job: Some(j), .. }) if !j.web_url.is_empty() => {
+                j.web_url.clone()
+            }
+            _ => ci.pipeline.web_url.clone(),
+        };
         let prompt_summary = match &self.ci_log {
             Some(CiLogState::Loaded { compressed, .. }) => compressed.clone(),
             _ => format!(
@@ -280,6 +286,14 @@ impl EventPopover {
                         cx.notify();
                     })),
             )
+            .when(!url.is_empty(), |f| {
+                f.child(
+                    ui::quiet_button("event.popover.ciBrowser", "Browser", cx)
+                        .test_support()
+                        .h(segment::HEIGHT)
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                )
+            })
             .when_some(job_doc, |f, doc| {
                 let scope = scope.clone();
                 f.child(
