@@ -222,14 +222,7 @@ fn start_actions(cx: &App) -> impl IntoElement + use<> {
         .child(
             ui::primary_button("overview.chat", "New chat", cx)
                 .test_support()
-                .on_click(|_, w, cx| {
-                    search::choose_checkout(
-                        "Choose checkout for new chat",
-                        |repo, _, cx| crate::chat::new_chat(repo, cx),
-                        w,
-                        cx,
-                    )
-                }),
+                .on_click(|_, w, cx| crate::chat::choose_chat(w, cx)),
         )
         .child(
             ui::button("overview.openFile", "Open a file…", cx)

@@ -174,6 +174,8 @@ impl Acp {
         let full_by_flag = wants_full_flag(spec).is_some();
         let options = Options {
             cwd: spec.repo.clone().into(),
+            extra_dirs: spec.extra_dirs.iter().map(PathBuf::from).collect(),
+            session_chat: spec.session_chat,
             config: config_of(spec),
             server,
             validate_choices: spec.validate_choices,
@@ -870,6 +872,8 @@ const OUTPUT: usize = 64 * 1024;
 #[derive(Clone, Debug, Default)]
 struct Options {
     cwd: PathBuf,
+    extra_dirs: Vec<PathBuf>,
+    session_chat: bool,
     config: Vec<(String, String)>,
     /// The host's tools: a name and its URL.
     server: Option<(String, String)>,
@@ -902,6 +906,7 @@ struct Adapter {
     /// What `initialize` said.
     version: String,
     prompts: PromptCapabilities,
+    system_prompt: bool,
     #[cfg(test)]
     pid: u32,
     on_event: Arc<dyn Fn(Event) + Send + Sync>,
@@ -1043,6 +1048,7 @@ impl Adapter {
             provider,
             version: String::new(),
             prompts: PromptCapabilities::default(),
+            system_prompt: false,
             #[cfg(test)]
             pid,
             on_event,
@@ -1055,6 +1061,11 @@ impl Adapter {
         let init = init.map_err(|e| fail(e.to_string()))?;
         adapter.version = init.agent_info.map(|a| a.version).unwrap_or_default();
         adapter.prompts = init.agent_capabilities.prompt_capabilities;
+        adapter.system_prompt = init
+            .agent_capabilities
+            .session_capabilities
+            .system_prompt
+            .is_some();
         Ok(adapter)
     }
 
@@ -1081,15 +1092,32 @@ impl Adapter {
     }
 
     fn new_session(&self, o: &Options) -> Result<(Opened, HashMap<String, String>)> {
-        let r = self.call(NewSessionRequest::new(&o.cwd).mcp_servers(servers(o)))?;
+        let r = self.call(
+            NewSessionRequest::new(&o.cwd)
+                .mcp_servers(servers(o))
+                .additional_directories(o.extra_dirs.clone())
+                .system_prompt(self.session_prompt(o)),
+        )?;
         Ok(self.opened(r.session_id.to_string(), r.config_options, r.meta.as_ref()))
     }
 
     /// Loads a past session; a closed one is made anew from `o`, so it is sent whole.
     fn load_session(&self, id: &str, o: &Options) -> Result<(Opened, HashMap<String, String>)> {
-        let r =
-            self.call(LoadSessionRequest::new(id.to_string(), &o.cwd).mcp_servers(servers(o)))?;
+        let r = self.call(
+            LoadSessionRequest::new(id.to_string(), &o.cwd)
+                .mcp_servers(servers(o))
+                .additional_directories(o.extra_dirs.clone())
+                .system_prompt(self.session_prompt(o)),
+        )?;
         Ok(self.opened(id.into(), r.config_options, r.meta.as_ref()))
+    }
+
+    fn session_prompt(&self, o: &Options) -> Option<SystemPrompt> {
+        (self.system_prompt && o.session_chat).then(|| {
+            SystemPrompt::new(vec![ContentBlock::Text(TextContent::new(
+                backend::SESSION_CHAT_INSTRUCTIONS,
+            ))])
+        })
     }
 
     /// Sets the session's mode, model and effort, leaving unavailable preset models and efforts at default.

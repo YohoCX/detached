@@ -14,15 +14,15 @@ Callers: a session's host tools (`crates/kernel/src/session.rs:264`) and the own
 answers `detached-cli q` (`crates/app/src/main.rs:60`). The MCP wrapping is `core::host`.
 
 ## Public API
-- `Identity { subject, can, council, session }` — who asks: `subject: None` reads the whole
-  workspace; `can` lists the action names it may take; `session` is the asking session's id, which
-  `inbox` and `group` read, set by the session's tools at each read (`crates/kernel/src/host.rs:35`).
+- `Identity { subject, can, council, session, workset, repos }` — the caller's subject,
+  allowed actions, run, conversation id, named session and repository scope
+  (`crates/kernel/src/host.rs:35`). The conversation id selects the inbox and group.
 - `Subject { repo, mr }` — a review's repo path and its MR number, if any.
 - `Identity::owner()` — the workspace, no action.
 - `Identity::subject(repo, mr)` — that repo alone, that MR alone, no sessions; may
   `report_finding`, `report_verdict`, `done`.
-- `Identity::of(kind, repo)` — `Kind::Chat` reads as the owner and may `proc`, which
-  `kernel::proc::act` runs, and `send` and `watch`, which `kernel::inbox` runs; `Verifier` and `Untrusted` as `subject(repo, None)` (`crates/kernel/src/host.rs:93`).
+- `Identity::of(kind, repo)` — the default chat actions include `proc`, `send`, `watch`
+  and `council`. `Verifier` and `Untrusted` get the repo's subject identity.
 - `Identity::may(&Act)` — `Err("This session cannot <name>.")` unless the act's name is in `can`.
 - `query(cx, who, query) -> Task<Result<Value>>` — the GraphQL answer `{data, errors?}`; `Err`
   when the query is refused (parse, subset, limits) (`crates/kernel/src/host.rs:121`).
@@ -32,8 +32,8 @@ answers `detached-cli q` (`crates/app/src/main.rs:60`). The MCP wrapping is `cor
   repo names and main checkout paths.
 
 ## Flow
-1. `query` builds a `Snap` on the main thread with an empty `Held`: repos and current repo cut to
-   `who`, statuses as loaded, sessions only for the owner, no MRs, skills, docs or processes
+1. `query` builds a `Snap` on the main thread with an empty `Held`: repos, current repo,
+   conversations and Councils cut to `who`, statuses as loaded, no MRs, skills, docs or processes
    (`crates/kernel/src/host.rs:198`).
 2. `exec::run` runs on the pool: parse, `check` against the SDL, then `object` walks the
    selection and calls each field's resolver (`crates/kernel/src/host/exec.rs:108`).
@@ -56,6 +56,24 @@ answers `detached-cli q` (`crates/app/src/main.rs:60`). The MCP wrapping is `cor
 2. The chat shows the proposal as a one-time ask. After approval, `assemble` checks the proposal
    again under the sessions lock and journals the pending members. It provisions them through
    the managed worktree flow, then publishes the session and rescans the workspace.
+
+### Session chats
+
+New chat in a named session gives the conversation a persistent scratch directory under
+`data/workspaces/<workspace>/sessions/<session>/chats/<chat>`. The tab and chat index keep its
+path for resume and archive. Explicit checkout chats keep their own checkout as the cwd.
+
+`Session::open_in_workset` recognizes scratch paths and uses `sessions::chat_repos` to resolve
+the owning session's usable checkouts, including after a workspace switch. Host calls refresh
+that scope from the manifest, so `detached_read` can see a newly assembled worktree during the
+same turn. Repo reads, processes and watches use those checkouts. Conversation lists are
+scoped by the owning session, and Council lists by its checkouts.
+
+At launch and resume, the kernel checks trust in the scratch directory and the session's
+checkouts. Claude loads the trusted checkouts with one `--add-dir` each. Codex uses additional
+writable roots in workspace-write mode, and the adapter path sends additional directories when
+opening or loading the conversation. The scratch has no repo-backed skills or snapshots.
+Turn boundaries recheck membership and trust so the next turn can resume with the new roots.
 
 ### Adding a field
 - Add it to `schema.graphql` and its resolver row to `RESOLVERS`
@@ -89,8 +107,9 @@ answers `detached-cli q` (`crates/app/src/main.rs:60`). The MCP wrapping is `cor
 - Assembly uses the calling chat's workspace even after a workspace switch. The worktree flow
   fetches before creating each checkout, so refs may be newer than in the preview.
 - Stop clears a pending approval and cancels an active assembly. Completed worktrees stay in
-  the session, and a later proposal can retry pending members. The session tools keep the read
-  scope they started with.
+  the session, and a later proposal can retry pending members.
+- Session read scope applies to the host tools. Provider file and shell permissions still follow
+  the selected mode.
 
 ## Tests
 - `crates/kernel/src/host/exec.rs` (unit, over a hand-made `Snap`):
@@ -106,4 +125,7 @@ answers `detached-cli q` (`crates/app/src/main.rs:60`). The MCP wrapping is `cor
 - Run: `cargo test -p detached-kernel host`. Not covered: the 10 s timeout path, sessions' fields.
 - `crates/core/src/sessions/tests.rs` covers read-only previews, stale approvals and partial
   completion. `crates/kernel/src/session/tests.rs` covers workspace binding and stopped asks.
-  `crates/app/tests/chat.rs` covers the card, decline and successful assembly.
+  The session chat tests cover separate scratch directories, reopening, checkout trust changes
+  and reading a newly assembled checkout before the turn ends (`crates/app/tests/chat.rs`,
+  `crates/core/src/sessions/tests.rs`, `crates/core/src/claude/tests.rs`,
+  `crates/kernel/src/session/tests.rs`).

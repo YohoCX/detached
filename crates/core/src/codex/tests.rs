@@ -323,6 +323,53 @@ fn frames(home: &std::path::Path) -> Vec<Value> {
 }
 
 #[test]
+fn a_session_chat_passes_writable_roots_when_starting_resuming_and_prompting() {
+    let (sb, home, mut spec) = setup();
+    spec.session_chat = true;
+    spec.mode = Mode::Edits.as_str().into();
+    spec.extra_dirs = ["api", "web"].map(|p| sb.path(p).display().to_string()).into();
+    let (session, rx, opened) = open(&sb, &spec, None);
+    session.prompt(&"say first".into()).unwrap();
+    assert_eq!(turn(&rx).0, "first");
+    close(session, &rx);
+
+    spec.extra_dirs.clear();
+    let (session, rx, _) = open(&sb, &spec, Some(&opened.id));
+    session.prompt(&"say resumed".into()).unwrap();
+    assert_eq!(turn(&rx).0, "resumed");
+    close(session, &rx);
+
+    let frames = frames(&home);
+    let params = |method: &'static str| {
+        frames
+            .iter()
+            .filter(move |f| f["method"] == method)
+            .map(|f| &f["params"])
+    };
+    let start = params("thread/start").next().unwrap();
+    assert_eq!(
+        start["developerInstructions"],
+        seam::SESSION_CHAT_INSTRUCTIONS
+    );
+    assert_eq!(
+        start["config"]["sandbox_workspace_write"]["writable_roots"],
+        json!([sb.path("api"), sb.path("web")])
+    );
+    let resume = params("thread/resume").next().unwrap();
+    assert_eq!(
+        resume["config"]["sandbox_workspace_write"]["writable_roots"],
+        json!(spec.extra_dirs)
+    );
+    let roots: Vec<_> = params("turn/start")
+        .map(|p| &p["sandboxPolicy"]["writableRoots"])
+        .collect();
+    assert_eq!(
+        roots,
+        [&json!([sb.path("api"), sb.path("web")]), &json!(spec.extra_dirs)]
+    );
+}
+
+#[test]
 fn a_direct_turn_streams_resumes_and_archives() {
     let (sb, _, spec) = setup();
     let (session, rx, opened) = open(&sb, &spec, None);

@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use detached_core::adapters::{self, Provider};
@@ -19,6 +20,7 @@ use detached_core::docs::{Docs, Need};
 use detached_core::error::{Error, Result};
 use detached_core::git::snapshot::Restore;
 use detached_core::host::{self as tools, Act, Call};
+use detached_core::sessions;
 use detached_core::skills::Skills;
 use detached_core::state::AppState;
 use detached_core::trust;
@@ -207,8 +209,7 @@ pub struct Session {
     pub(crate) assembly: Option<blocking::QueryId>,
     /// Dropped, it closes on its backend.
     open: Option<Box<dyn backend::Session>>,
-    /// The trust files' fingerprint the session started on.
-    trust: String,
+    access: Access,
     /// The trust paths its backend keeps from loading mid-turn.
     blocks: &'static [&'static str],
     backend: &'static dyn Backend,
@@ -233,7 +234,7 @@ pub struct Session {
     changed: mpsc::UnboundedSender<()>,
     /// Taken by the recheck loop once the session started.
     changes: Option<mpsc::UnboundedReceiver<()>>,
-    _watch: Option<trust::Watch>,
+    _watch: Vec<trust::Watch>,
     _held: Option<gpui::Subscription>,
     _tasks: Vec<Task<()>>,
 }
@@ -287,11 +288,21 @@ fn host_tools(
     who: Identity,
     me: WeakEntity<Session>,
     tx: mpsc::UnboundedSender<Job>,
-    workset: Option<(String, String)>,
+    room: Option<Arc<AppState>>,
 ) -> backend::Tools {
     tools::server(move |call| {
         let (said, answer) = std::sync::mpsc::channel();
-        let (who, me) = (who.clone(), me.clone());
+        let (mut who, me) = (who.clone(), me.clone());
+        let repos = match (&room, &who.workset) {
+            (Some(core), Some((ws, id))) => {
+                Some(sessions::chat_repos(core, ws, id).map_err(|e| e.to_string())?)
+            }
+            _ => None,
+        };
+        if let Some(repos) = &repos {
+            who.repos = Some(repos.clone());
+        }
+        let caller = me.clone();
         let job: Job = match call {
             Call::Read(q) => Box::new(move |cx| {
                 let who = Identity {
@@ -331,8 +342,8 @@ fn host_tools(
                 })
             }
             Call::Act(Act::Assemble(act)) => {
-                let (ws, id) = workset
-                    .clone()
+                let (ws, id) = who
+                    .workset
                     .ok_or("Only a named session's chat can assemble it.")?;
                 Box::new(move |cx| {
                     let Some(me) = me.upgrade() else {
@@ -370,6 +381,12 @@ fn host_tools(
                 })
             }
         };
+        let job = Box::new(move |cx: &mut App| {
+            if let Some(repos) = repos {
+                caller.update(cx, |s, cx| s.scope(repos, cx)).ok();
+            }
+            job(cx);
+        });
         let gone = || "Detached closed before it answered".to_string();
         tx.unbounded_send(job).map_err(|_| gone())?;
         answer.recv().map_err(|_| gone())?
@@ -407,6 +424,11 @@ fn deliver(cx: &mut App, me: &WeakEntity<Session>, id: Option<String>, e: Event)
         };
     }
     me.update(cx, |s, cx| s.on(e, cx)).ok();
+    if open == Some(true)
+        && me.upgrade().is_some_and(|s| s.read(cx).spec.session_chat)
+    {
+        resource::input(cx, resource::Input::On(resource::On::ChatHistory));
+    }
     if open == Some(false) {
         wake(cx);
     }
@@ -430,9 +452,16 @@ fn crashed(x: &Exit) -> String {
 struct Started {
     backend: &'static dyn Backend,
     session: Box<dyn backend::Session>,
-    trust: String,
+    access: Access,
+    watch: Vec<trust::Watch>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Access {
     trusted: bool,
-    watch: Option<trust::Watch>,
+    trees: Vec<(String, String)>,
+    dirs: Vec<String>,
+    repos: Option<Vec<RepoInfo>>,
 }
 
 impl Session {
@@ -451,7 +480,7 @@ impl Session {
     }
 
     pub fn open_in_workset(
-        spec: Spec,
+        mut spec: Spec,
         past: Option<String>,
         repos: Vec<RepoInfo>,
         owner: (String, String),
@@ -459,6 +488,9 @@ impl Session {
     ) -> Entity<Session> {
         let workset = (spec.kind == backend::Kind::Chat && owner.1 != detached_core::sessions::MAIN)
             .then_some(owner);
+        spec.session_chat = workset.as_ref().is_some_and(|(ws, id)| {
+            sessions::chat_owner(crate::core(cx), &spec.repo) == Some((ws.as_str(), id.as_str()))
+        });
         Self::open_with(spec, past, None, Some(repos), workset, cx)
     }
 
@@ -523,16 +555,22 @@ impl Session {
             let mut who = seat
                 .as_ref()
                 .map_or_else(|| Identity::of(spec.kind, &spec.repo), |s| s.who.clone());
-            let repos = repos.unwrap_or_else(|| who.repos(cx).to_vec());
             let workspace = Workspace::global(cx);
-            workspace.update(cx, |w, _| repos.iter().for_each(|r| w.hold(&r.path)));
+            let core = spec.session_chat.then(|| crate::core(cx).clone());
+            let repos = if core.is_some() {
+                vec![]
+            } else {
+                repos.unwrap_or_else(|| who.repos(cx).to_vec())
+            };
+            workspace.update(cx, |w, cx| repos.iter().for_each(|r| w.hold(&r.path, cx)));
             let held = cx.on_release(move |s: &mut Session, cx| {
                 let repos = s.who.repos.take().unwrap_or_default();
                 workspace.update(cx, |w, _| repos.iter().for_each(|r| w.release(&r.path)));
             });
             who.repos = Some(repos);
+            who.workset = workset;
             let tx = cx.global::<Sessions>().tx.clone();
-            spec.tools = Some(host_tools(who.clone(), cx.weak_entity(), tx, workset));
+            spec.tools = Some(host_tools(who.clone(), cx.weak_entity(), tx, core));
             let mut s = Self::new(spec, past, who, seat);
             s._held = Some(held);
             s.start(cx);
@@ -578,7 +616,7 @@ impl Session {
             refused: false,
             picked: vec![],
             open: None,
-            trust: String::new(),
+            access: Access::default(),
             rules: vec![],
             replies: HashMap::new(),
             assembly: None,
@@ -592,7 +630,7 @@ impl Session {
             wake_due: false,
             changed,
             changes: Some(changes),
-            _watch: None,
+            _watch: vec![],
             _held: None,
             _tasks: vec![],
         }
@@ -612,10 +650,8 @@ impl Session {
             return g.waiting.push(me);
         }
         let (tx, spec, changed) = (g.tx.clone(), self.spec.clone(), self.changed.clone());
-        let accept = match &self.seat {
-            None => Some(spec.repo.clone()),
-            Some(s) => s.accept.clone(),
-        };
+        let accept = self.accept();
+        let room = self.room();
         blocking::run(cx, move || {
             let mut events = events(me.clone(), past.clone(), tx.clone());
             let owner =
@@ -635,17 +671,20 @@ impl Session {
                 }
                 events(event);
             });
-            let watched = accept.is_some();
-            let started = start(&core, spec.clone(), past.as_deref(), events, accept);
+            let started = start(&core, spec.clone(), past.as_deref(), events, accept, room);
             let started = started.map(|mut s| {
-                if !watched {
-                    return s;
-                }
-                let tree = Path::new(&spec.repo);
-                let watch = trust::watch(tree, spec.provider.trust, move || {
-                    let _ = changed.unbounded_send(());
-                });
-                s.watch = watch.ok();
+                s.watch = s
+                    .access
+                    .trees
+                    .iter()
+                    .filter_map(|(tree, _)| {
+                        let changed = changed.clone();
+                        trust::watch(Path::new(tree), spec.provider.trust, move || {
+                            let _ = changed.unbounded_send(());
+                        })
+                        .ok()
+                    })
+                    .collect();
                 s
             });
             let _ = tx.unbounded_send(Box::new(move |cx| {
@@ -675,7 +714,12 @@ impl Session {
         };
         self.backend = s.backend;
         self.blocks = s.backend.caps().blocks;
-        (self.open, self.trust, self.spec.trusted) = (Some(s.session), s.trust, s.trusted);
+        self.open = Some(s.session);
+        self.spec.trusted = s.access.trusted;
+        if let Some(repos) = &s.access.repos {
+            self.scope(repos.clone(), cx);
+        }
+        self.access = s.access;
         // Its `Opened` may come before this or after.
         if self.version.is_some() {
             self.ready(cx);
@@ -690,17 +734,53 @@ impl Session {
             while changes.next().await.is_some() {
                 while changes.try_recv().is_ok() {}
                 let Ok(found) = this.update(cx, |s, cx| {
-                    let (core, repo) = (crate::core(cx).clone(), s.spec.repo.clone());
-                    blocking::run(cx, move || fingerprint(&core, &repo))
+                    let (core, spec) = (crate::core(cx).clone(), s.spec.clone());
+                    let (accept, room) = (s.accept(), s.room());
+                    blocking::run(cx, move || access(&core, &spec, accept.as_deref(), room.as_ref()))
                 }) else {
                     return;
                 };
                 let found = found.await;
-                if this.update(cx, |s, cx| s.recheck(found, cx)).is_err() {
+                if this.update(cx, |s, cx| s.recheck(found.ok(), cx)).is_err() {
                     return;
                 }
             }
         });
+    }
+
+    fn room(&self) -> Option<(String, String)> {
+        self.who.workset.clone().filter(|_| self.spec.session_chat)
+    }
+
+    fn accept(&self) -> Option<String> {
+        match &self.seat {
+            None => Some(self.spec.repo.clone()),
+            Some(s) => s.accept.clone(),
+        }
+    }
+
+    fn scope(&mut self, repos: Vec<RepoInfo>, cx: &mut Context<Self>) {
+        let old = self.who.repos.replace(repos).unwrap_or_default();
+        let new = self.who.repos.as_deref().unwrap_or_default();
+        let mut added = vec![];
+        Workspace::global(cx).update(cx, |w, cx| {
+            for r in &old {
+                if !new.iter().any(|n| n.path == r.path) {
+                    w.release(&r.path);
+                }
+            }
+            for r in new {
+                if !old.iter().any(|n| n.path == r.path) {
+                    w.hold(&r.path, cx);
+                    added.push(r.path.clone());
+                }
+            }
+        });
+        for path in added {
+            if crate::repo::Repo::get(cx, &path).is_some_and(|r| r.status.is_none()) {
+                crate::invalidate::status(cx, &path).detach();
+            }
+        }
     }
 
     /// The config option's current value: `model`, `mode`, `effort`.
@@ -746,6 +826,9 @@ impl Session {
     /// The repos the session snapshots: its own, or each one of its workspace in its folder.
     pub fn repos(&self, cx: &App) -> Vec<String> {
         let all = self.who.repos(cx);
+        if self.spec.session_chat {
+            return all.iter().map(|r| r.path.clone()).collect();
+        }
         if all.iter().any(|r| r.path == self.spec.repo) {
             return vec![self.spec.repo.clone()];
         }
@@ -834,14 +917,20 @@ impl Session {
     fn begin(&mut self, prompt: Prompt, cx: &mut Context<Self>) {
         (self.state, self.cancelled, self.done) = (State::Running, false, false);
         let core = crate::core(cx).clone();
-        let (repo, trust) = (self.spec.repo.clone(), self.trust.clone());
+        let (spec, was) = (self.spec.clone(), self.access.clone());
         let repos = match self.seat {
             Some(_) => vec![],
             None => self.repos(cx),
         };
-        let checked = self.seat.as_ref().is_none_or(|s| s.accept.is_some());
+        let (accept, room) = (self.accept(), self.room());
         let ready = blocking::run(cx, move || {
-            let moved = checked && fingerprint(&core, &repo).is_some_and(|f| f != trust);
+            let moved = match access(&core, &spec, accept.as_deref(), room.as_ref()) {
+                Ok(found) => found != was,
+                Err(_) => room.is_some(),
+            };
+            let repos = was
+                .repos
+                .map_or(repos, |repos| repos.into_iter().map(|r| r.path).collect());
             let snap = |r: String| (api::snapshot(&core, &r), r);
             (!moved).then(|| repos.into_iter().map(snap).collect())
         });
@@ -1135,7 +1224,12 @@ impl Session {
             self.whole = 0;
         }
         if end == End::Trust {
-            self.note(TRUST_CHANGED.into());
+            let note = if self.spec.session_chat {
+                "The session's checkouts or agent settings changed. The next turn will reopen the chat."
+            } else {
+                TRUST_CHANGED
+            };
+            self.note(note.into());
         }
         self.drop_replies();
         if let Some(o) = self.open.take()
@@ -1153,18 +1247,27 @@ impl Session {
             }
             _ => self.return_queue(),
         }
-        (self._watch, self.turn, self.ending) = (None, None, None);
+        (self._watch, self.turn, self.ending) = (vec![], None, None);
         self.state = State::Ended(end);
         cx.notify();
     }
 
     /// A trust file changed: a different fingerprint cancels the turn and ends the session, unless
     /// the backend blocks every path that moved; then the turn goes on and its end re-hash ends it.
-    fn recheck(&mut self, found: Option<String>, cx: &mut Context<Self>) {
-        let Some(found) = found.filter(|f| *f != self.trust && self.ending.is_none()) else {
+    fn recheck(&mut self, found: Option<Access>, cx: &mut Context<Self>) {
+        let Some(found) = found.filter(|f| *f != self.access && self.ending.is_none()) else {
             return;
         };
-        if blocked(self.blocks, &self.trust, &found) {
+        let was = &self.access;
+        if was.repos == found.repos
+            && was.trees != found.trees
+            && was.trees.len() == found.trees.len()
+            && was
+                .trees
+                .iter()
+                .zip(&found.trees)
+                .all(|((a, old), (b, new))| a == b && blocked(self.blocks, old, new))
+        {
             let note = Item::Note(TRUST_STALE.into());
             if self.state == State::Running && !self.items.contains(&note) {
                 self.items.push(note);
@@ -1353,8 +1456,8 @@ impl Session {
         }
         self.items.push(Item::End { stop, ms, config });
         let core = crate::core(cx).clone();
-        let repo = self.spec.repo.clone();
-        let checked = self.seat.as_ref().is_none_or(|s| s.accept.is_some());
+        let (spec, was) = (self.spec.clone(), self.access.clone());
+        let (accept, room) = (self.accept(), self.room());
         let found = blocking::run(cx, move || {
             let changes = |repo: &str, start: String| {
                 let end = api::snapshot(&core, repo)?;
@@ -1377,10 +1480,14 @@ impl Session {
             let all: Vec<_> = (starts.into_iter())
                 .map(|(r, start)| (changes(&r, start), r))
                 .collect();
-            (all, checked.then(|| fingerprint(&core, &repo)).flatten())
+            let moved = match access(&core, &spec, accept.as_deref(), room.as_ref()) {
+                Ok(found) => found != was,
+                Err(_) => room.is_some(),
+            };
+            (all, moved)
         });
         self.task(cx, async move |this, cx| {
-            let (all, trust) = found.await;
+            let (all, trust_moved) = found.await;
             this.update(cx, |s, cx| {
                 for (changes, repo) in all {
                     crate::invalidate::status(cx, &repo).detach();
@@ -1410,7 +1517,6 @@ impl Session {
                         _ => {}
                     }
                 }
-                let trust_moved = trust.is_some_and(|f| f != s.trust);
                 match s.ending.take() {
                     Some(end) => s.close(end, cx),
                     None if trust_moved => s.close(End::Trust, cx),
@@ -1593,35 +1699,59 @@ fn name(repo: &str) -> String {
     name.map_or(repo.into(), |n| n.to_string_lossy().into())
 }
 
-/// The trust files' fingerprint now; None when they cannot be read, which changes nothing.
-fn fingerprint(core: &AppState, repo: &str) -> Option<String> {
-    let p = trust::project(&core.env(), Path::new(repo)).ok()?;
-    Some(p.fingerprint)
+fn access(
+    core: &AppState,
+    spec: &Spec,
+    accept: Option<&str>,
+    room: Option<&(String, String)>,
+) -> Result<Access> {
+    let mut access = Access::default();
+    let env = core.env();
+    if let Some(accept) = accept {
+        let project = trust::project(&env, Path::new(&spec.repo))?;
+        if let Some(why) = project.refuses(spec.provider.trust) {
+            return Err(Error::Other(format!(
+                "{} cannot run here: {why}",
+                spec.provider.name
+            )));
+        }
+        access.trusted = trust::trusted(&core.config_dir, accept, &project);
+        access.trees.push((spec.repo.clone(), project.fingerprint));
+    }
+    if let Some((ws, id)) = room {
+        let repos = sessions::chat_repos(core, ws, id)?;
+        for repo in &repos {
+            if let Ok(project) = trust::project(&env, Path::new(&repo.path)) {
+                if access.trusted
+                    && project.refuses(spec.provider.trust).is_none()
+                    && trust::trusted(&core.config_dir, &repo.path, &project)
+                {
+                    access.dirs.push(repo.path.clone());
+                }
+                access.trees.push((repo.path.clone(), project.fingerprint));
+            }
+        }
+        access.repos = Some(repos);
+    }
+    Ok(access)
 }
 
-/// Starts or resumes the session on its provider's backend, with its trust as it is now: the trust
-/// files in its tree as `accept` accepted them; None reads none of them.
 fn start(
     core: &AppState,
     mut spec: Spec,
     past: Option<&str>,
     events: Events,
     accept: Option<String>,
+    room: Option<(String, String)>,
 ) -> Result<Started> {
-    let project = match &accept {
-        Some(_) => trust::project(&core.env(), Path::new(&spec.repo))?,
-        None => Default::default(),
-    };
-    if let Some(why) = project.refuses(spec.provider.trust) {
-        return Err(Error::Other(format!(
-            "{} cannot run here: {why}",
-            spec.provider.name
-        )));
+    if spec.session_chat {
+        sessions::prepare_chat(core, &spec.repo)?;
     }
-    spec.trusted = accept.is_some_and(|a| trust::trusted(&core.config_dir, &a, &project));
-    let trusted = spec.trusted;
-    // Skills never stop a session: a bad item is listed with its error, and the CLI reads its own.
-    spec.skills = Skills::load(core, Some(&spec.repo)).map_or_else(|_| vec![], |s| s.all);
+    let access = access(core, &spec, accept.as_deref(), room.as_ref())?;
+    spec.trusted = access.trusted;
+    spec.extra_dirs.clone_from(&access.dirs);
+    let repo = (!spec.session_chat).then_some(spec.repo.as_str());
+    spec.skills = Skills::load(core, repo).map_or_else(|_| vec![], |s| s.all);
     let backend = backend_for(core, spec.provider);
     let session = match past {
         Some(id) => backend.resume(core, &spec, id, events)?,
@@ -1630,9 +1760,8 @@ fn start(
     Ok(Started {
         backend,
         session,
-        trust: project.fingerprint,
-        trusted,
-        watch: None,
+        access,
+        watch: vec![],
     })
 }
 
@@ -1665,8 +1794,13 @@ fn apply_index(core: &AppState, provider: &Provider, all: &mut Vec<backend::Past
     all.retain_mut(|p| {
         p.provider = provider.id.into();
         if let Some(e) = index.get(&p.id) {
-            p.tag = e.archived.then(|| "archived".into());
             p.owned = e.owner.as_deref() == Some(provider.id);
+            if p.owned
+                && let Some(cwd) = e.cwd.as_ref().filter(|p| sessions::chat_owner(core, p).is_some())
+            {
+                p.cwd = Some(cwd.clone());
+            }
+            p.tag = e.archived.then(|| "archived".into());
             return !e.deleted_by.iter().any(|id| id == provider.id);
         }
         true
@@ -1695,16 +1829,57 @@ pub fn past_of(
     })
 }
 
+fn chat_folders(core: &AppState, workspace: &str, session: Option<&str>) -> Vec<String> {
+    let mut folders: Vec<_> = chat_index::index(core)
+        .into_values()
+        .filter(|e| e.owner.is_some())
+        .filter_map(|e| e.cwd)
+        .filter(|p| {
+            sessions::chat_owner(core, p)
+                .is_some_and(|(ws, id)| ws == workspace && session.is_none_or(|s| s == id))
+        })
+        .collect();
+    folders.sort();
+    folders.dedup();
+    folders
+}
+
+pub fn past_in_workset(
+    provider: &'static Provider,
+    workspace: &str,
+    session: &str,
+    cx: &mut App,
+) -> Entity<Resource<Vec<backend::Past>>> {
+    let (workspace, session) = (workspace.to_string(), session.to_string());
+    resource::get(cx, format!("past:{}:{workspace}:{session}", provider.id), || {
+        Resource::new(history_policy(), move |cx| {
+            let core = crate::core(cx).clone();
+            let (workspace, session) = (workspace.clone(), session.clone());
+            move || {
+                let folders = chat_folders(&core, &workspace, Some(&session));
+                let mut history = backend_for(&core, provider).archive_past(&core, provider, &folders);
+                apply_index(&core, provider, &mut history.chats);
+                Ok(history.chats)
+            }
+        })
+        .on(resource::On::ChatHistory)
+    })
+}
+
 pub fn archive_past(
     provider: &'static Provider,
+    workspace: String,
     folders: Vec<String>,
     cx: &mut App,
 ) -> Entity<Resource<backend::History>> {
-    resource::get(cx, format!("archive:{}:{folders:?}", provider.id), || {
+    resource::get(cx, format!("archive:{}:{workspace}:{folders:?}", provider.id), || {
         Resource::new(history_policy(), move |cx| {
             let core = crate::core(cx).clone();
-            let folders = folders.clone();
+            let (workspace, mut folders) = (workspace.clone(), folders.clone());
             move || {
+                folders.extend(chat_folders(&core, &workspace, None));
+                folders.sort();
+                folders.dedup();
                 let mut history =
                     backend_for(&core, provider).archive_past(&core, provider, &folders);
                 apply_index(&core, provider, &mut history.chats);
@@ -1752,16 +1927,41 @@ pub fn archive(id: String, archived: bool, cx: &App) -> Task<Result<()>> {
 pub fn delete(spec: Spec, id: String, cx: &App) -> Task<Result<()>> {
     let core = crate::core(cx).clone();
     let provider = spec.provider.id;
-    let delete = blocking::run(cx, move || {
+    let scratch = sessions::chat_owner(&core, &spec.repo).is_some();
+    let waiting_for = id.clone();
+    let delete = move || {
         if !chat_index::owned(&core, &id, spec.provider.id) {
             return Err(Error::Other(
                 "Only chats created by Detached can be deleted.".into(),
             ));
         }
+        let index = chat_index::index(&core);
+        let scratch = scratch
+            && index.get(&id).and_then(|e| e.cwd.as_deref()) == Some(spec.repo.as_str())
+            && !index.iter().any(|(other, e)| {
+                other != &id && e.owner.is_some() && e.cwd.as_deref() == Some(spec.repo.as_str())
+            });
         backend_for(&core, spec.provider).delete(&core, &spec, &id)?;
-        chat_index::deleted(&core, &id, provider)
-    });
+        chat_index::deleted(&core, &id, provider)?;
+        if scratch {
+            sessions::remove_chat_dir(&core, &spec.repo)?;
+        }
+        Ok(())
+    };
     cx.spawn(async move |cx| {
+        if scratch {
+            let deadline = cx.background_executor().now() + Duration::from_secs(10);
+            while cx.update(|cx| {
+                let sessions = cx.global::<Sessions>();
+                sessions.loading.contains(&waiting_for) || sessions.open.contains(&waiting_for)
+            }) {
+                if cx.background_executor().now() >= deadline {
+                    return Err(Error::Other("The agent is still closing this chat.".into()));
+                }
+                cx.background_executor().timer(FRAME).await;
+            }
+        }
+        let delete = cx.update(|cx| blocking::run(cx, delete));
         delete.await?;
         cx.update(|cx| resource::input(cx, resource::Input::On(resource::On::ChatHistory)));
         Ok(())

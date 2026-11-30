@@ -7,7 +7,7 @@ use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
 use crate::ui::{self, GAP, Icon, text};
-use crate::{chat, dock, search, util};
+use crate::{chat, dock, util};
 
 pub(super) fn list(tabs: Vec<chat::Tab>, cx: &App) -> impl IntoElement + use<> {
     let workspace = Workspace::get(cx);
@@ -51,14 +51,7 @@ pub(super) fn list(tabs: Vec<chat::Tab>, cx: &App) -> impl IntoElement + use<> {
                 .text_size(text::SMALL)
                 .child(Icon::Plus.size(text::SMALL))
                 .child("New chat")
-                .on_click(|_, w, cx| {
-                    search::choose_checkout(
-                        "Choose checkout for new chat",
-                        |repo, _, cx| chat::new_chat(repo, cx),
-                        w,
-                        cx,
-                    )
-                }),
+                .on_click(|_, w, cx| chat::choose_chat(w, cx)),
         )
         .child(
             div()

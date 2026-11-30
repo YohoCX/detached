@@ -25,7 +25,7 @@ per-session plugin (`crates/core/src/claude.rs:430`), and `kernel::skills::get`,
 - `Skill::loads()` — trusted, no error, not overridden.
 - `Skills { folders, all }` — the folder list and every skill found, in precedence order.
 - `Skills::load(core, repo) -> Result<Skills>` — reads the list; `repo: None` reads the user's
-  folders alone (`crates/core/src/skills.rs:83`).
+  folders alone, as used for a session chat's scratch directory (`crates/core/src/skills.rs:83`).
 - `Skills::active()` — the skills that load.
 - `copy(skill, to) -> Result<()>` — writes the skill's files under `to`; refuses a store item whose
   files no longer match its accepted hash (`crates/core/src/skills.rs:212`).

@@ -168,6 +168,35 @@ fn root(core: &AppState) -> PathBuf {
     core.data_dir.join("workspaces")
 }
 
+pub fn chat_root(core: &AppState, workspace: &str, session: &str) -> Option<PathBuf> {
+    (segment(workspace) && segment(session) && session != MAIN).then(|| {
+        root(core)
+            .join(workspace)
+            .join("sessions")
+            .join(session)
+            .join("chats")
+    })
+}
+
+pub fn chat_owner<'a>(core: &AppState, cwd: &'a str) -> Option<(&'a str, &'a str)> {
+    let mut parts = Path::new(cwd).strip_prefix(root(core)).ok()?.iter();
+    let workspace = parts.next()?.to_str()?;
+    let "sessions" = parts.next()?.to_str()? else {
+        return None;
+    };
+    let session = parts.next()?.to_str()?;
+    let "chats" = parts.next()?.to_str()? else {
+        return None;
+    };
+    let chat = parts.next()?.to_str()?;
+    (segment(workspace)
+        && segment(session)
+        && session != MAIN
+        && segment(chat)
+        && parts.next().is_none())
+    .then_some((workspace, session))
+}
+
 fn manifest(path: &Path) -> Result<Option<Workset>> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
@@ -216,10 +245,21 @@ pub fn list(core: &AppState, workspace: &str) -> Result<Listing> {
 }
 
 pub fn list_for(core: &AppState, workspace: &str, attached: &[RepoInfo]) -> Result<Listing> {
+    list_worksets(core, workspace, attached, true)
+}
+
+fn list_worksets(
+    core: &AppState,
+    workspace: &str,
+    attached: &[RepoInfo],
+    migrate: bool,
+) -> Result<Listing> {
     if !segment(workspace) {
         return Err(Error::Other("Invalid workspace id".into()));
     }
-    let migration_lock = lock_file(core).ok().filter(|file| file.try_lock().is_ok());
+    let migration_lock = migrate
+        .then(|| lock_file(core).ok().filter(|file| file.try_lock().is_ok()))
+        .flatten();
     let mut manifests = vec![];
     let mut problems = vec![];
     let mut problem = |file, error: Error| {

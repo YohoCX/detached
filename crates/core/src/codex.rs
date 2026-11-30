@@ -248,6 +248,10 @@ fn start(
         "approvalsReviewer": reviewer,
         "config": {"mcp_servers": config["mcp_servers"], "features": {"apps": false, "plugins": false}}
     });
+    if spec.session_chat {
+        params["developerInstructions"] = json!(backend::SESSION_CHAT_INSTRUCTIONS);
+        params["config"]["sandbox_workspace_write"] = json!({"writable_roots": spec.extra_dirs});
+    }
     if spec.kind == Kind::Untrusted {
         params["permissions"] = json!(isolation::PROFILE);
     } else {
@@ -321,8 +325,9 @@ fn start(
     let open = Open(client.send.clone());
     let kind = spec.kind;
     let probe = spec.open_deadline.is_some();
+    let dirs = spec.extra_dirs.clone();
     thread::spawn(move || {
-        let mut live = Live::new(client, id, kind, settings, models, events);
+        let mut live = Live::new(client, id, kind, settings, models, dirs, events);
         live.started(
             report,
             replay.and_then(Result::ok).unwrap_or_default(),

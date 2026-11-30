@@ -277,8 +277,12 @@ impl Workspace {
     }
 
     /// Keeps `repo`'s entity while a live session works in it, listed or not.
-    pub fn hold(&mut self, repo: &str) {
+    pub fn hold(&mut self, repo: &str, cx: &mut Context<Self>) {
         *self.held.entry(repo.into()).or_default() += 1;
+        let key = self.path_key(repo).to_string();
+        if !self.entities.contains_key(&key) {
+            self.ensure_repo(key, repo.into(), cx);
+        }
     }
 
     pub fn release(&mut self, repo: &str) {
@@ -562,19 +566,7 @@ impl Workspace {
         self.entities
             .retain(|p, _| paths.contains_key(p) || held.contains(p));
         for (key, path) in paths {
-            let (repo, _) = self.entities.entry(key).or_insert_with(|| {
-                let repo = cx.new(|_| Repo::new(path.clone()));
-                let sub = cx.observe(&repo, |_, repo, cx| {
-                    cx.emit(Event::Changed(repo.read(cx).path.clone()));
-                });
-                (repo, sub)
-            });
-            if repo.read(cx).path != path {
-                repo.update(cx, |r, cx| {
-                    r.path = path;
-                    cx.notify();
-                });
-            }
+            self.ensure_repo(key, path, cx);
         }
         if !self
             .current
@@ -584,6 +576,22 @@ impl Workspace {
             self.current = self.session_repos.first().map(|r| r.path.clone());
         }
         cx.notify();
+    }
+
+    fn ensure_repo(&mut self, key: String, path: String, cx: &mut Context<Self>) {
+        let (repo, _) = self.entities.entry(key).or_insert_with(|| {
+            let repo = cx.new(|_| Repo::new(path.clone()));
+            let sub = cx.observe(&repo, |_, repo, cx| {
+                cx.emit(Event::Changed(repo.read(cx).path.clone()));
+            });
+            (repo, sub)
+        });
+        if repo.read(cx).path != path {
+            repo.update(cx, |r, cx| {
+                r.path = path;
+                cx.notify();
+            });
+        }
     }
 }
 
@@ -981,7 +989,7 @@ mod tests {
         let workspace = cx.read(Workspace::global);
         let kept = entity(cx, &a);
         workspace.update(cx, |w, cx| {
-            w.hold(&a);
+            w.hold(&a, cx);
             let rb = w.repos[1].clone();
             w.set_repos(vec![rb.clone()], cx);
             assert!(w.repo(&a).is_some_and(|e| *e == kept));

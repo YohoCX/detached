@@ -2587,14 +2587,12 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
         .unwrap()
         .display()
         .to_string();
-    assert_eq!(
-        cx.workspace(|w, _| w.shown().cloned()),
-        Some(Doc::Chat {
-            repo: repo.clone(),
-            n: 0
-        })
-    );
-    assert_eq!(label(cx, "chat.checkout").as_deref(), Some("solo"));
+    let Some(Doc::Chat { repo: cwd, n }) = cx.workspace(|w, _| w.shown().cloned()) else {
+        panic!("Expected a session chat");
+    };
+    let owner = detached_core::sessions::chat_owner(&cx.sb.state, &cwd).unwrap();
+    assert_eq!(owner.1, session);
+    assert_eq!(label(cx, "chat.checkout").as_deref(), Some("Topic"));
     show_chats(cx);
     wait_until(cx, |cx| {
         label(cx, ("chats.past", 0usize)).as_deref() == Some("Adopted worktree history")
@@ -2604,19 +2602,24 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     let places: Vec<_> = (0..8usize)
         .filter_map(|n| label(cx, ("menu.item", n)))
         .collect();
-    assert_eq!(places, ["solo"]);
+    assert_eq!(places, ["This session", "solo"]);
     cx.press("escape");
 
     back_to_chat(cx);
-    say(cx, "hello");
+    say(cx, "write brief.md Scratch; hello");
     wait_for_item(cx, "said hello");
+    assert_eq!(
+        std::fs::read_to_string(Path::new(&cwd).join("brief.md")).unwrap(),
+        "Scratch"
+    );
+    assert!(!Path::new(&repo).join("brief.md").exists());
     idle(cx);
     say(cx, "die");
     wait_for_item(cx, "exited with code 3");
     idle(cx);
     cx.click("sessions.row.main");
     cx.update(|_, cx| {
-        let chat = chat::find(&repo, 0, cx).unwrap();
+        let chat = chat::find(&cwd, n, cx).unwrap();
         chat.update(cx, |chat, cx| {
             chat.send("query { workspace { repos { path } } }", cx)
         });
@@ -2624,6 +2627,19 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     cx.click(row);
     let answer = json!({"data": {"workspace": {"repos": [{"path": repo}]}}});
     wait_for_item(cx, &answer.to_string());
+    idle(cx);
+    new_chat(cx);
+    say(cx, "write second.md Other scratch; hi");
+    wait_for_item(cx, "said hi");
+    let Some(Doc::Chat { repo: next, .. }) = cx.workspace(|w, _| w.shown().cloned()) else {
+        panic!("Expected another session chat");
+    };
+    assert_ne!(next, cwd);
+    assert!(!Path::new(&next).join("brief.md").exists());
+    assert_eq!(
+        std::fs::read_to_string(Path::new(&cwd).join("brief.md")).unwrap(),
+        "Scratch"
+    );
 }
 
 #[gpui_kit::test]
@@ -3838,8 +3854,7 @@ fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut
         councils_per(CouncilStart::Free)(sb);
     });
     cx.workspace(|w, cx| w.switch_session(&session, cx));
-    let checkout = cx.workspace(|w, _| w.session_current().unwrap().to_string());
-    cx.update(|_, cx| chat::new_chat(checkout, cx));
+    new_chat(cx);
     wait_until(cx, |cx| cx.find("chat.composer").is_some());
     let repo = cx.workspace(|w, _| {
         w.repos()
@@ -3869,7 +3884,7 @@ fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut
     idle(cx);
     assert!(uncreated(cx));
 
-    say(cx, &prompt);
+    say(cx, &format!("{prompt}; query {{ workspace {{ repos {{ path }} }} }}"));
     let i = index_of(cx, "waiting");
     cx.click(("chat.assemble", i));
     wait_for_item(cx, "1 of 1 worktrees ready.");
@@ -3886,6 +3901,11 @@ fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut
         cx.sb.git(Path::new(&added), &["branch", "--show-current"]),
         "mission-api"
     );
+    let path = serde_json::to_string(&added).unwrap();
+    wait_for_item(cx, &format!(r#""path":{path}"#));
+    idle(cx);
+    say(cx, "argv");
+    wait_for_item(cx, &format!(r#""--add-dir",{path}"#));
 }
 
 #[gpui_kit::test]

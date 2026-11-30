@@ -142,9 +142,11 @@ fn explorer_lists_and_opens_only_the_current_sessions_chats(cx: &mut TestAppCont
     assert!(cx.find(row).is_none());
     assert!(cx.find("tree.rows").is_none());
     cx.click("tree.chats.new");
-    let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
-    let doc = Doc::Chat { repo, n: 0 };
-    assert_eq!(cx.workspace(|w, _| w.shown().cloned()), Some(doc.clone()));
+    let doc = cx.workspace(|w, _| w.shown().cloned()).unwrap();
+    let Doc::Chat { repo, n: 0 } = &doc else {
+        panic!("Expected a session chat");
+    };
+    assert_eq!(sessions::chat_owner(&cx.sb.state, repo).unwrap().1, session);
     assert_eq!(cx.find(row).unwrap().label(), Some("New chat"));
     cx.input("wait finish-explorer; hi");
     cx.press("enter");
@@ -153,11 +155,11 @@ fn explorer_lists_and_opens_only_the_current_sessions_chats(cx: &mut TestAppCont
         cx.find(row).unwrap().label(),
         Some("wait finish-explorer; hi")
     );
-    assert_eq!(cx.find(row).unwrap().description(), Some("Working · solo"));
+    assert_eq!(cx.find(row).unwrap().description(), Some("Working · Topic"));
     std::fs::write(cx.sb.path("claude/finish-explorer"), "").unwrap();
     wait_until(cx, |cx| {
         cx.find(row)
-            .is_some_and(|row| row.description() == Some("Done · solo"))
+            .is_some_and(|row| row.description() == Some("Done · Topic"))
     });
     cx.click(row);
     assert_eq!(cx.workspace(|w, _| w.shown().cloned()), Some(doc.clone()));

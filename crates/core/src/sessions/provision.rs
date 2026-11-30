@@ -205,6 +205,75 @@ fn load(path: &Path) -> Result<Workset> {
     manifest(path)?.ok_or_else(|| Error::Other("Session no longer exists".into()))
 }
 
+pub fn chat_repos(core: &AppState, workspace: &str, session: &str) -> Result<Vec<RepoInfo>> {
+    let set = load(&path(core, workspace, session)?)?;
+    active(&set)?;
+    if set.members.is_empty() {
+        return Ok(vec![]);
+    }
+    let attached = core.repos_of(&require_workspace(core, workspace)?);
+    let listing = list_worksets(core, workspace, &attached, false)?;
+    let Some(set) = listing.sets.into_iter().find(|s| s.id == session && s.visible()) else {
+        return Ok(vec![]);
+    };
+    Ok(set.members
+        .into_iter()
+        .filter(|m| m.state.usable())
+        .filter_map(|m| {
+            let main = attached.iter().find(|r| {
+                r.worktree_of.is_none()
+                    && (r.path == m.repo || real(Path::new(&r.path)) == real(Path::new(&m.repo)))
+            })?;
+            Some(RepoInfo {
+                path: m.path,
+                worktree_of: Some(m.repo),
+                ..main.clone()
+            })
+        })
+        .collect())
+}
+
+pub fn prepare_chat(core: &AppState, cwd: &str) -> Result<()> {
+    let (workspace, session) = chat_owner(core, cwd)
+        .ok_or_else(|| Error::Other("Invalid session chat folder".into()))?;
+    let manifest = path(core, workspace, session)?;
+    active(&load(&manifest)?)?;
+    let folder = Path::new(cwd);
+    let parent = folder
+        .parent()
+        .ok_or_else(|| Error::Other("Invalid chat path".into()))?;
+    if let Some(path) = manifest.parent() {
+        chat_ancestors(core, path)?;
+    }
+    for dir in [parent, folder] {
+        match fs::create_dir(dir) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && dir.symlink_metadata()?.is_dir() => {}
+            result => result?,
+        }
+    }
+    Ok(())
+}
+
+pub fn remove_chat_dir(core: &AppState, cwd: &str) -> Result<()> {
+    let (ws, id) = chat_owner(core, cwd)
+        .ok_or_else(|| Error::Other("Invalid session chat folder".into()))?;
+    let root = chat_root(core, ws, id).ok_or_else(|| Error::Other("Invalid chat path".into()))?;
+    match chat_ancestors(core, &root).and_then(|()| fs::remove_dir_all(cwd).map_err(Error::from)) {
+        Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+fn chat_ancestors(core: &AppState, path: &Path) -> Result<()> {
+    let root = root(core);
+    for dir in path.ancestors().take_while(|d| d.starts_with(&root)) {
+        if !dir.symlink_metadata()?.is_dir() {
+            return Err(Error::Other(format!("Invalid chat directory {}", dir.display())));
+        }
+    }
+    Ok(())
+}
+
 fn save(path: &Path, set: &Workset) -> Result<()> {
     crate::store::atomic(path, &serde_json::to_vec_pretty(set)?)
 }

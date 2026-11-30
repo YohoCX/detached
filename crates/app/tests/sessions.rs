@@ -1615,7 +1615,7 @@ fn revealing_a_background_document_restores_its_session_and_existing_tab(cx: &mu
 }
 
 #[gpui_kit::test]
-fn a_clean_overview_starts_a_chat_in_the_chosen_member(cx: &mut TestAppContext) {
+fn a_clean_overview_starts_a_session_chat(cx: &mut TestAppContext) {
     let mut set = None;
     let app = &mut open_app_with(cx, |sb| {
         let paths = ["api", "web"].map(|name| checkout(sb, name).display().to_string());
@@ -1634,24 +1634,12 @@ fn a_clean_overview_starts_a_chat_in_the_chosen_member(cx: &mut TestAppContext) 
     });
     app.press("escape");
     app.click("overview.chat");
-    wait_until(app, |cx| cx.find(("palette.row", 1usize)).is_some());
-    assert!(app.find(("palette.row", 2usize)).is_none());
-    app.input("web");
-    wait_until(app, |cx| {
-        label(cx, ("palette.row", 0usize)).as_deref() == Some("web")
-    });
-    app.press("enter");
-    let web = set
-        .members
-        .iter()
-        .find(|m| m.path.ends_with("web-topic"))
-        .unwrap();
-    let shown = app.workspace(|w, _| w.shown().cloned());
-    assert!(
-        matches!(&shown, Some(Doc::Chat { repo, .. }) if repo == &web.path),
-        "expected chat on {}, showing {shown:?}",
-        web.path
-    );
+    wait_until(app, |cx| cx.find("chat.composer").is_some());
+    assert!(app.find("palette").is_none());
+    let Some(Doc::Chat { repo, .. }) = app.workspace(|w, _| w.shown().cloned()) else {
+        panic!("Expected a session chat");
+    };
+    assert_eq!(sessions::chat_owner(&app.sb.state, &repo).unwrap().1, set.id);
 }
 
 #[gpui_kit::test]

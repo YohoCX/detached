@@ -23,7 +23,7 @@ use crate::ui::{self, Icon, theme};
 use crate::util::first_line;
 use detached_core::adapters::{CLAUDE, Config, PROVIDERS, Provider};
 use detached_core::backend::StopReason;
-use detached_core::sessions::{MAIN, Workset};
+use detached_core::sessions::{self, MAIN, Workset};
 use kernel::activity::Activity;
 use kernel::doc::Doc;
 use kernel::settings::Settings;
@@ -58,6 +58,9 @@ pub fn find(repo: &str, n: u32, cx: &App) -> Option<Entity<Chat>> {
 
 /// A chat's place by name: the repo's, or the folder's with a slash.
 pub fn label(path: &str, cx: &App) -> String {
+    if let Some(name) = session_place(path, cx) {
+        return name;
+    }
     Workspace::get(cx)
         .session_repos()
         .iter()
@@ -93,11 +96,16 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             "agent.chat",
             "New chat",
             actions::Group::View,
-            |_, cx| match Workspace::get(cx).current().map(String::from) {
-                Some(repo) => new_chat(repo, cx),
-                None => Activity::global(cx).update(cx, |a, cx| {
-                    a.say("Select a repository to chat about", false, cx)
-                }),
+            |_, cx| {
+                if Workspace::get(cx).session_id() != MAIN {
+                    new_session_chat(cx);
+                } else if let Some(repo) = Workspace::get(cx).current().map(String::from) {
+                    new_chat(repo, cx);
+                } else {
+                    Activity::global(cx).update(cx, |a, cx| {
+                        a.say("Select a repository to chat about", false, cx)
+                    });
+                }
             },
         ),
         actions::register(cx, "panel.chats", "Chats", actions::Group::View, |w, cx| {
@@ -162,6 +170,9 @@ pub(crate) fn show_owned(owner: Option<(String, String)>, doc: Doc, cx: &mut App
 
 fn can_open_here(repo: &str, cx: &mut App) -> bool {
     let w = Workspace::get(cx);
+    if let Some((ws, id)) = sessions::chat_owner(kernel::core(cx), repo) {
+        return w.id() == Some(ws) && w.session_id() == id;
+    }
     if w.session_id() == MAIN || w.session_repos().iter().any(|r| r.path == repo) {
         return true;
     }
@@ -173,6 +184,54 @@ fn can_open_here(repo: &str, cx: &mut App) -> bool {
         )
     });
     false
+}
+
+pub(crate) fn new_session_chat(cx: &mut App) {
+    if !can_start(cx) {
+        return;
+    }
+    let w = Workspace::get(cx);
+    let Some(root) = w
+        .id()
+        .and_then(|ws| sessions::chat_root(kernel::core(cx), ws, w.session_id()))
+    else {
+        return;
+    };
+    let blank = session_tabs(cx).into_iter().find(|tab| {
+        std::path::Path::new(&tab.repo).parent() == Some(root.as_path())
+            && tab.chat.as_ref().is_some_and(|chat| {
+                let chat = chat.read(cx);
+                chat.untouched(cx) && !chat.has_draft
+            })
+    });
+    if let Some(tab) = blank {
+        return show_owned(
+            tab.owner,
+            Doc::Chat {
+                repo: tab.repo,
+                n: tab.n,
+            },
+            cx,
+        );
+    }
+    let repo = root
+        .join(&detached_core::backend::random()[..16])
+        .to_string_lossy()
+        .into_owned();
+    new_chat(repo, cx);
+}
+
+pub(crate) fn choose_chat(window: &mut Window, cx: &mut App) {
+    if Workspace::get(cx).session_id() != MAIN {
+        new_session_chat(cx);
+    } else {
+        crate::search::choose_checkout(
+            "Choose checkout for new chat",
+            |repo, _, cx| new_chat(repo, cx),
+            window,
+            cx,
+        );
+    }
 }
 
 /// Shows a new chat on `repo`, reusing an untouched blank tab when possible.
@@ -271,6 +330,12 @@ fn fresh(repo: &str, cx: &mut App) -> u32 {
     mine.iter()
         .map(|(_, n, _)| *n)
         .chain(tabs.iter().map(|t| t.n))
+        .chain(
+            sessions::chat_owner(kernel::core(cx), repo)
+                .into_iter()
+                .flat_map(|(ws, id)| dock::session_chats(ws, id, cx))
+                .map(|(_, n)| n),
+        )
         .max()
         .map_or(0, |n| n + 1)
 }
@@ -359,10 +424,23 @@ fn tabs_in(only_session: Option<&str>, cx: &App) -> Vec<Tab> {
 }
 
 fn place_in(repo: &str, set: Option<&Workset>, cx: &App) -> String {
+    if let Some(name) = session_place(repo, cx) {
+        return name;
+    }
     let origin = set
         .and_then(|s| s.members.iter().find(|m| m.path == repo))
         .map_or(repo, |m| m.repo.as_str());
     repo_label(repo, origin, cx)
+}
+
+fn session_place(repo: &str, cx: &App) -> Option<String> {
+    let (ws, id) = sessions::chat_owner(kernel::core(cx), repo)?;
+    let w = Workspace::get(cx);
+    let set = w
+        .sessions()
+        .iter()
+        .find(|s| w.id() == Some(ws) && s.id == id);
+    Some(set.map_or_else(|| "Session".into(), |s| s.name.clone()))
 }
 
 fn repo_label(repo: &str, path: &str, cx: &App) -> String {
@@ -377,6 +455,9 @@ fn repo_label(repo: &str, path: &str, cx: &App) -> String {
 }
 
 pub(super) fn chat_place(chat: &Chat, cx: &App) -> String {
+    if let Some(name) = session_place(&chat.repo, cx) {
+        return name;
+    }
     chat.checkouts
         .iter()
         .find(|r| r.path == chat.repo)

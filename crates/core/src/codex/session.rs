@@ -101,13 +101,16 @@ impl Settings {
         Ok(())
     }
 
-    fn params(&self, kind: Kind, id: &str) -> Value {
+    fn params(&self, kind: Kind, id: &str, extra_dirs: &[String]) -> Value {
         let mut p = json!({"threadId": id, "effort": self.effort});
         if !self.model.is_empty() {
             p["model"] = json!(self.model);
         }
         if kind != Kind::Untrusted {
-            let (_, sandbox, approval, reviewer) = policy(self.mode, kind);
+            let (_, mut sandbox, approval, reviewer) = policy(self.mode, kind);
+            if sandbox["type"] == "workspaceWrite" && !extra_dirs.is_empty() {
+                sandbox["writableRoots"] = json!(extra_dirs);
+            }
             p["sandboxPolicy"] = sandbox;
             p["approvalPolicy"] = json!(approval);
             p["approvalsReviewer"] = json!(reviewer);
@@ -138,6 +141,7 @@ pub(super) struct Live {
     rpc: Transport,
     id: String,
     kind: Kind,
+    extra_dirs: Vec<String>,
     settings: Settings,
     models: Vec<Value>,
     events: Events,
@@ -160,12 +164,14 @@ impl Live {
         kind: Kind,
         settings: Settings,
         models: Vec<Value>,
+        extra_dirs: Vec<String>,
         events: Events,
     ) -> Self {
         Self {
             rpc,
             id,
             kind,
+            extra_dirs,
             settings,
             models,
             events,
@@ -302,7 +308,7 @@ impl Live {
                         Ok(()) => {
                             self.request(
                                 "thread/settings/update",
-                                next.params(self.kind, &self.id),
+                                next.params(self.kind, &self.id, &self.extra_dirs),
                                 Request::Set(next),
                             )?;
                         }
@@ -336,7 +342,7 @@ impl Live {
             ));
             return Ok(());
         }
-        let mut p = self.settings.params(self.kind, &self.id);
+        let mut p = self.settings.params(self.kind, &self.id, &self.extra_dirs);
         p["input"] = input;
         self.request("turn/start", p, Request::Start)?;
         self.turn = Some(Run {

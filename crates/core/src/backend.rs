@@ -368,6 +368,9 @@ pub enum Kind {
     Untrusted,
 }
 
+pub const SESSION_CHAT_INSTRUCTIONS: &str =
+    "Use this folder as scratch for this chat. Ask about the goal, limits, and how to check the +    result. Use detached_read to find the session's checkouts. Coordinate work in those checkouts +    and only edit code yourself for a small change the user asks you to make.";
+
 /// What an isolated session may not read or write, and its own temp dir.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sandbox {
@@ -381,8 +384,10 @@ pub struct Sandbox {
 #[derive(Clone)]
 pub struct Spec {
     pub provider: &'static Provider,
-    /// The cwd: a repo's worktree.
+    /// The working directory of the conversation.
     pub repo: String,
+    pub session_chat: bool,
+    pub extra_dirs: Vec<String>,
     pub kind: Kind,
     /// Whether the repo's trust items are trusted; the kernel sets it at each open.
     pub trusted: bool,
@@ -409,6 +414,8 @@ impl Spec {
         Spec {
             provider,
             repo: repo.into(),
+            session_chat: false,
+            extra_dirs: vec![],
             kind,
             trusted: false,
             mode: Mode::Ask.as_str().into(),

@@ -1179,10 +1179,18 @@ pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoE
             },
         ),
     ];
+    let named = Workspace::get(cx).session_id() != detached_core::sessions::MAIN;
     if repos.is_empty() {
         menu = menu.item("Terminal", |w, cx| super::open("terminal", w, cx));
     }
     for (label, title, open) in actions {
+        if named && label == "New chat" {
+            menu = menu.item(label, move |w, cx| {
+                click(node, w, cx);
+                crate::chat::new_session_chat(cx);
+            });
+            continue;
+        }
         menu = menu.item_if(!repos.is_empty(), label, move |w, cx| {
             let layout = super::layout_key(cx);
             let run = move |repo, w: &mut Window, cx: &mut App| {

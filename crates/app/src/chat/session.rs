@@ -82,12 +82,17 @@ impl Chat {
     pub fn new(repo: String, cx: &mut Context<Self>) -> Self {
         let (provider, choices) = defaults(cx).unwrap_or((&CLAUDE, Choices::default()));
         let workspace = Workspace::get(cx);
+        let owner = detached_core::sessions::chat_owner(kernel::core(cx), &repo)
+            .map(|(ws, id)| (ws.into(), id.into()))
+            .or_else(|| {
+                workspace
+                    .id()
+                    .map(|id| (id.into(), workspace.session_id().into()))
+            });
         Chat {
             remembered: None,
             repo,
-            owner: workspace
-                .id()
-                .map(|id| (id.into(), workspace.session_id().into())),
+            owner,
             checkouts: workspace.session_repos().to_vec(),
             provider,
             sessions: vec![],

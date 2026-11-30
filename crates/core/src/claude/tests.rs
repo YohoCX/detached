@@ -56,6 +56,32 @@ fn chat(run: &Run) -> Spec {
     Spec::new(&CLAUDE, &run.repo, Kind::Chat)
 }
 
+#[test]
+fn a_session_chat_passes_its_checkout_flags_at_open_and_resume() {
+    let mut spec = Spec::new(&CLAUDE, "/scratch", Kind::Chat);
+    spec.session_chat = true;
+    spec.trusted = true;
+    spec.extra_dirs = vec!["/checkouts/api".into(), "/checkouts/web".into()];
+    for resume in [false, true] {
+        let args = flags(&spec, "test-id", resume, BTreeSet::new()).unwrap();
+        let added: Vec<_> = args
+            .windows(2)
+            .filter(|a| a[0] == "--add-dir")
+            .map(|a| a[1].as_str())
+            .collect();
+        assert_eq!(added, ["/checkouts/api", "/checkouts/web"]);
+        assert_eq!(after(&args, "--setting-sources"), Some("user,project"));
+        assert_eq!(
+            after(&args, "--append-system-prompt"),
+            Some(backend::SESSION_CHAT_INSTRUCTIONS)
+        );
+    }
+    spec.trusted = false;
+    let args = flags(&spec, "test-id", false, BTreeSet::new()).unwrap();
+    assert_eq!(after(&args, "--setting-sources"), Some("user"));
+    assert!(!args.iter().any(|a| a == "--add-dir"));
+}
+
 /// Events until `end` holds for the text said so far and one event, which is kept.
 fn until(rx: &Receiver<Event>, end: impl Fn(&str, &Event) -> bool) -> (String, Vec<Event>) {
     let (mut said, mut all) = (String::new(), vec![]);

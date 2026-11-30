@@ -50,7 +50,7 @@ parse unbinds the action. M3 rows keep their chords free until their actions exi
 | `pipeline.run` | Run a pipeline for a branch | | M2 | V5 |
 | `markdown.preview` | Toggle the preview of an open markdown file | | M2 | V2 |
 | `panel.terminal` | Open a terminal below for the current repo, or focus its open terminal | Cmd+T | M2 | V7 |
-| `agent.chat` | A new chat about the current repo, or its empty one, in a tab | | M2 | H11 |
+| `agent.chat` | Open a session chat in a named session, or a chat about the current repo in Main checkouts | | M2 | H11 |
 | `tabs.next` / `tabs.prev` | Next / previous tab in the focused pane | Cmd+Shift+] / Cmd+Shift+[ | W4 | F |
 | `panel.sessions` | Show or Hide Sessions | Cmd+2 | Sessions | F |
 | `panel.changes` | Session Changes | Cmd+0 | Sessions | F |

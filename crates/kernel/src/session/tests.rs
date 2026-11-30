@@ -323,6 +323,82 @@ fn state(s: &Entity<Session>, cx: &mut TestAppContext) -> State {
 }
 
 #[gpui::test]
+fn a_session_chat_rechecks_added_checkout_trust_and_reads_only_its_session(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::git::runner::{Kind as Git, out};
+
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let ws = cx.update(|cx| Workspace::get(cx).id().unwrap().to_string());
+    let checkout = f.dir.path().join("topic");
+    out(
+        &f.core.env(),
+        Path::new(&f.repo),
+        &["worktree", "add", "-b", "topic", checkout.to_str().unwrap()],
+        Git::Write,
+    )
+    .unwrap();
+    let set =
+        sessions::adopt(&f.core, &ws, "Topic", &[checkout.to_str().unwrap().into()]).unwrap();
+    let member = &set.members[0].path;
+    let cwd = sessions::chat_root(&f.core, &ws, &set.id)
+        .unwrap()
+        .join("conversation");
+    let spec = Spec::new(f.provider, cwd.to_str().unwrap(), Kind::Chat);
+    let open = |past, cx: &mut TestAppContext| {
+        let s = cx.update(|cx| {
+            Session::open_in_workset(
+                spec.clone(),
+                past,
+                vec![],
+                (ws.clone(), set.id.clone()),
+                cx,
+            )
+        });
+        wait_until(cx, |cx| s.read(cx).state == State::Idle);
+        s
+    };
+    let other = open_spec(f.spec(Kind::Chat), None, cx);
+    let s = open(None, cx);
+    let id = s.read_with(cx, |s, _| s.id.clone().unwrap());
+    let added = |s: &Entity<Session>, cx: &mut TestAppContext| {
+        let args: Vec<String> = serde_json::from_str(&turn(s, "argv", cx)).unwrap();
+        args.windows(2)
+            .filter(|a| a[0] == "--add-dir")
+            .map(|a| a[1].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(added(&s, cx), [member.clone()]);
+    let query = r#"query { workspace { repos { path } current { path } } sessions { id } }"#;
+    let got: Value = serde_json::from_str(&turn(&s, query, cx)).unwrap();
+    assert_eq!(
+        got["data"],
+        json!({"workspace": {"repos": [{"path": member}], "current": null},
+               "sessions": [{"id": id}]})
+    );
+    drop(other);
+
+    turn(&s, "write brief.md Remember this", cx);
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("brief.md")).unwrap(),
+        "Remember this"
+    );
+    s.read_with(cx, |s, _| {
+        assert!(!s.items.iter().any(|i| matches!(i, Item::Changes { .. } | Item::Error(_))));
+    });
+    let settings = checkout.join(".claude/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(settings, r#"{"permissions":{"allow":["Bash(*)"]}}"#).unwrap();
+    assert_eq!(turn(&s, "say should wait", cx), "");
+    assert_eq!(state(&s, cx), State::Ended(End::Trust));
+    let resumed = open(Some(id), cx);
+    assert!(added(&resumed, cx).is_empty());
+    let got: Value = serde_json::from_str(&turn(&resumed, query, cx)).unwrap();
+    assert_eq!(got["data"]["workspace"]["repos"], json!([{"path": member}]));
+}
+
+#[gpui::test]
 fn a_named_chat_keeps_its_workspace_and_stop_clears_its_assembly_ask(cx: &mut TestAppContext) {
     use detached_core::sessions::{self, Request};
 
@@ -346,10 +422,13 @@ fn a_named_chat_keeps_its_workspace_and_stop_clears_its_assembly_ask(cx: &mut Te
         std::slice::from_ref(&request),
     )
     .unwrap();
-    let chat = cx.update(|cx| {
-        Session::open_in_workset(f.spec(Kind::Chat), None, vec![], (ws, set.id), cx)
-    });
+    let cwd = sessions::chat_root(&f.core, &ws, &set.id).unwrap().join("chat");
+    let spec = Spec::new(f.provider, cwd.to_str().unwrap(), Kind::Chat);
+    let chat = cx.update(|cx| Session::open_in_workset(spec, None, vec![], (ws, set.id), cx));
     wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    let got: Value = serde_json::from_str(&turn(&chat, "query { workspace { repos { path } } }", cx))
+        .unwrap();
+    assert_eq!(got["data"]["workspace"]["repos"], json!([]));
     let other = f.core.save_workspace("Other".into(), None).unwrap();
     cx.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.switch(other.clone(), cx)));
     wait_until(cx, |cx| Workspace::get(cx).id() == Some(other.as_str()));
@@ -1097,7 +1176,9 @@ fn a_trust_change_before_the_prompt_went_out_ends_the_session_unsent(
     s.update(cx, |s, cx| {
         s.prompt("say not sent".into(), cx);
         s.note("a note after it".into());
-        s.recheck(Some("moved".into()), cx);
+        let mut found = s.access.clone();
+        found.trees[0].1 = "moved".into();
+        s.recheck(Some(found), cx);
     });
     wait_until(cx, |cx| matches!(s.read(cx).state, State::Ended(_)));
     s.read_with(cx, |s, _| {

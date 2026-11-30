@@ -15,6 +15,32 @@ fn setup() -> (Sandbox, String, PathBuf, String) {
 }
 
 #[test]
+fn a_chat_folder_stays_with_its_session_and_is_kept_on_reopen() {
+    let (sb, ws, _, path) = setup();
+    let set = adopt(&sb.state, &ws, "Renewal", &[path]).unwrap();
+    let root = chat_root(&sb.state, &ws, &set.id).unwrap();
+    let first = root.join("first");
+    let second = root.join("second");
+    let cwd = first.to_str().unwrap();
+    assert_eq!(chat_owner(&sb.state, cwd), Some((ws.as_str(), set.id.as_str())));
+    assert!(chat_owner(&sb.state, root.to_str().unwrap()).is_none());
+    assert!(chat_root(&sb.state, &ws, "..").is_none());
+    assert!(prepare_chat(&sb.state, root.join("..").to_str().unwrap()).is_err());
+    prepare_chat(&sb.state, cwd).unwrap();
+    fs::write(first.join("brief.md"), "Remember this").unwrap();
+    prepare_chat(&sb.state, second.to_str().unwrap()).unwrap();
+    prepare_chat(&sb.state, cwd).unwrap();
+    assert_eq!(fs::read_to_string(first.join("brief.md")).unwrap(), "Remember this");
+    assert!(fs::read_dir(&second).unwrap().next().is_none());
+    let repos = chat_repos(&sb.state, &ws, &set.id).unwrap();
+    assert_eq!(repos.len(), 1);
+    assert_eq!(repos[0].path, set.members[0].path);
+    remove_chat_dir(&sb.state, cwd).unwrap();
+    assert!(!first.exists());
+    assert!(second.exists());
+}
+
+#[test]
 fn adopts_without_touching_the_checkout_and_renames_by_id() {
     let (sb, ws, repo, path) = setup();
     let before = sb.git(&repo, &["worktree", "list", "--porcelain"]);
