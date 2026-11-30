@@ -281,10 +281,19 @@ pub(crate) fn update_stale_doc(entry: &Entry, cx: &mut App) {
 }
 
 pub(crate) fn workspace_label(id: Option<&str>, cx: &App) -> String {
-    let Some(ws) = Settings::get(cx)
-        .workspaces
-        .iter()
-        .find(|ws| Some(ws.id.as_str()) == id)
+    workspace_label_in(None, id, cx)
+}
+
+pub(crate) fn workspace_label_in(
+    scope: Option<&kernel::calls::ScopeId>,
+    id: Option<&str>,
+    cx: &App,
+) -> String {
+    let settings = match scope {
+        Some(scope) => Settings::in_scope(cx, scope),
+        None => Some(Settings::get(cx)),
+    };
+    let Some(ws) = settings.and_then(|s| s.workspaces.iter().find(|ws| Some(ws.id.as_str()) == id))
     else {
         return "Default".into();
     };
@@ -295,11 +304,35 @@ pub(crate) fn workspace_label(id: Option<&str>, cx: &App) -> String {
 }
 
 pub(crate) fn checkout_label(cwd: &str, cx: &App) -> String {
-    let repo = chat::label(cwd, cx);
-    match Repo::get(cx, cwd)
-        .and_then(Repo::status)
-        .and_then(|s| s.branch.as_deref())
-    {
+    checkout_label_in(None, cwd, cx)
+}
+
+pub(crate) fn checkout_label_in(
+    scope: Option<&kernel::calls::ScopeId>,
+    cwd: &str,
+    cx: &App,
+) -> String {
+    let (repo, branch) = if let Some(scope) = scope {
+        let w = Workspace::get(cx);
+        let name = w.name_of_in(scope, cwd);
+        let repo = if name == cwd {
+            util::folder_name(name).to_string()
+        } else {
+            name.to_string()
+        };
+        let branch = w
+            .repo_in(scope, cwd)
+            .and_then(|r| r.read(cx).status())
+            .and_then(|s| s.branch.as_deref());
+        (repo, branch)
+    } else {
+        let repo = chat::label(cwd, cx);
+        let branch = Repo::get(cx, cwd)
+            .and_then(Repo::status)
+            .and_then(|s| s.branch.as_deref());
+        (repo, branch)
+    };
+    match branch {
         Some(branch) => format!("{repo} · {branch} ({cwd})"),
         None => format!("{repo} ({cwd})"),
     }

@@ -10,6 +10,7 @@ use gpui_kit::{
     AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
     SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
+use kernel::calls::Machine;
 use kernel::session::{Answer, Item};
 use kernel::waiting::{Entry, Kind};
 
@@ -23,6 +24,7 @@ use crate::{actions, chat, keymap, sessions, util, waiting};
 pub(super) struct OverviewState {
     picked: HashMap<String, String>,
     pub ignored_docs: HashMap<String, HashSet<String>>,
+    pub machine_filter: Option<Machine>,
     pub focused_card: Option<String>,
     pub anchored_event: Option<String>,
 }
@@ -83,11 +85,70 @@ pub(super) fn render(
                 }),
         );
 
+    let show_machine = waiting::has_remote(cx);
+    let filter = show_machine
+        .then(|| state.read(cx).machine_filter.clone())
+        .flatten();
+    let filtered: Vec<&Entry> = waiting
+        .iter()
+        .filter(|e| waiting::matches_machine(e, filter.as_ref()))
+        .collect();
+
     let needs_section = (!waiting.is_empty()).then(|| {
         let hint = if jump_chord.is_empty() {
             String::new()
         } else {
             format!("{jump_chord} from any screen")
+        };
+        let heading = match &filter {
+            Some(machine) => format!(
+                "Needs you · {} · {}",
+                waiting::machine_label(machine, cx),
+                filtered.len()
+            ),
+            None if show_machine => format!("Needs you · All machines · {}", filtered.len()),
+            None => format!("Needs you · {}", filtered.len()),
+        };
+        let list = if filtered.is_empty()
+            && let Some(machine) = &filter
+        {
+            ui::card(div(), cx)
+                .id("overview.needs.emptyFilter")
+                .test_support()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(space::MD)
+                .px(space::XL)
+                .py(space::LG)
+                .child(
+                    div()
+                        .text_size(text::SMALL)
+                        .text_color(t.muted)
+                        .child(format!(
+                            "No waiting items on {}.",
+                            waiting::machine_label(machine, cx)
+                        )),
+                )
+                .child(
+                    ui::quiet_button("overview.needs.showAll", "Show all machines", cx)
+                        .test_support()
+                        .h(segment::HEIGHT)
+                        .on_click(|_, w, cx| super::set_machine_filter(None, w, cx)),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(space::SM)
+                .children(
+                    filtered
+                        .iter()
+                        .enumerate()
+                        .map(|(i, item)| waiting_card(i, item, show_machine, state, cx)),
+                )
+                .into_any_element()
         };
         div()
             .id("overview.needs")
@@ -106,7 +167,7 @@ pub(super) fn render(
                             .items_center()
                             .gap(space::SM)
                             .child(ui::signal_dot(Signal::Wait, cx))
-                            .child(section_label(format!("Needs you · {}", waiting.len()), cx)),
+                            .child(section_label(heading, cx)),
                     )
                     .when(!hint.is_empty(), |h| {
                         h.child(
@@ -118,14 +179,7 @@ pub(super) fn render(
                         )
                     }),
             )
-            .child(
-                div().flex().flex_col().gap(space::SM).children(
-                    waiting
-                        .iter()
-                        .enumerate()
-                        .map(|(i, item)| waiting_card(i, item, state, cx)),
-                ),
-            )
+            .child(list)
     });
 
     let cols = if two_col { 2 } else { 1 };
@@ -380,10 +434,25 @@ fn chat_rows(
     })
 }
 
-fn waiting_card(i: usize, entry: &Entry, state: &Entity<OverviewState>, cx: &App) -> AnyElement {
+fn waiting_card(
+    i: usize,
+    entry: &Entry,
+    show_machine: bool,
+    state: &Entity<OverviewState>,
+    cx: &App,
+) -> AnyElement {
     let t = theme(cx);
     let key = waiting::key(entry);
-    let (label, detail, signal) = waiting::label(entry, cx);
+    let (label, full_detail, signal) = waiting::label(entry, cx);
+    let detail = if show_machine {
+        waiting::detail(entry, cx)
+    } else {
+        full_detail.clone()
+    };
+    let pill = show_machine.then(|| waiting::machine_pill(("needs.machine", i), entry, cx));
+    let online = entry.scope.as_ref().is_none_or(|scope| {
+        chat::route(scope, cx).is_some_and(|route| route.is_connected())
+    });
     let (ask, always) = if let Kind::Ask { id, session, .. } = &entry.kind
         && let Some(session) = session.upgrade()
     {
@@ -434,7 +503,7 @@ fn waiting_card(i: usize, entry: &Entry, state: &Entity<OverviewState>, cx: &App
     ui::card_button(SharedString::from(key.clone()), cx)
         .test_support()
         .role(Role::Button)
-        .aria_label(format!("{label} · {detail}"))
+        .aria_label(format!("{label} · {full_detail}"))
         .items_start()
         .gap(space::LG)
         .px(space::XL)
@@ -447,7 +516,7 @@ fn waiting_card(i: usize, entry: &Entry, state: &Entity<OverviewState>, cx: &App
                 .flex()
                 .flex_col()
                 .gap(space::XS)
-                .child(card_head(label, detail, signal, cx))
+                .child(card_head(label, pill, detail, signal, cx))
                 .when_some(preview, |d, text| {
                     d.child(div().text_size(text::SMALL).text_color(t.muted).child(text))
                 })
@@ -469,7 +538,7 @@ fn waiting_card(i: usize, entry: &Entry, state: &Entity<OverviewState>, cx: &App
                     ]
                     .into_iter()
                     .filter(|(_, _, answer)| match answer {
-                        Answer::Always => always,
+                        Answer::Always => always && online,
                         Answer::Once => !blocked,
                         _ => true,
                     })
@@ -483,10 +552,13 @@ fn waiting_card(i: usize, entry: &Entry, state: &Entity<OverviewState>, cx: &App
                         button
                             .test_support()
                             .h(segment::HEIGHT)
-                            .on_click(move |_, _, cx| {
-                                cx.stop_propagation();
-                                data::answer(&entry, answer, cx);
+                            .when(online, |b| {
+                                b.on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    data::answer(&entry, answer, cx);
+                                })
                             })
+                            .when(!online, |b| b.opacity(0.5).cursor_default())
                             .into_any_element()
                     })
                     .collect::<Vec<_>>(),
@@ -506,12 +578,15 @@ fn waiting_card(i: usize, entry: &Entry, state: &Entity<OverviewState>, cx: &App
                                 ui::primary_button(("needs.answer", i), "Send answer", cx)
                                     .test_support()
                                     .h(segment::HEIGHT)
-                                    .on_click(move |_, _, cx| {
-                                        cx.stop_propagation();
-                                        if data::answer_question(&entry, Some(&picked), cx) {
-                                            state.update(cx, |st, _| st.picked.remove(&id));
-                                        }
+                                    .when(online, |b| {
+                                        b.on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            if data::answer_question(&entry, Some(&picked), cx) {
+                                                state.update(cx, |st, _| st.picked.remove(&id));
+                                            }
+                                        })
                                     })
+                                    .when(!online, |b| b.opacity(0.5).cursor_default())
                                     .into_any_element(),
                             );
                         }
@@ -520,9 +595,6 @@ fn waiting_card(i: usize, entry: &Entry, state: &Entity<OverviewState>, cx: &App
                     Kind::Fix { review, .. } => {
                         let merge = entry.clone();
                         let dismiss = entry.clone();
-                        let online = entry.scope.as_ref().is_none_or(|scope| {
-                            crate::chat::route(scope, cx).is_some_and(|route| route.is_connected())
-                        });
                         let mut buttons = vec![open_button(("needs.diffFix", i), "Diff", open, cx)];
                         if online {
                             buttons.insert(0, ui::quiet_button(("needs.dismissFix", i), "Dismiss", cx)
@@ -628,7 +700,13 @@ fn open_button(
         .into_any_element()
 }
 
-fn card_head(title: &'static str, meta: String, signal: Signal, cx: &App) -> AnyElement {
+fn card_head(
+    title: &'static str,
+    pill: Option<AnyElement>,
+    meta: String,
+    signal: Signal,
+    cx: &App,
+) -> AnyElement {
     let t = theme(cx);
     div()
         .flex()
@@ -643,6 +721,7 @@ fn card_head(title: &'static str, meta: String, signal: Signal, cx: &App) -> Any
                 .text_color(t.fg)
                 .child(title),
         )
+        .children(pill)
         .child(
             div()
                 .font_family(mono(cx))

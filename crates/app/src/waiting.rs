@@ -1,28 +1,171 @@
-use gpui_kit::{App, EntityId};
-use kernel::calls::Machine;
+use std::collections::HashSet;
+
+use gpui_kit::base::TestSupportExt;
+use gpui_kit::{
+    AnyElement, App, ElementId, Entity, EntityId, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Styled, div, prelude::FluentBuilder, px,
+};
+use kernel::calls::{Machine, ScopeId};
 use kernel::council::{fixes, live};
 use kernel::doc::{Doc, Location};
 use kernel::waiting::{Entry, Kind, Waiting};
 use kernel::workspace::Workspace;
 
-use crate::{chat, council, ui::Signal};
+use crate::ui::theme::mono;
+use crate::ui::{self, Signal, radius, space, text, theme};
+use crate::{chat, council};
 
-pub(crate) fn label(entry: &Entry, cx: &App) -> (&'static str, String, Signal) {
-    let (label, title, signal) = match &entry.kind {
-        Kind::Ask {
-            title, question, ..
-        } => {
-            let label = if *question {
-                "Agent has a question"
-            } else {
-                "Permission requested"
-            };
-            (label, title.as_str(), Signal::Wait)
+pub(crate) const LOCAL_MACHINE: &str = if cfg!(target_os = "macos") {
+    "Mac · local"
+} else {
+    "Local"
+};
+
+pub(crate) const LOCAL_FILTER: &str = if cfg!(target_os = "macos") {
+    "This Mac"
+} else {
+    "This machine"
+};
+
+pub(crate) struct MachineFilter {
+    pub machine: Option<Machine>,
+    pub label: String,
+    pub signal: Option<Signal>,
+    pub count: usize,
+}
+
+pub(crate) fn has_remote(cx: &App) -> bool {
+    !crate::remote::hosts(cx).is_empty() || Waiting::get(cx).entries().any(|e| e.scope.is_some())
+}
+
+pub(crate) fn matches_machine(entry: &Entry, filter: Option<&Machine>) -> bool {
+    filter.is_none_or(|machine| match (&entry.scope, machine) {
+        (None, Machine::Local) => true,
+        (Some(scope), machine) => &scope.machine == machine,
+        _ => false,
+    })
+}
+
+pub(crate) fn machine_name(scope: Option<&ScopeId>, cx: &App) -> String {
+    match scope {
+        Some(scope) => match &scope.machine {
+            Machine::Host(id) => crate::remote::host_for(scope, cx)
+                .map(|h| h.name)
+                .unwrap_or_else(|| id.clone()),
+            Machine::Local => LOCAL_MACHINE.into(),
+        },
+        None => LOCAL_MACHINE.into(),
+    }
+}
+
+pub(crate) fn machine_label(machine: &Machine, cx: &App) -> String {
+    match machine {
+        Machine::Local => LOCAL_FILTER.into(),
+        Machine::Host(id) => crate::remote::hosts(cx)
+            .into_iter()
+            .find(|h| h.id == *id)
+            .map(|h| h.name)
+            .unwrap_or_else(|| id.clone()),
+    }
+}
+
+pub(crate) fn machine_signal(scope: Option<&ScopeId>, cx: &App) -> Option<Signal> {
+    let scope = scope?;
+    if scope.is_local() {
+        return None;
+    }
+    Some(
+        crate::remote::host_for(scope, cx)
+            .map(|h| h.signal())
+            .unwrap_or(Signal::Ready),
+    )
+}
+
+pub(crate) fn machine_pill(id: impl Into<ElementId>, entry: &Entry, cx: &App) -> AnyElement {
+    let t = theme(cx);
+    let name = machine_name(entry.scope.as_ref(), cx);
+    let signal = machine_signal(entry.scope.as_ref(), cx);
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(name.clone())
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(space::XS)
+        .h(px(20.))
+        .px(space::SM)
+        .rounded(radius::PILL)
+        .bg(t.card_inset)
+        .font_family(mono(cx))
+        .text_size(text::LABEL)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(if signal.is_some() { t.fg } else { t.muted })
+        .whitespace_nowrap()
+        .when_some(signal, |d, sig| d.child(ui::signal_dot(sig, cx)))
+        .child(name)
+        .into_any_element()
+}
+
+pub(crate) fn machine_filters(entries: &[Entry], cx: &App) -> Vec<MachineFilter> {
+    let mut rows = vec![MachineFilter {
+        machine: None,
+        label: "All machines".into(),
+        signal: None,
+        count: entries.len(),
+    }];
+    let mut seen = HashSet::new();
+    for host in crate::remote::hosts(cx) {
+        if !seen.insert(host.id.clone()) {
+            continue;
         }
-        Kind::Fix { title, .. } => ("Council fix ready", title.as_str(), Signal::Ready),
-        Kind::Doc { path, .. } => ("Stale doc", path.as_str(), Signal::Wait),
-    };
-    let checkout = if let Some(scope) = &entry.scope {
+        let machine = Machine::Host(host.id);
+        let count = entries
+            .iter()
+            .filter(|e| matches_machine(e, Some(&machine)))
+            .count();
+        rows.push(MachineFilter {
+            machine: Some(machine),
+            label: host.name,
+            signal: Some(host.signal()),
+            count,
+        });
+    }
+    for entry in entries {
+        let Some(scope) = &entry.scope else { continue };
+        let Machine::Host(id) = &scope.machine else {
+            continue;
+        };
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let machine = Machine::Host(id.clone());
+        let count = entries
+            .iter()
+            .filter(|e| matches_machine(e, Some(&machine)))
+            .count();
+        rows.push(MachineFilter {
+            machine: Some(machine),
+            label: machine_name(Some(scope), cx),
+            signal: machine_signal(Some(scope), cx),
+            count,
+        });
+    }
+    let local_count = entries
+        .iter()
+        .filter(|e| matches_machine(e, Some(&Machine::Local)))
+        .count();
+    rows.push(MachineFilter {
+        machine: Some(Machine::Local),
+        label: LOCAL_FILTER.into(),
+        signal: Some(Signal::Neutral),
+        count: local_count,
+    });
+    rows
+}
+
+pub(crate) fn checkout_name(entry: &Entry, cx: &App) -> String {
+    if let Some(scope) = &entry.scope {
         let name = Workspace::get(cx).name_of_in(scope, &entry.repo);
         if name == entry.repo {
             crate::util::folder_name(name).into()
@@ -31,17 +174,50 @@ pub(crate) fn label(entry: &Entry, cx: &App) -> (&'static str, String, Signal) {
         }
     } else {
         chat::label(&entry.repo, cx)
+    }
+}
+
+pub(crate) fn detail(entry: &Entry, cx: &App) -> String {
+    let title = match &entry.kind {
+        Kind::Ask { title, .. } | Kind::Fix { title, .. } => title.as_str(),
+        Kind::Doc { path, .. } => path.as_str(),
     };
-    let detail = if title.is_empty() {
+    let checkout = checkout_name(entry, cx);
+    if title.is_empty() {
         checkout
     } else {
         format!("{checkout} · {title}")
+    }
+}
+
+pub(crate) fn label(entry: &Entry, cx: &App) -> (&'static str, String, Signal) {
+    let (label, signal) = match &entry.kind {
+        Kind::Ask { question, .. } => (
+            if *question {
+                "Agent has a question"
+            } else {
+                "Permission requested"
+            },
+            Signal::Wait,
+        ),
+        Kind::Fix { .. } => ("Council fix ready", Signal::Ready),
+        Kind::Doc { .. } => ("Stale doc", Signal::Wait),
     };
-    let detail = match entry.scope.as_ref().map(|id| &id.machine) {
-        Some(Machine::Host(host)) => format!("{host} · {detail}"),
+    let detail = detail(entry, cx);
+    let detail = match entry.scope.as_ref() {
+        Some(scope) if !scope.is_local() => {
+            format!("{} · {detail}", machine_name(Some(scope), cx))
+        }
         _ => detail,
     };
     (label, detail, signal)
+}
+
+pub(crate) fn entry_chat(entry: &Entry, cx: &App) -> Option<Entity<chat::Chat>> {
+    let Kind::Ask { session, .. } = &entry.kind else {
+        return None;
+    };
+    owning_chat(entry, session.entity_id(), cx)
 }
 
 pub(crate) fn repo_key(entry: &Entry) -> String {

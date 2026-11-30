@@ -175,6 +175,7 @@ pub struct Remote {
     last_seen: Option<Instant>,
     attempt: u32,
     devices: Option<Devices>,
+    snapshot_gen: u64,
     retry: mpsc::Sender<()>,
     _follow: Task<()>,
 }
@@ -235,6 +236,7 @@ impl Remote {
                 last_seen: None,
                 attempt: 0,
                 devices: None,
+                snapshot_gen: 0,
                 retry,
                 _follow: cx.spawn(async move |this, cx| follow(this, route, retries, cx).await),
             }
@@ -265,6 +267,10 @@ impl Remote {
 
     pub fn devices(&self) -> Option<&Devices> {
         self.devices.as_ref()
+    }
+
+    pub fn snapshot_gen(&self) -> u64 {
+        self.snapshot_gen
     }
 
     pub fn manage(&self, command: Command, cx: &App) -> Task<WriteOutcome<devices::Reply>> {
@@ -496,6 +502,7 @@ async fn follow(
         down_base = None;
         let applied = this.update(cx, |remote, cx| {
             let devices = apply(&scope, &ticket, snapshot, true, cx)?;
+            remote.snapshot_gen = remote.snapshot_gen.saturating_add(1);
             remote.set_devices(devices, cx);
             *remote.gate.borrow_mut() = Some(Connection::new(ticket.clone()));
             resource::input(cx, Input::Reconnected(&scope));
@@ -585,8 +592,13 @@ async fn receive(
         }
         seq += 1;
         this.update(cx, |remote, cx| {
+            let fresh = matches!(body, Body::Snapshot(_));
             if let Some(devices) = apply(scope, ticket, body, false, cx)? {
                 remote.set_devices(Some(devices), cx);
+            }
+            if fresh {
+                remote.snapshot_gen = remote.snapshot_gen.saturating_add(1);
+                cx.notify();
             }
             for input in &invalidations {
                 if let On::Status(repo) = input {
