@@ -58,7 +58,6 @@ pub(super) struct SessionTurn {
     pub snapshots: Vec<TurnSnapshot>,
 }
 
-/// Replaceable seam for F11's run record: extracts turns and their snapshots across session chats.
 pub(super) fn session_turns(cx: &App) -> Vec<SessionTurn> {
     let w = Workspace::get(cx);
     let Some(ws) = w.id() else {
@@ -86,10 +85,14 @@ pub(super) fn session_turns(cx: &App) -> Vec<SessionTurn> {
         let running_now = c
             .current()
             .is_some_and(|s| s.read(cx).state == RunState::Running);
-        let live_elapsed = c
-            .current()
-            .and_then(|s| s.read(cx).turn_at())
-            .map(|t| format_ms(t.elapsed().as_millis() as u64));
+        let live_elapsed = c.current().and_then(|s| s.read(cx).turn_at()).map(|t| {
+            format_ms(
+                cx.background_executor()
+                    .now()
+                    .saturating_duration_since(t)
+                    .as_millis() as u64,
+            )
+        });
 
         let mut cur: Option<SessionTurn> = None;
         for (at, item) in c.feed(cx) {
@@ -157,13 +160,20 @@ pub(super) fn session_turns(cx: &App) -> Vec<SessionTurn> {
                         });
                     }
                 }
-                Item::End { ms, config, .. } => {
+                Item::End {
+                    ms, config, record, ..
+                } => {
                     if let Some(mut t) = cur.take() {
-                        if let Some(m) = config.model.as_deref().filter(|m| !m.is_empty()) {
+                        let metrics = record.as_ref().map(|r| &r.metrics);
+                        let model = metrics
+                            .and_then(|m| m.model.as_deref())
+                            .or(config.model.as_deref());
+                        if let Some(m) = model.filter(|m| !m.is_empty()) {
                             t.model = m.to_string();
                         }
-                        if *ms > 0 {
-                            t.duration = Some(format_ms(*ms));
+                        let ms = metrics.map_or(*ms, |m| m.duration_ms);
+                        if ms > 0 {
+                            t.duration = Some(format_ms(ms));
                         }
                         turns.push(t);
                     }
@@ -175,6 +185,13 @@ pub(super) fn session_turns(cx: &App) -> Vec<SessionTurn> {
             t.running = running_now;
             if t.running {
                 t.duration = live_elapsed;
+                if let Some(model) = c
+                    .current()
+                    .and_then(|s| s.read(cx).turn_metrics())
+                    .and_then(|m| m.model.as_ref())
+                {
+                    t.model = model.clone();
+                }
             }
             turns.push(t);
         }
@@ -198,7 +215,7 @@ pub(super) struct SessionGroup {
     pub watches: Vec<Watch>,
 }
 
-/// Replaceable seam for F12's durable inbox and M5's conductor group.
+/// Reads the saved groups and inboxes of the room's conversations.
 pub(super) fn session_group(cx: &App) -> SessionGroup {
     let w = Workspace::get(cx);
     let Some(ws) = w.id() else {
@@ -517,6 +534,9 @@ pub(super) fn turns_section(
                                 .font_family(mono(cx))
                                 .text_size(text::LABEL)
                                 .text_color(t.muted)
+                                .id(("room.turn.metrics", ix))
+                                .test_support()
+                                .aria_label(meta.clone())
                                 .child(meta),
                         ),
                 )

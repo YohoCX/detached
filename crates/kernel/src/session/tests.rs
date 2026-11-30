@@ -98,6 +98,16 @@ fn a_turn_keeps_the_model_and_effort_that_ran(fake: Fake, cx: &mut TestAppContex
     wait_until(cx, |_| store.turns().is_ok_and(|turns| turns.len() == 2));
     let turns = store.turns().unwrap();
     s.read_with(cx, |s, _| {
+        let feed = s
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::End { record, .. } => record.as_deref(),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(feed.len(), 2);
+        assert!(feed.into_iter().all(|turn| turns.contains(turn)));
         for turn in turns {
             assert_eq!(Some(&turn.session), s.id.as_ref());
             assert_eq!(turn.metrics.model.as_deref(), Some(ran));
@@ -907,7 +917,12 @@ fn always_allow_stays_a_host_rule(fake: Fake, cx: &mut TestAppContext) {
         wait_until(cx, |cx| asked(&s, from, cx).is_some());
         let (id, answer) = cx.read(|cx| asked(&s, from, cx)).unwrap();
         if answer == Answer::Waiting {
-            s.update(cx, |s, cx| s.answer(&id, Answer::Always, cx)).unwrap();
+            let expects_rule = prompt != "ask -";
+            s.update(cx, |s, cx| {
+                assert_eq!(s.ask_rule(&id).is_some(), expects_rule);
+                s.answer(&id, Answer::Always, cx).unwrap();
+                assert!(s.ask_rule(&id).is_none());
+            });
         }
         wait_until(cx, |cx| s.read(cx).state == State::Idle);
         (answer, said(&s, from, cx))

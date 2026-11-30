@@ -52,7 +52,6 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("tabs.prev", "Cmd+Shift+["),
     ("panel.sessions", "Cmd+2"),
     ("panel.changes", "Cmd+0"),
-    ("needs.jump", "Cmd+J"),
     ("session.chatOnly", "Cmd+Shift+M"),
     ("session.switch", "Cmd+K"),
     ("waiting.show", "Cmd+J"),

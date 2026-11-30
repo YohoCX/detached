@@ -2,38 +2,33 @@
 //! inline actions), 3-line mission cards grouped "Ready to accept" and "Working", and the
 //! floating ⌘K dispatch bar triggering the existing switcher.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
 
-use detached_core::docs::Need;
+use detached_core::backend::Question;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, Entity, EntityId, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Role, SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
+    AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
+    SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
-use kernel::activity::Activity;
-use kernel::council::fixes;
-use kernel::doc::{Doc, Location};
 use kernel::session::Answer;
-use kernel::workspace::Workspace;
+use kernel::waiting::{Entry, Kind};
 
-use super::data::{MissionCard, ReadyFix, StaleDoc, WaitingItem, WaitingKind};
+use super::data::{self, MissionCard};
 use super::rails::section_label;
 use crate::ui::theme::{control, mono, rail, segment};
 use crate::ui::{self, Icon, Signal, radius, space, text, theme};
-use crate::{actions, chat, council, keymap, sessions};
+use crate::{actions, chat, keymap, sessions, util, waiting};
 
-/// View-only state for the Overview page (selected question chip, ignored stale docs, card focus).
 #[derive(Default)]
 pub(super) struct OverviewState {
-    pub picked: HashMap<(EntityId, usize), String>,
-    pub ignored_docs: HashSet<(String, String)>,
+    picked: HashMap<String, String>,
+    pub ignored_docs: HashMap<String, HashSet<String>>,
     pub focused_card: Option<String>,
     pub anchored_event: Option<String>,
 }
 
 pub(super) fn render(
-    waiting: &[WaitingItem],
+    waiting: &[Entry],
     ready: &[MissionCard],
     working: &[MissionCard],
     live_turns_count: usize,
@@ -42,7 +37,7 @@ pub(super) fn render(
     cx: &App,
 ) -> AnyElement {
     let t = theme(cx);
-    let jump_chord = keymap::chord_for("needs.jump", cx);
+    let jump_chord = keymap::chord_for("waiting.show", cx);
     let summary = format!(
         "{} waiting for you · {} ready to accept · {} turns running",
         waiting.len(),
@@ -78,12 +73,14 @@ pub(super) fn render(
                 ),
         )
         .child(
-            ui::quiet_button("overview.jump", "Jump to next waiting", cx)
+            ui::quiet_button("overview.jump", "Needs you", cx)
                 .test_support()
                 .h(segment::HEIGHT)
                 .gap(space::SM)
-                .on_click(|_, w, cx| actions::dispatch(w, cx, "needs.jump"))
-                .when(!jump_chord.is_empty(), |b| b.child(ui::kbd(jump_chord.clone(), cx))),
+                .on_click(|_, w, cx| actions::dispatch(w, cx, "waiting.show"))
+                .when(!jump_chord.is_empty(), |b| {
+                    b.child(ui::kbd(jump_chord.clone(), cx))
+                }),
         );
 
     let needs_section = (!waiting.is_empty()).then(|| {
@@ -122,16 +119,12 @@ pub(super) fn render(
                     }),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::SM)
-                    .children(
-                        waiting
-                            .iter()
-                            .enumerate()
-                            .map(|(i, item)| waiting_card(i, item, state, cx)),
-                    ),
+                div().flex().flex_col().gap(space::SM).children(
+                    waiting
+                        .iter()
+                        .enumerate()
+                        .map(|(i, item)| waiting_card(i, item, state, cx)),
+                ),
             )
     });
 
@@ -155,16 +148,12 @@ pub(super) fn render(
                         cx,
                     )),
             )
-            .child(
-                div()
-                    .grid()
-                    .grid_cols(cols)
-                    .gap(space::MD)
-                    .children(ready.iter().enumerate().map(|(i, c)| {
-                        let focused = focused_card.as_deref() == Some(c.session_id.as_str());
-                        mission_card("ready", i, c, focused, cx)
-                    })),
-            )
+            .child(div().grid().grid_cols(cols).gap(space::MD).children(
+                ready.iter().enumerate().map(|(i, c)| {
+                    let focused = focused_card.as_deref() == Some(c.session_id.as_str());
+                    mission_card("ready", i, c, focused, cx)
+                }),
+            ))
     });
 
     let working_section = (!working.is_empty()).then(|| {
@@ -175,68 +164,65 @@ pub(super) fn render(
             .flex_col()
             .gap(space::MD)
             .child(section_label(format!("Working · {}", working.len()), cx))
-            .child(
-                div()
-                    .grid()
-                    .grid_cols(cols)
-                    .gap(space::MD)
-                    .children(working.iter().enumerate().map(|(i, c)| {
-                        let focused = focused_card.as_deref() == Some(c.session_id.as_str());
-                        mission_card("working", i, c, focused, cx)
-                    })),
-            )
+            .child(div().grid().grid_cols(cols).gap(space::MD).children(
+                working.iter().enumerate().map(|(i, c)| {
+                    let focused = focused_card.as_deref() == Some(c.session_id.as_str());
+                    mission_card("working", i, c, focused, cx)
+                }),
+            ))
     });
 
-    let empty_missions = (waiting.is_empty() && ready.is_empty() && working.is_empty()).then(|| {
-        ui::card(div(), cx)
-            .id("overview.empty")
-            .test_support()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(space::LG)
-            .px(space::XL)
-            .py(space::LG)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::XXS)
-                    .child(
-                        div()
-                            .text_size(text::BODY)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.fg)
-                            .child("All quiet"),
-                    )
-                    .child(
-                        div()
-                            .text_size(text::SMALL)
-                            .text_color(t.muted)
-                            .child("Start a new mission or open Main checkouts from the rail."),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::SM)
-                    .child(
-                        ui::quiet_button("overview.main", "Main checkouts", cx)
-                            .test_support()
-                            .h(segment::HEIGHT)
-                            .on_click(|_, w, cx| {
-                                sessions::select(detached_core::sessions::MAIN, w, cx)
-                            }),
-                    )
-                    .child(
-                        ui::primary_button("overview.newMission", "New mission", cx)
-                            .test_support()
-                            .h(segment::HEIGHT)
-                            .on_click(|_, w, cx| actions::dispatch(w, cx, "session.new")),
-                    ),
-            )
-    });
+    let empty_missions =
+        (waiting.is_empty() && ready.is_empty() && working.is_empty()).then(|| {
+            ui::card(div(), cx)
+                .id("overview.empty")
+                .test_support()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(space::LG)
+                .px(space::XL)
+                .py(space::LG)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(space::XXS)
+                        .child(
+                            div()
+                                .text_size(text::BODY)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.fg)
+                                .child("All quiet"),
+                        )
+                        .child(
+                            div()
+                                .text_size(text::SMALL)
+                                .text_color(t.muted)
+                                .child("Start a new mission or open Main checkouts from the rail."),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::SM)
+                        .child(
+                            ui::quiet_button("overview.main", "Main checkouts", cx)
+                                .test_support()
+                                .h(segment::HEIGHT)
+                                .on_click(|_, w, cx| {
+                                    sessions::select(detached_core::sessions::MAIN, w, cx)
+                                }),
+                        )
+                        .child(
+                            ui::primary_button("overview.newMission", "New mission", cx)
+                                .test_support()
+                                .h(segment::HEIGHT)
+                                .on_click(|_, w, cx| actions::dispatch(w, cx, "session.new")),
+                        ),
+                )
+        });
 
     let switch_chord = keymap::chord_for("session.switch", cx);
     let everywhere_chord = keymap::chord_for("search.everywhere", cx);
@@ -275,7 +261,9 @@ pub(super) fn render(
                         .text_color(t.muted)
                         .child("Jump to session, file, !123, or type a new mission…"),
                 )
-                .when(!switch_chord.is_empty(), |b| b.child(ui::kbd(switch_chord, cx)))
+                .when(!switch_chord.is_empty(), |b| {
+                    b.child(ui::kbd(switch_chord, cx))
+                })
                 .when(!everywhere_chord.is_empty(), |b| {
                     b.child(ui::kbd(everywhere_chord, cx))
                 }),
@@ -312,411 +300,247 @@ pub(super) fn render(
         .into_any_element()
 }
 
-fn waiting_card(
-    i: usize,
-    item: &WaitingItem,
-    state: &Entity<OverviewState>,
-    cx: &App,
-) -> AnyElement {
+fn waiting_card(i: usize, entry: &Entry, state: &Entity<OverviewState>, cx: &App) -> AnyElement {
     let t = theme(cx);
-    let meta = format!("{} · {}", item.session_label, item.repo_name);
-    let (body, actions_el): (AnyElement, AnyElement) = match &item.kind {
-        WaitingKind::Permission {
-            session,
-            item: item_ix,
-            provider,
-            tool,
-            input,
-            scope,
-            ..
-        } => {
-            let item_ix = *item_ix;
-            let (s_deny, s_always, s_allow) = (session.clone(), session.clone(), session.clone());
-            let body = div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(space::XS)
-                .child(card_head(format!("{provider} asks to run {tool}"), meta, cx))
-                .when(!input.is_empty(), |b| {
-                    b.child(
-                        ui::card_inset(div(), cx)
-                            .px(space::MD)
-                            .py(space::SM)
-                            .font_family(mono(cx))
-                            .text_size(text::LABEL)
-                            .text_color(t.fg)
-                            .child(input.clone()),
-                    )
-                })
-                .child(
-                    div()
-                        .text_size(text::LABEL)
-                        .text_color(t.muted)
-                        .child(scope.clone()),
-                )
-                .into_any_element();
-            let acts = div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(space::XS)
-                .child(
-                    ui::quiet_button(("needs.deny", i), "Deny", cx)
-                        .test_support()
-                        .h(segment::HEIGHT)
-                        .on_click(move |_, _, cx| {
-                            s_deny.update(cx, |s, cx| s.answer(item_ix, Answer::Rejected, cx));
-                        }),
-                )
-                .child(
-                    ui::quiet_button(("needs.always", i), "Always", cx)
-                        .test_support()
-                        .h(segment::HEIGHT)
-                        .on_click(move |_, _, cx| {
-                            s_always.update(cx, |s, cx| s.answer(item_ix, Answer::Always, cx));
-                        }),
-                )
-                .child(
-                    ui::primary_button(("needs.allow", i), "Allow once", cx)
-                        .test_support()
-                        .h(segment::HEIGHT)
-                        .px(space::LG)
-                        .on_click(move |_, _, cx| {
-                            s_allow.update(cx, |s, cx| s.answer(item_ix, Answer::Once, cx));
-                        }),
-                )
-                .into_any_element();
-            (body, acts)
-        }
-        WaitingKind::Question {
-            session,
-            item: item_ix,
-            chat: chat_ref,
-            provider,
-            questions,
-            ..
-        } => {
-            let item_ix = *item_ix;
-            let key = (session.entity_id(), item_ix);
-            let first_q = questions.first();
-            let picked = state
-                .read(cx)
-                .picked
-                .get(&key)
-                .cloned()
-                .or_else(|| first_q.and_then(|q| q.options.first().map(|o| o.label.clone())));
-            let chips = first_q.map(|q| {
-                let state = state.clone();
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(space::SM)
-                    .pt(space::XXS)
-                    .children(q.options.iter().enumerate().map(|(oi, opt)| {
-                        let selected = picked.as_deref() == Some(opt.label.as_str());
-                        let label = opt.label.clone();
-                        let state = state.clone();
-                        ui::pressable(SharedString::from(format!("needs.opt.{i}.{oi}")))
-                            .test_support()
-                            .role(Role::RadioButton)
-                            .aria_label(label.clone())
-                            .aria_selected(selected)
-                            .h(segment::HEIGHT)
-                            .px(space::MD)
-                            .rounded(radius::PILL)
-                            .bg(if selected { t.active_bg } else { t.card_inset })
-                            .when(selected, |c| {
-                                c.shadow(vec![ui::marker(cx)])
-                                    .font_weight(FontWeight::SEMIBOLD)
-                            })
-                            .when(!selected, |c| c.hover(|s| s.bg(t.hover)))
-                            .text_size(text::LABEL)
-                            .text_color(t.fg)
-                            .on_click(move |_, _, cx| {
-                                state.update(cx, |st, cx| {
-                                    st.picked.insert(key, label.clone());
-                                    cx.notify();
-                                });
-                            })
-                            .child(opt.label.clone())
-                    }))
-            });
-            let body = div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap(space::XS)
-                .child(card_head(format!("{provider} has a question"), meta, cx))
-                .when_some(first_q, |b, q| {
-                    b.child(
-                        div()
-                            .text_size(text::SMALL)
-                            .text_color(t.fg)
-                            .child(q.question.clone()),
-                    )
-                })
-                .children(chips)
-                .into_any_element();
-
-            let open_chat = chat_ref.clone();
-            let sess_send = session.clone();
-            let q_header = first_q.map(|q| q.question.clone()).unwrap_or_default();
-            let answer_val = picked.unwrap_or_default();
-            let acts = div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(space::XS)
-                .when_some(open_chat, |a, (repo, n)| {
-                    a.child(
-                        ui::quiet_button(("needs.openChat", i), "Open chat", cx)
-                            .test_support()
-                            .h(segment::HEIGHT)
-                            .on_click(move |_, _, cx| chat::foreground(repo.clone(), n, cx)),
-                    )
-                })
-                .when(!answer_val.is_empty(), |a| {
-                    a.child(
-                        ui::primary_button(("needs.answer", i), "Send answer", cx)
-                            .test_support()
-                            .h(segment::HEIGHT)
-                            .px(space::LG)
-                            .on_click(move |_, _, cx| {
-                                let mut map = BTreeMap::new();
-                                map.insert(q_header.clone(), answer_val.clone());
-                                sess_send.update(cx, |s, cx| {
-                                    s.answer_questions(item_ix, map, cx)
-                                });
-                            }),
-                    )
-                })
-                .into_any_element();
-            (body, acts)
-        }
-        WaitingKind::CouncilFix(fix) => council_fix_card(i, fix, cx),
-        WaitingKind::StaleDoc(doc) => stale_doc_card(i, doc, state, cx),
+    let key = waiting::key(entry);
+    let (label, detail, signal) = waiting::label(entry, cx);
+    let ask = if let Kind::Ask { id, session, .. } = &entry.kind {
+        session
+            .upgrade()
+            .and_then(|s| data::ask_item(s.read(cx), id))
+    } else {
+        None
     };
-
-    ui::card_button(("overview.need", i), cx)
+    let choice = match (&entry.kind, ask) {
+        (Kind::Ask { id, .. }, Some((_, _, questions))) => {
+            data::single_choice(questions).map(|q| (id, q))
+        }
+        _ => None,
+    };
+    let picked = choice.map(|(id, q)| state.read(cx).picked.get(id).unwrap_or(&q.options[0].label));
+    let options = choice.zip(picked).map(|((id, question), picked)| {
+        let (id, state) = (id.clone(), state.clone());
+        question_choices(
+            question,
+            picked,
+            "needs.opt",
+            move |label, cx| {
+                state.update(cx, |st, cx| {
+                    st.picked.insert(id.clone(), label);
+                    cx.notify();
+                });
+            },
+            cx,
+        )
+    });
+    let preview = match &entry.kind {
+        Kind::Ask {
+            question: false, ..
+        } => ask
+            .and_then(|(tool, _, _)| chat::ask_input(tool))
+            .map(|(input, _)| util::clip(&input, 240)),
+        Kind::Ask { question: true, .. } => ask
+            .and_then(|(_, _, questions)| questions.first())
+            .filter(|_| choice.is_none())
+            .map(|q| q.question.clone()),
+        Kind::Fix { .. } => data::fix_details(entry, cx).map(|(_, branch, _)| branch.to_owned()),
+        Kind::Doc { .. } => data::stale_doc(entry, cx).map(data::stale_detail),
+    };
+    let open = entry.clone();
+    ui::card_button(SharedString::from(key.clone()), cx)
         .test_support()
         .role(Role::Button)
+        .aria_label(format!("{label} · {detail}"))
         .items_start()
         .gap(space::LG)
         .px(space::XL)
         .py(space::LG)
-        .on_click(move |_, w, cx| super::popups::open_ask_sheet(i, w, cx))
-        .child(body)
-        .child(actions_el)
+        .on_click(move |_, w, cx| super::popups::ask_sheet::open(Some(key.clone()), w, cx))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(space::XS)
+                .child(card_head(label, detail, signal, cx))
+                .when_some(preview, |d, text| {
+                    d.child(div().text_size(text::SMALL).text_color(t.muted).child(text))
+                })
+                .children(options),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(space::XS)
+                .children(match &entry.kind {
+                    Kind::Ask {
+                        question: false, ..
+                    } => [
+                        ("needs.deny", "Deny", Answer::Rejected),
+                        ("needs.always", "Always", Answer::Always),
+                        ("needs.allow", "Allow once", Answer::Once),
+                    ]
+                    .into_iter()
+                    .map(|(id, label, answer)| {
+                        let entry = entry.clone();
+                        let button = if answer == Answer::Once {
+                            ui::primary_button((id, i), label, cx)
+                        } else {
+                            ui::quiet_button((id, i), label, cx)
+                        };
+                        button
+                            .test_support()
+                            .h(segment::HEIGHT)
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                data::answer(&entry, answer, cx);
+                            })
+                            .into_any_element()
+                    })
+                    .collect::<Vec<_>>(),
+                    Kind::Ask {
+                        id, question: true, ..
+                    } => {
+                        let mut buttons = vec![open_button(
+                            ("needs.openChat", i),
+                            "Open question",
+                            open,
+                            cx,
+                        )];
+                        if let Some(picked) = picked {
+                            let (entry, id, picked, state) =
+                                (entry.clone(), id.clone(), picked.clone(), state.clone());
+                            buttons.push(
+                                ui::primary_button(("needs.answer", i), "Send answer", cx)
+                                    .test_support()
+                                    .h(segment::HEIGHT)
+                                    .on_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        if data::answer_question(&entry, Some(&picked), cx) {
+                                            state.update(cx, |st, _| st.picked.remove(&id));
+                                        }
+                                    })
+                                    .into_any_element(),
+                            );
+                        }
+                        buttons
+                    }
+                    Kind::Fix { .. } => {
+                        let merge = entry.clone();
+                        let dismiss = entry.clone();
+                        vec![
+                            ui::quiet_button(("needs.dismissFix", i), "Dismiss", cx)
+                                .test_support()
+                                .h(segment::HEIGHT)
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    data::act_on_fix(&dismiss, false, cx);
+                                })
+                                .into_any_element(),
+                            open_button(("needs.diffFix", i), "Diff", open, cx),
+                            ui::primary_button(("needs.mergeFix", i), "Merge fix", cx)
+                                .test_support()
+                                .h(segment::HEIGHT)
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    data::act_on_fix(&merge, true, cx);
+                                })
+                                .into_any_element(),
+                        ]
+                    }
+                    Kind::Doc { path, .. } => {
+                        let (repo, path) = (entry.repo.clone(), path.clone());
+                        let update = entry.clone();
+                        vec![
+                            ui::quiet_button(("needs.ignoreDoc", i), "Ignore", cx)
+                                .test_support()
+                                .h(segment::HEIGHT)
+                                .on_click(move |_, w, cx| {
+                                    cx.stop_propagation();
+                                    super::ignore_stale_doc(repo.clone(), path.clone(), w, cx);
+                                })
+                                .into_any_element(),
+                            open_button(("needs.openDoc", i), "Open", open, cx),
+                            ui::primary_button(("needs.updateDoc", i), "Update doc", cx)
+                                .test_support()
+                                .h(segment::HEIGHT)
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    data::update_stale_doc(&update, cx);
+                                })
+                                .into_any_element(),
+                        ]
+                    }
+                }),
+        )
         .into_any_element()
 }
 
-fn council_fix_card(i: usize, fix: &ReadyFix, cx: &App) -> (AnyElement, AnyElement) {
-    let t = theme(cx);
-    let meta = format!("{} · {} · {}", fix.session_label, fix.repo_name, fix.branch);
-    let body = div()
-        .flex_1()
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .gap(space::XS)
-        .child(card_head(
-            format!("Council fix ready · {}", fix.finding),
-            meta,
-            cx,
-        ))
-        .child(
-            div()
-                .text_size(text::SMALL)
-                .text_color(t.fg)
-                .child(fix.title.clone()),
-        )
-        .into_any_element();
-
-    let d_fix = fix.clone();
-    let v_fix = fix.clone();
-    let m_fix = fix.clone();
-    let acts = div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(space::XS)
-        .child(
-            ui::quiet_button(("needs.dismissFix", i), "Dismiss", cx)
-                .test_support()
-                .h(segment::HEIGHT)
-                .on_click(move |_, _, cx| {
-                    let ids = [
-                        d_fix.repo.as_str(),
-                        d_fix.task.as_str(),
-                        d_fix.round.as_str(),
-                        d_fix.finding.as_str(),
-                    ];
-                    let task = fixes::discard(ids, PathBuf::from(&d_fix.tree), cx);
-                    cx.spawn(async move |cx| {
-                        if let Err(e) = task.await {
-                            cx.update(|cx| {
-                                Activity::global(cx)
-                                    .update(cx, |a, cx| a.say(e.to_string(), true, cx));
-                            });
-                        }
-                    })
-                    .detach();
-                }),
-        )
-        .child(
-            ui::quiet_button(("needs.diffFix", i), "Diff", cx)
-                .test_support()
-                .h(segment::HEIGHT)
-                .on_click(move |_, w, cx| {
-                    super::enter_session(w, cx);
-                    council::show_finding(
-                        &v_fix.repo,
-                        &v_fix.task,
-                        &v_fix.round,
-                        Some(&v_fix.finding),
-                        cx,
-                    );
-                }),
-        )
-        .child(
-            ui::primary_button(("needs.mergeFix", i), "Merge fix", cx)
-                .test_support()
-                .h(segment::HEIGHT)
-                .px(space::LG)
-                .on_click(move |_, _, cx| {
-                    let ids = [
-                        m_fix.repo.as_str(),
-                        m_fix.task.as_str(),
-                        m_fix.round.as_str(),
-                        m_fix.finding.as_str(),
-                    ];
-                    let task =
-                        fixes::merge(ids, m_fix.subject.clone(), m_fix.branch.clone(), false, cx);
-                    cx.spawn(async move |cx| {
-                        let res = task.await;
-                        cx.update(|cx| match res {
-                            Ok(()) => Activity::global(cx)
-                                .update(cx, |a, cx| a.say("Council fix merged", false, cx)),
-                            Err(e) => Activity::global(cx)
-                                .update(cx, |a, cx| a.say(e.to_string(), true, cx)),
-                        });
-                    })
-                    .detach();
-                }),
-        )
-        .into_any_element();
-
-    (body, acts)
-}
-
-fn stale_doc_card(
-    i: usize,
-    doc: &StaleDoc,
-    state: &Entity<OverviewState>,
+pub(super) fn question_choices(
+    question: &Question,
+    picked: &str,
+    id: &'static str,
+    select: impl Fn(String, &mut App) + Clone + 'static,
     cx: &App,
-) -> (AnyElement, AnyElement) {
+) -> AnyElement {
     let t = theme(cx);
-    let meta = format!("{} · {}", doc.session_label, doc.repo_name);
-    let s = if doc.newer_count == 1 { "" } else { "s" };
-    let detail = if doc.latest_subject.is_empty() {
-        format!("{} newer commit{s} in covered files.", doc.newer_count)
-    } else {
-        format!(
-            "{} newer commit{s} in covered files (latest: {}).",
-            doc.newer_count, doc.latest_subject
-        )
-    };
-    let body = div()
-        .flex_1()
-        .min_w_0()
+    div()
         .flex()
         .flex_col()
         .gap(space::XS)
-        .child(card_head(format!("Stale doc · {}", doc.path), meta, cx))
-        .child(
-            div()
-                .text_size(text::SMALL)
-                .text_color(t.muted)
-                .child(detail),
-        )
-        .into_any_element();
-
-    let (ig_repo, ig_path, ig_state) = (doc.repo.clone(), doc.path.clone(), state.clone());
-    let (op_repo, op_path) = (doc.repo.clone(), doc.path.clone());
-    let (up_repo, up_name, up_path, up_covers) = (
-        doc.repo.clone(),
-        doc.repo_name.clone(),
-        doc.path.clone(),
-        doc.covers.clone(),
-    );
-    let acts = div()
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(space::XS)
-        .child(
-            ui::quiet_button(("needs.ignoreDoc", i), "Ignore", cx)
-                .test_support()
-                .h(segment::HEIGHT)
-                .on_click(move |_, _, cx| {
-                    ig_state.update(cx, |st, cx| {
-                        st.ignored_docs.insert((ig_repo.clone(), ig_path.clone()));
-                        cx.notify();
-                    });
-                }),
-        )
-        .child(
-            ui::quiet_button(("needs.openDoc", i), "Open", cx)
-                .test_support()
-                .h(segment::HEIGHT)
-                .on_click(move |_, w, cx| {
-                    super::enter_session(w, cx);
-                    Workspace::global(cx).update(cx, |ws, cx| {
-                        ws.show(
-                            Doc::File(Location {
-                                repo: op_repo.clone(),
-                                rev: None,
-                                path: op_path.clone(),
-                                line: None,
-                                doc: None,
-                            }),
-                            cx,
-                        );
-                    });
-                }),
-        )
-        .child(
-            ui::primary_button(("needs.updateDoc", i), "Update doc", cx)
-                .test_support()
-                .h(segment::HEIGHT)
-                .px(space::LG)
-                .on_click(move |_, w, cx| {
-                    let need = Need {
-                        doc: up_path.clone(),
-                        section: "all sections",
-                        files: up_covers.clone(),
-                    };
-                    let prompt = kernel::docs::prompt(&up_name, &[need]);
-                    super::enter_session(w, cx);
-                    chat::ask(up_repo.clone(), prompt, cx);
-                }),
-        )
-        .into_any_element();
-
-    (body, acts)
+        .child(question.question.clone())
+        .child(div().flex().flex_wrap().gap(space::SM).children(
+            question.options.iter().enumerate().map(|(i, option)| {
+                let on = picked == option.label;
+                let (label, select) = (option.label.clone(), select.clone());
+                ui::pressable((id, i))
+                    .test_support()
+                    .role(Role::RadioButton)
+                    .aria_label(label.clone())
+                    .aria_selected(on)
+                    .h(segment::HEIGHT)
+                    .px(space::MD)
+                    .rounded(radius::PILL)
+                    .bg(if on { t.active_bg } else { t.card_inset })
+                    .when(on, |d| d.shadow(vec![ui::marker(cx)]))
+                    .when(!on, |d| d.hover(|s| s.bg(t.hover)))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        select(label.clone(), cx);
+                    })
+                    .child(option.label.clone())
+            }),
+        ))
+        .into_any_element()
 }
 
-fn card_head(title: String, meta: String, cx: &App) -> AnyElement {
+fn open_button(
+    id: (&'static str, usize),
+    label: &'static str,
+    entry: Entry,
+    cx: &App,
+) -> AnyElement {
+    ui::quiet_button(id, label, cx)
+        .test_support()
+        .h(segment::HEIGHT)
+        .on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            waiting::open(&entry, cx);
+        })
+        .into_any_element()
+}
+
+fn card_head(title: &'static str, meta: String, signal: Signal, cx: &App) -> AnyElement {
     let t = theme(cx);
     div()
         .flex()
         .flex_wrap()
         .items_center()
         .gap(space::MD)
-        .child(ui::signal_dot(Signal::Wait, cx))
+        .child(ui::signal_dot(signal, cx))
         .child(
             div()
                 .text_size(text::BODY)
@@ -754,9 +578,7 @@ fn mission_card(
         .gap(space::SM)
         .px(space::XL)
         .py(space::LG)
-        .when(focused, |d| {
-            d.bg(t.active_bg).shadow(vec![ui::marker(cx)])
-        })
+        .when(focused, |d| d.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
         .on_click(move |_, w, cx| super::popups::open_mission_peek(id.clone(), w, cx))
         .child(
             div()

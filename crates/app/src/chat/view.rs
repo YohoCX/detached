@@ -1726,7 +1726,7 @@ impl ChatView {
                     .children(out)
                     .into_any_element()
             }
-            Item::End { stop, ms, config } => {
+            Item::End { stop, ms, config, .. } => {
                 self.end(i, at, super::done(*stop), Some(*ms), config, cx)
             }
             Item::PastTurn(config) => self.end(i, at, true, None, config, cx),
@@ -2844,7 +2844,7 @@ const ASK_FOLD_LINES: usize = 6;
 const ASK_FOLD_CHARS: usize = 480;
 
 /// The ask's whole input for the card, and whether it is never folded (shell commands).
-fn ask_input(tool: &Tool) -> Option<(String, bool)> {
+pub(crate) fn ask_input(tool: &Tool) -> Option<(String, bool)> {
     let input = tool.input.as_ref().filter(|v| !v.is_null())?;
     let bash = matches!(tool.kind.as_deref(), Some("Bash" | "execute"));
     if bash

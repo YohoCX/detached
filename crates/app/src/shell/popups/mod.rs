@@ -19,14 +19,6 @@ pub(crate) fn open_mission_peek(session_id: String, window: &mut Window, cx: &mu
     mission_peek::open(session_id, window, cx);
 }
 
-pub(crate) fn open_ask_sheet(index: usize, window: &mut Window, cx: &mut App) {
-    ask_sheet::open(index, window, cx);
-}
-
-pub(crate) fn toggle_ask_sheet(window: &mut Window, cx: &mut App) {
-    ask_sheet::toggle(window, cx);
-}
-
 pub(crate) fn open_ask_sheet_for_session(session_id: &str, window: &mut Window, cx: &mut App) {
     ask_sheet::open_for_session(session_id, window, cx);
 }
@@ -61,9 +53,7 @@ pub(crate) fn peek_toggle(window: &mut Window, cx: &mut App) {
         return;
     }
     if crate::shell::current_view(window, cx) == Some(ShellView::Overview) {
-        let (stale, fixes) = crate::shell::loaded_signals(window, cx);
-        let waiting = data::waiting_items(cx, &stale, &fixes);
-        let (mut ready, working) = data::mission_cards(cx, &waiting);
+        let (mut ready, working) = data::mission_cards(cx);
         ready.extend(working);
         let target = crate::shell::focused_card(window, cx)
             .filter(|id| ready.iter().any(|c| c.session_id == *id))

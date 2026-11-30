@@ -6,9 +6,7 @@ use gpui_kit::{
     KeyDownEvent, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div, prelude::FluentBuilder,
 };
-use kernel::activity::Activity;
 use kernel::doc::Doc;
-use kernel::workspace::Workspace;
 
 use crate::shell::data::{self, MissionCard, MissionPeekData};
 use crate::shell::rails::section_label;
@@ -21,22 +19,18 @@ pub(crate) const ID: &str = "popup.missionPeek";
 
 pub(crate) struct MissionPeek {
     session_id: String,
-    _subs: Vec<Subscription>,
+    _shell: Option<Subscription>,
 }
 
 impl MissionPeek {
-    fn new(session_id: String, cx: &mut Context<Self>) -> Self {
-        let _subs = vec![
-            cx.observe(&Workspace::global(cx), |_, _, cx| cx.notify()),
-            cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
-        ];
-        Self { session_id, _subs }
+    fn new(session_id: String, window: &Window, cx: &mut Context<Self>) -> Self {
+        let _shell =
+            crate::shell::shell(window, cx).map(|shell| cx.observe(&shell, |_, _, cx| cx.notify()));
+        Self { session_id, _shell }
     }
 
-    fn all_cards(window: &Window, cx: &App) -> Vec<MissionCard> {
-        let (stale, fixes) = crate::shell::loaded_signals(window, cx);
-        let waiting = data::waiting_items(cx, &stale, &fixes);
-        let (mut ready, working) = data::mission_cards(cx, &waiting);
+    fn all_cards(cx: &App) -> Vec<MissionCard> {
+        let (mut ready, working) = data::mission_cards(cx);
         ready.extend(working);
         ready
     }
@@ -53,7 +47,7 @@ impl MissionPeek {
     }
 
     fn step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let cards = Self::all_cards(window, cx);
+        let cards = Self::all_cards(cx);
         if cards.is_empty() {
             return;
         }
@@ -91,7 +85,12 @@ impl MissionPeek {
         }
     }
 
-    fn handle_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn handle_key(
+        &mut self,
+        e: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let m = &e.keystroke.modifiers;
         if m.control || m.alt || m.platform {
             return false;
@@ -269,6 +268,8 @@ impl Render for MissionPeek {
                 .children(peek.turns.iter().enumerate().map(|(i, turn)| {
                     ui::card(div(), cx)
                         .id(("mission.peek.turn", i))
+                        .test_support()
+                        .aria_label(turn.stat.clone())
                         .flex()
                         .flex_col()
                         .gap(space::XS)
@@ -458,16 +459,23 @@ impl Render for MissionPeek {
 
 pub(crate) fn open(session_id: String, window: &mut Window, cx: &mut App) {
     crate::shell::set_focused_card(Some(session_id.clone()), window, cx);
-    let view = cx.new(|cx| MissionPeek::new(session_id, cx));
+    let view = cx.new(|cx| MissionPeek::new(session_id, window, cx));
     let header_view = view.clone();
     let body_view = view.clone();
     let key_view = view.clone();
-    let layer = Layer::new(ID, "Mission peek", Kind::sheet(size::SHEET_WIDE), move |_, _| {
-        body_view.clone().into_any_element()
-    })
+    let layer = Layer::new(
+        ID,
+        "Mission peek",
+        Kind::sheet(size::SHEET_WIDE),
+        move |_, _| body_view.clone().into_any_element(),
+    )
     .trigger_key("space")
     .watch(&view)
-    .header(move |w, cx| header_view.read(cx).render_header(header_view.clone(), w, cx))
+    .header(move |w, cx| {
+        header_view
+            .read(cx)
+            .render_header(header_view.clone(), w, cx)
+    })
     .on_key(move |e, w, cx| key_view.update(cx, |v, cx| v.handle_key(e, w, cx)));
     crate::shell::open_overlay(layer, window, cx);
 }

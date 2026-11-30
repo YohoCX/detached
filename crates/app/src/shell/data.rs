@@ -1,29 +1,28 @@
 //! Read-only data feeds for the Stillness shell (left rail, right rail, Overview, title bar).
-//! Each top-level function is the single seam a later 0.8.0 item (F10, F11, M-items, R1) replaces.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::time::Duration;
 
 use detached_core::backend::{Question, Tool};
 use detached_core::council::Finding;
-use detached_core::council::record::Subject;
+use detached_core::council::record::{End, Gate, Subject};
 use detached_core::council::track::Fate;
-use detached_core::docs::Docs;
+use detached_core::docs::Need;
+use detached_core::run_record::Metrics;
 use detached_core::sessions::{MAIN, MemberState, Workset};
 use detached_core::types::{Pipeline, PipelineStatus};
-use gpui_kit::{App, Entity, EntityId, Window};
+use gpui_kit::{App, Entity, Window};
 use kernel::activity::{Activity, Level, Logged, Notice, ToastAction, ToastSignal};
-use kernel::council::{Rounds, fixes, live};
+use kernel::council::{fixes, live};
 use kernel::doc::Doc;
 use kernel::repo::Repo;
-use kernel::resource::Interest;
 use kernel::session::{self, Answer, Item, Session, State as RunState};
 use kernel::settings::Settings;
+use kernel::waiting::{Entry, Kind, Waiting};
 use kernel::workspace::Workspace;
-use serde_json::Value;
 
 use crate::ui::Signal;
-use crate::{chat, dock, sessions, util};
+use crate::{chat, dock, sessions, util, waiting};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RemoteHost {
@@ -75,111 +74,17 @@ pub(crate) fn quota_rows(cx: &App) -> Vec<QuotaRow> {
     rows
 }
 
-#[derive(Clone)]
-pub struct StaleDoc {
-    pub repo: String,
-    pub repo_name: String,
-    pub session_id: String,
-    pub session_label: String,
-    pub path: String,
-    pub newer_count: usize,
-    pub latest_subject: String,
-    pub covers: Vec<String>,
-}
-
-#[derive(Clone)]
-pub struct ReadyFix {
-    pub repo: String,
-    pub repo_name: String,
-    pub session_id: String,
-    pub session_label: String,
-    pub task: String,
-    pub round: String,
-    pub finding: String,
-    pub title: String,
-    pub branch: String,
-    pub tree: String,
-    pub subject: Subject,
-}
-
-#[derive(Clone)]
-pub enum WaitingKind {
-    Permission {
-        session: Entity<Session>,
-        item: usize,
-        chat: Option<(String, u32)>,
-        provider: String,
-        tool: String,
-        input: String,
-        full_input: String,
-        scope: String,
-        workspace: String,
-        checkout: String,
-        always_scope: String,
-        ask_id: String,
-    },
-    Question {
-        session: Entity<Session>,
-        item: usize,
-        chat: Option<(String, u32)>,
-        provider: String,
-        questions: Vec<Question>,
-        workspace: String,
-        checkout: String,
-        ask_id: String,
-    },
-    CouncilFix(ReadyFix),
-    StaleDoc(StaleDoc),
-}
-
-#[derive(Clone)]
-pub struct WaitingItem {
-    pub session_id: Option<String>,
-    pub session_label: String,
-    pub repo_name: String,
-    pub kind: WaitingKind,
-}
-
-/// Fast waiting count without borrowing `Chat` entities (safe during any render pass).
-pub(crate) fn waiting_count(cx: &App, stale_docs: &[StaleDoc], ready_fixes: &[ReadyFix]) -> usize {
-    let asks: usize = session::all(cx)
-        .map(|s| {
-            s.read(cx)
-                .items
-                .iter()
-                .filter(|i| {
-                    matches!(
-                        i,
-                        Item::Ask {
-                            answer: Answer::Waiting,
-                            ..
-                        }
-                    )
-                })
-                .count()
-        })
-        .sum();
-    asks + ready_fixes.len() + stale_docs.len()
-}
-
 /// Fast count of ready-to-accept sessions without borrowing `Chat` entities.
 pub(crate) fn ready_count(cx: &App) -> usize {
     let w = Workspace::get(cx);
-    let busy_cwds: HashSet<String> = session::all(cx)
-        .filter_map(|s| {
-            let s = s.read(cx);
+    let waiting = Waiting::get(cx);
+    let busy_cwds: HashSet<_> = session::all(cx)
+        .filter_map(|session| {
+            let s = session.read(cx);
             let active = s.state == RunState::Running
                 || !s.tasks.is_empty()
-                || s.items.iter().any(|i| {
-                    matches!(
-                        i,
-                        Item::Ask {
-                            answer: Answer::Waiting,
-                            ..
-                        }
-                    )
-                });
-            active.then(|| s.spec.cwd.clone())
+                || waiting.has_ask(session.entity_id());
+            active.then_some(s.spec.cwd.as_str())
         })
         .collect();
     w.sessions()
@@ -188,7 +93,7 @@ pub(crate) fn ready_count(cx: &App) -> usize {
             set.visible()
                 && set.members.iter().all(|m| {
                     m.state == MemberState::Ready
-                        && !busy_cwds.contains(&m.path)
+                        && !busy_cwds.contains(m.path.as_str())
                         && Repo::get(cx, &m.path)
                             .and_then(Repo::status)
                             .is_none_or(|s| s.changes.is_empty() && s.in_progress.is_none())
@@ -197,335 +102,184 @@ pub(crate) fn ready_count(cx: &App) -> usize {
         .count()
 }
 
-/// Replaceable seam for F10's waiting index: collects asks, ready Council fixes, and stale docs.
-pub(crate) fn waiting_items(
-    cx: &App,
-    stale_docs: &[StaleDoc],
-    ready_fixes: &[ReadyFix],
-) -> Vec<WaitingItem> {
-    let w = Workspace::get(cx);
-    let mut out = Vec::new();
-    let mut seen: HashSet<EntityId> = HashSet::new();
-
-    for (repo, n, chat_entity) in chat::open(cx) {
-        let chat_r = chat_entity.read(cx);
-        let Some(sess_entity) = chat_r.current().cloned() else {
-            continue;
-        };
-        seen.insert(sess_entity.entity_id());
-        let owner_session = chat_r.owner().map(|(_, s)| s.to_string());
-        let session_label = owner_session
-            .as_deref()
-            .map_or_else(|| "Chat".into(), |id| session_name(w, id));
-        let repo_name = chat::label(&repo, cx);
-        let provider = chat_r.provider.name.to_string();
-        collect_session_asks(
-            &sess_entity,
-            Some((repo, n)),
-            owner_session,
-            session_label,
-            repo_name,
-            provider,
-            &mut out,
-            cx,
-        );
-    }
-
-    for sess_entity in session::all(cx) {
-        if !seen.insert(sess_entity.entity_id()) {
-            continue;
-        }
-        let s = sess_entity.read(cx);
-        let repo_name = chat::label(&s.spec.cwd, cx);
-        let (sid, slabel) = repo_session(w, &s.spec.cwd);
-        let provider = s.spec.provider.name.to_string();
-        collect_session_asks(
-            &sess_entity,
-            None,
-            Some(sid),
-            slabel,
-            repo_name,
-            provider,
-            &mut out,
-            cx,
-        );
-    }
-
-    for fix in ready_fixes {
-        out.push(WaitingItem {
-            session_id: Some(fix.session_id.clone()),
-            session_label: fix.session_label.clone(),
-            repo_name: fix.repo_name.clone(),
-            kind: WaitingKind::CouncilFix(fix.clone()),
-        });
-    }
-
-    for doc in stale_docs {
-        out.push(WaitingItem {
-            session_id: Some(doc.session_id.clone()),
-            session_label: doc.session_label.clone(),
-            repo_name: doc.repo_name.clone(),
-            kind: WaitingKind::StaleDoc(doc.clone()),
-        });
-    }
-
-    out
-}
-
-#[allow(clippy::too_many_arguments)]
-fn collect_session_asks(
-    sess_entity: &Entity<Session>,
-    chat_ref: Option<(String, u32)>,
-    session_id: Option<String>,
-    session_label: String,
-    repo_name: String,
-    provider: String,
-    out: &mut Vec<WaitingItem>,
-    cx: &App,
-) {
-    let s = sess_entity.read(cx);
-    let workspace = workspace_label(cx);
-    let checkout = checkout_label(&s.spec.cwd, &repo_name, &session_label, cx);
-    let sess_tag = sess_entity.entity_id().as_u64() & 0xffff;
-    for (item, entry) in s.items.iter().enumerate() {
-        let Item::Ask {
+pub(crate) fn ask_item<'a>(
+    session: &'a Session,
+    id: &str,
+) -> Option<(&'a Tool, Option<&'a str>, &'a [Question])> {
+    session.items.iter().rev().find_map(|item| match item {
+        Item::Ask {
+            id: ask_id,
             tool,
             answer: Answer::Waiting,
+            always,
             questions,
-        } = entry
-        else {
-            continue;
-        };
-        let ask_id = format!("ask #{sess_tag:04x}-{item}");
-        let kind = if questions.is_empty() {
-            let tool_name = tool
-                .kind
-                .as_deref()
-                .or(tool.title.as_deref())
-                .unwrap_or("tool")
-                .to_string();
-            let full_input = tool_full_input(tool);
-            let input = util::clip(full_input.trim(), 240);
-            let scope = format!("Checkout: {repo_name} ({session_label})");
-            let always_scope =
-                ask_always_scope(s.ask_rule(item), &tool_name, &repo_name, &workspace);
-            WaitingKind::Permission {
-                session: sess_entity.clone(),
-                item,
-                chat: chat_ref.clone(),
-                provider: provider.clone(),
-                tool: tool_name,
-                input,
-                full_input,
-                scope,
-                workspace: workspace.clone(),
-                checkout: checkout.clone(),
-                always_scope,
-                ask_id,
+        } if id == ask_id => Some((tool, always.as_deref(), questions.as_slice())),
+        _ => None,
+    })
+}
+
+pub(crate) fn single_choice(questions: &[Question]) -> Option<&Question> {
+    let [q] = questions else { return None };
+    (!q.multi && !q.options.is_empty()).then_some(q)
+}
+
+pub(crate) fn answer_question(entry: &Entry, choice: Option<&str>, cx: &mut App) -> bool {
+    let Kind::Ask { id, session, .. } = &entry.kind else {
+        return false;
+    };
+    let Some(session) = session.upgrade() else {
+        return false;
+    };
+    let Some(q) =
+        ask_item(session.read(cx), id).and_then(|(_, _, questions)| single_choice(questions))
+    else {
+        return false;
+    };
+    let choice = choice.unwrap_or(&q.options[0].label);
+    let answers = std::collections::BTreeMap::from([(q.question.clone(), choice.to_owned())]);
+    let result = session.update(cx, |s, cx| s.answer_questions(id, answers, cx));
+    report_result(result, None, cx)
+}
+
+pub(crate) fn answer(entry: &Entry, answer: Answer, cx: &mut App) -> bool {
+    let Kind::Ask { id, session, .. } = &entry.kind else {
+        return false;
+    };
+    let Some(session) = session.upgrade() else {
+        return false;
+    };
+    let result = session.update(cx, |s, cx| s.answer(id, answer, cx));
+    report_result(result, None, cx)
+}
+
+fn report_result(
+    result: detached_core::error::Result<()>,
+    success: Option<&str>,
+    cx: &mut App,
+) -> bool {
+    match result {
+        Ok(()) => {
+            if let Some(message) = success {
+                Activity::global(cx).update(cx, |a, cx| a.say(message, false, cx));
             }
-        } else {
-            WaitingKind::Question {
-                session: sess_entity.clone(),
-                item,
-                chat: chat_ref.clone(),
-                provider: provider.clone(),
-                questions: questions.clone(),
-                workspace: workspace.clone(),
-                checkout: checkout.clone(),
-                ask_id,
-            }
-        };
-        out.push(WaitingItem {
-            session_id: session_id.clone(),
-            session_label: session_label.clone(),
-            repo_name: repo_name.clone(),
-            kind,
-        });
+            true
+        }
+        Err(e) => {
+            Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx));
+            false
+        }
     }
 }
 
-/// Replaceable seam for F4's full ask card: formats the exact scope that Always allows.
-pub(crate) fn ask_always_scope(
-    rule: Option<&str>,
-    tool: &str,
-    repo_name: &str,
-    workspace: &str,
-) -> String {
-    if tool.eq_ignore_ascii_case("council") {
-        return "Allows agents to start a Council without asking in this app.".into();
+pub(crate) fn fix_details<'a>(
+    entry: &Entry,
+    cx: &'a App,
+) -> Option<(&'a Subject, &'a str, &'a str)> {
+    let Kind::Fix {
+        task,
+        round,
+        finding,
+        ..
+    } = &entry.kind
+    else {
+        return None;
+    };
+    let rounds = Waiting::get(cx).rounds(&entry.repo, cx)?;
+    let record = rounds.records.get(&(task.clone(), round.clone()))?;
+    let fix = record.fixes.get(finding)?;
+    Some((&record.started.as_ref()?.subject, &fix.branch, &fix.tree))
+}
+
+pub(crate) fn act_on_fix(entry: &Entry, merge: bool, cx: &mut App) {
+    let Kind::Fix {
+        task,
+        round,
+        finding,
+        ..
+    } = &entry.kind
+    else {
+        return;
+    };
+    if !Waiting::get(cx).entries().any(|pending| pending == entry) {
+        return;
     }
-    match rule {
-        Some(r) => format!(
-            "Allows \"{r}\" in checkout {repo_name} ({workspace}) for this session — never other repos."
-        ),
-        None => format!(
-            "Allows {tool} in checkout {repo_name} ({workspace}) for this session — never other repos."
-        ),
+    let Some((subject, branch, tree)) = fix_details(entry, cx) else {
+        return;
+    };
+    let ids = [&*entry.repo, task, round, finding];
+    let job = if merge {
+        fixes::merge(ids, subject.clone(), branch.into(), false, cx)
+    } else {
+        fixes::discard(ids, tree.into(), cx)
+    };
+    cx.spawn(async move |cx| {
+        let result = job.await;
+        cx.update(|cx| report_result(result, merge.then_some("Council fix merged"), cx));
+    })
+    .detach();
+}
+
+pub(crate) fn stale_doc<'a>(entry: &Entry, cx: &'a App) -> Option<&'a detached_core::docs::Doc> {
+    let Kind::Doc { path, .. } = &entry.kind else {
+        return None;
+    };
+    Waiting::get(cx)
+        .docs(&entry.repo, cx)?
+        .all
+        .iter()
+        .find(|d| d.path == *path && !d.newer.is_empty())
+}
+
+pub(crate) fn stale_detail(doc: &detached_core::docs::Doc) -> String {
+    let n = doc.newer.len();
+    let plural = if n == 1 { "" } else { "s" };
+    let latest = doc
+        .newer
+        .first()
+        .map(|c| format!(" (latest: {})", c.subject))
+        .unwrap_or_default();
+    format!("{n} newer commit{plural} in covered files{latest}.")
+}
+
+pub(crate) fn update_stale_doc(entry: &Entry, cx: &mut App) {
+    let Some(doc) = stale_doc(entry, cx) else {
+        return;
+    };
+    let need = Need {
+        doc: doc.path.clone(),
+        section: "all sections",
+        files: doc.covers.clone(),
+    };
+    let prompt = kernel::docs::prompt(&chat::label(&entry.repo, cx), &[need]);
+    chat::ask_owned(entry.repo.clone(), prompt, waiting::owner(entry, cx), cx);
+}
+
+pub(crate) fn workspace_label(id: Option<&str>, cx: &App) -> String {
+    let Some(ws) = Settings::get(cx)
+        .workspaces
+        .iter()
+        .find(|ws| Some(ws.id.as_str()) == id)
+    else {
+        return "Default".into();
+    };
+    match ws.folders.first() {
+        Some(dir) => format!("{} ({dir})", ws.name),
+        None => ws.name.clone(),
     }
 }
 
-pub(crate) fn workspace_label(cx: &App) -> String {
-    let w = Workspace::get(cx);
-    let name = w.name(cx).unwrap_or("Default");
-    let folder = w.id().and_then(|id| {
-        Settings::get(cx)
-            .workspaces
-            .iter()
-            .find(|ws| ws.id == id)
-            .and_then(|ws| ws.folders.first())
-    });
-    match folder {
-        Some(dir) => format!("{name} ({dir})"),
-        None => name.into(),
-    }
-}
-
-fn checkout_label(cwd: &str, repo_name: &str, session_label: &str, cx: &App) -> String {
-    let branch = Repo::get(cx, cwd)
+pub(crate) fn checkout_label(cwd: &str, cx: &App) -> String {
+    let repo = chat::label(cwd, cx);
+    match Repo::get(cx, cwd)
         .and_then(Repo::status)
-        .and_then(|st| st.branch.clone());
-    match branch {
-        Some(b) => format!("{repo_name} · {b} ({cwd})"),
-        None => format!("{repo_name} · {session_label} ({cwd})"),
+        .and_then(|s| s.branch.as_deref())
+    {
+        Some(branch) => format!("{repo} · {branch} ({cwd})"),
+        None => format!("{repo} ({cwd})"),
     }
 }
 
-fn tool_full_input(tool: &Tool) -> String {
-    if let Some(val) = &tool.input {
-        if let Some(s) = val.as_str() {
-            return s.trim().to_string();
-        }
-        if let Some(obj) = val.as_object() {
-            for key in ["command", "file_path", "path", "pattern", "query", "url"] {
-                if let Some(s) = obj.get(key).and_then(Value::as_str) {
-                    return s.trim().to_string();
-                }
-            }
-        }
-        if let Ok(text) = serde_json::to_string_pretty(val) {
-            return text;
-        }
-    }
-    tool.title.clone().unwrap_or_default()
-}
-
-fn tool_input_preview(tool: &Tool) -> String {
-    util::clip(tool_full_input(tool).trim(), 240)
-}
-
-/// Reads stale docs from already-loaded `kernel::docs` Interests for every repo in the workspace.
-pub(crate) fn collect_stale_docs(
-    repos: &[(String, String, String, String)],
-    interests: &HashMap<String, Interest<Docs>>,
-    ignored: &HashSet<(String, String)>,
-    cx: &App,
-) -> Vec<StaleDoc> {
-    let mut out = Vec::new();
-    for (repo, repo_name, session_id, session_label) in repos {
-        let Some(r) = interests.get(repo).and_then(|i| i.loaded(cx)) else {
-            continue;
-        };
-        let Some(docs) = r.value.as_ref().filter(|_| r.error.is_none()) else {
-            continue;
-        };
-        for d in &docs.all {
-            if d.newer.is_empty() || ignored.contains(&(repo.clone(), d.path.clone())) {
-                continue;
-            }
-            let latest_subject = d
-                .newer
-                .first()
-                .map(|c| c.subject.clone())
-                .unwrap_or_default();
-            out.push(StaleDoc {
-                repo: repo.clone(),
-                repo_name: repo_name.clone(),
-                session_id: session_id.clone(),
-                session_label: session_label.clone(),
-                path: d.path.clone(),
-                newer_count: d.newer.len(),
-                latest_subject,
-                covers: d.covers.clone(),
-            });
-        }
-    }
-    out
-}
-
-/// Reads ready Council fixes from already-loaded `kernel::council::Rounds` Interests.
-pub(crate) fn collect_ready_fixes(
-    repos: &[(String, String, String, String)],
-    interests: &HashMap<String, Interest<Rounds>>,
-    cx: &App,
-) -> Vec<ReadyFix> {
-    let mut out = Vec::new();
-    for (repo, repo_name, session_id, session_label) in repos {
-        let Some(r) = interests.get(repo).and_then(|i| i.loaded(cx)) else {
-            continue;
-        };
-        let Some(rounds) = r.value.as_ref().filter(|_| r.error.is_none()) else {
-            continue;
-        };
-        for (task, entry) in &rounds.tasks {
-            let Some(track) = entry.track.as_ref().filter(|t| !t.running) else {
-                continue;
-            };
-            for thread in track.threads.iter().filter(|t| t.fate == Fate::FixReady) {
-                let point = track
-                    .rounds
-                    .iter()
-                    .zip(&thread.marks)
-                    .rev()
-                    .filter_map(|(round, mark)| Some((round, mark.as_ref()?.finding()?)))
-                    .find(|(round, id)| {
-                        entry
-                            .fixing
-                            .get(&(round.to_string(), id.to_string()))
-                            .and_then(|s| s.check.as_ref())
-                            .is_some_and(|c| c.passed == Some(true))
-                    });
-                let Some((round, id)) = point else { continue };
-                if fixes::find(cx, [repo.as_str(), task.as_str(), round.as_str(), id]).is_some_and(
-                    |f| {
-                    matches!(
-                        f.read(cx).phase,
-                        fixes::Phase::Making | fixes::Phase::Working | fixes::Phase::Checking
-                    )
-                }) {
-                    continue;
-                }
-                let Some(record) = rounds.records.get(&(task.clone(), round.clone())) else {
-                    continue;
-                };
-                let (Some(started), Some(fixing)) =
-                    (record.started.as_ref(), record.fixes.get(id))
-                else {
-                    continue;
-                };
-                if fixing.merged || fixing.discarded {
-                    continue;
-                }
-                out.push(ReadyFix {
-                    repo: repo.clone(),
-                    repo_name: repo_name.clone(),
-                    session_id: session_id.clone(),
-                    session_label: session_label.clone(),
-                    task: task.clone(),
-                    round: round.clone(),
-                    finding: id.to_string(),
-                    title: thread.title.clone(),
-                    branch: fixing.branch.clone(),
-                    tree: fixing.tree.clone(),
-                    subject: started.subject.clone(),
-                });
-            }
-        }
-    }
-    out
-}
-
-/// Every `(repo_path, repo_name, session_id, session_label)` across visible sessions + main.
-pub(crate) fn workspace_repos(cx: &App) -> Vec<(String, String, String, String)> {
+pub(crate) fn workspace_repos(cx: &App) -> Vec<(String, String, String)> {
     let w = Workspace::get(cx);
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -538,18 +292,13 @@ pub(crate) fn workspace_repos(cx: &App) -> Vec<(String, String, String, String)>
                 } else {
                     name.to_string()
                 };
-                out.push((m.path.clone(), name, set.id.clone(), set.name.clone()));
+                out.push((m.path.clone(), name, set.name.clone()));
             }
         }
     }
     for r in w.repos().iter().filter(|r| r.worktree_of.is_none()) {
         if seen.insert(r.path.clone()) {
-            out.push((
-                r.path.clone(),
-                r.name.clone(),
-                MAIN.into(),
-                "Main checkouts".into(),
-            ));
+            out.push((r.path.clone(), r.name.clone(), "Main checkouts".into()));
         }
     }
     out
@@ -582,10 +331,7 @@ impl TurnTarget {
         match self {
             TurnTarget::Chat { chat, .. } => chat.update(cx, |c, cx| c.stop(cx)),
             TurnTarget::Council { session, .. } | TurnTarget::Fix { session, .. } => {
-                session.update(cx, |s, cx| {
-                    s.cancel();
-                    cx.notify();
-                });
+                session.update(cx, Session::cancel);
             }
         }
     }
@@ -631,7 +377,6 @@ pub struct LiveTurn {
     pub target: TurnTarget,
 }
 
-/// Replaceable seam for F11's run record: collects every running turn across chats, councils, fixes.
 pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
     let w = Workspace::get(cx);
     let mut out = Vec::new();
@@ -645,20 +390,13 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
         if s.state != RunState::Running && s.tasks.is_empty() {
             continue;
         }
-        let title = c
-            .topic(cx)
-            .map_or_else(|| "Chat".into(), util::first_line);
+        let title = c.topic(cx).map_or_else(|| "Chat".into(), util::first_line);
         let detail = active_detail(s).unwrap_or_else(|| chat::label(&repo, cx));
-        let elapsed = s.turn_at().map(|t| format_duration(t.elapsed()));
+        let elapsed = turn_elapsed(s, cx);
         let session_label = c
             .owner()
             .map_or_else(|| chat::label(&repo, cx), |(_, sid)| session_name(w, sid));
-        let model = c
-            .model
-            .as_deref()
-            .or_else(|| s.option("model"))
-            .filter(|m| !m.is_empty() && *m != "default")
-            .unwrap_or(c.provider.name);
+        let model = turn_model(s);
         out.push(LiveTurn {
             title,
             detail,
@@ -687,12 +425,12 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
                 continue;
             }
             let detail = active_detail(s).unwrap_or_else(|| c.title());
-            let elapsed = s.turn_at().map(|t| format_duration(t.elapsed()));
+            let elapsed = turn_elapsed(s, cx);
             out.push(LiveTurn {
                 title: m.name.clone(),
                 detail,
                 elapsed,
-                meta: format!("{session_label} · {}", s.spec.provider.name),
+                meta: format!("{session_label} · {}", turn_model(s)),
                 target: TurnTarget::Council {
                     repo: c.repo.clone(),
                     task: c.task.clone(),
@@ -717,12 +455,12 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
         }
         let (_, session_label) = repo_session(w, &f.repo);
         let detail = active_detail(s).unwrap_or_else(|| f.task.clone());
-        let elapsed = s.turn_at().map(|t| format_duration(t.elapsed()));
+        let elapsed = turn_elapsed(s, cx);
         out.push(LiveTurn {
             title: format!("fix · {}", f.finding),
             detail,
             elapsed,
-            meta: format!("{session_label} · {}", s.spec.provider.name),
+            meta: format!("{session_label} · {}", turn_model(s)),
             target: TurnTarget::Fix {
                 repo: f.repo.clone(),
                 task: f.task.clone(),
@@ -738,10 +476,11 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
 
 fn active_detail(s: &Session) -> Option<String> {
     s.items.iter().rev().find_map(|item| match item {
-        Item::Tool(t) => {
-            let preview = tool_input_preview(t);
-            (!preview.is_empty()).then(|| util::clip(&preview, 64))
-        }
+        Item::Tool(tool) => chat::ask_input(tool)
+            .map(|(text, _)| text)
+            .or_else(|| tool.title.clone())
+            .map(|text| util::clip(text.trim(), 64))
+            .filter(|text| !text.is_empty()),
         Item::User(u) => {
             let line = u.lines().next()?.trim();
             (!line.is_empty()).then(|| util::clip(line, 64))
@@ -750,41 +489,67 @@ fn active_detail(s: &Session) -> Option<String> {
     })
 }
 
-/// Replaceable seam for F11's run record: summarizes model and duration for a session.
-pub(crate) fn run_summary(cx: &App, session_id: &str) -> Option<String> {
-    let ws = Workspace::get(cx).id()?;
-    let mut best: Option<(String, Option<String>)> = None;
-    for (_, _, chat_entity) in chat::open(cx) {
-        let c = chat_entity.read(cx);
-        if !c.owned_by(ws, session_id) {
-            continue;
-        }
-        let Some(sess_entity) = c.current() else {
-            continue;
-        };
-        let s = sess_entity.read(cx);
-        let model = c
-            .model
-            .as_deref()
-            .or_else(|| s.option("model"))
-            .filter(|m| !m.is_empty() && *m != "default")
-            .unwrap_or(c.provider.name)
-            .to_string();
-        let dur = s.turn_at().map(|t| format_duration(t.elapsed())).or_else(|| {
-            s.items.iter().rev().find_map(|it| match it {
-                Item::End { ms, .. } => Some(format_duration(Duration::from_millis(*ms))),
-                _ => None,
-            })
-        });
-        best = Some((model, dur));
-        if s.state == RunState::Running {
-            break;
-        }
+fn turn_model(s: &Session) -> &str {
+    s.turn_metrics()
+        .and_then(|metrics| metrics.model.as_deref())
+        .unwrap_or(s.spec.provider.name)
+}
+
+fn turn_elapsed(s: &Session, cx: &App) -> Option<String> {
+    let began = s.turn_at()?;
+    Some(format_duration(
+        cx.background_executor()
+            .now()
+            .saturating_duration_since(began),
+    ))
+}
+
+fn run_summary(cx: &App, session_id: &str) -> Option<String> {
+    let workspace = Workspace::get(cx).id()?;
+    let chats = chat::open(cx);
+    let sessions = chats
+        .iter()
+        .map(|(.., chat)| chat.read(cx))
+        .filter(|c| c.owned_by(workspace, session_id))
+        .flat_map(|c| &c.sessions)
+        .map(|s| s.read(cx));
+    if let Some((s, _)) = sessions
+        .clone()
+        .filter_map(|s| Some((s, s.turn_at()?)))
+        .max_by_key(|(_, began)| *began)
+    {
+        return Some(format!("{} · {}", turn_model(s), turn_elapsed(s, cx)?));
     }
-    best.map(|(model, dur)| match dur {
-        Some(d) => format!("{model} · {d}"),
-        None => model,
-    })
+
+    let (s, record) = sessions
+        .filter_map(|s| Some((s, s.last_run()?)))
+        .max_by_key(|(_, record)| record.finished_at_ms)?;
+    let model = record
+        .metrics
+        .model
+        .as_deref()
+        .unwrap_or(s.spec.provider.name);
+    Some(format!(
+        "{model} · {}",
+        format_duration(Duration::from_millis(record.metrics.duration_ms))
+    ))
+}
+
+fn turn_stat(metrics: &Metrics) -> String {
+    let mut parts = vec![format_duration(Duration::from_millis(metrics.duration_ms))];
+    if let Some(model) = &metrics.model {
+        parts.push(model.clone());
+    }
+    if metrics.tokens.is_some() {
+        parts.push(format!("{} tokens", metrics.total_tokens()));
+    }
+    parts.extend(
+        metrics
+            .limit_share
+            .iter()
+            .map(|share| format!("{:.1}% of {}", share.percent, share.window)),
+    );
+    parts.join(" · ")
 }
 
 #[derive(Clone)]
@@ -799,18 +564,14 @@ pub struct MissionCard {
     pub foot_right: String,
 }
 
-/// Replaceable seam for F11 + M-items: groups visible sessions into Ready to accept and Working.
-pub(crate) fn mission_cards(cx: &App, waiting: &[WaitingItem]) -> (Vec<MissionCard>, Vec<MissionCard>) {
+pub(crate) fn mission_cards(cx: &App) -> (Vec<MissionCard>, Vec<MissionCard>) {
     let w = Workspace::get(cx);
     let ws = w.id();
     let mut ready = Vec::new();
     let mut working = Vec::new();
 
     for set in w.sessions().iter().filter(|s| s.visible()) {
-        let asks = waiting
-            .iter()
-            .filter(|item| item.session_id.as_deref() == Some(set.id.as_str()))
-            .count();
+        let asks = session_asks(ws, &set.id, cx).count();
         let running = chat::open(cx)
             .into_iter()
             .filter(|(_, _, c)| {
@@ -825,7 +586,7 @@ pub(crate) fn mission_cards(cx: &App, waiting: &[WaitingItem]) -> (Vec<MissionCa
                     .and_then(Repo::status)
                     .is_some_and(|s| s.in_progress.is_some())
         });
-        let (changed, ahead): (usize, usize) = set
+        let (changed, ahead) = set
             .members
             .iter()
             .filter_map(|m| Repo::get(cx, &m.path).and_then(Repo::status))
@@ -848,7 +609,10 @@ pub(crate) fn mission_cards(cx: &App, waiting: &[WaitingItem]) -> (Vec<MissionCa
         let foot_left = if ahead > 0 {
             format!("{ahead} commit{} ahead", if ahead == 1 { "" } else { "s" })
         } else if changed > 0 {
-            format!("{changed} file{} touched", if changed == 1 { "" } else { "s" })
+            format!(
+                "{changed} file{} touched",
+                if changed == 1 { "" } else { "s" }
+            )
         } else {
             "Up to date".into()
         };
@@ -900,12 +664,7 @@ pub struct SessionRowMeta {
     pub changed: usize,
 }
 
-/// Replaceable seam for F10 + M-items: computes the left-rail signal dot and sub-line per session.
-pub(crate) fn session_signal(
-    cx: &App,
-    set: Option<&Workset>,
-    waiting: &[WaitingItem],
-) -> SessionRowMeta {
+pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta {
     let w = Workspace::get(cx);
     let ws = w.id();
     let Some(set) = set else {
@@ -936,16 +695,11 @@ pub(crate) fn session_signal(
         };
     };
 
-    let asks = waiting
-        .iter()
-        .filter(|item| item.session_id.as_deref() == Some(set.id.as_str()))
-        .count();
-    let working = chat::open(cx)
-        .into_iter()
-        .any(|(_, _, c)| {
-            let c = c.read(cx);
-            ws.is_some_and(|ws| c.owned_by(ws, &set.id)) && c.state(cx) == chat::State::Working
-        });
+    let asks = session_asks(ws, &set.id, cx).count();
+    let working = chat::open(cx).into_iter().any(|(_, _, c)| {
+        let c = c.read(cx);
+        ws.is_some_and(|ws| c.owned_by(ws, &set.id)) && c.state(cx) == chat::State::Working
+    });
     let problems = set.members.iter().any(|m| {
         m.state != MemberState::Ready
             || Repo::get(cx, &m.path)
@@ -994,6 +748,17 @@ pub(crate) fn session_signal(
     }
 }
 
+pub(crate) fn session_asks<'a>(
+    workspace: Option<&'a str>,
+    session: &'a str,
+    cx: &'a App,
+) -> impl Iterator<Item = &'a Entry> {
+    Waiting::get(cx).entries().filter(move |entry| {
+        matches!(entry.kind, Kind::Ask { .. })
+            && workspace.is_some_and(|ws| waiting::in_session(entry, ws, session, cx))
+    })
+}
+
 fn session_name(w: &Workspace, id: &str) -> String {
     if id == MAIN {
         return "Main checkouts".into();
@@ -1013,7 +778,7 @@ fn repo_session(w: &Workspace, repo: &str) -> (String, String) {
     (MAIN.into(), "Main checkouts".into())
 }
 
-pub(crate) fn format_duration(d: Duration) -> String {
+fn format_duration(d: Duration) -> String {
     let secs = d.as_secs();
     let mins = secs / 60;
     let rem = secs % 60;
@@ -1052,25 +817,17 @@ pub struct MissionPeekData {
     pub repos: Vec<MissionPeekRepo>,
 }
 
-/// Replaceable seam for F11 + M8: builds the Mission Peek sheet's summary, turns and per-repo state.
-pub(crate) fn mission_peek_data(
-    cx: &App,
-    card: &MissionCard,
-    waiting: &[WaitingItem],
-    rounds: &HashMap<String, Interest<Rounds>>,
-) -> MissionPeekData {
+pub(crate) fn mission_peek_data(cx: &App, card: &MissionCard) -> MissionPeekData {
     let w = Workspace::get(cx);
     let ws = w.id();
     let set = w.sessions().iter().find(|s| s.id == card.session_id);
-    let session_asks: Vec<_> = waiting
-        .iter()
-        .filter(|i| i.session_id.as_deref() == Some(card.session_id.as_str()))
-        .collect();
-    let has_asks = !session_asks.is_empty();
+    let asks = session_asks(ws, &card.session_id, cx).count();
+    let has_asks = asks > 0;
 
     let mut repos = Vec::new();
     let mut council_open = 0usize;
     let mut council_runs = 0usize;
+    let mut gate_result = None;
     if let Some(set) = set {
         for m in set.members.iter().filter(|m| m.state.usable()) {
             let name = w.name_of(&m.repo);
@@ -1081,8 +838,10 @@ pub(crate) fn mission_peek_data(
             };
             let st = Repo::get(cx, &m.path).and_then(Repo::status);
             let branch = st
-                .and_then(|s| s.branch.clone())
-                .unwrap_or_else(|| m.branch.clone());
+                .and_then(|s| s.branch.as_deref())
+                .or(m.branch.as_deref())
+                .unwrap_or("(detached)")
+                .to_owned();
             let ahead = st.map_or(0, |s| s.ahead);
             let files: Vec<String> = st
                 .map(|s| s.changes.iter().map(|c| c.path.clone()).collect())
@@ -1105,11 +864,21 @@ pub(crate) fn mission_peek_data(
             } else {
                 "Clean".into()
             };
-            if let Some(r) = rounds.get(&m.path).and_then(|i| i.loaded(cx))
-                && r.error.is_none()
-                && let Some(rd) = &r.value
-            {
+            if let Some(rd) = Waiting::get(cx).rounds(&m.path, cx) {
                 council_runs += rd.runs.len();
+                let gates = rd.records.values().filter_map(|round| {
+                    let subject = &round.started.as_ref()?.subject;
+                    match &round.ended {
+                        Some(End::Done { gate: Some(gate) }) if subject.repo == m.path => {
+                            Some((round.last, *gate))
+                        }
+                        _ => None,
+                    }
+                });
+                gate_result = gate_result
+                    .into_iter()
+                    .chain(gates)
+                    .max_by_key(|(at, _)| *at);
                 council_open += rd
                     .tasks
                     .values()
@@ -1134,40 +903,39 @@ pub(crate) fn mission_peek_data(
             continue;
         }
         let repo_name = chat::label(&repo, cx);
-        let Some(sess) = c.current() else { continue };
-        let s = sess.read(cx);
-        let mut last_user: Option<String> = None;
-        let mut turn_no = 0usize;
-        for entry in &s.items {
-            match entry {
-                Item::User(u) => {
-                    turn_no += 1;
-                    last_user = Some(util::clip(util::first_line(u).trim(), 160));
-                }
-                Item::End { ms, .. } => {
-                    if let Some(prompt) = last_user.take() {
-                        turns.push(MissionPeekTurn {
-                            who: format!("Turn #{turn_no} · {repo_name}"),
-                            stat: format_duration(Duration::from_millis(*ms)),
-                            text: prompt,
-                        });
+        let mut prompt = None;
+        for (_, item) in c.feed(cx) {
+            match item {
+                Item::User(text) => prompt = Some(util::clip(&util::first_line(text), 160)),
+                Item::Woken => prompt = Some("Woken on new messages".into()),
+                Item::End { record, .. } => {
+                    if let (Some(text), Some(record)) = (prompt.take(), record) {
+                        let turn = MissionPeekTurn {
+                            who: repo_name.clone(),
+                            stat: turn_stat(&record.metrics),
+                            text,
+                        };
+                        turns.push((record.finished_at_ms, turn));
                     }
                 }
                 _ => {}
             }
         }
-        if let Some(prompt) = last_user {
-            turns.push(MissionPeekTurn {
-                who: format!("Turn #{turn_no} · {repo_name} (live)"),
-                stat: s
-                    .turn_at()
-                    .map_or_else(|| "running".into(), |t| format_duration(t.elapsed())),
-                text: prompt,
-            });
+        if let (Some(text), Some(s)) = (prompt, c.current().map(|s| s.read(cx)))
+            && let Some(elapsed) = turn_elapsed(s, cx)
+        {
+            turns.push((
+                i64::MAX,
+                MissionPeekTurn {
+                    who: format!("{repo_name} · Live"),
+                    stat: format!("{} · {elapsed}", turn_model(s)),
+                    text,
+                },
+            ));
         }
     }
-    turns.reverse();
-    turns.truncate(4);
+    turns.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    let turns: Vec<_> = turns.into_iter().take(4).map(|(_, turn)| turn).collect();
 
     let meta = if card.foot_right.is_empty() {
         card.line2.clone()
@@ -1181,8 +949,8 @@ pub(crate) fn mission_peek_data(
     let gate = if has_asks {
         format!(
             "Waiting on {} item{} before acceptance.",
-            session_asks.len(),
-            if session_asks.len() == 1 { "" } else { "s" }
+            asks,
+            if asks == 1 { "" } else { "s" }
         )
     } else if card.signal == Signal::Ready {
         format!(
@@ -1194,13 +962,20 @@ pub(crate) fn mission_peek_data(
     } else {
         format!("In progress · {}.", card.foot_left)
     };
-    let council = if council_runs == 0 {
+    let mut council = if council_runs == 0 {
         "No council run yet".into()
     } else if council_open == 0 {
         format!("{council_runs} round(s) · 0 open findings")
     } else {
         format!("{council_runs} round(s) · {council_open} open finding(s)")
     };
+    if let Some((_, gate)) = gate_result {
+        council.push_str(match gate {
+            Gate::Ship => " · Gate passed",
+            Gate::Block => " · Gate blocked",
+            Gate::Incomplete => " · Gate incomplete",
+        });
+    }
     let primary_label = if has_asks {
         "Answer waiting ask".into()
     } else {
@@ -1274,7 +1049,7 @@ pub struct CouncilFindingEvent {
 pub enum RailEventKind {
     CiFailure(CiFailureEvent),
     CouncilFinding(CouncilFindingEvent),
-    StaleDoc(StaleDoc),
+    StaleDoc(Entry),
     Log(Logged),
 }
 
@@ -1288,18 +1063,12 @@ pub struct RailEvent {
     pub kind: RailEventKind,
 }
 
-/// Replaceable seam for F10 + M5 + M6: builds right-rail events (CI failures, Council findings,
-/// stale docs, and Activity log entries) so clicking any row opens its anchored popover.
-pub(crate) fn right_rail_events(
-    cx: &App,
-    stale_docs: &[StaleDoc],
-    rounds: &HashMap<String, Interest<Rounds>>,
-) -> Vec<RailEvent> {
+pub(crate) fn right_rail_events(cx: &App, waiting_entries: &[Entry]) -> Vec<RailEvent> {
     let repos = workspace_repos(cx);
     let now = util::now();
     let mut structured = Vec::new();
 
-    for (repo, repo_name, _, session_label) in &repos {
+    for (repo, repo_name, session_label) in &repos {
         if let Some(res) = kernel::forge::loaded_pipelines(cx, repo) {
             let r = res.read(cx);
             if r.error.is_none()
@@ -1324,10 +1093,7 @@ pub(crate) fn right_rail_events(
             }
         }
 
-        if let Some(r) = rounds.get(repo).and_then(|i| i.loaded(cx))
-            && r.error.is_none()
-            && let Some(rd) = &r.value
-        {
+        if let Some(rd) = Waiting::get(cx).rounds(repo, cx) {
             for (task, entry) in &rd.tasks {
                 let Some(track) = entry.track.as_ref() else {
                     continue;
@@ -1390,15 +1156,21 @@ pub(crate) fn right_rail_events(
         }
     }
 
-    for doc in stale_docs {
-        let label = format!("Stale doc — {}", doc.path);
+    for entry in waiting_entries {
+        let Some(doc) = stale_doc(entry, cx) else {
+            continue;
+        };
+        if !repos.iter().any(|(repo, ..)| repo == &entry.repo) {
+            continue;
+        }
+        let (_, detail, signal) = waiting::label(entry, cx);
         structured.push(RailEvent {
-            id: format!("stale:{}:{}", doc.repo, doc.path),
+            id: waiting::key(entry),
             at: now,
-            signal: Signal::Wait,
-            label,
-            detail: format!("{} · {} newer", doc.repo_name, doc.newer_count),
-            kind: RailEventKind::StaleDoc(doc.clone()),
+            signal,
+            label: format!("Stale doc — {}", doc.path),
+            detail: format!("{detail} · {} newer", doc.newer.len()),
+            kind: RailEventKind::StaleDoc(entry.clone()),
         });
     }
 

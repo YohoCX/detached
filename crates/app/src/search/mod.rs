@@ -25,7 +25,6 @@ enum Mode {
     Vcs,
     Recent,
     Session,
-    Waiting,
     Tabs,
     Checkout(&'static str),
 }
@@ -40,7 +39,6 @@ impl Mode {
             Mode::Vcs => "VCS Operations",
             Mode::Recent => "Recent Files",
             Mode::Session => "Switch Session or Tab",
-            Mode::Waiting => "Needs you",
             Mode::Tabs => "Switch Tab",
             Mode::Checkout(title) => title,
         }
@@ -77,7 +75,7 @@ fn open(mode: Mode, cx: &mut App) {
     s.checkout = None;
     if s.mode == Some(mode) && mode == Mode::File {
         s.all = !s.all;
-    } else if s.mode == Some(mode) && matches!(mode, Mode::Session | Mode::Waiting) {
+    } else if s.mode == Some(mode) && mode == Mode::Session {
         s.mode = None;
     } else {
         s.mode = Some(mode);

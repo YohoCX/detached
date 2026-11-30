@@ -139,7 +139,6 @@ impl Palette {
             reg("vcs.popup", Group::Vcs, Mode::Vcs),
             reg("file.recent", Group::Navigate, Mode::Recent),
             reg("session.switch", Group::View, Mode::Session),
-            reg("waiting.show", Group::View, Mode::Waiting),
             actions::register(cx, "tabs.switcher", "Switch Tab", Group::View, |_, cx| {
                 open_tabs(1, cx)
             }),
@@ -176,7 +175,7 @@ impl Palette {
         let mode = cx.global::<Search>().mode;
         let previous = self.mode;
         if mode != self.mode {
-            if self.mode.is_none() || matches!(mode, Some(Mode::Checkout(_) | Mode::Waiting)) {
+            if self.mode.is_none() || matches!(mode, Some(Mode::Checkout(_))) {
                 self.input.update(cx, |s, cx| s.set_value("", window, cx));
                 self.branches.clear();
                 self.branch_repo = None;
@@ -229,7 +228,6 @@ impl Palette {
             (Some(Mode::File), _, _) => format!("File name in {}", w.session_name()),
             (Some(Mode::Everywhere), _, _) => format!("Search in {}", w.session_name()),
             (Some(Mode::Session), _, _) => "Switch to a session or a tab".into(),
-            (Some(Mode::Waiting), _, _) => "Search waiting items".into(),
             (Some(Mode::Tabs), _, _) => "Switch to a tab in this pane".into(),
             (Some(Mode::Checkout(_)), _, _) => "Search checkouts".into(),
             _ => "Type to search".into(),
@@ -394,7 +392,7 @@ impl Palette {
                     .collect();
                 hits(&items, &query)
             }
-            Some(Mode::Session | Mode::Waiting) => {
+            Some(Mode::Session) => {
                 let waiting = Waiting::get(cx)
                     .entries()
                     .map(|entry| {
@@ -403,9 +401,6 @@ impl Palette {
                     })
                     .collect::<Vec<_>>();
                 let mut rows = hits(&waiting, &query);
-                if self.mode == Some(Mode::Waiting) {
-                    return rows;
-                }
                 let w = Workspace::get(cx);
                 let mut items = vec![Item::Session(
                     detached_core::sessions::MAIN.into(),
@@ -702,7 +697,6 @@ impl Render for Palette {
         let empty = match (mode, self.input.read(cx).value().is_empty()) {
             (Mode::Everywhere, true) => "Search files, branches and actions",
             (Mode::File | Mode::Recent, true) => "No recent files",
-            (Mode::Waiting, true) => "Nothing waiting",
             _ => "Nothing found",
         };
         let empty = div()

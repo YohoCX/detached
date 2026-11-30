@@ -553,7 +553,7 @@ impl Council {
             (
                 s.state.clone(),
                 s.id.clone(),
-                s.last_run.clone(),
+                s.last_run().cloned(),
                 s.failure.clone(),
                 new,
                 pulse,
@@ -880,7 +880,7 @@ impl Council {
         if let Some(s) = l.session.take() {
             let record = s.update(cx, |s, cx| {
                 s.end(cx);
-                s.last_run.clone()
+                s.last_run().cloned()
             });
             self.record_turn(i, record, cx);
         }

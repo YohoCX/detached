@@ -18,7 +18,7 @@ use kernel::proc::{self, State as ProcState};
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
 
-use super::data::{self, LiveTurn, QuotaRow, RailEvent, WaitingItem};
+use super::data::{self, LiveTurn, QuotaRow, RailEvent};
 use super::{ShellView, Side};
 use crate::ui::theme::{control, mono, rail, segment};
 use crate::ui::{self, Icon, Signal, radius, space, text, theme};
@@ -26,7 +26,6 @@ use crate::{actions, chat, dock, files, keymap, processes, sessions, settings, u
 
 pub(super) struct LeftData<'a> {
     pub view: ShellView,
-    pub waiting: &'a [WaitingItem],
     pub waiting_count: usize,
     pub ready_count: usize,
     pub chats_count: usize,
@@ -60,17 +59,15 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                 .flex()
                 .items_center()
                 .gap(space::XXS)
-                .child(
-                    div().flex_1().min_w_0().child(nav_item(
-                        "rail.overview",
-                        Icon::Overview,
-                        "Overview",
-                        in_overview,
-                        (d.waiting_count > 0).then_some((d.waiting_count, Some(Signal::Wait))),
-                        |_, w, cx| actions::dispatch(w, cx, "panel.overview"),
-                        cx,
-                    )),
-                )
+                .child(div().flex_1().min_w_0().child(nav_item(
+                    "rail.overview",
+                    Icon::Overview,
+                    "Overview",
+                    in_overview,
+                    (d.waiting_count > 0).then_some((d.waiting_count, Some(Signal::Wait))),
+                    |_, w, cx| actions::dispatch(w, cx, "panel.overview"),
+                    cx,
+                )))
                 .child(fold),
         )
         .child(nav_item(
@@ -98,7 +95,10 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
     let mut chats_by_session = HashMap::<String, Vec<chat::Tab>>::new();
     for tab in chat::tabs(cx) {
         if let Some((_, session)) = &tab.owner {
-            chats_by_session.entry(session.clone()).or_default().push(tab);
+            chats_by_session
+                .entry(session.clone())
+                .or_default()
+                .push(tab);
         }
     }
 
@@ -129,7 +129,6 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .child(session_row(
             None,
             d.view,
-            d.waiting,
             chats_by_session.remove(MAIN).unwrap_or_default(),
             browsing,
             cx,
@@ -155,7 +154,6 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
             session_row(
                 Some(set),
                 d.view,
-                d.waiting,
                 chats_by_session.remove(&set.id).unwrap_or_default(),
                 browsing,
                 cx,
@@ -173,7 +171,12 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .flex()
         .flex_col()
         .gap(space::XXS)
-        .child(div().px(space::MD).py(space::XXS).child(section_label("Plugins", cx)))
+        .child(
+            div()
+                .px(space::MD)
+                .py(space::XXS)
+                .child(section_label("Plugins", cx)),
+        )
         .children(enabled_plugins.into_iter().map(|p| plugin_row(p, cx)))
         .child(
             ui::pressable("rail.plugins.manage")
@@ -254,7 +257,9 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .hover(|s| s.bg(t.hover).text_color(t.fg))
         .on_click(|_, w, cx| actions::dispatch(w, cx, "app.settings"))
         .child("Settings")
-        .when(!settings_chord.is_empty(), |b| b.child(ui::kbd(settings_chord, cx)));
+        .when(!settings_chord.is_empty(), |b| {
+            b.child(ui::kbd(settings_chord, cx))
+        });
 
     let footer = div()
         .flex()
@@ -455,11 +460,12 @@ pub(super) fn right_rail(
         })
         .when(!turns.is_empty(), |d| {
             d.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::SM)
-                    .children(turns.iter().enumerate().map(|(i, turn)| turn_card(i, turn, cx))),
+                div().flex().flex_col().gap(space::SM).children(
+                    turns
+                        .iter()
+                        .enumerate()
+                        .map(|(i, turn)| turn_card(i, turn, cx)),
+                ),
             )
         });
 
@@ -516,7 +522,13 @@ pub(super) fn right_rail(
                     let rail_strip = rail_width + space::MD * 2.;
                     let x = (vp.width - rail_strip - ui::overlay::size::POPOVER).max(space::MD);
                     let y = (click.position().y - space::XL).max(rail::TITLEBAR + space::MD);
-                    super::popups::open_event_popover(event.clone(), point(x, y), rail_strip, w, cx);
+                    super::popups::open_event_popover(
+                        event.clone(),
+                        point(x, y),
+                        rail_strip,
+                        w,
+                        cx,
+                    );
                 })
                 .child(
                     div()
@@ -718,7 +730,9 @@ fn turn_card(i: usize, turn: &LiveTurn, cx: &App) -> AnyElement {
                 .text_color(t.muted)
                 .font_family(mono(cx))
                 .child(div().min_w_0().truncate().child(turn.detail.clone()))
-                .when_some(turn.elapsed.clone(), |d, e| d.child(div().flex_none().child(e))),
+                .when_some(turn.elapsed.clone(), |d, e| {
+                    d.child(div().flex_none().child(e))
+                }),
         )
         .child(
             div()
@@ -939,7 +953,6 @@ fn quota_row(q: &QuotaRow, cx: &App) -> AnyElement {
 fn session_row(
     set: Option<&Workset>,
     view: ShellView,
-    waiting: &[WaitingItem],
     chats: Vec<chat::Tab>,
     browsing: bool,
     cx: &App,
@@ -950,9 +963,11 @@ fn session_row(
         (set.id.as_str(), set.name.as_str())
     });
     let expanded = w.session_id() == id;
-    let selected =
-        view == ShellView::Session && browsing && expanded && w.shown() != Some(&Doc::SessionArchive);
-    let meta = data::session_signal(cx, set, waiting);
+    let selected = view == ShellView::Session
+        && browsing
+        && expanded
+        && w.shown() != Some(&Doc::SessionArchive);
+    let meta = data::session_signal(cx, set);
 
     let chats: Vec<_> = chats
         .into_iter()
@@ -964,9 +979,13 @@ fn session_row(
             (tab, state)
         })
         .collect();
-    let badge = [chat::State::Waiting, chat::State::Working, chat::State::Done]
-        .into_iter()
-        .find(|state| chats.iter().any(|(_, s)| s == state));
+    let badge = [
+        chat::State::Waiting,
+        chat::State::Working,
+        chat::State::Done,
+    ]
+    .into_iter()
+    .find(|state| chats.iter().any(|(_, s)| s == state));
     let has_chats = !chats.is_empty();
     let chat_rows = chats.into_iter().map(|(tab, state)| {
         let chat::Tab {
@@ -1025,7 +1044,14 @@ fn session_row(
                     } else {
                         info
                     };
-                    member_row(mname.to_owned(), &m.path, m.state, Some(&m.repo), branch, cx)
+                    member_row(
+                        mname.to_owned(),
+                        &m.path,
+                        m.state,
+                        Some(&m.repo),
+                        branch,
+                        cx,
+                    )
                 })
                 .collect()
         } else {
@@ -1071,9 +1097,14 @@ fn session_row(
     let sub_right = if meta.changed > 0 && meta.sub_right_signal.is_none() {
         let s = if meta.changed == 1 { "" } else { "s" };
         div()
-            .id(SharedString::from(format!("sessions.row.{label_id}.changed")))
+            .id(SharedString::from(format!(
+                "sessions.row.{label_id}.changed"
+            )))
             .test_support()
-            .aria_label(SharedString::from(format!("{} changed file{s}", meta.changed)))
+            .aria_label(SharedString::from(format!(
+                "{} changed file{s}",
+                meta.changed
+            )))
             .flex_none()
             .font_family(mono(cx))
             .text_color(sub_right_color)
@@ -1179,10 +1210,12 @@ fn session_row(
                                         Icon::Edit.size(text::SMALL),
                                         cx,
                                     )
-                                    .on_click(move |_, window, cx| {
-                                        rename(window, cx);
-                                        cx.stop_propagation();
-                                    }),
+                                    .on_click(
+                                        move |_, window, cx| {
+                                            rename(window, cx);
+                                            cx.stop_propagation();
+                                        },
+                                    ),
                                     "Rename session",
                                 )
                                 .test_support(),

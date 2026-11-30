@@ -13,6 +13,8 @@ use detached_forge_fake::{Job, Pipeline, Status};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, TestAppContext, VisualTestContext, px, size};
 use kernel::activity::{Level, Notice, ToastAction, ToastSignal};
+use kernel::session::Answer;
+use kernel::waiting::{Kind, Waiting};
 
 /// Minimal valid 1x1 PNG for Quick Look image preview tests.
 const PNG_1X1: &[u8] = &[
@@ -132,7 +134,10 @@ fn mission_peek_opens_from_card_and_space_steps_cards_and_opens_room(cx: &mut Te
     assert_eq!(label(app, "mission.peek.pos").as_deref(), Some("1 / 2"));
 
     app.press("down");
-    assert_eq!(label(app, "mission.peek.title").as_deref(), Some("Checkout"));
+    assert_eq!(
+        label(app, "mission.peek.title").as_deref(),
+        Some("Checkout")
+    );
     assert_eq!(label(app, "mission.peek.pos").as_deref(), Some("2 / 2"));
 
     app.press("space");
@@ -144,7 +149,10 @@ fn mission_peek_opens_from_card_and_space_steps_cards_and_opens_room(cx: &mut Te
 
     app.press("space");
     assert!(app.find("mission.peek").is_some_and(|e| e.visible()));
-    assert_eq!(label(app, "mission.peek.title").as_deref(), Some("Checkout"));
+    assert_eq!(
+        label(app, "mission.peek.title").as_deref(),
+        Some("Checkout")
+    );
 
     app.press("up");
     assert_eq!(label(app, "mission.peek.title").as_deref(), Some("Renewal"));
@@ -186,9 +194,17 @@ fn ask_sheet_shows_full_command_workspace_checkout_always_scope_and_slides_next(
     });
     app.simulate_resize(size(px(1400.), px(900.)));
 
-    wait_until(app, |cx| cx.find(("overview.need", 0usize)).is_some());
+    wait_until(app, |cx| cx.find("overview.needs").is_some());
     let repo_path = app.workspace(|w, _| w.repos()[0].path.clone());
-    app.update(|_, cx| chat::ask(repo_path.clone(), "wait ask-gate; ask".into(), cx));
+    let command = format!("echo {}", "whole command ".repeat(30).trim_end());
+    let input = serde_json::json!({"command": command, "description": "A full permission payload"});
+    app.update(|_, cx| {
+        chat::ask(
+            repo_path.clone(),
+            format!("wait ask-gate; ask Bash {input}"),
+            cx,
+        )
+    });
     wait_until(app, |cx| cx.find("doc.chat").is_some());
     std::fs::write(app.sb.path("claude/ask-gate"), "").unwrap();
     wait_until(app, |cx| {
@@ -204,10 +220,16 @@ fn ask_sheet_shows_full_command_workspace_checkout_always_scope_and_slides_next(
         label(app, "ask.sheet.kicker").as_deref(),
         Some("Needs you · 1 of 2")
     );
-    assert!(label(app, "ask.sheet.command").is_some_and(|s| !s.is_empty()));
+    assert_eq!(
+        label(app, "ask.sheet.command"),
+        Some(format!("{command}\ndescription: A full permission payload"))
+    );
     assert!(label(app, "ask.sheet.workspace").is_some_and(|s| s.contains("Default")));
     assert!(label(app, "ask.sheet.checkout").is_some_and(|s| s.contains("api")));
-    assert!(label(app, "ask.sheet.alwaysScope").is_some_and(|s| s.contains("api")));
+    assert_eq!(
+        label(app, "ask.sheet.alwaysScope").as_deref(),
+        Some("Always allows this exact command in this session.")
+    );
 
     // A allows once and slides the next waiting item (stale doc) into the sheet.
     app.press("a");
@@ -218,6 +240,59 @@ fn ask_sheet_shows_full_command_workspace_checkout_always_scope_and_slides_next(
     app.press("d");
     wait_until(app, |cx| cx.find("ask.sheet").is_none());
     assert_eq!(label(app, "title.needs").as_deref(), Some("Needs you"));
+}
+
+#[gpui_kit::test]
+fn the_ask_sheet_keeps_its_selection_when_an_earlier_ask_is_answered(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        repo(sb, "web");
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    let checkouts =
+        app.workspace(|w, _| w.repos().iter().map(|r| r.path.clone()).collect::<Vec<_>>());
+    for (i, repo) in checkouts.into_iter().enumerate() {
+        let input = serde_json::json!({"file_path": format!("request-{i}.txt"), "content": "n"});
+        app.update(|_, cx| chat::ask(repo, format!("ask Write {input}"), cx));
+    }
+    wait_until(app, |app| {
+        app.update(|_, cx| Waiting::get(cx).entries().count() == 2)
+    });
+    let asks = app.update(|_, cx| {
+        Waiting::get(cx)
+            .entries()
+            .filter_map(|e| match &e.kind {
+                Kind::Ask { id, session, .. } => Some((id.clone(), session.upgrade().unwrap())),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    });
+
+    app.press("secondary-j");
+    let first = label(app, "ask.sheet.command").unwrap();
+    app.press("right");
+    let second = label(app, "ask.sheet.command").unwrap();
+    assert_ne!(first, second);
+    app.update(|_, cx| {
+        asks[0]
+            .1
+            .update(cx, |s, cx| s.answer(&asks[0].0, Answer::Rejected, cx))
+            .unwrap();
+    });
+    wait_until(app, |app| {
+        label(app, "ask.sheet.kicker").as_deref() == Some("Needs you · 1 of 1")
+    });
+    assert_eq!(label(app, "ask.sheet.command"), Some(second));
+    app.press("a");
+    wait_until(app, |app| {
+        app.update(|_, cx| Waiting::get(cx).entries().next().is_none())
+    });
+    app.update(|_, cx| {
+        use kernel::session::Item;
+        assert!(asks[1].1.read(cx).items.iter().any(|item| {
+            matches!(item, Item::Ask { id, answer: Answer::Once, .. } if id == &asks[1].0)
+        }));
+    });
 }
 
 #[gpui_kit::test]
@@ -234,7 +309,13 @@ fn quick_look_previews_code_markdown_image_diff_and_commit_and_opens_tab(cx: &mu
         std::fs::write(r.join("c_dot.png"), PNG_1X1).unwrap();
         sb.git(&r, &["add", "."]);
         sb.git(&r, &["commit", "-qm", "add code markdown image"]);
-        write(&r, [("a_code.rs", "pub fn greet() -> &'static str { \"hello\" }\n")]);
+        write(
+            &r,
+            [(
+                "a_code.rs",
+                "pub fn greet() -> &'static str { \"hello\" }\n",
+            )],
+        );
     });
     app.simulate_resize(size(px(1400.), px(900.)));
 
@@ -315,8 +396,12 @@ fn event_popover_anchors_to_ci_failure_council_finding_and_stale_doc(cx: &mut Te
     );
     app.sb.git(&gl_repo, &["add", "."]);
     app.sb.git(&gl_repo, &["commit", "-qm", "docs"]);
-    app.sb
-        .commit(&gl_repo, "src/store.rs", "let p = self.root.join(id);\n// touched\n", "touch");
+    app.sb.commit(
+        &gl_repo,
+        "src/store.rs",
+        "let p = self.root.join(id);\n// touched\n",
+        "touch",
+    );
     let head_sha = app.sb.git(&gl_repo, &["rev-parse", "HEAD"]);
     seed_council_finding(&app.sb, &gl_repo);
 
@@ -382,7 +467,10 @@ fn event_popover_anchors_to_ci_failure_council_finding_and_stale_doc(cx: &mut Te
     });
     assert!(app.find("event.popover.ciFullLog").is_none());
     app.click("event.popover.fullLog");
-    assert!(app.find("event.popover.ciFullLog").is_some_and(|e| e.visible()));
+    assert!(
+        app.find("event.popover.ciFullLog")
+            .is_some_and(|e| e.visible())
+    );
 
     // 2. Clicking another event replaces the popover cleanly (no Back stack).
     let stale_ix = find_event(&mut app, "Stale doc");
@@ -419,7 +507,10 @@ fn action_toasts_stack_with_one_action_hover_pauses_and_failures_stay(cx: &mut T
                 signal: Some(ToastSignal::Ready),
                 title: "Mission ready to accept".into(),
                 body: Some("2 repos · tests green".into()),
-                action: Some(("Review".into(), ToastAction::Command("panel.overview".into()))),
+                action: Some((
+                    "Review".into(),
+                    ToastAction::Command("panel.overview".into()),
+                )),
                 duration_ms: Some(8_000),
                 ..Notice::default()
             },
@@ -431,7 +522,10 @@ fn action_toasts_stack_with_one_action_hover_pauses_and_failures_stay(cx: &mut T
                 signal: Some(ToastSignal::Fail),
                 title: "CI failed · #4812".into(),
                 body: Some("2 tests failed".into()),
-                action: Some(("Inspect".into(), ToastAction::Command("panel.events".into()))),
+                action: Some((
+                    "Inspect".into(),
+                    ToastAction::Command("panel.events".into()),
+                )),
                 duration_ms: Some(4_000),
                 ..Notice::default()
             },

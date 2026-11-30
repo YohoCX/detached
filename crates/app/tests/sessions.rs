@@ -1728,10 +1728,8 @@ fn a_waiting_chat_appears_in_its_overview_and_the_global_queue(cx: &mut TestAppC
     app.click(SharedString::from(format!("sessions.row.{}", sessions::MAIN)));
     wait_until(app, |app| app.find(activity.clone()).is_some());
     app.press("secondary-j");
-    wait_until(app, |app| {
-        label(app, ("palette.row", 0usize)).is_some_and(|s| s.starts_with("Permission requested"))
-    });
-    app.click(("palette.row", 0usize));
+    wait_until(app, |app| app.find("ask.sheet.command").is_some());
+    app.click("ask.sheet.open");
     wait_until(app, |app| in_list(app, &api.id) && app.find("doc.chat").is_some());
     assert_eq!(
         app.workspace(|w, _| w.shown().cloned()),
@@ -1752,5 +1750,7 @@ fn a_waiting_chat_appears_in_its_overview_and_the_global_queue(cx: &mut TestAppC
     wait_until(app, |app| app.find("overview.start").is_some());
     assert!(app.find("overview.needsYou").is_none());
     app.press("secondary-j");
-    wait_until(app, |app| label(app, "palette.empty").as_deref() == Some("Nothing waiting"));
+    wait_until(app, |app| app.activity(|a, _| {
+        a.message.as_ref().is_some_and(|m| m.text == "Nothing waiting for you")
+    }));
 }

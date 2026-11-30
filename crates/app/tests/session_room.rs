@@ -58,6 +58,11 @@ fn session_room_shows_slim_rail_turns_snapshots_restore_group_and_commits(cx: &m
         let web = worktree(sb, "web", "topic");
         sb.commit(&api, "feature.txt", "feature\n", "Add feature");
         claude(sb, &detached_core::testutil::claude::fake());
+        std::fs::write(
+            sb.path("claude/fake.json"),
+            r#"{"actual_model": "claude-opus-routed"}"#,
+        )
+        .unwrap();
         processes::save(
             &sb.state,
             &api,
@@ -89,7 +94,10 @@ fn session_room_shows_slim_rail_turns_snapshots_restore_group_and_commits(cx: &m
         rail::WIDTH
     );
     assert!(app.find("session.explorer").is_some_and(|e| e.visible()));
-    assert!(app.find("doc.session-overview").is_some_and(|e| e.visible()));
+    assert!(
+        app.find("doc.session-overview")
+            .is_some_and(|e| e.visible())
+    );
 
     let left = app.find("room.leftCol").unwrap().bounds();
     let right = app.find("room.rightCol").unwrap().bounds();
@@ -119,6 +127,10 @@ fn session_room_shows_slim_rail_turns_snapshots_restore_group_and_commits(cx: &m
             && cx.find(("room.turn.snapshot", 0usize)).is_some()
     });
 
+    assert!(
+        label(app, ("room.turn.metrics", 0usize)).is_some_and(|s| s.contains("claude-opus-routed"))
+    );
+
     app.click(("room.turn.restore", 0usize));
     wait_until(app, |cx| cx.find(("room.turn.plan", 0usize)).is_some());
     app.click(("room.turn.confirm", 0usize));
@@ -129,6 +141,7 @@ fn session_room_shows_slim_rail_turns_snapshots_restore_group_and_commits(cx: &m
 
     app.click(("room.turn.diff", 0usize));
     wait_until(app, |cx| cx.find("doc.diff.README.md").is_some());
+    app.click("doc.session-overview");
 
     let conv_id = app.update(|_, cx| {
         chat::find(&api_path, 0, cx)
@@ -154,7 +167,7 @@ fn session_room_shows_slim_rail_turns_snapshots_restore_group_and_commits(cx: &m
                 reply_to: None,
             },
         )
-        .unwrap();
+        .detach();
         inbox::watch(
             cx,
             &conv_id,
@@ -172,10 +185,27 @@ fn session_room_shows_slim_rail_turns_snapshots_restore_group_and_commits(cx: &m
             && label(cx, ("room.watch", 0usize)).as_deref() == Some("watch: process: serve")
     });
 
+    let saved = detached_core::inbox::Store::open(&app.sb.state)
+        .unwrap()
+        .load()
+        .unwrap();
+    assert_eq!(saved.inboxes[&conv_id].messages[0].text, "Ready for review");
+
     app.update(|_, cx| proc::stop(cx, &api_path, "serve", false).detach());
     wait_until(app, |cx| {
         cx.update(|_, cx| proc::get(cx, &api_path, "serve").is_some_and(|p| !p.read(cx).running()))
     });
+
+    app.click("rail.overview");
+    let card = ["overview.ready.0", "overview.working.0"]
+        .into_iter()
+        .find(|id| app.find(*id).is_some())
+        .unwrap();
+    app.click(card);
+    assert!(
+        label(app, ("mission.peek.turn", 0usize))
+            .is_some_and(|s| s.contains("claude-opus-routed") && s.contains("110 tokens"))
+    );
 }
 
 #[gpui_kit::test]
@@ -258,10 +288,7 @@ fn session_room_switches_all_four_lenses_in_the_right_column(cx: &mut TestAppCon
             && cx.find(("room.file", 0usize)).is_some()
     });
     app.click("room.processes.embed");
-    assert!(
-        app.find("room.processes.view")
-            .is_some_and(|e| e.visible())
-    );
+    assert!(app.find("room.processes.view").is_some_and(|e| e.visible()));
 }
 
 #[gpui_kit::test]

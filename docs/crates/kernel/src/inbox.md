@@ -2,6 +2,7 @@
 covers:
   - crates/kernel/src/inbox.rs
   - crates/kernel/src/inbox
+  - crates/app/src/sessions/overview/room.rs
 ---
 # kernel::inbox
 
@@ -43,6 +44,8 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
    it every 10 s and reads only loads made after the watch: the first fresh list fixes the lowest
    id that counts (its newest if that runs, else the next). The first answer delivers once and
    drops the watch.
+6. The session room observes `Messages::global(cx)` and reads the persisted group and inboxes
+   by conversation ID. It shows the unread state beside each message and the group's live watches.
 
 ## Gotchas
 - Inboxes, groups and wake preferences follow conversation IDs across tab closes and app restarts.
@@ -63,4 +66,6 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
   The Codex test also covers a missing acknowledgement and the returned queued prompt.
 - `crates/app/tests/chat.rs` checks the message menu after reopening a chat and the inbox after a
   delayed wake acknowledgement.
+- `crates/app/tests/session_room.rs` covers a group message visible in the room and saved on disk,
+  with a live process watch alongside it.
 - Run: `cargo test -p detached-kernel inbox::`.

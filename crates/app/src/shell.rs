@@ -8,7 +8,6 @@ mod rails;
 
 use std::collections::{HashMap, HashSet};
 
-use detached_core::docs::Docs;
 use detached_core::plugins::Plugin;
 use gpui_kit::base::{Root, TestSupportExt};
 use gpui_kit::component::TitleBar;
@@ -20,9 +19,10 @@ use gpui_kit::{
     relative, size,
 };
 use kernel::activity::Activity;
-use kernel::council::{self, Rounds, fixes, live};
+use kernel::council::{fixes, live};
 use kernel::doc::Doc;
 use kernel::resource::Interest;
+use kernel::waiting::{Entry, Kind, Waiting};
 use kernel::workspace::{Event, Workspace};
 use kernel::{forge as kernel_forge, invalidate, proc, session, ui_state};
 
@@ -68,7 +68,13 @@ impl Global for Slots {}
 /// Registers shell navigation actions before the window opens.
 pub fn register(cx: &mut App) -> Vec<Registration> {
     vec![
-        actions::register(cx, "needs.jump", "Needs you", Group::Navigate, jump_waiting),
+        actions::register(
+            cx,
+            "waiting.show",
+            "Needs you",
+            Group::View,
+            popups::ask_sheet::toggle,
+        ),
         actions::register(cx, "panel.overview", "Overview", Group::View, show_overview),
         actions::register(cx, "panel.review", "Review", Group::View, open_review),
         actions::register(
@@ -285,17 +291,12 @@ pub(crate) fn toggle_chat_only(window: &mut Window, cx: &mut App) {
     }
 }
 
-fn jump_waiting(window: &mut Window, cx: &mut App) {
-    popups::toggle_ask_sheet(window, cx);
-}
-
 pub(crate) fn current_view(window: &Window, cx: &App) -> Option<ShellView> {
     shell(window, cx).map(|s| s.read(cx).view)
 }
 
 pub(crate) fn overlay_active(window: &Window, cx: &App) -> Option<String> {
-    shell(window, cx)
-        .and_then(|s| s.read(cx).overlay_layer.read(cx).active().map(String::from))
+    shell(window, cx).and_then(|s| s.read(cx).overlay_layer.read(cx).active().map(String::from))
 }
 
 pub(crate) fn open_overlay(layer: ui::Layer, window: &mut Window, cx: &mut App) {
@@ -319,11 +320,19 @@ pub(crate) fn close_overlay(window: &mut Window, cx: &mut App) {
     }
 }
 
-pub(crate) fn loaded_signals(
-    window: &Window,
-    cx: &App,
-) -> (Vec<data::StaleDoc>, Vec<data::ReadyFix>) {
-    shell(window, cx).map_or_else(Default::default, |s| s.read(cx).loaded_signals(cx))
+fn waiting_entries<'a>(window: &Window, cx: &'a App) -> impl Iterator<Item = &'a Entry> + use<'a> {
+    let ignored = shell(window, cx).map(|s| &s.read(cx).overview_state.read(cx).ignored_docs);
+    visible_waiting(ignored, cx)
+}
+
+fn visible_waiting<'a>(
+    ignored: Option<&'a HashMap<String, HashSet<String>>>,
+    cx: &'a App,
+) -> impl Iterator<Item = &'a Entry> {
+    Waiting::get(cx).entries().filter(move |entry| {
+        !matches!(&entry.kind, Kind::Doc { path, .. }
+            if ignored.and_then(|docs| docs.get(&entry.repo)).is_some_and(|paths| paths.contains(path)))
+    })
 }
 
 pub(crate) fn mission_peek_snapshot(
@@ -331,11 +340,8 @@ pub(crate) fn mission_peek_snapshot(
     window: &Window,
     cx: &App,
 ) -> Option<(usize, usize, data::MissionPeekData)> {
-    let shell = shell(window, cx)?;
-    let s = shell.read(cx);
-    let (stale, fixes) = s.loaded_signals(cx);
-    let waiting = data::waiting_items(cx, &stale, &fixes);
-    let (mut ready, working) = data::mission_cards(cx, &waiting);
+    shell(window, cx)?;
+    let (mut ready, working) = data::mission_cards(cx);
     ready.extend(working);
     if ready.is_empty() {
         return None;
@@ -344,7 +350,7 @@ pub(crate) fn mission_peek_snapshot(
         .iter()
         .position(|c| c.session_id == session_id)
         .unwrap_or(0);
-    let peek = data::mission_peek_data(cx, &ready[idx], &waiting, &s.rounds);
+    let peek = data::mission_peek_data(cx, &ready[idx]);
     Some((idx, ready.len(), peek))
 }
 
@@ -380,22 +386,17 @@ pub(crate) fn ignore_stale_doc(repo: String, path: String, window: &Window, cx: 
     if let Some(shell) = shell(window, cx) {
         let state = shell.read(cx).overview_state.clone();
         state.update(cx, |st, cx| {
-            st.ignored_docs.insert((repo, path));
+            st.ignored_docs.entry(repo).or_default().insert(path);
             cx.notify();
         });
     }
 }
 
 fn open_review(window: &mut Window, cx: &mut App) {
-    let Some(shell) = shell(window, cx) else {
+    if shell(window, cx).is_none() {
         return;
-    };
-    let ready = {
-        let s = shell.read(cx);
-        let (stale, fixes) = s.loaded_signals(cx);
-        let waiting = data::waiting_items(cx, &stale, &fixes);
-        data::mission_cards(cx, &waiting).0
-    };
+    }
+    let (ready, _) = data::mission_cards(cx);
     if let Some(card) = ready.first() {
         sessions::select(&card.session_id, window, cx);
         dock::open_doc(Doc::SessionOverview, true, window, cx);
@@ -453,8 +454,6 @@ pub struct Shell {
     overlay_layer: Entity<ui::Overlay>,
     overview_state: Entity<overview::OverviewState>,
     plugins: (Option<String>, Interest<Vec<Plugin>>),
-    docs: HashMap<String, Interest<Docs>>,
-    rounds: HashMap<String, Interest<Rounds>>,
     observed: HashMap<EntityId, Subscription>,
     status: Entity<StatusBar>,
     notices: Entity<Notices>,
@@ -482,6 +481,7 @@ impl Shell {
             cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx)),
             cx.observe(&workspace, |_, _, cx| cx.notify()),
             cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
+            cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
             cx.observe(&overview_state, |_, _, cx| cx.notify()),
             chat::observe_open(cx),
             proc::observe_runs(cx),
@@ -554,8 +554,6 @@ impl Shell {
             overlay_layer,
             overview_state,
             plugins: (ws_id, plugins_interest),
-            docs: HashMap::new(),
-            rounds: HashMap::new(),
             observed: HashMap::new(),
             status: cx.new(StatusBar::new),
             notices: cx.new(Notices::new),
@@ -572,18 +570,8 @@ impl Shell {
                 Interest::view(kernel::plugins::list(cx, ws.as_deref()), cx),
             );
         }
-        let repos = data::workspace_repos(cx);
-        let active_paths: HashSet<String> = repos.iter().map(|(p, ..)| p.clone()).collect();
-        self.docs.retain(|p, _| active_paths.contains(p));
-        self.rounds.retain(|p, _| active_paths.contains(p));
         let mut seen = HashSet::new();
-        for path in active_paths {
-            self.docs
-                .entry(path.clone())
-                .or_insert_with(|| Interest::view(kernel::docs::get(cx, &path), cx));
-            self.rounds
-                .entry(path.clone())
-                .or_insert_with(|| Interest::view(council::rounds(cx, &path), cx));
+        for (path, ..) in data::workspace_repos(cx) {
             if let Some(res) = kernel_forge::loaded_pipelines(cx, &path) {
                 self.watch(&res, &mut seen, cx);
             }
@@ -632,9 +620,7 @@ impl Shell {
         if !matches!(key, "up" | "down" | "space" | "enter") {
             return;
         }
-        let (stale, fixes) = self.loaded_signals(cx);
-        let waiting = data::waiting_items(cx, &stale, &fixes);
-        let (mut cards, working) = data::mission_cards(cx, &waiting);
+        let (mut cards, working) = data::mission_cards(cx);
         cards.extend(working);
         if cards.is_empty() {
             return;
@@ -679,14 +665,6 @@ impl Shell {
             }
             _ => {}
         }
-    }
-
-    fn loaded_signals(&self, cx: &App) -> (Vec<data::StaleDoc>, Vec<data::ReadyFix>) {
-        let repos = data::workspace_repos(cx);
-        let ignored = &self.overview_state.read(cx).ignored_docs;
-        let stale = data::collect_stale_docs(&repos, &self.docs, ignored, cx);
-        let fixes = data::collect_ready_fixes(&repos, &self.rounds, cx);
-        (stale, fixes)
     }
 
     fn columns(&self, window: &Window, cx: &App, minimum: Pixels) -> [Option<Pixels>; 3] {
@@ -767,7 +745,7 @@ impl Shell {
                 .child(format!("{} · {}", h.name, h.transport))
         });
 
-        let jump_chord = keymap::chord_for("needs.jump", cx);
+        let jump_chord = keymap::chord_for("waiting.show", cx);
         let needs_label = if waiting_count > 0 {
             format!("Needs you · {waiting_count}")
         } else {
@@ -785,8 +763,10 @@ impl Shell {
             .font_weight(FontWeight::MEDIUM)
             .text_color(if waiting_count > 0 { t.fg } else { t.muted })
             .hover(|s| s.bg(t.hover).text_color(t.fg))
-            .on_click(|_, w, cx| actions::dispatch(w, cx, "needs.jump"))
-            .when(waiting_count > 0, |b| b.child(ui::signal_dot(Signal::Wait, cx)))
+            .on_click(|_, w, cx| actions::dispatch(w, cx, "waiting.show"))
+            .when(waiting_count > 0, |b| {
+                b.child(ui::signal_dot(Signal::Wait, cx))
+            })
             .child(needs_label)
             .when(!jump_chord.is_empty(), |b| b.child(ui::kbd(jump_chord, cx)));
 
@@ -812,11 +792,15 @@ impl Shell {
                 .text_size(text::SMALL)
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if files_open { t.fg } else { t.muted })
-                .when(files_open, |b| b.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
+                .when(files_open, |b| {
+                    b.bg(t.active_bg).shadow(vec![ui::marker(cx)])
+                })
                 .when(!files_open, |b| b.hover(|s| s.bg(t.hover).text_color(t.fg)))
                 .on_click(|_, w, cx| actions::dispatch(w, cx, "panel.project"))
                 .child("Files")
-                .when(!files_chord.is_empty(), |b| b.child(ui::kbd(files_chord, cx)));
+                .when(!files_chord.is_empty(), |b| {
+                    b.child(ui::kbd(files_chord, cx))
+                });
             return TitleBar::new()
                 .h(rail::TITLEBAR)
                 .pl_0()
@@ -876,7 +860,9 @@ impl Shell {
             .px(space::LG)
             .gap(space::SM)
             .on_click(|_, w, cx| actions::dispatch(w, cx, "session.new"))
-            .when(!new_chord.is_empty(), |b| b.child(kbd_primary(new_chord, cx)));
+            .when(!new_chord.is_empty(), |b| {
+                b.child(kbd_primary(new_chord, cx))
+            });
 
         TitleBar::new()
             .h(rail::TITLEBAR)
@@ -949,22 +935,25 @@ impl Render for Shell {
         let [list, files, right_col] = self.columns(window, cx, dock::minimum_width(cx));
         let [list_size, files_size, right_size] = &self.side_sizes;
         let t = theme(cx);
-        let (stale_docs, ready_fixes) = self.loaded_signals(cx);
-
-        // Avoid borrowing `Chat` entities when in Session view with both rails collapsed.
-        let need_full = self.view == ShellView::Overview || list.is_some() || right_col.is_some();
-        let (waiting, waiting_count, ready_cards, working_cards, ready_count, turns) = if need_full
-        {
-            let waiting = data::waiting_items(cx, &stale_docs, &ready_fixes);
-            let count = waiting.len();
-            let (ready, working) = data::mission_cards(cx, &waiting);
-            let ready_count = ready.len();
-            let turns = data::live_turns(cx);
-            (waiting, count, ready, working, ready_count, turns)
+        let ignored = &self.overview_state.read(cx).ignored_docs;
+        let waiting = visible_waiting(Some(ignored), cx)
+            .cloned()
+            .collect::<Vec<_>>();
+        let waiting_count = waiting.len();
+        let (ready_cards, working_cards) = if self.view == ShellView::Overview || list.is_some() {
+            data::mission_cards(cx)
         } else {
-            let count = data::waiting_count(cx, &stale_docs, &ready_fixes);
-            let ready_count = data::ready_count(cx);
-            (vec![], count, vec![], vec![], ready_count, vec![])
+            (vec![], vec![])
+        };
+        let ready_count = if self.view == ShellView::Overview || list.is_some() {
+            ready_cards.len()
+        } else {
+            data::ready_count(cx)
+        };
+        let turns = if self.view == ShellView::Overview || right_col.is_some() {
+            data::live_turns(cx)
+        } else {
+            vec![]
         };
 
         let chat_only = self.view == ShellView::ChatOnly;
@@ -997,7 +986,6 @@ impl Render for Shell {
                     pane.mr(space::MD).child(rails::full_left(
                         rails::LeftData {
                             view: self.view,
-                            waiting: &waiting,
                             waiting_count,
                             ready_count,
                             chats_count,
@@ -1058,13 +1046,18 @@ impl Render for Shell {
             }
             ShellView::Session => {
                 let dock = dock::area(window, cx);
-                div().flex_1().min_h_0().min_w_0().child(dock).into_any_element()
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(dock)
+                    .into_any_element()
             }
         };
 
         let right_zone = (!chat_only).then(|| {
             let events = if right_col.is_some() {
-                data::right_rail_events(cx, &stale_docs, &self.rounds)
+                data::right_rail_events(cx, &waiting)
             } else {
                 vec![]
             };

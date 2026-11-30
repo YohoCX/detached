@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 
 pub use session::{Chat, State};
-pub(crate) use view::ChatView;
+pub(crate) use view::{ChatView, ask_input};
 
 use crate::actions::{self, Registration};
 use crate::dock::{self, AppSpec, DocKind};
@@ -197,6 +197,45 @@ pub fn ask(repo: String, prompt: String, cx: &mut App) {
         s.send(prompt, cx);
     });
     Workspace::global(cx).update(cx, |w, cx| w.show(Doc::Chat { repo, n }, cx));
+}
+
+pub(crate) fn ask_owned(
+    repo: String,
+    prompt: String,
+    owner: Option<(String, String)>,
+    cx: &mut App,
+) {
+    let w = Workspace::get(cx);
+    let Some((ws, sid)) = owner.filter(|(ws, sid)| w.id() != Some(ws) || w.session_id() != sid)
+    else {
+        return ask(repo, prompt, cx);
+    };
+    if !crate::sessions::provision::dismiss_new(cx) || !can_start(cx) {
+        return;
+    }
+    let checkouts = kernel::waiting::Waiting::get(cx)
+        .checkouts(&ws, &sid)
+        .cloned()
+        .collect();
+    let n = tabs(cx)
+        .into_iter()
+        .filter(|t| t.repo == repo)
+        .map(|t| t.n)
+        .chain(
+            registered(cx)
+                .filter(|(path, ..)| *path == repo)
+                .map(|(_, n, _)| n),
+        )
+        .max()
+        .map_or(0, |n| n + 1);
+    let owner = Some((ws, sid));
+    session(&repo, n, cx).update(cx, |s, cx| {
+        s.owner = owner.clone();
+        s.checkouts = checkouts;
+        s.refresh_defaults(cx);
+        s.send(prompt, cx);
+    });
+    show_owned(owner, Doc::Chat { repo, n }, cx);
 }
 
 fn can_start(cx: &mut App) -> bool {

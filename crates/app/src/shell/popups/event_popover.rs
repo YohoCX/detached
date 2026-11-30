@@ -4,7 +4,6 @@
 use detached_core::api;
 use detached_core::council::record::Disposition;
 use detached_core::council::track;
-use detached_core::docs::Need;
 use detached_core::types::{Job, PipelineStatus};
 use gpui_kit::base::{SelectableText, TestSupportExt};
 use gpui_kit::{
@@ -16,6 +15,7 @@ use kernel::activity::Activity;
 use kernel::blocking;
 use kernel::council::live;
 use kernel::doc::Doc;
+use kernel::waiting::{Entry, Kind as WaitingKind};
 
 use crate::shell::data::{self, CiFailureEvent, CouncilFindingEvent, RailEvent, RailEventKind};
 use crate::shell::rails::section_label;
@@ -100,9 +100,12 @@ impl EventPopover {
         match &self.event.kind {
             RailEventKind::CiFailure(ci) => format!("CI failed · #{}", ci.pipeline.id),
             RailEventKind::CouncilFinding(c) => {
-                format!("Council finding {} · {}:{}", c.finding.id, c.finding.file, c.finding.line)
+                format!(
+                    "Council finding {} · {}:{}",
+                    c.finding.id, c.finding.file, c.finding.line
+                )
             }
-            RailEventKind::StaleDoc(d) => format!("Stale doc · {}", d.path),
+            RailEventKind::StaleDoc(_) => self.event.label.clone(),
             RailEventKind::Log(_) => "Event".into(),
         }
     }
@@ -174,7 +177,10 @@ impl EventPopover {
                         .font_family(mono(cx))
                         .text_size(text::LABEL)
                         .text_color(t.fg)
-                        .child(SelectableText::new("event.ci.compressed", compressed.clone())),
+                        .child(SelectableText::new(
+                            "event.ci.compressed",
+                            compressed.clone(),
+                        )),
                 )
                 .when(self.show_full_log && !full.is_empty(), |d| {
                     d.child(section_label("Full log", cx)).child(
@@ -226,7 +232,10 @@ impl EventPopover {
         };
         let prompt_summary = match &self.ci_log {
             Some(CiLogState::Loaded { compressed, .. }) => compressed.clone(),
-            _ => format!("Pipeline #{} failed on {}", ci.pipeline.id, ci.pipeline.ref_),
+            _ => format!(
+                "Pipeline #{} failed on {}",
+                ci.pipeline.id, ci.pipeline.ref_
+            ),
         };
         let send_repo = ci.repo.clone();
         let pid = ci.pipeline.id;
@@ -393,65 +402,35 @@ impl EventPopover {
         (body, foot)
     }
 
-    fn render_stale_doc(&self, doc: &data::StaleDoc, cx: &App) -> (AnyElement, AnyElement) {
+    fn render_stale_doc(&self, entry: &Entry, cx: &App) -> (AnyElement, AnyElement) {
         let t = theme(cx);
-        let s = if doc.newer_count == 1 { "" } else { "s" };
-        let meta = format!(
-            "{} · {} · {} newer commit{s}",
-            doc.session_label, doc.repo_name, doc.newer_count
-        );
-        let detail = if doc.latest_subject.is_empty() {
-            format!("Covered files changed in {} newer commit{s}.", doc.newer_count)
-        } else {
-            format!(
-                "Covered files changed in {} newer commit{s} (latest: {}).",
-                doc.newer_count, doc.latest_subject
-            )
+        let (WaitingKind::Doc { path, .. }, Some(doc)) = (&entry.kind, data::stale_doc(entry, cx))
+        else {
+            return (
+                ui::placeholder("This document is up to date.", cx).into_any_element(),
+                div().into_any_element(),
+            );
         };
-        let body = div()
+        let body = ui::card(div(), cx)
             .flex()
             .flex_col()
-            .gap(space::MD)
-            .child(
-                div()
-                    .font_family(mono(cx))
-                    .text_size(text::LABEL)
-                    .text_color(t.muted)
-                    .child(meta),
-            )
-            .child(
-                ui::card(div(), cx)
-                    .flex()
-                    .flex_col()
-                    .gap(space::SM)
-                    .p(space::LG)
-                    .child(
-                        div()
-                            .text_size(text::SMALL)
-                            .text_color(t.fg)
-                            .child(detail),
-                    )
-                    .when(!doc.covers.is_empty(), |card| {
-                        card.child(
-                            ui::card_inset(div(), cx)
-                                .px(space::MD)
-                                .py(space::SM)
-                                .font_family(mono(cx))
-                                .text_size(text::LABEL)
-                                .text_color(t.muted)
-                                .child(doc.covers.join(" · ")),
-                        )
-                    }),
-            )
+            .gap(space::SM)
+            .p(space::LG)
+            .child(data::stale_detail(doc))
+            .when(!doc.covers.is_empty(), |card| {
+                card.child(
+                    ui::card_inset(div(), cx)
+                        .px(space::MD)
+                        .py(space::SM)
+                        .font_family(mono(cx))
+                        .text_size(text::LABEL)
+                        .text_color(t.muted)
+                        .child(doc.covers.join(" · ")),
+                )
+            })
             .into_any_element();
-
-        let (ig_repo, ig_path) = (doc.repo.clone(), doc.path.clone());
-        let (up_repo, up_name, up_path, up_covers) = (
-            doc.repo.clone(),
-            doc.repo_name.clone(),
-            doc.path.clone(),
-            doc.covers.clone(),
-        );
+        let (repo, path) = (entry.repo.clone(), path.clone());
+        let update = entry.clone();
         let foot = div()
             .flex()
             .items_center()
@@ -462,7 +441,7 @@ impl EventPopover {
                     .test_support()
                     .h(segment::HEIGHT)
                     .on_click(move |_, w, cx| {
-                        crate::shell::ignore_stale_doc(ig_repo.clone(), ig_path.clone(), w, cx);
+                        crate::shell::ignore_stale_doc(repo.clone(), path.clone(), w, cx);
                         crate::shell::close_overlay(w, cx);
                     }),
             )
@@ -472,15 +451,8 @@ impl EventPopover {
                     .h(segment::HEIGHT)
                     .px(space::LG)
                     .on_click(move |_, w, cx| {
-                        let need = Need {
-                            doc: up_path.clone(),
-                            section: "all sections",
-                            files: up_covers.clone(),
-                        };
-                        let prompt = kernel::docs::prompt(&up_name, &[need]);
                         crate::shell::close_overlay(w, cx);
-                        crate::shell::enter_session(w, cx);
-                        chat::ask(up_repo.clone(), prompt, cx);
+                        data::update_stale_doc(&update, cx);
                     }),
             )
             .into_any_element();
