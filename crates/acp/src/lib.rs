@@ -818,6 +818,10 @@ struct Open {
 }
 
 impl backend::Session for Open {
+    fn process_tree(&self) -> Option<detached_core::os::ProcessTree> {
+        self.live.adapter.tree
+    }
+
     fn prompt(&self, prompt: &Prompt) -> Result<()> {
         self.live.adapter.blocks(prompt)?;
         let mut demux = self.live.demux.lock().unwrap();
@@ -973,6 +977,7 @@ struct Adapter {
     system_prompt: bool,
     #[cfg(test)]
     pid: u32,
+    tree: Option<detached_core::os::ProcessTree>,
     on_event: Arc<dyn Fn(Event) + Send + Sync>,
     /// Its stdout ended: it answers nothing more.
     eof: Arc<AtomicBool>,
@@ -992,6 +997,7 @@ impl Adapter {
     ) -> Result<Adapter> {
         let mut proc = Proc::spawn_guarded(spec, exit_guard.clone())?;
         let pid = proc.pid();
+        let tree = proc.process_tree();
         let (stdin, stdout) = (proc.stdin.take(), proc.stdout.take());
         let (Some(mut stdin), Some(stdout)) = (stdin, stdout) else {
             return Err(Error::Other("The adapter has no pipes".into()));
@@ -1117,6 +1123,7 @@ impl Adapter {
             system_prompt: false,
             #[cfg(test)]
             pid,
+            tree,
             on_event,
             eof,
             asked,

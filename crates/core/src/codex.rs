@@ -332,7 +332,10 @@ fn start(
         images: settings.images(&models),
         ..Opened::default()
     };
-    let open = Open(client.send.clone());
+    let open = Open {
+        send: client.send.clone(),
+        tree: client.process_tree(),
+    };
     let kind = spec.kind;
     let probe = spec.open_deadline.is_some();
     let dirs = spec.extra_dirs.clone();
@@ -429,15 +432,22 @@ fn account(v: &Value) -> Option<Account> {
     })
 }
 
-struct Open(mpsc::Sender<Input>);
+struct Open {
+    send: mpsc::Sender<Input>,
+    tree: Option<os::ProcessTree>,
+}
 
 impl Open {
     fn send(&self, command: Input) -> Result<()> {
-        self.0.send(command).map_err(|_| disconnected())
+        self.send.send(command).map_err(|_| disconnected())
     }
 }
 
 impl backend::Session for Open {
+    fn process_tree(&self) -> Option<os::ProcessTree> {
+        self.tree
+    }
+
     fn prompt(&self, prompt: &Prompt) -> Result<()> {
         self.send(Input::Prompt(wire::prompt(prompt), None))
     }

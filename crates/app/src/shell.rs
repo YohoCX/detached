@@ -580,6 +580,9 @@ impl Shell {
             }),
             cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
             cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
+            cx.observe(&session::resources::Resources::global(cx), |_, _, cx| {
+                cx.notify()
+            }),
             cx.observe(&overview_state, |_, _, cx| cx.notify()),
             chat::observe_open(cx),
             proc::observe_runs(cx),

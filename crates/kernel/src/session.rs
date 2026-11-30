@@ -42,6 +42,7 @@ use crate::waiting;
 use crate::workspace::Workspace;
 
 pub mod plan_loop;
+pub mod resources;
 pub mod work;
 
 /// The mode that `set` takes back after a model without it.
@@ -290,6 +291,7 @@ struct Sessions {
 impl Global for Sessions {}
 
 pub(crate) fn init(cx: &mut App) {
+    resources::init(cx);
     let (tx, mut rx) = mpsc::unbounded::<Job>();
     cx.set_global(Sessions {
         tx,
@@ -829,7 +831,11 @@ impl Session {
             let live = s.read(cx);
             let active =
                 !matches!(live.state, State::Ended(_)) && (live.busy() || !live.replies.is_empty());
+            let sampling = live.is_working() && live.process_tree().is_some();
             crate::keep_awake::session_active(cx, s.entity_id(), active);
+            if sampling {
+                resources::watch(cx);
+            }
         })
         .detach();
         s
@@ -1103,6 +1109,14 @@ impl Session {
     /// A turn runs, or waits for the session to start.
     pub fn busy(&self) -> bool {
         self.state == State::Running || !self.queue.is_empty()
+    }
+
+    pub fn is_working(&self) -> bool {
+        self.state == State::Running || !self.tasks.is_empty()
+    }
+
+    fn process_tree(&self) -> Option<detached_core::os::ProcessTree> {
+        self.open.as_ref()?.process_tree()
     }
 
     pub fn quiet(&self) -> bool {

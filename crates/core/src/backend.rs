@@ -200,6 +200,8 @@ pub enum Probe {
 
 /// A session open on its backend; dropped, it closes there and `Closed` follows.
 pub trait Session: Send {
+    fn process_tree(&self) -> Option<crate::os::ProcessTree>;
+
     /// Sends a prompt; its end comes as `Event::Ended`, after the turn's updates. An image the
     /// agent takes none of is refused.
     fn prompt(&self, prompt: &Prompt) -> Result<()>;

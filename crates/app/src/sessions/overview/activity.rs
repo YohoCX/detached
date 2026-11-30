@@ -17,8 +17,9 @@ use kernel::doc::Doc;
 use kernel::inbox::Messages;
 use kernel::repo::Repo;
 use kernel::resource::{Interest, Resource};
-use kernel::session::{Session, State};
-use kernel::waiting::Waiting;
+use kernel::session::resources::{Resources, Usage};
+use kernel::session::{self, Session};
+use kernel::waiting::{Kind, Waiting};
 use kernel::workspace::Workspace;
 use kernel::{forge, proc, workset};
 
@@ -29,7 +30,7 @@ use crate::{chat, dock, util};
 pub(super) struct OverviewActivity {
     repos: HashMap<String, MonitoredRepo>,
     observed: HashMap<EntityId, Subscription>,
-    _registries: [Subscription; 5],
+    _registries: [Subscription; 6],
 }
 
 #[derive(Default)]
@@ -71,6 +72,7 @@ impl OverviewActivity {
                 live::observe_runs(cx),
                 fixes::observe_runs(cx),
                 cx.observe(&Messages::global(cx), |_, _, cx| cx.notify()),
+                cx.observe(&Resources::global(cx), |_, _, cx| cx.notify()),
             ],
         }
     }
@@ -96,6 +98,22 @@ impl OverviewActivity {
             .into_iter()
             .filter(|(.., chat)| chat.read(cx).owned_by(workspace, session))
             .collect::<Vec<_>>();
+        let chat_sessions: HashSet<_> = chats
+            .iter()
+            .filter_map(|(.., chat)| Some(chat.read(cx).current()?.entity_id()))
+            .collect();
+        let workers: Vec<_> = session::all(cx)
+            .filter(|s| {
+                let run = s.read(cx);
+                run.is_worker()
+                    && !chat_sessions.contains(&s.entity_id())
+                    && run
+                        .who
+                        .workset
+                        .as_ref()
+                        .is_some_and(|(ws, id)| ws == workspace && id == session)
+            })
+            .collect();
         let councils = live::all(cx);
         let fixes = fixes::all(cx).collect::<Vec<_>>();
         let mut seen = HashSet::new();
@@ -104,7 +122,10 @@ impl OverviewActivity {
         for (repo, n, chat) in chats {
             self.watch(&chat, &mut seen, cx);
             let chat = chat.read(cx);
-            if !chat.current().is_some_and(|s| running_turn(s, cx)) {
+            let Some(s) = chat.current() else {
+                continue;
+            };
+            if !running_turn(s, cx) {
                 continue;
             }
             let topic = chat
@@ -120,7 +141,24 @@ impl OverviewActivity {
                 "Agent running".into(),
                 detail,
                 Signal::Pulse,
+                s.read(cx).resources(cx),
                 move |_, cx| chat::foreground(repo.clone(), n, cx),
+                cx,
+            ));
+        }
+        for s in workers {
+            self.watch(&s, &mut seen, cx);
+            if !running_turn(&s, cx) {
+                continue;
+            }
+            let run = s.read(cx);
+            running.push(row(
+                format!("overview.worker.{}", s.entity_id().as_u64()),
+                format!("{} worker", run.spec.provider.name),
+                chat::label(&run.spec.repo, cx),
+                Signal::Pulse,
+                run.resources(cx),
+                move |_, cx| chat::foreground_worker(s.clone(), cx),
                 cx,
             ));
         }
@@ -156,6 +194,7 @@ impl OverviewActivity {
                     format!("{name} is running"),
                     detail.clone(),
                     Signal::Pulse,
+                    s.read(cx).resources(cx),
                     move |w, cx| dock::open_doc(doc.clone(), true, w, cx),
                     cx,
                 ));
@@ -180,6 +219,7 @@ impl OverviewActivity {
                     "Fix agent running",
                     f.task.clone(),
                     Signal::Pulse,
+                    s.read(cx).resources(cx),
                     cx,
                 ));
             }
@@ -197,6 +237,7 @@ impl OverviewActivity {
                         p.name.clone(),
                         format!("{} · Process running", repo.name),
                         Signal::Ready,
+                        None,
                         move |w, cx| crate::processes::show_run(path.clone(), name.clone(), w, cx),
                         cx,
                     ));
@@ -229,6 +270,7 @@ impl OverviewActivity {
                         util::first_line(&mr.title)
                     ),
                     Signal::Fail,
+                    None,
                     move |_, cx| cx.open_url(url.as_str()),
                     cx,
                 ));
@@ -435,6 +477,7 @@ impl MonitoredRepo {
                     "Council review blocked",
                     thread.title.clone(),
                     signal,
+                    None,
                     cx,
                 ));
             }
@@ -448,12 +491,19 @@ pub(super) fn waiting_rows(global: bool, cx: &App) -> Vec<AnyElement> {
         .filter(|e| global || crate::waiting::here(e, cx))
         .map(|e| {
             let (label, detail, signal) = crate::waiting::label(e, cx);
+            let resources = match &e.kind {
+                Kind::Ask { session, .. } if !global => {
+                    session.upgrade().and_then(|s| s.read(cx).resources(cx))
+                }
+                _ => None,
+            };
             let entry = e.clone();
             row(
                 crate::waiting::key(e),
                 label.into(),
                 detail,
                 signal,
+                resources,
                 move |_, cx| crate::waiting::open(&entry, cx),
                 cx,
             )
@@ -462,7 +512,7 @@ pub(super) fn waiting_rows(global: bool, cx: &App) -> Vec<AnyElement> {
 }
 
 fn running_turn(session: &Entity<Session>, cx: &App) -> bool {
-    session.read(cx).state == State::Running && !Waiting::get(cx).has_ask(session.entity_id())
+    session.read(cx).is_working() && !Waiting::get(cx).has_ask(session.entity_id())
 }
 
 fn on_subject(s: &Subject, repo: &str, branch: Option<&str>, mr: Option<&MergeRequest>) -> bool {
@@ -506,6 +556,7 @@ fn finding_row(
     label: &str,
     title: String,
     signal: Signal,
+    resources: Option<Usage>,
     cx: &App,
 ) -> AnyElement {
     let detail = format!("{} · {title}", chat::label(repo, cx));
@@ -516,6 +567,7 @@ fn finding_row(
         label.into(),
         detail,
         signal,
+        resources,
         move |_, cx| crate::council::show_finding(&repo, &task, &round, Some(&id), cx),
         cx,
     )
@@ -526,6 +578,7 @@ fn row(
     label: String,
     detail: String,
     signal: Signal,
+    resources: Option<Usage>,
     open: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
@@ -559,6 +612,9 @@ fn row(
                         .text_size(text::LABEL)
                         .text_color(t.muted)
                         .child(detail),
+                )
+                .children(
+                    resources.map(|usage| ui::agent_resources("room.agent.resources", usage, cx)),
                 ),
         )
         .child(

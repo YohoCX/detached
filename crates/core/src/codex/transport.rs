@@ -80,6 +80,10 @@ impl Transport {
         })
     }
 
+    pub fn process_tree(&self) -> Option<crate::os::ProcessTree> {
+        self.proc.process_tree()
+    }
+
     pub fn write(&self, frame: Value) -> Result<()> {
         self.out
             .as_ref()

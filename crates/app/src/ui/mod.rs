@@ -1,6 +1,7 @@
 //! Shared widgets and the theme. Buttons stop mouse down, so a click in the top bar does not move
 //! the window.
 
+mod agent_resources;
 pub mod appearance;
 pub mod chip;
 pub mod disabled;
@@ -29,6 +30,7 @@ use gpui_kit::{
     ease_out_quint, prelude::FluentBuilder, px, relative, transparent_black,
 };
 
+pub(crate) use agent_resources::agent_resources;
 pub use chip::chip;
 pub use disabled::disabled;
 pub use grip::{Edge, pane};

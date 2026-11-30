@@ -54,6 +54,7 @@ nix = { version = "0.28", features = ["fs", "poll"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"
+mach2 = "0.6"
 security-framework = "3.7"
 
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -56,6 +56,39 @@ both!(
     a_trust_change_before_the_prompt_went_out_ends_the_session_unsent,
 );
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+both!(resources_follow_the_working_process_tree);
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn resources_follow_the_working_process_tree(fake: Fake, cx: &mut TestAppContext) {
+    let f = boot_fake(cx, fake);
+    let working = open(&f, Kind::Chat, cx);
+    let idle = open(&f, Kind::Chat, cx);
+    assert!(working.read_with(cx, |s, cx| s.resources(cx).is_none()));
+
+    working.update(cx, |s, cx| s.prompt("ask".into(), cx));
+    wait_until(cx, |cx| {
+        asked(&working, 0, cx).is_some_and(|(_, answer)| answer == Answer::Waiting)
+            && working.read(cx).resources(cx).is_some()
+    });
+    cx.executor().advance_clock(Duration::from_secs(3));
+    wait_until(cx, |cx| {
+        working
+            .read(cx)
+            .resources(cx)
+            .is_some_and(|usage| usage.process.cpu_percent.is_some())
+    });
+    working.read_with(cx, |s, cx| {
+        let usage = s.resources(cx).unwrap();
+        assert_eq!(usage.shared, fake == Fake::Acp);
+        assert!(usage.process.memory_bytes > 0);
+        assert!(idle.read(cx).resources(cx).is_none());
+    });
+    working.update(cx, Session::end);
+    assert!(working.read_with(cx, |s, cx| s.resources(cx).is_none()));
+    idle.update(cx, Session::end);
+}
+
 #[gpui::test]
 fn keep_awake_tracks_turns_and_mode_changes_without_a_window(cx: &mut TestAppContext) {
     use crate::keep_awake::{requested, set_mode};

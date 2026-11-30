@@ -1642,6 +1642,7 @@ dependencies = [
  "imara-diff",
  "keyring",
  "libc",
+ "mach2",
  "minisign",
  "minisign-verify",
  "nix",

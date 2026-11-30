@@ -16,6 +16,7 @@ use kernel::activity::{Activity, Level, Logged};
 use kernel::council::{fixes, live};
 use kernel::doc::Doc;
 use kernel::repo::Repo;
+use kernel::session::resources::Usage;
 use kernel::session::{self, Answer, Item, Session, State as RunState};
 use kernel::settings::Settings;
 use kernel::waiting::{Entry, Kind, Waiting};
@@ -346,6 +347,7 @@ pub enum TurnTarget {
         n: u32,
         chat: Entity<chat::Chat>,
     },
+    Worker(Entity<Session>),
     Council {
         repo: String,
         task: String,
@@ -365,6 +367,7 @@ impl TurnTarget {
     pub fn stop(&self, cx: &mut App) {
         match self {
             TurnTarget::Chat { chat, .. } => chat.update(cx, |c, cx| c.stop(cx)),
+            TurnTarget::Worker(session) => kernel::inbox::stop(cx, session),
             TurnTarget::Council { session, .. } | TurnTarget::Fix { session, .. } => {
                 session.update(cx, Session::cancel);
             }
@@ -374,6 +377,7 @@ impl TurnTarget {
     pub fn open(&self, window: &mut Window, cx: &mut App) {
         match self {
             TurnTarget::Chat { repo, n, .. } => chat::foreground(repo.clone(), *n, cx),
+            TurnTarget::Worker(session) => chat::foreground_worker(session.clone(), cx),
             TurnTarget::Council {
                 repo, task, round, ..
             } => {
@@ -409,12 +413,14 @@ pub struct LiveTurn {
     pub detail: String,
     pub elapsed: Option<String>,
     pub meta: String,
+    pub resources: Option<Usage>,
     pub target: TurnTarget,
 }
 
 pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
     let w = Workspace::get(cx);
     let mut out = Vec::new();
+    let mut chats = HashSet::new();
 
     for (repo, n, chat_entity) in chat::open(cx) {
         let c = chat_entity.read(cx);
@@ -422,9 +428,10 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
             continue;
         };
         let s = sess_entity.read(cx);
-        if s.state != RunState::Running && s.tasks.is_empty() {
+        if !s.is_working() {
             continue;
         }
+        chats.insert(sess_entity.entity_id());
         let title = c.topic(cx).map_or_else(|| "Chat".into(), util::first_line);
         let detail = active_detail(s).unwrap_or_else(|| chat::label(&repo, cx));
         let elapsed = turn_elapsed(s, cx);
@@ -437,11 +444,32 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
             detail,
             elapsed,
             meta: format!("{session_label} · {model}"),
+            resources: s.resources(cx),
             target: TurnTarget::Chat {
                 repo,
                 n,
                 chat: chat_entity.clone(),
             },
+        });
+    }
+
+    for worker in session::all(cx) {
+        let s = worker.read(cx);
+        if !s.is_worker() || !s.is_working() || chats.contains(&worker.entity_id()) {
+            continue;
+        }
+        let session_label = s
+            .who
+            .workset
+            .as_ref()
+            .map_or_else(|| chat::label(&s.spec.repo, cx), |(_, sid)| session_name(w, sid));
+        out.push(LiveTurn {
+            title: format!("{} worker", s.spec.provider.name),
+            detail: active_detail(s).unwrap_or_else(|| chat::label(&s.spec.repo, cx)),
+            elapsed: turn_elapsed(s, cx),
+            meta: format!("{session_label} · {}", turn_model(s)),
+            resources: s.resources(cx),
+            target: TurnTarget::Worker(worker),
         });
     }
 
@@ -466,6 +494,7 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
                 detail,
                 elapsed,
                 meta: format!("{session_label} · {}", turn_model(s)),
+                resources: s.resources(cx),
                 target: TurnTarget::Council {
                     repo: c.repo.clone(),
                     task: c.task.clone(),
@@ -496,6 +525,7 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
             detail,
             elapsed,
             meta: format!("{session_label} · {}", turn_model(s)),
+            resources: s.resources(cx),
             target: TurnTarget::Fix {
                 repo: f.repo.clone(),
                 task: f.task.clone(),

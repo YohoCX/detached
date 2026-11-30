@@ -22,6 +22,7 @@ use crate::backend::{
     SlashCommand, Spec, StopReason, Task, Tool, Turn, TurnConfig, Update,
 };
 use crate::error::{Error, Result};
+use crate::os;
 use crate::proc::{self, GRACE, Proc};
 use crate::skills::{self, Skill, Source};
 use crate::state::AppState;
@@ -796,6 +797,10 @@ fn content(prompt: &Prompt) -> Value {
 }
 
 impl backend::Session for Live {
+    fn process_tree(&self) -> Option<os::ProcessTree> {
+        self.0.proc.process_tree()
+    }
+
     fn prompt(&self, prompt: &Prompt) -> Result<()> {
         let mut st = self.0.state.lock().unwrap();
         (st.busy, st.cancelled) = (true, false);

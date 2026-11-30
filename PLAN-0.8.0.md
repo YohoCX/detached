@@ -147,7 +147,7 @@ setup, RM34 notifications, RM35 terminal tabs, RM36 docs and parity.
 4. **X4 Which-key and labels:** after a leader chord a quiet hint of the next keys; `f` (from navigation, not text
    fields) puts two-letter labels on every visible target; both from `keymap.rs`, docs/KEYMAP.md updated.
 5. **X5 Agent resources:** CPU and memory per agent process tree (procfs on Linux, `proc_pid_rusage` on macOS),
-   sampled cheaply, shown in the room and Working now.
+   sampled cheaply, shown in the room and Working now. Done (2026-12-01).
 
 ## Triage: docs/TECHDEBT.md
 

@@ -740,6 +740,10 @@ fn turn_card(i: usize, turn: &LiveTurn, cx: &App) -> AnyElement {
                 .text_color(t.muted)
                 .child(turn.meta.clone()),
         )
+        .children(
+            turn.resources
+                .map(|usage| ui::agent_resources(("right.turn.resources", i), usage, cx)),
+        )
         .into_any_element()
 }
 

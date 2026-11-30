@@ -39,6 +39,8 @@ Main checkouts.
    when available. Assembly confirmations can show the proposed scope before any repo is added.
    A worker's permission requests appear in Needs you. Opening a worker's question can show its
    live conversation in a tab in the owning session.
+7. While a chat runs a turn or a background task, the room and Working now show its
+   [process-tree CPU and memory](../../kernel/src/session/resources.md) when available.
 
 ## Gotchas
 
