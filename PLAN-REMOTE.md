@@ -4,7 +4,7 @@
 
 Decisions: [scope](docs/decisions/2026-11-30-remote-scope.md), [relay](docs/decisions/2026-11-30-remote-relay.md),
 [full access](docs/decisions/2026-11-30-remote-full-access.md), [transport](docs/decisions/2026-11-27-remote-transport.md),
-[whole chats](docs/decisions/2026-11-23-remote.md), [design questions](docs/decisions/2026-11-30-remote-ui.md).
+[whole chats](docs/decisions/2026-11-23-remote.md), [design questions](docs/decisions/2026-11-30-remote-ui.md), [paths](docs/decisions/2026-12-01-remote-paths.md).
 Design: `remote.html`, use cases 1–11 (https://claude.ai/artifact/ShM5MHRDP7nzhPdhXNXk64). Release: [phase 5](PLAN-0.8.0.md#phase-5-remote-080remote).
 
 ## Rulings
@@ -206,7 +206,8 @@ App tests use the headless harness. Use loopback first and local fakes for any a
   HTTPS endpoint, then still require host approval. Done when local fakes cover closed default, invite, interrupted
   sync, retry, expiry and revoke of an active relay user. Needs RM24.
 - **RM29 iroh transport.** New `crates/remote/src/{lib,link}.rs`. App `main.rs` wires it to the byte transport.
-  Keep the runtime here. Dial by endpoint ID, prefer direct UDP, honor public/own/none, report path and latency,
+  Keep the runtime here. Dial by endpoint ID, usable on a relay at once, upgrade to direct UDP in the background;
+  relays are a list (n0 public by default, any number of own servers), measured, fastest used, a dead one skipped; report path and latency,
   sync the own relay's allowlist on changes and after a drop. Done with two local endpoints and local relay
   fixtures covering direct, relay-only, direct-only, bootstrap, relay change and rejoin. A/B qualify the real
   route. Needs RM24, RM28.
@@ -230,7 +231,8 @@ App tests use the headless harness. Use loopback first and local fakes for any a
   quad-rendered QR; replace the invite sheet with Approve/Deny and full-equal-access copy on knock. Done when
   headless UI covers both sides, expiry, deny, approval and Escape with one sheet. Needs RM24, RM31.
 - **RM33 Remote settings and setup (4, 8, 10, 11).** App `settings/remote.rs`, `remote/setup.rs`.
-  Scope settings to the host. Show identity/key, path/latency, this-device marker, device fingerprints,
+  Scope settings to the host. Relays as a list with latency and Add server; the path now and why direct failed;
+  Test network (NAT type both ends, UDP, relay latencies). Show identity/key, path/latency, this-device marker, device fingerprints,
   last seen and TTY recovery. Add guarded revoke/off/update/restart and guided enable, relay choice,
   own-server pairing and invitation. Done
   when loopback UI covers first setup, all relay choices, confirmations and return from a restart. Needs RM25–RM29, RM32.
@@ -243,7 +245,7 @@ App tests use the headless harness. Use loopback first and local fakes for any a
   reconnect overlay. Done when the harness opens both scopes, switches to an existing tab and resumes the
   host tab without input replay. Needs RM22, RM31.
 - **RM36 Docs and parity.** `README.md`, `docs/KEYMAP.md` if chords change, app `tests/remote.rs`.
-  Document Linux setup, relay choice/install, full access, update and TTY recovery. Check workspace parity
+  Document Linux setup (remote in three steps), own relays, full access, update and TTY recovery. Check workspace parity
   against the home window, including popup reads, plugin and Settings actions, and no client disk access by host
   path. Done when the two-kernel/headless suite covers the desktop journey and the owner verifies Linux ↔ Mac
   on the qualified route. Needs RM5–RM23, RM29–RM35 and A/B for the owner check.
