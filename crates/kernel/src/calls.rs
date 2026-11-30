@@ -22,7 +22,7 @@ use crate::remote::{self, Connection, Gate, Ticket, Version, within};
 use crate::update::{self, HostAction, HostStatus};
 
 const BUFFER: usize = 4;
-const MAX_FRAME: usize = 32 * 1024 * 1024;
+pub const MAX_FRAME: usize = 32 * 1024 * 1024;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 const ACK_TIMEOUT: Duration = Duration::from_secs(12);
 

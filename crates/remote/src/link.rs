@@ -1,0 +1,364 @@
+use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{Context, Result, ensure};
+use futures::channel::mpsc;
+use futures::{SinkExt, StreamExt};
+use iroh::address_lookup::{AddressLookupBuilder, DnsAddressLookup, PkarrPublisher, PkarrResolver};
+use iroh::endpoint::{Builder, Connection, QuicTransportConfig, RecvStream, SendStream, presets};
+use iroh::unstable_net_report::Probe;
+use iroh::{
+    Endpoint, EndpointAddr, EndpointId, NetReportConfig, RelayMap, RelayMode, RelayUrl, SecretKey,
+    TransportAddr, Watcher,
+};
+use tokio::runtime::Runtime;
+use tokio::sync::{Mutex as AsyncMutex, mpsc as queue, watch};
+use tokio::task::JoinSet;
+use tokio::time::timeout;
+use tokio_util::task::AbortOnDropHandle;
+
+use crate::relay::{Relays, Sync, sync};
+
+const ALPN: &[u8] = b"detached/1";
+const DIAL: Duration = Duration::from_secs(4);
+const BUFFER: usize = 4;
+
+pub struct BytePipe {
+    pub tx: mpsc::Sender<Vec<u8>>,
+    pub rx: mpsc::Receiver<Vec<u8>>,
+}
+
+pub struct Incoming {
+    pub peer: EndpointId,
+    pub pipe: BytePipe,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Path {
+    pub route: TransportAddr,
+    pub latency: Duration,
+}
+
+struct Reactor(Option<Runtime>);
+
+impl Drop for Reactor {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+type Peer = Arc<AsyncMutex<Option<Connection>>>;
+
+struct Inner {
+    endpoint: Endpoint,
+    peers: Mutex<HashMap<EndpointId, Peer>>,
+    relays: RelayMap,
+    configuring: AsyncMutex<()>,
+    max_frame: usize,
+    roster: watch::Sender<Option<Sync>>,
+    http: reqwest::Client,
+    reactor: Reactor,
+}
+
+#[derive(Clone)]
+pub struct Link(Arc<Inner>);
+
+impl Link {
+    pub async fn bind(
+        key: SecretKey,
+        relays: Relays,
+        max_frame: usize,
+    ) -> Result<(Self, queue::Receiver<Incoming>)> {
+        Self::start(Endpoint::builder(presets::Minimal), key, relays, max_frame).await
+    }
+
+    async fn start(
+        builder: Builder,
+        key: SecretKey,
+        relays: Relays,
+        max_frame: usize,
+    ) -> Result<(Self, queue::Receiver<Incoming>)> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("detached-link")
+            .enable_all()
+            .build()?;
+        let reactor = Reactor(Some(runtime));
+        let relays_map = relays.map()?;
+        let mut net_report = NetReportConfig::default();
+        net_report.captive_portal_check = false;
+        let builder = builder
+            .secret_key(key)
+            .alpns(vec![ALPN.to_vec()])
+            .transport_config(
+                QuicTransportConfig::builder()
+                    .max_idle_timeout(Some(Duration::from_secs(10).try_into()?))
+                    .keep_alive_interval(Duration::from_secs(3))
+                    .build(),
+            )
+            .net_report_config(net_report)
+            .relay_mode(RelayMode::Custom(relays_map.clone()));
+        let endpoint =
+            AbortOnDropHandle::new(reactor.0.as_ref().unwrap().spawn(builder.bind())).await??;
+        let (roster, updates) = watch::channel(None);
+        let http = crate::relay::http(endpoint.tls_config().clone())?;
+        let (push, incoming) = queue::channel(16);
+        let link = Self(Arc::new(Inner {
+            endpoint,
+            peers: Mutex::default(),
+            relays: relays_map,
+            configuring: AsyncMutex::new(()),
+            max_frame,
+            roster,
+            http,
+            reactor,
+        }));
+        let link_task = link.clone();
+        let endpoint = link.0.endpoint.clone();
+        let http = link.0.http.clone();
+        link.spawn(async move {
+            link_task.lookup(relays.public)?;
+            Ok(())
+        })
+        .await?;
+        link.runtime().spawn(accept(endpoint.clone(), push, max_frame));
+        link.runtime().spawn(sync(endpoint, http, updates));
+        Ok((link, incoming))
+    }
+
+    pub fn id(&self) -> EndpointId {
+        self.0.endpoint.id()
+    }
+
+    pub fn addr(&self) -> EndpointAddr {
+        let mut addr = self.0.endpoint.addr();
+        addr.addrs.retain(|addr| match addr {
+            TransportAddr::Relay(url) => self.0.relays.contains(url),
+            _ => true,
+        });
+        addr
+    }
+
+    pub async fn set_relays(&self, relays: Relays) -> Result<()> {
+        let next = relays.map()?;
+        let link = self.clone();
+        self.spawn(async move {
+            let _changing = link.0.configuring.lock().await;
+            let endpoint = &link.0.endpoint;
+            if !relays.public {
+                link.lookup(false)?;
+            }
+            for config in next.relays::<Vec<_>>() {
+                if !link.0.relays.contains(&config.url) {
+                    endpoint.insert_relay(config.url.clone(), config).await;
+                }
+            }
+            for old in link.0.relays.urls::<Vec<_>>() {
+                if !next.contains(&old) {
+                    endpoint.remove_relay(&old).await;
+                }
+            }
+            if relays.public {
+                link.lookup(true)?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    fn lookup(&self, public: bool) -> Result<()> {
+        let endpoint = &self.0.endpoint;
+        let lookup = endpoint.address_lookup()?;
+        if !public {
+            lookup.clear();
+        } else if lookup.is_empty() {
+            lookup.add(PkarrPublisher::n0_dns().into_address_lookup(endpoint)?);
+            lookup.add(PkarrResolver::n0_dns().into_address_lookup(endpoint)?);
+            lookup.add(DnsAddressLookup::n0_dns().into_address_lookup(endpoint)?);
+        }
+        Ok(())
+    }
+
+    pub fn relay_latencies(&self) -> BTreeMap<RelayUrl, Option<Duration>> {
+        let mut latencies: BTreeMap<_, _> = self
+            .0
+            .relays
+            .urls::<Vec<_>>()
+            .into_iter()
+            .map(|url| (url, None))
+            .collect();
+        if let Some(report) = self.0.endpoint.net_report().get() {
+            for (probe, url, latency) in report.relay_latency.iter() {
+                if probe == Probe::Https && let Some(value) = latencies.get_mut(url) {
+                    *value = Some(latency);
+                }
+            }
+        }
+        latencies
+    }
+
+    pub fn path(&self, peer: EndpointId) -> Option<Path> {
+        let peer = self.0.peers.lock().unwrap().get(&peer)?.clone();
+        let connection = peer.try_lock().ok()?;
+        let connection = connection.as_ref().filter(|conn| conn.close_reason().is_none())?;
+        let paths = connection.paths();
+        let selected = paths.iter().find(|path| path.is_selected())?;
+        Some(Path {
+            route: selected.remote_addr().clone(),
+            latency: selected.rtt(),
+        })
+    }
+
+    pub async fn open(&self, addr: impl Into<EndpointAddr>) -> Result<BytePipe> {
+        let addr = addr.into();
+        let link = self.clone();
+        self.spawn(async move {
+            timeout(DIAL, async {
+                let peer = link
+                    .0
+                    .peers
+                    .lock()
+                    .unwrap()
+                    .entry(addr.id)
+                    .or_default()
+                    .clone();
+                let mut conn = peer.lock().await;
+                if conn.as_ref().is_none_or(|conn| conn.close_reason().is_some()) {
+                    *conn = Some(link.0.endpoint.connect(addr, ALPN).await?);
+                }
+                let conn = conn.as_ref().unwrap().clone();
+                let (send, recv) = conn.open_bi().await?;
+                Ok(bridge(send, recv, link.0.max_frame))
+            })
+            .await?
+        })
+        .await
+    }
+
+    pub async fn close(&self) {
+        let endpoint = self.0.endpoint.clone();
+        let _ = self
+            .spawn(async move {
+                endpoint.close().await;
+                Ok(())
+            })
+            .await;
+    }
+
+    pub(crate) fn watch_roster(&self, next: Sync) {
+        self.0.roster.send_if_modified(|current| {
+            if current.as_ref() == Some(&next) {
+                return false;
+            }
+            *current = Some(next);
+            true
+        });
+    }
+
+    pub(crate) fn key(&self) -> &SecretKey {
+        self.0.endpoint.secret_key()
+    }
+
+    pub(crate) fn http(&self) -> &reqwest::Client {
+        &self.0.http
+    }
+
+    fn runtime(&self) -> &Runtime {
+        self.0.reactor.0.as_ref().unwrap()
+    }
+
+    pub(crate) async fn spawn<T: Send + 'static>(
+        &self,
+        future: impl Future<Output = Result<T>> + Send + 'static,
+    ) -> Result<T> {
+        AbortOnDropHandle::new(self.runtime().spawn(future)).await?
+    }
+}
+
+async fn accept(endpoint: Endpoint, incoming: queue::Sender<Incoming>, max_frame: usize) {
+    let mut connections = JoinSet::new();
+    loop {
+        tokio::select! {
+            _ = incoming.closed() => break,
+            _ = connections.join_next(), if !connections.is_empty() => {}
+            connecting = endpoint.accept() => {
+                let Some(connecting) = connecting else { break };
+                let incoming = incoming.clone();
+                connections.spawn(async move {
+                    let Ok(Ok(connection)) = timeout(DIAL, connecting).await else { return };
+                    let peer = connection.remote_id();
+                    while let Ok((send, recv)) = connection.accept_bi().await {
+                        let pipe = bridge(send, recv, max_frame);
+                        if incoming.send(Incoming { peer, pipe }).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        }
+    }
+}
+
+fn bridge(mut send: SendStream, mut recv: RecvStream, max_frame: usize) -> BytePipe {
+    let (tx, mut outgoing) = mpsc::channel::<Vec<u8>>(BUFFER);
+    let (incoming, rx) = mpsc::channel(BUFFER);
+    tokio::spawn(async move {
+        let write = async {
+            while let Some(frame) = outgoing.next().await {
+                send.write_all(&frame).await?;
+            }
+            send.finish()?;
+            anyhow::Ok(())
+        };
+        let read = async move {
+            let mut incoming = incoming;
+            while let Some(frame) = read_frame(&mut recv, max_frame).await? {
+                if incoming.send(frame).await.is_err() {
+                    break;
+                }
+            }
+            anyhow::Ok(())
+        };
+        tokio::pin!(read, write);
+        tokio::select! {
+            result = &mut write => {
+                if result.is_ok() {
+                    _ = timeout(DIAL, read).await;
+                }
+            }
+            result = &mut read => {
+                if result.is_ok() {
+                    _ = write.await;
+                }
+            }
+        }
+    });
+    BytePipe { tx, rx }
+}
+
+async fn read_frame(recv: &mut RecvStream, max_frame: usize) -> Result<Option<Vec<u8>>> {
+    let mut header = [0; 4];
+    let Some(count) = recv.read(&mut header).await? else {
+        return Ok(None);
+    };
+    recv.read_exact(&mut header[count..]).await?;
+    let len = u32::from_be_bytes(header) as usize;
+    ensure!(len <= max_frame, "Remote frame is too large");
+    let end = len + header.len();
+    let mut frame = header.to_vec();
+    while frame.len() < end {
+        let chunk = recv
+            .read_chunk(end - frame.len())
+            .await?
+            .context("Incomplete remote frame")?;
+        frame.extend_from_slice(&chunk);
+    }
+    Ok(Some(frame))
+}
+
+#[cfg(test)]
+mod tests;

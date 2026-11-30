@@ -17,6 +17,8 @@ The host authorizes connections and manages paired devices.
 - `devices::local(cx, command)` — runs the same commands on the trusted host path, including recovery with zero clients.
 - `devices::pending_invite(cx, code)` — finds the knock for a live invitation or reports that the invitation has expired or been resolved.
 - `devices::snapshot(cx)` and `devices::observe(cx, changed)` — read and watch the host authority for local settings and relay synchronization.
+- `wait_for_settings(revision, cx)` — waits for authenticated subscriptions to acknowledge a
+  settings revision, bounded by the subscription deadline.
 - `owner::service::set_start_at_login(enabled)` — enables linger and the user unit on Linux, or disables the unit's boot startup. Call it from a blocking job.
 - `Scope::check_host_update(cx)` — checks the host service's version and signed release offer. It returns the captured `HostUpdateTarget` for confirmation.
 - `HostUpdateTarget::confirm(cx, action)` — submits an update to the named version or a service restart. Remote confirmation is bound to the checked host boot.
@@ -84,6 +86,8 @@ The host authorizes connections and manages paired devices.
 
 ## Gotchas
 
+- The [iroh transport](../../remote/src.md) waits for the relays setting to reach connected
+  clients before switching the host's relay configuration. Local pipes do not delay the switch.
 - Each subscription stores one unacknowledged frame and one pending state-change signal.
   Pending invalidations are deduplicated by kind and watched path. Calls have independent pipes for
   ordered rows and final results.
@@ -117,6 +121,7 @@ The host authorizes connections and manages paired devices.
 frames, status removal, boot changes, silent links, version mismatch and a stalled reader.
 Authenticated loopback covers unknown endpoints, a paired endpoint presenting another device's ticket,
 invite replay, expiry, denial, roster broadcasts, durable state and disconnect on revoke or off.
+The settings delivery test checks that a relay change waits for the corresponding revision.
 `crates/kernel/src/remote/devices.rs` covers a failed atomic save and retry, and checks that a knock
 is visible only under its own invitation code. `crates/core/src/owner.rs` checks owner UID
 authorization and tab scoping. `crates/app/tests/cli.rs` pairs and revokes a replacement device

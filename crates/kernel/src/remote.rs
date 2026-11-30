@@ -682,6 +682,7 @@ struct Subscriber {
     peer: Option<String>,
     connection: Connection,
     stop: oneshot::Sender<Access>,
+    settings_revision: Option<u64>,
 }
 
 type Subscribers = Rc<RefCell<HashMap<u64, Subscriber>>>;
@@ -726,6 +727,7 @@ impl Subscription {
                 peer,
                 connection,
                 stop,
+                settings_revision: None,
             },
         );
         (
@@ -736,12 +738,46 @@ impl Subscription {
             lost,
         )
     }
+
+    fn acknowledge_settings(&self, revision: u64, cx: &AsyncApp) {
+        let changed = self
+            .subscribers
+            .borrow_mut()
+            .get_mut(&self.ticket.stream)
+            .is_some_and(|sub| sub.settings_revision.replace(revision) != Some(revision));
+        if changed {
+            cx.update(|cx| _ = cx.global_mut::<Host>());
+        }
+    }
 }
 
 impl Drop for Subscription {
     fn drop(&mut self) {
         self.subscribers.borrow_mut().remove(&self.ticket.stream);
     }
+}
+
+pub fn wait_for_settings(revision: u64, cx: &mut App) -> Task<()> {
+    let (mut notify, mut changed) = mpsc::channel(0);
+    let observation = cx.observe_global::<Host>(move |_| _ = notify.try_send(()));
+    cx.spawn(async move |cx| {
+        let _observation = observation;
+        let _ = within(cx, SILENCE, async {
+            loop {
+                let delivered = cx.update(|cx| {
+                    cx.try_global::<Host>().is_none_or(|host| {
+                        host.subscribers.borrow().values().all(|sub| {
+                            sub.peer.is_none() || sub.settings_revision >= Some(revision)
+                        })
+                    })
+                });
+                if delivered || changed.next().await.is_none() {
+                    return Ok(());
+                }
+            }
+        })
+        .await;
+    })
 }
 
 pub(crate) fn host_connection(
@@ -849,7 +885,7 @@ pub(crate) async fn subscribe(
     };
     let run = async {
         within(cx, DIAL, pipe.send(&welcome)).await?;
-        feed(&mut pipe, &sub.ticket, &mut dirty, &pending, capture, watch, cx).await
+        feed(&mut pipe, &sub, &mut dirty, &pending, capture, watch, cx).await
     };
     let result = match select(lost, Box::pin(run)).await {
         Either::Left((access, _)) => Err(access),
@@ -872,13 +908,16 @@ pub(crate) async fn subscribe(
             Err(closed())
         }
     };
-    cx.update(|_| drop((sub, watch_client)));
+    cx.update(|cx| {
+        drop((sub, watch_client));
+        _ = cx.global_mut::<Host>();
+    });
     result
 }
 
 async fn feed(
     pipe: &mut Pipe,
-    ticket: &Ticket,
+    sub: &Subscription,
     dirty: &mut mpsc::Receiver<()>,
     pending: &RefCell<BTreeSet<On>>,
     capture: impl Fn() -> Result<Snapshot>,
@@ -890,7 +929,7 @@ async fn feed(
     let mut body = Body::Snapshot(last.clone());
     loop {
         let frame = Frame {
-            ticket: ticket.clone(),
+            ticket: sub.ticket.clone(),
             seq,
             body,
             invalidations: std::mem::take(&mut *pending.borrow_mut()),
@@ -906,6 +945,7 @@ async fn feed(
             }
         })
         .await?;
+        sub.acknowledge_settings(last.settings.0, cx);
         seq += 1;
         let pulse_at = cx.background_executor().now() + HEARTBEAT;
         let next = async {
@@ -961,6 +1001,23 @@ mod tests {
     use crate::calls::serve_local;
 
     const REPO: &str = "/host/repo";
+
+    #[gpui::test]
+    fn relay_changes_wait_for_the_settings_acknowledgement(cx: &mut TestAppContext) {
+        let (sub, wait) = cx.update(|cx| {
+            let scope = ScopeId::local("workspace".into());
+            let (sub, _) = Subscription::new(scope, Some("peer".into()), cx);
+            (sub, wait_for_settings(2, cx))
+        });
+        cx.run_until_parked();
+        assert!(!wait.is_ready());
+        let app = cx.update(|cx| cx.to_async());
+        sub.acknowledge_settings(1, &app);
+        cx.run_until_parked();
+        assert!(!wait.is_ready());
+        sub.acknowledge_settings(2, &app);
+        cx.foreground_executor().block_test(wait);
+    }
 
     fn mock(cx: &TestAppContext) -> (Entity<Remote>, mpsc::UnboundedReceiver<Pipe>) {
         let (tx, rx) = mpsc::unbounded();

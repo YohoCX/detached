@@ -1973,6 +1973,7 @@ dependencies = [
  "detached-core",
  "detached-forge-fake",
  "detached-kernel",
+ "detached-remote",
  "embed-resource",
  "futures",
  "gpui-kit",
@@ -2068,8 +2069,21 @@ dependencies = [
 name = "detached-remote"
 version = "0.7.2"
 dependencies = [
+ "anyhow",
+ "detached-server",
+ "futures",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "iroh",
+ "iroh-relay",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
  "tokio",
+ "tokio-rustls",
+ "tokio-util",
 ]
 
 [[package]]

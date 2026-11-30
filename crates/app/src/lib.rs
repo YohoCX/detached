@@ -13,6 +13,7 @@ pub mod notices;
 pub mod owner;
 mod plugins;
 pub mod processes;
+pub mod remote;
 pub mod repos;
 pub mod search;
 mod sessions;

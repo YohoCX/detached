@@ -127,6 +127,7 @@ fn main() {
         kernel::invalidate::watch(cx);
         detached_app::register(cx);
         if !smoke {
+            detached_app::remote::install(cx);
             shell::start_waiting_alerts(cx);
         }
         #[cfg(target_os = "macos")]
