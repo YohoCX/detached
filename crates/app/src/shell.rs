@@ -388,7 +388,7 @@ fn visible_waiting<'a>(
 ) -> impl Iterator<Item = &'a Entry> {
     Waiting::get(cx).entries().filter(move |entry| {
         !matches!(&entry.kind, Kind::Doc { path, .. }
-            if ignored.and_then(|docs| docs.get(&entry.repo)).is_some_and(|paths| paths.contains(path)))
+            if ignored.and_then(|docs| docs.get(&crate::waiting::repo_key(entry))).is_some_and(|paths| paths.contains(path)))
     })
 }
 

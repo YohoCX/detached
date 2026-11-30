@@ -517,6 +517,7 @@ fn waiting_card(i: usize, entry: &Entry, state: &Entity<OverviewState>, cx: &App
                         }
                         buttons
                     }
+                    Kind::Fix { .. } if entry.scope.is_some() => vec![],
                     Kind::Fix { .. } => {
                         let merge = entry.clone();
                         let dismiss = entry.clone();
@@ -541,7 +542,7 @@ fn waiting_card(i: usize, entry: &Entry, state: &Entity<OverviewState>, cx: &App
                         ]
                     }
                     Kind::Doc { path, .. } => {
-                        let (repo, path) = (entry.repo.clone(), path.clone());
+                        let (repo, path) = (waiting::repo_key(entry), path.clone());
                         let update = entry.clone();
                         vec![
                             ui::quiet_button(("needs.ignoreDoc", i), "Ignore", cx)

@@ -93,7 +93,7 @@ impl Live {
         self.session.update(cx, |s, cx| {
             s.worker_scope = scope;
             s.items.push(Item::User(prompt.clone()));
-            s.begin(prompt.into(), cx);
+            s.begin(detached_core::backend::Prompt::from(prompt).into(), cx);
         });
     }
 

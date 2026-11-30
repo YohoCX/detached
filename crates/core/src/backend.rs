@@ -221,7 +221,7 @@ pub trait Session: Send {
 pub type SettingAck = Box<dyn FnOnce(std::result::Result<(), String>) + Send>;
 
 /// A prompt: its text and what goes with it.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Prompt {
     pub text: String,
     pub parts: Vec<Part>,
@@ -248,10 +248,11 @@ impl Prompt {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Part {
     Image {
         mime: String,
+        #[serde(with = "image_bytes")]
         data: Vec<u8>,
     },
     /// A file by its path: with its text when it goes in whole, without when it goes as a link.
@@ -259,6 +260,33 @@ pub enum Part {
         path: PathBuf,
         text: Option<String>,
     },
+}
+
+mod image_bytes {
+    use super::{Engine as _, STANDARD};
+    use serde::{Deserialize, Deserializer, Serializer, de::Error as _};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        STANDARD.decode(String::deserialize(deserializer)?).map_err(D::Error::custom)
+    }
+
+    #[test]
+    fn prompt_images_round_trip_as_base64() {
+        let prompt = super::Prompt {
+            text: "Describe the image".into(),
+            parts: vec![super::Part::Image {
+                mime: "image/png".into(),
+                data: vec![0, 127, 255],
+            }],
+        };
+        let wire = serde_json::to_string(&prompt).unwrap();
+        assert!(wire.contains(r#""data":"AH//""#));
+        assert_eq!(serde_json::from_str::<super::Prompt>(&wire).unwrap(), prompt);
+    }
 }
 
 /// What a prompt part leaves in the transcript: a name and how it went.
@@ -345,7 +373,7 @@ impl Part {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Setting {
     Model(String),
     Effort(String),
@@ -492,7 +520,7 @@ pub struct Config {
     pub values: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Update {
     /// User text, text and a thought come in chunks, each going on with the last item of its kind.
     User(String),
@@ -688,13 +716,13 @@ pub struct ContextPart {
     pub tokens: u64,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct History {
     pub chats: Vec<Past>,
     pub errors: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Past {
     pub id: String,
     pub title: String,

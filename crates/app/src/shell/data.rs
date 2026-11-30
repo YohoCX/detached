@@ -151,6 +151,10 @@ pub(crate) fn answer_questions(
     let Some(session) = session.upgrade() else {
         return false;
     };
+    if session.read(cx).is_mirror() {
+        chat::answer(&session, id.clone(), kernel::calls::AskAnswer::Questions(answers), cx);
+        return false;
+    }
     let result = session.update(cx, |s, cx| s.answer_questions(id, answers, cx));
     report_result(result, None, cx)
 }
@@ -170,6 +174,10 @@ pub(crate) fn answer(entry: &Entry, answer: Answer, cx: &mut App) -> bool {
         return false;
     }
     if answer == Answer::Always && rule.or_else(|| run.ask_rule(id)).is_none() {
+        return false;
+    }
+    if run.is_mirror() {
+        chat::answer(&session, id.clone(), kernel::calls::AskAnswer::Permission(answer), cx);
         return false;
     }
     let save_council =
@@ -219,6 +227,9 @@ pub(crate) fn fix_details<'a>(
     else {
         return None;
     };
+    if entry.scope.is_some() {
+        return None;
+    }
     let rounds = Waiting::get(cx).rounds(&entry.repo, cx)?;
     let record = rounds.records.get(&(task.clone(), round.clone()))?;
     let fix = record.fixes.get(finding)?;
@@ -258,6 +269,9 @@ pub(crate) fn stale_doc<'a>(entry: &Entry, cx: &'a App) -> Option<&'a detached_c
     let Kind::Doc { path, .. } = &entry.kind else {
         return None;
     };
+    if entry.scope.is_some() {
+        return None;
+    }
     Waiting::get(cx)
         .docs(&entry.repo, cx)?
         .all
@@ -277,6 +291,14 @@ pub(crate) fn stale_detail(doc: &detached_core::docs::Doc) -> String {
 }
 
 pub(crate) fn update_stale_doc(entry: &Entry, cx: &mut App) {
+    if let (Some(scope), Kind::Doc { path, .. }) = (&entry.scope, &entry.kind) {
+        let Some(scope) = chat::route(scope, cx) else { return };
+        let Some((_, workset)) = waiting::owner(entry, cx) else { return };
+        chat::open_chat(scope, kernel::calls::OpenChat::UpdateDoc {
+            workset, repo: entry.repo.clone(), path: path.clone(),
+        }, cx);
+        return;
+    }
     let Some(doc) = stale_doc(entry, cx) else {
         return;
     };
@@ -341,11 +363,7 @@ pub(crate) fn workspace_repos(cx: &App) -> Vec<(String, String, String)> {
 
 #[derive(Clone)]
 pub enum TurnTarget {
-    Chat {
-        repo: String,
-        n: u32,
-        chat: Entity<chat::Chat>,
-    },
+    Chat(Entity<chat::Chat>),
     Council {
         repo: String,
         task: String,
@@ -364,7 +382,7 @@ pub enum TurnTarget {
 impl TurnTarget {
     pub fn stop(&self, cx: &mut App) {
         match self {
-            TurnTarget::Chat { chat, .. } => chat.update(cx, |c, cx| c.stop(cx)),
+            TurnTarget::Chat(chat) => chat::stop(chat, cx),
             TurnTarget::Council { session, .. } | TurnTarget::Fix { session, .. } => {
                 session.update(cx, Session::cancel);
             }
@@ -373,7 +391,7 @@ impl TurnTarget {
 
     pub fn open(&self, window: &mut Window, cx: &mut App) {
         match self {
-            TurnTarget::Chat { repo, n, .. } => chat::foreground(repo.clone(), *n, cx),
+            TurnTarget::Chat(chat) => chat::show_chat(chat, cx),
             TurnTarget::Council {
                 repo, task, round, ..
             } => {
@@ -416,7 +434,7 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
     let w = Workspace::get(cx);
     let mut out = Vec::new();
 
-    for (repo, n, chat_entity) in chat::open(cx) {
+    for (repo, _, chat_entity) in chat::open(cx) {
         let c = chat_entity.read(cx);
         let Some(sess_entity) = c.current() else {
             continue;
@@ -437,11 +455,7 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
             detail,
             elapsed,
             meta: format!("{session_label} · {model}"),
-            target: TurnTarget::Chat {
-                repo,
-                n,
-                chat: chat_entity.clone(),
-            },
+            target: TurnTarget::Chat(chat_entity),
         });
     }
 

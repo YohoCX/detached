@@ -3,7 +3,7 @@
 ## Purpose
 
 `Remote` subscribes to the host kernel from a client workspace. It applies repository listings,
-worksets, chats, repository status, settings and running operations to the existing kernel entities.
+worksets, chats, waiting entries, repository status, settings and running operations to the existing kernel entities.
 
 ## Public API
 
@@ -25,7 +25,8 @@ worksets, chats, repository status, settings and running operations to the exist
 2. The client checks both versions, applies the snapshot on the GPUI context, then enables calls.
    Snapshots install the scoped route and preserve existing repo entities for retained paths.
    Chat upserts and removals are keyed by scoped host IDs. Each chat reuses retained session
-   entries by their IDs and keeps the feed order.
+   entries by their IDs and keeps the feed order. Waiting rows resolve their session IDs after
+   chat projection. History revisions invalidate chat history resources in the subscribed scope.
 3. The host batches changes per frame and waits for each state frame's acknowledgment. Dirtiness
    accumulates as one signal. A reader that falls behind receives a fresh snapshot after it acks.
    The same feed sends coalesced resource invalidations even if projected values stay equal.
@@ -47,7 +48,7 @@ worksets, chats, repository status, settings and running operations to the exist
   Pending invalidations are deduplicated by kind and watched path. Calls have independent pipes for
   ordered rows and final results.
 - Chat snapshots carry display data, including full permission requests and queued attachment
-  names. Client sessions are passive and hold no backend handles, timers, watchers or replies.
+  names and prompt receipts. Client sessions are passive and hold no backend handles, timers, watchers or replies.
   Chat snapshots and updates share the call layer's 32 MiB frame limit.
 - Host op IDs belong to a workspace and a boot. Cancellation checks the ticket and the host's
   current operation list. The status bar displays the selected host workspace's progress and sends
@@ -63,3 +64,5 @@ frames, status removal, boot changes, silent links, version mismatch and a stall
 host operation once.
 `crates/kernel/src/session/tests.rs` uses a headless host and `fake_claude` to compare
 scoped chat feeds, including a resumed chain and the full permission payload.
+`crates/kernel/src/session/tests.rs` also sends scoped chat commands from two clients and checks
+the waiting index and prompt receipt after reconnect.

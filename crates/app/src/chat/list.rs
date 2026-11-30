@@ -23,6 +23,7 @@ use crate::ui::tree::chevron;
 use crate::ui::{self, DrawnMenu, Icon, Menu, space, text, theme};
 use crate::util::{age, clip, in_folder, now};
 use kernel::activity::Activity;
+use kernel::calls::{ChatAction, ChatQuery, HistoryEdit, ScopeId};
 use kernel::doc::Doc;
 use kernel::repo::Repo;
 use kernel::resource::Interest;
@@ -137,6 +138,10 @@ fn prefixes(archived: bool) -> (&'static str, &'static str) {
 /// `#here` node, and a folder's node that held repos says nothing of its own chats.
 fn stored(path: &str, archived: bool, cx: &App) -> Option<bool> {
     let (new, old) = prefixes(archived);
+    let scope = Workspace::get(cx).scope().id();
+    if !scope.is_local() {
+        return ui_state::get(&scope.ui_key(new, &[path]), cx);
+    }
     let dir = path.trim_end_matches(['/', '\\']);
     let repos = Workspace::get(cx).repos();
     let held = folders(cx).iter().any(|f| f == path)
@@ -169,10 +174,10 @@ fn names(paths: &[(&str, String)]) -> Vec<String> {
 
 /// The current workspace's folders.
 fn folders(cx: &App) -> Vec<String> {
-    let id = Workspace::get(cx).id();
-    let all = Settings::get(cx).workspaces.iter();
-    let current = all.filter(|w| Some(w.id.as_str()) == id);
-    current.flat_map(|w| w.folders.clone()).collect()
+    let scope = Workspace::get(cx).scope().id();
+    Settings::in_scope(cx, scope).into_iter().flat_map(|s| &s.workspaces)
+        .filter(|w| w.id == scope.workspace)
+        .flat_map(|w| w.folders.clone()).collect()
 }
 
 /// Where a new chat can go: the current repo, then each folder above it in the Repositories tree
@@ -271,6 +276,7 @@ type Place = (String, &'static str);
 pub struct ChatList {
     /// Each place's past conversations by provider: the workspace's repos and folders.
     past: Vec<(Place, Interest<Vec<Past>>)>,
+    scope: Option<ScopeId>,
     filter: Filter,
     query: Entity<InputState>,
     show_archived: bool,
@@ -294,6 +300,7 @@ impl ChatList {
         });
         let mut list = ChatList {
             past: vec![],
+            scope: None,
             filter: Filter::All,
             show_archived: false,
             more: HashSet::new(),
@@ -317,9 +324,44 @@ impl ChatList {
     /// Holds the past conversations of the checkouts in scope.
     fn watch(&mut self, cx: &mut Context<Self>) {
         let w = Workspace::get(cx);
-        if !w.scope().id().is_local() {
+        let scope = w.scope().clone();
+        let changed = self.scope.as_ref() != Some(scope.id());
+        if changed {
+            self.scope = Some(scope.id().clone());
             self.past.clear();
+            self.selected = None;
             self.deleting = None;
+        }
+        if !scope.id().is_local() {
+            let session = w.session_id().to_owned();
+            let mut places: Vec<_> = w.session_repos().iter().map(|r| r.path.clone()).collect();
+            let room = (session != MAIN).then(|| format!("workset:{session}"));
+            if let Some(room) = &room {
+                places.push(room.clone());
+            } else {
+                places.extend(folders(cx));
+            }
+            places.sort();
+            places.dedup();
+            let config = kernel::chat::provider_config_in(scope.id(), cx);
+            let providers: Vec<_> = detached_core::adapters::PROVIDERS.into_iter().filter(|p| config.shows(p)).collect();
+            self.past.retain(|((p, id), _)| places.contains(p) && providers.iter().any(|x| x.id == *id));
+            for place in places {
+                for p in &providers {
+                    let key = (place.clone(), p.id);
+                    if self.past.iter().any(|(k, _)| *k == key) {
+                        continue;
+                    }
+                    let provider = p.id.into();
+                    let query = if room.as_ref() == Some(&place) {
+                        ChatQuery::Workset { provider, workset: session.clone() }
+                    } else {
+                        ChatQuery::Past { provider, repo: place.clone() }
+                    };
+                    let past = kernel::session::scoped_past(scope.clone(), query, format!("chat.past:{}:{place}", p.id), cx);
+                    self.past.push((key, Interest::view(past, cx)));
+                }
+            }
             cx.notify();
             return;
         }
@@ -420,14 +462,12 @@ impl ChatList {
 
     /// The conversation a row stands for, its folder and its provider.
     fn conversation(&self, key: &Key, cx: &App) -> Option<(String, String, &'static Provider)> {
-        if !Workspace::get(cx).scope().id().is_local() {
-            return None;
-        }
         match key {
             Key::Open(repo, n, owner) => {
                 let chat = match owner {
                     Some((ws, workset)) => kernel::chat::find(
-                        &kernel::calls::ScopeId::local(ws.clone()), workset, repo, *n, cx,
+                        &ScopeId { workspace: ws.clone(), ..Workspace::get(cx).scope().id().clone() },
+                        workset, repo, *n, cx,
                     ),
                     None => super::find(repo, *n, cx),
                 }?;
@@ -451,8 +491,17 @@ impl ChatList {
             if self.selected.as_ref() == Some(key) {
                 self.selected = self.next(key, cx);
             }
-            super::end(repo, *n, owner.as_ref(), window, cx);
-            self.refresh(cx);
+            if !Workspace::get(cx).scope().id().is_local() {
+                if let Some(chat) = super::find(repo, *n, cx).or_else(|| {
+                    let (_, session) = owner.as_ref()?;
+                    kernel::chat::find(Workspace::get(cx).scope().id(), session, repo, *n, cx)
+                }) {
+                    super::command(&chat, ChatAction::End, cx);
+                }
+            } else {
+                super::end(repo, *n, owner.as_ref(), window, cx);
+                self.refresh(cx);
+            }
         }
     }
 
@@ -463,6 +512,9 @@ impl ChatList {
         let next = self.next(key, cx);
         let was = self.all(cx).iter().any(|p| p.id == id && p.archived());
         let archived = matches!(key, Key::Open(..)) || !was;
+        if self.edit_host_history(&cwd, &id, provider, Some(archived), cx) {
+            return;
+        }
         self.edit(
             &cwd,
             provider,
@@ -490,6 +542,9 @@ impl ChatList {
             return;
         };
         self.selected = self.next(key, cx);
+        if self.edit_host_history(&cwd, &id, provider, None, cx) {
+            return;
+        }
         self.edit(&cwd, provider, |all| all.retain(|p| p.id != id), cx);
         match key {
             Key::Open(repo, n, owner) => super::end(repo, *n, owner.as_ref(), window, cx),
@@ -500,15 +555,25 @@ impl ChatList {
         self.then(cwd, done, cx);
     }
 
+    fn edit_host_history(
+        &mut self, repo: &str, id: &str, provider: &Provider, archived: Option<bool>, cx: &mut Context<Self>,
+    ) -> bool {
+        let scope = Workspace::get(cx).scope().clone();
+        if scope.id().is_local() {
+            return false;
+        }
+        let done = scope.edit_chat_history(cx, HistoryEdit {
+            provider: provider.id.into(), repo: repo.into(), id: id.into(), archived,
+        });
+        self.then(repo.into(), done, cx);
+        true
+    }
+
     fn open_tabs(cx: &App) -> Vec<super::Tab> {
         let mut tabs = super::tabs(cx);
-        let workspace = Workspace::get(cx).id();
         for (repo, n, chat) in super::registered(cx) {
             let s = chat.read(cx);
-            if s.owner
-                .as_ref()
-                .is_none_or(|(ws, _)| Some(ws.as_str()) != workspace)
-            {
+            if !tabs.iter().any(|t| t.repo == *repo && t.n == n && t.owner == s.owner) {
                 tabs.push(super::Tab {
                     owner: s.owner.clone(),
                     place: super::chat_place(s, cx),
@@ -704,7 +769,13 @@ impl ChatList {
                 let lines = self.lines(cx);
                 let line = lines.iter().find(|l| l.key() == *key);
                 if let Some(open) = line.and_then(|l| l.open(false)) {
-                    let key = format!("{}.{path}", prefixes(*archived).0);
+                    let prefix = prefixes(*archived).0;
+                    let scope = Workspace::get(cx).scope().id();
+                    let key = if scope.is_local() {
+                        format!("{prefix}.{path}")
+                    } else {
+                        scope.ui_key(prefix, &[path])
+                    };
                     ui_state::set(&key, !open, cx);
                 }
             }
@@ -854,7 +925,7 @@ impl ChatList {
                 if self.deleting.as_ref() == Some(&key) {
                     return self.confirm(i, key, title, ground, cx);
                 }
-                let end = Workspace::get(cx).scope().id().is_local().then(|| {
+                let end = Workspace::get(cx).scope().is_connected().then(|| {
                     self.button(("chats.open.end", i), Icon::Close, "End chat", &key, cx)
                 });
                 let ink = match state {
@@ -971,7 +1042,7 @@ impl ChatList {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !Workspace::get(cx).scope().id().is_local() {
+        if !Workspace::get(cx).scope().is_connected() {
             return;
         }
         let this = cx.weak_entity();

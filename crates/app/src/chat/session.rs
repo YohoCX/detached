@@ -1,12 +1,10 @@
 use std::collections::HashMap;
 
 use detached_core::adapters;
-use detached_core::backend::{Model, Prompt};
-use detached_core::chat_settings::Preset;
+use detached_core::backend::Prompt;
 use gpui_kit::{App, Entity, EntityId, Global, Window};
 use kernel::blocking;
 use kernel::chat::{Chat, Returned, State};
-use kernel::session::Session;
 
 #[derive(Default)]
 struct Composer {
@@ -150,46 +148,4 @@ pub(super) fn continue_in_terminal(chat: &Entity<Chat>, window: &Window, cx: &mu
             .ok();
     })
     .detach();
-}
-
-pub(super) fn save_defaults(chat: &Chat, cx: &App) {
-    let p = chat.provider.id;
-    let session = chat.current().map(|s| s.read(cx));
-    let opened = session.filter(|s| s.version.is_some());
-    let choice = |key, fallback: &Option<String>| {
-        match opened {
-            Some(s) => s.option(key).map(String::from),
-            _ => fallback.clone(),
-        }
-        .filter(|v| !v.is_empty())
-    };
-    let mode = session
-        .and_then(Session::configured_mode)
-        .map_or_else(|| chat.mode().to_string(), String::from);
-    let model = choice("model", &chat.model).filter(|m| m != "default");
-    let effort = choice("effort", &chat.effort);
-    let opened = opened.is_some();
-    super::settings::save(cx, move |preset| {
-        let effort = effort.filter(|e| {
-            opened || cached_efforts(preset, p, model.as_deref()).is_none_or(|v| v.contains(e))
-        });
-        preset.provider = p.into();
-        let choices = preset.choices(p);
-        (choices.model, choices.effort, choices.mode) = (model, effort, Some(mode));
-    })
-    .detach();
-}
-
-pub(super) fn cached_efforts<'a>(
-    preset: &'a Preset,
-    provider: &str,
-    model: Option<&str>,
-) -> Option<&'a [String]> {
-    let models = preset.models(provider);
-    let efforts = preset.efforts(provider);
-    if !efforts.is_empty() && models.iter().all(|m| m.efforts.is_empty()) {
-        Some(efforts)
-    } else {
-        Model::find(models, model.unwrap_or("default")).map(|m| m.efforts.as_slice())
-    }
 }

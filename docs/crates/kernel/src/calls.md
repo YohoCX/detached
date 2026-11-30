@@ -48,6 +48,10 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 - `Scope::save_file` and `Scope::edit_file_settings` write through the same scope and return a
   `WriteOutcome`. Remote saves check the editor's base digest against the file on the host.
 - `Scope::sessions_for_mr(cx, number)` — matches the serving workspace's sessions by MR number.
+- `Scope::open_chat`, `chat_action` and `answer_ask` open a host conversation and apply commands
+  using chat, session-entry and ask IDs. `Scope::chat_history`, `chat_archive`,
+  `chat_transcript` and `edit_chat_history` read and change its history.
+- `Scope::chat_attachments` loads attachments selected from the host's files.
 - `Pipe` — bounded send and receive channels of complete byte frames.
 - `Pipe::pair()` — creates two connected ends.
 - `serve(cx, pipe)` — serves one named request or one workspace subscription on the owning kernel.
@@ -75,6 +79,9 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 7. Workset provisioning starts its Activity operation on the serving kernel. It creates the
    manifest and provisions its members within the same request. Confirmed recreation also
    runs through to reopening the session. The serving kernel publishes the resulting listing.
+8. Chat commands run against the host's live chat and session chain. A prompt receipt identifies
+   one submission through reconnect. Restore uses the host's stored plan and checks its preview
+   ID before it reaches the Git lock.
 
 ## Gotchas
 
@@ -103,3 +110,5 @@ opens, renames, archives and recreates a host workset while the host window stay
 Quick Open and branch creation when Git resolves the same path to different repositories.
 `crates/kernel/src/calls/files.rs` covers historical trees, lazy ignored folders, text, images,
 patches, comparisons, checkout selection and remote save conflicts after a lost acknowledgement.
+`crates/kernel/src/session/tests.rs` exercises scoped chat commands over two concurrent
+subscriptions, including permission races and refusal of stale restores.

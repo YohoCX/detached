@@ -31,9 +31,6 @@ impl DocKind for ArchiveDocs {
             title,
         } = doc
         {
-            if !Workspace::get(cx).scope().id().is_local() {
-                return cx.new(|_| gpui_kit::Empty).into();
-            }
             let (repo, id, title) = (repo.clone(), id.clone(), title.clone());
             let provider = crate::chat::provider(provider);
             cx.new(|cx| Transcript::new(repo, provider, id, title, cx))
@@ -128,10 +125,9 @@ impl Archive {
                 }
             }));
         }
-        if self.scope.id().is_local() && !self.scope.id().workspace.is_empty() {
-            let folders = Settings::get(cx)
-                .workspaces
-                .iter()
+        if !self.scope.id().workspace.is_empty() {
+            let folders = Settings::in_scope(cx, self.scope.id()).into_iter()
+                .flat_map(|s| &s.workspaces)
                 .find(|ws| ws.id == self.scope.id().workspace)
                 .into_iter()
                 .flat_map(|ws| ws.folders.iter());
@@ -147,12 +143,15 @@ impl Archive {
                 self.past = PROVIDERS
                     .iter()
                     .map(|provider| {
-                        let past = kernel::session::archive_past(
-                            provider,
-                            self.scope.id().workspace.clone(),
-                            folders.clone(),
-                            cx,
-                        );
+                        let past = if self.scope.id().is_local() {
+                            kernel::session::archive_past(provider, self.scope.id().workspace.clone(), folders.clone(), cx)
+                        } else {
+                            let folders = folders.clone();
+                            kernel::resource::named_for_view(cx, self.scope.clone(), format!("chat.archive:{}:{folders:?}", provider.id),
+                                kernel::session::history_policy(), vec![kernel::resource::On::ChatHistory], move |scope, cx| {
+                                    scope.chat_archive(cx, provider.id.into(), folders.clone())
+                                })
+                        };
                         (provider.id, Interest::view(past, cx))
                     })
                     .collect();
@@ -168,20 +167,27 @@ impl Archive {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.scope.id().is_local() || self.clearing || chats.is_empty() {
+        if !self.scope.is_connected() || self.clearing || chats.is_empty() {
             return;
         }
         self.clearing = true;
         self.confirm_clear = false;
+        let scope = self.scope.clone();
         cx.spawn_in(window, async move |this, cx| {
             for (provider, repo, id) in chats {
                 let task = this.update(cx, |_, cx| {
-                    kernel::session::delete(Spec::new(provider, &repo, Kind::Chat), id.clone(), cx)
+                    if scope.id().is_local() {
+                        kernel::session::delete(Spec::new(provider, &repo, Kind::Chat), id.clone(), cx)
+                    } else {
+                        scope.edit_chat_history(cx, kernel::calls::HistoryEdit {
+                            provider: provider.id.into(), repo: repo.clone(), id: id.clone(), archived: None,
+                        })
+                    }
                 });
                 let Ok(task) = task else { break };
                 let result = task.await;
                 _ = this.update_in(cx, |_, window, cx| match result {
-                    Ok(()) => {
+                    Ok(()) if scope.id().is_local() && Workspace::get(cx).scope().id() == scope.id() => {
                         crate::chat::forget(&id, cx);
                         dock::close_docs(
                             |doc| {
@@ -192,6 +198,7 @@ impl Archive {
                             cx,
                         );
                     }
+                    Ok(()) => {}
                     Err(e) => {
                         Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx))
                     }
@@ -543,7 +550,13 @@ impl Transcript {
         title: String,
         cx: &mut Context<Self>,
     ) -> Self {
-        let read = kernel::session::transcript(provider, repo, id, messages, cx);
+        let scope = Workspace::get(cx).scope().clone();
+        let read = if scope.id().is_local() {
+            kernel::session::transcript(provider, repo, id, messages, cx)
+        } else {
+            let read = scope.chat_transcript(cx, provider.id.into(), repo, id);
+            cx.spawn(async move |_, _| read.await.map(messages))
+        };
         cx.spawn(async move |this, cx| {
             let result = read.await.map_err(|e| e.to_string());
             _ = this.update(cx, |view, cx| {

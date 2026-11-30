@@ -24,7 +24,7 @@ use kernel::inbox::{DETACHED, Messages, Watch};
 use kernel::proc::{self as procs, State as ProcState};
 use kernel::repo::Repo;
 use kernel::resource::Interest;
-use kernel::session::{Back, Item, Session, State as RunState};
+use kernel::session::{Back, Item, RestoreAction, State as RunState};
 use kernel::workspace::Workspace;
 
 use super::activity::MonitoredRepo;
@@ -36,6 +36,8 @@ use crate::{actions, chat, council, dock, forge, processes, util};
 
 pub(super) struct TurnSnapshot {
     pub at: (usize, usize),
+    pub entry: String,
+    pub change: String,
     pub repo: String,
     pub repo_name: String,
     pub start: String,
@@ -142,6 +144,7 @@ pub(super) fn session_turns(cx: &App) -> Vec<SessionTurn> {
                     }
                 }
                 Item::Changes {
+                    id,
                     repo: snap_repo,
                     start,
                     end,
@@ -151,6 +154,8 @@ pub(super) fn session_turns(cx: &App) -> Vec<SessionTurn> {
                     if let Some(t) = cur.as_mut() {
                         t.snapshots.push(TurnSnapshot {
                             at,
+                            entry: c.sessions[at.0].read(cx).entry_id().to_owned(),
+                            change: id.clone(),
                             repo: snap_repo.clone(),
                             repo_name: w.name_of(snap_repo).to_string(),
                             start: start.clone(),
@@ -601,17 +606,21 @@ fn snapshot_bar(
             }
         }));
 
-    let chat_plan = turn.chat.clone();
-    let at = snap.at;
+    let online = chat::connected(turn.chat.read(cx), cx);
+    let restore = |action: RestoreAction| {
+        let (chat, entry, change) = (turn.chat.clone(), snap.entry.clone(), snap.change.clone());
+        move |_: &gpui_kit::ClickEvent, _: &mut gpui_kit::Window, cx: &mut App| {
+            chat::command(&chat, kernel::calls::ChatAction::Restore {
+                entry: entry.clone(), change: change.clone(), action: action.clone(),
+            }, cx);
+        }
+    };
     let restore_action = |label: &'static str| {
-        let chat_plan = chat_plan.clone();
-        (!turn.busy).then(|| {
+        (!turn.busy && online).then(|| {
             ui::quiet_button(("room.turn.restore", key), label, cx)
                 .test_support()
                 .h(room::CHIP)
-                .on_click(move |_, _, cx| {
-                    chat_plan.update(cx, |c, cx| c.back(at, Session::plan_back, cx));
-                })
+                .on_click(restore(RestoreAction::Plan))
                 .into_any_element()
         })
     };
@@ -631,7 +640,7 @@ fn snapshot_bar(
                     .into_any_element(),
             ),
         ),
-        Back::Planned(plan) => {
+        Back::Planned { id, plan } => {
             let todo: Vec<&str> = plan
                 .changes
                 .iter()
@@ -656,9 +665,7 @@ fn snapshot_bar(
                     Some(format!("{}: {why}", c.path))
                 })
                 .collect();
-            let chat_cancel = turn.chat.clone();
-            let chat_confirm = turn.chat.clone();
-            let confirm = (!todo.is_empty() && !turn.busy).then(|| {
+            let confirm = (!todo.is_empty() && !turn.busy && online).then(|| {
                 let label = if todo.len() == 1 {
                     "Restore 1 file".to_string()
                 } else {
@@ -667,16 +674,12 @@ fn snapshot_bar(
                 ui::primary_button(("room.turn.confirm", key), label, cx)
                     .test_support()
                     .h(room::CHIP)
-                    .on_click(move |_, _, cx| {
-                        chat_confirm.update(cx, |c, cx| c.back(at, Session::confirm_back, cx));
-                    })
+                    .on_click(restore(RestoreAction::Confirm(id.clone())))
             });
             let cancel = ui::quiet_button(("room.turn.cancel", key), "Cancel", cx)
                 .test_support()
                 .h(room::CHIP)
-                .on_click(move |_, _, cx| {
-                    chat_cancel.update(cx, |c, cx| c.back(at, Session::cancel_back, cx));
-                });
+                .on_click(restore(RestoreAction::Cancel(id.clone())));
             let preview = ui::card_inset(div(), cx)
                 .id(("room.turn.plan", key))
                 .test_support()

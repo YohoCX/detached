@@ -310,7 +310,7 @@ impl AskSheet {
             }
             WaitingKind::Fix { .. } => data::act_on_fix(entry, false, cx),
             WaitingKind::Doc { path, .. } => {
-                let (repo, path) = (entry.repo.clone(), path.clone());
+                let (repo, path) = (waiting::repo_key(entry), path.clone());
                 if self.native {
                     if let Some(main) = shell::main_window(cx) {
                         main.update(cx, |_, w, cx| shell::ignore_stale_doc(repo, path, w, cx))
@@ -608,6 +608,12 @@ impl Render for AskSheet {
                 }
             }
         }
+        let online = entry.scope.as_ref().is_none_or(|id| {
+            chat::route(id, cx).is_some_and(|scope| scope.is_connected())
+        });
+        can_submit &= online;
+        always &= online;
+        let fix_available = entry.scope.is_none() || !matches!(entry.kind, WaitingKind::Fix { .. });
         let main_block = ui::card(div(), cx)
             .flex()
             .flex_col()
@@ -633,7 +639,7 @@ impl Render for AskSheet {
             .flex()
             .items_center()
             .gap(space::SM)
-            .when(!self.native, |d| {
+            .when(!self.native && fix_available, |d| {
                 let label = if matches!(&entry.kind, WaitingKind::Fix { .. }) {
                     "Diff"
                 } else {
@@ -649,14 +655,16 @@ impl Render for AskSheet {
                         }),
                 )
             })
-            .child(
+            .when(fix_available, |d| d.child(
                 ui::quiet_button("ask.sheet.deny", secondary, cx)
                     .test_support()
                     .h(segment::HEIGHT)
                     .gap(space::XS)
-                    .on_click(cx.listener(move |this, _, w, cx| this.act_deny(&deny, w, cx)))
+                    .when(online || matches!(entry.kind, WaitingKind::Doc { .. }), |b| {
+                        b.on_click(cx.listener(move |this, _, w, cx| this.act_deny(&deny, w, cx)))
+                    })
                     .when(!self.native, |b| b.child(ui::kbd("D", cx))),
-            )
+            ))
             .when(always, |d| {
                 d.child(
                     ui::button("ask.sheet.always", "Always", cx)
@@ -669,7 +677,7 @@ impl Render for AskSheet {
                         .when(!self.native, |b| b.child(ui::kbd("W", cx))),
                 )
             })
-            .child(
+            .when(fix_available, |d| d.child(
                 ui::primary_button("ask.sheet.allow", primary, cx)
                     .test_support()
                     .h(segment::HEIGHT)
@@ -680,7 +688,7 @@ impl Render for AskSheet {
                     })
                     .when(!can_submit, |b| b.opacity(0.5).cursor_default())
                     .when(!self.native, |b| b.child(kbd_on_primary("A", cx))),
-            );
+            ));
 
         let meta_grid = div()
             .grid()

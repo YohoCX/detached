@@ -21,12 +21,14 @@ use crate::doc::{DiffDoc, Location};
 use crate::remote::{self, Connection, Gate, Ticket, Version, within};
 use crate::workspace::Workspace;
 
+mod chat;
 mod files;
 mod git;
 mod history;
 mod repos;
 mod worksets;
 
+pub use chat::{AskAnswer, Attachment, ChatAction, ChatQuery, ChatRef, HistoryEdit, IMAGE_MAX, OpenChat};
 pub use detached_core::git::diff::TextWrite;
 pub use detached_core::types::Folders;
 pub use files::{FileData, FileRead, FileSettingsEdit, FileSource, OpenedFile};
@@ -109,6 +111,11 @@ pub enum Call {
     WorksetQuery(WorksetQuery),
     EditSession(EditSession),
     RunWorkset { tag: String, run: RunWorkset },
+    ChatQuery(ChatQuery),
+    OpenChat(OpenChat),
+    ChatAction { chat: String, action: ChatAction },
+    AnswerAsk { entry: String, id: String, answer: AskAnswer },
+    EditChatHistory(HistoryEdit),
     CancelOp { op: u64 },
     #[cfg(test)]
     TestWrite,
@@ -143,7 +150,8 @@ impl Call {
             | Self::Folders { .. }
             | Self::Branches { .. }
             | Self::WorktreeRecipe { .. }
-            | Self::WorksetQuery(_) => false,
+            | Self::WorksetQuery(_)
+            | Self::ChatQuery(_) => false,
             Self::SaveFile { .. }
             | Self::EditFileSettings(_)
             | Self::EditWorkspace(_)
@@ -152,6 +160,10 @@ impl Call {
             | Self::EditWorktree { .. }
             | Self::EditSession(_)
             | Self::RunWorkset { .. }
+            | Self::OpenChat(_)
+            | Self::ChatAction { .. }
+            | Self::AnswerAsk { .. }
+            | Self::EditChatHistory(_)
             | Self::CancelOp { .. } => true,
             #[cfg(test)]
             Self::TestWrite => true,
@@ -467,9 +479,13 @@ impl Scope {
             };
             let id = request_id();
             let request = scope.request(id, call, false, Some(&connection));
+            let frame = match encode(&request) {
+                Ok(frame) => frame,
+                Err(error) => return WriteOutcome::Refused(error),
+            };
             let run = async {
                 let first = within(cx, ACK_TIMEOUT, async {
-                    pipe.send(&request).await?;
+                    pipe.tx.send(frame).await.map_err(|_| closed())?;
                     response(id, pipe.recv().await?)
                 })
                 .await?;
@@ -601,6 +617,11 @@ enum Reply {
     Synced(Option<PullResult>),
     WorktreeEdited(String),
     Workset(WorksetReply),
+    ChatOpened(ChatRef),
+    ChatHistory(Vec<detached_core::backend::Past>),
+    ChatArchive(detached_core::backend::History),
+    ChatTranscript(Vec<detached_core::backend::Update>),
+    ChatAttachments(Vec<std::result::Result<Attachment, String>>),
     Accepted,
     Written,
     Cancelled,
@@ -776,6 +797,10 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
         Call::EditWorktree { repo, edit } => git::edit_worktree(repo, edit, scope, cx),
         Call::EditSession(edit) => worksets::edit(edit, scope, cx),
         Call::RunWorkset { tag, run } => worksets::run(run, tag, scope, cx),
+        Call::OpenChat(open) => chat::open(open, scope, cx),
+        Call::ChatAction { chat, action } => chat::action(chat, action, scope, cx),
+        Call::AnswerAsk { entry, id, answer } => chat::answer(entry, id, answer, scope, cx),
+        Call::EditChatHistory(edit) => chat::history_edit(edit, scope, cx),
         Call::CancelOp { op } => {
             if Activity::global(cx)
                 .read(cx)
@@ -886,6 +911,7 @@ fn dispatch(
                 Call::Branches { repo } => api::list_branches(&core, &repo).map(Reply::Branches),
                 Call::WorktreeRecipe { repo } => git::worktree_recipe(&core, &repo),
                 Call::WorksetQuery(query) => worksets::query(&core, &workspace, query),
+                Call::ChatQuery(query) => chat::query(&core, &workspace, query),
                 _ => unreachable!("a query call was checked before dispatch"),
             }
         };

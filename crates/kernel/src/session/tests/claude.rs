@@ -676,7 +676,7 @@ fn prompts_given_during_a_turn_queue_and_go_one_turn_each_in_order(cx: &mut Test
     let s = running_with_two_queued(&f, "wait go;say one", cx);
     s.read_with(cx, |s, _| {
         assert_eq!(s.state, State::Running);
-        assert_eq!(s.queue, ["say two", "say three"].map(Prompt::from));
+        assert_eq!(s.queued_text(), ["say two", "say three"]);
     });
     std::fs::write(f.dir.path().join("claude-config/go"), "").unwrap();
     wait_until(cx, |cx| {
@@ -769,7 +769,7 @@ fn a_session_ended_by_trust_hands_its_queue_to_the_next_one_in_order(cx: &mut Te
     wait_until(cx, |cx| matches!(s.read(cx).state, State::Ended(_)));
     s.read_with(cx, |s, _| {
         assert_eq!(s.unsent.as_deref(), Some("say two"));
-        assert_eq!(s.queue, [Prompt::from("say three")]);
+        assert_eq!(s.queued_text(), ["say three"]);
         assert!(s.returned.is_none());
     });
 }
@@ -803,7 +803,7 @@ fn a_queued_prompt_taken_out_leaves_the_rest(cx: &mut TestAppContext) {
     let s = running_with_two_queued(&f, "wait never", cx);
     s.update(cx, |s, cx| {
         assert_eq!(s.unqueue(0, cx), Some("say two".into()));
-        assert_eq!(s.queue, [Prompt::from("say three")]);
+        assert_eq!(s.queued_text(), ["say three"]);
         s.cancel(cx);
     });
 }

@@ -17,7 +17,8 @@ The Needs you sheet and HUD, Overview, the session switcher, and the macOS Dock 
 
 - `Waiting::global(cx)` returns the entity to observe. `Waiting::get(cx)` borrows its current data.
 - `Waiting::entries()` lists `Entry` values, with a checkout path and an `Ask`, `Fix` or `Doc` kind.
-- `Waiting::ask(id)` resolves a pending ask by its host-generated id.
+- `Waiting::ask(id)` resolves a pending ask by its host-generated ID.
+  `Waiting::ask_in(scope, id)` looks up an ask in a particular machine and workspace.
 - `Waiting::has_ask(entity_id)` gives the waiting flag for an agent session, for chat summaries and R1.
 - `Waiting::places(repo)` lists the workspace and session pairs that can open a checkout.
 - `Waiting::docs(repo, cx)` and `Waiting::rounds(repo, cx)` read the loaded checkout details.
@@ -29,7 +30,8 @@ The Needs you sheet and HUD, Overview, the session switcher, and the macOS Dock 
 
 1. The session indexes an ask when it keeps the reply. The first accepted answer, Stop, turn end,
    session end or release removes it. The index exposes the id used by `Session::answer` and
-   `Session::answer_questions`.
+   `Session::answer_questions`. Remote answers look up the host's current entry and verify the
+   workspace and session-entry ID before consuming its reply.
 2. The workspace rescan lists main checkouts and usable worktrees of visible sessions across
    workspaces. The index holds their docs and Council rounds resources even with no window.
 3. A docs reload contributes each path whose covered files have newer commits. A Council reload
@@ -50,10 +52,14 @@ The Needs you sheet and HUD, Overview, the session switcher, and the macOS Dock 
 7. The macOS Dock badge totals waiting items and unseen chat completions. A finished chat is seen
    when its tab is visible in the active main window. Overview lists working and done chats across
    workspaces, with their last message and a link back to the tab.
+8. Each host subscription projects waiting rows by workspace and entry ID. An ask uses its
+   mirrored chat's session when available. A standalone ask projects the passive session needed
+   to draw its card. Resolving a row after reconnect uses the current host snapshot.
 
 ## Gotchas
 
 - An ask holds a weak reference to its session. Its full input and questions live in the feed.
+  Remote rows carry their scope and worksets for navigation and routing.
 - Docs staleness is based on commits. Ignore hides a stale doc in the window's shell views and
   desktop alerts. The global index tracks it until the doc is current. Advisory suggestions stay
   in the feed.
@@ -64,7 +70,8 @@ The Needs you sheet and HUD, Overview, the session switcher, and the macOS Dock 
 ## Tests
 
 - `crates/kernel/src/session/tests.rs` covers concurrent asks, rejected stale answers and removal
-  on answer, cancel and release. `crates/kernel/src/council/tests/fixes.rs` covers Fix readiness
+  on answer, cancel and release. Its loopback case reconnects two clients to the same waiting
+  turn and verifies that one answer wins. `crates/kernel/src/council/tests/fixes.rs` covers Fix readiness
   and removal on discard.
 - `crates/app/tests/sessions.rs` covers Overview, the switcher and Cmd+J across sessions.
   `crates/app/tests/docs.rs` covers cross-workspace stale doc navigation and clearing after a

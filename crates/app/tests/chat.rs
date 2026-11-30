@@ -111,11 +111,32 @@ fn a_host_chat_shows_the_full_permission_card_and_opens_host_files(cx: &mut Test
         label(app, ("chat.ask.always", i)).as_deref(),
         Some("Always allows this exact command in this session.")
     );
-    assert!(app.find(("chat.allow", i)).is_none());
-    assert!(app.find("chat.composer").is_none());
+    assert!(app.find(("chat.allow", i)).is_some());
+    assert!(app.find("chat.composer").is_some());
     app.press("secondary-w");
     wait_until(app, |app| app.find("doc.chat").is_none());
     host.read(|cx| assert_eq!(chat.read(cx).state(cx), model::State::Waiting));
+    show_chat(app);
+    wait_for_item(app, "waiting");
+    let i = index_of(app, "waiting");
+    app.click(("chat.allow", i));
+    wait_until(app, |app| mirrored_state(app, model::State::Done));
+    drop(remote);
+    app.click("chat.composer");
+    app.input("say from the remote composer");
+    app.press("enter");
+    assert_eq!(composer(app).value(), Some("say from the remote composer"));
+    let remote = host.read(|server| {
+        app.update(|_, cx| Remote::loopback("Home".into(), scope.workspace.clone(), server, cx))
+    });
+    wait_until(app, |app| {
+        app.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+    assert_eq!(composer(app).value(), Some("say from the remote composer"));
+    app.press("enter");
+    wait_for_item(app, "from the remote composer");
+    wait_until(app, |app| mirrored_state(app, model::State::Done));
+    wait_until(app, |app| composer(app).value().is_none_or(str::is_empty));
     host.update(|cx| model::close(&chat, cx));
 }
 

@@ -108,13 +108,20 @@ pub enum Back {
     Idle,
     Working,
     /// For the user to confirm.
-    Planned(Restore),
+    Planned { id: String, plan: Restore },
     /// Restored; going back from `undo` to `after` undoes it.
     Done {
         undo: String,
         after: String,
     },
     Failed(String),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub enum RestoreAction {
+    Plan,
+    Confirm(String),
+    Cancel(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -136,6 +143,7 @@ pub enum Item {
     },
     /// What a turn changed in one repo's worktree, between two snapshots.
     Changes {
+        id: String,
         repo: String,
         start: String,
         end: String,
@@ -183,6 +191,24 @@ struct ActiveTurn {
     scope: Option<run_record::Scope>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum PromptState {
+    Queued,
+    Sent,
+    Returned,
+}
+
+pub struct Submission {
+    pub prompt: Prompt,
+    pub(crate) receipt: Option<String>,
+}
+
+impl From<Prompt> for Submission {
+    fn from(prompt: Prompt) -> Self {
+        Self { prompt, receipt: None }
+    }
+}
+
 pub struct Session {
     entry_id: String,
     mirrored_queue: Vec<(String, Vec<Chip>)>,
@@ -226,7 +252,8 @@ pub struct Session {
     /// Items before this came before the session started: on a resume, its history.
     pub history: usize,
     /// Prompts given while the session starts or a turn runs, one turn each once it has ended well.
-    pub queue: VecDeque<Prompt>,
+    pub queue: VecDeque<Submission>,
+    prompt_states: BTreeMap<String, PromptState>,
     /// The attachments of `unsent` or `returned`, which come back with their text.
     pub kept: Vec<Part>,
     /// A prompt to send in the next session, with `queue` behind it.
@@ -317,6 +344,16 @@ pub(crate) fn init(cx: &mut App) {
         }
     })
     .detach();
+}
+
+#[derive(Default)]
+pub(crate) struct HistoryRevision(pub(crate) u64);
+
+impl Global for HistoryRevision {}
+
+pub(crate) fn history_changed(cx: &mut App) {
+    cx.default_global::<HistoryRevision>().0 += 1;
+    resource::input(cx, resource::Input::On(resource::On::ChatHistory));
 }
 
 /// The sessions alive.
@@ -586,8 +623,8 @@ fn deliver(cx: &mut App, me: &WeakEntity<Session>, id: Option<String>, e: Event)
         };
     }
     me.update(cx, |s, cx| s.on(e, cx)).ok();
-    if open == Some(true) && me.upgrade().is_some_and(|s| s.read(cx).spec.session_chat) {
-        resource::input(cx, resource::Input::On(resource::On::ChatHistory));
+    if open == Some(true) {
+        history_changed(cx);
     }
     if open == Some(false) {
         wake(cx);
@@ -625,7 +662,7 @@ pub fn reserve_terminal(id: &str, cx: &mut App) -> Option<oneshot::Receiver<()>>
 
 pub fn release_terminal(id: &str, cx: &mut App) {
     cx.global_mut::<Sessions>().terminal.remove(id);
-    resource::input(cx, resource::Input::On(resource::On::ChatHistory));
+    history_changed(cx);
     wake(cx);
 }
 
@@ -745,6 +782,14 @@ impl Session {
         &self.entry_id
     }
 
+    pub fn workspace(&self) -> &ScopeId {
+        &self.workspace
+    }
+
+    pub fn prompt_state(&self, receipt: &str) -> Option<PromptState> {
+        self.prompt_states.get(receipt).copied()
+    }
+
     pub fn is_mirror(&self) -> bool {
         !self.workspace.is_local()
     }
@@ -766,7 +811,7 @@ impl Session {
                 .map(|(text, _)| text.as_str())
                 .collect()
         } else {
-            self.queue.iter().map(|p| p.text.as_str()).collect()
+            self.queue.iter().map(|p| p.prompt.text.as_str()).collect()
         }
     }
 
@@ -776,7 +821,7 @@ impl Session {
         } else {
             self.queue
                 .iter()
-                .map(|p| (p.text.clone(), p.chips()))
+                .map(|p| (p.prompt.text.clone(), p.prompt.chips()))
                 .collect()
         }
     }
@@ -939,6 +984,7 @@ impl Session {
             lacks: vec![],
             history: 0,
             queue: VecDeque::new(),
+            prompt_states: BTreeMap::new(),
             kept: vec![],
             images: false,
             unsent: None,
@@ -1161,7 +1207,7 @@ impl Session {
             let _ = self.set(setting);
         }
         if let Some(p) = self.queue.pop_front() {
-            self.prompt_parts(p, cx);
+            self.submit(p, cx);
         }
         if self
             .id
@@ -1254,16 +1300,25 @@ impl Session {
 
     /// `prompt` with attachments.
     pub fn prompt_parts(&mut self, prompt: Prompt, cx: &mut Context<Self>) {
+        self.submit(prompt.into(), cx);
+    }
+
+    pub(crate) fn submit(&mut self, submission: Submission, cx: &mut Context<Self>) {
         if self.is_mirror() || self.worker.is_some() {
             return;
         }
+        if let Some(id) = &submission.receipt {
+            self.prompt_states.insert(id.clone(), PromptState::Queued);
+        }
         if matches!(self.state, State::Starting | State::Running) {
-            self.queue.push_back(prompt);
+            self.queue.push_back(submission);
             return cx.notify();
         }
         if self.open.is_none() || self.state != State::Idle {
-            return;
+            let _ = self.return_prompt(submission);
+            return cx.notify();
         }
+        let prompt = &submission.prompt;
         if let Some(id) = &self.id {
             inbox::user_turn(cx, id);
         }
@@ -1273,7 +1328,7 @@ impl Session {
         if !prompt.parts.is_empty() {
             self.items.push(Item::Attached(prompt.chips()));
         }
-        self.begin(prompt, cx);
+        self.begin(submission, cx);
     }
 
     pub fn is_worker(&self) -> bool {
@@ -1348,7 +1403,7 @@ impl Session {
             }
             Some(Ok(())) if !self.cancelled && self.option("mode") == Some(Mode::Ask.as_str()) => {
                 self.items.push(Item::Woken);
-                self.begin(inbox::WAKE.into(), cx);
+                self.begin(Prompt::from(inbox::WAKE).into(), cx);
             }
             Some(result) => {
                 if let Err(why) = result {
@@ -1377,7 +1432,7 @@ impl Session {
         }
     }
 
-    fn begin(&mut self, prompt: Prompt, cx: &mut Context<Self>) {
+    fn begin(&mut self, prompt: Submission, cx: &mut Context<Self>) {
         (self.state, self.cancelled, self.done) = (State::Running, false, false);
         self.hibernation = None;
         let core = crate::core(cx).clone();
@@ -1409,7 +1464,7 @@ impl Session {
     fn send(
         &mut self,
         ready: Option<Vec<(Result<String>, String)>>,
-        prompt: Prompt,
+        submission: Submission,
         cx: &mut Context<Self>,
     ) {
         let end = match (ready, self.ending.take()) {
@@ -1419,11 +1474,13 @@ impl Session {
             (Some(_), None) if self.woken && self.cancelled => {
                 return self.wake_cancelled(cx);
             }
-            (Some(trees), None) => return self.prompted(trees, prompt, cx),
+            (Some(trees), None) => return self.prompted(trees, submission, cx),
         };
         if !self.woken && self.worker.is_none() {
-            self.retract(&prompt);
-            (self.unsent, self.kept) = (Some(prompt.text), prompt.parts);
+            self.retract(&submission.prompt);
+            if let Some(prompt) = self.return_prompt(submission) {
+                (self.unsent, self.kept) = (Some(prompt.text), prompt.parts);
+            }
         }
         self.close(end.unwrap_or(End::Closed), cx);
     }
@@ -1456,24 +1513,29 @@ impl Session {
     fn prompted(
         &mut self,
         trees: Vec<(Result<String>, String)>,
-        prompt: Prompt,
+        submission: Submission,
         cx: &mut Context<Self>,
     ) {
+        let prompt = &submission.prompt;
         let Some(o) = self.open.as_ref().filter(|_| self.state == State::Running) else {
-            return;
+            let _ = self.return_prompt(submission);
+            return cx.notify();
         };
         let began = cx.background_executor().now();
         let scope = self.worker_scope.take();
         let sent = if self.woken {
-            o.prompt_in_mode(&prompt, Mode::Ask)
+            o.prompt_in_mode(prompt, Mode::Ask)
         } else {
-            o.prompt(&prompt)
+            o.prompt(prompt)
         };
         if sent.is_ok() && self.cancelled {
             o.cancel();
         }
         match sent {
             Ok(()) => {
+                if let Some(id) = submission.receipt {
+                    self.prompt_states.insert(id, PromptState::Sent);
+                }
                 let mut starts = vec![];
                 for (tree, repo) in trees {
                     match tree {
@@ -1497,8 +1559,8 @@ impl Session {
             Err(e) => {
                 self.state = State::Idle;
                 if !self.woken {
-                    self.retract(&prompt);
-                    self.queue.push_front(prompt);
+                    self.retract(prompt);
+                    self.queue.push_front(submission);
                 }
                 self.return_queue();
                 self.fail(format!("The prompt did not reach the agent: {e}"));
@@ -1509,32 +1571,33 @@ impl Session {
         cx.notify();
     }
 
-    /// Takes the queued prompts out: their texts joined by blank lines, their parts together.
-    fn take_queue(&mut self) -> Option<(String, Vec<Part>)> {
-        if self.queue.is_empty() {
-            return None;
+    fn return_prompt(&mut self, submission: Submission) -> Option<Prompt> {
+        match submission.receipt {
+            Some(id) => {
+                self.prompt_states.insert(id, PromptState::Returned);
+                None
+            }
+            None => Some(submission.prompt),
         }
-        let all = std::mem::take(&mut self.queue);
-        let text = all.iter().map(|p| p.text.as_str()).collect::<Vec<_>>();
-        Some((
-            text.join("\n\n"),
-            all.into_iter().flat_map(|p| p.parts).collect(),
-        ))
     }
 
-    /// Drops queued prompt `i` out of the queue and hands it back.
     pub fn unqueue(&mut self, i: usize, cx: &mut Context<Self>) -> Option<Prompt> {
         if self.is_mirror() {
             return None;
         }
-        let p = self.queue.remove(i);
+        let p = self.queue.remove(i)?;
         cx.notify();
-        p
+        self.return_prompt(p)
     }
 
     fn return_queue(&mut self) {
-        if let Some((text, parts)) = self.take_queue() {
-            (self.returned, self.kept) = (Some(text), parts);
+        let all: Vec<_> = std::mem::take(&mut self.queue)
+            .into_iter()
+            .filter_map(|p| self.return_prompt(p))
+            .collect();
+        if !all.is_empty() {
+            self.returned = Some(all.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n\n"));
+            self.kept = all.into_iter().flat_map(|p| p.parts).collect();
         }
     }
 
@@ -1667,6 +1730,11 @@ impl Session {
         if questions.is_empty() {
             return Err(Error::Other("This ask has no questions.".into()));
         }
+        if questions.iter().any(|q| {
+            answers.get(&q.question).is_none_or(|a| a.trim().is_empty())
+        }) || answers.keys().any(|key| !questions.iter().any(|q| &q.question == key)) {
+            return Err(Error::Other("Answer each of the ask's questions.".into()));
+        }
         let Some((reply, _)) = self.replies.remove(id) else {
             return Err(Error::Other("The ask is no longer waiting.".into()));
         };
@@ -1784,11 +1852,22 @@ impl Session {
         }
         match end {
             End::Closed | End::Trust => {
-                if self.unsent.is_none()
-                    && let Some(p) = self.queue.pop_front()
-                {
-                    (self.unsent, self.kept) = (Some(p.text), p.parts);
+                if self.unsent.is_none() {
+                    while let Some(p) = self.queue.pop_front() {
+                        if let Some(p) = self.return_prompt(p) {
+                            (self.unsent, self.kept) = (Some(p.text), p.parts);
+                            break;
+                        }
+                    }
                 }
+                self.queue.retain(|p| {
+                    if let Some(id) = &p.receipt {
+                        self.prompt_states.insert(id.clone(), PromptState::Returned);
+                        false
+                    } else {
+                        true
+                    }
+                });
             }
             _ => self.return_queue(),
         }
@@ -2106,6 +2185,7 @@ impl Session {
                             }
                             let back = Back::Idle;
                             let changes = Item::Changes {
+                                id: backend::random(),
                                 repo,
                                 start,
                                 end,
@@ -2133,7 +2213,7 @@ impl Session {
                         match s.queue.pop_front() {
                             Some(p) => {
                                 s.unwake();
-                                s.prompt_parts(p, cx);
+                                s.submit(p, cx);
                             }
                             None => match s.wake_due.take() {
                                 Some(why) => s.wake(why, cx),
@@ -2207,85 +2287,69 @@ impl Session {
 
     /// Lists what going back to before the turn of the `Changes` at `item` would change, or what
     /// undoing its restore would.
-    pub fn plan_back(&mut self, item: usize, cx: &mut Context<Self>) {
-        if self.is_mirror() {
-            return;
+    pub fn restore(
+        &mut self,
+        id: &str,
+        action: RestoreAction,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let stale = || Error::Other("The restore preview changed. Review the current preview.".into());
+        if self.is_mirror() || self.busy() {
+            return Task::ready(Err(stale()));
         }
-        let Some(Item::Changes {
-            repo,
-            start,
-            end,
-            back,
-            ..
-        }) = self.items.get_mut(item)
+        let Some(Item::Changes { repo, start, end, back, .. }) = self.items.iter_mut()
+            .find(|i| matches!(i, Item::Changes { id: at, .. } if at == id))
         else {
-            return;
+            return Task::ready(Err(stale()));
         };
-        let (to, end) = match back {
-            Back::Idle | Back::Failed(_) => (start.clone(), end.clone()),
-            Back::Done { undo, after } => (undo.clone(), after.clone()),
-            _ => return,
+        let (to, end, approved) = match (&action, &*back) {
+            (RestoreAction::Plan, Back::Idle | Back::Failed(_)) => (start.clone(), end.clone(), None),
+            (RestoreAction::Plan, Back::Done { undo, after }) => (undo.clone(), after.clone(), None),
+            (RestoreAction::Confirm(expected), Back::Planned { id, plan }) if expected == id => {
+                (plan.to.clone(), plan.end.clone(), Some(plan.clone()))
+            }
+            (RestoreAction::Cancel(expected), Back::Planned { id, .. }) if expected == id => {
+                *back = Back::Idle;
+                cx.notify();
+                return Task::ready(Ok(()));
+            }
+            _ => return Task::ready(Err(stale())),
         };
         *back = Back::Working;
         let (core, repo) = (crate::core(cx).clone(), repo.clone());
-        let plan = blocking::run(cx, move || api::plan_restore(&core, &repo, &to, &end));
-        self.back(item, async { plan.await.map(Back::Planned) }, false, cx);
-    }
-
-    /// Applies the planned restore; when the files changed since the plan, nothing, and a new plan.
-    pub fn confirm_back(&mut self, item: usize, cx: &mut Context<Self>) {
-        if self.is_mirror() {
-            return;
-        }
-        let Some(Item::Changes { back, repo, .. }) = self.items.get_mut(item) else {
-            return;
-        };
-        let Back::Planned(plan) = std::mem::replace(back, Back::Working) else {
-            return;
-        };
-        let (core, repo) = (crate::core(cx).clone(), repo.clone());
-        let done = blocking::run(cx, move || match api::restore(&core, &repo, &plan)? {
-            Some(after) => Ok(Back::Done {
-                undo: plan.undo,
-                after,
-            }),
-            None => api::plan_restore(&core, &repo, &plan.to, &plan.end).map(Back::Planned),
+        let confirmed = approved.is_some();
+        let done = blocking::run(cx, move || -> Result<Back> {
+            if let Some(plan) = approved
+                && let Some(after) = api::restore(&core, &repo, &plan)?
+            {
+                return Ok(Back::Done { undo: plan.undo, after });
+            }
+            let plan = api::plan_restore(&core, &repo, &to, &end)?;
+            Ok(Back::Planned { id: backend::random(), plan })
         });
-        self.back(item, done, true, cx);
-    }
-
-    pub fn cancel_back(&mut self, item: usize, cx: &mut Context<Self>) {
-        if self.is_mirror() {
-            return;
-        }
-        if let Some(Item::Changes { back, .. }) = self.items.get_mut(item) {
-            *back = Back::Idle;
-        }
+        let id = id.to_owned();
         cx.notify();
-    }
-
-    fn back(
-        &mut self,
-        item: usize,
-        done: impl Future<Output = Result<Back>> + 'static,
-        confirmed: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.task(cx, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let done = done.await;
+            let result = match &done {
+                Ok(Back::Planned { .. }) if confirmed => Err(Error::Other(RESTORE_STALE.into())),
+                Err(e) => Err(Error::Other(e.to_string())),
+                _ => Ok(()),
+            };
             this.update(cx, |s, cx| {
-                if confirmed && matches!(done, Ok(Back::Planned(_))) {
+                if confirmed && matches!(done, Ok(Back::Planned { .. })) {
                     s.note(RESTORE_STALE.into());
                 }
-                if let Some(Item::Changes { back, repo, .. }) = s.items.get_mut(item) {
+                if let Some(Item::Changes { back, repo, .. }) = s.items.iter_mut()
+                    .find(|i| matches!(i, Item::Changes { id: at, .. } if at == &id))
+                {
                     *back = done.unwrap_or_else(|e| Back::Failed(e.to_string()));
                     crate::invalidate::status_in(cx, &s.workspace, repo).detach();
                 }
                 cx.notify();
-            })
-            .ok();
-        });
-        cx.notify();
+            }).ok();
+            result
+        })
     }
 
     fn acted(&mut self, act: Act, cx: &mut Context<Self>) {
@@ -2358,6 +2422,7 @@ pub(crate) struct Snapshot {
     worker: bool,
     metrics: Option<Metrics>,
     queued: Vec<(String, Vec<Chip>)>,
+    prompt_states: BTreeMap<String, PromptState>,
     tokens: u64,
     failure: Option<Failure>,
     state: State,
@@ -2395,6 +2460,7 @@ impl Snapshot {
             worker: s.is_worker(),
             metrics: s.turn_metrics().cloned(),
             queued: s.queued(),
+            prompt_states: s.prompt_states.clone(),
             tokens: s.tokens,
             failure: s.failure.clone(),
             state: s.state.clone(),
@@ -2452,6 +2518,7 @@ impl Snapshot {
         s.mirrored_worker = self.worker;
         s.mirrored_metrics = self.metrics;
         s.mirrored_queue = self.queued;
+        s.prompt_states = self.prompt_states;
         s.tokens = self.tokens;
         s.failure = self.failure;
         s.state = self.state;
@@ -2618,7 +2685,7 @@ pub fn past(spec: Spec, cx: &App) -> Task<Result<Vec<backend::Past>>> {
     blocking::run(cx, move || listed(&core, &spec))
 }
 
-fn listed(core: &AppState, spec: &Spec) -> Result<Vec<backend::Past>> {
+pub(crate) fn listed(core: &AppState, spec: &Spec) -> Result<Vec<backend::Past>> {
     chat_index::retry_pending(core);
     let mut all = backend_for(core, spec.provider).past(core, spec)?;
     for p in &mut all {
@@ -2649,11 +2716,22 @@ fn apply_index(core: &AppState, provider: &Provider, all: &mut Vec<backend::Past
     });
 }
 
-const fn history_policy<T>() -> Policy<T> {
+pub const fn history_policy<T>() -> Policy<T> {
     Policy {
         fresh_for: Some(Duration::from_secs(60)),
         poll: None,
     }
+}
+
+pub fn scoped_past(
+    scope: crate::calls::Scope,
+    query: crate::calls::ChatQuery,
+    key: String,
+    cx: &mut App,
+) -> Entity<Resource<Vec<backend::Past>>> {
+    resource::named_for_view(cx, scope, key, history_policy(), vec![resource::On::ChatHistory], move |scope, cx| {
+        scope.chat_history(cx, query.clone())
+    })
 }
 
 pub fn past_of(
@@ -2671,7 +2749,7 @@ pub fn past_of(
     })
 }
 
-fn chat_folders(core: &AppState, workspace: &str, session: Option<&str>) -> Vec<String> {
+pub(crate) fn chat_folders(core: &AppState, workspace: &str, session: Option<&str>) -> Vec<String> {
     let mut folders: Vec<_> = chat_index::index(core)
         .into_values()
         .filter(|e| e.owner.is_some())
@@ -2702,9 +2780,7 @@ pub fn past_in_workset(
                 let (workspace, session) = (workspace.clone(), session.clone());
                 move || {
                     let folders = chat_folders(&core, &workspace, Some(&session));
-                    let mut history =
-                        backend_for(&core, provider).archive_past(&core, provider, &folders);
-                    apply_index(&core, provider, &mut history.chats);
+                    let history = history(&core, provider, &folders);
                     Ok(history.chats)
                 }
             })
@@ -2730,9 +2806,7 @@ pub fn archive_past(
                     folders.extend(chat_folders(&core, &workspace, None));
                     folders.sort();
                     folders.dedup();
-                    let mut history =
-                        backend_for(&core, provider).archive_past(&core, provider, &folders);
-                    apply_index(&core, provider, &mut history.chats);
+                    let mut history = history(&core, provider, &folders);
                     history.chats.retain(|p| !p.owned || p.archived());
                     Ok(history)
                 }
@@ -2740,6 +2814,19 @@ pub fn archive_past(
             .on(resource::On::ChatHistory)
         },
     )
+}
+
+pub(crate) fn history(core: &AppState, provider: &'static Provider, folders: &[String]) -> backend::History {
+    let mut history = backend_for(core, provider).archive_past(core, provider, folders);
+    apply_index(core, provider, &mut history.chats);
+    history
+}
+
+pub(crate) fn read_transcript(
+    core: &AppState, provider: &'static Provider, repo: &str, id: &str,
+) -> Result<Vec<Update>> {
+    let spec = Spec::new(provider, repo, backend::Kind::Chat);
+    backend_for(core, provider).transcript(core, &spec, id)
 }
 
 pub fn transcript<T: Send + 'static>(
@@ -2750,12 +2837,7 @@ pub fn transcript<T: Send + 'static>(
     cx: &App,
 ) -> Task<Result<T>> {
     let core = crate::core(cx).clone();
-    blocking::run(cx, move || {
-        let spec = Spec::new(provider, &repo, backend::Kind::Chat);
-        backend_for(&core, provider)
-            .transcript(&core, &spec, &id)
-            .map(map)
-    })
+    blocking::run(cx, move || read_transcript(&core, provider, &repo, &id).map(map))
 }
 
 pub fn owned(provider: &'static Provider, id: String, cx: &App) -> Task<bool> {
@@ -2769,7 +2851,7 @@ pub fn archive(id: String, archived: bool, cx: &App) -> Task<Result<()>> {
     let save = blocking::run(cx, move || chat_index::archive(&core, &id, archived));
     cx.spawn(async move |cx| {
         save.await?;
-        cx.update(|cx| resource::input(cx, resource::Input::On(resource::On::ChatHistory)));
+        cx.update(history_changed);
         Ok(())
     })
 }
@@ -2822,7 +2904,7 @@ pub fn delete(spec: Spec, id: String, cx: &App) -> Task<Result<()>> {
         })?;
         delete.await?;
         cx.update(|cx| {
-            resource::input(cx, resource::Input::On(resource::On::ChatHistory));
+            history_changed(cx);
             inbox::forget(cx, gone)
         })
         .await

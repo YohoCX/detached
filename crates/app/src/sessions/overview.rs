@@ -15,10 +15,11 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, FontWeight, Global,
     InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
 };
 use kernel::{
     activity::Activity, doc::Doc, doc::Location, proc as procs, repo::Repo, resource::Interest,
+    session::PromptState,
     waiting::Waiting, workset, workspace::Workspace,
 };
 
@@ -114,6 +115,7 @@ struct NamedOverview {
     narrow: bool,
     expanded_turns: HashSet<(EntityId, (usize, usize))>,
     prompt: Entity<InputState>,
+    quick_prompt: Option<(String, String, Task<()>)>,
     _prompt_sub: Subscription,
     changes: Entity<WorkingChanges>,
     activity: OverviewActivity,
@@ -140,6 +142,7 @@ impl NamedOverview {
             narrow: false,
             expanded_turns: HashSet::new(),
             prompt,
+            quick_prompt: None,
             _prompt_sub,
             changes: cx.new(WorkingChanges::new),
             activity: OverviewActivity::new(cx),
@@ -223,11 +226,52 @@ impl Overview {
     }
 
     fn send_quick_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(named) = self.named.as_ref() else {
+        let Some(named) = self.named.as_mut() else {
             return;
         };
         let text = named.prompt.read(cx).value().trim().to_string();
         if text.is_empty() {
+            return;
+        }
+        if !named.scope.is_local() {
+            let w = Workspace::get(cx);
+            let scope = w.scope();
+            if scope.id() != &named.scope
+                || !scope.is_connected()
+                || named.quick_prompt.as_ref().is_some_and(|(_, _, task)| !task.is_ready())
+            {
+                return;
+            }
+            let run = chat::session_primary(cx).map(|(_, _, chat)| chat);
+            let receipt = named.quick_prompt.as_ref()
+                .filter(|(sent, _, _)| sent == &text)
+                .map_or_else(detached_core::backend::random, |(_, id, _)| id.clone());
+            let job = chat::send_to_host_session(scope.clone(), named.session.clone(), run, receipt.clone(), text.clone(), cx);
+            let sent = text.clone();
+            let input = named.prompt.clone();
+            let task = cx.spawn_in(window, async move |this, cx| {
+                let result = job.await;
+                this.update_in(cx, |this, window, cx| {
+                    if let Some(named) = this.named.as_mut().filter(|n| n.prompt == input) {
+                        match result {
+                            Ok((chat, PromptState::Sent)) => {
+                                named.quick_prompt = None;
+                                if input.read(cx).value().trim() == sent {
+                                    input.update(cx, |i, cx| i.set_value("", window, cx));
+                                }
+                                chat::show_chat(&chat, cx);
+                            }
+                            Ok(_) => {
+                                named.quick_prompt = None;
+                                chat::say("The host returned the prompt", cx);
+                            }
+                            Err(e) => chat::say(e, cx),
+                        }
+                        cx.notify();
+                    }
+                }).ok();
+            });
+            named.quick_prompt = Some((text, receipt, task));
             return;
         }
         named

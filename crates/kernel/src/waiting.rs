@@ -1,19 +1,24 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use detached_core::docs::Docs;
 use detached_core::sessions::{MAIN, Workset};
 use detached_core::types::RepoInfo;
+use serde::{Deserialize, Serialize};
 use gpui::{App, AppContext, Context, Entity, EntityId, Global, Subscription, WeakEntity};
 
+use crate::calls::ScopeId;
+use crate::chat;
 use crate::council::{self, Rounds};
 use crate::invalidate::RepoList;
 use crate::resource::Interest;
-use crate::session::Session;
+use crate::session::{self, Session};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub repo: String,
     pub kind: Kind,
+    pub scope: Option<ScopeId>,
+    pub worksets: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -52,6 +57,8 @@ struct Checkout {
 pub struct Waiting {
     asks: BTreeMap<String, Entry>,
     repos: BTreeMap<String, Checkout>,
+    mirrors: HashMap<ScopeId, BTreeMap<String, Entry>>,
+    mirror_sessions: HashMap<ScopeId, Vec<Entity<Session>>>,
 }
 
 struct Index(Entity<Waiting>);
@@ -76,14 +83,23 @@ impl Waiting {
         self.asks
             .values()
             .chain(self.repos.values().flat_map(|r| &r.entries))
+            .chain(self.mirrors.values().flat_map(|entries| entries.values()))
     }
 
     pub fn ask(&self, id: &str) -> Option<&Entry> {
-        self.asks.get(id)
+        self.asks.get(id).or_else(|| self.mirrors.values().find_map(|entries| entries.get(id)))
+    }
+
+    pub fn ask_in(&self, scope: &ScopeId, id: &str) -> Option<&Entry> {
+        if scope.is_local() {
+            self.asks.get(id)
+        } else {
+            self.mirrors.get(scope)?.get(id)
+        }
     }
 
     pub fn has_ask(&self, owner: EntityId) -> bool {
-        self.asks.values().any(|entry| {
+        self.entries().any(|entry| {
             matches!(&entry.kind, Kind::Ask { session, .. } if session.entity_id() == owner)
         })
     }
@@ -122,6 +138,8 @@ impl Waiting {
         let entry = |kind| Entry {
             repo: repo.into(),
             kind,
+            scope: None,
+            worksets: vec![],
         };
         let mut entries = vec![];
         if let Some(rounds) = checkout
@@ -180,6 +198,8 @@ pub(crate) fn ask_added(
     Waiting::global(cx).update(cx, |index, cx| {
         let entry = Entry {
             repo: repo.into(),
+            scope: None,
+            worksets: vec![],
             kind: Kind::Ask {
                 id: id.clone(),
                 session,
@@ -298,4 +318,125 @@ pub(crate) fn set_checkouts(cx: &mut App, all: Checkouts) {
 
 pub(crate) fn repos(cx: &App) -> impl Iterator<Item = &RepoInfo> {
     Waiting::get(cx).repos.values().map(|r| &r.info)
+}
+
+pub(crate) fn ask_session(id: &str, scope: &ScopeId, entry: &str, cx: &App) -> Option<Entity<Session>> {
+    let Kind::Ask { session, .. } = &Waiting::get(cx).asks.get(id)?.kind else {
+        return None;
+    };
+    let s = session.upgrade()?;
+    let run = s.read(cx);
+    (run.workspace() == scope && run.entry_id() == entry).then_some(s)
+}
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Snapshot {
+    entries: BTreeMap<String, Row>,
+    sessions: BTreeMap<String, session::Snapshot>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Row {
+    repo: String,
+    worksets: Vec<String>,
+    kind: RowKind,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+enum RowKind {
+    Ask { entry: String, title: String, question: bool },
+    Fix { task: String, round: String, finding: String, title: String },
+    Doc { path: String, title: String },
+}
+
+pub(crate) fn capture(scope: &ScopeId, cx: &App) -> Snapshot {
+    let projected: HashSet<_> = chat::all(scope, cx)
+        .flat_map(|chat| &chat.read(cx).sessions)
+        .map(Entity::entity_id)
+        .collect();
+    let waiting = Waiting::get(cx);
+    let mut entries = BTreeMap::new();
+    let mut sessions = BTreeMap::new();
+    for (id, entry) in &waiting.asks {
+        let Kind::Ask { session, title, question, .. } = &entry.kind else { continue };
+        let Some(s) = session.upgrade() else { continue };
+        let run = s.read(cx);
+        if run.workspace() != scope {
+            continue;
+        }
+        if !projected.contains(&s.entity_id()) {
+            sessions.entry(run.entry_id().to_owned())
+                .or_insert_with(|| session::Snapshot::capture(run, cx));
+        }
+        entries.insert(id.clone(), Row {
+            repo: entry.repo.clone(),
+            worksets: vec![run.who.workset.as_ref().map_or(MAIN, |(_, id)| id).into()],
+            kind: RowKind::Ask { entry: run.entry_id().into(), title: title.clone(), question: *question },
+        });
+    }
+    for (repo, checkout) in &waiting.repos {
+        let worksets: Vec<_> = checkout.places.iter()
+            .filter(|(ws, _)| ws == &scope.workspace)
+            .map(|(_, id)| id.clone())
+            .collect();
+        if worksets.is_empty() {
+            continue;
+        }
+        for entry in &checkout.entries {
+            let (id, kind) = match &entry.kind {
+                Kind::Fix { task, round, finding, title } => (
+                    serde_json::json!(["fix", repo, task, round, finding]).to_string(),
+                    RowKind::Fix {
+                        task: task.clone(), round: round.clone(), finding: finding.clone(), title: title.clone(),
+                    },
+                ),
+                Kind::Doc { path, title } => (
+                    serde_json::json!(["doc", repo, path]).to_string(),
+                    RowKind::Doc { path: path.clone(), title: title.clone() },
+                ),
+                Kind::Ask { .. } => continue,
+            };
+            entries.insert(id, Row { repo: repo.clone(), worksets: worksets.clone(), kind });
+        }
+    }
+    Snapshot { entries, sessions }
+}
+
+pub(crate) fn project(scope: &ScopeId, snapshot: Snapshot, cx: &mut App) {
+    let old: BTreeMap<_, _> = Waiting::get(cx).mirrors.get(scope).into_iter()
+        .flat_map(|entries| entries.values())
+        .filter_map(|e| match &e.kind {
+            Kind::Ask { session, .. } => {
+                let s = session.upgrade()?;
+                Some((s.read(cx).entry_id().to_owned(), s))
+            }
+            _ => None,
+        }).collect();
+    let mut sessions: BTreeMap<_, _> = chat::all(scope, cx)
+        .flat_map(|chat| &chat.read(cx).sessions)
+        .map(|s| (s.read(cx).entry_id().to_owned(), s.clone()))
+        .collect();
+    let standalone: Vec<_> = snapshot.sessions.into_iter().map(|(id, session)| {
+        let s = session.project(scope, old.get(&id), cx);
+        sessions.insert(id, s.clone());
+        s
+    }).collect();
+    let entries: BTreeMap<_, _> = snapshot.entries.into_iter().filter_map(|(id, row)| {
+        let kind = match row.kind {
+            RowKind::Ask { entry, title, question } => Kind::Ask {
+                id: id.clone(), session: sessions.get(&entry)?.downgrade(), title, question,
+            },
+            RowKind::Fix { task, round, finding, title } => Kind::Fix { task, round, finding, title },
+            RowKind::Doc { path, title } => Kind::Doc { path, title },
+        };
+        Some((id, Entry { repo: row.repo, kind, scope: Some(scope.clone()), worksets: row.worksets }))
+    }).collect();
+    Waiting::global(cx).update(cx, |waiting, cx| {
+        if waiting.mirrors.get(scope) != Some(&entries) {
+            waiting.mirrors.insert(scope.clone(), entries);
+        }
+        // Keep standalone ask sessions alive and refresh full cards even when their row is stable.
+        waiting.mirror_sessions.insert(scope.clone(), standalone);
+        cx.notify();
+    });
 }

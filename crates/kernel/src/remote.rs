@@ -18,7 +18,9 @@ use crate::calls::{Pipe, Request, Scope, ScopeId, closed};
 use crate::chat::{self, Chats};
 use crate::invalidate::{self, Interests, WatchSet};
 use crate::resource::{self, Input, On};
+use crate::session::HistoryRevision;
 use crate::settings::Settings;
+use crate::waiting::{self, Waiting};
 use crate::workspace::{ProjectionChanged, Workspace};
 
 const DIAL: Duration = Duration::from_secs(5);
@@ -36,7 +38,7 @@ pub struct Version {
 impl Version {
     pub fn current() -> Self {
         Self {
-            protocol: 5,
+            protocol: 6,
             build: env!("CARGO_PKG_VERSION").into(),
         }
     }
@@ -156,6 +158,12 @@ impl Remote {
         if self.state != state {
             self.state = state;
             cx.notify();
+            let scope = self.scope.id().clone();
+            cx.defer(move |cx| {
+                if Workspace::get(cx).scope_in(&scope).is_some() {
+                    Workspace::global(cx).update(cx, |_, cx| cx.notify());
+                }
+            });
         }
     }
 }
@@ -355,6 +363,8 @@ struct Snapshot {
     settings: SettingsView,
     ops: Vec<Op>,
     chats: BTreeMap<String, chat::Snapshot>,
+    waiting: waiting::Snapshot,
+    history: u64,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -364,6 +374,8 @@ struct Patch {
     settings: Option<SettingsView>,
     ops: Option<Vec<Op>>,
     chats: BTreeMap<String, Option<chat::Snapshot>>,
+    waiting: Option<waiting::Snapshot>,
+    history_changed: bool,
 }
 
 impl Patch {
@@ -373,6 +385,8 @@ impl Patch {
             && self.settings.is_none()
             && self.ops.is_none()
             && self.chats.is_empty()
+            && self.waiting.is_none()
+            && !self.history_changed
     }
 }
 
@@ -386,6 +400,8 @@ impl Snapshot {
             settings: (settings.revision()?, (**settings).clone()),
             ops: Activity::global(cx).read(cx).ops_in(scope).cloned().collect(),
             chats: chat::capture(scope, cx),
+            waiting: waiting::capture(scope, cx),
+            history: cx.try_global::<HistoryRevision>().map_or(0, |h| h.0),
         })
     }
 
@@ -418,6 +434,8 @@ impl Snapshot {
         );
         Patch {
             chats,
+            waiting: (before.waiting != self.waiting).then(|| self.waiting.clone()),
+            history_changed: before.history != self.history,
             listing: (before.listing != self.listing).then(|| self.listing.clone()),
             statuses,
             settings: (before.settings.0 != self.settings.0).then(|| self.settings.clone()),
@@ -439,6 +457,8 @@ fn apply(scope: &Scope, ticket: &Ticket, body: Body, opening: bool, cx: &mut App
                     .collect(),
                 settings: Some(snapshot.settings),
                 ops: Some(snapshot.ops),
+                waiting: Some(snapshot.waiting),
+                history_changed: false,
                 chats: snapshot
                     .chats
                     .into_iter()
@@ -486,6 +506,12 @@ fn apply(scope: &Scope, ticket: &Ticket, body: Body, opening: bool, cx: &mut App
         });
     }
     chat::project(id, patch.chats, fresh, cx);
+    if let Some(waiting) = patch.waiting {
+        waiting::project(id, waiting, cx);
+    }
+    if patch.history_changed {
+        resource::input(cx, Input::Scoped(id, &BTreeSet::from([On::ChatHistory])));
+    }
     if let Some(ops) = patch.ops {
         Activity::global(cx).update(cx, |activity, cx| {
             activity.project_ops(id.clone(), ticket.boot.clone(), ops, cx);
@@ -628,6 +654,14 @@ pub(crate) async fn subscribe(
         let chats = cx.observe_global::<Chats>(move |_| {
             let _ = signal.borrow_mut().try_send(());
         });
+        let signal = tx.clone();
+        let waiting = cx.observe(&Waiting::global(cx), move |_, _| {
+            let _ = signal.borrow_mut().try_send(());
+        });
+        let signal = tx.clone();
+        let history = cx.observe_global::<HistoryRevision>(move |_| {
+            let _ = signal.borrow_mut().try_send(());
+        });
         let queue = pending.clone();
         let watch_client = invalidate::watch_client(
             scope.clone(),
@@ -642,7 +676,7 @@ pub(crate) async fn subscribe(
             Subscription::new(scope.clone(), cx),
             dirty,
             watch_client,
-            (changed, settings, ops, chats),
+            (changed, settings, ops, chats, waiting, history),
         )
     });
     let capture = || cx.update(|cx| Snapshot::capture(&scope, cx)).ok_or_else(protocol);
@@ -811,6 +845,8 @@ mod tests {
             ),
             ops: Vec::new(),
             chats: BTreeMap::new(),
+            waiting: waiting::Snapshot::default(),
+            history: 0,
         }
     }
 

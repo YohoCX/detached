@@ -585,6 +585,140 @@ fn headless_chats_mirror_two_worksets_and_keep_their_session_chain(cx: &mut Test
 }
 
 #[gpui::test]
+fn remote_chat_commands_race_by_ask_id_and_reject_an_old_restore(cx: &mut TestAppContext) {
+    use crate::calls::{AskAnswer, ChatAction, ChatQuery, OpenChat, WriteOutcome};
+    use crate::chat::{self, State as ChatState};
+    use crate::remote::{LinkState, Remote};
+    use crate::waiting::Waiting;
+
+    let _client = crate::boot(cx);
+    let mut other = cx.new_app();
+    let _other = crate::boot(&mut other);
+    let mut host = cx.new_app();
+    let f = boot_fake(&mut host, Fake::Claude);
+    f.list(&mut host);
+    let ws = host.read(|cx| Workspace::get(cx).id().unwrap().to_owned());
+    let connect = |client: &mut TestAppContext| {
+        let remote = host.read(|server| {
+            client.update(|cx| Remote::loopback("home".into(), ws.clone(), server, cx))
+        });
+        wait_until(client, |cx| remote.read(cx).state() == &LinkState::Online);
+        let scope = client.read(|cx| remote.read(cx).scope().clone());
+        (remote, scope)
+    };
+    let (remote, first) = connect(cx);
+    let (_remote_other, second) = connect(&mut other);
+    let executor = cx.foreground_executor().clone();
+
+    let mission = executor.block_test(cx.read(|cx| first.open_chat(cx, OpenChat::Mission))).unwrap();
+    assert_ne!(mission.workset, sessions::MAIN);
+    wait_until(&mut other, |cx| {
+        Workspace::get(cx).sessions_in(second.id()).iter().any(|s| s.id == mission.workset)
+            && chat::by_id(second.id(), &mission.id, cx).is_some()
+    });
+    let opened = executor.block_test(cx.read(|cx| first.open_chat(cx, OpenChat::New {
+        workset: sessions::MAIN.into(),
+        repo: Some(f.repo.clone()),
+        prompt: None,
+    }))).unwrap();
+    let prompt = Prompt {
+        text: r#"parts;ask Bash {"command":"echo ready"};write remote.txt made;say finished"#.into(),
+        parts: vec![Part::File {
+            path: "brief.txt".into(),
+            text: Some("Keep this on the host.".into()),
+        }],
+    };
+    let send = || ChatAction::Prompt { receipt: "prompt-id".into(), prompt: prompt.clone() };
+    let done = executor.block_test(cx.read(|cx| first.chat_action(cx, opened.id.clone(), send())));
+    assert!(matches!(done, WriteOutcome::Confirmed(())));
+    let ask = |scope: &crate::calls::ScopeId, cx: &App| {
+        Waiting::get(cx).entries().find_map(|entry| match &entry.kind {
+            crate::waiting::Kind::Ask { id, session, .. } if entry.scope.as_ref() == Some(scope) => {
+                Some((session.upgrade()?.read(cx).entry_id().to_owned(), id.clone()))
+            }
+            _ => None,
+        })
+    };
+    wait_until(cx, |cx| ask(first.id(), cx).is_some());
+    let pending = cx.read(|cx| ask(first.id(), cx).unwrap());
+    let mirror = cx.read(|cx| chat::by_id(first.id(), &opened.id, cx).unwrap());
+    assert_eq!(cx.read(|cx| mirror.read(cx).prompt_state("prompt-id", cx)), Some(PromptState::Sent));
+    drop(remote);
+    assert!(!first.is_connected());
+    host.read(|cx| {
+        let scope = crate::calls::ScopeId::local(ws.clone());
+        assert_eq!(chat::by_id(&scope, &opened.id, cx).unwrap().read(cx).state(cx), ChatState::Waiting);
+    });
+
+    let (_reconnected, first) = connect(cx);
+    assert_eq!(cx.read(|cx| ask(first.id(), cx)), Some(pending.clone()));
+    assert_eq!(cx.read(|cx| chat::by_id(first.id(), &opened.id, cx)), Some(mirror.clone()));
+    let done = executor.block_test(cx.read(|cx| first.chat_action(cx, opened.id.clone(), send())));
+    assert!(matches!(done, WriteOutcome::Confirmed(())));
+
+    let (entry, id) = pending;
+    let answer = |scope: &crate::calls::Scope, cx: &App, permission| {
+        scope.answer_ask(cx, entry.clone(), id.clone(), AskAnswer::Permission(permission))
+    };
+    let first_answer = cx.read(|cx| answer(&first, cx, Answer::Always));
+    let second_answer = other.read(|cx| answer(&second, cx, Answer::Rejected));
+    let (a, b) = executor.block_test(async { futures::join!(first_answer, second_answer) });
+    assert_ne!(a.is_ok(), b.is_ok());
+    assert!((a.and(b)).unwrap_err().to_string().contains("no longer waiting"));
+    assert!(executor.block_test(cx.read(|cx| answer(&first, cx, Answer::Once))).is_err());
+    wait_until(cx, |cx| mirror.read(cx).state(cx) == ChatState::Done && ask(first.id(), cx).is_none());
+
+    let (entry, change) = cx.read(|cx| {
+        let chat = mirror.read(cx);
+        assert_eq!(chat.feed(cx).filter(|(_, i)| matches!(i, Item::User(s) if s == &prompt.text)).count(), 1);
+        assert!(chat.feed(cx).any(|(_, i)| matches!(i, Item::Attached(chips) if chips[0].name == "brief.txt")));
+        chat.feed(cx).find_map(|((k, _), item)| match item {
+            Item::Changes { id, .. } => Some((chat.sessions[k].read(cx).entry_id().to_owned(), id.clone())),
+            _ => None,
+        }).unwrap()
+    });
+    let restore = |scope: &crate::calls::Scope, cx: &App, action| {
+        scope.chat_action(cx, opened.id.clone(), ChatAction::Restore {
+            entry: entry.clone(), change: change.clone(), action,
+        })
+    };
+    let preview = |cx: &App| {
+        mirror.read(cx).feed(cx).find_map(|(_, i)| match i {
+            Item::Changes { back: Back::Planned { id, .. }, .. } => Some(id.clone()),
+            _ => None,
+        })
+    };
+    let call = |cx: &TestAppContext, action| {
+        executor.block_test(cx.read(|cx| restore(&first, cx, action)))
+    };
+    assert!(matches!(call(cx, RestoreAction::Plan), WriteOutcome::Confirmed(())));
+    wait_until(cx, |cx| preview(cx).is_some());
+    let old = cx.read(preview).unwrap();
+    let cancel = other.read(|cx| restore(&second, cx, RestoreAction::Cancel(old.clone())));
+    assert!(matches!(executor.block_test(cancel), WriteOutcome::Confirmed(())));
+    assert!(matches!(call(cx, RestoreAction::Plan), WriteOutcome::Confirmed(())));
+    wait_until(cx, |cx| preview(cx).is_some_and(|new| new != old));
+    let new = cx.read(preview).unwrap();
+    assert!(matches!(call(cx, RestoreAction::Confirm(old)), WriteOutcome::Refused(_)));
+    let file = Path::new(&f.repo).join("remote.txt");
+    assert!(file.is_file());
+    let other_file = Path::new(&f.repo).join("unrelated.txt");
+    std::fs::write(&other_file, "new edit").unwrap();
+    assert!(matches!(call(cx, RestoreAction::Confirm(new.clone())), WriteOutcome::Refused(_)));
+    assert!(file.is_file());
+    wait_until(cx, |cx| preview(cx).is_some_and(|latest| latest != new));
+    let latest = cx.read(preview).unwrap();
+    assert!(matches!(call(cx, RestoreAction::Confirm(latest)), WriteOutcome::Confirmed(())));
+    assert!(!file.exists());
+    assert_eq!(std::fs::read_to_string(other_file).unwrap(), "new edit");
+
+    let history = executor.block_test(cx.read(|cx| first.chat_history(cx, ChatQuery::Past {
+        provider: "claude".into(), repo: f.repo.clone(),
+    }))).unwrap();
+    assert!(history.iter().any(|p| p.owned && p.cwd.as_deref() == Some(&f.repo)));
+}
+
+#[gpui::test]
 fn a_named_chat_keeps_its_workspace_and_stop_clears_its_assembly_ask(cx: &mut TestAppContext) {
     use detached_core::sessions::{self, Request};
 
@@ -1328,18 +1462,28 @@ fn a_turn_streams_lists_what_it_changed_and_goes_back(fake: Fake, cx: &mut TestA
         assert_eq!(files[0].path, "a.txt");
         assert_eq!(*stop, Some(StopReason::EndTurn));
     });
-    s.update(cx, |s, cx| s.plan_back(2, cx));
+    let change = s.read_with(cx, |s, _| match &s.items[2] {
+        Item::Changes { id, .. } => id.clone(),
+        _ => panic!("expected turn changes"),
+    });
+    s.update(cx, |s, cx| s.restore(&change, RestoreAction::Plan, cx).detach());
     let planned = |cx: &App| {
         matches!(
             &s.read(cx).items[2],
             Item::Changes {
-                back: Back::Planned(_),
+                back: Back::Planned { .. },
                 ..
             }
         )
     };
     wait_until(cx, planned);
-    s.update(cx, |s, cx| s.confirm_back(2, cx));
+    let preview = s.read_with(cx, |s, _| match &s.items[2] {
+        Item::Changes { back: Back::Planned { id, .. }, .. } => id.clone(),
+        _ => panic!("expected restore preview"),
+    });
+    s.update(cx, |s, cx| {
+        s.restore(&change, RestoreAction::Confirm(preview), cx).detach();
+    });
     wait_until(cx, |cx| {
         matches!(
             &s.read(cx).items[2],

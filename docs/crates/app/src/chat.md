@@ -3,7 +3,7 @@
 ## Purpose
 
 The kernel owns each conversation, its settings and its sessions. The chat tab holds the
-composer and supports handing a Claude or Codex conversation to a terminal tab.
+composer and supports handing a local Claude or Codex conversation to a terminal tab.
 
 ## Public API
 
@@ -43,8 +43,16 @@ Main checkouts.
    live conversation in a tab in the owning session.
 7. A host workspace's Chats list and tabs use the same kernel read accessors on passive mirrors.
    The feed includes the ask ID, full tool input, checkout, workset and Always scope.
-   Closing the mirrored tab leaves the host chat running. File links in the feed resolve on the
-   chat's machine.
+   Closing the mirrored tab leaves the host chat running. File links and `@` suggestions resolve
+   on the chat's machine. Chats and Archive read history and transcripts through scoped resources
+   and calls.
+8. The host accepts prompts with images, inline text files and host file references. An offline
+   composer keeps its draft and pauses sending. It clears the submitted draft when the mirror
+   reports that prompt as sent. A returned prompt stays in the draft. If the reply drops, a
+   fresh snapshot can still confirm the send.
+9. Restore previews belong to a turn's change entry and have their own IDs. A confirmation for
+   an older preview is refused. If the checkout changed since preview, the host shows a fresh plan
+   for approval. Both the transcript and the session room use the same command.
 
 ## Gotchas
 
@@ -52,6 +60,8 @@ Main checkouts.
   only, the displayed chat counts as on screen.
 - Chat IDs and session-entry IDs stay stable for their lifetime on the host. A resume keeps the
   chat ID and adds a session entry. A mirror reuses its entities when those IDs recur.
+- The client keeps remote composer drafts by machine, workspace and chat ID. Reconnect refreshes
+  the feed without sending the draft. A retry of an unconfirmed submission can match its receipt.
 - Detached holds the conversation while the CLI is open. The CLI uses its own interactive
   permission and project settings.
 - If the provider rewrites the earlier transcript during the terminal session, close the chat
@@ -72,3 +82,8 @@ a declined launch and a report in the conductor's inbox.
 checks the full permission card, and verifies that a resume and reconnect keep the earlier
 session entity. `crates/app/tests/chat.rs` opens a file link from the mirrored reply in the
 host workspace, checks the permission card and closes its tab while the host still waits.
+
+`crates/kernel/src/session/tests.rs` also exercises mission creation through loopback, reconnect
+during a turn with attachments, competing approvals, stale restore previews and a checkout edit
+between preview and confirmation. The mirrored chat UI test sends a prompt after reconnect and
+checks that the composer clears when the host feed confirms it.
