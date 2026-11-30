@@ -10,6 +10,7 @@ use crate::activity::Activity;
 use crate::resource::{self, On, Policy, Resource};
 use crate::workspace::Workspace;
 
+pub mod acceptance;
 pub mod assembly;
 
 const OVERLAP_POLL: Duration = Duration::from_secs(5);

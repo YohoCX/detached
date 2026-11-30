@@ -6,9 +6,10 @@ use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::time::Duration;
 
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{Agents, Output, get, start_run};
+use super::{Agents, Definition, Output, get, list, start_run};
 use crate::error::{Error, Result};
 use crate::git::worktree::cancelled;
 use crate::state::{AppState, Cancel};
@@ -33,6 +34,58 @@ pub struct LogPage {
     pub next_offset: Option<u64>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum Status {
+    Unconfigured,
+    Needed,
+    Passed,
+    Failed(String),
+}
+
+#[derive(Deserialize, Serialize)]
+struct Checked {
+    head: String,
+    branch: String,
+    definition: String,
+    exit_code: Option<i32>,
+    summary: String,
+}
+
+fn fingerprint(def: &Definition) -> Result<String> {
+    let input = serde_json::to_vec(&(&def.command, &def.folder, &def.profile))?;
+    Ok(hex::encode(Sha256::digest(input)))
+}
+
+pub fn status(state: &AppState, repo: &Path, branch: &str, head: &str) -> Result<Status> {
+    let Some(entry) = list(state, repo)?.into_iter().find(|e| e.name == NAME) else {
+        return Ok(Status::Unconfigured);
+    };
+    let def = entry.def.map_err(Error::Other)?;
+    let bytes = match fs::read(log_dir(state, repo)?.join("latest.json")) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Status::Needed),
+        Err(e) => return Err(e.into()),
+    };
+    let checked: Checked = serde_json::from_slice(&bytes)?;
+    if checked.head != head || checked.branch != branch || checked.definition != fingerprint(&def)?
+    {
+        return Ok(Status::Needed);
+    }
+    Ok(if checked.exit_code == Some(0) {
+        Status::Passed
+    } else {
+        Status::Failed(checked.summary)
+    })
+}
+
+fn clean_head(state: &AppState, repo: &Path) -> Option<(String, String)> {
+    let status = crate::git::status::status(&state.env(), repo).ok()?;
+    if !status.changes.is_empty() || status.in_progress.is_some() {
+        return None;
+    }
+    status.branch.zip(status.head)
+}
+
 fn log_dir(state: &AppState, repo: &Path) -> Result<PathBuf> {
     let key = hex::encode(Sha256::digest(repo.canonicalize()?.as_os_str().as_encoded_bytes()));
     let dir = store::real_root(&state.data_dir)?.join("gate-logs").join(key);
@@ -42,10 +95,14 @@ fn log_dir(state: &AppState, repo: &Path) -> Result<PathBuf> {
 
 /// Runs the checkout's agent-enabled check and saves its redacted output.
 pub fn run(state: &AppState, repo: &Path, op: u64) -> Result<Report> {
-    state.op(op, |cancel| run_check(state, repo, cancel))
+    state.op(op, |cancel| run_check(state, repo, cancel, true))
 }
 
-fn run_check(state: &AppState, repo: &Path, cancel: &Cancel) -> Result<Report> {
+pub(crate) fn run_for_review(state: &AppState, repo: &Path, cancel: &Cancel) -> Result<Report> {
+    run_check(state, repo, cancel, false)
+}
+
+fn run_check(state: &AppState, repo: &Path, cancel: &Cancel, agent: bool) -> Result<Report> {
     cancelled(cancel)?;
     let dir = log_dir(state, repo)?;
     let lock = state.locks.get(&dir);
@@ -53,12 +110,19 @@ fn run_check(state: &AppState, repo: &Path, cancel: &Cancel) -> Result<Report> {
         .try_lock()
         .map_err(|_| Error::Other("A check is already running in this checkout.".into()))?;
     let def = get(state, repo, NAME)?;
-    if def.agents != Agents::Start {
+    if agent && def.agents != Agents::Start {
         return Err(Error::Other(
             "The check process must let agents start it.".into(),
         ));
     }
     fs::create_dir_all(&dir)?;
+    let latest = dir.join("latest.json");
+    let start = clean_head(state, repo);
+    match fs::remove_file(&latest) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
     let file = tempfile::Builder::new()
         .prefix(".gate-")
         .rand_bytes(ID_LEN)
@@ -110,6 +174,19 @@ fn run_check(state: &AppState, repo: &Path, cancel: &Cancel) -> Result<Report> {
     let log_path = dir.join(&log_id);
     cancelled(cancel)?;
     file.persist_noclobber(&log_path).map_err(|e| e.error)?;
+    if let Some((branch, head)) = start
+        && clean_head(state, repo).is_some_and(|end| end.0 == branch && end.1 == head)
+        && get(state, repo, NAME).is_ok_and(|current| current == def)
+    {
+        let checked = Checked {
+            head,
+            branch,
+            definition: fingerprint(&def)?,
+            exit_code,
+            summary: summary.clone(),
+        };
+        store::atomic(&latest, &serde_json::to_vec(&checked)?)?;
+    }
     Ok(Report {
         exit_code,
         summary,

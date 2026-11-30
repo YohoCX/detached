@@ -12,7 +12,7 @@ use detached_core::run_record::Metrics;
 use detached_core::sessions::{MAIN, MemberState, Workset};
 use detached_core::types::{Pipeline, PipelineStatus};
 use gpui_kit::{App, Entity, Window};
-use kernel::activity::{Activity, Level, Logged, Notice, ToastAction, ToastSignal};
+use kernel::activity::{Activity, Level, Logged};
 use kernel::council::{fixes, live};
 use kernel::doc::Doc;
 use kernel::repo::Repo;
@@ -979,10 +979,7 @@ pub(crate) fn mission_peek_data(cx: &App, card: &MissionCard) -> MissionPeekData
     let primary_label = if has_asks {
         "Answer waiting ask".into()
     } else {
-        match repos.len() {
-            0 | 1 => "Accept & review".into(),
-            n => format!("Accept & review ({n} repos)"),
-        }
+        "Review acceptance".into()
     };
 
     MissionPeekData {
@@ -996,28 +993,6 @@ pub(crate) fn mission_peek_data(cx: &App, card: &MissionCard) -> MissionPeekData
         turns,
         repos,
     }
-}
-
-/// Replaceable seam for M8 acceptance: enters the session for review and posts an action toast.
-pub(crate) fn accept_mission(session_id: &str, window: &mut Window, cx: &mut App) {
-    let title = session_name(Workspace::get(cx), session_id);
-    sessions::select(session_id, window, cx);
-    dock::open_doc(Doc::SessionOverview, true, window, cx);
-    let sid = session_id.to_string();
-    Activity::global(cx).update(cx, |a, cx| {
-        a.notify(
-            Notice {
-                level: Level::Info,
-                signal: Some(ToastSignal::Ready),
-                title: format!("{title} opened for acceptance"),
-                body: Some("Review changes and merge or open an MR from the session room.".into()),
-                action: Some(("Open room".into(), ToastAction::Session(sid))),
-                duration_ms: Some(6_000),
-                ..Notice::default()
-            },
-            cx,
-        );
-    });
 }
 
 pub(crate) fn rework_mission(session_id: &str, window: &mut Window, cx: &mut App) {

@@ -14,6 +14,8 @@ Runs a checkout's configured check for the host and saves its diagnostics and re
 - `run(state, repo, op)` waits for the check and returns a `Report` or a launch, capture or
   cancellation error.
 - `Report` carries the exit code, the failure summary and the log's id and path.
+- `status(state, repo, branch, head)` reports whether a configured check passed or failed
+  for that clean checkout, or whether it still needs to run.
 - `log(state, repo, id, offset)` reads the checkout's log if its definition allows agent reads.
 - `LogPage` carries the text and the next byte offset, if more log text follows.
 
@@ -27,7 +29,10 @@ Runs a checkout's configured check for the host and saves its diagnostics and re
    exit code determines success. A failure summary keeps diagnostic lines and nearby stack
    frames, with a short tail for output it cannot recognize.
 4. Publish the complete captured log under `data/gate-logs`. Its id identifies this run
-   across subsequent checks. See `crates/core/src/processes/gate.rs:44`.
+   across subsequent checks. See `crates/core/src/processes/gate.rs:167`.
+5. Review uses the last result if the tree was clean on the same branch and commit at the
+   start and end of the run. The recorded command, working folder and profile must match the
+   current definition. An owner-started check uses the same trust rule and log capture.
 
 ## Gotchas
 - The definition must be accepted in Sharing if it comes from an unaccepted shared item.

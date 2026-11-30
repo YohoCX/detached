@@ -189,7 +189,7 @@ pub fn preview(core: &AppState, ws: &str, request: &Request) -> Result<worktree:
     Ok(value)
 }
 
-fn repository(core: &AppState, ws: &str, path: &str) -> Result<RepoInfo> {
+pub(super) fn repository(core: &AppState, ws: &str, path: &str) -> Result<RepoInfo> {
     let path = real(Path::new(path));
     core.repos_of(&require_workspace(core, ws)?)
         .into_iter()
@@ -197,7 +197,7 @@ fn repository(core: &AppState, ws: &str, path: &str) -> Result<RepoInfo> {
         .ok_or_else(|| Error::Other(format!("{} is outside this workspace", path.display())))
 }
 
-fn path(core: &AppState, ws: &str, id: &str) -> Result<PathBuf> {
+pub(super) fn path(core: &AppState, ws: &str, id: &str) -> Result<PathBuf> {
     require_workspace(core, ws)?;
     if !segment(id) || id == MAIN {
         return Err(Error::Other("Choose a named session".into()));
@@ -205,7 +205,7 @@ fn path(core: &AppState, ws: &str, id: &str) -> Result<PathBuf> {
     Ok(root(core).join(ws).join("sessions").join(id).join(MANIFEST))
 }
 
-fn load(path: &Path) -> Result<Workset> {
+pub(super) fn load(path: &Path) -> Result<Workset> {
     manifest(path)?.ok_or_else(|| Error::Other("Session no longer exists".into()))
 }
 
@@ -484,7 +484,7 @@ pub(super) fn adding_checkout(
     checkout(core, member)
 }
 
-fn checkout(core: &AppState, member: &Member) -> Option<(worktree::Linked, PathBuf)> {
+pub(super) fn checkout(core: &AppState, member: &Member) -> Option<(worktree::Linked, PathBuf)> {
     let path = Path::new(&member.path);
     if !present(path) {
         return None;

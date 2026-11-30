@@ -57,6 +57,9 @@ parse unbinds the action. M3 rows keep their chords free until their actions exi
 | `panel.changes` | Session Changes | Cmd+0 | Sessions | F |
 | `panel.overview` | Overview | — | 0.8.0 | F |
 | `panel.review` | Review | — | 0.8.0 | F |
+| `review.merge` | Accept and merge in Review | A | 0.8.0 | F |
+| `review.confirm` | Confirm an acceptance operation in Review | Enter | 0.8.0 | F |
+| `review.next` / `review.prev` | Next / previous session in Review | J / K | 0.8.0 | F |
 | `panel.rightRail` | Show or Hide Right Rail | — | 0.8.0 | F |
 | `session.chatOnly` | Chat Only | Cmd+Shift+M | 0.8.0 | F |
 | `peek.toggle` | Quick Look / Peek (contextual Space) | — | 0.8.0 | F |

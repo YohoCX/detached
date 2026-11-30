@@ -74,7 +74,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
             "rail.review",
             Icon::Check,
             "Review",
-            false,
+            d.view == ShellView::Review,
             (d.ready_count > 0).then_some((d.ready_count, Some(Signal::Ready))),
             |_, w, cx| actions::dispatch(w, cx, "panel.review"),
             cx,
@@ -345,7 +345,7 @@ pub(super) fn slim_left(
         Icon::Check,
         "Review",
         Some("panel.review"),
-        false,
+        view == ShellView::Review,
         (ready_count > 0).then_some(Signal::Ready),
         cx,
     )

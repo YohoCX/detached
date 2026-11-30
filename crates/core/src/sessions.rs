@@ -764,6 +764,7 @@ pub fn rename(core: &AppState, workspace: &str, id: &str, label: &str) -> Result
     crate::store::atomic(&path, &serde_json::to_vec_pretty(&value)?)
 }
 
+pub mod acceptance;
 mod overlap;
 mod provision;
 pub use overlap::{Overlap, overlaps};
