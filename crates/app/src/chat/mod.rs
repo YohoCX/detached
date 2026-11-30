@@ -251,30 +251,30 @@ pub(crate) fn new_mission(_: &mut Window, cx: &mut App) {
 }
 
 pub(crate) fn new_session_chat(cx: &mut App) {
+    if let Some((repo, n, _)) = fresh_session_chat(cx) {
+        foreground(repo, n, cx);
+    }
+}
+
+pub(crate) fn fresh_session_chat(cx: &mut App) -> Option<(String, u32, Entity<Chat>)> {
     if !can_start(cx) {
-        return;
+        return None;
     }
-    let Some(root) = session_chat_root(cx) else {
-        return;
-    };
-    let blank = session_tabs(cx).into_iter().find(|tab| {
-        Path::new(&tab.repo).parent() == Some(root.as_path())
-            && tab.chat.as_ref().is_some_and(|chat| {
-                let chat = chat.read(cx);
-                chat.untouched(cx) && !chat.has_draft
-            })
-    });
-    if let Some(tab) = blank {
-        return show_owned(
-            tab.owner,
-            Doc::Chat {
-                repo: tab.repo,
-                n: tab.n,
-            },
-            cx,
-        );
+    let root = session_chat_root(cx)?;
+    if let Some(blank) = session_tabs(cx).into_iter().find_map(|tab| {
+        let chat = tab.chat?;
+        let state = chat.read(cx);
+        let available = Path::new(&tab.repo).parent() == Some(root.as_path())
+            && state.untouched(cx)
+            && !state.has_draft;
+        available.then_some((tab.repo, tab.n, chat))
+    }) {
+        return Some(blank);
     }
-    new_chat(session_chat_path(&root), cx);
+    let repo = session_chat_path(&root);
+    let chat = session(&repo, 0, cx);
+    chat.update(cx, |s, cx| s.refresh_defaults(cx));
+    Some((repo, 0, chat))
 }
 
 fn session_chat_root(cx: &App) -> Option<PathBuf> {

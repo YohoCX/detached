@@ -13,7 +13,7 @@ use detached_core::types::{FileChange, RepoStatus};
 use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, FontWeight,
+    AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, FontWeight, Global,
     InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
@@ -33,6 +33,22 @@ use changes::WorkingChanges;
 use room::PreviewPane;
 
 pub(super) struct OverviewDoc;
+
+struct OpenReview(String, String);
+
+impl Global for OpenReview {}
+
+pub(crate) fn open_review(session: &str, window: &mut Window, cx: &mut App) {
+    super::select(session, window, cx);
+    let w = Workspace::get(cx);
+    if let Some(workspace) = w.id()
+        && w.session_id() == session
+    {
+        cx.set_global(OpenReview(workspace.into(), session.into()));
+        dock::open_doc(Doc::SessionOverview, true, window, cx);
+        cx.refresh_windows();
+    }
+}
 
 impl DocKind for OverviewDoc {
     fn view(&self, _: &mut Doc, _: bool, _: &mut Window, cx: &mut App) -> AnyView {
@@ -229,6 +245,15 @@ impl Overview {
     fn session(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.named.is_none() {
             self.named = Some(NamedOverview::new(window, cx));
+        }
+        if let Some(named) = self.named.as_mut()
+            && cx.try_global::<OpenReview>().is_some_and(|request| {
+                named.workspace.as_deref() == Some(request.0.as_str()) && named.session == request.1
+            })
+        {
+            cx.remove_global::<OpenReview>();
+            named.lens = Lens::Changes;
+            named.changes.update(cx, |changes, cx| changes.open_inline(cx));
         }
         let repos = Workspace::get(cx).session_repos().to_vec();
         let has_repos = !repos.is_empty();
@@ -555,19 +580,17 @@ impl Overview {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .p(space::LG)
-                    .gap(space::LG)
                     .when(!has_repos, |d| {
                         d.child(
                             div()
+                                .p(space::LG)
                                 .text_size(text::BODY)
                                 .text_color(t.muted)
                                 .child("No active worktrees"),
                         )
                     })
                     .when(has_repos, |d| d.child(changes))
-                    .when(start, |d| d.child(start_actions(cx)))
+                    .when(start, |d| d.child(div().p(space::LG).child(start_actions(cx))))
                     .into_any_element()
             }
             Lens::Preview => named.preview.render(&repos, cx),

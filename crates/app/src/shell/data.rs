@@ -1020,10 +1020,8 @@ pub(crate) fn accept_mission(session_id: &str, window: &mut Window, cx: &mut App
     });
 }
 
-/// Replaceable seam for M7 Diff Notes rework: enters the session room on Changes to send feedback.
 pub(crate) fn rework_mission(session_id: &str, window: &mut Window, cx: &mut App) {
-    sessions::select(session_id, window, cx);
-    dock::open_doc(Doc::SessionOverview, true, window, cx);
+    sessions::open_review(session_id, window, cx);
 }
 
 #[derive(Clone)]

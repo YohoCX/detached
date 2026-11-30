@@ -1,3 +1,5 @@
+mod notes;
+
 use std::collections::{HashMap, HashSet};
 
 use detached_core::api;
@@ -13,12 +15,13 @@ use gpui_kit::{
 use kernel::workspace::{Event, Workspace};
 use kernel::{
     blocking,
+    diff_notes::Review,
     doc::Doc,
     repo::{Repo, working_line_counts},
     resource::Interest,
 };
 
-use crate::files::{DiffDoc, DiffOptions, DiffView, Side, show_diff};
+use crate::files::{DiffDoc, DiffView, Side, show_diff};
 use crate::ui::theme::{mono, room, segment};
 use crate::ui::{self, radius, space, text, theme};
 use crate::{dock, util};
@@ -34,6 +37,9 @@ pub(super) struct WorkingChanges {
     selected: Option<DiffDoc>,
     show_inline: bool,
     inline_diff: Option<Entity<DiffView>>,
+    review: Option<Review>,
+    notes_open: bool,
+    draft: Option<notes::Draft>,
     preview: Option<Result<Preview, String>>,
     counts: HashMap<String, Interest<WorkingLineCounts>>,
     load: Option<Task<()>>,
@@ -63,6 +69,9 @@ impl WorkingChanges {
             }
         });
         let workspace = global.read(cx);
+        let review = workspace
+            .id()
+            .map(|id| Review::new(id, workspace.session_id()));
         let mut this = Self {
             focus: cx.focus_handle(),
             workspace: workspace.id().map(str::to_owned),
@@ -72,6 +81,9 @@ impl WorkingChanges {
             selected: None,
             show_inline: false,
             inline_diff: None,
+            review,
+            notes_open: false,
+            draft: None,
             preview: None,
             counts: HashMap::new(),
             load: None,
@@ -152,6 +164,9 @@ impl WorkingChanges {
         }
         let entered = !self.active;
         self.active = active;
+        if entered && self.show_inline && self.inline_diff.is_none() {
+            self.sync_inline(self.selected.clone(), cx);
+        }
         if entered
             || changed
             || refreshed
@@ -177,11 +192,19 @@ impl WorkingChanges {
             Some(doc) => match &self.inline_diff {
                 Some(view) => view.update(cx, |v, cx| v.show(doc, cx)),
                 None => {
-                    self.inline_diff = Some(cx.new(|cx| DiffView::new(doc, DiffOptions::default(), cx)));
+                    let options = self.review_options(cx);
+                    self.inline_diff = Some(cx.new(|cx| DiffView::new(doc, options, cx)));
                 }
             },
             None => self.inline_diff = None,
         }
+        self.annotate(cx);
+    }
+
+    pub(super) fn open_inline(&mut self, cx: &mut Context<Self>) {
+        self.show_inline = true;
+        self.sync_inline(self.selected.clone(), cx);
+        cx.notify();
     }
 
     fn load_preview(&mut self, cx: &mut Context<Self>) {
@@ -409,16 +432,16 @@ impl WorkingChanges {
         } else {
             "Inline diff"
         };
-        let inline_doc = doc.clone();
         let inline_toggle = ui::quiet_button("room.changes.inlineDiff", inline_label, cx)
             .test_support()
             .h(segment::HEIGHT)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.show_inline = !this.show_inline;
+            .on_click(cx.listener(|this, _, _, cx| {
                 if this.show_inline {
-                    this.sync_inline(Some(inline_doc.clone()), cx);
+                    this.show_inline = false;
+                    cx.notify();
+                } else {
+                    this.open_inline(cx);
                 }
-                cx.notify();
             }));
         let full = ui::titled(
             ui::quiet_button("overview.fullDiff", "Open full diff", cx).h(segment::HEIGHT),
@@ -478,10 +501,7 @@ impl WorkingChanges {
                     .child(body),
             )
     }
-}
-
-impl Render for WorkingChanges {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn body(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
         let mut pending = false;
         let mut unavailable = false;
@@ -807,6 +827,27 @@ impl Render for WorkingChanges {
                             })
                     }),
             )
+    }
+}
+
+impl Render for WorkingChanges {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(
+                div()
+                    .id("room.changes.scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p(space::LG)
+                    .child(self.body(cx)),
+            )
+            .children(self.review_footer(window, cx))
     }
 }
 

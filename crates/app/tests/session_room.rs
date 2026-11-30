@@ -88,6 +88,117 @@ fn the_room_sends_its_first_prompt_in_a_session_chat(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut TestAppContext) {
+    let mut session_id = String::new();
+    let mut paths = Vec::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let api = worktree(sb, "api", "topic");
+        let web = worktree(sb, "web", "topic");
+        write(&api, [("README.md", "api changed\n")]);
+        write(&web, [("web.txt", "web added\n")]);
+        paths = [api, web]
+            .map(|p| p.to_string_lossy().into_owned())
+            .to_vec();
+        claude(sb, &detached_core::testutil::claude::fake());
+        session_id = sessions::adopt(&sb.state, &ws, "Review", &paths).unwrap().id;
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    let api_file = SharedString::from(format!("overview.file.{}/README.md", paths[0]));
+    let web_file = SharedString::from(format!("overview.file.{}/web.txt", paths[1]));
+    wait_until(app, |cx| {
+        cx.find(api_file.clone()).is_some() && cx.find(web_file.clone()).is_some()
+    });
+    app.click(api_file);
+    app.click("room.changes.inlineDiff");
+    let has_line = |app: &mut VisualTestContext, source: &str| {
+        app.update(|w, cx| {
+            w.render_frame(cx);
+            w.find_all("source")
+                .into_iter()
+                .any(|e| e.label() == Some(source))
+        })
+    };
+    wait_until(app, |cx| has_line(cx, "hello"));
+    app.update(|w, cx| w.within(("old", 0usize)).click(("line", 0usize), cx));
+    wait_until(app, |cx| cx.find("room.notes.input").is_some());
+    app.input("Keep the old greeting.");
+    app.click("room.notes.save");
+    assert_eq!(
+        label(app, "room.note.body").as_deref(),
+        Some("Keep the old greeting.")
+    );
+
+    app.update(|w, cx| w.within("diff.mode").click(1usize, cx));
+    app.click(web_file);
+    wait_until(app, |cx| has_line(cx, "web added"));
+    app.update(|w, cx| w.within(("new", 0usize)).hover("source", cx));
+    wait_until(app, |cx| cx.find("diff.add").is_some());
+    app.click("diff.add");
+    wait_until(app, |cx| cx.find("room.notes.input").is_some());
+    app.input("Explain the web change.");
+    app.click("room.notes.save");
+    assert_eq!(
+        label(app, "room.notes.toggle").as_deref(),
+        Some("2 Diff Notes")
+    );
+    write(&PathBuf::from(&paths[1]), [("web.txt", "web revised\n")]);
+    app.update(|_, cx| kernel::invalidate::status(cx, &paths[1]).detach());
+    wait_until(app, |cx| has_line(cx, "web revised"));
+    assert!(app.find("room.note.body").is_none());
+
+    app.click("room.notes.choose");
+    wait_until(app, |cx| cx.find(("menu.item", 0usize)).is_some());
+    app.click(("menu.item", 0usize));
+    let Some(Doc::Chat { repo, n }) = app.workspace(|w, _| w.shown().cloned()) else {
+        panic!("Expected a new session chat");
+    };
+    assert_eq!(
+        sessions::chat_owner(&app.sb.state, &repo).unwrap().1,
+        session_id
+    );
+    let prompts = |app: &mut VisualTestContext| {
+        app.update(|_, cx| {
+            chat::find(&repo, n, cx)
+                .unwrap()
+                .read(cx)
+                .feed(cx)
+                .filter_map(|(_, item)| match item {
+                    Item::User(text) => Some(text.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    wait_until(app, |cx| prompts(cx).len() == 1);
+    let first = &prompts(app)[0];
+    assert!(first.contains(&paths[0]) && first.contains(&paths[1]), "{first}");
+    assert!(first.contains("\"README.md\":1 (HEAD)"), "{first}");
+    assert!(first.contains("\"web.txt\":1 (working tree)"), "{first}");
+    assert!(first.contains("Reviewed line: \"web added\""), "{first}");
+    assert!(first.contains("Keep the old greeting.") && first.contains("Explain the web change."));
+
+    app.click("doc.session-overview");
+    app.click("room.notes.toggle");
+    wait_until(app, |cx| cx.find(("room.notes.row", 0usize)).is_some());
+    app.update(|w, cx| {
+        w.within(("room.notes.row", 0usize)).click("room.note.resolve", cx);
+    });
+    assert_eq!(
+        label(app, "room.notes.toggle").as_deref(),
+        Some("1 Diff Note")
+    );
+    app.click("room.notes.choose");
+    wait_until(app, |cx| cx.find(("menu.item", 1usize)).is_some());
+    app.click(("menu.item", 1usize));
+    wait_until(app, |cx| prompts(cx).len() == 2);
+    let second = &prompts(app)[1];
+    assert!(second.contains("Explain the web change."));
+    assert!(!second.contains("Keep the old greeting."));
+}
+
+#[gpui_kit::test]
 fn session_room_shows_slim_rail_turns_snapshots_restore_group_and_commits(cx: &mut TestAppContext) {
     let mut session_id = String::new();
     let mut api_path = String::new();
@@ -235,6 +346,7 @@ fn session_room_shows_slim_rail_turns_snapshots_restore_group_and_commits(cx: &m
         cx.update(|_, cx| proc::get(cx, &api_path, "serve").is_some_and(|p| !p.read(cx).running()))
     });
 
+    app.click("room.lens.preview");
     app.click("rail.overview");
     let card = ["overview.ready.0", "overview.working.0"]
         .into_iter()
@@ -245,6 +357,10 @@ fn session_room_shows_slim_rail_turns_snapshots_restore_group_and_commits(cx: &m
         label(app, ("mission.peek.turn", 0usize))
             .is_some_and(|s| s.contains("claude-opus-routed") && s.contains("110 tokens"))
     );
+    app.click("mission.peek.rework");
+    wait_until(app, |cx| {
+        cx.find("room.lens.changes").and_then(|e| e.checked()) == Some(true)
+    });
 }
 
 #[gpui_kit::test]

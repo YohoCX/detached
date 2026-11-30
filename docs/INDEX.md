@@ -6,6 +6,7 @@ PLAN-AGENT-HOST §12 defines the layout.
 
 - docs/crates/acp/src/history.md — crates/acp/src/history.rs — read when changing the parser for Antigravity's transcript files.
 - docs/crates/app/src/chat.md — crates/app/src/chat, crates/kernel/src/session.rs — read when changing new mission tabs, chat restart, hibernation or terminal handoff.
+- docs/crates/app/src/sessions/overview/changes/notes.md — crates/app/src/sessions/overview/changes, crates/app/src/files/diff.rs, crates/kernel/src/diff_notes.rs, crates/core/src/git/patch.rs — read when changing Diff Notes, their line anchors or sending a review to chat.
 - docs/crates/core/src/codex.md — crates/core/src/codex.rs, crates/core/src/codex — read when changing how direct Codex starts, switches settings, streams a turn, handles approvals or Stop, or finds and resumes a conversation.
 - docs/crates/core/src/crash.md — crates/core/src/crash.rs, crates/core/src/crash, crates/kernel/src/crash.rs — read when changing how crashes are recorded or reported on the next start.
 - docs/crates/core/src/docs.md — crates/core/src/docs.rs, crates/kernel/src/docs.rs — read when changing how docs are indexed, routed, flagged stale or offered for an update after a turn, or a docs query that finds the wrong doc.

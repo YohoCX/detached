@@ -3,6 +3,8 @@ mod overview;
 pub(crate) mod provision;
 mod sheet;
 
+pub(crate) use overview::open_review;
+
 use detached_core::sessions::{MAIN, Workset};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{App, IntoElement, Window};
