@@ -290,7 +290,7 @@ fn host_tools(
     tx: mpsc::UnboundedSender<Job>,
     room: Option<Arc<AppState>>,
 ) -> backend::Tools {
-    tools::server(move |call| {
+    tools::server_with_mission(room.is_some(), move |call| {
         let (said, answer) = std::sync::mpsc::channel();
         let (mut who, me) = (who.clone(), me.clone());
         let repos = match (&room, &who.workset) {

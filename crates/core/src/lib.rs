@@ -19,6 +19,7 @@ pub mod host;
 pub mod os;
 pub mod owner;
 pub mod paths;
+pub mod playbooks;
 pub mod plugins;
 pub mod proc;
 pub mod processes;

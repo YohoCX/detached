@@ -2567,6 +2567,35 @@ fn the_chats_app_lists_open_chats_and_past_ones_in_the_workspace(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn a_session_chat_reads_its_checkout_s_playbook(cx: &mut TestAppContext) {
+    use detached_core::store::{Kind, RepoStore};
+
+    let mut session = String::new();
+    let mut repo = String::new();
+    let cx = &mut open_seeded(cx, |sb| {
+        let checkout = sb.root().join("mission-playbook");
+        let path = checkout.display().to_string();
+        sb.git(&sb.solo(), &["worktree", "add", "-b", "topic", &path]);
+        let workspace = &sb.state.get_settings().workspaces[0].id;
+        let adopted = detached_core::sessions::adopt(&sb.state, workspace, "Topic", &[path])
+            .unwrap();
+        session = adopted.id;
+        repo = adopted.members[0].path.clone();
+        let store = RepoStore::open(&sb.state, Path::new(&repo)).unwrap();
+        let files = [(Default::default(), b"Check the API contract first.".to_vec())].into();
+        store
+            .write(&sb.state, Kind::Playbooks, "work.md", &files)
+            .unwrap();
+    });
+    cx.click(SharedString::from(format!("sessions.row.{session}")));
+    new_chat(cx);
+    let q = format!(r#"query {{ playbook(name: "work", repo: {repo:?}) }}"#);
+    say(cx, &q);
+    wait_for_item(cx, "Check the API contract first.");
+    wait_for_item(cx, "Never estimate time");
+}
+
+#[gpui_kit::test]
 fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut TestAppContext) {
     let mut session = String::new();
     let cx = &mut open_seeded(cx, |sb| {

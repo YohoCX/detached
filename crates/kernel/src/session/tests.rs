@@ -426,9 +426,16 @@ fn a_named_chat_keeps_its_workspace_and_stop_clears_its_assembly_ask(cx: &mut Te
     let spec = Spec::new(f.provider, cwd.to_str().unwrap(), Kind::Chat);
     let chat = cx.update(|cx| Session::open_in_workset(spec, None, vec![], (ws, set.id), cx));
     wait_until(cx, |cx| chat.read(cx).state == State::Idle);
-    let got: Value = serde_json::from_str(&turn(&chat, "query { workspace { repos { path } } }", cx))
-        .unwrap();
+    assert!(turn(&chat, "mcp", cx).contains("As the mission conductor"));
+    let q = r#"query { workspace { repos { path } } playbook(name: "work") }"#;
+    let got: Value = serde_json::from_str(&turn(&chat, q, cx)).unwrap();
     assert_eq!(got["data"]["workspace"]["repos"], json!([]));
+    assert!(
+        got["data"]["playbook"]
+            .as_str()
+            .unwrap()
+            .contains("Never estimate time")
+    );
     let other = f.core.save_workspace("Other".into(), None).unwrap();
     cx.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.switch(other.clone(), cx)));
     wait_until(cx, |cx| Workspace::get(cx).id() == Some(other.as_str()));

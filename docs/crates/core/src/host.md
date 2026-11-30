@@ -43,7 +43,9 @@ Streamable HTTP on 127.0.0.1 with a secret path per session.
   and `base` overrides. The shared `branch` defaults to the named session's branch once set.
   With `repos: []`, the tool lists the owning workspace's repository names and paths.
 - `server(answer) -> backend::Tools` — the server; `answer(Call)` returns the result or an error
-  string the agent sees (`crates/core/src/host.rs:255`).
+  string the agent sees (`crates/core/src/host.rs:300`).
+- `server_with_mission(mission, answer)` — adds conductor and playbook instructions to the
+  `detached_read` tool description when `mission` is true (`crates/core/src/host.rs:304`).
 - `http::Route::new(tools, breach)` opens a private loopback path. Dropping the route revokes it.
 
 ## Flow
@@ -76,6 +78,8 @@ Streamable HTTP on 127.0.0.1 with a secret path per session.
   method's `-32601`, and that `report_finding` parses.
 - `assemble_lists_its_schema_and_passes_the_requested_branch_overrides` checks tool discovery
   and the typed round trip for shared branch, worktree branch and base.
+- `a_mission_s_read_tool_advertises_the_playbooks` checks that discovery advertises playbooks to
+  a conductor.
 - Run: `cargo test -p detached-core host::`. How `Tools` reach the CLI is tested with a stub, not
   this server: `the_host_tools_answer_on_the_session_s_own_pipes_with_nothing_in_argv`
   (`crates/core/src/claude/tests.rs:168`); over HTTP by `crates/acp`'s

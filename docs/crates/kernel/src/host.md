@@ -26,6 +26,8 @@ answers `detached-cli q` (`crates/app/src/main.rs:60`). The MCP wrapping is `cor
 - `Identity::may(&Act)` — `Err("This session cannot <name>.")` unless the act's name is in `can`.
 - `query(cx, who, query) -> Task<Result<Value>>` — the GraphQL answer `{data, errors?}`; `Err`
   when the query is refused (parse, subset, limits) (`crates/kernel/src/host.rs:121`).
+- `playbook(name: String!, repo: String)` returns the named playbook. The optional `repo` is the
+  path of a checkout in the read scope (`crates/kernel/src/host/exec.rs:186`).
 - `Session::open_in_workset` binds a named session's chat to that workspace and session for
   `detached_act`'s `assemble` action. Assembly returns the session id and each requested
   worktree's repo, path, branch, state and error. An empty repo list returns the workspace's
@@ -75,6 +77,10 @@ writable roots in workspace-write mode, and the adapter path sends additional di
 opening or loading the conversation. The scratch has no repo-backed skills or snapshots.
 Turn boundaries recheck membership and trust so the next turn can resume with the new roots.
 
+A scratch chat's read tool advertises the four mission playbooks. The query can return a built-in
+playbook before assembly. With a checkout path, the executor checks the scoped snapshot before
+reading the repo override on the pool. See [playbooks](../../core/src/playbooks.md).
+
 ### Adding a field
 - Add it to `schema.graphql` and its resolver row to `RESOLVERS`
   (`crates/kernel/src/host/exec.rs:174`), keyed by type and field name; a test fails on either alone.
@@ -86,7 +92,8 @@ Turn boundaries recheck membership and trust so the next turn can resume with th
 - Scope is applied in `snapshot`, never in resolvers.
 
 ## Gotchas
-- The executor sees only `Snap`, owned data built on the main thread; it never reads entities.
+- The executor uses scoped data from `Snap` and its handles for git and repo store reads. It never
+  reads entities.
 - A subject's MR filter is `s.mr == Some(number)`: `subject(repo, None)` sees `mrs` as `[]`, not
   all (`crates/kernel/src/host.rs:390`).
 - `repo(path)` for a repo outside the scope is `null` without an error.
@@ -121,6 +128,7 @@ Turn boundaries recheck membership and trust so the next turn can resume with th
   `mrs_load_within_the_wait_or_are_null_with_their_error_never_empty`,
   `a_subject_reads_its_repo_alone_and_its_mr_alone`,
   `a_repo_s_skills_load_within_the_wait_for_the_owner_and_its_subject`,
+  `playbooks_use_the_requested_repo_only_when_it_is_in_scope`,
   `docs_route_by_read_when_to_one_section_flag_a_stale_doc_and_write_nothing`.
 - Run: `cargo test -p detached-kernel host`. Not covered: the 10 s timeout path, sessions' fields.
 - `crates/core/src/sessions/tests.rs` covers read-only previews, stale approvals and partial

@@ -316,6 +316,7 @@ fn snapshot(cx: &App, who: &Identity, held: &Held) -> Snap {
         }),
         councils: councils(cx, who),
         env: Some(crate::core(cx).env()),
+        core: Some(crate::core(cx).clone()),
     }
 }
 

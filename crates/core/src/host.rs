@@ -298,13 +298,20 @@ pub struct AssembleRepo {
 
 /// The server: `answer` takes each tool call, and its error goes back to the agent as the call's.
 pub fn server(answer: impl Fn(Call) -> Result<Value, String> + Send + Sync + 'static) -> Tools {
+    server_with_mission(false, answer)
+}
+
+pub fn server_with_mission(
+    mission: bool,
+    answer: impl Fn(Call) -> Result<Value, String> + Send + Sync + 'static,
+) -> Tools {
     Arc::new(move |m: Value| {
         let p = &m["params"];
         let result = match m["method"].as_str().unwrap_or_default() {
             "initialize" => json!({"protocolVersion": p["protocolVersion"],
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "detached-host", "version": env!("CARGO_PKG_VERSION")}}),
-            "tools/list" => tools(),
+            "tools/list" => tools(mission),
             "tools/call" => {
                 let (name, args) = (p["name"].as_str().unwrap_or_default(), &p["arguments"]);
                 let call = match name {
@@ -336,7 +343,7 @@ pub fn server(answer: impl Fn(Call) -> Result<Value, String> + Send + Sync + 'st
     })
 }
 
-fn tools() -> Value {
+fn tools(mission: bool) -> Value {
     let s = |d: &str| json!({"type": "string", "description": d});
     let one_of = |v: &[&str]| json!({"type": "string", "enum": v});
     let object = |props: Value, required: &[&str]| json!({"type": "object", "properties": props, "required": required});
@@ -449,13 +456,26 @@ fn tools() -> Value {
                 "description": "The action's arguments"}}),
         &["action", "args"],
     );
+    let mut read_description = String::from(
+        "Reads Detached's data: its repos, their status, merge requests, skills, docs and defined \
+         processes with their logs, the agent sessions, and this session's `inbox` and `group`. \
+         Ask a repo's `docs(query)` how its code works before reading the source: it answers the \
+         doc sections whose index routes there. `{ schema }` returns the schema. Queries only, \
+         without fragments, variables, directives or introspection; at most 8 deep and 256 KB of result.",
+    );
+    if mission {
+        read_description.push_str(
+            " As the mission conductor, ask the owner for the goal, limits, what done looks like, \
+             and how to check it. Before proposing a way of working, read its playbook, \
+             for example `{ playbook(name: \"work\") }`. Use work for one result, brainstorm for \
+             options, plan-review for a written plan, or loop for several independently checkable \
+             results. Pass `repo` with a session checkout's path for its override, or omit it for \
+             the built-in. Estimate scope only. Leave implementation to workers except for a small \
+             change the owner asks you to make directly.",
+        );
+    }
     json!({"tools": [
-        {"name": READ, "inputSchema": read, "description": "Reads Detached's data: its repos, \
-            their status, merge requests, skills, docs and defined processes with their logs, the \
-            agent sessions, and this session's `inbox` and `group`. Ask a repo's `docs(query)` how its code works before reading the \
-            source: it answers the doc sections whose index routes there. `{ schema }` returns \
-            the schema. Queries only, without fragments, variables, directives or introspection; at \
-            most 8 deep and 256 KB of result."},
+        {"name": READ, "inputSchema": read, "description": read_description},
         {"name": ACT, "inputSchema": act, "description": "Reports to Detached: a finding, a \
             verdict on a finding, a group of duplicate findings or ideas, a triage's outcome, a \
             dialectic's synthesis, an idea, an idea's rank, or `done` at the end of the work, which \
@@ -480,6 +500,19 @@ mod tests {
         let m = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
             "params": {"name": name, "arguments": arguments}});
         tools(m)["result"].clone()
+    }
+
+    #[test]
+    fn a_mission_s_read_tool_advertises_the_playbooks() {
+        let description = |mission| {
+            let tools = server_with_mission(mission, |_| Ok(Value::Null));
+            tools(json!({"id": 1, "method": "tools/list"}))["result"]["tools"][0]["description"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        assert!(description(true).contains(r#"{ playbook(name: "work") }"#));
+        assert!(!description(false).contains("mission conductor"));
     }
 
     #[test]

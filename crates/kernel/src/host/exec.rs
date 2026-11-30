@@ -1,13 +1,15 @@
 //! The read tool's executor: a query of the subset, checked against the SDL and run over a snapshot.
 
 use std::cell::{Cell, RefCell};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use detached_core::council::tree;
 use detached_core::docs::{Doc, Docs, Section};
 use detached_core::env::Env;
+use detached_core::playbooks;
 use detached_core::processes::Agents;
 use detached_core::skills::{Skill, Source};
+use detached_core::state::AppState;
 use detached_core::types::{FileChange, MergeRequest, MrState, RepoInfo, RepoStatus};
 use graphql_parser::query::{
     Definition, Document, OperationDefinition, Selection, SelectionSet, Value as Gql, parse_query,
@@ -26,7 +28,7 @@ const LOG_LINES: usize = 100;
 static SCHEMA: LazyLock<schema::Document<'static, &'static str>> =
     LazyLock::new(|| parse_schema(SDL).expect("the SDL parses"));
 
-/// What a query reads, the scope already applied; `env` runs git for the reviewers' reads.
+/// A scoped snapshot with the backend handles for git and repo store reads.
 #[derive(Default)]
 pub struct Snap {
     pub repos: Vec<RepoSnap>,
@@ -34,6 +36,7 @@ pub struct Snap {
     pub sessions: Vec<SessionSnap>,
     pub councils: Vec<CouncilSnap>,
     pub env: Option<Env>,
+    pub core: Option<Arc<AppState>>,
     /// The asking session's messages, and the ids of the others in its group.
     pub inbox: Vec<Message>,
     pub group: Vec<String>,
@@ -179,6 +182,23 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     ("Query", "repo", |c, _, a| {
         Ok(c.repo(text(a, "path"))
             .map_or(Out::Value(Value::Null), Out::Node))
+    }),
+    ("Query", "playbook", |c, _, a| {
+        let repo = if let Some(path) = text(a, "repo") {
+            let repo = c
+                .repo(Some(path))
+                .ok_or_else(|| format!("{path} is outside this session's repository scope"))?;
+            let core = c
+                .snap
+                .core
+                .as_deref()
+                .ok_or("The repo's store is unavailable")?;
+            Some((core, c.path(repo)))
+        } else {
+            None
+        };
+        let name = text(a, "name").unwrap_or_default();
+        val(playbooks::load(name, repo).map_err(|e| e.to_string())?)
     }),
     ("Query", "sessions", |c, _, a| {
         let of = |s: &&SessionSnap| text(a, "repo").is_none_or(|r| s.repo == r);

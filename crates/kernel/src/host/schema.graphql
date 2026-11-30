@@ -4,6 +4,7 @@ type Query {
   schema: String!
   workspace: Workspace!
   repo(path: String!): Repo
+  playbook(name: String!, repo: String): String # work, brainstorm, plan-review or loop; omit repo for the built-in
   sessions(repo: String): [Session!]!
   councils: [Council!]!                      # a participant sees its own run alone
   inbox(all: Boolean): [Message!]!           # this session's unread messages, or all; read once returned
