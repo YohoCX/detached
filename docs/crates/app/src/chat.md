@@ -26,6 +26,8 @@ Main checkouts.
 2. An idle chat off screen for 30 minutes closes its agent. A queued turn, an unanswered ask
    or a running background task keeps it open. Showing the tab or an enabled inbox wake starts
    the agent on the same conversation.
+   With Keep awake set to Auto, running and queued turns and unanswered asks hold the
+   [host's idle-sleep inhibitor](../../core/src/os/sleep.md) across sessions, even without a window.
 3. Continue in terminal opens the configured provider CLI in the chat's folder using
    `claude --resume <id>` or `codex resume <id>`. The agent closes before the CLI starts.
 4. On CLI exit the chat appends new transcript rows and allows prompts again.
@@ -37,6 +39,11 @@ Main checkouts.
    when available. Assembly confirmations can show the proposed scope before any repo is added.
    A worker's permission requests appear in Needs you. Opening a worker's question can show its
    live conversation in a tab in the owning session.
+7. While a chat runs a turn or a background task, the room and Working now show its
+   [process-tree CPU and memory](../../kernel/src/session/resources.md) when available.
+8. The composer reads saved quota windows for its live account, or the last opened account
+   for a new chat. A wide composer shows the weekly limit inline. More shows the other
+   windows and reset times. The Overview rail uses the same widget and quota store.
 
 ## Gotchas
 
@@ -58,3 +65,4 @@ chat tab. The assembly test in `crates/app/tests/chat.rs` checks that adding the
 opens up the session Overview while keeping the same chat selected.
 `crates/app/tests/chat.rs` also covers the worker card's scope and five-run estimate threshold,
 a declined launch and a report in the conductor's inbox.
+It checks reported quota windows in the composer at different widths and an account with no readings.

@@ -7,6 +7,7 @@ use detached_acp::testutil::install;
 use detached_core::adapters::{self, BLOCK, CLAUDE, CODEX, Config};
 use detached_core::backend::Kind;
 use detached_core::git::testutil::Sandbox;
+use detached_core::os::KeepAwake;
 use detached_core::proc;
 use gpui::TestAppContext;
 use serde_json::{Value, json};
@@ -54,6 +55,74 @@ both!(
     always_allow_stays_a_host_rule,
     a_trust_change_before_the_prompt_went_out_ends_the_session_unsent,
 );
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+both!(resources_follow_the_working_process_tree);
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn resources_follow_the_working_process_tree(fake: Fake, cx: &mut TestAppContext) {
+    let f = boot_fake(cx, fake);
+    let working = open(&f, Kind::Chat, cx);
+    let idle = open(&f, Kind::Chat, cx);
+    assert!(working.read_with(cx, |s, cx| s.resources(cx).is_none()));
+
+    working.update(cx, |s, cx| s.prompt("ask".into(), cx));
+    wait_until(cx, |cx| {
+        asked(&working, 0, cx).is_some_and(|(_, answer)| answer == Answer::Waiting)
+            && working.read(cx).resources(cx).is_some()
+    });
+    cx.executor().advance_clock(Duration::from_secs(3));
+    wait_until(cx, |cx| {
+        working
+            .read(cx)
+            .resources(cx)
+            .is_some_and(|usage| usage.process.cpu_percent.is_some())
+    });
+    working.read_with(cx, |s, cx| {
+        let usage = s.resources(cx).unwrap();
+        assert_eq!(usage.shared, fake == Fake::Acp);
+        assert!(usage.process.memory_bytes > 0);
+        assert!(idle.read(cx).resources(cx).is_none());
+    });
+    working.update(cx, Session::end);
+    assert!(working.read_with(cx, |s, cx| s.resources(cx).is_none()));
+    idle.update(cx, Session::end);
+}
+
+#[gpui::test]
+fn keep_awake_tracks_turns_and_mode_changes_without_a_window(cx: &mut TestAppContext) {
+    use crate::keep_awake::{requested, set_mode};
+
+    let f = boot_fake(cx, Fake::Claude);
+    let a = open(&f, Kind::Chat, cx);
+    let b = open(&f, Kind::Chat, cx);
+    assert!(cx.read(|cx| cx.windows().is_empty() && !requested(cx)));
+    a.update(cx, |s, cx| s.prompt("ask".into(), cx));
+    assert!(cx.read(requested));
+    b.update(cx, |s, cx| s.prompt("ask".into(), cx));
+    wait_until(cx, |cx| {
+        [&a, &b]
+            .into_iter()
+            .all(|s| asked(s, 0, cx).is_some_and(|(_, answer)| answer == Answer::Waiting))
+    });
+    assert!(cx.read(requested));
+
+    cx.update(|cx| set_mode(cx, KeepAwake::Off));
+    wait_until(cx, |cx| !requested(cx));
+    cx.update(|cx| set_mode(cx, KeepAwake::Auto));
+    wait_until(cx, requested);
+
+    a.update(cx, Session::cancel);
+    wait_until(cx, |cx| a.read(cx).state == State::Idle);
+    assert!(cx.read(requested));
+    cx.update(|_| drop(b));
+    wait_until(cx, |cx| !requested(cx));
+
+    cx.update(|cx| set_mode(cx, KeepAwake::On));
+    wait_until(cx, requested);
+    cx.update(|cx| cx.shutdown());
+    assert!(!cx.read(requested));
+}
 
 fn a_turn_keeps_the_model_and_effort_that_ran(fake: Fake, cx: &mut TestAppContext) {
     let f = boot_fake(cx, fake);
@@ -1069,6 +1138,49 @@ fn a_plan_waits_for_its_quota_reset_then_yields_to_chat(cx: &mut TestAppContext)
     assert_eq!(passed.worker, first.worker);
 }
 
+#[cfg(unix)]
+#[gpui::test]
+fn a_plan_sleeps_to_a_reset_reported_by_an_earlier_chat(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    std::fs::write(
+        f.dir.path().join("claude-config/fake.json"),
+        r#"{"lacks":["get_usage"]}"#,
+    )
+    .unwrap();
+    let (chat, checkout) = plan_chat(&f, "true", cx);
+    let (conductor, account) = chat.read_with(cx, |s, _| {
+        (s.id.clone().unwrap(), s.account.clone())
+    });
+    let now = council_record::now() as u64;
+    let reset = now + 600_000;
+    quota::record(
+        &f.core,
+        f.provider.id,
+        account.as_ref(),
+        &[Limit {
+            name: "5h".into(),
+            used: 100.,
+            resets: Some(reset),
+            read_at: now,
+        }],
+    )
+    .unwrap();
+    let launch = json!({"action": "loop", "args": {
+        "repo": checkout, "branch": "loop-tree", "steps": [{
+            "item": "fake: fail rate limit exceeded",
+            "check": "true"
+        }]
+    }});
+    chat.update(cx, |s, cx| s.prompt(format!("act {launch}").into(), cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    answer_plan(&chat, Answer::Once, cx);
+    wait_until(cx, |cx| {
+        inbox::Messages::get(cx).inbox(&conductor).iter().any(|m| {
+            m.report && m.text.contains(&format!("Waiting for the reset at {reset}"))
+        })
+    });
+}
+
 #[gpui::test]
 fn a_chat_checks_its_checkout_and_reads_the_full_log(cx: &mut TestAppContext) {
     use detached_core::council::marks;
@@ -1545,9 +1657,11 @@ fn stopping_a_start_returns_the_queued_prompt(fake: Fake, cx: &mut TestAppContex
         wait_until(cx, |_| !held.exists());
         cx.update(|cx| {
             assert_eq!(s.read(cx).state, State::Starting);
+            assert!(crate::keep_awake::requested(cx));
             crate::inbox::stop(cx, &s);
         });
     }
+    assert!(!cx.read(crate::keep_awake::requested));
     s.read_with(cx, |s, _| {
         assert_eq!(s.returned.as_deref(), Some("hello"));
         assert!(s.unsent.is_none());
@@ -2117,6 +2231,24 @@ pub(crate) fn boot_codex(cx: &mut TestAppContext) -> Fixture {
         env.vars
             .push(("CODEX_HOME".into(), home.display().to_string()));
     })
+}
+
+#[gpui::test]
+fn codex_uses_same_account_windows_for_turn_share_and_the_quota_resource(cx: &mut TestAppContext) {
+    let f = boot_codex(cx);
+    let quota = cx.update(|cx| resource::Interest::new(limits::get(cx), cx));
+    let chat = open(&f, Kind::Chat, cx);
+    assert_eq!(turn(&chat, "say hi", cx), "hi");
+    chat.read_with(cx, |s, _| {
+        let shares = &s.last_run().unwrap().metrics.limit_share;
+        assert_eq!((shares[0].window.as_str(), shares[0].percent), ("5h", 1.));
+    });
+    chat.update(cx, Session::end);
+    wait_until(cx, |cx| {
+        quota.read(cx).value.as_ref().is_some_and(|snapshot| {
+            snapshot.current(CODEX.id).first().is_some_and(|l| l.used == 13.)
+        })
+    });
 }
 
 #[gpui::test]

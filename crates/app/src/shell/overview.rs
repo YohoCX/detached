@@ -18,6 +18,7 @@ use super::rails::section_label;
 use crate::ui::theme::{control, mono, rail, segment};
 use crate::ui::{self, Icon, Signal, radius, space, text, theme};
 use crate::{actions, chat, keymap, sessions, util, waiting};
+use crate::ui::key_hints::HintClick;
 
 #[derive(Default)]
 pub(super) struct OverviewState {
@@ -77,7 +78,7 @@ pub(super) fn render(
                 .test_support()
                 .h(segment::HEIGHT)
                 .gap(space::SM)
-                .on_click(|_, w, cx| actions::dispatch(w, cx, "waiting.show"))
+                .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "waiting.show"))
                 .when(!jump_chord.is_empty(), |b| {
                     b.child(ui::kbd(jump_chord.clone(), cx))
                 }),
@@ -230,7 +231,7 @@ pub(super) fn render(
                         ui::quiet_button("overview.main", "Main checkouts", cx)
                             .test_support()
                             .h(segment::HEIGHT)
-                            .on_click(|_, w, cx| {
+                            .on_hint_click(|_, w, cx| {
                                 sessions::select(detached_core::sessions::MAIN, w, cx)
                             }),
                     )
@@ -238,7 +239,7 @@ pub(super) fn render(
                         ui::primary_button("overview.newMission", "New mission", cx)
                             .test_support()
                             .h(segment::HEIGHT)
-                            .on_click(|_, w, cx| actions::dispatch(w, cx, "mission.new")),
+                            .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "mission.new")),
                     ),
             )
     });
@@ -265,7 +266,7 @@ pub(super) fn render(
                 .py(space::MD)
                 .gap(space::MD)
                 .hover(|s| s.border_color(t.selected_ring))
-                .on_click(|_, w, cx| actions::dispatch(w, cx, "session.switch"))
+                .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "session.switch"))
                 .child(
                     div()
                         .text_color(t.muted)
@@ -364,7 +365,7 @@ fn chat_rows(
                         .text_color(t.muted)
                         .child(format!("{workspace} · {place}")),
                 )
-                .on_click(move |_, _, cx| chat::foreground(repo.clone(), n, cx))
+                .on_hint_click(move |_, _, cx| chat::foreground(repo.clone(), n, cx))
         })
         .collect::<Vec<_>>();
     (!rows.is_empty()).then(|| {
@@ -439,7 +440,7 @@ fn waiting_card(i: usize, entry: &Entry, state: &Entity<OverviewState>, cx: &App
         .gap(space::LG)
         .px(space::XL)
         .py(space::LG)
-        .on_click(move |_, w, cx| super::popups::ask_sheet::open(Some(key.clone()), w, cx))
+        .on_hint_click(move |_, w, cx| super::popups::ask_sheet::open(Some(key.clone()), w, cx))
         .child(
             div()
                 .flex_1()
@@ -483,7 +484,7 @@ fn waiting_card(i: usize, entry: &Entry, state: &Entity<OverviewState>, cx: &App
                         button
                             .test_support()
                             .h(segment::HEIGHT)
-                            .on_click(move |_, _, cx| {
+                            .on_hint_click(move |_, _, cx| {
                                 cx.stop_propagation();
                                 data::answer(&entry, answer, cx);
                             })
@@ -506,7 +507,7 @@ fn waiting_card(i: usize, entry: &Entry, state: &Entity<OverviewState>, cx: &App
                                 ui::primary_button(("needs.answer", i), "Send answer", cx)
                                     .test_support()
                                     .h(segment::HEIGHT)
-                                    .on_click(move |_, _, cx| {
+                                    .on_hint_click(move |_, _, cx| {
                                         cx.stop_propagation();
                                         if data::answer_question(&entry, Some(&picked), cx) {
                                             state.update(cx, |st, _| st.picked.remove(&id));
@@ -524,7 +525,7 @@ fn waiting_card(i: usize, entry: &Entry, state: &Entity<OverviewState>, cx: &App
                             ui::quiet_button(("needs.dismissFix", i), "Dismiss", cx)
                                 .test_support()
                                 .h(segment::HEIGHT)
-                                .on_click(move |_, _, cx| {
+                                .on_hint_click(move |_, _, cx| {
                                     cx.stop_propagation();
                                     data::act_on_fix(&dismiss, false, cx);
                                 })
@@ -533,7 +534,7 @@ fn waiting_card(i: usize, entry: &Entry, state: &Entity<OverviewState>, cx: &App
                             ui::primary_button(("needs.mergeFix", i), "Merge fix", cx)
                                 .test_support()
                                 .h(segment::HEIGHT)
-                                .on_click(move |_, _, cx| {
+                                .on_hint_click(move |_, _, cx| {
                                     cx.stop_propagation();
                                     data::act_on_fix(&merge, true, cx);
                                 })
@@ -547,7 +548,7 @@ fn waiting_card(i: usize, entry: &Entry, state: &Entity<OverviewState>, cx: &App
                             ui::quiet_button(("needs.ignoreDoc", i), "Ignore", cx)
                                 .test_support()
                                 .h(segment::HEIGHT)
-                                .on_click(move |_, w, cx| {
+                                .on_hint_click(move |_, w, cx| {
                                     cx.stop_propagation();
                                     super::ignore_stale_doc(repo.clone(), path.clone(), w, cx);
                                 })
@@ -556,7 +557,7 @@ fn waiting_card(i: usize, entry: &Entry, state: &Entity<OverviewState>, cx: &App
                             ui::primary_button(("needs.updateDoc", i), "Update doc", cx)
                                 .test_support()
                                 .h(segment::HEIGHT)
-                                .on_click(move |_, _, cx| {
+                                .on_hint_click(move |_, _, cx| {
                                     cx.stop_propagation();
                                     data::update_stale_doc(&update, cx);
                                 })
@@ -596,7 +597,7 @@ pub(super) fn question_choices(
                     .bg(if on { t.active_bg } else { t.card_inset })
                     .when(on, |d| d.shadow(vec![ui::marker(cx)]))
                     .when(!on, |d| d.hover(|s| s.bg(t.hover)))
-                    .on_click(move |_, _, cx| {
+                    .on_hint_click(move |_, _, cx| {
                         cx.stop_propagation();
                         select(label.clone(), cx);
                     })
@@ -615,7 +616,7 @@ fn open_button(
     ui::quiet_button(id, label, cx)
         .test_support()
         .h(segment::HEIGHT)
-        .on_click(move |_, _, cx| {
+        .on_hint_click(move |_, _, cx| {
             cx.stop_propagation();
             waiting::open(&entry, cx);
         })
@@ -668,7 +669,7 @@ fn mission_card(
         .px(space::XL)
         .py(space::LG)
         .when(focused, |d| d.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
-        .on_click(move |_, w, cx| super::popups::open_mission_peek(id.clone(), w, cx))
+        .on_hint_click(move |_, w, cx| super::popups::open_mission_peek(id.clone(), w, cx))
         .child(
             div()
                 .flex()

@@ -5,6 +5,9 @@ use std::path::PathBuf;
 use common::*;
 use detached_app::ui::theme::rail;
 use detached_app::{actions, chat};
+use detached_core::adapters::{BLOCK, CLAUDE, CODEX, Config};
+use detached_core::backend::Limit;
+use detached_core::limits;
 use detached_core::processes::{self, Definition};
 use detached_core::sessions;
 use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext, px, size};
@@ -13,6 +16,45 @@ use kernel::doc::Doc;
 
 fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
     cx.find(id).and_then(|e| e.label().map(String::from))
+}
+
+#[gpui_kit::test]
+fn the_rail_loads_saved_limits_without_a_chat_and_hides_an_unsupported_backend(
+    cx: &mut TestAppContext,
+) {
+    let app = &mut open_app_with(cx, |sb| {
+        let now = detached_core::os::now() as u64 * 1000;
+        let window = Limit {
+            name: "Week".into(),
+            used: 90.,
+            resets: Some(now + 3_600_000),
+            read_at: now - 2_100_000,
+        };
+        for provider in [CLAUDE.id, CODEX.id] {
+            limits::record(&sb.state, provider, None, std::slice::from_ref(&window)).unwrap();
+        }
+        let config = Config {
+            codex: true,
+            codex_acp: true,
+            ..Config::default()
+        };
+        sb.state.set_block(BLOCK, config).unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    wait_until(app, |app| label(app, "rail.limit.claude.Week").is_some());
+    assert_eq!(
+        label(app, "rail.limit.claude.Week").as_deref(),
+        Some("Claude · Week 10% left")
+    );
+    assert!(
+        app.find("rail.limit.claude.Week")
+            .unwrap()
+            .description()
+            .unwrap()
+            .contains("Read 35 min ago")
+    );
+    assert!(app.find("rail.limit.codex.Week").is_none());
+    app.update(|_, cx| assert_eq!(kernel::session::all(cx).count(), 0));
 }
 
 fn worktree(sb: &Sandbox, name: &str, branch: &str) -> PathBuf {

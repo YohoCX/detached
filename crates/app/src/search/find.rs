@@ -23,6 +23,7 @@ use crate::actions::{self, Group, Registration};
 use crate::files;
 use crate::ui::{self, radius, space, text, theme};
 use crate::util::{base_name, dir_name};
+use crate::ui::key_hints::{HintChange, HintClick};
 use kernel::blocking::{self, QueryId};
 use kernel::doc::Location;
 use kernel::repo::Repo;
@@ -400,7 +401,7 @@ impl Find {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |this, _, _, cx| this.choose(i, cx)))
+            .on_hint_click(cx.listener(move |this, _, _, cx| this.choose(i, cx)))
             .child(
                 div()
                     .flex_none()
@@ -499,7 +500,7 @@ impl Render for Find {
                     .label("All repositories")
                     .text_size(text::SMALL)
                     .text_color(t.muted)
-                    .on_click(cx.listener(|this, on: &bool, _, cx| {
+                    .on_hint_change(true, cx.listener(|this, on: &bool, _, cx| {
                         this.all = *on;
                         this.changed(cx);
                     })),
@@ -543,7 +544,7 @@ impl Render for Find {
                     false => b.text_color(t.muted).hover(|s| s.bg(t.hover)),
                 })
                 .tooltip(move |window, cx| Tooltip::new(title).build(window, cx))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_hint_click(cx.listener(move |this, _, _, cx| {
                     this.toggles[k] ^= true;
                     this.changed(cx);
                 }))

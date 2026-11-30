@@ -15,7 +15,7 @@ pub(super) fn array(v: &Value) -> &[Value] {
 
 pub(super) fn policy(mode: Mode, kind: Kind) -> (&'static str, Value, &'static str, &'static str) {
     match (kind, mode) {
-        (Kind::Verifier | Kind::Untrusted, _) => (
+        (Kind::Verifier | Kind::Untrusted | Kind::Draft, _) => (
             "read-only",
             json!({"type": "readOnly", "networkAccess": false}),
             "never",
@@ -345,14 +345,20 @@ pub(super) fn turn(v: &Value, tokens: Option<(u64, u64)>) -> std::result::Result
 }
 
 pub(super) fn limits(v: &Value) -> Vec<Limit> {
+    let read_at = chrono::Utc::now().timestamp_millis() as u64;
     let single = &v["rateLimits"];
     let snapshots: Vec<_> = v["rateLimitsByLimitId"]
         .as_object()
         .filter(|m| !m.is_empty())
-        .map_or_else(|| vec![single], |m| m.values().collect());
+        .map_or_else(
+            || vec![(None, single)],
+            |m| m.iter().map(|(id, v)| (Some(id.as_str()), v)).collect(),
+        );
     snapshots
         .into_iter()
-        .flat_map(|snapshot| {
+        .flat_map(|(id, snapshot)| {
+            let id = snapshot["limitId"].as_str().or(id);
+            let name = snapshot["limitName"].as_str().or(id);
             ["primary", "secondary"].into_iter().filter_map(move |key| {
                 let w = &snapshot[key];
                 let mins = w["windowDurationMins"].as_u64();
@@ -363,17 +369,16 @@ pub(super) fn limits(v: &Value) -> Vec<Limit> {
                     Some(m) => format!("{m}m"),
                     None => "Limit".into(),
                 };
-                let name = match snapshot["limitName"]
-                    .as_str()
-                    .or_else(|| snapshot["limitId"].as_str())
-                {
-                    Some(name) if name != "codex" => format!("{name} {window}"),
+                let name = match name {
+                    Some(name) if id.unwrap_or(name) != "codex" && window == "Week" => name.into(),
+                    Some(name) if id.unwrap_or(name) != "codex" => format!("{name} {window}"),
                     _ => window,
                 };
                 Some(Limit {
                     name,
                     used: w["usedPercent"].as_f64()?,
                     resets: w["resetsAt"].as_u64().and_then(|s| s.checked_mul(1000)),
+                    read_at,
                 })
             })
         })

@@ -9,6 +9,7 @@ mod review;
 
 use std::collections::{HashMap, HashSet};
 
+use detached_core::limits::Snapshot;
 use detached_core::plugins::Plugin;
 use gpui_kit::base::{Root, TestSupportExt};
 use gpui_kit::component::TitleBar;
@@ -31,6 +32,7 @@ use crate::actions::{self, Group, Registration};
 use crate::notices::Notices;
 use crate::status_bar::StatusBar;
 use crate::ui::grip::{Pane, Size};
+use crate::ui::key_hints::{self, HintClick, Labels};
 use crate::ui::theme::{mono, rail, segment};
 use crate::ui::{self, Signal, radius, space, text, theme};
 use crate::{chat, dock, keymap, sessions};
@@ -123,6 +125,21 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             "Quick Look / Peek",
             Group::View,
             popups::peek_toggle,
+        ),
+        actions::register(
+            cx,
+            "hints.open",
+            "Show Navigation Labels",
+            Group::Navigate,
+            |w, cx| {
+                if keymap::navigating(w)
+                    && !cx.has_active_drag()
+                    && let Some(shell) = shell(w, cx)
+                {
+                    shell.update(cx, |s, cx| s.labels.open(w, cx));
+                    w.refresh();
+                }
+            },
         ),
     ]
 }
@@ -273,6 +290,14 @@ const SIDES: [Side; 3] = [Side::Sessions, Side::Explorer, Side::Right];
 fn shell(window: &Window, cx: &App) -> Option<Entity<Shell>> {
     let root = window.root::<Root>()??;
     root.read(cx).view().clone().downcast().ok()
+}
+
+pub(crate) fn label_key(key: &gpui_kit::Keystroke, w: &mut Window, cx: &mut App) {
+    if let Some(shell) = shell(w, cx)
+        && shell.read(cx).labels.is_open()
+    {
+        shell.update(cx, |s, cx| s.labels.key(key, w, cx));
+    }
 }
 
 pub(crate) fn show_overview(window: &mut Window, cx: &mut App) {
@@ -519,6 +544,8 @@ pub(crate) fn toggle_side(side: Side, window: &mut Window, cx: &mut App) {
 }
 
 pub struct Shell {
+    labels: Labels,
+    which_pending: bool,
     view: ShellView,
     chat_only: Option<((String, u32), Entity<chat::ChatView>)>,
     workspaces: Vec<AnyView>,
@@ -533,6 +560,7 @@ pub struct Shell {
     overview_state: Entity<overview::OverviewState>,
     review: Entity<review::Review>,
     plugins: (Option<String>, Interest<Vec<Plugin>>),
+    quota: Interest<Snapshot>,
     plugin_tabs: Vec<Registration>,
     plugin_keys: Vec<(String, String)>,
     observed: HashMap<EntityId, Subscription>,
@@ -560,6 +588,12 @@ impl Shell {
         let mut subscriptions = vec![
             // The app's chords need focus inside the shell's key context.
             cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx)),
+            cx.observe_pending_input(window, |this, window, _| {
+                let pending = window.has_pending_keystrokes();
+                if std::mem::replace(&mut this.which_pending, pending) || pending {
+                    window.refresh();
+                }
+            }),
             cx.observe_self(|this, cx| {
                 let visible = match this.view {
                     ShellView::Overview | ShellView::Review => dock::ChatVisibility::Hidden,
@@ -580,6 +614,12 @@ impl Shell {
             }),
             cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
             cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
+            cx.observe(&kernel::settings::Settings::global(cx), |_, _, cx| {
+                cx.notify()
+            }),
+            cx.observe(&session::resources::Resources::global(cx), |_, _, cx| {
+                cx.notify()
+            }),
             cx.observe(&overview_state, |_, _, cx| cx.notify()),
             chat::observe_open(cx),
             proc::observe_runs(cx),
@@ -611,9 +651,12 @@ impl Shell {
                     window.defer(cx, dock::restore);
                 }
             }),
-            cx.observe_window_bounds(window, |_, window, _| window.refresh()),
+            cx.observe_window_bounds(window, |this, window, _| {
+                this.labels.clear();
+                window.refresh();
+            }),
             cx.observe_window_appearance(window, |_, window, cx| ui::theme::sync(window, cx)),
-            cx.observe_window_activation(window, |_, window, cx| {
+            cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     invalidate::activated(cx);
                     cx.defer(|cx| {
@@ -621,6 +664,9 @@ impl Shell {
                         dock::sync_chat_visibility(cx);
                     });
                 } else {
+                    if this.labels.clear() {
+                        window.refresh();
+                    }
                     invalidate::deactivated(cx);
                 }
             }),
@@ -645,6 +691,8 @@ impl Shell {
         };
         let (center, right) = (bar(TopBar::Center), bar(TopBar::Right));
         Shell {
+            labels: Labels::default(),
+            which_pending: false,
             view: ShellView::Overview,
             chat_only: None,
             workspaces: bar(TopBar::Workspace),
@@ -659,6 +707,7 @@ impl Shell {
             overview_state,
             review: cx.new(review::Review::new),
             plugins: (ws_id, plugins_interest),
+            quota: Interest::shared_view(session::limits::get(cx), cx),
             plugin_tabs: vec![],
             plugin_keys: vec![],
             observed: HashMap::new(),
@@ -884,7 +933,7 @@ impl Shell {
             .font_weight(FontWeight::MEDIUM)
             .text_color(if waiting_count > 0 { t.fg } else { t.muted })
             .hover(|s| s.bg(t.hover).text_color(t.fg))
-            .on_click(|_, w, cx| actions::dispatch(w, cx, "waiting.show"))
+            .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "waiting.show"))
             .when(waiting_count > 0, |b| {
                 b.child(ui::signal_dot(Signal::Wait, cx))
             })
@@ -897,7 +946,7 @@ impl Shell {
             let back = ui::quiet_button("title.sessionRoom", "← Session room", cx)
                 .test_support()
                 .h(segment::HEIGHT)
-                .on_click(|_, w, cx| {
+                .on_hint_click(|_, w, cx| {
                     enter_session(w, cx);
                     w.refresh();
                 });
@@ -917,7 +966,7 @@ impl Shell {
                     b.bg(t.active_bg).shadow(vec![ui::marker(cx)])
                 })
                 .when(!files_open, |b| b.hover(|s| s.bg(t.hover).text_color(t.fg)))
-                .on_click(|_, w, cx| actions::dispatch(w, cx, "panel.project"))
+                .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "panel.project"))
                 .child("Files")
                 .when(!files_chord.is_empty(), |b| {
                     b.child(ui::kbd(files_chord, cx))
@@ -969,7 +1018,7 @@ impl Shell {
                 "session.chatOnly",
             )
             .test_support()
-            .on_click(|_, w, cx| actions::dispatch(w, cx, "session.chatOnly"))
+            .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "session.chatOnly"))
         });
 
         let new_chord = keymap::chord_for("mission.new", cx);
@@ -980,7 +1029,7 @@ impl Shell {
             .h(segment::HEIGHT)
             .px(space::LG)
             .gap(space::SM)
-            .on_click(|_, w, cx| actions::dispatch(w, cx, "mission.new"))
+            .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "mission.new"))
             .when(!new_chord.is_empty(), |b| {
                 b.child(kbd_primary(new_chord, cx))
             });
@@ -1106,7 +1155,6 @@ impl Render for Shell {
                         .loaded(cx)
                         .and_then(|r| r.value.as_deref())
                         .unwrap_or_default();
-                    let quota = data::quota_rows(cx);
                     let chats_count = chat::tabs(cx).len();
                     pane.mr(space::MD).child(rails::full_left(
                         rails::LeftData {
@@ -1115,7 +1163,7 @@ impl Render for Shell {
                             ready_count,
                             chats_count,
                             plugins,
-                            quota: &quota,
+                            quota: self.quota.read(cx).value.as_ref(),
                         },
                         cx,
                     ))
@@ -1209,7 +1257,12 @@ impl Render for Shell {
             })
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::overview_key))
-            .capture_any_mouse_down(|_, _, cx| keymap::DoubleShift::reset(cx))
+            .capture_any_mouse_down(cx.listener(|this, _, w, cx| {
+                keymap::DoubleShift::reset(cx);
+                if this.labels.clear() {
+                    w.refresh();
+                }
+            }))
             .capture_key_down(|e, w, cx| {
                 if e.keystroke.key == "escape" && cx.stop_active_drag(w) {
                     cx.stop_propagation();
@@ -1252,6 +1305,16 @@ impl Render for Shell {
             .children(self.overlays.iter().cloned())
             .child(self.overlay_layer.clone())
             .child(self.notices.clone())
+            .children(self.labels.render(
+                window,
+                cx,
+                cx.listener(|this, _, w, _| {
+                    if this.labels.clear() {
+                        w.refresh();
+                    }
+                }),
+            ))
+            .children(key_hints::which_key(window, cx))
     }
 }
 

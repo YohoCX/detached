@@ -14,6 +14,7 @@ use super::page::{button, card, item, labeled, layout, toggle};
 use super::theme::{Mode, Theme, space};
 use super::{Icon, radius, segmented, text, theme};
 use crate::shell::popups::waiting_hud;
+use crate::ui::key_hints::HintClick;
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
@@ -88,7 +89,7 @@ impl Appearance {
             .cursor_pointer()
             .when(on, |c| c.shadow(vec![ring]))
             .when(!on, |c| c.hover(|s| s.bg(t.hover)))
-            .on_click(move |_, _, cx| theme::choose(&chosen, cx))
+            .on_hint_click(move |_, _, cx| theme::choose(&chosen, cx))
             .child(preview.unwrap_or_else(|| div().h(px(72.))))
             .child(
                 div()
@@ -189,7 +190,7 @@ impl Render for Appearance {
                 window,
                 cx,
             )
-            .on_click(move |_, w, cx| {
+            .on_hint_click(move |_, w, cx| {
                 waiting_hud::set_enabled(!alerts, cx);
                 w.refresh();
             }),

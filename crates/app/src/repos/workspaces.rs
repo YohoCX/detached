@@ -14,6 +14,7 @@ use gpui_kit::{
 
 use super::{caret, core_then, widget};
 use crate::ui::{self, Icon, radius, text, theme};
+use crate::ui::key_hints::HintClick;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 
@@ -216,7 +217,7 @@ impl Workspaces {
             .aria_description(tip.clone())
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             // GPUI clicks a focused element on Space and Enter.
-            .on_click(cx.listener(move |this, _, _, cx| this.switch(id.clone(), cx)))
+            .on_hint_click(cx.listener(move |this, _, _, cx| this.switch(id.clone(), cx)))
             .child(
                 div()
                     .flex()
@@ -240,12 +241,12 @@ impl Workspaces {
                     .child(format!("{n} folder{}", if n == 1 { "" } else { "s" })),
             )
             .child(
-                hover_button("rename", Icon::Edit, format!("Rename {}", w.name), cx).on_click(
+                hover_button("rename", Icon::Edit, format!("Rename {}", w.name), cx).on_hint_click(
                     cx.listener(move |this, _, window, cx| this.rename(rename.clone(), window, cx)),
                 ),
             )
             .child(
-                hover_button("remove", Icon::Close, format!("Delete {}", w.name), cx).on_click(
+                hover_button("remove", Icon::Close, format!("Delete {}", w.name), cx).on_hint_click(
                     cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         if let Some(o) = &mut this.open {
@@ -294,12 +295,12 @@ impl Workspaces {
             .child(
                 small("workspaces.delete.confirm", "Delete")
                     .text_color(t.error)
-                    .on_click(
+                    .on_hint_click(
                         cx.listener(move |this, _, window, cx| this.delete(id.clone(), window, cx)),
                     ),
             )
             .child(
-                small("workspaces.delete.cancel", "Cancel").on_click(cx.listener(
+                small("workspaces.delete.cancel", "Cancel").on_hint_click(cx.listener(
                     |this, _, _, cx| {
                         if let Some(o) = &mut this.open {
                             o.deleting = None;
@@ -388,7 +389,7 @@ impl Render for Workspaces {
             self.open.is_some(),
             cx,
         )
-        .on_click(cx.listener(|this, _, window, cx| this.toggle(window, cx)))
+        .on_hint_click(cx.listener(|this, _, window, cx| this.toggle(window, cx)))
         .child(Icon::Folder.size(px(14.)))
         .child(div().min_w_0().truncate().child(label))
         .child(caret(cx));

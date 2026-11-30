@@ -24,6 +24,7 @@ use gpui_kit::{
 use super::{CheckoutTarget, State, caret, checkout, say, sync, widget};
 use crate::ui::{self, Icon, radius, text, theme, theme::mono};
 use crate::util::fuzzy;
+use crate::ui::key_hints::{HintChange, HintClick};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::blocking;
 use kernel::invalidate;
@@ -108,7 +109,7 @@ impl Render for Widget {
         )
         .map(|b| match current {
             false => b.opacity(0.5),
-            true => b.on_click(cx.listener(|this, _, window, cx| {
+            true => b.on_hint_click(cx.listener(|this, _, window, cx| {
                 let shown = State::global(cx).read(cx).branches.is_some();
                 open((!shown).then_some(Intent::Checkout), cx);
                 this.sync(window, cx);
@@ -750,7 +751,7 @@ impl Popup {
         let selected = i == self.sel;
         let row = self
             .item("branches.row", i, false, cx)
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_hint_click(cx.listener(move |this, _, window, cx| {
                 if let Some(it) = this.items.get(i).cloned() {
                     this.choose(it, window, cx);
                 }
@@ -836,7 +837,7 @@ impl Popup {
                         .h(px(20.))
                         .min_w(px(20.))
                         .when(!selected, |b| b.invisible())
-                        .on_click(cx.listener(
+                        .on_hint_click(cx.listener(
                             move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.go(Sub::Menu(menu.clone()), window, cx);
@@ -892,7 +893,7 @@ impl Popup {
             .test_support()
             .role(Role::Button)
             .aria_label("Back")
-            .on_click(cx.listener(|this, _, window, cx| this.go(Sub::List, window, cx)));
+            .on_hint_click(cx.listener(|this, _, window, cx| this.go(Sub::List, window, cx)));
         let head = title(Some(back.into_any_element()), b.full().to_string()).child(
             div()
                 .min_w_0()
@@ -908,7 +909,7 @@ impl Popup {
             self.item("branches.menu", i, true, cx)
                 .aria_label(label.clone())
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .on_click(
+                .on_hint_click(
                     cx.listener(move |this, _, window, cx| this.run(b.clone(), e, window, cx)),
                 )
                 .child(div().flex_1().min_w_0().truncate().child(label))
@@ -931,14 +932,14 @@ impl Popup {
                 .aria_label("Create")
                 .map(|b| match self.busy || empty {
                     true => b.opacity(0.5),
-                    false => b.on_click(cx.listener(move |this, _, window, cx| {
+                    false => b.on_hint_click(cx.listener(move |this, _, window, cx| {
                         this.create(start.clone(), window, cx)
                     })),
                 });
         let checkbox = Checkbox::new("branches.checkout")
             .label("Checkout branch")
             .checked(self.and_checkout)
-            .on_change(cx.listener(|this, on: &bool, _, cx| {
+            .on_hint_change(true, cx.listener(|this, on: &bool, _, cx| {
                 this.and_checkout = *on;
                 cx.notify();
             }));
@@ -974,7 +975,7 @@ impl Popup {
                 let (b, up) = (branch.to_string(), full.clone());
                 self.item("branches.track", i, true, cx)
                     .aria_label(full.clone())
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_hint_click(cx.listener(move |this, _, window, cx| {
                         this.set_upstream(b.clone(), Some(up.clone()), window, cx)
                     }))
                     .child(Icon::Branch.size(px(14.)))
@@ -1037,7 +1038,7 @@ impl Popup {
         let force =
             danger("branches.force", "Delete anyway", &self.confirm, cx).map(|b| match self.busy {
                 true => b.opacity(0.5),
-                false => b.on_click(
+                false => b.on_hint_click(
                     cx.listener(move |this, _, window, cx| this.del(n.clone(), true, window, cx)),
                 ),
             });
@@ -1077,7 +1078,7 @@ impl Popup {
     ) -> AnyElement {
         let (r, full) = (b.clone(), full.to_string());
         let confirm = danger("branches.confirm", "Delete on remote", &self.confirm, cx)
-            .on_click(cx.listener(move |this, _, _, cx| this.delete_remote(&r, &full, cx)));
+            .on_hint_click(cx.listener(move |this, _, _, cx| this.delete_remote(&r, &full, cx)));
         div()
             .flex()
             .flex_col()
@@ -1213,7 +1214,7 @@ fn cancel(cx: &mut Context<Popup>) -> impl IntoElement + use<> {
     ui::button("branches.cancel", "Cancel", cx)
         .test_support()
         .role(Role::Button)
-        .on_click(cx.listener(|this, _, window, cx| this.go(Sub::List, window, cx)))
+        .on_hint_click(cx.listener(|this, _, window, cx| this.go(Sub::List, window, cx)))
 }
 
 /// A red-lettered button that takes the view's focus.

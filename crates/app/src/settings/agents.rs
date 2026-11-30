@@ -2,6 +2,7 @@
 //! ACP provider's adapter, installed from the catalog, updated and rolled back.
 
 use detached_core::adapters::{self, CODEX, Cli, Config, CouncilStart, LoginStatus, PROVIDERS};
+use detached_core::os::KeepAwake;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::InputState;
 use gpui_kit::{
@@ -283,7 +284,24 @@ impl Render for Page {
             "Check for updates"
         };
         let about = "Each provider's own CLI, and the adapter an ACP provider runs through.";
-        let mut page = layout("settings.agents", "Agents", about, None, cx);
+        let awake = item(
+            "Keep awake",
+            Some("Auto keeps the host awake while an agent turn runs or waits.".into()),
+            cx,
+        )
+        .child(ui::segmented(
+            "agents.keepAwake",
+            &[
+                (KeepAwake::Auto, "Auto"),
+                (KeepAwake::On, "On"),
+                (KeepAwake::Off, "Off"),
+            ],
+            KeepAwake::read(Settings::get(cx)),
+            |mode, _, cx| kernel::keep_awake::set_mode(cx, mode),
+            cx,
+        ));
+        let mut page = layout("settings.agents", "Agents", about, None, cx)
+            .child(card(None, None, [awake], cx));
         let config: Config = Settings::get(cx).block(adapters::BLOCK).unwrap_or_default();
         let switches: Vec<_> = PROVIDERS
             .iter()

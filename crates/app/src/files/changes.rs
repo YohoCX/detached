@@ -20,6 +20,7 @@ use super::api::{DiffDoc, Location, Side, show_companion_diff};
 use crate::ui::suggest::Commit;
 use crate::ui::{self, Icon, Suggest, space, text, theme};
 use crate::util::{Status, base_name, dir_name, status_of};
+use crate::ui::key_hints::HintClick;
 use kernel::doc::Doc;
 use kernel::invalidate;
 use kernel::repo::Repo;
@@ -325,7 +326,7 @@ impl Changes {
             .child(
                 ui::icon_button("changes.refresh", Icon::Refresh, cx)
                     .tooltip(|window, cx| Tooltip::new("Refresh").build(window, cx))
-                    .on_click(refresh)
+                    .on_hint_click(refresh)
                     .test_support(),
             )
     }
@@ -401,7 +402,7 @@ impl Changes {
             .text_color(t.muted)
             .cursor_pointer()
             .hover(|s| s.text_color(t.fg))
-            .on_click(toggle)
+            .on_hint_click(toggle)
             .child(if open { Icon::Down } else { Icon::Chevron }.size(px(12.)))
             .child(title.to_uppercase())
             .child(div().font_weight(FontWeight::NORMAL).child(count))
@@ -437,7 +438,7 @@ impl Changes {
             .pr(space::MD)
             .whitespace_nowrap()
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+            .on_hint_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                 this.select(change.clone(), e.click_count() > 1, w, cx);
             }))
             .child(ui::status(st, cx))

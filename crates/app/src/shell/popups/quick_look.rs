@@ -25,6 +25,7 @@ use crate::ui::overlay::{Kind, Layer};
 use crate::ui::theme::{mono, segment};
 use crate::ui::{self, radius, space, text, theme};
 use crate::util::{self, Status, status_of};
+use crate::ui::key_hints::HintClick;
 
 pub(crate) const ID: &str = "popup.quickLook";
 
@@ -382,7 +383,7 @@ impl QuickLook {
                                 .role(Role::Button)
                                 .aria_label("Previous sibling")
                                 .h(segment::HEIGHT)
-                                .on_click(move |_, w, cx| {
+                                .on_hint_click(move |_, w, cx| {
                                     prev_me.update(cx, |v, cx| v.step(-1, w, cx));
                                 }),
                         )
@@ -392,7 +393,7 @@ impl QuickLook {
                                 .role(Role::Button)
                                 .aria_label("Next sibling")
                                 .h(segment::HEIGHT)
-                                .on_click(move |_, w, cx| {
+                                .on_hint_click(move |_, w, cx| {
                                     next_me.update(cx, |v, cx| v.step(1, w, cx));
                                 }),
                         ),
@@ -552,7 +553,7 @@ impl Render for QuickLook {
                                     .py(space::XS)
                                     .rounded(radius::ITEM)
                                     .hover(|s| s.bg(t.hover))
-                                    .on_click(move |_, w, cx| {
+                                    .on_hint_click(move |_, w, cx| {
                                         crate::shell::close_overlay(w, cx);
                                         crate::shell::enter_session(w, cx);
                                         dock::open_doc(Doc::Diff(doc.clone()), true, w, cx);
@@ -639,7 +640,7 @@ impl Render for QuickLook {
                     .h(segment::HEIGHT)
                     .px(space::LG)
                     .gap(space::XS)
-                    .on_click(cx.listener(|this, _, w, cx| this.open_in_tab(w, cx)))
+                    .on_hint_click(cx.listener(|this, _, w, cx| this.open_in_tab(w, cx)))
                     .child(kbd_on_primary("↵", cx)),
             );
 

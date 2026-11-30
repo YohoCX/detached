@@ -16,7 +16,7 @@ type Job = Box<dyn FnOnce() + Send>;
 pub const THREADS: usize = 16;
 pub const FRAME: Duration = Duration::from_millis(16);
 
-fn submit(job: Job) {
+pub(crate) fn submit(job: Job) {
     static POOL: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
     let pool = POOL.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<Job>();

@@ -13,6 +13,7 @@ use gpui_kit::{
 
 use super::theme::{control, space};
 use super::{Icon, appear, glass, motion, pressable, radius, text, theme};
+use crate::ui::key_hints::HintClick;
 
 /// `trigger`, and while there is `content`, `content` in glass 8px under it; a click outside it
 /// lands on the backdrop and calls `close`.
@@ -156,7 +157,7 @@ impl DrawnMenu {
     pub fn button(
         self,
         id: impl Into<ElementId>,
-        trigger: impl StatefulInteractiveElement + IntoElement,
+        trigger: impl gpui_kit::Element + StatefulInteractiveElement + ParentElement + IntoElement,
         window: &mut Window,
         cx: &mut App,
     ) -> Popup {
@@ -202,7 +203,7 @@ impl DrawnMenu {
         let trigger = trigger
             .track_focus(&focus)
             .aria_expanded(open)
-            .on_click({
+            .on_hint_click({
                 let (set, pick, runs) = (set.clone(), pick.clone(), runs.clone());
                 move |e, window, cx| match (open, at, e) {
                     (true, Some(i), ClickEvent::Keyboard(_)) => pick(i, window, cx),
@@ -273,7 +274,7 @@ impl DrawnMenu {
                                     set(true, Some(i), cx)
                                 }
                             })
-                            .on_click(move |_, window, cx| pick(i, window, cx))
+                            .on_hint_click(move |_, window, cx| pick(i, window, cx))
                         })
                         .child(
                             div()

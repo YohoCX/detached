@@ -524,7 +524,7 @@ fn the_bar_shows_the_cached_plan_and_live_limits_after_send(cx: &mut TestAppCont
     cx.press("escape");
     cx.click("chat.send");
 
-    // No limits in the answer, then no answer at all, each in a new chat: unknown, never a zero.
+    // A different account has no windows until it reports them.
     for fake_json in [
         json!({"rate_limits": null}),
         json!({"lacks": ["get_usage"]}),
@@ -535,10 +535,9 @@ fn the_bar_shows_the_cached_plan_and_live_limits_after_send(cx: &mut TestAppCont
         wait_for_item(cx, "said hello");
         idle(cx);
         cx.click("chat.more");
-        wait_until(cx, |cx| {
-            label(cx, "chat.limits").as_deref() == Some("No plan limits reported")
-        });
+        assert!(cx.find("chat.limits").is_none());
         assert!(cx.find("chat.limit.5h").is_none());
+        assert!(cx.find("chat.limit.Week").is_none());
         cx.press("escape");
         cx.click("chat.send");
     }

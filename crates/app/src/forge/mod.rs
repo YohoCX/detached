@@ -36,6 +36,7 @@ use crate::shell::{self, TopBar};
 use crate::ui::page::labeled;
 use crate::ui::{self, theme};
 use crate::util::{first_line, now};
+use crate::ui::key_hints::HintClick;
 use kernel::doc::Doc;
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
@@ -235,7 +236,7 @@ fn setup_note(id: &'static str, button: &'static str, text: String, cx: &App) ->
         .child(
             ui::button(button, "Open Settings", cx)
                 .test_support()
-                .on_click(|_, _, cx| settings::open(cx, "repository")),
+                .on_hint_click(|_, _, cx| settings::open(cx, "repository")),
         )
         .into_any_element()
 }

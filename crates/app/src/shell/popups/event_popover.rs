@@ -23,6 +23,7 @@ use crate::ui::overlay::{Kind, Layer};
 use crate::ui::theme::{mono, segment};
 use crate::ui::{self, space, text, theme};
 use crate::{chat, council, dock, util};
+use crate::ui::key_hints::HintClick;
 
 pub(crate) const ID: &str = "popup.event";
 
@@ -253,7 +254,7 @@ impl EventPopover {
                 ui::quiet_button("event.popover.fullLog", toggle_label, cx)
                     .test_support()
                     .h(segment::HEIGHT)
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_hint_click(cx.listener(|this, _, _, cx| {
                         this.show_full_log = !this.show_full_log;
                         cx.notify();
                     })),
@@ -263,7 +264,7 @@ impl EventPopover {
                     ui::quiet_button("event.popover.openJob", "Open tab", cx)
                         .test_support()
                         .h(segment::HEIGHT)
-                        .on_click(move |_, w, cx| {
+                        .on_hint_click(move |_, w, cx| {
                             crate::shell::close_overlay(w, cx);
                             crate::shell::enter_session(w, cx);
                             dock::open_doc(doc.clone(), true, w, cx);
@@ -275,7 +276,7 @@ impl EventPopover {
                     .test_support()
                     .h(segment::HEIGHT)
                     .px(space::LG)
-                    .on_click(move |_, w, cx| {
+                    .on_hint_click(move |_, w, cx| {
                         let prompt = format!(
                             "Investigate CI failure in pipeline #{pid}:\n```\n{prompt_summary}\n```"
                         );
@@ -362,7 +363,7 @@ impl EventPopover {
                 ui::quiet_button("event.popover.defer", "Defer", cx)
                     .test_support()
                     .h(segment::HEIGHT)
-                    .on_click(move |_, w, cx| {
+                    .on_hint_click(move |_, w, cx| {
                         let row = track::techdebt(&d_finding, &d_round);
                         cx.write_to_clipboard(ClipboardItem::new_string(row));
                         let ids = [
@@ -391,7 +392,7 @@ impl EventPopover {
                     .test_support()
                     .h(segment::HEIGHT)
                     .px(space::LG)
-                    .on_click(move |_, w, cx| {
+                    .on_hint_click(move |_, w, cx| {
                         crate::shell::close_overlay(w, cx);
                         crate::shell::enter_session(w, cx);
                         council::show_finding(&f_repo, &f_task, &f_round, Some(&f_id), cx);
@@ -440,7 +441,7 @@ impl EventPopover {
                 ui::quiet_button("event.popover.ignore", "Ignore", cx)
                     .test_support()
                     .h(segment::HEIGHT)
-                    .on_click(move |_, w, cx| {
+                    .on_hint_click(move |_, w, cx| {
                         crate::shell::ignore_stale_doc(repo.clone(), path.clone(), w, cx);
                         crate::shell::close_overlay(w, cx);
                     }),
@@ -450,7 +451,7 @@ impl EventPopover {
                     .test_support()
                     .h(segment::HEIGHT)
                     .px(space::LG)
-                    .on_click(move |_, w, cx| {
+                    .on_hint_click(move |_, w, cx| {
                         crate::shell::close_overlay(w, cx);
                         data::update_stale_doc(&update, cx);
                     }),
@@ -496,7 +497,7 @@ impl EventPopover {
                 ui::quiet_button("event.popover.copy", "Copy", cx)
                     .test_support()
                     .h(segment::HEIGHT)
-                    .on_click(move |_, _, cx| {
+                    .on_hint_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                     }),
             )
@@ -505,7 +506,7 @@ impl EventPopover {
                     .test_support()
                     .h(segment::HEIGHT)
                     .px(space::LG)
-                    .on_click(|_, w, cx| {
+                    .on_hint_click(|_, w, cx| {
                         crate::shell::close_overlay(w, cx);
                         crate::shell::enter_session(w, cx);
                         dock::open("events", w, cx);

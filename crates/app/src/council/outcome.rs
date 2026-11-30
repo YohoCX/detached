@@ -12,6 +12,7 @@ use gpui_kit::{
 
 use crate::ui::theme::{GAP, text};
 use crate::ui::{self, theme};
+use crate::ui::key_hints::HintClick;
 
 pub(super) fn render(state: &State, run: &Run, cx: &App) -> Option<AnyElement> {
     let started = state.started.as_ref()?;
@@ -192,7 +193,7 @@ fn edits(path: &str, run: &Run, cx: &App) -> AnyElement {
         .child(
             ui::button("council.edits.copy", "Copy edits", cx)
                 .test_support()
-                .on_click(move |_, _, cx| {
+                .on_hint_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(markdown.clone()))
                 }),
         );

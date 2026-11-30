@@ -8,6 +8,7 @@ use kernel::workspace::Workspace;
 
 use crate::ui::{self, GAP, Icon, text};
 use crate::{chat, dock, util};
+use crate::ui::key_hints::HintClick;
 
 pub(super) fn list(tabs: Vec<chat::Tab>, cx: &App) -> impl IntoElement + use<> {
     let workspace = Workspace::get(cx);
@@ -33,7 +34,7 @@ pub(super) fn list(tabs: Vec<chat::Tab>, cx: &App) -> impl IntoElement + use<> {
             .text_size(text::SMALL)
             .child(div().flex_none().child(chat::state_icon(state, cx)))
             .child(div().min_w_0().truncate().child(title))
-            .on_click(move |_, _, cx| chat::show_owned(tab.owner.clone(), doc.clone(), cx))
+            .on_hint_click(move |_, _, cx| chat::show_owned(tab.owner.clone(), doc.clone(), cx))
     });
     div()
         .flex()
@@ -51,7 +52,7 @@ pub(super) fn list(tabs: Vec<chat::Tab>, cx: &App) -> impl IntoElement + use<> {
                 .text_size(text::SMALL)
                 .child(Icon::Plus.size(text::SMALL))
                 .child("New chat")
-                .on_click(|_, w, cx| chat::choose_chat(w, cx)),
+                .on_hint_click(|_, w, cx| chat::choose_chat(w, cx)),
         )
         .child(
             div()
@@ -67,6 +68,6 @@ pub(super) fn list(tabs: Vec<chat::Tab>, cx: &App) -> impl IntoElement + use<> {
             ui::quiet_button("tree.chats.all", "All chats…", cx)
                 .test_support()
                 .role(Role::Button)
-                .on_click(|_, w, cx| dock::open("chats", w, cx)),
+                .on_hint_click(|_, w, cx| dock::open("chats", w, cx)),
         )
 }

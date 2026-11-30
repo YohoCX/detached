@@ -10,6 +10,8 @@ use crate::state::AppState;
 use crate::types::{CreateMr, MergeRequest, RepoStatus};
 use crate::{api, forge};
 
+pub mod draft;
+
 #[derive(Debug)]
 pub struct Row {
     pub repo: String,
@@ -19,6 +21,7 @@ pub struct Row {
     pub gate: std::result::Result<gate::Status, String>,
     pub target: std::result::Result<String, String>,
     pub merge: std::result::Result<Merge, String>,
+    pub staged: std::result::Result<Option<draft::Staged>, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,7 +90,8 @@ fn row(core: &AppState, member: &Member) -> Row {
     let env = core.env();
     let (repo, checkout) = (Path::new(&member.repo), Path::new(&member.path));
     let base = member.base_ref();
-    let committed = || -> Result<Commit> {
+    let mut staged = Ok(None);
+    let mut committed = || -> Result<Commit> {
         if member.state != MemberState::Ready || member.stage != Stage::Ready {
             return Err(Error::Other(member.state.label().into()));
         }
@@ -110,6 +114,7 @@ fn row(core: &AppState, member: &Member) -> Row {
         if worktree::sha(&env, checkout, "HEAD")? != sha {
             return Err(Error::Other("The checkout's head changed.".into()));
         }
+        staged = draft::staged(&env, checkout, &st.changes, &sha).map_err(|e| e.to_string());
         Ok(Commit {
             branch,
             sha,
@@ -138,6 +143,7 @@ fn row(core: &AppState, member: &Member) -> Row {
         gate,
         target,
         merge,
+        staged,
     }
 }
 

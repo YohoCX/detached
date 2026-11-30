@@ -29,6 +29,8 @@ Detached.
   Deleting an owned chat archives its Codex thread.
 6. Continue in terminal passes the thread ID to the configured CLI as `codex resume <id>`
   after Detached closes its thread connection. The chat reads new rollout entries on CLI exit.
+7. The direct backend reads account limit windows at open and after a turn when the opening
+  read succeeded. It also accepts account limit updates while the connection is open.
 
 ## Gotchas
 

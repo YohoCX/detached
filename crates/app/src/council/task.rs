@@ -1,4 +1,5 @@
 use super::*;
+use crate::ui::key_hints::HintClick;
 use detached_core::council::track::Track;
 use detached_core::council::{Counts, ThreadMark};
 use gpui_kit::{Bounds, ContentMask, PathBuilder, canvas, fill, point, relative, size};
@@ -212,7 +213,7 @@ impl TaskView {
                 d.child(
                     ui::button("council.task.next", label, cx)
                         .test_support()
-                        .on_click(move |_, _, cx| {
+                        .on_hint_click(move |_, _, cx| {
                             let p = kernel::council::live::start(s.clone(), cx);
                             let (repo, task, round) = {
                                 let p = p.read(cx);
@@ -367,7 +368,7 @@ impl Render for TaskView {
                         .text_color(theme(cx).muted)
                         .child(time),
                 )
-                .on_click(cx.listener(
+                .on_hint_click(cx.listener(
                     move |view, e: &gpui_kit::ClickEvent, w, cx| {
                         if e.click_count() > 1 {
                             view.open_round(&round, None, w, cx);
@@ -391,7 +392,7 @@ impl Render for TaskView {
                                 cx,
                             )
                             .test_support()
-                            .on_click(cx.listener(
+                            .on_hint_click(cx.listener(
                                 move |view, _, w, cx| view.open_round(&open_round, None, w, cx),
                             )),
                         ),
@@ -429,7 +430,7 @@ impl Render for TaskView {
                                     .text_color(theme(cx).muted)
                                     .child(fate),
                             )
-                            .on_click(cx.listener(
+                            .on_hint_click(cx.listener(
                                 move |view, _, w, cx| {
                                     view.open_round(&round, Some(&finding), w, cx)
                                 },

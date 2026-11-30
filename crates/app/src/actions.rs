@@ -117,6 +117,7 @@ pub const ACTIONS: &[Action] = &[
     a("review.confirm", "Confirm Acceptance", Group::Vcs),
     a("review.next", "Next in Review", Group::Navigate),
     a("review.prev", "Previous in Review", Group::Navigate),
+    a("hints.open", "Show Navigation Labels", Group::Navigate),
 ];
 
 pub fn find(id: &str) -> Option<&'static Action> {

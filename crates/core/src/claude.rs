@@ -22,6 +22,7 @@ use crate::backend::{
     SlashCommand, Spec, StopReason, Task, Tool, Turn, TurnConfig, Update,
 };
 use crate::error::{Error, Result};
+use crate::os;
 use crate::proc::{self, GRACE, Proc};
 use crate::skills::{self, Skill, Source};
 use crate::state::AppState;
@@ -578,7 +579,7 @@ fn sources(spec: &Spec) -> &'static str {
         Kind::Chat if spec.trusted && spec.session_chat => "user,project",
         Kind::Chat if spec.trusted => "user,project,local",
         Kind::Chat | Kind::Verifier => "user",
-        Kind::Untrusted => "",
+        Kind::Untrusted | Kind::Draft => "",
     }
 }
 
@@ -586,7 +587,7 @@ fn start_mode(spec: &Spec) -> Result<&'static str> {
     if let Some(m) = spec.provider.mode(&spec.mode) {
         return Ok(m.wire);
     }
-    let full = spec.kind != Kind::Untrusted && (spec.kind != Kind::Chat || spec.trusted);
+    let full = spec.kind == Kind::Verifier || (spec.kind == Kind::Chat && spec.trusted);
     if full && let Some(wire) = spec.provider.wire_mode(&spec.mode) {
         return Ok(wire);
     }
@@ -628,8 +629,12 @@ fn flags(spec: &Spec, id: &str, resume: bool, off: BTreeSet<String>) -> Result<V
         let off: serde_json::Map<_, _> = off.into_iter().map(|n| (n, json!("off"))).collect();
         settings.insert("skillOverrides".into(), off.into());
     }
-    if spec.kind != Kind::Chat {
-        a.extend(["--tools", "Read,Grep,Glob,Bash"].map(String::from));
+    match spec.kind {
+        Kind::Draft => a.extend(["--tools", ""].map(String::from)),
+        Kind::Untrusted | Kind::Verifier => {
+            a.extend(["--tools", "Read,Grep,Glob,Bash"].map(String::from));
+        }
+        Kind::Chat => {}
     }
     let sandbox = match spec.kind {
         Kind::Untrusted => Some(spec.sandbox.clone().unwrap_or_default()),
@@ -796,6 +801,10 @@ fn content(prompt: &Prompt) -> Value {
 }
 
 impl backend::Session for Live {
+    fn process_tree(&self) -> Option<os::ProcessTree> {
+        self.0.proc.process_tree()
+    }
+
     fn prompt(&self, prompt: &Prompt) -> Result<()> {
         let mut st = self.0.state.lock().unwrap();
         (st.busy, st.cancelled) = (true, false);
@@ -816,7 +825,10 @@ impl backend::Session for Live {
                 if let Ok(u) = r
                     && before_model
                 {
-                    c.update(Update::Limits(limits(&u["rate_limits"])));
+                    c.update(Update::Limits {
+                        windows: limits(&u["rate_limits"]),
+                        before_turn: true,
+                    });
                 }
             }));
         }
@@ -1320,7 +1332,10 @@ impl Client {
 
     fn limits(&self, wait: Duration) {
         match self.call(json!({"subtype": "get_usage"}), wait) {
-            Ok(Ok(u)) => self.update(Update::Limits(limits(&u["rate_limits"]))),
+            Ok(Ok(u)) => self.update(Update::Limits {
+                windows: limits(&u["rate_limits"]),
+                before_turn: false,
+            }),
             Ok(Err(e)) => self.lost(&e, Piece::Limits),
             Err(_) => {}
         }
@@ -1520,12 +1535,17 @@ fn rejected_reset(info: &Value) -> Option<u64> {
 
 /// The plan's windows, as `/usage` shows them; one without a figure is left out.
 fn limits(r: &Value) -> Vec<Limit> {
+    let read_at = chrono::Utc::now().timestamp_millis() as u64;
     let window = |name: String, w: &Value| {
+        if name.is_empty() {
+            return None;
+        }
         let resets = w["resets_at"].as_str().and_then(|t| t.parse().ok());
         Some(Limit {
             name,
             used: w["utilization"].as_f64()?,
             resets: resets.map(|t: chrono::DateTime<chrono::Utc>| t.timestamp_millis() as u64),
+            read_at,
         })
     };
     let named = [

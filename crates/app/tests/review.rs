@@ -1,11 +1,12 @@
 mod common;
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use common::*;
 use detached_core::sessions;
 use detached_forge_fake::{Kind, Project, Seed};
-use gpui_kit::{TestAppContext, px, size};
+use gpui_kit::{ClipboardItem, TestAppContext, px, size};
 
 fn member(sb: &Sandbox, name: &str, commit: bool) -> (PathBuf, PathBuf) {
     let bare = sb.path(&format!("{name}.git"));
@@ -51,6 +52,50 @@ fn adopt(sb: &Sandbox, trees: &[&Path]) {
         .map(|p| p.display().to_string())
         .collect::<Vec<_>>();
     sessions::adopt(&sb.state, &ws, "Topic", &paths).unwrap();
+}
+
+#[gpui_kit::test]
+fn a_commit_message_draft_can_be_copied_until_the_staged_tree_changes(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        let (_, tree) = member(sb, "api", false);
+        adopt(sb, &[&tree]);
+        let config = claude(sb, &detached_core::testutil::claude::fake());
+        fs::write(
+            config.join("fake.json"),
+            r#"{"prompt_script":"say Describe staged edits"}"#,
+        )
+        .unwrap();
+        fs::write(tree.join("readme"), "staged").unwrap();
+        sb.git(&tree, &["add", "readme"]);
+    });
+    let tree = app.sb.path("api-worktree");
+    let head = app.sb.git(&tree, &["rev-parse", "HEAD"]);
+    app.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("Typed message".into())));
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click("rail.review");
+    wait_until(app, |app| app.find(("review.draft", 0usize)).is_some());
+    app.click(("review.draft", 0usize));
+    wait_until(app, |app| app.find(("review.draft.copy", 0usize)).is_some());
+    assert_eq!(
+        app.find(("review.draft.text", 0usize)).unwrap().label(),
+        Some("Describe staged edits")
+    );
+    assert_eq!(
+        app.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("Typed message")
+    );
+    app.click(("review.draft.copy", 0usize));
+    assert_eq!(
+        app.read_from_clipboard().and_then(|c| c.text()).as_deref(),
+        Some("Describe staged edits")
+    );
+    assert_eq!(app.sb.git(&tree, &["rev-parse", "HEAD"]), head);
+
+    fs::write(tree.join("readme"), "restaged").unwrap();
+    app.sb.git(&tree, &["add", "readme"]);
+    app.click("review.refresh");
+    wait_until(app, |app| app.find(("review.draft.stale", 0usize)).is_some());
+    assert!(app.find(("review.draft.copy", 0usize)).is_none());
 }
 
 #[gpui_kit::test]

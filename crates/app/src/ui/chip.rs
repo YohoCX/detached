@@ -9,6 +9,7 @@ use gpui_kit::{
 
 use super::theme::control;
 use super::{Icon, icon_button, pressable, radius, text, theme};
+use crate::ui::key_hints::HintClick;
 
 /// `label` with an optional icon and a tooltip. A click on it calls `open`; the × beside it, named
 /// `{id}.remove`, calls `remove`.
@@ -60,7 +61,7 @@ pub fn chip(
                             .build(window, cx)
                     })
                 })
-                .on_click(move |_, window, cx| open(window, cx)),
+                .on_hint_click(move |_, window, cx| open(window, cx)),
         )
         .child(
             super::titled(
@@ -69,6 +70,6 @@ pub fn chip(
             )
             .test_support()
             .h_full()
-            .on_click(move |_, window, cx| remove(window, cx)),
+            .on_hint_click(move |_, window, cx| remove(window, cx)),
         )
 }

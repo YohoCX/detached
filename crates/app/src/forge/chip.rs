@@ -14,6 +14,7 @@ use super::core;
 use super::mr::show_mr;
 use crate::actions::{self, Group, Registration};
 use crate::ui::{self, Icon, text, theme};
+use crate::ui::key_hints::{HintChange, HintClick};
 use kernel::activity::Activity;
 use kernel::blocking;
 use kernel::forge::{self, setup_problem};
@@ -246,7 +247,7 @@ impl MrChip {
                 Checkbox::new("mr.draft")
                     .label("Draft")
                     .checked(f.draft)
-                    .on_click(cx.listener(|this, draft: &bool, _, cx| {
+                    .on_hint_change(true, cx.listener(|this, draft: &bool, _, cx| {
                         if let Some(f) = &mut this.form {
                             f.draft = *draft;
                         }
@@ -269,7 +270,7 @@ impl MrChip {
                     .child(
                         ui::button("mr.cancel", "Cancel", cx)
                             .test_support()
-                            .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                            .on_hint_click(cx.listener(|this, _, _, cx| this.close(cx))),
                     )
                     .child(
                         ui::button("mr.submit", "Create", cx)
@@ -278,7 +279,7 @@ impl MrChip {
                             .text_color(t.primary_fg)
                             .when(!can, |b| b.opacity(0.5))
                             .when(can, |b| {
-                                b.on_click(cx.listener(|this, _, w, cx| this.create(w, cx)))
+                                b.on_hint_click(cx.listener(|this, _, w, cx| this.create(w, cx)))
                             }),
                     ),
             );
@@ -289,7 +290,7 @@ impl MrChip {
             .occlude()
             .w(size.width)
             .h(size.height)
-            .on_click(cx.listener(|this, _, _, cx| this.close(cx)));
+            .on_hint_click(cx.listener(|this, _, _, cx| this.close(cx)));
         [
             deferred(anchored().position(point(px(0.), px(0.))).child(backdrop)).into_any_element(),
             // Our overlay rather than the kit's Dialog, which restores focus to a dead element:

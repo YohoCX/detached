@@ -24,6 +24,7 @@ use super::viewer;
 use crate::actions::{self, Group, Registration};
 use crate::keymap;
 use crate::ui::{self, Icon, radius, text, theme};
+use crate::ui::key_hints::HintClick;
 use kernel::blocking;
 use kernel::ui_state;
 use kernel::workspace::{Event, Workspace};
@@ -345,7 +346,7 @@ impl DiffView {
             move |window: &mut Window, cx: &mut App| Tooltip::new(tip.clone()).build(window, cx)
         };
         let button = |id: &'static str, icon, forward| {
-            ui::icon_button(id, icon, cx).on_click(cx.listener(move |this, _, _, cx| {
+            ui::icon_button(id, icon, cx).on_hint_click(cx.listener(move |this, _, _, cx| {
                 this.step(forward, cx);
             }))
         };
@@ -503,7 +504,7 @@ impl DiffView {
                         .bg(t.accent)
                         .text_color(t.accent_fg)
                         .cursor_pointer()
-                        .on_click(move |_, window, cx| on_add(side, line, other, window, cx))
+                        .on_hint_click(move |_, window, cx| on_add(side, line, other, window, cx))
                         .child(Icon::Plus.size(px(12.))),
                     None => div()
                         .id("diff.current")

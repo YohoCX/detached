@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use detached_core::api;
 use detached_core::backend::{
-    Limit, Model, Part, Past, Piece, Prompt, Question, Setting, Tool, TurnConfig, effort_label,
+    Model, Part, Past, Piece, Prompt, Question, Setting, Tool, TurnConfig, effort_label,
     tool_label,
 };
 use gpui_kit::base::{Button, TestSupportExt, TestTextExt};
@@ -24,6 +24,7 @@ use gpui_kit::{
 use detached_core::docs::Need;
 use detached_core::git::snapshot::Skip;
 use detached_core::host::Act;
+use detached_core::limits::Snapshot;
 use detached_core::run_record::{Estimate, MIN_ESTIMATE_RUNS, Scope};
 use detached_core::types::Side;
 
@@ -32,6 +33,7 @@ use crate::files::{DragFile, Links, Markdown};
 use crate::ui::theme::chat as size;
 use crate::ui::{self, DrawnMenu, Icon, radius, space, text, theme};
 use crate::util::{age, folder_name, now, span, status_of};
+use crate::ui::key_hints::HintClick;
 use detached_core::adapters::{CouncilStart, LoginStatus, Provider, RepoTrust};
 use detached_core::chat_settings::Preset;
 use kernel::activity::Activity;
@@ -222,6 +224,7 @@ pub struct ChatView {
     changed_files: HashSet<At>,
     /// The past conversations of the provider it names.
     past: (&'static str, Interest<Vec<Past>>),
+    quota: Interest<Snapshot>,
     /// The provider the box's placeholder names.
     named: &'static str,
     me: WeakEntity<ChatView>,
@@ -333,6 +336,7 @@ impl ChatView {
             picked: HashMap::new(),
             changed_files: HashSet::new(),
             past: (p.id, past),
+            quota: Interest::shared_view(kernel::session::limits::get(cx), cx),
             named: p.id,
             me: cx.weak_entity(),
             unlisted: false,
@@ -944,37 +948,26 @@ impl ChatView {
                     .children(parts),
             )
         });
-        let live = s.filter(|s| !matches!(s.state, State::Ended(_)));
-        let limits = live.and_then(|s| s.limits.as_deref()).unwrap_or_default();
-        let week = (limits.iter())
-            .find(|l| l.name == "Week" && self.room == 2)
-            .map(|l| limit(l, false, cx));
-        let unknown = (limits.is_empty() && live.is_some_and(|s| s.limits_settled())).then(|| {
-            let said = "No plan limits reported";
-            div()
-                .id("chat.limits")
-                .test_support()
-                .aria_label(said)
-                .child(said)
-        });
-        // The week's number may be in the bar already.
-        let limits = (limits.iter())
-            .filter(|l| l.name != "Week" || week.is_none() || l.resets.is_some())
-            .map(|l| {
-                let resets = l.resets.map(|r| {
-                    let left = span(r as i64 / 1000 - now());
-                    div().ml_auto().child(format!("Resets in {left}"))
-                });
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::MD)
-                    .map(|d| match l.name == "Week" && week.is_some() {
-                        true => d.child("Week"),
-                        false => d.child(limit(l, true, cx)),
-                    })
-                    .children(resets)
+        let limits = self
+            .quota
+            .read(cx)
+            .value
+            .as_ref()
+            .map_or(&[][..], |snapshot| match opened {
+                Some(s) if s.supports_limits() => snapshot.windows(p.id, s.account.as_ref()),
+                Some(_) => &[],
+                None if kernel::session::limits::supported(p, cx) => snapshot.current(p.id),
+                None => &[],
             });
+        let week = limits
+            .iter()
+            .find(|l| l.name == "Week" && self.room == 2)
+            .map(|l| ui::quota_meter(l, ui::QuotaLayout::Inline, cx));
+        let limits = limits.iter().filter_map(|l| {
+            let shown_inline = l.name == "Week" && week.is_some();
+            (!shown_inline || l.resets.is_some())
+                .then(|| ui::quota_meter(l, ui::QuotaLayout::Menu { shown_inline }, cx))
+        });
         let meters = div()
             .flex()
             .flex_col()
@@ -982,8 +975,7 @@ impl ChatView {
             .text_size(text::SMALL)
             .text_color(t.muted)
             .children(usage)
-            .children(limits)
-            .children(unknown);
+            .children(limits);
         let session = self.session.clone();
         let me = self.me.clone();
         let mut more = (self.messages(more, cx)).child(meters).separator().item(
@@ -1013,7 +1005,7 @@ impl ChatView {
                 .flex_row_reverse()
                 .gap(space::SM)
                 .child(Icon::Stop.size(px(12.)))
-                .on_click(cx.listener(|this, _, window, cx| {
+                .on_hint_click(cx.listener(|this, _, window, cx| {
                     this.session.update(cx, |s, cx| s.stop(cx));
                     this.focus(window, cx);
                 }))
@@ -1025,7 +1017,7 @@ impl ChatView {
                 .aria_label("Restart")
                 .test_support()
                 .flex_none()
-                .on_click(cx.listener(|this, _, window, cx| {
+                .on_hint_click(cx.listener(|this, _, window, cx| {
                     this.session.update(cx, |chat, cx| chat.restart(cx));
                     this.focus(window, cx);
                 }))
@@ -1045,7 +1037,7 @@ impl ChatView {
                 .flex_row_reverse()
                 .gap(space::XS)
                 .child(Icon::Up.size(px(12.)))
-                .on_click(cx.listener(|this, _, window, cx| {
+                .on_hint_click(cx.listener(|this, _, window, cx| {
                     this.send(window, cx);
                     this.focus(window, cx);
                 }));
@@ -1133,7 +1125,7 @@ impl ChatView {
             .text_color(t.fg)
             .track_focus(&self.provider_focus.clone().tab_stop(true))
             .child(Icon::Down.size(size::CHEVRON))
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_hint_click(cx.listener(move |this, _, window, cx| {
                 if let Some(i) = selected {
                     this.choose_provider(i, window, cx);
                 } else {
@@ -1169,7 +1161,7 @@ impl ChatView {
                 cx.notify();
             }));
         let row = |i, label: &'static str, status: &'static str, enabled: bool, checked: bool| {
-            Button::new(("chat.agent", i))
+            let button = Button::new(("chat.agent", i))
                 .role(Role::MenuItem)
                 .accessibility_label(label)
                 .aria_description(status)
@@ -1184,9 +1176,6 @@ impl ChatView {
                 .when(selected == Some(i) && enabled, |d| d.bg(t.popover_selected))
                 .when(enabled, |d| d.hover(|s| s.bg(t.hover)))
                 .when(!enabled, |d| d.text_color(t.muted))
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.choose_provider(i, window, cx)),
-                )
                 .child(
                     div()
                         .w(size::CHECK)
@@ -1194,7 +1183,13 @@ impl ChatView {
                 )
                 .child(label)
                 .child(div().flex_1())
-                .child(div().text_color(t.muted).child(status))
+                .child(div().text_color(t.muted).child(status));
+            ui::key_hints::hint_button(
+                button,
+                label,
+                enabled,
+                cx.listener(move |this, _, window, cx| this.choose_provider(i, window, cx)),
+            )
         };
         ui::popup(
             "chat.provider.menu",
@@ -1471,7 +1466,7 @@ impl ChatView {
             .text_color(t.muted)
             .cursor_pointer()
             .hover(|s| s.text_color(t.fg))
-            .on_click(move |_, _, cx| {
+            .on_hint_click(move |_, _, cx| {
                 _ = me.update(cx, |v, cx| {
                     v.earlier = if open { None } else { cut };
                     cx.notify();
@@ -1526,7 +1521,7 @@ impl ChatView {
             .text_color(t.muted)
             .cursor_pointer()
             .hover(|s| s.bg(t.hover).text_color(t.fg))
-            .on_click({
+            .on_hint_click({
                 let me = self.me.clone();
                 move |_, _, cx| {
                     me.update(cx, |this, cx| {
@@ -1583,7 +1578,7 @@ impl ChatView {
         &self,
         i: usize,
         label: String,
-    ) -> impl StatefulInteractiveElement + Styled + ParentElement + IntoElement + use<> {
+    ) -> impl gpui_kit::Element + StatefulInteractiveElement + Styled + ParentElement + IntoElement + use<> {
         div()
             .id(("chat.item", i))
             .test_support()
@@ -1708,9 +1703,14 @@ impl ChatView {
                                 true => Icon::Down.size(px(12.)).into_any_element(),
                                 false => Icon::Chevron.size(px(12.)).into_any_element(),
                             })
-                            .on_click({
-                                let me = self.me.clone();
-                                move |_, _, cx| {
+                    })
+                    .when(file.is_some() || !output.is_empty(), |d| {
+                        let me = self.me.clone();
+                        let has_output = !output.is_empty();
+                        d.cursor_pointer()
+                            .hover(|s| s.text_color(t.fg))
+                            .on_hint_click(move |_, _, cx| {
+                                if has_output {
                                     me.update(cx, |this, cx| {
                                         if !this.outputs.remove(&key) {
                                             this.outputs.insert(key.clone());
@@ -1719,12 +1719,10 @@ impl ChatView {
                                     })
                                     .ok();
                                 }
+                                if let Some(loc) = &file {
+                                    kernel::nav::open(cx, loc.clone());
+                                }
                             })
-                    })
-                    .when_some(file, |d, loc| {
-                        d.cursor_pointer()
-                            .hover(|s| s.text_color(t.fg))
-                            .on_click(move |_, _, cx| kernel::nav::open(cx, loc.clone()))
                     });
                 let out = (shown && !output.is_empty()).then(|| {
                     div()
@@ -1886,10 +1884,9 @@ impl ChatView {
                 "Copy the answer",
             )
             .test_support()
-            // Transparent, not invisible: a hidden button takes no clicks.
-            .opacity(0.)
-            .group_hover(ui::HOVER, |s| s.opacity(1.))
-            .on_click(move |_, _, cx| {
+            .invisible()
+            .group_hover(ui::HOVER, |s| s.visible())
+            .on_hint_click(move |_, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(answer.clone()))
             })
         });
@@ -2023,7 +2020,7 @@ impl ChatView {
                         .aria_label(SharedString::from(label))
                         .aria_expanded(expanded)
                         .test_support()
-                        .on_click(move |_, _, cx| {
+                        .on_hint_click(move |_, _, cx| {
                             me.update(cx, |this, cx| {
                                 if !this.expanded_asks.remove(&ask_id) {
                                     this.expanded_asks.insert(ask_id.clone());
@@ -2059,7 +2056,7 @@ impl ChatView {
                 true => ui::primary_button((btn, i), label, cx),
                 false => ui::button((btn, i), label, cx),
             };
-            b.test_support().on_click(move |_, _, cx| {
+            b.test_support().on_hint_click(move |_, _, cx| {
                 let _ = session.update(cx, |s, cx| s.answer(&ask_id, answer, cx));
             })
         };
@@ -2082,7 +2079,7 @@ impl ChatView {
                 .flex_col()
                 .items_start()
                 .when(open, |b| {
-                    b.on_click(move |_, _, cx| {
+                    b.on_hint_click(move |_, _, cx| {
                         me.update(cx, |v, cx| v.pick(&ask_id, q, o, multi, cx)).ok();
                     })
                 })
@@ -2101,7 +2098,7 @@ impl ChatView {
             let (me, ask_id) = (self.me.clone(), id.to_string());
             let other = open.then(|| {
                 let multi = question.multi;
-                Button::new(SharedString::from(format!("chat.other.{i}.{q}")))
+                let button = Button::new(SharedString::from(format!("chat.other.{i}.{q}")))
                     .accessibility_label("Other…")
                     .aria_expanded(input.is_some())
                     .justify_start()
@@ -2110,13 +2107,13 @@ impl ChatView {
                     .rounded(radius::ITEM)
                     .when(input.is_some(), |d| d.bg(t.selected))
                     .hover(|s| s.bg(t.hover))
-                    .child("Other…")
-                    .on_click(move |_, window, cx| {
-                        me.update(cx, |this, cx| {
-                            this.edit_other(&ask_id, q, multi, window, cx)
-                        })
-                        .ok();
+                    .child("Other…");
+                ui::key_hints::hint_button(button, "Other…", true, move |_, window, cx| {
+                    me.update(cx, |this, cx| {
+                        this.edit_other(&ask_id, q, multi, window, cx)
                     })
+                    .ok();
+                })
             });
             let field = input.filter(|_| open).map(|input| {
                 let (me, input_state, ask_id) = (self.me.clone(), input.clone(), id.to_string());
@@ -2217,7 +2214,7 @@ impl ChatView {
                     let (session, ask_id) = (self.session.clone(), id.to_string());
                     let always = ui::button(("chat.council.always", i), "Always", cx)
                         .test_support()
-                        .on_click(move |_, _, cx| {
+                        .on_hint_click(move |_, _, cx| {
                             let (session, ask_id, saved) = (
                                 session.clone(),
                                 ask_id.clone(),
@@ -2254,7 +2251,7 @@ impl ChatView {
                         b.child(
                             ui::primary_button(("chat.allow", i), "Answer", cx)
                                 .test_support()
-                                .on_click(move |_, window, cx| {
+                                .on_hint_click(move |_, window, cx| {
                                     me.update(cx, |this, cx| {
                                         this.submit_questions(&ask_id, window, cx)
                                     })
@@ -2450,7 +2447,7 @@ impl ChatView {
                 .cursor_pointer()
                 .font_family(theme::mono(cx))
                 .hover(|s| s.text_color(t.fg))
-                .on_click(move |_, _, cx| kernel::nav::open(cx, loc.clone()))
+                .on_hint_click(move |_, _, cx| kernel::nav::open(cx, loc.clone()))
                 .child(format!("{} {}", n.doc, n.section))
         });
         let prompt = kernel::docs::prompt(repo, needs);
@@ -2458,7 +2455,7 @@ impl ChatView {
         let ask = (!chat.read(cx).busy(cx)).then(|| {
             ui::button(("chat.docs.ask", i), "Ask to update them", cx)
                 .test_support()
-                .on_click(move |_, _, cx| {
+                .on_hint_click(move |_, _, cx| {
                     chat.update(cx, |c, cx| c.send(prompt.clone(), cx));
                 })
         });
@@ -2513,7 +2510,7 @@ impl ChatView {
                     .aria_label(SharedString::from(f.path.clone()))
                     .h(px(24.))
                     .gap(space::SM)
-                    .on_click(move |_, w, cx| {
+                    .on_hint_click(move |_, w, cx| {
                         crate::dock::open_beside(doc.clone(), false, false, w, cx)
                     })
                     .child(ui::status(status_of(f), cx))
@@ -2541,7 +2538,7 @@ impl ChatView {
                 button
                     .role(Role::Button)
                     .test_support()
-                    .on_click(move |_, _, cx| session.update(cx, |s, cx| s.back(at, run, cx)))
+                    .on_hint_click(move |_, _, cx| session.update(cx, |s, cx| s.back(at, run, cx)))
             };
         let restore = |label: &'static str| {
             (!busy)
@@ -2625,7 +2622,7 @@ impl ChatView {
         .aria_label(SharedString::from(title.clone()))
         .aria_expanded(expanded)
         .test_support()
-        .on_click(move |_, _, cx| {
+        .on_hint_click(move |_, _, cx| {
             me.update(cx, |this, cx| {
                 if !this.changed_files.remove(&at) {
                     this.changed_files.insert(at);
@@ -2704,12 +2701,12 @@ impl ChatView {
                     .child(
                         ui::primary_button("chat.trust.accept", "Trust these settings", cx)
                             .test_support()
-                            .on_click(move |_, _, cx| trust.update(cx, |s, cx| s.trust(cx))),
+                            .on_hint_click(move |_, _, cx| trust.update(cx, |s, cx| s.trust(cx))),
                     )
                     .child(
                         ui::button("chat.trust.later", "Not now", cx)
                             .test_support()
-                            .on_click(move |_, _, cx| later.update(cx, |s, cx| s.not_now(cx))),
+                            .on_hint_click(move |_, _, cx| later.update(cx, |s, cx| s.not_now(cx))),
                     ),
             );
         Some(card.into_any_element())
@@ -2742,7 +2739,7 @@ impl ChatView {
                     .test_support()
                     .aria_label(SharedString::from(p.title.clone()))
                     .h(px(28.))
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_hint_click(cx.listener(move |this, _, window, cx| {
                         let chat = this.session.read(cx);
                         if chat.has_draft
                             || !chat.is_new(cx)
@@ -2847,7 +2844,7 @@ impl ChatView {
                     d.child(
                         ui::button(("chat.task.stop", i), "Stop", cx)
                             .test_support()
-                            .on_click(move |_, _, cx| {
+                            .on_hint_click(move |_, _, cx| {
                                 if let Some(s) = &session {
                                     s.read(cx).stop_task(&id);
                                 }
@@ -2895,7 +2892,7 @@ impl ChatView {
             ui::row(("chat.suggest", i), i == s.hi, cx)
                 .test_support()
                 .aria_label(SharedString::from(label.clone()))
-                .on_click(cx.listener(move |this, _, window, cx| this.accept(i, window, cx)))
+                .on_hint_click(cx.listener(move |this, _, window, cx| this.accept(i, window, cx)))
                 .child(div().min_w_0().truncate().child(label.clone()))
         });
         Some(div().flex().flex_col().children(rows).into_any_element())
@@ -3443,41 +3440,6 @@ fn seconds(ms: u64) -> String {
         0..60_000 => format!("{:.1} s", ms as f64 / 1000.),
         _ => format!("{} min {} s", ms / 60_000, ms % 60_000 / 1000),
     }
-}
-
-/// A plan limit, "Week 11% left", with a bar of what is left when `track`.
-fn limit(l: &Limit, track: bool, cx: &App) -> impl IntoElement + use<> {
-    let t = theme(cx);
-    let used = l.used.clamp(0., 100.);
-    let left = 100. - used;
-    let low = left <= 10.;
-    let name = match l.name.as_str() {
-        "5h" => "5-hour",
-        n => n,
-    };
-    let window = if l.name == "Week" { "Weekly" } else { name };
-    let mut tip = format!("{window} limit: {used:.0}% used");
-    if let Some(r) = l.resets {
-        tip += &format!(", resets in {}", span(r as i64 / 1000 - now()));
-    }
-    div()
-        .id(SharedString::from(format!("chat.limit.{}", l.name)))
-        .test_support()
-        .aria_label(SharedString::from(format!("{} {left:.0}% left", l.name)))
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(space::XS)
-        .text_size(text::SMALL)
-        .text_color(t.muted)
-        .whitespace_nowrap()
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .child(name.to_string())
-        .child(number(format!("{left:.0}%"), low, cx))
-        .child("left")
-        .when(track, |d| {
-            d.child(meter(left as f32, low, cx).ml(space::XXS))
-        })
 }
 
 /// A meter's number: `fg`, or `warning` when it runs low.

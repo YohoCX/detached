@@ -137,22 +137,19 @@ setup, RM34 notifications, RM35 terminal tabs, RM36 docs and parity.
 
 [Decision](docs/decisions/2026-12-01-from-shellio.md).
 
-1. **X1 Limits, one shape for every provider:** `core::backend::Limit` stays the only form (window name `5h`,
-   `Week` or a model's weekly by name, percent used, reset), plus the time it was read. Each backend fills it from
-   what its provider reports: Claude and Codex already do; an ACP agent reports none unless its protocol carries
-   limits, and then nothing is shown, never a guess. Core keeps the last limits per provider and account across
-   chats and restarts, so they show with no chat open. One widget, `ui::quota_meter`, for the left rail's quota
-   strip and the composer, as in the design: monochrome, amber at 10 % left or less (the rail's 20 % goes), dimmed
-   with the age in its tip when older than 30 minutes. The loop's limit sleep (L3) and the run record's limit share
-   (F11) read the same store.
+**Status (2026-12-01): X1–X5 done, merged to main.**
+
+1. **X1 Limits, one shape for every provider.** Core keeps the provider's reported windows and read times
+   per account across chats and restarts. The rail and composer share `ui::quota_meter`, amber at 10 % left
+   or less and dimmed after 30 minutes. The loop and run records use the same store. Done (2026-12-01).
 2. **X2 Keep awake:** `core::os` holds an idle-sleep inhibitor while any session's turn runs or waits, window or
-   not; Auto, On, Off in Settings; released on quit and on crash.
+   not; Auto, On, Off in Settings; released on quit and on crash. Done (2026-12-01).
 3. **X3 AI commit message:** in acceptance (M8), a one-shot agent call drafts the message from the staged diff; tied
-   to HEAD and the tree OID, marked stale when either moves, never replaces typed text, cancellable.
+   to HEAD and the tree OID, marked stale when either moves, never replaces typed text, cancellable. Done (2026-12-01).
 4. **X4 Which-key and labels:** after a leader chord a quiet hint of the next keys; `f` (from navigation, not text
    fields) puts two-letter labels on every visible target; both from `keymap.rs`, docs/KEYMAP.md updated.
 5. **X5 Agent resources:** CPU and memory per agent process tree (procfs on Linux, `proc_pid_rusage` on macOS),
-   sampled cheaply, shown in the room and Working now.
+   sampled cheaply, shown in the room and Working now. Done (2026-12-01).
 
 ## Triage: docs/TECHDEBT.md
 

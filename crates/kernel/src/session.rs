@@ -21,6 +21,7 @@ use detached_core::docs::{Docs, Need};
 use detached_core::error::{Error, Result};
 use detached_core::git::snapshot::Restore;
 use detached_core::host::{self as tools, Act, Call};
+use detached_core::limits as quota;
 use detached_core::processes::gate;
 use detached_core::run_record::{self, LimitShare, Metrics, TurnOutcome, TurnRecord};
 use detached_core::sessions;
@@ -41,7 +42,9 @@ use crate::resource::{self, Policy, Resource};
 use crate::waiting;
 use crate::workspace::Workspace;
 
+pub mod limits;
 pub mod plan_loop;
+pub mod resources;
 pub mod work;
 
 /// The mode that `set` takes back after a model without it.
@@ -181,6 +184,11 @@ struct ActiveTurn {
     scope: Option<run_record::Scope>,
 }
 
+struct PreparedTurn {
+    trees: Vec<(Result<String>, String)>,
+    limits: Vec<Limit>,
+}
+
 pub struct Session {
     pub spec: Spec,
     /// Whom its host tools answer as.
@@ -212,7 +220,7 @@ pub struct Session {
     pub parts: Vec<ContextPart>,
     /// Whether the agent takes images in a prompt.
     pub images: bool,
-    /// The plan's limits; None until reported.
+    /// The latest limits response from this connection, for the session CLI.
     pub limits: Option<Vec<Limit>>,
     /// What this session's agent turned out to lack.
     pub lacks: Vec<Piece>,
@@ -290,6 +298,7 @@ struct Sessions {
 impl Global for Sessions {}
 
 pub(crate) fn init(cx: &mut App) {
+    resources::init(cx);
     let (tx, mut rx) = mpsc::unbounded::<Job>();
     cx.set_global(Sessions {
         tx,
@@ -796,7 +805,9 @@ impl Session {
                 repos.unwrap_or_else(|| who.repos(cx).to_vec())
             };
             workspace.update(cx, |w, cx| repos.iter().for_each(|r| w.hold(&r.path, cx)));
+            let entity_id = cx.entity_id();
             let held = cx.on_release(move |s: &mut Session, cx| {
+                crate::keep_awake::session_active(cx, entity_id, false);
                 s.interrupt_run(cx);
                 if !s.replies.is_empty() {
                     waiting::asks_removed(cx, s.replies.keys().map(String::as_str));
@@ -823,6 +834,17 @@ impl Session {
         let all = &mut cx.global_mut::<Sessions>().all;
         all.retain(|s| s.upgrade().is_some());
         all.push(s.downgrade());
+        cx.observe(&s, |s, cx| {
+            let live = s.read(cx);
+            let active =
+                !matches!(live.state, State::Ended(_)) && (live.busy() || !live.replies.is_empty());
+            let sampling = live.is_working() && live.process_tree().is_some();
+            crate::keep_awake::session_active(cx, s.entity_id(), active);
+            if sampling {
+                resources::watch(cx);
+            }
+        })
+        .detach();
         s
     }
 
@@ -910,11 +932,32 @@ impl Session {
         let room = self.room();
         blocking::run(cx, move || {
             let mut events = events(me.clone(), past.clone(), tx.clone());
-            let owner =
-                (past.is_none() && spec.kind == backend::Kind::Chat).then_some(spec.provider.id);
+            let backend = backend_for(&core, spec.provider);
+            let provider = spec.provider.id;
+            let mut account = None;
+            let quota_tx = tx.clone();
+            let owner = (past.is_none() && spec.kind == backend::Kind::Chat).then_some(provider);
             let repo = spec.repo.clone();
             let state = core.clone();
             let events = Box::new(move |mut event| {
+                let saved = match &event {
+                    Event::Opened(opened) if backend.caps().limits => {
+                        account.clone_from(&opened.account);
+                        Some(quota::select(&state, provider, account.as_ref()))
+                    }
+                    Event::Update(Update::Limits { windows, .. }) if !windows.is_empty() => {
+                        Some(quota::record(&state, provider, account.as_ref(), windows))
+                    }
+                    _ => None,
+                };
+                if let Some(saved) = saved {
+                    let _ = quota_tx.unbounded_send(Box::new(move |cx| match saved {
+                        Ok(()) => resource::input(cx, resource::Input::On(resource::On::Limits)),
+                        Err(error) => Activity::global(cx).update(cx, |a, cx| {
+                            a.say(format!("Could not save {provider} limits: {error}"), true, cx)
+                        }),
+                    }));
+                }
                 if let (Some(provider), Event::Opened(o)) = (owner, &mut event)
                     && let Err(error) = chat_index::created_in(&state, &o.id, provider, Some(&repo))
                 {
@@ -927,7 +970,7 @@ impl Session {
                 }
                 events(event);
             });
-            let started = start(&core, spec.clone(), past.as_deref(), events, accept, room);
+            let started = start(&core, backend, spec.clone(), past.as_deref(), events, accept, room);
             let started = started.map(|mut s| {
                 s.watch = s
                     .access
@@ -1064,8 +1107,11 @@ impl Session {
 
     /// Whether the plan's limits are known, or will not be.
     pub fn limits_settled(&self) -> bool {
-        let has = self.backend.caps().limits;
-        self.limits.is_some() || self.lacks.contains(&Piece::Limits) || !has
+        self.limits.is_some() || self.lacks.contains(&Piece::Limits) || !self.supports_limits()
+    }
+
+    pub fn supports_limits(&self) -> bool {
+        self.backend.caps().limits
     }
 
     /// Started: idle, its history before it, the settings picked meanwhile applied and a queued
@@ -1094,6 +1140,14 @@ impl Session {
     /// A turn runs, or waits for the session to start.
     pub fn busy(&self) -> bool {
         self.state == State::Running || !self.queue.is_empty()
+    }
+
+    pub fn is_working(&self) -> bool {
+        self.state == State::Running || !self.tasks.is_empty()
+    }
+
+    fn process_tree(&self) -> Option<detached_core::os::ProcessTree> {
+        self.open.as_ref()?.process_tree()
     }
 
     pub fn quiet(&self) -> bool {
@@ -1291,6 +1345,7 @@ impl Session {
         self.hibernation = None;
         let core = crate::core(cx).clone();
         let (spec, was) = (self.spec.clone(), self.access.clone());
+        let (account, reports_limits) = (self.account.clone(), self.supports_limits());
         let repos = match self.seat {
             Some(_) => vec![],
             None => self.repos(cx),
@@ -1305,7 +1360,18 @@ impl Session {
                 .repos
                 .map_or(repos, |repos| repos.into_iter().map(|r| r.path).collect());
             let snap = |r: String| (api::snapshot(&core, &r), r);
-            (!moved).then(|| repos.into_iter().map(snap).collect())
+            (!moved).then(|| {
+                let trees = repos.into_iter().map(snap).collect();
+                let limits = if reports_limits {
+                    quota::Snapshot::load(&core).map_or_else(
+                        |_| Vec::new(),
+                        |snapshot| snapshot.windows(spec.provider.id, account.as_ref()).to_vec(),
+                    )
+                } else {
+                    vec![]
+                };
+                PreparedTurn { trees, limits }
+            })
         });
         self.task(cx, async move |this, cx| {
             let ready = ready.await;
@@ -1315,12 +1381,7 @@ impl Session {
     }
 
     /// Sends the prompt once the turn's snapshots are taken; None when the trust files moved.
-    fn send(
-        &mut self,
-        ready: Option<Vec<(Result<String>, String)>>,
-        prompt: Prompt,
-        cx: &mut Context<Self>,
-    ) {
+    fn send(&mut self, ready: Option<PreparedTurn>, prompt: Prompt, cx: &mut Context<Self>) {
         let end = match (ready, self.ending.take()) {
             (None, _) => Some(End::Trust),
             (Some(_), Some(end)) => Some(end),
@@ -1328,7 +1389,7 @@ impl Session {
             (Some(_), None) if self.woken && self.cancelled => {
                 return self.wake_cancelled(cx);
             }
-            (Some(trees), None) => return self.prompted(trees, prompt, cx),
+            (Some(ready), None) => return self.prompted(ready, prompt, cx),
         };
         if !self.woken && self.worker.is_none() {
             self.retract(&prompt);
@@ -1362,12 +1423,7 @@ impl Session {
         }
     }
 
-    fn prompted(
-        &mut self,
-        trees: Vec<(Result<String>, String)>,
-        prompt: Prompt,
-        cx: &mut Context<Self>,
-    ) {
+    fn prompted(&mut self, mut ready: PreparedTurn, prompt: Prompt, cx: &mut Context<Self>) {
         let Some(o) = self.open.as_ref().filter(|_| self.state == State::Running) else {
             return;
         };
@@ -1383,8 +1439,11 @@ impl Session {
         }
         match sent {
             Ok(()) => {
+                if let Some(windows) = &self.limits {
+                    quota::merge(&mut ready.limits, windows);
+                }
                 let mut starts = vec![];
-                for (tree, repo) in trees {
+                for (tree, repo) in ready.trees {
                     match tree {
                         Ok(t) => starts.push((repo, t)),
                         Err(e) => {
@@ -1395,7 +1454,7 @@ impl Session {
                 self.turn = Some(ActiveTurn {
                     began,
                     starts,
-                    limits: vec![],
+                    limits: ready.limits,
                     metrics: Metrics::default(),
                     model_choice: self.option("model").map(String::from),
                     reported: None,
@@ -1855,15 +1914,18 @@ impl Session {
             }
             Update::Commands(c) => self.commands = Some(c),
             Update::Tasks(t) => self.tasks = t,
-            Update::Limits(l) => {
-                if let Some(turn) = &mut self.turn {
-                    if turn.reported.is_some() {
-                        turn.metrics.limit_share = LimitShare::between(&turn.limits, &l);
-                    } else {
-                        turn.limits.clone_from(&l);
+            Update::Limits {
+                windows,
+                before_turn,
+            } => {
+                if let Some(turn) = &mut self.turn && !windows.is_empty() {
+                    if before_turn {
+                        quota::merge(&mut turn.limits, &windows);
+                    } else if turn.reported.is_some() {
+                        turn.metrics.limit_share = LimitShare::between(&turn.limits, &windows);
                     }
                 }
-                self.limits = Some(l);
+                self.limits = Some(windows);
             }
             Update::Lacks(p) => self.lacks.push(p),
             Update::Trust => _ = self.changed.unbounded_send(()),
@@ -2327,6 +2389,7 @@ fn access(
 
 fn start(
     core: &AppState,
+    backend: &'static dyn Backend,
     mut spec: Spec,
     past: Option<&str>,
     events: Events,
@@ -2341,7 +2404,6 @@ fn start(
     spec.extra_dirs.clone_from(&access.dirs);
     let repo = (!spec.session_chat).then_some(spec.repo.as_str());
     spec.skills = Skills::load(core, repo).map_or_else(|_| vec![], |s| s.all);
-    let backend = backend_for(core, spec.provider);
     let session = match past {
         Some(id) => backend.resume(core, &spec, id, events)?,
         None => backend.open(core, &spec, events)?,
@@ -2579,7 +2641,7 @@ pub fn delete(spec: Spec, id: String, cx: &App) -> Task<Result<()>> {
     })
 }
 
-fn backend_for(core: &AppState, provider: &Provider) -> &'static dyn Backend {
+pub(crate) fn backend_for(core: &AppState, provider: &Provider) -> &'static dyn Backend {
     let config: adapters::Config = core
         .get_settings()
         .block(adapters::BLOCK)

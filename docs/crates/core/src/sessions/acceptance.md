@@ -1,6 +1,7 @@
 ---
 covers:
   - crates/core/src/sessions/acceptance.rs
+  - crates/core/src/sessions/acceptance/draft.rs
   - crates/kernel/src/workset/acceptance.rs
   - crates/app/src/shell/review.rs
 ---
@@ -20,6 +21,8 @@ open their merge requests.
   `Action` selects a check, local merge or publish.
 - Kernel `preview` loads rows on the blocking pool and refreshes on status updates and while Review
   is open. `start` runs a cancellable batch and `run` retains its results per session.
+- `draft::generate` returns a message tied to a `Staged` pair of HEAD and index tree OIDs.
+  Kernel `start_draft` and `cancel_draft` manage the job for each checkout.
 
 ## Flow
 
@@ -36,6 +39,9 @@ open their merge requests.
    An existing open MR for the same branch and target is reused.
 5. The operation retains results per repository. If a push succeeds and the MR fails, Review
    reports both outcomes. The owner can retry the action for the same commits.
+6. A row with staged changes offers **Draft commit message with AI**. The configured chat agent
+   receives the staged patch in a single turn in a temporary directory. The message appears in the
+   row and **Copy message** puts it on the clipboard on request. **Cancel draft** stops the request.
 
 ## Gotchas
 
@@ -45,6 +51,10 @@ open their merge requests.
 - Publishing uses the branch's forge push source when available. A new local branch uses the
   checkout's MR remote and sets its upstream after the push. Repos with no commits ahead are skipped.
 - A batch can finish partially. Successful repo operations take effect independently.
+- Drafts compare the saved HEAD and index tree after the turn and on Review refresh. A mismatch
+  shows the draft as stale and hides **Copy message**. Unstaged edits do not change the pair.
+- Drafting builds the tree in a temporary object store from a copy of the index. Patches over
+  128 KiB are refused. The action leaves the checkout and any typed message alone.
 
 ## Tests
 
@@ -52,3 +62,6 @@ Core tests next to the module cover stale commits, dirty and diverged targets, p
 checks tied to a clean commit and definition. Kernel tests cover a partial merge after a target
 changes. `crates/app/tests/review.rs` covers the confirmation and a real local push with MRs on
 the forge fake, including an unchanged member and a repeat publish.
+
+Draft tests cover the staged patch, independent HEAD and tree changes, the untouched index and
+object store, cancellation by checkout, and copying a fresh draft through Review on a fake agent.

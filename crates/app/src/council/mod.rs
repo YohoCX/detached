@@ -27,6 +27,7 @@ use crate::dock::{self, AppSpec, DocKind};
 use crate::files::{DiffOptions, DiffView, Side};
 use crate::ui::theme::{GAP, space, text};
 use crate::ui::{self, theme};
+use crate::ui::key_hints::HintClick;
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_app(
@@ -209,7 +210,7 @@ impl Render for List {
                             .text_color(t.muted)
                             .child(format!("{count}{ago}")),
                     )
-                    .on_click(move |_, _, cx| {
+                    .on_hint_click(move |_, _, cx| {
                         Workspace::global(cx).update(cx, |w, cx| w.show(doc.clone(), cx));
                     });
                     let id = format!("council.in.{task}");
@@ -250,12 +251,12 @@ impl Render for List {
                     .child(
                         ui::primary_button("council.new", "New run", cx)
                             .test_support()
-                            .on_click(cx.listener(|v, _, window, cx| v.toggle_form(window, cx))),
+                            .on_hint_click(cx.listener(|v, _, window, cx| v.toggle_form(window, cx))),
                     )
                     .child(
                         ui::button("council.list.stats", "Stats", cx)
                             .test_support()
-                            .on_click(cx.listener(|v, _, _, cx| {
+                            .on_hint_click(cx.listener(|v, _, _, cx| {
                                 if let Some(repo) = &v.repo {
                                     stats::open(repo, cx);
                                 }
@@ -267,7 +268,7 @@ impl Render for List {
                             "Refresh rounds",
                         )
                         .test_support()
-                        .on_click(cx.listener(|v, _, _, cx| {
+                        .on_hint_click(cx.listener(|v, _, _, cx| {
                             if let Some(r) = &v.rounds {
                                 r.refresh(cx);
                             }
@@ -344,12 +345,12 @@ fn confirm(
         .child(
             ui::button("council.confirm.cancel", "Cancel", cx)
                 .test_support()
-                .on_click(cancel),
+                .on_hint_click(cancel),
         )
         .child(
             ui::danger_button(id, label, cx)
                 .test_support()
-                .on_click(sure),
+                .on_hint_click(sure),
         )
 }
 
