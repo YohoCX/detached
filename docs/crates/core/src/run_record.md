@@ -25,6 +25,9 @@ its existing event log.
 - `Store::save_turn` and `Store::save_step` atomically write one entry by id. Saving the same id
   replaces that entry. Ids use ASCII letters, digits and hyphens.
 - `Store::turns()` and `Store::steps()` read entries in completion order, using ids to break ties.
+- `Store::write_plan_state(id, plan, start)` generates text from the approved plan and saved
+  step records. It atomically replaces `<git common dir>/detached/loop/<plan id>/STATE` and
+  returns the same text for the worker brief.
 - `Store::estimate(scope, provider, model, effort)` returns the number of comparable worker
   turns and median measurements once enough samples exist.
 - Kernel `Session::turn_metrics()` reads the active turn. The session's `last_run()` and the
@@ -57,12 +60,16 @@ its existing event log.
   estimates. A missing quota measurement contributes no sample. Measured zero counts.
 - Old step records without plan details still load. Limit shares accumulate within each quota
   window and reset time. The step model is the most recently reported actual model.
+- Each plan has its own STATE. Its verified HEAD starts at the approved SHA and advances
+  through reports with passing gates. STATE uses each step's latest record, including its
+  cumulative observed limit shares.
 
 ## Tests
 
 - `crates/core/src/run_record.rs` covers limit window matching and round-tripping records across
   linked worktrees, including an updated step gate result. It also covers estimate eligibility,
-  the five-run threshold and missing or duplicate quota observations.
+  the five-run threshold, missing or duplicate quota observations, and STATE before and after
+  a failed check is retried.
 - `crates/kernel/src/session/tests.rs` covers saved records from both backend paths and the
   measurements retained on failure and interruption. It checks that the feed and disk contain
   the same records.

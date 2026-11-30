@@ -714,6 +714,7 @@ fn a_plan_retries_a_failed_gate_in_place_then_dispatches_a_fresh_worker(cx: &mut
     chat.update(cx, |s, cx| s.prompt(prompt.into(), cx));
     wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
     assert!(!Path::new(checkout).join("result.txt").exists());
+    assert!(!repo.join(".git/detached/loop").exists());
     chat.update(cx, |s, cx| {
         let id = s.replies.keys().next().unwrap().clone();
         assert!(matches!(s.items.last(), Some(Item::Ask { always: None, .. })));
@@ -730,6 +731,11 @@ fn a_plan_retries_a_failed_gate_in_place_then_dispatches_a_fresh_worker(cx: &mut
     let first = failed[0].step.as_ref().unwrap();
     let first_worker = first.worker.as_deref().unwrap();
     assert_eq!(first.attempts, 1);
+    let state_path = repo.join(".git/detached/loop").join(&first.plan).join("STATE");
+    let paused = std::fs::read_to_string(&state_path).unwrap();
+    assert!(paused.contains("Completed 0 of 2 steps"));
+    assert!(paused.contains(&format!("Verified HEAD {}", first.base_sha)));
+    assert!(paused.contains("The check failed."));
     assert!(!Path::new(checkout).join("second.txt").exists());
     let resume = json!({"action": "resume_loop", "args": {"plan": first.plan, "hint": "Fix the first result."}});
     assert!(turn(&chat, &format!("act {resume}"), cx).contains(r#""resuming":true"#));
@@ -739,6 +745,15 @@ fn a_plan_retries_a_failed_gate_in_place_then_dispatches_a_fresh_worker(cx: &mut
             && s.items.iter().any(|i| matches!(i, Item::User(p)
                 if p.contains("Completed 1 of 2 steps") && p.contains("Fixed first result")))
     }));
+    let advancing = std::fs::read_to_string(&state_path).unwrap();
+    let section = format!("\nSTATE\n{}\n\nPrevious report", advancing.trim_end());
+    assert!(cx.update(|cx| all(cx).any(|worker| {
+        worker
+            .read(cx)
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::User(p) if p.contains(&section)))
+    })));
     std::fs::write(f.dir.path().join("claude-config/loop-second"), "").unwrap();
     wait_until(cx, |cx| inbox::Messages::get(cx).inbox(&conductor)
         .iter().any(|m| m.report && m.text.contains("passed step 2 of 2")));
@@ -753,6 +768,9 @@ fn a_plan_retries_a_failed_gate_in_place_then_dispatches_a_fresh_worker(cx: &mut
     assert_eq!(records[0].metrics.tokens, Some((200, 20)));
     assert_ne!(first.worker, second.worker);
     assert_eq!(first.report.as_ref().unwrap().sha, second.base_sha);
+    let finished = std::fs::read_to_string(state_path).unwrap();
+    assert!(finished.contains("Completed 2 of 2 steps"));
+    assert!(finished.contains(&format!("Verified HEAD {}", second.report.as_ref().unwrap().sha)));
     assert_eq!(std::fs::read_to_string(Path::new(checkout).join("second.txt")).unwrap(), "done");
 }
 

@@ -134,8 +134,13 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
                 store,
             };
             cx.spawn(async move |cx| {
-                run.execute(base, cx).await;
-                cx.update(|cx| cx.global_mut::<Sessions>().loops.remove(&run.id));
+                let result = run.execute(base, cx).await;
+                cx.update(|cx| {
+                    cx.global_mut::<Sessions>().loops.remove(&run.id);
+                    if let Err(e) = result {
+                        notice(cx, format!("Could not save plan progress. The plan stopped. {e}"));
+                    }
+                });
             })
             .detach();
             Ok(result)
@@ -204,7 +209,9 @@ impl Run {
         Ok(())
     }
 
-    async fn execute(&self, mut base: String, cx: &mut AsyncApp) {
+    async fn execute(&self, start: String, cx: &mut AsyncApp) -> Result<(), Error> {
+        let mut base = start.clone();
+        let mut state = self.save_progress(cx, &start, None).await?;
         let mut previous = None;
         for (index, step) in self.plan.steps.iter().enumerate() {
             let mut details = PlanStep {
@@ -223,11 +230,18 @@ impl Run {
             let mut hint = None;
             loop {
                 if cx.update(|cx| self.running(cx)).is_err() {
-                    return;
+                    return Ok(());
                 }
                 details.attempts += 1;
                 let result = self
-                    .attempt(cx, &mut details, &mut metrics, previous.as_ref(), hint.take())
+                    .attempt(
+                        cx,
+                        &mut details,
+                        &mut metrics,
+                        &state,
+                        previous.as_ref(),
+                        hint.take(),
+                    )
                     .await;
                 let gate = match &result {
                     Ok(()) => Some(GateResult::Passed),
@@ -236,22 +250,13 @@ impl Run {
                 };
                 details.failure = result.err();
                 let record = StepRecord {
-                    id: format!("{}-{}", self.id, details.index),
+                    id: PlanStep::record_id(&self.id, details.index),
                     finished_at_ms: detached_core::council::record::now(),
                     metrics: metrics.clone(),
                     gate,
                     step: Some(details.clone()),
                 };
-                let store = self.store.clone();
-                let saved = cx
-                    .update(|cx| blocking::run(cx, move || store.save_step(&record)))
-                    .await;
-                if let Err(e) = saved {
-                    cx.update(|cx| {
-                        notice(cx, format!("Could not save the plan step. The plan stopped. {e}"));
-                    });
-                    return;
-                }
+                state = self.save_progress(cx, &start, Some(record)).await?;
                 if let Some(why) = &details.failure {
                     let paused = cx.update(|cx| {
                         self.running(cx).ok()?;
@@ -262,10 +267,10 @@ impl Run {
                     let state = if paused.is_some() { "paused" } else { "stopped" };
                     let text = format!("Plan {} {state} at step {}. {why}", self.id, details.index);
                     self.deliver(cx, &details, text).await;
-                    let Some(resume) = paused else { return };
+                    let Some(resume) = paused else { return Ok(()) };
                     match resume.await {
                         Ok(guidance) => hint = guidance,
-                        Err(_) => return,
+                        Err(_) => return Ok(()),
                     }
                 } else {
                     let report = details.report.take().expect("a passed step has a report");
@@ -280,6 +285,25 @@ impl Run {
                 }
             }
         }
+        Ok(())
+    }
+
+    fn save_progress(
+        &self,
+        cx: &mut AsyncApp,
+        start: &str,
+        record: Option<StepRecord>,
+    ) -> Task<Result<String, Error>> {
+        let (store, plan, id, start) =
+            (self.store.clone(), self.plan.clone(), self.id.clone(), start.to_owned());
+        cx.update(|cx| {
+            blocking::run(cx, move || {
+                if let Some(record) = record {
+                    store.save_step(&record)?;
+                }
+                store.write_plan_state(&id, &plan, &start)
+            })
+        })
     }
 
     async fn attempt(
@@ -287,6 +311,7 @@ impl Run {
         cx: &mut AsyncApp,
         step: &mut PlanStep,
         metrics: &mut Metrics,
+        state: &str,
         previous: Option<&StepReport>,
         hint: Option<String>,
     ) -> Result<(), String> {
@@ -297,10 +322,11 @@ impl Run {
         let started = cx.update(|cx| {
             let (core, plan, owner) = (crate::core(cx).clone(), self.plan.clone(), self.owner.clone());
             let (base, index, resuming) = (step.base_sha.clone(), step.index - 1, past.is_some());
+            let state = state.to_owned();
             let previous = previous.cloned();
             blocking::run(cx, move || {
                 let (checkout, head) = plan.step_checkout(&core, &owner, &base, resuming)?;
-                let brief = plan.brief(index, &head, previous.as_ref());
+                let brief = plan.brief(index, &head, &state, previous.as_ref());
                 Ok::<_, Error>((checkout, head, brief))
             })
         });
@@ -308,11 +334,11 @@ impl Run {
         let prompt = match (retry, &past) {
             (Some(why), Some(_)) => format!(
                 concat!(
-                    "Retry this step in the same checkout on {} at {head}.\n{why}\n{}\n\n",
+                    "Retry this step in the same checkout at {head}.\n{why}\n{}\n\nSTATE\n{}\n\n",
                     "Commit any correction and call report_step with the full SHA and a summary."
                 ),
-                self.plan.branch,
                 hint.as_deref().unwrap_or_default(),
+                state.trim_end(),
                 head = head,
                 why = why,
             ),

@@ -112,7 +112,13 @@ impl Plan {
         Ok(())
     }
 
-    pub fn brief(&self, index: usize, head: &str, previous: Option<&StepReport>) -> String {
+    pub fn brief(
+        &self,
+        index: usize,
+        head: &str,
+        state: &str,
+        previous: Option<&StepReport>,
+    ) -> String {
         let step = &self.steps[index];
         let previous =
             previous.map_or_else(|| "None".into(), |r| format!("{}\n{}", r.sha, r.summary));
@@ -123,12 +129,12 @@ impl Plan {
             .collect::<Vec<_>>()
             .join("\n");
         format!(
-            "Item\n{}\n\nCheck\n{}\n\nSTATE\nCompleted {index} of {} steps.\nStage branch {}\nHEAD {head}\n\n\
+            "Item\n{}\n\nCheck\n{}\n\nCheckout HEAD {head}\n\nSTATE\n{}\n\n\
              Previous report\n{previous}\n\nDocs that may need an update\n{}\n\n\
              Work in this checkout and commit the step on the stage branch. Keep the worktree clean. \
              Leave pushing to the owner. Call report_step with the full commit SHA and a summary, then end your turn. \
              Detached runs the repository check before advancing.",
-            step.item, step.check, self.steps.len(), self.branch,
+            step.item, step.check, state.trim_end(),
             if docs.is_empty() { "None identified" } else { &docs },
         )
     }
@@ -225,10 +231,17 @@ mod tests {
             }; 2],
         };
         let report = StepReport { sha: "44".repeat(20), summary: "Added the model".into() };
-        let brief = plan.brief(1, &report.sha, Some(&report));
-        for expected in ["Update status", "Run the status checks", "Completed 1 of 2 steps",
-            "Stage branch stage", &report.sha, &report.summary, "docs/status.md (Flow)", "report_step"]
-        {
+        let state = "Stage branch stage\nCompleted 1 of 2 steps\n";
+        let brief = plan.brief(1, &report.sha, state, Some(&report));
+        for expected in [
+            "Update status",
+            "Run the status checks",
+            state,
+            &report.sha,
+            &report.summary,
+            "docs/status.md (Flow)",
+            "report_step",
+        ] {
             assert!(brief.contains(expected), "{brief}");
         }
     }
