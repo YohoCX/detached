@@ -15,9 +15,16 @@
   - MRs and pipelines;
   - Settings;
   - the host's terminal.
-- **Home only** (the window or the host's TTY): pairing a device, revoking one, the remote switch, updating the
-  host. Env values and credentials are no longer home-only: the full terminal reads them anyway, so the limit would be
-  for show; the guard is the pairing.
+- **Every client is equal** (the owner, 2026-11-30): the home window, the Mac and a phone can each do everything,
+  pairing, revoking, the remote switch and updating the host included. The home window is one more client of the
+  windowless host process.
+  - Pairing starts from an invitation on any paired client and ends with the new device's key confirmed there.
+  - Every client is told of a pairing or a revocation at once.
+  - Turning remote off or updating the host from a remote client asks first, since it cuts that client off until the
+    host is back (systemd restarts it).
+  - **Recovery:** the host's TTY (`detached-cli pair`, `detached-cli revoke`) works without any paired device, so a
+    lost or hostile device that revoked the others never locks the owner out.
+  - The full terminal reads env values and credentials anyway, so no limit on them; the guard is the pairing.
 - **The host's terminal runs over the same link:** a PTY stream per tab, drawn on the client by libghostty-vt.
   - Tabs live on the host and survive a drop; a reconnect gets the screen.
   - No ssh or tmux for it.
@@ -42,4 +49,6 @@
 - **A remote window** (waypipe, X11): no Wayland on macOS, GPUI on Vulkan.
 - **Core on the host, kernel on the Mac** (the VS Code Remote shape): sessions would die while the Mac sleeps.
 - **ssh for the terminal** and the ssh reverse tunnel as the fallback.
+- **Home-only pairing, revocation, remote switch and host update:** every client is equal; the host's TTY is the
+  recovery path instead.
 - **Home-only env values and credentials.**
