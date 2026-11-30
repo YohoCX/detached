@@ -211,6 +211,7 @@ impl MemberState {
     }
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Candidate {
     pub repo: String,
     pub name: String,
@@ -219,7 +220,9 @@ pub struct Candidate {
     pub refusal: Option<String>,
     pub changes: Option<usize>,
     pub outside_root: bool,
+    #[serde(skip)]
     head: String,
+    #[serde(skip)]
     registration: Option<PathBuf>,
 }
 

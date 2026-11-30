@@ -1852,3 +1852,102 @@ fn a_waiting_chat_appears_in_its_overview_and_the_global_queue(cx: &mut TestAppC
         })
     });
 }
+
+#[gpui_kit::test]
+fn a_remote_workset_is_created_selected_renamed_and_archived_on_the_host(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+
+    use kernel::remote::{LinkState, Remote};
+    use kernel::workspace::Workspace;
+
+    let host = cx.new_app();
+    let sb = Sandbox::new();
+    let api = repo(&sb, "api");
+    let keeper = checkout(&sb, "peer");
+    sb.state
+        .add_folder(None, sb.path("repos").display().to_string())
+        .unwrap();
+    let home = workspace(&sb);
+    let keeper = sessions::adopt(
+        &sb.state,
+        &home,
+        "Host session",
+        &[keeper.display().to_string()],
+    )
+    .unwrap();
+    let Sandbox { dir: _host, state } = sb;
+    let core = Arc::new(state);
+    host.update(|cx| kernel::init(core.clone(), cx));
+
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+    });
+    let remote = host.read(|server| {
+        app.update(|_, cx| Remote::loopback("host".into(), home.clone(), server, cx))
+    });
+    wait_until(app, |app| {
+        app.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+    host.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.switch_session(&keeper.id, cx)));
+    let scope = app.update(|_, cx| remote.read(cx).scope().id().clone());
+    app.workspace(|w, cx| w.switch_scope(&scope, cx));
+
+    new_session_form(app);
+    app.input("Remote fix");
+    app.click(("sessions.repository", 0usize));
+    wait_until(app, |app| {
+        app.find("sessions.create.submit")
+            .is_some_and(|submit| submit.disabled().is_none())
+    });
+    app.click("sessions.create.submit");
+    wait_until(app, |app| {
+        app.find("sessions.openCreated")
+            .is_some_and(|e| e.disabled().is_none())
+    });
+    app.click("sessions.openCreated");
+    wait_until(app, |app| app.workspace(|w, _| w.session_name() == "Remote fix"));
+    let id = app.workspace(|w, _| w.session_id().to_owned());
+    let set = sessions::get(&core, &home, &id).unwrap();
+    let member = &set.members[0];
+    assert_eq!(
+        PathBuf::from(&member.repo).canonicalize().unwrap(),
+        api.canonicalize().unwrap()
+    );
+    let tree = PathBuf::from(&member.path);
+    assert!(tree.is_dir());
+
+    session_menu(app, "Rename session…");
+    app.input("Remote fix renamed");
+    app.press("enter");
+    wait_until(app, |app| app.workspace(|w, _| w.session_name() == "Remote fix renamed"));
+    assert_eq!(sessions::get(&core, &home, &id).unwrap().name, "Remote fix renamed");
+
+    open_archive_menu(app);
+    wait_until(app, |app| app.find("sessions.archive.confirm").is_some());
+    app.click("sessions.archive.confirm");
+    wait_until(app, |app| app.find(("sessions.archive.resume", 0usize)).is_some());
+    assert!(sessions::get(&core, &home, &id).unwrap().archived.is_some());
+    assert!(tree.is_dir());
+
+    app.click(("sessions.archive.remove", 0usize));
+    wait_until(app, |app| {
+        app.find("sessions.remove.clean")
+            .is_some_and(|e| e.disabled().is_none())
+    });
+    app.click("sessions.remove.clean");
+    wait_until(app, |app| app.find(("sessions.cleanup.removed", 0usize)).is_some());
+    assert!(!tree.exists());
+    app.click("sessions.provision.cancel");
+    app.click(("sessions.archive.resume", 0usize));
+    wait_until(app, |app| app.find("sessions.resume.confirm").is_some());
+    app.click("sessions.resume.confirm");
+    wait_until(app, |app| app.workspace(|w, _| w.session_id() == id));
+    assert!(tree.is_dir());
+    assert!(
+        sessions::list(&app.sb.state, &workspace(&app.sb))
+            .unwrap()
+            .sets
+            .is_empty()
+    );
+    host.read(|cx| assert_eq!(Workspace::get(cx).session_id(), keeper.id));
+}

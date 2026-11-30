@@ -27,7 +27,7 @@ pub const RECIPE: &str = "worktree.toml";
 
 type Progress<'a> = &'a (dyn Fn(&str) + Sync);
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Recipe {
     /// What a new branch starts from, `origin/<base>` when origin has it; HEAD without one.
@@ -247,7 +247,7 @@ pub fn create(
     Ok(path)
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, Deserialize)]
 pub struct Preview {
     pub path: PathBuf,
     pub decision: String,
@@ -773,7 +773,7 @@ pub(crate) fn remove_with_provider(
     Ok(())
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, Deserialize)]
 pub struct Cleanup {
     pub changes: usize,
     pub untracked: usize,
@@ -781,9 +781,13 @@ pub struct Cleanup {
     pub submodules: bool,
     pub locked: bool,
     pub detached: bool,
+    #[serde(with = "crate::error::result_message")]
     pub teardown: Result<Option<String>>,
+    #[serde(skip)]
     provider: Option<plugins::Plugin>,
+    #[serde(skip)]
     common: PathBuf,
+    #[serde(skip)]
     git_dir: PathBuf,
 }
 

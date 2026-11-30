@@ -1,0 +1,596 @@
+use std::path::Path;
+use std::sync::atomic::Ordering;
+
+use detached_core::api::{self, SessionBase};
+use detached_core::error::{Error, Result};
+use detached_core::git::worktree::{Cleanup, Preview, check_branch};
+use detached_core::host::AssembleAct;
+use detached_core::sessions::{self, Assembly, Candidate, Job, Member, Overlap, Request, Workset};
+use detached_core::state::{AppState, Cancel};
+use detached_core::types::{CommitSummary, RepoInfo};
+use gpui::{App, Task};
+use serde::{Deserialize, Serialize};
+
+use super::{Call, Reply, Scope, ScopeId, invalid};
+use crate::activity::Activity;
+use crate::workset::{self, Change};
+use crate::workspace::Workspace;
+
+type Inspection<T> = std::result::Result<T, String>;
+pub type InspectWorktrees = Vec<(Member, Inspection<Cleanup>)>;
+
+#[derive(Serialize, Deserialize)]
+pub struct ProvisionPreview {
+    pub shared: Inspection<()>,
+    pub rows: Vec<Inspection<Preview>>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum WorksetQuery {
+    Candidates,
+    Preview {
+        shared: Option<(String, String)>,
+        requests: Vec<Request>,
+    },
+    Inspect(String),
+    Overlaps {
+        session: String,
+        repos: Vec<String>,
+    },
+    Compare(Box<Member>),
+    Commits {
+        repo: String,
+        base: String,
+    },
+    AssemblyRepositories,
+    PreviewAssembly {
+        id: String,
+        act: AssembleAct,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum EditSession {
+    Adopt {
+        name: String,
+        paths: Vec<String>,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    AddExisting {
+        id: String,
+        path: String,
+    },
+    Archive(String),
+    Resume(String),
+    Drop {
+        id: String,
+        repo: String,
+    },
+    Assemble {
+        id: String,
+        act: AssembleAct,
+        approved: Assembly,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum RunWorkset {
+    Create {
+        name: String,
+        branch: String,
+        requests: Vec<Request>,
+    },
+    Add {
+        id: String,
+        request: Request,
+    },
+    Resume(String),
+    Change {
+        id: String,
+        repos: Vec<String>,
+        action: Change,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct WorksetRun {
+    pub set: Workset,
+    pub discarded: bool,
+    pub stopped: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) enum WorksetReply {
+    Candidates(Vec<Candidate>),
+    Preview(ProvisionPreview),
+    Inspected(InspectWorktrees),
+    Overlaps(Vec<Overlap>),
+    Compared(SessionBase),
+    Commits(Vec<CommitSummary>),
+    AssemblyRepositories(Vec<RepoInfo>),
+    AssemblyPreview(Assembly),
+    Saved(Option<Workset>),
+    Ran(WorksetRun),
+}
+
+impl Scope {
+    fn workset_query<T: 'static>(
+        &self,
+        cx: &App,
+        query: WorksetQuery,
+        take: impl FnOnce(WorksetReply) -> Option<T> + 'static,
+    ) -> Task<Result<T>> {
+        self.query(cx, Call::WorksetQuery(query), |reply| match reply {
+            Reply::Workset(reply) => take(reply).ok_or_else(invalid),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn worktree_candidates(&self, cx: &App) -> Task<Result<Vec<Candidate>>> {
+        self.workset_query(cx, WorksetQuery::Candidates, |reply| match reply {
+            WorksetReply::Candidates(rows) => Some(rows),
+            _ => None,
+        })
+    }
+
+    pub fn preview_provision(
+        &self,
+        cx: &App,
+        shared: Option<(String, String)>,
+        requests: Vec<Request>,
+    ) -> Task<Result<ProvisionPreview>> {
+        self.workset_query(
+            cx,
+            WorksetQuery::Preview { shared, requests },
+            |reply| match reply {
+                WorksetReply::Preview(preview) => Some(preview),
+                _ => None,
+            },
+        )
+    }
+
+    pub fn inspect_worktrees(&self, cx: &App, id: String) -> Task<Result<InspectWorktrees>> {
+        self.workset_query(cx, WorksetQuery::Inspect(id), |reply| match reply {
+            WorksetReply::Inspected(rows) => Some(rows),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn workset_overlaps(
+        &self,
+        cx: &App,
+        session: String,
+        repos: Vec<String>,
+    ) -> Task<Result<Vec<Overlap>>> {
+        self.workset_query(
+            cx,
+            WorksetQuery::Overlaps { session, repos },
+            |reply| match reply {
+                WorksetReply::Overlaps(rows) => Some(rows),
+                _ => None,
+            },
+        )
+    }
+
+    pub(crate) fn compare_workset_base(&self, cx: &App, member: Member) -> Task<Result<SessionBase>> {
+        self.workset_query(
+            cx,
+            WorksetQuery::Compare(Box::new(member)),
+            |reply| match reply {
+                WorksetReply::Compared(base) => Some(base),
+                _ => None,
+            },
+        )
+    }
+
+    pub(crate) fn workset_commits(
+        &self,
+        cx: &App,
+        repo: String,
+        base: String,
+    ) -> Task<Result<Vec<CommitSummary>>> {
+        self.workset_query(
+            cx,
+            WorksetQuery::Commits { repo, base },
+            |reply| match reply {
+                WorksetReply::Commits(commits) => Some(commits),
+                _ => None,
+            },
+        )
+    }
+
+    pub fn assembly_repositories(&self, cx: &App) -> Task<Result<Vec<RepoInfo>>> {
+        self.workset_query(cx, WorksetQuery::AssemblyRepositories, |reply| match reply {
+            WorksetReply::AssemblyRepositories(rows) => Some(rows),
+            _ => None,
+        })
+    }
+
+    pub fn preview_assembly(&self, cx: &App, id: String, act: AssembleAct) -> Task<Result<Assembly>> {
+        self.workset_query(
+            cx,
+            WorksetQuery::PreviewAssembly { id, act },
+            |reply| match reply {
+                WorksetReply::AssemblyPreview(plan) => Some(plan),
+                _ => None,
+            },
+        )
+    }
+
+    pub fn edit_session(&self, cx: &App, edit: EditSession) -> Task<Result<Option<Workset>>> {
+        self.edit(cx, Call::EditSession(edit), |reply| match reply {
+            Reply::Workset(WorksetReply::Saved(set)) => Ok(set),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn run_workset(&self, cx: &App, tag: String, run: RunWorkset) -> Task<Result<WorksetRun>> {
+        self.edit(cx, Call::RunWorkset { tag, run }, |reply| match reply {
+            Reply::Workset(WorksetReply::Ran(outcome)) => Ok(outcome),
+            _ => Err(invalid()),
+        })
+    }
+}
+
+pub(super) fn query(core: &AppState, ws: &str, query: WorksetQuery) -> Result<Reply> {
+    let reply = match query {
+        WorksetQuery::Candidates => WorksetReply::Candidates(sessions::candidates(core, ws)?),
+        WorksetQuery::Preview { shared, requests } => WorksetReply::Preview(ProvisionPreview {
+            shared: shared.map_or(Ok(()), |(repo, branch)| {
+                check_branch(core, Path::new(&repo), &branch).map_err(|e| e.to_string())
+            }),
+            rows: requests
+                .iter()
+                .map(|request| sessions::preview(core, ws, request).map_err(|e| e.to_string()))
+                .collect(),
+        }),
+        WorksetQuery::Inspect(id) => WorksetReply::Inspected(
+            sessions::cleanup_preview(core, ws, &id)?
+                .into_iter()
+                .map(|(m, p)| (m, p.map_err(|e| e.to_string())))
+                .collect(),
+        ),
+        WorksetQuery::Overlaps { session, repos } => {
+            WorksetReply::Overlaps(sessions::overlaps(core, &session, &repos)?)
+        }
+        WorksetQuery::Compare(member) => {
+            WorksetReply::Compared(api::compare_session_base(core, &member)?)
+        }
+        WorksetQuery::Commits { repo, base } => {
+            WorksetReply::Commits(api::range_log(core, &repo, &base, "HEAD")?)
+        }
+        WorksetQuery::AssemblyRepositories => {
+            WorksetReply::AssemblyRepositories(sessions::assembly_repositories(core, ws)?)
+        }
+        WorksetQuery::PreviewAssembly { id, act } => {
+            WorksetReply::AssemblyPreview(sessions::preview_assembly(core, ws, &id, &act)?)
+        }
+    };
+    Ok(Reply::Workset(reply))
+}
+
+pub(super) fn edit(edit: EditSession, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>> {
+    let guard = match &edit {
+        EditSession::Archive(id) => check_idle(scope, id, None, cx),
+        EditSession::Drop { id, repo } => {
+            check_idle(scope, id, Some(std::slice::from_ref(repo)), cx)
+        }
+        _ => Ok(()),
+    };
+    if let Err(e) = guard {
+        return Task::ready(Err(e));
+    }
+    if let EditSession::Assemble { id, act, approved } = edit {
+        let (_, done) = workset::assembly::apply(scope.clone(), id, act, approved, cx);
+        return cx.spawn(async move |_| {
+            done.await
+                .map(|set| Reply::Workset(WorksetReply::Saved(Some(set))))
+        });
+    }
+    let ws = scope.workspace.clone();
+    let core = crate::core(cx).clone();
+    let done = crate::blocking::run(cx, move || {
+        match edit {
+            EditSession::Adopt { name, paths } => sessions::adopt(&core, &ws, &name, &paths),
+            EditSession::Rename { id, name } => {
+                return sessions::rename(&core, &ws, &id, &name).map(|()| None);
+            }
+            EditSession::AddExisting { id, path } => sessions::add_existing(&core, &ws, &id, &path),
+            EditSession::Archive(id) => sessions::archive(&core, &ws, &id),
+            EditSession::Resume(id) => sessions::resume(&core, &ws, &id, false),
+            EditSession::Drop { id, repo } => sessions::drop_member(&core, &ws, &id, &repo),
+            EditSession::Assemble { .. } => unreachable!("assembly dispatches as an operation"),
+        }
+        .map(Some)
+    });
+    let scope = scope.clone();
+    cx.spawn(async move |cx| {
+        let set = done.await?;
+        cx.update(|cx| workset::publish(&scope, set.as_ref(), cx));
+        Ok(Reply::Workset(WorksetReply::Saved(set)))
+    })
+}
+
+fn check_idle(scope: &ScopeId, id: &str, repos: Option<&[String]>, cx: &App) -> Result<()> {
+    let set = Workspace::get(cx)
+        .sessions_in(scope)
+        .iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| Error::Other("Session no longer exists".into()))?;
+    if let Some(reason) = workset::blocker(scope, set, repos, cx) {
+        return Err(Error::Other(format!("Refused: {reason}")));
+    }
+    Ok(())
+}
+
+pub(super) fn run(
+    run: RunWorkset,
+    tag: String,
+    scope: &ScopeId,
+    cx: &mut App,
+) -> Task<Result<Reply>> {
+    let (repo, label) = match &run {
+        RunWorkset::Create { requests, .. } => (
+            requests.first().map(|r| r.repo.as_str()),
+            "Provision worktree",
+        ),
+        RunWorkset::Add { request, .. } => (Some(request.repo.as_str()), "Provision worktree"),
+        RunWorkset::Resume(id) => {
+            let member = Workspace::get(cx)
+                .sessions_in(scope)
+                .iter()
+                .find(|set| &set.id == id)
+                .and_then(|set| set.members.iter().find(|m| !m.state.usable()));
+            (Some(member.map_or("", |m| m.repo.as_str())), "Recreate worktrees")
+        }
+        RunWorkset::Change {
+            id,
+            repos,
+            action: Change::Remove { .. },
+        } => {
+            if let Err(e) = check_idle(scope, id, Some(repos), cx) {
+                return Task::ready(Err(e));
+            }
+            (repos.first().map(String::as_str), "Remove worktree")
+        }
+        RunWorkset::Change { repos, .. } => {
+            (repos.first().map(String::as_str), "Provision worktree")
+        }
+    };
+    let Some(repo) = repo.map(str::to_owned) else {
+        return Task::ready(Err(Error::Other("Select at least one repository".into())));
+    };
+    let ws = scope.workspace.clone();
+    let done = Activity::global(cx).update(cx, |activity, cx| {
+        activity.run_tagged(
+            scope.clone(),
+            (&repo, label),
+            Some(tag),
+            move |core, op, progress| core.op(op, |cancel| run_job(core, &ws, run, cancel, progress)),
+            cx,
+        )
+    });
+    let scope = scope.clone();
+    cx.spawn(async move |cx| {
+        let outcome = done.await;
+        cx.update(|cx| {
+            let saved = outcome.as_ref().ok().filter(|r| !r.discarded);
+            workset::publish(&scope, saved.map(|r| &r.set), cx);
+        });
+        outcome.map(|outcome| Reply::Workset(WorksetReply::Ran(outcome)))
+    })
+}
+
+fn run_job(
+    core: &AppState,
+    ws: &str,
+    run: RunWorkset,
+    cancel: &Cancel,
+    progress: &(dyn Fn(&str) + Sync),
+) -> Result<WorksetRun> {
+    if cancel.load(Ordering::SeqCst) {
+        return Err(Error::Cancelled);
+    }
+    let (mut set, repos, action) = match run {
+        RunWorkset::Create {
+            name,
+            branch,
+            requests,
+        } => (
+            sessions::begin(core, ws, &name, &branch, &requests)?,
+            requests.into_iter().map(|r| r.repo).collect(),
+            Change::Provision(None),
+        ),
+        RunWorkset::Add { id, request } => (
+            sessions::begin_add(core, ws, &id, &request)?,
+            vec![request.repo],
+            Change::Provision(None),
+        ),
+        RunWorkset::Resume(id) => {
+            let set = sessions::resume(core, ws, &id, true)?;
+            let repos = set
+                .members
+                .iter()
+                .filter(|m| m.stage == sessions::Stage::Removed)
+                .map(|m| m.repo.clone())
+                .collect();
+            (set, repos, Change::Provision(None))
+        }
+        RunWorkset::Change { id, repos, action } => (sessions::get(core, ws, &id)?, repos, action),
+    };
+    let mut error = None;
+    for repo in &repos {
+        if cancel.load(Ordering::SeqCst) {
+            break;
+        }
+        if repos.len() > 1 {
+            progress(&format!("Working on {repo}"));
+        }
+        let job = Job {
+            ws,
+            id: &set.id,
+            repo,
+            cancel,
+            progress,
+        };
+        let result = match &action {
+            Change::Provision(branch) => sessions::provision(core, job, branch.as_deref()),
+            Change::Remove {
+                force,
+                drop_member,
+                expected,
+            } => expected
+                .iter()
+                .find(|member| &member.repo == repo)
+                .ok_or_else(|| Error::Other("Inspect the worktree before removing it".into()))
+                .and_then(|member| {
+                    sessions::remove_checked(core, job, *force, *drop_member, Some(member))
+                }),
+        };
+        match result {
+            Ok(next) => set = next,
+            Err(e) => {
+                error = Some(e.to_string());
+                break;
+            }
+        }
+    }
+    let stopped = cancel.load(Ordering::SeqCst);
+    if !stopped
+        && error.is_none()
+        && set.archived.is_some()
+        && matches!(action, Change::Provision(_))
+        && set.members.iter().all(|m| {
+            m.stage != sessions::Stage::Removed
+                && (!repos.contains(&m.repo) || m.stage == sessions::Stage::Ready)
+        })
+    {
+        match sessions::resume(core, ws, &set.id, false) {
+            Ok(open) => set = open,
+            Err(e) => error = Some(e.to_string()),
+        }
+    }
+    let discarded = set.draft && sessions::discard_draft(core, ws, &set.id)?;
+    Ok(WorksetRun {
+        set,
+        discarded,
+        stopped,
+        error,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use detached_core::git::testutil::Sandbox;
+    use detached_core::host::AssembleRepo;
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::invalidate;
+    use crate::remote::{LinkState, Remote};
+    use crate::wait_until;
+
+    #[gpui::test]
+    fn remote_assembly_rechecks_the_preview_and_publishes_in_its_own_workspace(
+        cx: &mut TestAppContext,
+    ) {
+        let _client = crate::boot(cx);
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api").display().to_string();
+        sb.state.add_folder(None, repo.clone()).unwrap();
+        let home = sb.state.get_settings().workspaces[0].id.clone();
+        let (_, set) = sessions::new_mission(&sb.state, Some(&home)).unwrap();
+        let other = sb.state.save_workspace("Other".into(), None).unwrap();
+        let Sandbox { dir: _host, state } = sb;
+        let mut host = cx.new_app();
+        host.update(|cx| crate::init(Arc::new(state), cx));
+        wait_until(&mut host, |cx| !invalidate::rescanning(cx));
+        host.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.switch(other.clone(), cx)));
+        wait_until(&mut host, |cx| Workspace::get(cx).id() == Some(other.as_str()));
+        let remote = host.read(|server| {
+            cx.update(|cx| Remote::loopback("home".into(), home, server, cx))
+        });
+        wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+        let scope = cx.read(|cx| remote.read(cx).scope().clone());
+        let executor = cx.foreground_executor().clone();
+        let repo = executor
+            .block_test(cx.read(|cx| scope.assembly_repositories(cx)))
+            .unwrap()
+            .remove(0)
+            .path;
+        let act = AssembleAct {
+            branch: Some("feature/remote".into()),
+            repos: vec![AssembleRepo {
+                repo,
+                branch: None,
+                base: None,
+            }],
+            scope: None,
+        };
+        let preview = |cx: &TestAppContext| {
+            executor
+                .block_test(cx.read(|cx| scope.preview_assembly(cx, set.id.clone(), act.clone())))
+                .unwrap()
+        };
+        let assemble = |cx: &TestAppContext, approved| {
+            executor.block_test(cx.read(|cx| {
+                scope.edit_session(
+                    cx,
+                    EditSession::Assemble {
+                        id: set.id.clone(),
+                        act: act.clone(),
+                        approved,
+                    },
+                )
+            }))
+        };
+        let original = preview(cx);
+        executor
+            .block_test(cx.read(|cx| {
+                scope.edit_session(
+                    cx,
+                    EditSession::Rename {
+                        id: set.id.clone(),
+                        name: "Named on host".into(),
+                    },
+                )
+            }))
+            .unwrap();
+        assert!(
+            assemble(cx, original)
+                .unwrap_err()
+                .to_string()
+                .contains("plan changed")
+        );
+        let assembled = assemble(cx, preview(cx)).unwrap().unwrap();
+        assert_eq!(assembled.name, "Named on host");
+        assert!(assembled.members[0].state.usable());
+        assert!(Path::new(&assembled.members[0].path).is_dir());
+        wait_until(cx, |cx| {
+            Workspace::get(cx)
+                .sessions_in(scope.id())
+                .iter()
+                .any(|s| s.id == set.id && s.listed())
+        });
+        host.update(|cx| {
+            workset::register_shell_blocker(cx, |paths, _| {
+                paths.first().map(|path| (*path).to_owned())
+            })
+        });
+        let archive = cx.read(|cx| scope.edit_session(cx, EditSession::Archive(set.id.clone())));
+        assert!(
+            executor
+                .block_test(archive)
+                .unwrap_err()
+                .to_string()
+                .contains("a shell is open")
+        );
+        host.read(|cx| assert_eq!(Workspace::get(cx).id(), Some(other.as_str())));
+    }
+}

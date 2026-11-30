@@ -26,6 +26,12 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 - `Scope::worktree_recipe(cx, repo)` — reads a worktree recipe's path and trust status.
 - `Scope::edit_worktree(cx, repo, edit)` — creates or removes a worktree and returns its
   `WriteOutcome`.
+- `Scope::worktree_candidates`, `preview_provision` and `inspect_worktrees` — load adoption
+  candidates, creation previews and cleanup inspections on the workspace's machine.
+- `Scope::edit_session` — applies adoption, rename, membership, archive, resume or assembly to
+  a host workset and returns the saved manifest when the caller needs it.
+- `Scope::run_workset` — runs a provisioning, cleanup or recreation job and returns its
+  manifest, cancellation state and any failure. The operation tag identifies its Activity row.
 - `Scope::log(cx, repo, query, on_batch)` — returns a cancellation handle and a task for the log's
   truncation flag. Calls `on_batch` on the client's app context.
 - `Pipe` — bounded send and receive channels of complete byte frames.
@@ -52,6 +58,9 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
    core locks and cancellation flag. Confirmed pulls compare the preview against the live checkout
    under the Git locks. Worktree creation resolves the main checkout and managed root from the
    host's listing. Worktree edits trigger a host rescan, including after a partial failure.
+7. Workset provisioning starts its Activity operation on the serving kernel. It creates the
+   manifest and provisions its members within the same request. Confirmed recreation also
+   runs through to reopening the session. The serving kernel publishes the resulting listing.
 
 ## Gotchas
 
@@ -61,6 +70,8 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 - An early cancellation skips the Git call and returns `Error::Cancelled`. A dropped pipe or
   expired subscription cancels a query and releases the receiver. A status read inside Git can finish.
 - `Remote::connect` and `Remote::loopback` provide the subscription and readiness gate for workspace calls.
+- Session archive and removal check the serving kernel for live work. A removal also checks
+  the inspected member's identity against the current manifest.
 
 ## Tests
 
@@ -71,3 +82,6 @@ ID, malformed frames, and write retention and host-op cancellation after a lost 
 inactive host workspace. The owner's kernel test gate runs these tests.
 `crates/kernel/src/calls/git.rs` covers stale confirmation, fetch, fast-forward and prune through
 an inactive host workspace.
+`crates/kernel/src/calls/worksets.rs` covers stale assembly approval and publishing a workset
+through an inactive host workspace. The loopback case in `crates/app/tests/sessions.rs` creates,
+opens, renames, archives and recreates a host workset while the host window stays in its own session.

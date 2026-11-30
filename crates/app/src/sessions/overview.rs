@@ -60,7 +60,7 @@ impl DocKind for OverviewDoc {
             _workspace: Workspace::observe(cx, |this: &mut Overview, cx| {
                 let ws = Workspace::get(cx);
                 if this.named.as_ref().is_some_and(|n| {
-                    ws.session_id() != n.session || ws.id() != n.workspace.as_deref()
+                    ws.session_id() != n.session || ws.scope().id() != &n.scope
                 }) {
                     this.named = None;
                 }
@@ -108,7 +108,7 @@ struct Overview {
 }
 
 struct NamedOverview {
-    workspace: Option<String>,
+    scope: kernel::calls::ScopeId,
     session: String,
     lens: Lens,
     narrow: bool,
@@ -134,7 +134,7 @@ impl NamedOverview {
         });
         let ws = Workspace::get(cx);
         Self {
-            workspace: ws.id().map(str::to_owned),
+            scope: ws.scope().id().clone(),
             session: ws.session_id().to_string(),
             lens: Lens::Changes,
             narrow: false,
@@ -245,7 +245,7 @@ impl Overview {
         }
         if let Some(named) = self.named.as_mut()
             && cx.try_global::<OpenReview>().is_some_and(|request| {
-                named.workspace.as_deref() == Some(request.0.as_str()) && named.session == request.1
+                named.scope.workspace == request.0 && named.session == request.1
             })
         {
             cx.remove_global::<OpenReview>();
@@ -264,9 +264,9 @@ impl Overview {
 
         let (mut waiting, running, statuses, lens, narrow) = {
             let named = self.named.as_mut().expect("named overview");
-            if let Some(workspace) = named.workspace.as_deref().filter(|_| has_repos) {
+            if has_repos {
                 named.overlaps.get_or_insert_with(|| {
-                    Interest::view(workset::overlaps(cx, workspace, &named.session), cx)
+                    Interest::view(workset::overlaps(cx, &named.session), cx)
                 });
             } else {
                 named.overlaps = None;

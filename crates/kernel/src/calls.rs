@@ -19,9 +19,12 @@ use crate::remote::{self, Connection, Gate, Ticket, Version, within};
 
 mod git;
 mod repos;
+mod worksets;
 pub use detached_core::types::Folders;
 pub use git::{SyncOp, WorktreeEdit, WorktreeRecipe};
 pub use repos::{BranchEdit, BranchResult, WorkspaceEdit};
+pub use worksets::{EditSession, InspectWorktrees, ProvisionPreview, RunWorkset, WorksetQuery, WorksetRun};
+use worksets::WorksetReply;
 
 const BUFFER: usize = 4;
 const MAX_FRAME: usize = 32 * 1024 * 1024;
@@ -41,6 +44,9 @@ pub enum Call {
     EditBranch { repo: String, edit: BranchEdit },
     Sync { repo: String, op: SyncOp },
     EditWorktree { repo: String, edit: WorktreeEdit },
+    WorksetQuery(WorksetQuery),
+    EditSession(EditSession),
+    RunWorkset { tag: String, run: RunWorkset },
     CancelOp { op: u64 },
     #[cfg(test)]
     TestWrite,
@@ -61,11 +67,14 @@ impl Call {
             | Self::Log { .. }
             | Self::Folders { .. }
             | Self::Branches { .. }
-            | Self::WorktreeRecipe { .. } => false,
+            | Self::WorktreeRecipe { .. }
+            | Self::WorksetQuery(_) => false,
             Self::EditWorkspace(_)
             | Self::EditBranch { .. }
             | Self::Sync { .. }
             | Self::EditWorktree { .. }
+            | Self::EditSession(_)
+            | Self::RunWorkset { .. }
             | Self::CancelOp { .. } => true,
             #[cfg(test)]
             Self::TestWrite => true,
@@ -262,7 +271,7 @@ impl Scope {
         on_batch: impl FnMut(Vec<LogRow>, &mut App) + 'static,
     ) -> (QueryId, Task<Result<Reply>>) {
         if self.id.is_local() {
-            let (op, replies) = dispatch(cx, call, false);
+            let (op, replies) = dispatch(cx, self.id.workspace.clone(), call, false);
             let task = cx.spawn(async move |cx| receive(cx, replies.map(Ok), on_batch).await);
             return (op, task);
         }
@@ -473,6 +482,7 @@ enum Reply {
     BranchEdited(BranchResult),
     Synced(Option<PullResult>),
     WorktreeEdited(String),
+    Workset(WorksetReply),
     Accepted,
     Written,
     Cancelled,
@@ -604,7 +614,7 @@ pub fn serve(cx: &App, mut pipe: Pipe) -> Task<Result<()>> {
             };
             return until_disconnect(connection.as_ref(), run).await?;
         }
-        let (op, replies) = cx.update(|cx| dispatch(cx, call, cancelled));
+        let (op, replies) = cx.update(|cx| dispatch(cx, scope.workspace, call, cancelled));
         let control = async {
             while let Some(frame) = rx.next().await {
                 check_cancel(&frame, id)?;
@@ -642,6 +652,8 @@ fn dispatch_write(call: Call, scope: &ScopeId, cx: &mut App) -> Task<Result<Repl
         Call::EditBranch { repo, edit } => repos::edit_branch(repo, edit, scope, cx),
         Call::Sync { repo, op } => git::sync(repo, op, scope, cx),
         Call::EditWorktree { repo, edit } => git::edit_worktree(repo, edit, scope, cx),
+        Call::EditSession(edit) => worksets::edit(edit, scope, cx),
+        Call::RunWorkset { tag, run } => worksets::run(run, tag, scope, cx),
         Call::CancelOp { op } => {
             if Activity::global(cx)
                 .read(cx)
@@ -670,7 +682,12 @@ fn check_cancel(frame: &[u8], id: u64) -> Result<()> {
     }
 }
 
-fn dispatch(cx: &App, call: Call, cancelled: bool) -> (QueryId, impl Stream<Item = Reply> + use<>) {
+fn dispatch(
+    cx: &App,
+    workspace: String,
+    call: Call,
+    cancelled: bool,
+) -> (QueryId, impl Stream<Item = Reply> + use<>) {
     let (wake, stop) = AbortHandle::new_pair();
     let op = QueryId::local(cx, Some(wake));
     if cancelled {
@@ -693,6 +710,7 @@ fn dispatch(cx: &App, call: Call, cancelled: bool) -> (QueryId, impl Stream<Item
                 Call::Folders { path } => api::browse_folders(&core, path).map(Reply::Folders),
                 Call::Branches { repo } => api::list_branches(&core, &repo).map(Reply::Branches),
                 Call::WorktreeRecipe { repo } => git::worktree_recipe(&core, &repo),
+                Call::WorksetQuery(query) => worksets::query(&core, &workspace, query),
                 _ => unreachable!("a query call was checked before dispatch"),
             }
         };

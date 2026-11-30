@@ -14,11 +14,12 @@ repository. Each warning names the repository, the other session and their share
 - `sessions::overlaps(core, session, repos)` checks a named session against peers in saved workspaces.
   It takes the main checkout paths of the session's repositories and returns `Result<Vec<Overlap>>`.
 - `Overlap` carries the main checkout path, the peer session's name and the sorted shared paths.
-- `kernel::workset::overlaps(cx, workspace, session)` returns the resource held by the room.
+- `kernel::workset::overlaps(cx, session)` returns the resource scoped to the room's workspace.
 
 ## Flow
 1. The room takes an interest when the selected named session has usable worktrees.
-2. Core validates the sessions' worktree registrations and compares usable members of the same local
+2. The named loader queries the workspace's machine. Core validates the sessions' worktree
+   registrations and compares usable members of the same local
    repository. It combines Git status paths with the committed diff from the merge base of the
    saved comparison commit and the worktree's HEAD. It includes both paths of a rename
    (`crates/core/src/sessions/overlap.rs:66`).

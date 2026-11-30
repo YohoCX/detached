@@ -64,6 +64,7 @@ The session's host tools and `detached-cli q` use this execution path. `core::ho
 2. The chat shows the proposal as a one-time ask. After approval, `assemble` checks the proposal
    again under the sessions lock and journals the pending members. It provisions them through
    the managed worktree flow, then publishes the session and rescans the workspace.
+   The named workspace call uses the same scoped Activity operation and approval recheck.
 
 ### Session chats
 

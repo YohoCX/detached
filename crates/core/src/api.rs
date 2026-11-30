@@ -268,8 +268,10 @@ pub fn compare_base(s: &AppState, repo: &str, base: Option<&str>) -> Result<Comp
     diff::compare_base(&s.env(), Path::new(repo), base)
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct SessionBase {
     pub reference: String,
+    #[serde(with = "crate::error::result_message")]
     pub comparison: Result<CompareBase>,
 }
 
