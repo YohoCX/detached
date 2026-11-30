@@ -5,7 +5,8 @@ tech debt and backlog row done or dropped.
 
 **Status (2026-11-30): phase 0 done but spikes A and B (the owner's machines). Phases 1 and 2 done and merged
 to main (design approved 2026-11-27). Phase 3 is running (M1, M5 and M7–M10 done).
-Phase 4's runner and generated STATE (L1–L2) are implemented. Phases 5 and 6 have yet to start.**
+Phase 4's runner, generated STATE, retry limits and recovery (L1–L4) are implemented.
+Phases 5 and 6 have yet to start.**
 
 Decisions: [release](docs/decisions/2026-11-27-release-0.8.0.md), [missions](docs/decisions/2026-11-27-missions.md),
 [remote transport](docs/decisions/2026-11-27-remote-transport.md), [Codex app-server](docs/decisions/2026-11-27-codex-app-server.md), [design](docs/decisions/2026-11-27-design-stillness.md), [Windows paused](docs/decisions/2026-11-30-windows-paused.md). Remote details: [PLAN-REMOTE.md](PLAN-REMOTE.md).

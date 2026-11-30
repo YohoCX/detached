@@ -25,6 +25,8 @@ its existing event log.
 - `Store::save_turn` and `Store::save_step` atomically write one entry by id. Saving the same id
   replaces that entry. Ids use ASCII letters, digits and hyphens.
 - `Store::turns()` and `Store::steps()` read entries in completion order, using ids to break ties.
+- `Store::save_plan`, `active_plans` and `finish_plan` manage the runner's checkpoint under
+  `<git common dir>/detached/loop/<plan id>/active.json`.
 - `Store::write_plan_state(id, plan, start)` generates text from the approved plan and saved
   step records. It atomically replaces `<git common dir>/detached/loop/<plan id>/STATE` and
   returns the same text for the worker brief.
@@ -45,6 +47,7 @@ its existing event log.
    Mission Peek also shows reported tokens and limit shares and the latest recorded Council gate.
 5. The plan runner saves each attempt to `steps/`. A retry replaces that step's entry and adds
    its measured tokens, duration and observed limit shares to the preceding attempts' totals.
+   The startup checkpoint is written before dispatch and before publishing the attempt result.
 6. Worker estimates read completed briefs from the same repository's turn store. The scope
    counts, context fit, provider, actual model and effort must match. Five comparable turns
    unlock the median duration. Each quota window needs five observed shares for its own median.
@@ -70,7 +73,8 @@ its existing event log.
 - `crates/core/src/run_record.rs` covers limit window matching and round-tripping records across
   linked worktrees, including an updated step gate result. It also covers estimate eligibility,
   the five-run threshold, missing or duplicate quota observations, and STATE before and after
-  a failed check is retried.
+  a failed check is retried. It also checks that an active checkpoint is shared across linked
+  worktrees and can be removed while keeping STATE.
 - `crates/kernel/src/session/tests.rs` covers saved records from both backend paths and the
   measurements retained on failure and interruption. It checks that the feed and disk contain
   the same records.

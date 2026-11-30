@@ -284,6 +284,7 @@ struct Sessions {
     terminal: HashMap<String, Option<oneshot::Sender<()>>>,
     all: Vec<WeakEntity<Session>>,
     loops: HashMap<String, plan_loop::Control>,
+    recovering_plans: bool,
 }
 
 impl Global for Sessions {}
@@ -298,6 +299,7 @@ pub(crate) fn init(cx: &mut App) {
         terminal: HashMap::new(),
         all: vec![],
         loops: HashMap::new(),
+        recovering_plans: false,
     });
     cx.spawn(async move |cx| {
         while let Some(first) = rx.next().await {

@@ -192,15 +192,54 @@ impl Store {
         Ok(records)
     }
 
+    pub fn plan_store(&self) -> Option<&Path> {
+        self.loops.as_deref()
+    }
+
+    pub fn save_plan(&self, id: &str, checkpoint: &impl Serialize) -> Result<()> {
+        let path = self.plan_path(id, "active.json")?;
+        fs::create_dir_all(path.parent().unwrap())?;
+        store::atomic(&path, &serde_json::to_vec(checkpoint)?)
+    }
+
+    pub fn finish_plan(&self, id: &str) -> Result<()> {
+        match fs::remove_file(self.plan_path(id, "active.json")?) {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            result => result.map_err(Into::into),
+        }
+    }
+
+    pub fn active_plans<T: DeserializeOwned>(&self) -> Result<Vec<Result<(String, T)>>> {
+        let Some(dir) = &self.loops else {
+            return Ok(vec![]);
+        };
+        store::no_links(dir)?;
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(vec![]),
+            Err(e) => return Err(e.into()),
+        };
+        let mut active = vec![];
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let id = entry.file_name().to_string_lossy().into_owned();
+            let record = self.plan_path(&id, "active.json").and_then(|path| {
+                match fs::read(path) {
+                    Ok(bytes) => Ok(Some((id, serde_json::from_slice(&bytes)?))),
+                    Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+                    Err(e) => Err(e.into()),
+                }
+            });
+            active.extend(record.transpose());
+        }
+        Ok(active)
+    }
+
     pub fn write_plan_state(&self, id: &str, plan: &Plan, start: &str) -> Result<String> {
-        check_id(id)?;
-        let dir = self
-            .loops
-            .as_ref()
-            .ok_or_else(|| Error::Other("Plan STATE requires a repository store.".into()))?
-            .join(id);
-        let path = dir.join("STATE");
-        store::no_links(&path)?;
+        let path = self.plan_path(id, "STATE")?;
 
         let mut head = start.to_owned();
         let mut completed = 0;
@@ -266,9 +305,21 @@ impl Store {
                 );
             }
         }
-        fs::create_dir_all(dir)?;
+        fs::create_dir_all(path.parent().unwrap())?;
         store::atomic(&path, state.as_bytes())?;
         Ok(state)
+    }
+
+    fn plan_path(&self, id: &str, file: &str) -> Result<PathBuf> {
+        check_id(id)?;
+        let path = self
+            .loops
+            .as_ref()
+            .ok_or_else(|| Error::Other("Plan progress requires a repository store.".into()))?
+            .join(id)
+            .join(file);
+        store::no_links(&path)?;
+        Ok(path)
     }
 
     pub fn estimate(
@@ -459,6 +510,12 @@ mod tests {
         fs::remove_file(&path).unwrap();
         assert_eq!(main.write_plan_state("plan", &plan, &start).unwrap(), passed);
         assert!(store.write_plan_state("../escape", &plan, &start).is_err());
+        store.save_plan("plan", &plan).unwrap();
+        let active = main.active_plans::<Plan>().unwrap().pop().unwrap().unwrap();
+        assert_eq!(active, ("plan".into(), plan));
+        main.finish_plan("plan").unwrap();
+        assert!(store.active_plans::<Plan>().unwrap().is_empty());
+        assert_eq!(fs::read_to_string(&path).unwrap(), passed);
         assert_eq!(sb.git(&linked, &["status", "--porcelain"]), "");
     }
 

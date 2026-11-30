@@ -51,6 +51,12 @@ struct Checked {
     definition: String,
     exit_code: Option<i32>,
     summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dispatch: Option<String>,
+    #[serde(default)]
+    log_id: String,
+    #[serde(default)]
+    failing_set: Option<String>,
 }
 
 fn fingerprint(def: &Definition) -> Result<String> {
@@ -97,7 +103,7 @@ fn log_dir(state: &AppState, repo: &Path) -> Result<PathBuf> {
 
 /// Runs the checkout's agent-enabled check and saves its redacted output.
 pub fn run(state: &AppState, repo: &Path, op: u64) -> Result<Report> {
-    state.op(op, |cancel| run_check(state, repo, cancel, true, None))
+    state.op(op, |cancel| run_check(state, repo, cancel, true, None, None))
 }
 
 pub fn run_on(
@@ -107,11 +113,25 @@ pub fn run_on(
     head: &str,
     cancel: &Cancel,
 ) -> Result<Report> {
-    run_check(state, repo, cancel, true, Some((branch, head)))
+    run_check(state, repo, cancel, true, Some((branch, head)), None)
+}
+
+pub fn run_once_on(
+    state: &AppState,
+    repo: &Path,
+    branch: &str,
+    head: &str,
+    dispatch: &str,
+    cancel: &Cancel,
+) -> Result<Report> {
+    if dispatch.is_empty() || !dispatch.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(Error::Other("Invalid plan dispatch id.".into()));
+    }
+    run_check(state, repo, cancel, true, Some((branch, head)), Some(dispatch))
 }
 
 pub(crate) fn run_for_review(state: &AppState, repo: &Path, cancel: &Cancel) -> Result<Report> {
-    run_check(state, repo, cancel, false, None)
+    run_check(state, repo, cancel, false, None, None)
 }
 
 fn run_check(
@@ -120,6 +140,7 @@ fn run_check(
     cancel: &Cancel,
     agent: bool,
     expected: Option<(&str, &str)>,
+    dispatch: Option<&str>,
 ) -> Result<Report> {
     cancelled(cancel)?;
     let dir = log_dir(state, repo)?;
@@ -141,6 +162,40 @@ fn run_check(
         && !start.as_ref().is_some_and(|s| s.0 == branch && s.1 == head)
     {
         return Err(changed());
+    }
+    let receipt = dispatch.map(|id| dir.join(format!("dispatch-{id}.json")));
+    if let Some(path) = &receipt {
+        store::no_links(path)?;
+        match fs::read(path) {
+            Ok(bytes) => {
+                let checked: Checked = serde_json::from_slice(&bytes)?;
+                let trust = crate::council::marks::checkout(state, repo)?;
+                if !trust.trusted {
+                    return Err(Error::Other(format!(
+                        "The check needs a trusted checkout: {}.",
+                        trust.why
+                    )));
+                }
+                if expected != Some((&checked.branch, &checked.head))
+                    || checked.definition != fingerprint(&def)?
+                    || checked.dispatch.as_deref() != dispatch
+                {
+                    return Err(changed());
+                }
+                if !latest.try_exists()? {
+                    store::atomic(&latest, &bytes)?;
+                }
+                return Ok(Report {
+                    exit_code: checked.exit_code,
+                    summary: checked.summary,
+                    failing_set: checked.failing_set,
+                    log_path: dir.join(&checked.log_id),
+                    log_id: checked.log_id,
+                });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
     }
     match fs::remove_file(&latest) {
         Ok(()) => {}
@@ -208,8 +263,15 @@ fn run_check(
             definition: fingerprint(&def)?,
             exit_code,
             summary: summary.clone(),
+            dispatch: dispatch.map(str::to_owned),
+            log_id: log_id.clone(),
+            failing_set: failing_set.clone(),
         };
-        store::atomic(&latest, &serde_json::to_vec(&checked)?)?;
+        let bytes = serde_json::to_vec(&checked)?;
+        if let Some(path) = receipt {
+            store::atomic(&path, &bytes)?;
+        }
+        store::atomic(&latest, &bytes)?;
     } else if expected.is_some() {
         return Err(changed());
     }

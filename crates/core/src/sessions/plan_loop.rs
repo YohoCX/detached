@@ -5,10 +5,11 @@ use serde::{Deserialize, Serialize};
 use super::{acceptance::ancestor, worker_checkout};
 use crate::docs::Docs;
 use crate::error::{Error, Result};
-use crate::git::status;
+use crate::git::runner::{Kind, out};
+use crate::git::{arg, locked, snapshot, status};
 use crate::processes::{self, Agents, gate};
 use crate::state::AppState;
-use crate::types::RepoInfo;
+use crate::types::{RepoInfo, RepoStatus};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,6 +35,11 @@ pub struct Step {
 pub struct StepReport {
     pub sha: String,
     pub summary: String,
+}
+
+pub enum Recovery {
+    Verify(StepReport),
+    Rerun { head: String, backup: Option<String> },
 }
 
 impl Plan {
@@ -81,20 +87,79 @@ impl Plan {
         owner: &(String, String),
         clean: bool,
     ) -> Result<(RepoInfo, String)> {
+        let (info, status, head) = self.stage(core, owner)?;
+        if clean && !status.changes.is_empty() {
+            return Err(dirty_stage());
+        }
+        Ok((info, head))
+    }
+
+    fn stage(
+        &self,
+        core: &AppState,
+        owner: &(String, String),
+    ) -> Result<(RepoInfo, RepoStatus, String)> {
         let info = worker_checkout(core, &owner.0, &owner.1, &self.repo)?;
         let status = status::status(&core.env(), Path::new(&self.repo))?;
         let head = status
             .head
+            .clone()
             .filter(|_| status.branch.as_deref() == Some(&self.branch))
             .ok_or_else(|| {
                 Error::Other(format!("Check out stage branch {} at a commit.", self.branch))
             })?;
-        if status.in_progress.is_some() || (clean && !status.changes.is_empty()) {
-            return Err(Error::Other(
-                "The stage worktree must be clean and have no Git operation in progress.".into(),
-            ));
+        if status.in_progress.is_some() {
+            return Err(dirty_stage());
         }
-        Ok((info, head))
+        Ok((info, status, head))
+    }
+
+    pub fn recover(
+        &self,
+        core: &AppState,
+        owner: &(String, String),
+        dispatched_head: &str,
+        attempt: &str,
+        report: Option<StepReport>,
+    ) -> Result<Recovery> {
+        if attempt.is_empty() || !attempt.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            return Err(Error::Other("Invalid plan dispatch id.".into()));
+        }
+        let repo = Path::new(&self.repo);
+        let env = core.env();
+        locked(core, repo, || {
+            let (_, status, head) = self.stage(core, owner)?;
+            if head != dispatched_head && !ancestor(&env, repo, arg(dispatched_head)?, &head)? {
+                return Err(Error::Other(format!(
+                    "Stage HEAD {head} moved away from the dispatched commit {dispatched_head}."
+                )));
+            }
+            let prefix = format!("refs/detached/loop/{attempt}/");
+            let mut backup = None;
+            if !status.changes.is_empty() {
+                backup = Some(snapshot::back_up_dirty(&env, repo, &head, &prefix)?);
+                self.checkout(core, owner, true)?;
+            } else {
+                let refs = out(&env, repo, &["for-each-ref", "--format=%(refname)", &prefix], Kind::Read)?;
+                if let Some(name) = refs.lines().next() {
+                    backup = name.rsplit_once('/').map(|(dir, _)| format!("{dir}/"));
+                }
+            }
+            if backup.is_some() {
+                return Ok(Recovery::Rerun { head, backup });
+            }
+            match report {
+                Some(report) => Ok(Recovery::Verify(report)),
+                None if head != dispatched_head => Ok(Recovery::Verify(StepReport {
+                    sha: head,
+                    summary: status.last_commit.filter(|commit| !commit.subject.is_empty()).map_or_else(
+                        || "Recovered a commit from the interrupted step.".into(),
+                        |commit| commit.subject,
+                    ),
+                })),
+                None => Ok(Recovery::Rerun { head, backup: None }),
+            }
+        })
     }
 
     pub fn verify(
@@ -143,6 +208,10 @@ impl Plan {
             if docs.is_empty() { "None identified" } else { &docs },
         )
     }
+}
+
+fn dirty_stage() -> Error {
+    Error::Other("The stage worktree must be clean and have no Git operation in progress.".into())
 }
 
 impl StepReport {
@@ -201,11 +270,26 @@ mod tests {
 
         report.sha = sb.git(tree, &["rev-parse", "HEAD"]);
         assert!(plan.verify(&sb.state, &owner, &base, &report).is_ok());
+        assert!(matches!(
+            plan.recover(&sb.state, &owner, &base, "dispatch", None).unwrap(),
+            Recovery::Verify(recovered) if recovered.sha == report.sha && recovered.summary == "step"
+        ));
         let gate = || gate::run_on(&sb.state, tree, &plan.branch, &report.sha, &Cancel::default());
         assert!(gate().unwrap_err().to_string().contains("stage worktree"));
         assert!(tree.join("gate-output").exists());
         assert!(plan.verify(&sb.state, &owner, &base, &report).is_err());
-        std::fs::remove_file(tree.join("gate-output")).unwrap();
+        let Recovery::Rerun { head, backup: Some(backup) } =
+            plan.recover(&sb.state, &owner, &base, "dispatch", Some(report.clone())).unwrap()
+        else {
+            panic!("recovery must back up dirty edits and rerun the step");
+        };
+        assert_eq!(head, report.sha);
+        assert_eq!(sb.git(tree, &["show", &format!("{backup}tree:gate-output")]), "changed");
+        assert!(!tree.join("gate-output").exists());
+        assert!(matches!(
+            plan.recover(&sb.state, &owner, &base, "dispatch", None).unwrap(),
+            Recovery::Rerun { backup: Some(refname), .. } if refname == backup
+        ));
         def.command = "echo checked".into();
         processes::save(&sb.state, &repo, &def).unwrap();
         assert_eq!(gate().unwrap().exit_code, Some(0));

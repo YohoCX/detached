@@ -19,7 +19,7 @@ pub(crate) mod real;
 
 /// The fakes the seam's tests run on, each through the same body.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Fake {
+pub(super) enum Fake {
     Acp,
     Claude,
 }
@@ -240,7 +240,7 @@ fn boot(cx: &mut TestAppContext, vars: &[(&str, &str)]) -> Fixture {
 }
 
 /// The kernel on `fake`: the fake ACP agent, or `fake_claude` as Claude's own CLI.
-fn boot_fake(cx: &mut TestAppContext, fake: Fake) -> Fixture {
+pub(super) fn boot_fake(cx: &mut TestAppContext, fake: Fake) -> Fixture {
     match fake {
         Fake::Acp => boot(cx, &[]),
         Fake::Claude => {
@@ -660,7 +660,7 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
 }
 
 #[cfg(unix)]
-fn plan_chat(f: &Fixture, check: &str, cx: &mut TestAppContext) -> (Entity<Session>, String) {
+pub(super) fn plan_chat(f: &Fixture, check: &str, cx: &mut TestAppContext) -> (Entity<Session>, String) {
     use detached_core::adapters::CouncilStart;
     use detached_core::council::marks;
     use detached_core::git::runner::{Kind as Git, out};
@@ -776,6 +776,8 @@ fn a_plan_retries_a_failed_gate_in_place_then_dispatches_a_fresh_worker(cx: &mut
                 if p.contains("Completed 1 of 2 steps") && p.contains("Fixed first result")))
     }));
     let advancing = std::fs::read_to_string(&state_path).unwrap();
+    let checkpoint = std::fs::read_to_string(state_path.with_file_name("active.json")).unwrap();
+    assert!(checkpoint.contains("Dispatched") && checkpoint.contains("loop-second"));
     let section = format!("\nSTATE\n{}\n\nPrevious report", advancing.trim_end());
     assert!(cx.update(|cx| all(cx).any(|worker| {
         worker

@@ -51,6 +51,7 @@ pub fn init(core: Arc<AppState>, cx: &mut App) {
     council::live::init(cx);
     invalidate::init(cx);
     workspace::init(cx);
+    session::plan_loop::recover(cx);
 }
 
 /// Core's state, for the calls that go through `blocking`.

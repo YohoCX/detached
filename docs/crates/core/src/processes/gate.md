@@ -15,6 +15,8 @@ Runs a checkout's configured check for the host and saves its diagnostics and re
   cancellation error.
 - `run_on(state, repo, branch, head, cancel)` runs a plan step's check against the given clean
   stage commit and requires the checkout and definition to match at completion.
+- `run_once_on` also takes a dispatch id and reuses its recorded result when the checkout and
+  check definition still match.
 - `Report` carries the exit code, the failure summary, a failing-set fingerprint when available,
   and the log's id and path.
 - `status(state, repo, branch, head)` reports whether a configured check passed or failed
@@ -34,7 +36,8 @@ Runs a checkout's configured check for the host and saves its diagnostics and re
    deduplicated set of recognized failing test names or, when no names are found, diagnostics
    from the full captured output.
 4. Publish the complete captured log under `data/gate-logs`. Its id identifies this run
-   across subsequent checks.
+   across subsequent checks. A plan dispatch saves its result alongside the log so startup
+   recovery can reuse it.
 5. Review uses the last result if the tree was clean on the same branch and commit at the
    start and end of the run. The recorded command, working folder and profile must match the
    current definition. An owner-started check uses the same trust rule and log capture.

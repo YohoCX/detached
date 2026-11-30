@@ -27,7 +27,8 @@ defined check and the run-record store.
 2. Wait for active chats using the same provider before dispatching a step or retry. Open a
    fresh worker conversation for each step, with the conductor's provider and model choices.
    Save the worker in the conductor's group. Give it the item, check, current STATE summary,
-   branch, SHA, previous verified report and matching `Docs::may_need` references.
+   branch, SHA, previous verified report and matching `Docs::may_need` references. Save the
+   dispatch and its starting HEAD before sending the brief.
 3. Wait for the worker to end its turn and for its process to exit. Require a typed report that
    names the clean stage HEAD and a commit descended from the step's starting point.
 4. Run the defined check on that commit and verify the stage HEAD again. Save the result, usage
@@ -39,6 +40,12 @@ defined check and the run-record store.
 6. After two consecutive repeats of the same stage snapshot or gate failing set, pause for
    approval and clear the streak on approved resume. A fifth unsuccessful attempt ends the plan.
    A spent budget also pauses for approval before another dispatch, even after a passing step.
+7. On startup, reopen active checkpoints in the workspace repositories. Restore saved pauses
+   and reset waits. For an interrupted dispatch, a clean descendant of the dispatched HEAD goes
+   through the gate using the saved report or the commit subject. A completed gate result for
+   that dispatch is reused. If the worktree is dirty, save the index and working tree to backup
+   refs, restore the worktree to its current HEAD and rerun the step in a fresh conversation.
+   A clean checkout at the dispatched HEAD with no report also reruns the step.
 
 ## Gotchas
 
@@ -50,18 +57,26 @@ defined check and the run-record store.
   pauses. Approval at the budget pause authorizes the remaining work in the approved plan.
 - Group Stop cancels a worker, gate, pause or timer. Once a worker turn is underway, chat turns
   take priority at the next dispatch.
-- The active loop and its pause live in the host process. Completed attempt records live in the
-  git-dir store.
+- `active.json` beside STATE holds the approved plan, current dispatch or result, and retry
+  state. Stop and completion remove it. A checkout or trust refusal pauses recovery until
+  `resume_loop` can recheck it.
+- Backup refs end in `/tree` and `/index` under `refs/detached/loop/`. Ignored files stay
+  in place unless already tracked or staged. Backup and cleanup leave the stage branch at its
+  current commit. A check interrupted before it records a result can run again.
 - STATE lives at `<git common dir>/detached/loop/<plan id>/STATE` and stays out of the checkout.
   If publication fails, the loop stops and any saved attempt stays in the run-record store.
 
 ## Tests
 
 - `crates/core/src/sessions/plan_loop.rs` covers brief content, checkout and report validation,
-  and rejecting a check that changes the worktree.
+  rejecting a check that changes the worktree, and classifying interrupted dispatches.
+- `crates/core/src/git/snapshot.rs` checks that both staged and working contents are backed up
+  before cleanup and ignored files are kept.
 - `crates/kernel/src/session/tests.rs` covers a failed gate, the resumed conversation, a fresh
   worker for the next step, saved reports and metrics, and STATE on disk and in the brief after
   approval. It also covers budget approval, patience, the hard stop, reset timing, and chat
   priority before retry.
+- `crates/kernel/src/session/plan_loop.rs` replays saved dispatches and checks that a landed
+  commit reuses its gate result and a dirty checkout starts the step again with a backup.
 - `crates/app/tests/chat.rs` covers the budget on the launch and continuation cards and
   declining either action.
