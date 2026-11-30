@@ -78,7 +78,12 @@ impl Render for Events {
                 .px(space::MD)
                 .py(space::XS)
                 .hover(|s| s.bg(t.hover))
-                .child(div().pt(space::XXS).text_color(color).child(icon.size(px(12.))))
+                .child(
+                    div()
+                        .pt(space::XXS)
+                        .text_color(color)
+                        .child(icon.size(px(12.))),
+                )
                 .child(
                     div()
                         .flex_1()

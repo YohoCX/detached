@@ -233,7 +233,11 @@ fn resuming_a_closed_receiver_wakes_it_for_the_kept_report(cx: &mut TestAppConte
 
     let resumed = cx.update(|cx| {
         init(cx);
-        Session::open(Spec::new(&CLAUDE, &f.repo, Kind::Chat), Some(id.clone()), cx)
+        Session::open(
+            Spec::new(&CLAUDE, &f.repo, Kind::Chat),
+            Some(id.clone()),
+            cx,
+        )
     });
     wait_for(cx, Duration::from_secs(60), |cx| woken(&resumed, cx) == 1);
     settled(&[&resumed], cx);
@@ -320,7 +324,11 @@ fn a_message_wakes_a_hibernated_receiver_when_it_resumes(cx: &mut TestAppContext
     finish(cx, sent).unwrap();
     assert!(s.read_with(cx, |s, _| s.wake_requested()));
     let resumed = cx.update(|cx| {
-        let resumed = Session::open(Spec::new(&CLAUDE, &f.repo, Kind::Chat), Some(id.clone()), cx);
+        let resumed = Session::open(
+            Spec::new(&CLAUDE, &f.repo, Kind::Chat),
+            Some(id.clone()),
+            cx,
+        );
         resumed.update(cx, |resumed, cx| resumed.resume_wake(&s, cx));
         resumed
     });
@@ -396,7 +404,8 @@ fn always_rules_are_suspended_in_a_woken_turn(cx: &mut TestAppContext) {
     let (b, y) = open(&f, "default", "fake: say ready\nfake-wake: ask", cx);
     b.update(cx, |s, cx| s.prompt("ask".into(), cx));
     let id = waiting(&b, 0, cx);
-    b.update(cx, |s, cx| s.answer(&id, Answer::Always, cx)).unwrap();
+    b.update(cx, |s, cx| s.answer(&id, Answer::Always, cx))
+        .unwrap();
     settled(&[&b], cx);
     assert_eq!(asked(&b, "ask", cx), Answer::Always, "the rule holds");
     group(&[&x, &y], &[&y], cx);
@@ -404,7 +413,8 @@ fn always_rules_are_suspended_in_a_woken_turn(cx: &mut TestAppContext) {
     turn(&a, &send(&y, "go"), cx);
     let id = waiting(&b, from, cx);
     assert!(b.read_with(cx, |s, _| s.items[from..].contains(&Item::Woken)));
-    b.update(cx, |s, cx| s.answer(&id, Answer::Once, cx)).unwrap();
+    b.update(cx, |s, cx| s.answer(&id, Answer::Once, cx))
+        .unwrap();
     settled(&[&a, &b], cx);
     assert_eq!(asked(&b, "ask", cx), Answer::Always, "and holds after it");
 }
@@ -458,7 +468,8 @@ fn a_receiver_in_auto_is_woken_asking_and_auto_is_back_after_the_turn(cx: &mut T
     turn(&a, &send(&y, "go"), cx);
     let id = waiting(&b, from, cx);
     assert_eq!(cx.read(mode).as_deref(), Some("ask"));
-    b.update(cx, |s, cx| s.answer(&id, Answer::Once, cx)).unwrap();
+    b.update(cx, |s, cx| s.answer(&id, Answer::Once, cx))
+        .unwrap();
     settled(&[&a, &b], cx);
     wait_until(cx, |cx| mode(cx).as_deref() == Some("auto"));
     assert_eq!(turn(&b, "fake: model", cx), "default auto");
@@ -490,9 +501,11 @@ fn back_to_back_woken_turns_both_ask_and_a_model_picked_meanwhile_waits_for_thei
     b.update(cx, |s, _| s.set(Setting::Model("haiku".into())))
         .unwrap();
     turn(&a, &send(&y, "two"), cx);
-    b.update(cx, |s, cx| s.answer(&first, Answer::Once, cx)).unwrap();
+    b.update(cx, |s, cx| s.answer(&first, Answer::Once, cx))
+        .unwrap();
     let second = waiting(&b, from, cx);
-    b.update(cx, |s, cx| s.answer(&second, Answer::Once, cx)).unwrap();
+    b.update(cx, |s, cx| s.answer(&second, Answer::Once, cx))
+        .unwrap();
     settled(&[&a, &b], cx);
     let ran = b.read_with(cx, |s, _| {
         let said = s.items[from..]
@@ -707,7 +720,12 @@ fn a_pipeline_ending_after_the_watch_puts_one_message_into_the_watcher_s_inbox(
 fn a_woken_turn_that_reports_another_mode_than_asking_is_stopped(cx: &mut TestAppContext) {
     let f = boot(cx);
     let (a, x) = open(&f, "default", "say here", cx);
-    let (b, y) = open(&f, "auto", "fake: say ready\nfake-wake: say started;wait never", cx);
+    let (b, y) = open(
+        &f,
+        "auto",
+        "fake: say ready\nfake-wake: say started;wait never",
+        cx,
+    );
     group(&[&x, &y], &[&y], cx);
     turn(&a, &send(&y, "go"), cx);
     wait_until(cx, |cx| {
@@ -784,31 +802,34 @@ fn a_codex_receiver_is_woken_read_only_and_its_mode_is_back_after_the_turn(
     std::fs::write(home.join("refuse-setting"), "").unwrap();
     turn(&a, &send(&y, "again"), cx);
     wait_until(cx, |cx| {
-        b.read(cx).items.iter().any(|i| {
-            matches!(i, Item::Error(e) if e.contains("could not switch to asking"))
-        })
+        b.read(cx)
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Error(e) if e.contains("could not switch to asking")))
     });
     assert_eq!(cx.read(|cx| woken(&b, cx)), 1);
     assert_eq!(cx.read(mode).as_deref(), Some("auto"));
 }
 
 #[gpui::test]
-fn a_missing_wake_ack_closes_the_session_and_returns_its_queued_prompt(
-    cx: &mut TestAppContext,
-) {
+fn a_missing_wake_ack_closes_the_session_and_returns_its_queued_prompt(cx: &mut TestAppContext) {
     use detached_core::adapters::{BLOCK, CODEX, Config};
     let f = boot(cx);
     let fake = detached_acp::testutil::fake();
     detached_acp::testutil::install_as(&f.core, CODEX.adapter().unwrap(), &fake, "2.6.0");
     let mut config: Config = f.core.get_settings().block(BLOCK).unwrap_or_default();
-    config.cli.insert(CODEX.id.into(), fake.display().to_string());
+    config
+        .cli
+        .insert(CODEX.id.into(), fake.display().to_string());
     config.codex = true;
     config.codex_acp = true;
     f.core.set_block(BLOCK, config).unwrap();
     let mut spec = Spec::new(&CODEX, &f.repo, Kind::Chat);
     spec.mode = detached_core::backend::Mode::Auto.as_str().into();
     let b = cx.update(|cx| Session::open(spec, None, cx));
-    wait_for(cx, Duration::from_secs(60), |cx| b.read(cx).state == State::Idle);
+    wait_for(cx, Duration::from_secs(60), |cx| {
+        b.read(cx).state == State::Idle
+    });
     let y = b.read_with(cx, |s, _| s.id.clone().unwrap());
     group(&["sender", &y], &[&y], cx);
     let hold = Path::new(&f.repo).join("hold-config");
@@ -820,7 +841,10 @@ fn a_missing_wake_ack_closes_the_session_and_returns_its_queued_prompt(
     assert_eq!(cx.read(|cx| woken(&b, cx)), 0);
     cx.executor().advance_clock(Duration::from_secs(11));
     wait_until(cx, |cx| {
-        matches!(b.read(cx).state, State::Ended(crate::session::End::Failed(_)))
+        matches!(
+            b.read(cx).state,
+            State::Ended(crate::session::End::Failed(_))
+        )
     });
     assert_eq!(cx.read(|cx| woken(&b, cx)), 0);
     assert!(b.read_with(cx, |s, _| s.returned.as_deref() == Some("my next prompt")));

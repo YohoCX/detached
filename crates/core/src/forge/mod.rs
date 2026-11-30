@@ -5,15 +5,17 @@ mod project;
 #[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
 use crate::error::{Error, Result};
 use crate::git::runner::{self, Kind, out};
-use crate::state::AppState;
+use crate::sessions::Workset;
+use crate::state::{AppState, Cancel};
 use crate::types::*;
 use project::Remote;
 
@@ -212,6 +214,55 @@ pub fn get_mr(state: &AppState, repo: &Path, number: u64) -> Result<MergeRequest
         state.forge.done.lock().unwrap().insert(key, m.clone());
     }
     Ok(m)
+}
+
+pub(crate) fn sessions_for_mr(
+    state: &AppState,
+    sets: &[Workset],
+    number: u64,
+    cancel: &Cancel,
+) -> Vec<String> {
+    let mut mrs = HashMap::new();
+    let env = state.env();
+    sets.iter()
+        .take_while(|_| !cancel.load(Ordering::Relaxed))
+        .filter(|set| set.visible() || set.archived.is_some())
+        .filter(|set| {
+            set.members.iter().any(|member| {
+                if cancel.load(Ordering::Relaxed) {
+                    return false;
+                }
+                let main = Path::new(&member.repo);
+                let (checkout, source) = if member.state.usable() {
+                    let path = Path::new(&member.path);
+                    (path, project::source(&env, path))
+                } else if let Some(branch) = &member.branch {
+                    (
+                        main,
+                        project::source_ref(&env, main, &format!("refs/heads/{branch}")),
+                    )
+                } else {
+                    return false;
+                };
+                let Ok(Some(source)) = source else {
+                    return false;
+                };
+                let mr = mrs
+                    .entry(main)
+                    .or_insert_with(|| get_mr(state, main, number).ok());
+                mr.as_ref().is_some_and(|mr| {
+                    mr.source_branch == source.branch
+                        && project::remotes(state, checkout).is_ok_and(|remotes| {
+                            remotes.into_iter().any(|remote| {
+                                remote.name == source.remote
+                                    && remote.project().is_ok_and(|p| p == mr.source_project)
+                            })
+                        })
+                })
+            })
+        })
+        .map(|set| set.id.clone())
+        .collect()
 }
 
 pub fn mr_threads(state: &AppState, repo: &Path, number: u64) -> Result<Vec<Thread>> {

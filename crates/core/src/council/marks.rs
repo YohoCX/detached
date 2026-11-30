@@ -183,7 +183,13 @@ pub(crate) fn checkout(core: &AppState, repo: &Path) -> Result<Trust> {
     local(core, &load(core), repo, &[&owners[0], &owners[1]], branch)
 }
 
-fn local(core: &AppState, p: &Council, repo: &Path, owners: &[&str], branch: &str) -> Result<Trust> {
+fn local(
+    core: &AppState,
+    p: &Council,
+    repo: &Path,
+    owners: &[&str],
+    branch: &str,
+) -> Result<Trust> {
     let env = core.env();
     let marked = p
         .branches

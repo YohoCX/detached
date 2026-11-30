@@ -17,10 +17,10 @@ use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::runner::{DRAIN, Kind, Opts, out, run};
 use crate::git::{arg, locked, pull};
-use crate::os;
 use crate::state::{AppState, Cancel};
 use crate::store::{self, RepoStore};
 use crate::types::RepoInfo;
+use crate::{os, plugins, secrets};
 
 /// The recipe's item name in the store's recipes.
 pub const RECIPE: &str = "worktree.toml";
@@ -37,6 +37,8 @@ pub struct Recipe {
     pub copies: Vec<String>,
     pub install: Option<String>,
     pub teardown: Option<String>,
+    #[serde(skip)]
+    pub(crate) provider: Option<plugins::Plugin>,
 }
 
 /// Where `main`'s managed worktrees go: `<folder>/worktrees/<repo>` for a folder that holds repos,
@@ -145,10 +147,14 @@ pub fn add_linked(state: &AppState, repos: &mut Vec<RepoInfo>, excluded: &[Strin
 
 /// The recipe of `repo`'s store; an empty one without it, an error while it is not accepted.
 pub fn recipe(state: &AppState, repo: &Path) -> Result<Recipe> {
+    Ok(repo_recipe(state, repo)?.unwrap_or_default())
+}
+
+fn repo_recipe(state: &AppState, repo: &Path) -> Result<Option<Recipe>> {
     let store = RepoStore::open(state, repo)?;
     let items = store.list(state, store::Kind::Recipes)?;
     let Some(item) = items.into_iter().find(|i| i.name == RECIPE) else {
-        return Ok(Recipe::default());
+        return Ok(None);
     };
     if !item.trusted {
         return Err(Error::Other(format!(
@@ -159,7 +165,49 @@ pub fn recipe(state: &AppState, repo: &Path) -> Result<Recipe> {
     let files = store.load(state, store::Kind::Recipes, RECIPE, None)?;
     let text = files.as_ref().and_then(|f| f.get(Path::new("")));
     let text = text.ok_or_else(|| Error::Other(format!("{RECIPE} must be one accepted file")))?;
-    toml::from_slice(text).map_err(|e| Error::Other(format!("{RECIPE}: {e}")))
+    toml::from_slice(text)
+        .map(Some)
+        .map_err(|e| Error::Other(format!("{RECIPE}: {e}")))
+}
+
+pub(crate) fn select_recipe(state: &AppState, repo: &Path, ws: &str) -> Result<Recipe> {
+    if let Some(recipe) = repo_recipe(state, repo)? {
+        return Ok(recipe);
+    }
+    plugins::provider(state, ws)?
+        .map(provider_recipe)
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+
+fn provider_recipe(p: plugins::Plugin) -> Result<Recipe> {
+    p.require_on()?;
+    let w = p
+        .manifest
+        .worktree
+        .as_ref()
+        .ok_or_else(|| Error::Other(format!("{} has no worktree recipe", p.manifest.name)))?;
+    Ok(Recipe {
+        base: w.base.clone(),
+        copies: w.copies.clone(),
+        install: Some(format!("{:?}", w.install)),
+        teardown: Some(match &w.removes {
+            Some(removes) => format!("{removes} {:?}", w.teardown),
+            None => format!("{:?}", w.teardown),
+        }),
+        provider: Some(p),
+    })
+}
+
+pub(crate) fn saved_recipe(
+    state: &AppState,
+    repo: &Path,
+    provider: Option<&plugins::Provider>,
+) -> Result<Recipe> {
+    match provider {
+        Some(p) => provider_recipe(p.load(state)?),
+        None => recipe(state, repo),
+    }
 }
 
 /// Checks out `branch` in a new worktree below `main`'s root with hooks off, then copies the
@@ -216,6 +264,17 @@ pub fn preview(
     base: Option<&str>,
 ) -> Result<Preview> {
     let (path, recipe) = prepare(state, repo, repo, folder, branch)?;
+    preview_at(state, repo, path, branch, base, recipe)
+}
+
+pub(crate) fn preview_at(
+    state: &AppState,
+    repo: &Path,
+    path: PathBuf,
+    branch: &str,
+    base: Option<&str>,
+    recipe: Recipe,
+) -> Result<Preview> {
     let env = state.env();
     let (start, new_branch, decision) = start(&env, repo, branch, base, &recipe)?;
     if let Some(tree) = all_linked(&env, repo)?
@@ -259,8 +318,17 @@ pub(crate) fn prepare(
     check_branch(state, repo, branch)?;
     let root = root(&state.data_dir, main, folder);
     let path = root.join(branch);
-    check_destination(&path)?;
-    let boundary = if root.starts_with(&state.data_dir) {
+    check_managed_destination(state, folder, &path)?;
+    Ok((path, checked_recipe(state, repo)?))
+}
+
+pub(crate) fn check_managed_destination(
+    state: &AppState,
+    folder: &Path,
+    path: &Path,
+) -> Result<()> {
+    check_destination(path)?;
+    let boundary = if path.starts_with(&state.data_dir) {
         &state.data_dir
     } else {
         folder
@@ -276,18 +344,7 @@ pub(crate) fn prepare(
             parent.display()
         )));
     }
-    Ok((path, checked_recipe(state, repo)?))
-}
-
-pub(crate) fn prepare_at(
-    state: &AppState,
-    repo: &Path,
-    path: &Path,
-    branch: &str,
-) -> Result<Recipe> {
-    check_branch(state, repo, branch)?;
-    check_destination(path)?;
-    checked_recipe(state, repo)
+    Ok(())
 }
 
 pub fn check_branch(state: &AppState, repo: &Path, branch: &str) -> Result<()> {
@@ -312,8 +369,13 @@ fn check_destination(path: &Path) -> Result<()> {
 }
 
 pub(crate) fn checked_recipe(state: &AppState, repo: &Path) -> Result<Recipe> {
-    let env = state.env();
     let recipe = recipe(state, repo)?;
+    validate_copies(state, repo, &recipe)?;
+    Ok(recipe)
+}
+
+pub(crate) fn validate_copies(state: &AppState, repo: &Path, recipe: &Recipe) -> Result<()> {
+    let env = state.env();
     for rel in &recipe.copies {
         let normal = Path::new(rel)
             .components()
@@ -334,7 +396,7 @@ pub(crate) fn checked_recipe(state: &AppState, repo: &Path) -> Result<Recipe> {
             )));
         }
     }
-    Ok(recipe)
+    Ok(())
 }
 
 fn start(
@@ -529,7 +591,43 @@ pub(crate) fn finish(
     cancelled(steps.cancel)?;
     if let Some(script) = &recipe.install {
         steps.report(&format!("Running {script}…"))?;
-        shell(&state.env(), path, script, steps.cancel, steps.progress)?;
+        if let Some(p) = &recipe.provider {
+            let output =
+                plugins::execute(state, p, plugins::Cmd::Install, path, None, steps.cancel)?;
+            if let Some(profile) = p
+                .manifest
+                .worktree
+                .as_ref()
+                .and_then(|w| w.profile.as_deref())
+            {
+                if output.code != Some(0) {
+                    let status = output
+                        .code
+                        .map_or_else(|| "was stopped".into(), |c| format!("exited with {c}"));
+                    return Err(Error::Other(format!(
+                        "{} install {status}",
+                        p.manifest.name
+                    )));
+                }
+                let values: std::collections::BTreeMap<String, String> =
+                    serde_json::from_slice(&output.stdout).map_err(|_| {
+                        Error::Other(
+                            "Provider install must print an object of environment variables".into(),
+                        )
+                    })?;
+                secrets::save_override(
+                    state,
+                    path,
+                    secrets::Scope::Worktree,
+                    profile,
+                    &values.into_iter().collect::<Vec<_>>(),
+                )?;
+            } else {
+                output.success()?;
+            }
+        } else {
+            shell(&state.env(), path, script, steps.cancel, steps.progress)?;
+        }
     }
     Ok(())
 }
@@ -553,9 +651,24 @@ pub fn remove(
     cancel: &Cancel,
     progress: Progress,
 ) -> Result<()> {
+    remove_with_provider(state, repo, path, force, expected, None, cancel, progress)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn remove_with_provider(
+    state: &AppState,
+    repo: &Path,
+    path: &Path,
+    force: bool,
+    expected: Option<(&Path, &str)>,
+    provider: Option<&plugins::Provider>,
+    cancel: &Cancel,
+    progress: Progress,
+) -> Result<()> {
     cancelled(cancel)?;
     let env = state.env();
-    let preview = cleanup(state, repo, path)?;
+    let preview = cleanup_with_provider(state, repo, path, provider)?;
+    let canonical = path.canonicalize()?;
     if expected
         .is_some_and(|(git, id)| git != preview.git_dir || generation(git).as_deref() != Some(id))
     {
@@ -587,13 +700,22 @@ pub fn remove(
             path.display()
         )));
     }
-    let teardown = preview.teardown.and_then(|script| match script {
-        Some(script) => shell(&env, path, &script, cancel, progress),
-        None => Ok(()),
+    let teardown = preview.teardown.and_then(|script| {
+        if let Some(p) = &preview.provider {
+            plugins::execute(state, p, plugins::Cmd::Teardown, path, None, cancel)?
+                .success()
+                .map(drop)
+        } else if let Some(script) = script {
+            shell(&env, path, &script, cancel, progress)
+        } else {
+            Ok(())
+        }
     });
     match teardown {
         Err(Error::Cancelled) => return Err(Error::Cancelled),
-        Err(e) if !force => return Err(Error::Other(format!("Teardown: {e}"))),
+        Err(e) if !force || provider.is_some() => {
+            return Err(Error::Other(format!("Teardown: {e}")));
+        }
         Err(e) => progress(&format!("Teardown: {e}")),
         Ok(()) => {}
     }
@@ -634,6 +756,9 @@ pub fn remove(
         }
         hookless(&env, &preview.common, &args)
     })?;
+    if let Err(e) = secrets::clear_worktree(state, &canonical) {
+        progress(&format!("Could not clear worktree overrides: {e}"));
+    }
     let above = path.ancestors().skip(1);
     if let Some(root) = above
         .clone()
@@ -657,6 +782,7 @@ pub struct Cleanup {
     pub locked: bool,
     pub detached: bool,
     pub teardown: Result<Option<String>>,
+    provider: Option<plugins::Plugin>,
     common: PathBuf,
     git_dir: PathBuf,
 }
@@ -673,6 +799,15 @@ impl Cleanup {
 }
 
 pub fn cleanup(state: &AppState, repo: &Path, path: &Path) -> Result<Cleanup> {
+    cleanup_with_provider(state, repo, path, None)
+}
+
+pub(crate) fn cleanup_with_provider(
+    state: &AppState,
+    repo: &Path,
+    path: &Path,
+    provider_id: Option<&plugins::Provider>,
+) -> Result<Cleanup> {
     let env = state.env();
     let dirs = out(
         &env,
@@ -726,6 +861,11 @@ pub fn cleanup(state: &AppState, repo: &Path, path: &Path) -> Result<Cleanup> {
     let (untracked, changes): (Vec<_>, Vec<_>) = status
         .split_terminator('\0')
         .partition(|l| l.starts_with("?? "));
+    let mut provider = None;
+    let teardown = saved_recipe(state, repo, provider_id).map(|r| {
+        provider = r.provider;
+        r.teardown
+    });
     Ok(Cleanup {
         changes: changes.len(),
         untracked: untracked.len(),
@@ -735,7 +875,8 @@ pub fn cleanup(state: &AppState, repo: &Path, path: &Path) -> Result<Cleanup> {
         detached: out(&env, path, &["branch", "--show-current"], Kind::Read)?
             .trim()
             .is_empty(),
-        teardown: recipe(state, repo).map(|r| r.teardown),
+        teardown,
+        provider,
         common: common.into(),
         git_dir: os::canonical(git)?,
     })

@@ -28,7 +28,10 @@ fn background_needs_you_alerts_can_be_turned_off(cx: &mut TestAppContext) {
     assert!(problem.is_none());
     app.update(|_, cx| {
         kernel::ui_state::install(saved, cx);
-        assert_eq!(kernel::ui_state::get::<bool>("waiting.desktopAlerts", cx), Some(false));
+        assert_eq!(
+            kernel::ui_state::get::<bool>("waiting.desktopAlerts", cx),
+            Some(false)
+        );
     });
 }
 

@@ -786,8 +786,12 @@ pub fn resume_command(core: &AppState, provider: &Provider, id: &str) -> Result<
     let config: Config = core.get_settings().block(BLOCK).unwrap_or_default();
     let env = core.env();
     let setting = config.cli.get(provider.id).map(String::as_str);
-    let cli = find_cli(provider, setting, &env)
-        .ok_or_else(|| Error::Other(format!("{} has no CLI: see the Agents page.", provider.name)))?;
+    let cli = find_cli(provider, setting, &env).ok_or_else(|| {
+        Error::Other(format!(
+            "{} has no CLI: see the Agents page.",
+            provider.name
+        ))
+    })?;
     let mut command = CommandBuilder::new(cli);
     command.args([arg, id]);
     for (key, value) in proc::env(provider.env, proc::parent(&env)) {

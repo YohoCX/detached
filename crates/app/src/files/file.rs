@@ -1,6 +1,7 @@
 //! A file in the working tree or at a ref, or what it is when it is not text.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use detached_core::api;
 use detached_core::drafts::{self, Draft};
@@ -8,12 +9,13 @@ use detached_core::types::Content;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     App, AppContext, Context, Entity, EntityId, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
-    prelude::FluentBuilder,
+    Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    Window, div, prelude::FluentBuilder,
 };
 
 use super::api::{Links, Markdown};
 use super::code::Code;
+use super::content::{self, Loaded};
 use super::diff::describe;
 use super::goto::{Goto, GotoLine};
 use super::markdown::is_markdown;
@@ -28,6 +30,7 @@ use kernel::workspace::{Event, Workspace};
 enum Body {
     Loading,
     Text { conflicted: bool },
+    Image(Arc<RenderImage>),
     Placeholder(SharedString),
 }
 
@@ -174,12 +177,20 @@ impl FileView {
         let core = kernel::core(cx).clone();
         let l = self.loc.clone();
         let editable = l.rev.is_none() && !self.read_only;
+        let renderer = cx.svg_renderer();
         let read = blocking::run(cx, move || {
-            let content = api::read_file(&core, &l.repo, l.rev.as_deref(), &l.path)
-                .map_err(|e| e.to_string());
             let draft = editable
                 .then(|| drafts::load(&core.data_dir, &Path::new(&l.repo).join(&l.path)))
                 .flatten();
+            let rev = l.rev.as_deref();
+            let content = Loaded::read(
+                Path::new(&l.path),
+                renderer,
+                draft
+                    .is_none()
+                    .then_some(|| api::read_image_bytes(&core, &l.repo, rev, &l.path)),
+                || api::read_file(&core, &l.repo, rev, &l.path),
+            );
             (content, draft)
         });
         self._load = cx.spawn_in(window, async move |this, cx| {
@@ -191,7 +202,7 @@ impl FileView {
 
     fn loaded(
         &mut self,
-        content: Result<Content, String>,
+        content: Result<Loaded, String>,
         draft: Option<Draft>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -199,11 +210,12 @@ impl FileView {
         let reveal = std::mem::take(&mut self.reveal);
         let editable = self.loc.rev.is_none() && !self.read_only;
         let (text, conflicted) = match content {
-            Ok(Content::Text { text }) => (Some(text), false),
-            Ok(Content::Conflicted { text }) => (Some(text), true),
+            Ok(Loaded::File(Content::Text { text })) => (Some(text), false),
+            Ok(Loaded::File(Content::Conflicted { text })) => (Some(text), true),
             _ if self.code.read(cx).unsaved() => return,
-            Ok(Content::Missing) if editable && draft.is_some() => (None, false),
-            Ok(c) => return self.placeholder(describe(&c), cx),
+            Ok(Loaded::Image(image)) => return self.show_body(Body::Image(image), cx),
+            Ok(Loaded::File(Content::Missing)) if editable && draft.is_some() => (None, false),
+            Ok(Loaded::File(c)) => return self.placeholder(describe(&c), cx),
             Err(e) => return self.placeholder(e, cx),
         };
         let (path, line) = (&self.loc.path, self.loc.line.unwrap_or(1));
@@ -275,7 +287,11 @@ impl FileView {
     }
 
     fn placeholder(&mut self, text: String, cx: &mut Context<Self>) {
-        self.body = Body::Placeholder(text.into());
+        self.show_body(Body::Placeholder(text.into()), cx);
+    }
+
+    fn show_body(&mut self, body: Body, cx: &mut Context<Self>) {
+        self.body = body;
         self.goto = None;
         self.preview = None;
         cx.notify();
@@ -322,6 +338,7 @@ impl Render for FileView {
             (Body::Loading, _) => ui::loading(cx).id("file.loading").into_any_element(),
             (Body::Text { .. }, Some(preview)) => preview.clone().into_any_element(),
             (Body::Text { .. }, None) => self.code.clone().into_any_element(),
+            (Body::Image(image), _) => content::image(image, &l.path, cx).into_any_element(),
             (Body::Placeholder(msg), _) => ui::placeholder(msg.clone(), cx)
                 .id("file.placeholder")
                 .test_support()
@@ -337,10 +354,7 @@ impl Render for FileView {
                     .child(div().flex_1())
                     .when(self.is_markdown(), |h| {
                         let this = cx.weak_entity();
-                        let options = [(false, "Source"), (true, "Preview")];
-                        h.child(ui::segmented(
-                            "viewer.md",
-                            &options,
+                        h.child(viewer::markdown_toggle(
                             self.preview.is_some(),
                             move |on, window, cx| {
                                 this.update(cx, |v, cx| v.toggle(on, window, cx)).ok();

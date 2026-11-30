@@ -7,6 +7,10 @@ Override chords by action id in `keymap.json` in the app's config directory
 parse unbinds the action. M3 rows keep their chords free until their actions exist. Owner is the
 [PLAN-NATIVE.md](../PLAN-NATIVE.md) vertical that registers the action's handler.
 
+Plugin tabs use `plugin.<id>.<tab>`. A tab's commands use `plugin.<id>.<tab>.<action>` while
+the tab is active. Bind either form in `keymap.json` and restart. Installed plugins supply no
+default chords.
+
 | Action id | Action | Keys | Milestone | Owner |
 | --- | --- | --- | --- | --- |
 | `search.everywhere` | Search everywhere in the session | Double Shift | M1 | V3 |
@@ -93,3 +97,6 @@ Chords are bound in the window's context, so a focused text field or editor keep
 of a chord: Cmd+[ and Cmd+] (outdent, indent) in an editable multi-line field, and on macOS
 Cmd+Shift+F (replace) in an editor. The viewer's read-only editor is the exception: there the app's
 chords win, while Cmd+F (its search) and Cmd+C stay its own.
+
+With an empty session switcher query, Cmd+1 through Cmd+6 on macOS (Ctrl+1 through Ctrl+6 on
+Linux) open the corresponding waiting entry or recent chat or terminal.

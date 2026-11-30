@@ -42,7 +42,10 @@ pub struct StepReport {
 
 pub enum Recovery {
     Verify(StepReport),
-    Rerun { head: String, backup: Option<String> },
+    Rerun {
+        head: String,
+        backup: Option<String>,
+    },
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -60,7 +63,9 @@ impl Guard {
             ));
         }
         if self.trust != current.trust {
-            return Err(Error::Other("The stage checkout's agent settings changed.".into()));
+            return Err(Error::Other(
+                "The stage checkout's agent settings changed.".into(),
+            ));
         }
         Ok(())
     }
@@ -69,7 +74,10 @@ impl Guard {
 pub fn trusted_project(core: &AppState, repo: &str, provider: &Provider) -> Result<String> {
     let project = trust::project(&core.env(), Path::new(repo))?;
     if let Some(why) = project.refuses(provider.trust) {
-        return Err(Error::Other(format!("{} cannot run here: {why}", provider.name)));
+        return Err(Error::Other(format!(
+            "{} cannot run here: {why}",
+            provider.name
+        )));
     }
     if !trust::trusted(&core.config_dir, repo, &project) {
         return Err(Error::Other(
@@ -80,13 +88,21 @@ pub fn trusted_project(core: &AppState, repo: &str, provider: &Provider) -> Resu
 }
 
 impl Plan {
-    pub fn guard(&self, core: &AppState, owner: &(String, String), provider: &Provider) -> Result<Guard> {
+    pub fn guard(
+        &self,
+        core: &AppState,
+        owner: &(String, String),
+        provider: &Provider,
+    ) -> Result<Guard> {
         worker_checkout(core, &owner.0, &owner.1, &self.repo)?;
         let trust = trusted_project(core, &self.repo, provider)?;
         let refs = run(
             &core.env(),
             Path::new(&self.repo),
-            &["for-each-ref", "--format=%(refname) %(objectname) %(symref)"],
+            &[
+                "for-each-ref",
+                "--format=%(refname) %(objectname) %(symref)",
+            ],
             Kind::Read,
             Opts::default(),
         )?
@@ -110,7 +126,9 @@ impl Plan {
 
     pub fn prepare(&self, core: &AppState, owner: &(String, String)) -> Result<String> {
         if self.budget == Some(0) {
-            return Err(Error::Other("Give the plan a positive token budget.".into()));
+            return Err(Error::Other(
+                "Give the plan a positive token budget.".into(),
+            ));
         }
         if self.branch.trim().is_empty()
             || self.steps.is_empty()
@@ -125,7 +143,9 @@ impl Plan {
         }
         let (_, head) = self.checkout(core, owner, true)?;
         if processes::get(core, Path::new(&self.repo), gate::NAME)?.agents != Agents::Start {
-            return Err(Error::Other("The check process must let agents start it.".into()));
+            return Err(Error::Other(
+                "The check process must let agents start it.".into(),
+            ));
         }
         Ok(head)
     }
@@ -138,7 +158,9 @@ impl Plan {
         resuming: bool,
     ) -> Result<(RepoInfo, String)> {
         let (info, head) = self.checkout(core, owner, !resuming)?;
-        if head != base && (!resuming || !ancestor(&core.env(), Path::new(&self.repo), base, &head)?) {
+        if head != base
+            && (!resuming || !ancestor(&core.env(), Path::new(&self.repo), base, &head)?)
+        {
             return Err(Error::Other(format!(
                 "Stage HEAD {head} moved from the approved or verified commit {base}."
             )));
@@ -171,7 +193,10 @@ impl Plan {
             .clone()
             .filter(|_| status.branch.as_deref() == Some(&self.branch))
             .ok_or_else(|| {
-                Error::Other(format!("Check out stage branch {} at a commit.", self.branch))
+                Error::Other(format!(
+                    "Check out stage branch {} at a commit.",
+                    self.branch
+                ))
             })?;
         if status.in_progress.is_some() {
             return Err(dirty_stage());
@@ -205,7 +230,12 @@ impl Plan {
                 backup = Some(snapshot::back_up_dirty(&env, repo, &head, &prefix)?);
                 self.checkout(core, owner, true)?;
             } else {
-                let refs = out(&env, repo, &["for-each-ref", "--format=%(refname)", &prefix], Kind::Read)?;
+                let refs = out(
+                    &env,
+                    repo,
+                    &["for-each-ref", "--format=%(refname)", &prefix],
+                    Kind::Read,
+                )?;
                 if let Some(name) = refs.lines().next() {
                     backup = name.rsplit_once('/').map(|(dir, _)| format!("{dir}/"));
                 }
@@ -217,10 +247,13 @@ impl Plan {
                 Some(report) => Ok(Recovery::Verify(report)),
                 None if head != dispatched_head => Ok(Recovery::Verify(StepReport {
                     sha: head,
-                    summary: status.last_commit.filter(|commit| !commit.subject.is_empty()).map_or_else(
-                        || "Recovered a commit from the interrupted step.".into(),
-                        |commit| commit.subject,
-                    ),
+                    summary: status
+                        .last_commit
+                        .filter(|commit| !commit.subject.is_empty())
+                        .map_or_else(
+                            || "Recovered a commit from the interrupted step.".into(),
+                            |commit| commit.subject,
+                        ),
                 })),
                 None => Ok(Recovery::Rerun { head, backup: None }),
             }
@@ -242,7 +275,9 @@ impl Plan {
             )));
         }
         if head == base || !ancestor(&core.env(), Path::new(&self.repo), base, &head)? {
-            return Err(Error::Other(format!("The step must commit on top of {base}.")));
+            return Err(Error::Other(format!(
+                "The step must commit on top of {base}."
+            )));
         }
         Ok(())
     }
@@ -270,8 +305,14 @@ impl Plan {
              Keep all other refs unchanged and leave pushing to the owner. \
              Call report_step with the full commit SHA and a summary, then end your turn. \
              Detached runs the repository check before advancing.",
-            step.item, step.check, state.trim_end(),
-            if docs.is_empty() { "None identified" } else { &docs },
+            step.item,
+            step.check,
+            state.trim_end(),
+            if docs.is_empty() {
+                "None identified"
+            } else {
+                &docs
+            },
         )
     }
 }
@@ -306,15 +347,24 @@ mod tests {
         let sb = Sandbox::new();
         let repo = sb.clone_pair("repo").canonicalize().unwrap();
         let ws = sb.state.save_workspace("Work".into(), None).unwrap();
-        sb.state.add_folder(Some(ws.clone()), repo.display().to_string()).unwrap();
+        sb.state
+            .add_folder(Some(ws.clone()), repo.display().to_string())
+            .unwrap();
         let tree = sb.path("stage");
-        sb.git(&repo, &["worktree", "add", "-qb", "stage", tree.to_str().unwrap()]);
+        sb.git(
+            &repo,
+            &["worktree", "add", "-qb", "stage", tree.to_str().unwrap()],
+        );
         let set = sessions::adopt(&sb.state, &ws, "Stage", &[tree.display().to_string()]).unwrap();
         let owner = (ws, set.id);
         let plan = Plan {
             repo: set.members[0].path.clone(),
             branch: "stage".into(),
-            steps: vec![Step { item: "Change the code".into(), check: "Read the result".into(), paths: vec![] }],
+            steps: vec![Step {
+                item: "Change the code".into(),
+                check: "Read the result".into(),
+                paths: vec![],
+            }],
             budget: None,
         };
         let tree = Path::new(&plan.repo);
@@ -325,15 +375,28 @@ mod tests {
             ..Default::default()
         };
         processes::save(&sb.state, &repo, &def).unwrap();
-        assert!(plan.prepare(&sb.state, &owner).unwrap_err().to_string().contains("trusted"));
+        assert!(
+            plan.prepare(&sb.state, &owner)
+                .unwrap_err()
+                .to_string()
+                .contains("trusted")
+        );
         marks::mark_repo(&sb.state, repo.to_str().unwrap()).unwrap();
         let base = plan.prepare(&sb.state, &owner).unwrap();
         let read_guard = || plan.guard(&sb.state, &owner, &CLAUDE);
         let guard = read_guard().unwrap();
-        let mut report = StepReport { sha: base.clone(), summary: "Changed the code".into() };
+        let mut report = StepReport {
+            sha: base.clone(),
+            summary: "Changed the code".into(),
+        };
         assert!(plan.verify(&sb.state, &owner, &base, &report).is_err());
         sb.commit(tree, "result.md", "checked", "step");
-        assert!(plan.verify(&sb.state, &owner, &base, &report).unwrap_err().to_string().contains("differs"));
+        assert!(
+            plan.verify(&sb.state, &owner, &base, &report)
+                .unwrap_err()
+                .to_string()
+                .contains("differs")
+        );
         assert!(gate::run_on(&sb.state, tree, &plan.branch, &base, &Cancel::default()).is_err());
         assert!(!tree.join("gate-output").exists());
 
@@ -341,23 +404,44 @@ mod tests {
         assert!(plan.verify(&sb.state, &owner, &base, &report).is_ok());
         assert!(guard.check(&read_guard().unwrap()).is_ok());
         sb.git(tree, &["tag", "other"]);
-        assert!(guard.check(&read_guard().unwrap()).unwrap_err().to_string().contains("outside the stage branch"));
+        assert!(
+            guard
+                .check(&read_guard().unwrap())
+                .unwrap_err()
+                .to_string()
+                .contains("outside the stage branch")
+        );
         sb.git(tree, &["tag", "-d", "other"]);
         assert!(matches!(
             plan.recover(&sb.state, &owner, &base, "dispatch", None).unwrap(),
             Recovery::Verify(recovered) if recovered.sha == report.sha && recovered.summary == "step"
         ));
-        let gate = || gate::run_on(&sb.state, tree, &plan.branch, &report.sha, &Cancel::default());
+        let gate = || {
+            gate::run_on(
+                &sb.state,
+                tree,
+                &plan.branch,
+                &report.sha,
+                &Cancel::default(),
+            )
+        };
         assert!(gate().unwrap_err().to_string().contains("stage worktree"));
         assert!(tree.join("gate-output").exists());
         assert!(plan.verify(&sb.state, &owner, &base, &report).is_err());
-        let Recovery::Rerun { head, backup: Some(backup) } =
-            plan.recover(&sb.state, &owner, &base, "dispatch", Some(report.clone())).unwrap()
+        let Recovery::Rerun {
+            head,
+            backup: Some(backup),
+        } = plan
+            .recover(&sb.state, &owner, &base, "dispatch", Some(report.clone()))
+            .unwrap()
         else {
             panic!("recovery must back up dirty edits and rerun the step");
         };
         assert_eq!(head, report.sha);
-        assert_eq!(sb.git(tree, &["show", &format!("{backup}tree:gate-output")]), "changed");
+        assert_eq!(
+            sb.git(tree, &["show", &format!("{backup}tree:gate-output")]),
+            "changed"
+        );
         assert!(!tree.join("gate-output").exists());
         assert!(matches!(
             plan.recover(&sb.state, &owner, &base, "dispatch", None).unwrap(),
@@ -372,14 +456,30 @@ mod tests {
         let settings = tree.join(".claude/settings.json");
         std::fs::create_dir(settings.parent().unwrap()).unwrap();
         std::fs::write(&settings, r#"{"permissions":{"allow":["Bash(*)"]}}"#).unwrap();
-        assert!(read_guard().err().unwrap().to_string().contains("agent settings"));
+        assert!(
+            read_guard()
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("agent settings")
+        );
         let project = trust::project(&sb.state.env(), tree).unwrap();
         trust::trust(&sb.state.config_dir, &plan.repo, &project).unwrap();
-        assert!(guard.check(&read_guard().unwrap()).unwrap_err().to_string().contains("agent settings changed"));
+        assert!(
+            guard
+                .check(&read_guard().unwrap())
+                .unwrap_err()
+                .to_string()
+                .contains("agent settings changed")
+        );
 
         let mut wrong_branch = plan.clone();
         wrong_branch.branch = "main".into();
-        assert!(wrong_branch.verify(&sb.state, &owner, &base, &report).is_err());
+        assert!(
+            wrong_branch
+                .verify(&sb.state, &owner, &base, &report)
+                .is_err()
+        );
     }
 
     #[cfg(unix)]
@@ -388,17 +488,33 @@ mod tests {
         let sb = Sandbox::new();
         let repo = sb.clone_pair("repo").canonicalize().unwrap();
         marks::mark_repo(&sb.state, repo.to_str().unwrap()).unwrap();
-        processes::save(&sb.state, &repo, &processes::Definition {
-            name: gate::NAME.into(),
-            command: "git push origin HEAD:refs/heads/leaked".into(),
-            agents: Agents::Start,
-            ..Default::default()
-        }).unwrap();
+        processes::save(
+            &sb.state,
+            &repo,
+            &processes::Definition {
+                name: gate::NAME.into(),
+                command: "git push origin HEAD:refs/heads/leaked".into(),
+                agents: Agents::Start,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let head = sb.git(&repo, &["rev-parse", "HEAD"]);
-        let report = gate::run_once_on(&sb.state, &repo, "main", &head, "push", &Cancel::default()).unwrap();
+        let report =
+            gate::run_once_on(&sb.state, &repo, "main", &head, "push", &Cancel::default()).unwrap();
         assert_ne!(report.exit_code, Some(0));
-        assert!(std::fs::read_to_string(report.log_path).unwrap().contains("transport 'file' not allowed"));
-        assert_eq!(sb.git(&sb.path("origin.git"), &["for-each-ref", "--format=%(refname)"]), "refs/heads/main");
+        assert!(
+            std::fs::read_to_string(report.log_path)
+                .unwrap()
+                .contains("transport 'file' not allowed")
+        );
+        assert_eq!(
+            sb.git(
+                &sb.path("origin.git"),
+                &["for-each-ref", "--format=%(refname)"]
+            ),
+            "refs/heads/main"
+        );
     }
 
     #[test]
@@ -410,19 +526,26 @@ mod tests {
         std::fs::write(
             docs.join("INDEX.md"),
             "- docs/status.md — src/status.rs — read when changing status.\n",
-        ).unwrap();
+        )
+        .unwrap();
         std::fs::write(docs.join("status.md"), "## Purpose\nStatus documentation\n").unwrap();
         let plan = Plan {
             repo: path.display().to_string(),
             branch: "stage".into(),
-            steps: vec![Step {
-                item: "Update status".into(),
-                check: "Run the status checks".into(),
-                paths: vec!["src/status.rs".into()],
-            }; 2],
+            steps: vec![
+                Step {
+                    item: "Update status".into(),
+                    check: "Run the status checks".into(),
+                    paths: vec!["src/status.rs".into()],
+                };
+                2
+            ],
             budget: None,
         };
-        let report = StepReport { sha: "44".repeat(20), summary: "Added the model".into() };
+        let report = StepReport {
+            sha: "44".repeat(20),
+            summary: "Added the model".into(),
+        };
         let state = "Stage branch stage\nCompleted 1 of 2 steps\n";
         let brief = plan.brief(1, &report.sha, state, Some(&report));
         for expected in [

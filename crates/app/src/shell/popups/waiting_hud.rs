@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, Global, SystemNotification,
-    SystemNotificationAction, WindowBounds, WindowKind, WindowOptions, point, size,
+    AnyWindowHandle, App, AppContext, Bounds, Global, SystemNotification, SystemNotificationAction,
+    WindowBounds, WindowKind, WindowOptions, point, size,
 };
 use kernel::{ui_state, waiting::Waiting};
 
@@ -35,9 +35,14 @@ pub(crate) fn set_enabled(on: bool, cx: &mut App) {
 
 pub(crate) fn start(cx: &mut App) {
     cx.set_global(Desktop::default());
-    cx.observe(&Waiting::global(cx), |_, cx| refresh(cx)).detach();
+    cx.observe(&Waiting::global(cx), |_, cx| refresh(cx))
+        .detach();
     cx.on_window_closed(|cx, id| {
-        if cx.global::<Desktop>().window.is_some_and(|w| w.window_id() == id) {
+        if cx
+            .global::<Desktop>()
+            .window
+            .is_some_and(|w| w.window_id() == id)
+        {
             dismiss(cx);
         }
     })
@@ -225,8 +230,9 @@ mod mac {
                 })
                 .detach();
             });
-            let buttons =
-                NSEventMask::LeftMouseDown | NSEventMask::RightMouseDown | NSEventMask::OtherMouseDown;
+            let buttons = NSEventMask::LeftMouseDown
+                | NSEventMask::RightMouseDown
+                | NSEventMask::OtherMouseDown;
             NSEvent::addGlobalMonitorForEventsMatchingMask_handler(buttons, &handler).map(Self)
         }
     }

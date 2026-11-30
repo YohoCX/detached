@@ -29,6 +29,32 @@ fn main() {
             }
             std::fs::write(&db, dbs.to_string()).unwrap();
         }
+        Some("create-checkout" | "drop-checkout") => {
+            let cwd = std::env::current_dir().unwrap();
+            let name = cwd.file_name().unwrap().to_string_lossy();
+            let mut dbs = read(&db);
+            let all = dbs.as_array_mut().unwrap();
+            all.retain(|d| d["name"] != name.as_ref());
+            if args[0] == "create-checkout" {
+                all.push(json!({"name": name}));
+                println!("{}", json!({"DATABASE_NAME": name}));
+            }
+            std::fs::write(&db, dbs.to_string()).unwrap();
+        }
+        Some("tui") => {
+            println!("Database console ready");
+            println!(
+                "Owner socket {}",
+                if std::env::var_os("DETACHED_SOCKET").is_some() {
+                    "present"
+                } else {
+                    "absent"
+                }
+            );
+            for line in std::io::stdin().lines().map_while(Result::ok) {
+                println!("received {line}");
+            }
+        }
         Some("args") => print!("{}", json!(args[1..])),
         Some("env") => print!(
             "{}",

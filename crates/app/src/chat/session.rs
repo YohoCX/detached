@@ -197,7 +197,10 @@ impl Chat {
     pub(super) fn can_restart(&self, cx: &App) -> bool {
         !self.terminal
             && self.current().is_some_and(|s| {
-                matches!(s.read(cx).state, Run::Ended(End::Crashed(_) | End::Failed(_)))
+                matches!(
+                    s.read(cx).state,
+                    Run::Ended(End::Crashed(_) | End::Failed(_))
+                )
             })
     }
 
@@ -235,8 +238,9 @@ impl Chat {
         session.update(cx, |s, cx| s.end(cx));
         let (provider, cwd, window) = (self.provider, self.repo.clone(), window.window_handle());
         let (core, conversation) = (kernel::core(cx).clone(), id.clone());
-        let command =
-            blocking::run(cx, move || adapters::resume_command(&core, provider, &conversation));
+        let command = blocking::run(cx, move || {
+            adapters::resume_command(&core, provider, &conversation)
+        });
         cx.spawn(async move |this, cx| {
             let result = async {
                 let command = command.await.map_err(|e| e.to_string())?;

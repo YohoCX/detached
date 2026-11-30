@@ -2,6 +2,7 @@
 //! `data/secrets` under a key kept in the system's credential store.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -17,14 +18,17 @@ const KEY: &str = "env-store-key";
 const FILE: &str = "secrets";
 
 type Values = BTreeMap<String, BTreeMap<String, String>>;
+pub type Profiles = BTreeMap<String, Vec<String>>;
 
 /// Each profile's variable names.
-pub fn profiles(state: &AppState) -> BTreeMap<String, Vec<String>> {
+pub fn profiles(state: &AppState) -> Profiles {
     state.get_settings().block(BLOCK).unwrap_or_default()
 }
 
 /// `profile`'s variables with their values, by name.
 pub fn values(state: &AppState, profile: &str) -> Result<Vec<(String, String)>> {
+    let lock = state.locks.get(&state.data_dir.join(FILE));
+    let _guard = lock.lock().unwrap();
     let names = profiles(state).remove(profile);
     let names = names.ok_or_else(|| Error::Other(format!("No env profile \"{profile}\".")))?;
     let mut all = read(state)?;
@@ -35,21 +39,8 @@ pub fn values(state: &AppState, profile: &str) -> Result<Vec<(String, String)>> 
 
 /// Sets `profile` to `vars`; an empty value keeps the one stored under that name.
 pub fn save(state: &AppState, profile: &str, vars: &[(String, String)]) -> Result<()> {
-    if profile.is_empty()
-        || !profile
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
-    {
-        return Err(Error::Other(format!(
-            "\"{profile}\" is not a profile name: letters, digits, '.', '_' or '-'."
-        )));
-    }
-    for (name, _) in vars {
-        let first = name.chars().next().is_some_and(|c| !c.is_ascii_digit());
-        if !first || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return Err(Error::Other(format!("\"{name}\" is not a variable name.")));
-        }
-    }
+    check_profile(profile)?;
+    check_vars(vars)?;
     let path = state.data_dir.join(FILE);
     let lock = state.locks.get(&path);
     let _guard = lock.lock().unwrap();
@@ -70,6 +61,153 @@ pub fn save(state: &AppState, profile: &str, vars: &[(String, String)]) -> Resul
     profiles.insert(profile.into(), names);
     state.set_block(BLOCK, profiles)?;
     Ok(())
+}
+
+pub(crate) fn check_profile(profile: &str) -> Result<()> {
+    if profile.is_empty()
+        || !profile
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+    {
+        return Err(Error::Other(format!(
+            "\"{profile}\" is not a profile name: letters, digits, '.', '_' or '-'."
+        )));
+    }
+    Ok(())
+}
+
+fn check_vars(vars: &[(String, String)]) -> Result<()> {
+    for (name, value) in vars {
+        let first = name.as_bytes().first().is_some_and(|b| !b.is_ascii_digit());
+        if !first || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+            return Err(Error::Other(format!("\"{name}\" is not a variable name.")));
+        }
+        if value.contains('\0') {
+            return Err(Error::Other(format!("{name} contains a NUL byte.")));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    Repository,
+    Worktree,
+}
+
+fn scope_key(path: &Path, scope: Scope) -> Result<String> {
+    let path = path
+        .to_str()
+        .ok_or_else(|| Error::Other("The checkout path is not UTF-8".into()))?;
+    let prefix = match scope {
+        Scope::Repository => "repo",
+        Scope::Worktree => "tree",
+    };
+    Ok(format!("{prefix}:{}:{path}:", path.len()))
+}
+
+fn scope_root(state: &AppState, path: &Path, scope: Scope) -> Result<std::path::PathBuf> {
+    match scope {
+        Scope::Repository => Ok(crate::store::RepoStore::open(state, path)?.local),
+        Scope::Worktree => Ok(path.canonicalize()?),
+    }
+}
+
+pub fn overrides(state: &AppState, path: &Path) -> Result<[Profiles; 2]> {
+    let repo = scope_key(
+        &scope_root(state, path, Scope::Repository)?,
+        Scope::Repository,
+    )?;
+    let tree = scope_key(&scope_root(state, path, Scope::Worktree)?, Scope::Worktree)?;
+    let all = read(state)?;
+    Ok([repo, tree].map(|key| {
+        all.iter()
+            .filter_map(|(k, v)| {
+                Some((
+                    k.strip_prefix(&key)?.to_owned(),
+                    v.keys().cloned().collect(),
+                ))
+            })
+            .collect()
+    }))
+}
+
+pub fn save_override(
+    state: &AppState,
+    path: &Path,
+    scope: Scope,
+    profile: &str,
+    vars: &[(String, String)],
+) -> Result<()> {
+    check_profile(profile)?;
+    check_vars(vars)?;
+    let lock = state.locks.get(&state.data_dir.join(FILE));
+    let _guard = lock.lock().unwrap();
+    let key = scope_key(&scope_root(state, path, scope)?, scope)? + profile;
+    let mut all = read(state)?;
+    let mut values = BTreeMap::new();
+    for (name, value) in vars {
+        let value = if value.is_empty() {
+            all.get(&key)
+                .and_then(|old| old.get(name))
+                .cloned()
+                .ok_or_else(|| Error::Other(format!("{name} needs a value.")))?
+        } else {
+            value.clone()
+        };
+        values.insert(name.clone(), value);
+    }
+    if values.is_empty() {
+        if all.remove(&key).is_none() {
+            return Ok(());
+        }
+    } else {
+        all.insert(key, values);
+    }
+    write(state, &all)
+}
+
+pub(crate) fn clear_worktree(state: &AppState, canonical: &Path) -> Result<()> {
+    let key = scope_key(canonical, Scope::Worktree)?;
+    let lock = state.locks.get(&state.data_dir.join(FILE));
+    let _guard = lock.lock().unwrap();
+    let mut all = read(state)?;
+    let len = all.len();
+    all.retain(|k, _| !k.starts_with(&key));
+    if all.len() != len {
+        write(state, &all)?;
+    }
+    Ok(())
+}
+
+pub fn values_for(state: &AppState, profile: &str, path: &Path) -> Result<Vec<(String, String)>> {
+    check_profile(profile)?;
+    let lock = state.locks.get(&state.data_dir.join(FILE));
+    let _guard = lock.lock().unwrap();
+    let mut all = read(state)?;
+    let names = profiles(state).remove(profile);
+    let mut found = names.is_some();
+    let mut values = BTreeMap::new();
+    if let Some(names) = &names {
+        values.extend(
+            all.remove(profile)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|(k, _)| names.contains(k)),
+        );
+    }
+    for scope in [Scope::Repository, Scope::Worktree] {
+        if let Ok(root) = scope_root(state, path, scope)
+            && let Some(layer) = all.remove(&(scope_key(&root, scope)? + profile))
+        {
+            found = true;
+            values.extend(layer);
+        }
+    }
+    if !found {
+        return Err(Error::Other(format!("No env profile \"{profile}\".")));
+    }
+    Ok(values.into_iter().collect())
 }
 
 pub fn remove(state: &AppState, profile: &str) -> Result<()> {
@@ -182,6 +320,46 @@ mod tests {
         remove(&sb.state, "dev").unwrap();
         assert!(values(&sb.state, "dev").is_err());
         assert!(profiles(&sb.state).is_empty());
+    }
+
+    #[test]
+    fn repository_and_checkout_overrides_merge_in_order() {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api");
+        let tree = sb.path("tree");
+        sb.git(
+            &repo,
+            &["worktree", "add", "-b", "topic", tree.to_str().unwrap()],
+        );
+        save(&sb.state, "dev", &vars(&[("A", "global"), ("B", "global")])).unwrap();
+        save_override(
+            &sb.state,
+            &repo,
+            Scope::Repository,
+            "dev",
+            &vars(&[("B", "repo"), ("C", "repo")]),
+        )
+        .unwrap();
+        save_override(
+            &sb.state,
+            &tree,
+            Scope::Worktree,
+            "dev",
+            &vars(&[("C", "tree")]),
+        )
+        .unwrap();
+        assert_eq!(
+            values_for(&sb.state, "dev", &repo).unwrap(),
+            vars(&[("A", "global"), ("B", "repo"), ("C", "repo")])
+        );
+        assert_eq!(
+            values_for(&sb.state, "dev", &tree).unwrap(),
+            vars(&[("A", "global"), ("B", "repo"), ("C", "tree")])
+        );
+        assert_eq!(
+            values(&sb.state, "dev").unwrap(),
+            vars(&[("A", "global"), ("B", "global")])
+        );
     }
 
     #[test]

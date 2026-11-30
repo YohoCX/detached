@@ -79,6 +79,12 @@ pub enum Doc {
         name: String,
         tab: String,
     },
+    Plugin {
+        workspace: String,
+        plugin: String,
+        tab: String,
+        cwd: String,
+    },
     SessionOverview,
     NewTab,
     SessionArchive,
@@ -99,7 +105,7 @@ pub enum Doc {
 
 impl Doc {
     /// Every `kind`.
-    pub const KINDS: [&str; 17] = [
+    pub const KINDS: [&str; 18] = [
         "file",
         "loose",
         "diff",
@@ -109,6 +115,7 @@ impl Doc {
         "log",
         "process",
         "tool",
+        "plugin",
         "session-overview",
         "new-tab",
         "session-archive",
@@ -152,6 +159,7 @@ impl Doc {
             Doc::Log { .. } => "log",
             Doc::Process { .. } => "process",
             Doc::Tool { .. } => "tool",
+            Doc::Plugin { .. } => "plugin",
             Doc::SessionOverview => "session-overview",
             Doc::NewTab => "new-tab",
             Doc::SessionArchive => "session-archive",

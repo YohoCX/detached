@@ -533,6 +533,8 @@ pub struct Shell {
     overview_state: Entity<overview::OverviewState>,
     review: Entity<review::Review>,
     plugins: (Option<String>, Interest<Vec<Plugin>>),
+    plugin_tabs: Vec<Registration>,
+    plugin_keys: Vec<(String, String)>,
     observed: HashMap<EntityId, Subscription>,
     status: Entity<StatusBar>,
     notices: Entity<Notices>,
@@ -562,15 +564,18 @@ impl Shell {
                 let visible = match this.view {
                     ShellView::Overview | ShellView::Review => dock::ChatVisibility::Hidden,
                     ShellView::Session => dock::ChatVisibility::Dock,
-                    ShellView::ChatOnly => this.chat_only.as_ref().map_or(
-                        dock::ChatVisibility::Hidden,
-                        |(key, _)| dock::ChatVisibility::Single(key.clone()),
-                    ),
+                    ShellView::ChatOnly => this
+                        .chat_only
+                        .as_ref()
+                        .map_or(dock::ChatVisibility::Hidden, |(key, _)| {
+                            dock::ChatVisibility::Single(key.clone())
+                        }),
                 };
                 dock::set_chat_visibility(visible, cx);
             }),
+            // Deferred: dock calls back into the shell, which is mid-update here.
             cx.observe_in(&workspace, window, |_, _, window, cx| {
-                dock::ensure_overview(window, cx);
+                window.defer(cx, dock::ensure_overview);
                 cx.notify();
             }),
             cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
@@ -594,15 +599,16 @@ impl Shell {
                         cx.notify();
                     } else {
                         this.view = ShellView::Session;
-                        dock::open_doc(doc, *keep, window, cx);
+                        let keep = *keep;
+                        window.defer(cx, move |w, cx| dock::open_doc(doc, keep, w, cx));
                     }
                 } else if matches!(e, Event::SessionChanged) {
                     this.view = ShellView::Session;
                     this.chat_only = None;
-                    dock::restore(window, cx);
+                    window.defer(cx, dock::restore);
                 } else if matches!(e, Event::Switched) {
                     this.chat_only = None;
-                    dock::restore(window, cx);
+                    window.defer(cx, dock::restore);
                 }
             }),
             cx.observe_window_bounds(window, |_, window, _| window.refresh()),
@@ -653,6 +659,8 @@ impl Shell {
             overview_state,
             review: cx.new(review::Review::new),
             plugins: (ws_id, plugins_interest),
+            plugin_tabs: vec![],
+            plugin_keys: vec![],
             observed: HashMap::new(),
             status: cx.new(StatusBar::new),
             notices: cx.new(Notices::new),
@@ -669,6 +677,17 @@ impl Shell {
                 Interest::view(kernel::plugins::list(cx, ws.as_deref()), cx),
             );
         }
+        let plugins = self.plugins.1.read(cx).value.as_deref().unwrap_or_default();
+        let keys: Vec<_> = plugins
+            .iter()
+            .filter(|p| p.state == detached_core::plugins::State::On && !p.shadowed)
+            .map(|p| (p.manifest.id.clone(), p.hash.clone()))
+            .collect();
+        if keys != self.plugin_keys {
+            let plugins = plugins.to_vec();
+            self.plugin_keys = keys;
+            self.plugin_tabs = crate::plugins::register_tabs(&plugins, cx);
+        }
         let mut seen = HashSet::new();
         for (path, ..) in data::workspace_repos(cx) {
             if let Some(res) = kernel_forge::loaded_pipelines(cx, &path) {
@@ -679,7 +698,7 @@ impl Shell {
         for (_, _, c) in chat::open(cx) {
             self.watch(&c, &mut seen, cx);
         }
-        for s in session::all(cx) {
+        for s in session::all(cx).collect::<Vec<_>>() {
             self.watch(&s, &mut seen, cx);
         }
         for p in proc::all(cx) {
@@ -688,7 +707,7 @@ impl Shell {
         for c in live::all(cx) {
             self.watch(&c, &mut seen, cx);
         }
-        for f in fixes::all(cx) {
+        for f in fixes::all(cx).collect::<Vec<_>>() {
             self.watch(&f, &mut seen, cx);
         }
         self.observed.retain(|id, _| seen.contains(id));

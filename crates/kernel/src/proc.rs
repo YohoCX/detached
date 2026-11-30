@@ -177,7 +177,13 @@ pub fn start(cx: &mut App, repo: &str, name: &str, agent: bool) -> Task<Result<(
     start_with(cx, repo, name, agent, false)
 }
 
-fn start_with(cx: &mut App, repo: &str, name: &str, agent: bool, local_git: bool) -> Task<Result<()>> {
+fn start_with(
+    cx: &mut App,
+    repo: &str,
+    name: &str,
+    agent: bool,
+    local_git: bool,
+) -> Task<Result<()>> {
     let p = entity(cx, repo, name);
     let since = p.read(cx).stops;
     let check = agent.then(|| allowed(cx, repo, name));
@@ -212,7 +218,13 @@ pub fn restart(cx: &mut App, repo: &str, name: &str, agent: bool) -> Task<Result
     restart_with(cx, repo, name, agent, false)
 }
 
-fn restart_with(cx: &mut App, repo: &str, name: &str, agent: bool, local_git: bool) -> Task<Result<()>> {
+fn restart_with(
+    cx: &mut App,
+    repo: &str,
+    name: &str,
+    agent: bool,
+    local_git: bool,
+) -> Task<Result<()>> {
     let p = entity(cx, repo, name);
     let since = p.read(cx).stops;
     let check = agent.then(|| allowed(cx, repo, name));
@@ -225,7 +237,8 @@ fn restart_with(cx: &mut App, repo: &str, name: &str, agent: bool, local_git: bo
             return Err(stopped(&name));
         }
         let mine = cx.update(|cx| halt(cx, p.clone())).await;
-        cx.update(|cx| run(cx, &p, mine, agent, local_git, &repo, &name)).await
+        cx.update(|cx| run(cx, &p, mine, agent, local_git, &repo, &name))
+            .await
     })
 }
 

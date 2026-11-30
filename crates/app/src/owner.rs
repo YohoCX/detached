@@ -339,9 +339,15 @@ fn env(tab: u64, profile: String, cx: &mut App) -> Task<Result<Value>> {
         }
     };
     let core = kernel::core(cx).clone();
+    let cwd = crate::terminal::cwd(tab, cx);
     cx.spawn(async move |cx| {
         allowed.await.map_err(|e| Error::Other(e.into()))?;
-        let values = cx.update(|cx| blocking::run(cx, move || secrets::values(&core, &profile)));
+        let values = cx.update(|cx| {
+            blocking::run(cx, move || match cwd {
+                Some(path) => secrets::values_for(&core, &profile, &path),
+                None => secrets::values(&core, &profile),
+            })
+        });
         let values = values
             .await?
             .into_iter()
@@ -470,7 +476,8 @@ mod tests {
         assert_eq!(&*log.borrow(), &["windowed"]);
 
         let w = cx.update(|cx| cx.windows()[0]);
-        cx.update_window(w, |_, w, _| w.remove_window()).unwrap();
+        cx.update(|cx| w.update(cx, |_, w, _| w.remove_window()))
+            .unwrap();
         cx.run_until_parked();
         assert!(cx.update(|cx| cx.windows().is_empty()));
         assert!(!windowed.get());

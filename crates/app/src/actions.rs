@@ -1,7 +1,9 @@
 //! Every action of docs/KEYMAP.md; the vertical owning an action's behavior registers its handler.
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::rc::{Rc, Weak};
+use std::sync::{LazyLock, Mutex};
 
 use gpui_kit::{App, Global, Window};
 
@@ -14,6 +16,7 @@ pub enum Group {
     Vcs,
     Diff,
     View,
+    Plugins,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,10 +123,44 @@ pub fn find(id: &str) -> Option<&'static Action> {
     ACTIONS.iter().find(|a| a.id == id)
 }
 
+pub fn plugin_id(id: &str) -> Option<&'static str> {
+    let parts: Vec<_> = id.strip_prefix("plugin.")?.split('.').collect();
+    let valid = |s: &&str| {
+        (1..=40).contains(&s.len())
+            && s.bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+    };
+    ((2..=3).contains(&parts.len()) && parts.iter().all(valid)).then(|| intern(id))
+}
+
+fn intern(s: &str) -> &'static str {
+    static STRINGS: LazyLock<Mutex<BTreeSet<&'static str>>> = LazyLock::new(Mutex::default);
+    let mut strings = STRINGS.lock().unwrap();
+    if let Some(s) = strings.get(s) {
+        return s;
+    }
+    let s = s.to_owned().leak();
+    strings.insert(s);
+    s
+}
+
+pub(crate) fn register_plugin(
+    cx: &mut App,
+    id: &str,
+    title: &str,
+    handler: impl Fn(&mut Window, &mut App) + 'static,
+) -> Registration {
+    register(cx, intern(id), intern(title), Group::Plugins, handler)
+}
+
 /// What key bindings and menu items carry: the action id to dispatch.
 #[derive(Clone, PartialEq, Debug, gpui_kit::Action)]
 #[action(namespace = detached, no_json)]
 pub struct Run(pub &'static str);
+
+#[derive(Clone, PartialEq, Debug, gpui_kit::Action)]
+#[action(namespace = detached, no_json)]
+pub(crate) struct JumpRecent(pub usize);
 
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -162,7 +199,10 @@ pub fn register(
     group: Group,
     handler: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Registration {
-    assert!(find(id).is_some(), "unknown action {id}");
+    assert!(
+        find(id).is_some() || group == Group::Plugins && plugin_id(id).is_some(),
+        "unknown action {id}"
+    );
     let handlers = cx.default_global::<Registry>().0.clone();
     let mut h = handlers.borrow_mut();
     h.last += 1;
@@ -198,7 +238,19 @@ fn registered(cx: &App, id: &str) -> Option<(Action, Handler)> {
 /// Every action in list order, as its latest registration titles it, and whether one is registered.
 pub fn all(cx: &App) -> Vec<(Action, bool)> {
     let shown = |a: &Action| registered(cx, a.id).map_or((*a, false), |(r, _)| (r, true));
-    ACTIONS.iter().map(shown).collect()
+    let mut all: Vec<_> = ACTIONS.iter().map(shown).collect();
+    if let Some(r) = cx.try_global::<Registry>() {
+        let mut seen = BTreeSet::new();
+        let h = r.0.borrow();
+        all.extend(
+            h.stack
+                .iter()
+                .rev()
+                .filter(|(a, ..)| a.group == Group::Plugins && seen.insert(a.id))
+                .map(|(a, ..)| (*a, true)),
+        );
+    }
+    all
 }
 
 /// Whether a handler ran.

@@ -94,7 +94,9 @@ pub(crate) fn visibility(shown: &[(String, u32)], cx: &mut App) {
 
 #[cfg(target_os = "macos")]
 pub(crate) fn unseen_count(cx: &App) -> usize {
-    registered(cx).filter(|(.., chat)| chat.read(cx).unseen).count()
+    registered(cx)
+        .filter(|(.., chat)| chat.read(cx).unseen)
+        .count()
 }
 
 /// A chat's place by name: the repo's, or the folder's with a slash.
@@ -239,6 +241,30 @@ fn can_open_here(repo: &str, cx: &mut App) -> bool {
     false
 }
 
+pub(crate) fn worktree_repo(path: &str, cx: &App) -> Option<String> {
+    let w = Workspace::get(cx);
+    let providers = kernel::plugins::loaded(cx, w.id())?;
+    if !providers.iter().any(|p| {
+        !p.shadowed && p.state == detached_core::plugins::State::On && p.manifest.worktree.is_some()
+    }) {
+        return None;
+    }
+    let target = w.session_repos().iter().find(|r| r.path == path)?;
+    let main = target.worktree_of.as_ref().unwrap_or(&target.path);
+    w.repos()
+        .iter()
+        .any(|r| r.path == *main && r.worktree_of.is_none())
+        .then(|| main.clone())
+}
+
+pub(crate) fn new_worktree_chat(path: String, window: &mut Window, cx: &mut App) {
+    if let Some(repo) = worktree_repo(&path, cx)
+        && can_start(cx)
+    {
+        crate::sessions::provision::new_chat(repo, window, cx);
+    }
+}
+
 pub(crate) fn new_mission(_: &mut Window, cx: &mut App) {
     if cx.has_global::<CreatingMission>()
         || Workspace::get(cx).switching()
@@ -313,8 +339,7 @@ fn session_chat_root(cx: &App) -> Option<PathBuf> {
 }
 
 fn session_chat_path(root: &Path) -> String {
-    root
-        .join(&detached_core::backend::random()[..16])
+    root.join(&detached_core::backend::random()[..16])
         .to_string_lossy()
         .into_owned()
 }
@@ -379,7 +404,7 @@ pub(crate) fn ask_owned(
         .map(|t| t.n)
         .chain(
             registered(cx)
-                .filter(|(path, ..)| *path == repo)
+                .filter(|(path, ..)| **path == repo)
                 .map(|(_, n, _)| n),
         )
         .max()
@@ -566,8 +591,12 @@ pub(crate) fn ensure_session_chat(cx: &mut App) -> Option<(String, u32, Entity<C
         return None;
     }
     let repo = if Workspace::get(cx).session_id() == MAIN {
-        dock::bound_repo(cx)
-            .or_else(|| Workspace::get(cx).session_repos().first().map(|r| r.path.clone()))?
+        dock::bound_repo(cx).or_else(|| {
+            Workspace::get(cx)
+                .session_repos()
+                .first()
+                .map(|r| r.path.clone())
+        })?
     } else {
         session_chat_path(&session_chat_root(cx)?)
     };

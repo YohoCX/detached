@@ -104,7 +104,9 @@ fn named_overview_shows_each_checkout_and_creates_an_mr_for_the_clicked_repo(
 
     app.workspace(|w, cx| w.set_current(Some(paths[0].clone()), cx));
     let main = app.sb.forge_dir().join("github");
-    let newer = app.sb.commit(&main, "new-base.txt", "new\n", "Advance origin");
+    let newer = app
+        .sb
+        .commit(&main, "new-base.txt", "new\n", "Advance origin");
     app.sb
         .git(&main, &["update-ref", "refs/remotes/origin/main", &newer]);
     app.sb.commit(
@@ -232,7 +234,8 @@ fn the_base_label_keeps_the_creation_error_when_the_ref_is_restored(cx: &mut Tes
     wait_until(&mut app, unavailable);
     app.sb
         .git(&main, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-    app.sb.commit(Path::new(&path), "work.txt", "work\n", "Local work");
+    app.sb
+        .commit(Path::new(&path), "work.txt", "work\n", "Local work");
     app.update(|_, cx| invalidate::status(cx, &path).detach());
     wait_until(&mut app, |cx| {
         unavailable(cx)

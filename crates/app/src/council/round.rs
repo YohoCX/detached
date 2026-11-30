@@ -194,18 +194,23 @@ impl RunView {
         let (text, fate) = self.mark(&f.id, cx)?;
         let verified = self.record(cx)?.found(&f.id)?.verdict.is_some();
         let id = f.id.clone();
-        let mut row = div().flex().flex_wrap().gap(space::SM).items_center().child(
-            div()
-                .id("council.disposition")
-                .test_support()
-                .aria_label(text.clone())
-                .min_w_0()
-                .mr(space::XS)
-                .truncate()
-                .text_size(text::SMALL)
-                .text_color(theme(cx).muted)
-                .child(text),
-        );
+        let mut row = div()
+            .flex()
+            .flex_wrap()
+            .gap(space::SM)
+            .items_center()
+            .child(
+                div()
+                    .id("council.disposition")
+                    .test_support()
+                    .aria_label(text.clone())
+                    .min_w_0()
+                    .mr(space::XS)
+                    .truncate()
+                    .text_size(text::SMALL)
+                    .text_color(theme(cx).muted)
+                    .child(text),
+            );
         if self.read_only {
             return Some(row.into_any_element());
         }

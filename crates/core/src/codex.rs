@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 
 use crate::adapters::{self, BLOCK, CODEX, Cli};
 use crate::backend::{
-    self, Account, Backend, Caps, Events, History, Kind, Mode, Opened, Past, Prompt,
-    Setting, Spec, Update,
+    self, Account, Backend, Caps, Events, History, Kind, Mode, Opened, Past, Prompt, Setting, Spec,
+    Update,
 };
 use crate::chat_index;
 use crate::error::{Error, Result};

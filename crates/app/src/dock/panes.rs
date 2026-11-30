@@ -98,12 +98,17 @@ pub(super) fn changed(area: &gpui_kit::Entity<DockArea>, cx: &mut App) {
         .into_iter()
         .find(|g| is_focused(area.read(cx), g.0, cx))
     {
-        let doc = tabs
+        let tab = tabs
             .get(ix)
             .and_then(|id| area.read(cx).panel(*id))
-            .and_then(|p| p.view().downcast::<DocTab>().ok())
-            .map(|t| t.read(cx).doc.clone());
-        Workspace::global(cx).update(cx, |w, cx| w.set_shown(doc, cx));
+            .and_then(|p| p.view().downcast::<DocTab>().ok());
+        let doc = tab.as_ref().map(|t| t.read(cx).doc.clone());
+        if doc.as_ref() != Workspace::get(cx).shown() {
+            if let Some(tab) = tab {
+                tab.update(cx, super::visit);
+            }
+            Workspace::global(cx).update(cx, |w, cx| w.set_shown(doc, cx));
+        }
     }
     super::sync_chat_visibility(cx);
 }
@@ -136,7 +141,10 @@ fn select(
             w.focus(&panel.focus_handle(cx), cx);
         }
         if let Ok(tab) = panel.view().downcast::<DocTab>() {
-            tab.update(cx, |tab, cx| tab.take_focus(w, cx));
+            tab.update(cx, |tab, cx| {
+                super::visit(tab, cx);
+                tab.take_focus(w, cx);
+            });
             let doc = tab.read(cx).doc.clone();
             Workspace::global(cx).update(cx, |work, cx| work.set_shown(Some(doc), cx));
         }
@@ -154,6 +162,7 @@ pub(super) fn click(node: NodeId, w: &mut Window, cx: &mut App) {
                 .panel(*id)
                 .and_then(|p| p.view().downcast::<DocTab>().ok())
             {
+                tab.update(cx, super::visit);
                 let doc = tab.read(cx).doc.clone();
                 Workspace::global(cx).update(cx, |w, cx| w.set_shown(Some(doc), cx));
             }
@@ -1174,6 +1183,14 @@ type OpenCheckout = fn(String, &mut Window, &mut App);
 pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
     let mut menu = DrawnMenu::default();
     let repos = Workspace::get(cx).session_repos();
+    let provider = repos
+        .iter()
+        .any(|repo| crate::chat::worktree_repo(&repo.path, cx).is_some());
+    let worktree: (_, _, OpenCheckout) = (
+        "New chat in a worktree…",
+        "Choose repository for worktree chat",
+        crate::chat::new_worktree_chat,
+    );
     let actions: [(_, _, OpenCheckout); 4] = [
         ("New chat", "Choose checkout for new chat", |repo, _, cx| {
             crate::chat::new_chat(repo, cx);
@@ -1196,7 +1213,7 @@ pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoE
     if repos.is_empty() {
         menu = menu.item("Terminal", |w, cx| super::open("terminal", w, cx));
     }
-    for (label, title, open) in actions {
+    for (label, title, open) in actions.into_iter().chain(provider.then_some(worktree)) {
         if named && label == "New chat" {
             menu = menu.item(label, move |w, cx| {
                 click(node, w, cx);

@@ -2,12 +2,12 @@
 //! the selected one's log and what agents may do with it, and a form that defines one. A shell is
 //! not a process: agents never read or type into one.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::Path;
 
 use detached_core::error::Result;
 use detached_core::processes::{self, Agents, Definition, Entry};
-use detached_core::secrets;
+use detached_core::secrets::{self, Profiles};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::input::InputState;
@@ -148,6 +148,7 @@ struct Processes {
     fixed: Option<String>,
     repo: Option<String>,
     defs: Option<Interest<Vec<Entry>>>,
+    env_overrides: Option<Interest<[Profiles; 2]>>,
     selected: Option<String>,
     form: Option<Form>,
     error: Option<String>,
@@ -163,6 +164,7 @@ impl Processes {
             fixed,
             repo: None,
             defs: None,
+            env_overrides: None,
             selected: None,
             form: None,
             error: None,
@@ -182,6 +184,9 @@ impl Processes {
             .or_else(|| Workspace::get(cx).current().map(String::from));
         if self.repo != repo {
             self.defs = (repo.as_ref()).map(|r| Interest::view(procs::definitions(cx, r), cx));
+            self.env_overrides = repo
+                .as_ref()
+                .map(|r| Interest::shared_view(kernel::secrets::overrides(cx, r), cx));
             (self.repo, self.selected, self.form, self.error) = (repo, None, None, None);
         }
         cx.notify();
@@ -269,6 +274,21 @@ impl Processes {
         self.after(task, cx);
     }
 
+    fn profiles(&self, cx: &App) -> Profiles {
+        let mut profiles: Profiles = Settings::get(cx).block(secrets::BLOCK).unwrap_or_default();
+        let layers = self
+            .env_overrides
+            .as_ref()
+            .and_then(|r| r.read(cx).value.as_ref());
+        for (profile, added) in layers.into_iter().flatten().flatten() {
+            let names = profiles.entry(profile.clone()).or_default();
+            names.extend(added.iter().cloned());
+            names.sort_unstable();
+            names.dedup();
+        }
+        profiles
+    }
+
     fn edit(&mut self, def: Option<Definition>, window: &mut Window, cx: &mut Context<Self>) {
         let d = def.clone().unwrap_or_default();
         let mut field = |value: &str, hint: &'static str, cx: &mut Context<Self>| {
@@ -276,10 +296,12 @@ impl Processes {
             cx.new(|cx| (InputState::new(window, cx).placeholder(hint)).default_value(value))
         };
         let mut opts = vec![Opt(String::new(), "No env profile".into())];
-        let profiles: BTreeMap<String, Vec<String>> =
-            Settings::get(cx).block(secrets::BLOCK).unwrap_or_default();
-        opts.extend(profiles.into_keys().map(|p| Opt(p.clone(), p.into())));
+        let mut profiles = self.profiles(cx);
         let current = d.profile.clone().unwrap_or_default();
+        if !current.is_empty() {
+            profiles.entry(current.clone()).or_default();
+        }
+        opts.extend(profiles.into_keys().map(|p| Opt(p.clone(), p.into())));
         let ix = opts.iter().position(|o| o.0 == current).map(IndexPath::new);
         self.form = Some(Form {
             editing: def,
@@ -496,7 +518,7 @@ impl Processes {
             .child(agents)
             .when(level == Agents::Start, |d| {
                 d.child(
-                    labeled("processes.warning", warning(e, cx))
+                    labeled("processes.warning", warning(e, &self.profiles(cx)))
                         .text_size(text::SMALL)
                         .text_color(theme(cx).warning),
                 )
@@ -614,12 +636,10 @@ fn summary(p: &Proc, cx: &App) -> (gpui_kit::Hsla, String) {
 }
 
 /// What letting agents start a process means.
-fn warning(e: &Row, cx: &App) -> String {
+fn warning(e: &Row, profiles: &Profiles) -> String {
     let Ok(def) = &e.def else {
         return String::new();
     };
-    let profiles: BTreeMap<String, Vec<String>> =
-        Settings::get(cx).block(secrets::BLOCK).unwrap_or_default();
     let with = match &def.profile {
         Some(p) => format!(
             "with the env profile {p}: {}",

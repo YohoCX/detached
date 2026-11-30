@@ -156,6 +156,7 @@ pub fn sync_repos(kind: Kind, repos: Option<Vec<String>>, cx: &mut App) {
             .collect()
     });
     let total = repos.len();
+    kernel::autofetch::set_manual_batch(true, cx);
     state.update(cx, |s, cx| {
         s.sync = Some(Bulk {
             kind,
@@ -179,6 +180,7 @@ pub fn sync_repos(kind: Kind, repos: Option<Vec<String>>, cx: &mut App) {
         };
         let results = sync_all(repos, |r| cx.update(|cx| run(kind, r, None, cx)), on_done).await;
         cx.update(|cx| {
+            kernel::autofetch::set_manual_batch(false, cx);
             state.update(cx, |s, cx| {
                 s.sync = None;
                 cx.notify();

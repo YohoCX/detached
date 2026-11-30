@@ -60,6 +60,8 @@ pub struct Member {
     registration: Option<PathBuf>,
     #[serde(default)]
     generation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    provider: Option<crate::plugins::Provider>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +87,10 @@ pub enum Stage {
 }
 
 impl Member {
+    pub fn has_provider(&self) -> bool {
+        self.provider.is_some()
+    }
+
     pub fn base_ref(&self) -> ComparisonBase {
         self.comparison_base.clone().unwrap_or_else(|| {
             if self.base_sha.is_empty() {
@@ -109,7 +115,12 @@ impl Member {
     }
 }
 
-fn comparison_base(core: &AppState, repo: &Path, base: Option<&str>) -> ComparisonBase {
+fn comparison_base(
+    core: &AppState,
+    repo: &Path,
+    base: Option<&str>,
+    recipe_base: Result<Option<String>>,
+) -> ComparisonBase {
     let env = core.env();
     let reference = match base {
         Some(base) => {
@@ -123,7 +134,7 @@ fn comparison_base(core: &AppState, repo: &Path, base: Option<&str>) -> Comparis
             }
             Ok(base.into())
         }
-        None => worktree::recipe(core, repo).and_then(|recipe| match recipe.base {
+        None => recipe_base.and_then(|base| match base {
             Some(base) => worktree::recipe_base(&env, repo, &base),
             None => Ok("refs/remotes/origin/HEAD".into()),
         }),
@@ -217,7 +228,13 @@ impl Candidate {
         let registration = self
             .registration
             .ok_or_else(|| Error::Other("Missing worktree registration".into()))?;
-        let comparison_base = comparison_base(core, Path::new(&self.repo), None);
+        let repo = Path::new(&self.repo);
+        let comparison_base = comparison_base(
+            core,
+            repo,
+            None,
+            worktree::recipe(core, repo).map(|r| r.base),
+        );
         let mut member = Member {
             repo: self.repo,
             path: self.path,
@@ -231,6 +248,7 @@ impl Candidate {
             steps: vec![],
             registration: None,
             generation: None,
+            provider: None,
         };
         member.bind(registration)?;
         Ok(member)
@@ -764,8 +782,8 @@ pub fn rename(core: &AppState, workspace: &str, id: &str, label: &str) -> Result
 }
 
 pub mod acceptance;
-pub mod plan_loop;
 mod overlap;
+pub mod plan_loop;
 mod provision;
 pub use overlap::{Overlap, overlaps};
 pub use provision::*;

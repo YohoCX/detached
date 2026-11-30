@@ -68,6 +68,9 @@ pub enum Links {
         rev: Option<String>,
         path: String,
     },
+    Loose {
+        path: PathBuf,
+    },
     /// MR and thread text; GitLab resolves `/uploads/…` under the project.
     Forge {
         project_url: String,

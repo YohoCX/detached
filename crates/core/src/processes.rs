@@ -224,7 +224,7 @@ fn start_run(
 ) -> Result<Run> {
     check(def)?;
     let values = match &def.profile {
-        Some(p) => secrets::values(state, p)?,
+        Some(p) => secrets::values_for(state, p, repo)?,
         None => vec![],
     };
     let ready = def.ready.as_deref().map(Regex::new).transpose();
@@ -287,7 +287,11 @@ fn start_run(
     if local_git || def.name == gate::NAME {
         let trust = crate::council::marks::checkout(state, repo)?;
         if !trust.trusted {
-            let what = if def.name == gate::NAME { "The check" } else { "The plan step" };
+            let what = if def.name == gate::NAME {
+                "The check"
+            } else {
+                "The plan step"
+            };
             return Err(Error::Other(format!(
                 "{what} needs a trusted checkout: {}.",
                 trust.why

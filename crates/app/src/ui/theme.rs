@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime};
 
+use detached_core::plugins::{Plugin, State as PluginState};
 use gpui_kit::component::highlighter::ThemeStyle;
 use gpui_kit::component::{Theme as Kit, ThemeMode};
 use gpui_kit::{App, BoxShadow, Global, Hsla, Pixels, SharedString, Window, px, rgba};
@@ -16,6 +17,7 @@ use serde_json::{Map, Value};
 use crate::util::Status;
 use kernel::activity::Activity;
 use kernel::blocking;
+use kernel::resource::Interest;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 
@@ -345,6 +347,18 @@ fn bundled() -> BTreeMap<String, Value> {
         .collect()
 }
 
+fn plugin_themes(plugins: &[Plugin]) -> impl Iterator<Item = (&str, PathBuf)> {
+    plugins
+        .iter()
+        .filter(|p| p.state == PluginState::On)
+        .flat_map(|p| {
+            p.manifest
+                .themes
+                .iter()
+                .map(|file| (p.hash.as_str(), p.dir.join(file)))
+        })
+}
+
 /// When each user theme file last changed.
 type Stamp = Vec<(PathBuf, Option<SystemTime>, u64)>;
 
@@ -379,7 +393,7 @@ type Found = Result<Loaded, String>;
 
 /// Every theme's name, bundled ones first, and theme `name` with its file or why it can't be had.
 /// `last` is the file it came from before: if that no longer parses, that is why.
-fn find(dir: &Path, name: &str, last: Option<&Path>) -> (Vec<String>, Found) {
+fn find(dir: &Path, name: &str, last: Option<&Path>, plugins: &[PathBuf]) -> (Vec<String>, Found) {
     let bases = bundled();
     let mut names: Vec<String> = BUNDLED
         .iter()
@@ -388,25 +402,32 @@ fn find(dir: &Path, name: &str, last: Option<&Path>) -> (Vec<String>, Found) {
         .collect();
     let mut found = bases.get(name).map(|v| (name.to_string(), v.clone(), None));
     let mut broken = None;
-    for (path, ..) in stamp(dir) {
+    let user = stamp(dir);
+    let paths = plugins
+        .iter()
+        .map(|p| (p, false))
+        .chain(user.iter().map(|(p, ..)| (p, true)));
+    for (path, own_file) in paths {
         let stem = path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or_default()
             .to_string();
-        let file = format!(
-            "themes/{}",
-            path.file_name()
-                .and_then(|s| s.to_str())
-                .unwrap_or_default()
-        );
-        let parsed = std::fs::read_to_string(&path)
+        let file = if own_file {
+            format!(
+                "themes/{}",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            )
+        } else {
+            path.display().to_string()
+        };
+        let parsed = std::fs::read_to_string(path)
             .map_err(|e| e.to_string())
             .and_then(|t| serde_json::from_str::<Value>(&t).map_err(|e| e.to_string()));
         match parsed {
             Ok(v) => {
                 let own = v["name"].as_str().map_or(stem, String::from);
-                if own == name {
+                if own == name && (own_file || found.is_none()) {
                     found = Some((file, v, Some(path.clone())));
                 }
                 if !names.contains(&own) {
@@ -473,8 +494,8 @@ pub fn init(config_dir: &Path, cx: &mut App) {
     }
     let dir = config_dir.join("themes");
     let name = chosen(cx);
-    let mut seen = (name.clone(), stamp(&dir));
-    let (names, found) = find(&dir, &name, None);
+    let mut seen = (name.clone(), stamp(&dir), vec![]);
+    let (names, found) = find(&dir, &name, None, &[]);
     let mut last = found.as_ref().ok().and_then(|f| f.file.clone());
     let (light, dark) = (Arc::clone(&FALLBACK.0), Arc::clone(&FALLBACK.1));
     let k = Kit::global(cx);
@@ -493,6 +514,7 @@ pub fn init(config_dir: &Path, cx: &mut App) {
     apply(name, found, cx);
     // Ends with the workspace, which lives as long as the app.
     let workspace = Workspace::global(cx).downgrade();
+    let plugins = Interest::new(kernel::plugins::list(cx, None), cx);
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(POLL).await;
@@ -500,15 +522,22 @@ pub fn init(config_dir: &Path, cx: &mut App) {
                 return;
             }
             let d = dir.clone();
-            let (name, now) = cx.update(|cx| (chosen(cx), blocking::run(cx, move || stamp(&d))));
-            let now = (name.clone(), now.await);
+            let (name, now, themes) = cx.update(|cx| {
+                let list = plugins.read(cx).value.as_deref().unwrap_or_default();
+                let themes: Vec<_> = plugin_themes(list)
+                    .map(|(hash, path)| (hash.to_owned(), path))
+                    .collect();
+                (chosen(cx), blocking::run(cx, move || stamp(&d)), themes)
+            });
+            let now = (name.clone(), now.await, themes);
             if now == seen {
                 continue;
             }
+            let files: Vec<_> = now.2.iter().map(|(_, path)| path.clone()).collect();
             seen = now;
             let (d, n, l) = (dir.clone(), name.clone(), last.clone());
             let (names, found) = cx
-                .update(|cx| blocking::run(cx, move || find(&d, &n, l.as_deref())))
+                .update(|cx| blocking::run(cx, move || find(&d, &n, l.as_deref(), &files)))
                 .await;
             if let Ok(f) = &found {
                 last = f.file.clone();
@@ -604,9 +633,17 @@ pub fn names(cx: &App) -> (Vec<String>, String) {
 }
 
 /// Every theme that loads, by name, with its light and dark tokens.
-pub fn previews(dir: &Path) -> Vec<(String, Theme, Theme)> {
-    let (names, _) = find(dir, DEFAULT, None);
-    let load = |n: String| find(dir, &n, None).1.ok().map(|l| (n, l.light, l.dark));
+pub fn previews(core: &detached_core::state::AppState) -> Vec<(String, Theme, Theme)> {
+    let dir = core.config_dir.join("themes");
+    let plugins = detached_core::plugins::list(core, None).unwrap_or_default();
+    let paths: Vec<_> = plugin_themes(&plugins).map(|(_, path)| path).collect();
+    let (names, _) = find(&dir, DEFAULT, None, &paths);
+    let load = |n: String| {
+        find(&dir, &n, None, &paths)
+            .1
+            .ok()
+            .map(|l| (n, l.light, l.dark))
+    };
     names.into_iter().filter_map(load).collect()
 }
 

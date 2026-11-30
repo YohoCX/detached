@@ -1243,9 +1243,17 @@ fn an_ask_card_shows_the_full_input_place_and_what_always_allows(cx: &mut TestAp
     let cmd = format!("{}\nrm -rf /tmp/hidden", "x".repeat(250));
     say(cx, &format!("ask Bash {}", json!({"command": cmd})));
     let i = index_of(cx, "asks to use Run:");
-    wait_until(cx, |cx| label(cx, ("chat.ask.place", i)).as_deref() == Some(&place));
-    assert_eq!(label(cx, ("chat.ask.input", i)).as_deref(), Some(cmd.as_str()));
-    assert!(cx.find(("chat.ask.more", i)).is_none(), "Bash is never folded");
+    wait_until(cx, |cx| {
+        label(cx, ("chat.ask.place", i)).as_deref() == Some(&place)
+    });
+    assert_eq!(
+        label(cx, ("chat.ask.input", i)).as_deref(),
+        Some(cmd.as_str())
+    );
+    assert!(
+        cx.find(("chat.ask.more", i)).is_none(),
+        "Bash is never folded"
+    );
     assert_eq!(
         label(cx, ("chat.ask.always", i)).as_deref(),
         Some("Always allows this exact command in this session.")
@@ -1265,7 +1273,10 @@ fn an_ask_card_shows_the_full_input_place_and_what_always_allows(cx: &mut TestAp
         ),
     );
     let i = index_of(cx, "asks to use Write: notes.txt waiting");
-    assert_eq!(label(cx, ("chat.ask.place", i)).as_deref(), Some(place.as_str()));
+    assert_eq!(
+        label(cx, ("chat.ask.place", i)).as_deref(),
+        Some(place.as_str())
+    );
     let folded = label(cx, ("chat.ask.input", i)).unwrap();
     assert!(!folded.contains("line 8"), "folded at first: {folded}");
     assert_eq!(
@@ -1277,7 +1288,10 @@ fn an_ask_card_shows_the_full_input_place_and_what_always_allows(cx: &mut TestAp
     settle(cx);
     let expanded = label(cx, ("chat.ask.input", i)).unwrap();
     assert!(expanded.contains("line 8"), "expanded: {expanded}");
-    assert_eq!(label(cx, ("chat.ask.more", i)).as_deref(), Some("Show less"));
+    assert_eq!(
+        label(cx, ("chat.ask.more", i)).as_deref(),
+        Some("Show less")
+    );
     cx.click(("chat.ask.more", i));
     settle(cx);
     assert!(!label(cx, ("chat.ask.input", i)).unwrap().contains("line 8"));
@@ -1364,9 +1378,7 @@ fn a_question_skipped_goes_back_unanswered(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn an_ask_id_from_before_chat_end_is_refused_and_leaves_a_new_ask_waiting(
-    cx: &mut TestAppContext,
-) {
+fn an_ask_id_from_before_chat_end_is_refused_and_leaves_a_new_ask_waiting(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     let solo = cx.sb.solo().display().to_string();
     let waiting_id = |cx: &mut VisualTestContext| {
@@ -1396,13 +1408,22 @@ fn an_ask_id_from_before_chat_end_is_refused_and_leaves_a_new_ask_waiting(
     assert_ne!(first, second);
     cx.update(|_, cx| {
         let chat = chat::find(&solo, 0, cx).unwrap();
-        assert!(chat.update(cx, |c, cx| c.answer(&first, Answer::Once, cx)).is_err());
+        assert!(
+            chat.update(cx, |c, cx| c.answer(&first, Answer::Once, cx))
+                .is_err()
+        );
     });
     assert_eq!(waiting_id(cx).as_deref(), Some(second.as_str()));
     cx.update(|_, cx| {
         let chat = chat::find(&solo, 0, cx).unwrap();
-        assert!(chat.update(cx, |c, cx| c.answer(&second, Answer::Once, cx)).is_ok());
-        assert!(chat.update(cx, |c, cx| c.answer(&second, Answer::Rejected, cx)).is_err());
+        assert!(
+            chat.update(cx, |c, cx| c.answer(&second, Answer::Once, cx))
+                .is_ok()
+        );
+        assert!(
+            chat.update(cx, |c, cx| c.answer(&second, Answer::Rejected, cx))
+                .is_err()
+        );
     });
     wait_for_item(cx, "picked allow");
 }
@@ -2696,12 +2717,16 @@ fn a_session_chat_reads_its_checkout_s_playbook(cx: &mut TestAppContext) {
         let path = checkout.display().to_string();
         sb.git(&sb.solo(), &["worktree", "add", "-b", "topic", &path]);
         let workspace = &sb.state.get_settings().workspaces[0].id;
-        let adopted = detached_core::sessions::adopt(&sb.state, workspace, "Topic", &[path])
-            .unwrap();
+        let adopted =
+            detached_core::sessions::adopt(&sb.state, workspace, "Topic", &[path]).unwrap();
         session = adopted.id;
         repo = adopted.members[0].path.clone();
         let store = RepoStore::open(&sb.state, Path::new(&repo)).unwrap();
-        let files = [(Default::default(), b"Check the API contract first.".to_vec())].into();
+        let files = [(
+            Default::default(),
+            b"Check the API contract first.".to_vec(),
+        )]
+        .into();
         store
             .write(&sb.state, Kind::Playbooks, "work.md", &files)
             .unwrap();
@@ -3293,7 +3318,12 @@ fn chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_o
     pick(cx, "chat.more", "New group: Group 1");
     pick(cx, "chat.more", "Wake on messages");
     wait_until(cx, |cx| {
-        cx.update(|_, cx| kernel::inbox::Messages::get(cx).saved.wake.contains(&second))
+        cx.update(|_, cx| {
+            kernel::inbox::Messages::get(cx)
+                .saved
+                .wake
+                .contains(&second)
+        })
     });
     cx.click("chat.more");
     assert_eq!(checked(cx, "Wake on messages"), Some(true));
@@ -3311,7 +3341,11 @@ fn chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_o
     cx.workspace(|w, cx| w.show(Doc::Chat { repo: solo, n: 1 }, cx));
     let pending = cx.sb.path("claude/mode-ack-pending");
     wait_until(cx, |cx| pending.exists() && cx.find("chat.stop").is_some());
-    assert!(!items(cx).iter().any(|i| i.contains("Woken by new messages")));
+    assert!(
+        !items(cx)
+            .iter()
+            .any(|i| i.contains("Woken by new messages"))
+    );
     std::fs::write(cx.sb.path("claude/allow-mode"), "").unwrap();
     wait_for_item(cx, "Woken by new messages");
     wait_for_item(cx, r#"{"data":{"inbox":[{"text":"hello there"}]}}"#);
@@ -4028,7 +4062,9 @@ fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut
     let i = index_of(cx, "asks to assemble this session");
     let card = &items(cx)[i];
     assert!(card.contains(&repo) && card.contains("mission-api") && card.contains("HEAD"));
-    assert!(card.contains("3 items · ~11 files · 1 repo · 1 owner decision · needs multiple contexts"));
+    assert!(
+        card.contains("3 items · ~11 files · 1 repo · 1 owner decision · needs multiple contexts")
+    );
     assert!(cx.find(("chat.always", i)).is_none());
     assert!(uncreated(cx));
     cx.click(("chat.assemble.decline", i));
@@ -4036,7 +4072,10 @@ fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut
     idle(cx);
     assert!(uncreated(cx));
 
-    say(cx, &format!("{prompt}; query {{ workspace {{ repos {{ path }} }} }}"));
+    say(
+        cx,
+        &format!("{prompt}; query {{ workspace {{ repos {{ path }} }} }}"),
+    );
     let i = index_of(cx, "waiting");
     cx.click(("chat.assemble", i));
     wait_for_item(cx, "1 of 1 worktrees ready.");
@@ -4137,7 +4176,8 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
     for n in 0..4 {
         seed(n);
     }
-    let brief = "fake: question multi; say Worker report is ready\nConfirm the full brief is shown.";
+    let brief =
+        "fake: question multi; say Worker report is ready\nConfirm the full brief is shown.";
     let work = json!({"action": "work", "args": {
         "repo": checkout, "brief": brief, "scope": scope
     }});
@@ -4167,7 +4207,10 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
         cx.update(|_, cx| {
             kernel::waiting::Waiting::get(cx).entries().any(|entry| {
                 entry.repo == checkout
-                    && matches!(entry.kind, kernel::waiting::Kind::Ask { question: true, .. })
+                    && matches!(
+                        entry.kind,
+                        kernel::waiting::Kind::Ask { question: true, .. }
+                    )
             })
         })
     });
@@ -4191,9 +4234,9 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
     cx.workspace(|w, cx| w.show(conductor, cx));
     say(cx, "query { inbox { text report } group }");
     wait_until(cx, |cx| {
-        items(cx)
-            .iter()
-            .any(|text| text.contains(r#""report":true"#) && text.contains("Worker report is ready"))
+        items(cx).iter().any(|text| {
+            text.contains(r#""report":true"#) && text.contains("Worker report is ready")
+        })
     });
 }
 
@@ -4266,7 +4309,10 @@ fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
     plan["args"]["steps"][0]["item"] = json!("fake: fail budget fixture");
     say(cx, &format!("act {plan}"));
     let next_ask = |cx: &mut VisualTestContext| {
-        items(cx).iter().enumerate().skip(i + 1)
+        items(cx)
+            .iter()
+            .enumerate()
+            .skip(i + 1)
             .find_map(|(index, text)| text.contains("asks to start a plan loop").then_some(index))
     };
     wait_until(cx, |cx| next_ask(cx).is_some());
@@ -4286,12 +4332,23 @@ fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
     cx.click(("chat.loop.start", next));
     wait_until(cx, |cx| {
         cx.update(|_, cx| {
-            kernel::inbox::Messages::get(cx).saved.inboxes.values().any(|inbox| {
-                inbox.messages.iter().any(|m| m.report && m.text.contains(reason))
-            })
+            kernel::inbox::Messages::get(cx)
+                .saved
+                .inboxes
+                .values()
+                .any(|inbox| {
+                    inbox
+                        .messages
+                        .iter()
+                        .any(|m| m.report && m.text.contains(reason))
+                })
         })
     });
-    let (id, _) = store.active_plans::<serde_json::Value>().unwrap().remove(0).unwrap();
+    let (id, _) = store
+        .active_plans::<serde_json::Value>()
+        .unwrap()
+        .remove(0)
+        .unwrap();
     idle(cx);
     let resume = json!({"action": "resume_loop", "args": {"plan": id}});
     say(cx, &format!("act {resume}"));

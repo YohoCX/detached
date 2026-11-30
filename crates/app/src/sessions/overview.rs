@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 use kernel::{
     activity::Activity, doc::Doc, doc::Location, proc as procs, repo::Repo, resource::Interest,
-    waiting::Waiting, workspace::Workspace, workset,
+    waiting::Waiting, workset, workspace::Workspace,
 };
 
 use crate::dock::{self, DocKind};
@@ -202,17 +202,14 @@ impl Overview {
         cx: &mut Context<Self>,
     ) {
         if let Some(named) = self.named.as_mut() {
-            let view = cx.new(|cx| forge::Pipelines::new(Some(repo.clone()), None, false, window, cx));
+            let view =
+                cx.new(|cx| forge::Pipelines::new(Some(repo.clone()), None, false, window, cx));
             named.pipelines = Some((repo, view));
             cx.notify();
         }
     }
 
-    pub(super) fn toggle_inline_processes(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn toggle_inline_processes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let first_repo = Workspace::get(cx)
             .session_repos()
             .first()
@@ -253,7 +250,9 @@ impl Overview {
         {
             cx.remove_global::<OpenReview>();
             named.lens = Lens::Changes;
-            named.changes.update(cx, |changes, cx| changes.open_inline(cx));
+            named
+                .changes
+                .update(cx, |changes, cx| changes.open_inline(cx));
         }
         let repos = Workspace::get(cx).session_repos().to_vec();
         let has_repos = !repos.is_empty();
@@ -284,7 +283,9 @@ impl Overview {
                     .is_some_and(|(p, _)| repos.iter().any(|r| r.path == *p));
                 if !keep {
                     named.pipelines = first.map(|r| {
-                        let v = cx.new(|cx| forge::Pipelines::new(Some(r.clone()), None, false, window, cx));
+                        let v = cx.new(|cx| {
+                            forge::Pipelines::new(Some(r.clone()), None, false, window, cx)
+                        });
                         (r, v)
                     });
                 }
@@ -484,9 +485,7 @@ impl Overview {
                     .border_r_1()
                     .border_color(t.line)
             })
-            .when(narrow, |d| {
-                d.w_full().border_b_1().border_color(t.line)
-            })
+            .when(narrow, |d| d.w_full().border_b_1().border_color(t.line))
             .child(left_head)
             .child(left_body)
             .child(prompt_bar);
@@ -590,7 +589,9 @@ impl Overview {
                         )
                     })
                     .when(has_repos, |d| d.child(changes))
-                    .when(start, |d| d.child(div().p(space::LG).child(start_actions(cx))))
+                    .when(start, |d| {
+                        d.child(div().p(space::LG).child(start_actions(cx)))
+                    })
                     .into_any_element()
             }
             Lens::Preview => named.preview.render(&repos, cx),
@@ -755,12 +756,12 @@ fn start_actions(cx: &App) -> impl IntoElement + use<> {
         )
 }
 
-pub(super) fn section_label(
+pub(super) fn section_label<L: Into<SharedString>>(
     id: &'static str,
-    label: impl Into<SharedString>,
+    label: L,
     cx: &App,
-) -> impl IntoElement + use<> {
-    let label = label.into();
+) -> impl IntoElement + use<L> {
+    let label: SharedString = label.into();
     div()
         .id(id)
         .test_support()

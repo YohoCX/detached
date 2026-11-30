@@ -17,8 +17,8 @@ use crate::shell::popups::waiting_hud;
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
-        let dir = kernel::core(cx).config_dir.join("themes");
-        let loaded = blocking::run(cx, move || theme::previews(&dir));
+        let core = kernel::core(cx).clone();
+        let loaded = blocking::run(cx, move || theme::previews(&core));
         cx.spawn(async move |this, cx| {
             let previews = loaded.await;
             this.update(cx, |a: &mut Appearance, cx| {
@@ -182,11 +182,17 @@ impl Render for Appearance {
             cx,
         )
         .child(
-            toggle("settings.waitingAlerts", alerts, "Background Needs you alerts", window, cx)
-                .on_click(move |_, w, cx| {
-                    waiting_hud::set_enabled(!alerts, cx);
-                    w.refresh();
-                }),
+            toggle(
+                "settings.waitingAlerts",
+                alerts,
+                "Background Needs you alerts",
+                window,
+                cx,
+            )
+            .on_click(move |_, w, cx| {
+                waiting_hud::set_enabled(!alerts, cx);
+                w.refresh();
+            }),
         );
         let rows = [mode, folder, needs_you]
             .into_iter()

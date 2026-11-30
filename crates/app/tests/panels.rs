@@ -153,14 +153,20 @@ fn the_activity_rail_keeps_its_position_as_the_columns_fold(cx: &mut TestAppCont
     assert_eq!(explorer.center().x, fold.center().x);
     assert!(explorer.top() >= fold.bottom());
     assert_eq!(bounds(app, "sessions.archive"), archive);
-    assert_eq!(bounds(app, "shell.center").left(), rail_b.right() + space::MD);
+    assert_eq!(
+        bounds(app, "shell.center").left(),
+        rail_b.right() + space::MD
+    );
     assert!(app.find("session.explorer").is_none());
 
     app.click("sessions.fold");
     let sessions = bounds(app, "sessions");
     assert!(app.find("shell.rail").is_none());
     assert_eq!(sessions.left(), space::MD);
-    assert_eq!(bounds(app, "shell.center").left(), sessions.right() + space::MD);
+    assert_eq!(
+        bounds(app, "shell.center").left(),
+        sessions.right() + space::MD
+    );
 
     app.click("sessions.archive");
     assert!(app.find("sessions.archive.page").is_some());

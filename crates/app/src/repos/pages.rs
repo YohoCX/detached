@@ -6,6 +6,7 @@ use std::iter::once;
 
 use detached_core::api;
 use detached_core::error::Result;
+use detached_core::git::pull::{auto_fetch_seconds, set_auto_fetch_seconds};
 use detached_core::settings::Settings;
 use detached_core::state::AppState;
 use detached_core::types::{
@@ -339,6 +340,7 @@ struct Model {
     data: Data,
     picks: Picks,
     git: Entity<InputState>,
+    auto_fetch: Entity<InputState>,
     /// Per account; None while checking.
     checks: HashMap<String, Option<VerifyResult>>,
     removing: Option<String>,
@@ -360,6 +362,7 @@ impl Model {
             data: Data::default(),
             picks: Picks::default(),
             git: field(String::new(), git, window, cx),
+            auto_fetch: field(String::new(), "Seconds", window, cx),
             checks: HashMap::new(),
             removing: None,
             error: None,
@@ -427,6 +430,9 @@ impl Model {
     fn apply(&mut self, data: Data, window: &mut Window, cx: &mut Context<Self>) {
         let git = data.settings.git_path.clone().unwrap_or_default();
         self.git.update(cx, |s, cx| s.set_value(git, window, cx));
+        let seconds = auto_fetch_seconds(&data.settings).to_string();
+        self.auto_fetch
+            .update(cx, |s, cx| s.set_value(seconds, window, cx));
         // A select made anew takes over the focus of the one it replaces, else focus leaves it.
         let was = self
             .picks
@@ -755,7 +761,40 @@ impl Model {
                 );
             },
         ));
-        let rows = env.into_iter().chain([custom]);
+        let fetch = item(
+            "Auto-fetch interval",
+            Some("Seconds between fetches. Set to 0 to turn off.".into()),
+            cx,
+        )
+        .child(
+            div()
+                .w(px(88.))
+                .child(ui::input(&self.auto_fetch, cx).id("settings.autoFetchSeconds")),
+        )
+        .child(button(
+            "settings.applyAutoFetch",
+            "Apply",
+            true,
+            cx,
+            |this, window, cx| {
+                let Ok(seconds) = this.auto_fetch.read(cx).value().trim().parse::<u32>() else {
+                    say(
+                        "Enter a whole number of seconds (0 or more).".into(),
+                        true,
+                        cx,
+                    );
+                    return;
+                };
+                this.call(
+                    false,
+                    move |core| set_auto_fetch_seconds(core, seconds),
+                    |_, _, _, _| {},
+                    window,
+                    cx,
+                );
+            },
+        ));
+        let rows = env.into_iter().chain([custom, fetch]);
         layout(
             "settings.git",
             "Git",

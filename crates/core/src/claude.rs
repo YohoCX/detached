@@ -455,7 +455,10 @@ fn start_in(
         select(
             "mode",
             &mode,
-            p.modes.iter().map(|m| m.mode.as_str().to_string()).collect(),
+            p.modes
+                .iter()
+                .map(|m| m.mode.as_str().to_string())
+                .collect(),
         ),
         select(
             "model",
@@ -587,7 +590,10 @@ fn start_mode(spec: &Spec) -> Result<&'static str> {
     if full && let Some(wire) = spec.provider.wire_mode(&spec.mode) {
         return Ok(wire);
     }
-    Err(Error::Other(format!("This claude offers no mode {}", spec.mode)))
+    Err(Error::Other(format!(
+        "This claude offers no mode {}",
+        spec.mode
+    )))
 }
 
 /// `spec` as flags, all of them again on a resume: the CLI keeps none of them. `off` are the skills
@@ -1144,7 +1150,9 @@ impl Client {
             "result" => self.ended(v),
             "rate_limit_event" => {
                 let mut st = self.state.lock().unwrap();
-                if st.busy && let Some(reset) = rejected_reset(&v["rate_limit_info"]) {
+                if st.busy
+                    && let Some(reset) = rejected_reset(&v["rate_limit_info"])
+                {
                     st.limit_reset = Some(st.limit_reset.map_or(reset, |old| old.max(reset)));
                 }
             }
@@ -1253,9 +1261,12 @@ impl Client {
             let text = v["result"].as_str().map(String::from);
             let text = text.unwrap_or_else(|| errors.filter_map(Value::as_str).collect());
             Err(Failure {
-                cause: limit_reset.map(|resets| Cause::RateLimited { resets }).or_else(|| {
-                    text.contains("out of extra usage").then_some(Cause::OutOfExtraUsage)
-                }),
+                cause: limit_reset
+                    .map(|resets| Cause::RateLimited { resets })
+                    .or_else(|| {
+                        text.contains("out of extra usage")
+                            .then_some(Cause::OutOfExtraUsage)
+                    }),
                 text,
             })
         } else {

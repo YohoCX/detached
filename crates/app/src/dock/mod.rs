@@ -283,6 +283,7 @@ struct Layouts {
     chat_visibility: ChatVisibility,
     areas: HashMap<String, Entity<DockArea>>,
     saved_chats: RefCell<HashMap<String, Vec<(String, u32)>>>,
+    visits: u64,
 }
 
 impl Global for Layouts {}
@@ -911,14 +912,67 @@ pub(crate) fn sync_chat_visibility(cx: &mut App) {
     crate::chat::visibility(&shown, cx);
 }
 
-pub(crate) fn switchable_tabs(cx: &App) -> Vec<(PanelId, String)> {
+pub(crate) fn switchable_tabs(cx: &App, skip_recent: bool) -> Vec<(PanelId, String)> {
     current_area(cx).map_or_else(Vec::new, |area| {
         docs(area.read(cx))
             .into_iter()
-            .filter(|(_, tab)| tabs::mine(tab.read(cx), cx))
+            .filter(|(_, tab)| {
+                let tab = tab.read(cx);
+                tabs::mine(tab, cx) && (!skip_recent || recent(tab).is_none())
+            })
             .map(|(id, tab)| (id, tab.read(cx).title(cx).to_string()))
             .collect()
     })
+}
+
+#[derive(Clone)]
+pub(crate) struct RecentTab {
+    pub title: String,
+    pub doc: Doc,
+    pub session: String,
+    pub panel: PanelId,
+}
+
+fn visit(tab: &mut DocTab, cx: &mut Context<DocTab>) {
+    let l = cx.global_mut::<Layouts>();
+    l.visits += 1;
+    tab.visited = l.visits;
+}
+
+fn recent(tab: &DocTab) -> Option<u64> {
+    (tab.visited > 0
+        && !tab.archived()
+        && matches!(tab.doc, Doc::Chat { .. } | Doc::Terminal { .. }))
+    .then_some(tab.visited)
+}
+
+pub(crate) fn recent_tabs(cx: &App) -> Vec<RecentTab> {
+    let w = Workspace::get(cx);
+    let mut tabs: Vec<_> = areas(cx)
+        .into_iter()
+        .flat_map(|a| docs(a.read(cx)))
+        .filter_map(|(panel, tab)| {
+            let tab = tab.read(cx);
+            let session = tab.session.as_deref()?;
+            if tab.workspace.as_deref() != w.id()
+                || (session != detached_core::sessions::MAIN
+                    && !w.sessions().iter().any(|s| s.id == session && s.visible()))
+            {
+                return None;
+            }
+            Some((
+                recent(tab)?,
+                RecentTab {
+                    title: tab.title(cx).to_string(),
+                    doc: tab.doc.clone(),
+                    session: session.into(),
+                    panel,
+                },
+            ))
+        })
+        .collect();
+    tabs.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    tabs.into_iter().map(|(_, tab)| tab).collect()
 }
 
 pub(crate) fn select_tab(id: PanelId, w: &mut Window, cx: &mut App) {

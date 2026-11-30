@@ -13,8 +13,6 @@ use super::*;
 fn wait() -> Duration {
     detached_core::testutil::scaled(Duration::from_secs(30))
 }
-/// A real adapter may take this long to start or answer.
-const START: Duration = Duration::from_secs(60);
 
 /// `fake_acp`; a host child takes its parent's rather than running cargo again.
 fn fake() -> PathBuf {

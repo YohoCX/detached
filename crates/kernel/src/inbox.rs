@@ -285,7 +285,11 @@ pub(super) fn join_worker(cx: &App, conductor: String, worker: String) -> Task<R
         cx,
         move |saved| {
             leave(saved, &worker);
-            if let Some(g) = saved.groups.iter_mut().find(|g| g.members.contains(&conductor)) {
+            if let Some(g) = saved
+                .groups
+                .iter_mut()
+                .find(|g| g.members.contains(&conductor))
+            {
                 g.members.push(worker);
             } else {
                 let name = fresh_name(saved);
@@ -369,7 +373,13 @@ pub fn report(cx: &App, from: &str, to: &str, text: String) -> Task<Result<()>> 
     report_as(cx, from, to, format!("report:{from}"), text)
 }
 
-pub(crate) fn report_as(cx: &App, from: &str, to: &str, id: String, text: String) -> Task<Result<()>> {
+pub(crate) fn report_as(
+    cx: &App,
+    from: &str,
+    to: &str,
+    id: String,
+    text: String,
+) -> Task<Result<()>> {
     deliver(
         cx,
         to.into(),
@@ -557,8 +567,14 @@ pub fn watch(cx: &mut App, watcher: &str, who: &Identity, w: &WatchAct) -> Resul
         let said = format!("The process {name} in {repo}");
         let run = p.clone();
         let target = format!("process: {name}");
-        on_change(cx, watcher, &w.repo, target, &p, (), move |cx: &App| {
-            match &run.read(cx).state {
+        on_change(
+            cx,
+            watcher,
+            &w.repo,
+            target,
+            &p,
+            (),
+            move |cx: &App| match &run.read(cx).state {
                 _ if run.read(cx).ready => Some(format!("{said} is ready.")),
                 proc::State::Exited(code) => {
                     let code = code.map_or("a signal".into(), |c| format!("code {c}"));
@@ -566,8 +582,8 @@ pub fn watch(cx: &mut App, watcher: &str, who: &Identity, w: &WatchAct) -> Resul
                 }
                 proc::State::Failed(e) => Some(format!("{said} did not start: {e}")),
                 _ => None,
-            }
-        });
+            },
+        );
         return Ok(format!(
             "Watching {name} in {repo}: one message once it is ready."
         ));

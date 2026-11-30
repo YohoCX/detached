@@ -4,6 +4,7 @@
 
 pub mod activity;
 pub mod agents;
+pub mod autofetch;
 pub mod blocking;
 pub mod council;
 pub mod crash;
@@ -19,6 +20,7 @@ pub mod plugins;
 pub mod proc;
 pub mod repo;
 pub mod resource;
+pub mod secrets;
 pub mod session;
 pub mod settings;
 pub mod sharing;
@@ -51,6 +53,7 @@ pub fn init(core: Arc<AppState>, cx: &mut App) {
     council::live::init(cx);
     invalidate::init(cx);
     workspace::init(cx);
+    autofetch::init(cx);
     session::plan_loop::recover(cx);
 }
 

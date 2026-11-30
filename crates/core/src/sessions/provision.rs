@@ -26,6 +26,7 @@ pub struct ProposedWorktree {
     pub decision: String,
     pub copies: Vec<String>,
     pub install: Option<String>,
+    provider: Option<crate::plugins::Provider>,
 }
 
 pub fn assembly_repositories(core: &AppState, ws: &str) -> Result<Vec<RepoInfo>> {
@@ -36,7 +37,12 @@ pub fn assembly_repositories(core: &AppState, ws: &str) -> Result<Vec<RepoInfo>>
         .collect())
 }
 
-pub fn preview_assembly(core: &AppState, ws: &str, id: &str, act: &AssembleAct) -> Result<Assembly> {
+pub fn preview_assembly(
+    core: &AppState,
+    ws: &str,
+    id: &str,
+    act: &AssembleAct,
+) -> Result<Assembly> {
     let (_, plan) = plan_assembly(core, ws, load(&path(core, ws, id)?)?, act)?;
     Ok(plan)
 }
@@ -89,36 +95,39 @@ fn plan_assembly(
             branch: row.branch.clone().unwrap_or_else(|| branch.clone()),
             base: row.base.clone(),
         };
-        let preview = worktree::preview(
-            core,
-            main,
-            Path::new(&repo.folder),
-            &request.branch,
-            request.base.as_deref(),
-        )
-        .map_err(|e| Error::Other(format!("{}: {e}", repo.name)))?;
+        let previous = old.map(|i| &set.members[i]);
+        let recipe = match previous {
+            Some(member) => worktree::saved_recipe(core, main, member.provider.as_ref()),
+            None => worktree::select_recipe(core, main, ws),
+        };
+        let preview = recipe
+            .and_then(|recipe| preview_managed(core, repo, &request, recipe))
+            .map_err(|e| Error::Other(format!("{}: {e}", repo.name)))?;
         if let Some(owner) = owners.get(&real(&preview.path)) {
             return Err(Error::Other(format!("Worktree path reserved by {owner}")));
         }
-        let path = preview.path.to_string_lossy().into_owned();
-        let saved_base = old
-            .map(|i| &set.members[i])
-            .filter(|m| m.base == request.base)
-            .and_then(|m| m.comparison_base.clone());
-        let member = pending_member(core, repo.path.clone(), path.clone(), &request, saved_base);
+        let member = pending_member(
+            core,
+            repo,
+            &request,
+            &preview.path,
+            &preview.recipe,
+            previous.filter(|m| m.base == request.base),
+        );
+        worktrees.push(ProposedWorktree {
+            request,
+            name: repo.name.clone(),
+            path: member.path.clone(),
+            decision: preview.decision,
+            copies: preview.recipe.copies,
+            install: preview.recipe.install,
+            provider: member.provider.clone(),
+        });
         if let Some(i) = old {
             set.members[i] = member;
         } else {
             set.add_member(member);
         }
-        worktrees.push(ProposedWorktree {
-            request,
-            name: repo.name.clone(),
-            path,
-            decision: preview.decision,
-            copies: preview.recipe.copies,
-            install: preview.recipe.install,
-        });
     }
     set.branch = Some(branch.clone());
     let plan = Assembly {
@@ -176,17 +185,38 @@ pub fn assemble(
 
 pub fn preview(core: &AppState, ws: &str, request: &Request) -> Result<worktree::Preview> {
     let repo = repository(core, ws, &request.repo)?;
-    let value = worktree::preview(
-        core,
-        Path::new(&repo.path),
-        Path::new(&repo.folder),
-        &request.branch,
-        request.base.as_deref(),
-    )?;
+    let recipe = worktree::select_recipe(core, Path::new(&repo.path), ws)?;
+    let value = preview_managed(core, &repo, request, recipe)?;
     if let Some(owner) = owned(core, None)?.get(&real(&value.path)) {
         return Err(Error::Other(format!("Worktree path reserved by {owner}")));
     }
     Ok(value)
+}
+
+fn preview_managed(
+    core: &AppState,
+    repo: &RepoInfo,
+    request: &Request,
+    recipe: worktree::Recipe,
+) -> Result<worktree::Preview> {
+    let main = Path::new(&repo.path);
+    let path = managed_path(core, repo, &request.branch)?;
+    worktree::check_managed_destination(core, Path::new(&repo.folder), &path)?;
+    worktree::validate_copies(core, main, &recipe)?;
+    worktree::preview_at(
+        core,
+        main,
+        path,
+        &request.branch,
+        request.base.as_deref(),
+        recipe,
+    )
+}
+
+fn managed_path(core: &AppState, repo: &RepoInfo, branch: &str) -> Result<PathBuf> {
+    let main = Path::new(&repo.path);
+    worktree::check_branch(core, main, branch)?;
+    Ok(worktree::root(&core.data_dir, main, Path::new(&repo.folder)).join(branch))
 }
 
 pub(super) fn repository(core: &AppState, ws: &str, path: &str) -> Result<RepoInfo> {
@@ -217,10 +247,15 @@ pub fn chat_repos(core: &AppState, workspace: &str, session: &str) -> Result<Vec
     }
     let attached = core.repos_of(&require_workspace(core, workspace)?);
     let listing = list_worksets(core, workspace, &attached, false)?;
-    let Some(set) = listing.sets.into_iter().find(|s| s.id == session && s.visible()) else {
+    let Some(set) = listing
+        .sets
+        .into_iter()
+        .find(|s| s.id == session && s.visible())
+    else {
         return Ok(vec![]);
     };
-    Ok(set.members
+    Ok(set
+        .members
         .into_iter()
         .filter(|m| m.state.usable())
         .filter_map(|m| {
@@ -258,8 +293,8 @@ pub fn worker_checkout(
 }
 
 pub fn prepare_chat(core: &AppState, cwd: &str) -> Result<()> {
-    let (workspace, session) = chat_owner(core, cwd)
-        .ok_or_else(|| Error::Other("Invalid session chat folder".into()))?;
+    let (workspace, session) =
+        chat_owner(core, cwd).ok_or_else(|| Error::Other("Invalid session chat folder".into()))?;
     let manifest = path(core, workspace, session)?;
     active(&load(&manifest)?)?;
     let folder = Path::new(cwd);
@@ -279,8 +314,8 @@ pub fn prepare_chat(core: &AppState, cwd: &str) -> Result<()> {
 }
 
 pub fn remove_chat_dir(core: &AppState, cwd: &str) -> Result<()> {
-    let (ws, id) = chat_owner(core, cwd)
-        .ok_or_else(|| Error::Other("Invalid session chat folder".into()))?;
+    let (ws, id) =
+        chat_owner(core, cwd).ok_or_else(|| Error::Other("Invalid session chat folder".into()))?;
     let root = chat_root(core, ws, id).ok_or_else(|| Error::Other("Invalid chat path".into()))?;
     match chat_ancestors(core, &root).and_then(|()| fs::remove_dir_all(cwd).map_err(Error::from)) {
         Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound => Ok(()),
@@ -292,7 +327,10 @@ fn chat_ancestors(core: &AppState, path: &Path) -> Result<()> {
     let root = root(core);
     for dir in path.ancestors().take_while(|d| d.starts_with(&root)) {
         if !dir.symlink_metadata()?.is_dir() {
-            return Err(Error::Other(format!("Invalid chat directory {}", dir.display())));
+            return Err(Error::Other(format!(
+                "Invalid chat directory {}",
+                dir.display()
+            )));
         }
     }
     Ok(())
@@ -351,7 +389,7 @@ pub fn begin(
         created: crate::os::now(),
     };
     for request in requests {
-        let member = pending(core, ws, &set, request, None)?;
+        let member = pending(core, ws, &set, request)?;
         set.add_member(member);
     }
     save_new(core, ws, &set)?;
@@ -382,13 +420,7 @@ pub fn discard_draft(core: &AppState, ws: &str, id: &str) -> Result<bool> {
     Ok(true)
 }
 
-fn pending(
-    core: &AppState,
-    ws: &str,
-    set: &Workset,
-    request: &Request,
-    saved_base: Option<ComparisonBase>,
-) -> Result<Member> {
+fn pending(core: &AppState, ws: &str, set: &Workset, request: &Request) -> Result<Member> {
     let repo = repository(core, ws, &request.repo)?;
     if set
         .members
@@ -399,30 +431,32 @@ fn pending(
             "This repository is already in the session".into(),
         ));
     }
-    let main = Path::new(&repo.path);
-    worktree::check_branch(core, main, &request.branch)?;
-    let path = worktree::root(&core.data_dir, main, Path::new(&repo.folder)).join(&request.branch);
-    Ok(pending_member(
-        core,
-        repo.path,
-        path.to_string_lossy().into_owned(),
-        request,
-        saved_base,
-    ))
+    let path = managed_path(core, &repo, &request.branch)?;
+    let recipe = worktree::select_recipe(core, Path::new(&repo.path), ws)?;
+    Ok(pending_member(core, &repo, request, &path, &recipe, None))
 }
 
 fn pending_member(
     core: &AppState,
-    repo: String,
-    path: String,
+    repo: &RepoInfo,
     request: &Request,
-    saved_base: Option<ComparisonBase>,
+    path: &Path,
+    recipe: &worktree::Recipe,
+    previous: Option<&Member>,
 ) -> Member {
-    let base = saved_base
-        .unwrap_or_else(|| comparison_base(core, Path::new(&repo), request.base.as_deref()));
+    let base = previous
+        .and_then(|m| m.comparison_base.clone())
+        .unwrap_or_else(|| {
+            comparison_base(
+                core,
+                Path::new(&repo.path),
+                request.base.as_deref(),
+                Ok(recipe.base.clone()),
+            )
+        });
     Member {
-        repo,
-        path,
+        repo: repo.path.clone(),
+        path: path.to_string_lossy().into_owned(),
         branch: Some(request.branch.clone()),
         base_sha: String::new(),
         state: MemberState::Provisioning,
@@ -433,6 +467,10 @@ fn pending_member(
         steps: vec![],
         registration: None,
         generation: None,
+        provider: recipe
+            .provider
+            .as_ref()
+            .map(crate::plugins::Plugin::provider),
     }
 }
 
@@ -441,7 +479,7 @@ pub fn begin_add(core: &AppState, ws: &str, id: &str, request: &Request) -> Resu
     let path = path(core, ws, id)?;
     let mut set = load(&path)?;
     active(&set)?;
-    let member = pending(core, ws, &set, request, None)?;
+    let member = pending(core, ws, &set, request)?;
     set.add_member(member);
     save(&path, &set)?;
     Ok(set)
@@ -513,7 +551,11 @@ pub fn provision(core: &AppState, job: Job<'_>, override_branch: Option<&str>) -
     provision_locked(core, job, override_branch)
 }
 
-fn provision_locked(core: &AppState, job: Job<'_>, override_branch: Option<&str>) -> Result<Workset> {
+fn provision_locked(
+    core: &AppState,
+    job: Job<'_>,
+    override_branch: Option<&str>,
+) -> Result<Workset> {
     let path = path(core, job.ws, job.id)?;
     let mut set = load(&path)?;
     let i = position(&set, job.repo)?;
@@ -534,7 +576,9 @@ fn provision_locked(core: &AppState, job: Job<'_>, override_branch: Option<&str>
     let member = &mut set.members[i];
     if member.comparison_base.is_none() {
         member.comparison_base = Some(if member.base_sha.is_empty() {
-            comparison_base(core, Path::new(&member.repo), member.base.as_deref())
+            let repo = Path::new(&member.repo);
+            let base = worktree::saved_recipe(core, repo, member.provider.as_ref()).map(|r| r.base);
+            comparison_base(core, repo, member.base.as_deref(), base)
         } else {
             member.base_ref()
         });
@@ -545,21 +589,16 @@ fn provision_locked(core: &AppState, job: Job<'_>, override_branch: Option<&str>
                 "This repository already has a worktree".into(),
             ));
         }
-        let old = set.members.remove(i);
-        set.members.insert(
-            i,
-            pending(
-                core,
-                job.ws,
-                &set,
-                &Request {
-                    repo: old.repo,
-                    base: old.base,
-                    branch: branch.into(),
-                },
-                old.comparison_base,
-            )?,
-        );
+        let repo = repository(core, job.ws, &member.repo)?;
+        member.path = managed_path(core, &repo, branch)?
+            .to_string_lossy()
+            .into_owned();
+        member.branch = Some(branch.into());
+        member.base_sha.clear();
+        member.registration = None;
+        member.generation = None;
+        member.error = None;
+        member.steps.clear();
         save(&path, &set)?;
     }
     let set = RefCell::new(set);
@@ -654,18 +693,18 @@ fn provision_one(
         progress: job.progress,
         record: &record,
     };
-    let recipe = if matches!(stage, Stage::Pending | Stage::Removed) {
-        let recipe = if stage == Stage::Removed {
+    let recipe = worktree::saved_recipe(core, repo, member.provider.as_ref())?;
+    if stage != Stage::Install {
+        worktree::validate_copies(core, repo, &recipe)?;
+    }
+    if matches!(stage, Stage::Pending | Stage::Removed) {
+        if stage == Stage::Removed {
             worktree::sha(&core.env(), repo, &format!("refs/heads/{branch}"))?;
-            worktree::prepare_at(core, repo, path, branch)?
-        } else {
-            let (managed, recipe) =
-                worktree::prepare(core, repo, repo, Path::new(&info.folder), branch)?;
-            if managed != path {
-                return Err(Error::Other("The managed worktree path changed".into()));
-            }
-            recipe
-        };
+            worktree::check_branch(core, repo, branch)?;
+        } else if managed_path(core, &info, branch)? != path {
+            return Err(Error::Other("The managed worktree path changed".into()));
+        }
+        worktree::check_managed_destination(core, Path::new(&info.folder), path)?;
         let head = worktree::add(
             core,
             repo,
@@ -686,19 +725,13 @@ fn provision_one(
                 .1
         };
         advance(Stage::Copy, Some(head), Some(registration))?;
-        recipe
     } else {
         let (tree, _) = checkout(core, &member)
             .ok_or_else(|| Error::Other("The worktree is missing or has moved".into()))?;
         if tree.locked.is_some() {
             return Err(Error::Other("The worktree is locked".into()));
         }
-        if stage == Stage::Copy {
-            worktree::checked_recipe(core, repo)?
-        } else {
-            worktree::recipe(core, repo)?
-        }
-    };
+    }
     worktree::finish(
         core,
         repo,
@@ -762,7 +795,12 @@ fn cleanup_member(
 ) -> Result<(worktree::Linked, PathBuf, worktree::Cleanup)> {
     let (tree, registration) = checkout(core, m)
         .ok_or_else(|| Error::Other("The worktree is missing or has moved".into()))?;
-    let preview = worktree::cleanup(core, Path::new(&m.repo), Path::new(&m.path))?;
+    let preview = worktree::cleanup_with_provider(
+        core,
+        Path::new(&m.repo),
+        Path::new(&m.path),
+        m.provider.as_ref(),
+    )?;
     Ok((tree, registration, preview))
 }
 
@@ -787,12 +825,13 @@ pub fn remove(core: &AppState, job: Job<'_>, force: bool, drop_member: bool) -> 
     m.stage = Stage::Removing;
     save(&path, &set)?;
     let m = &mut set.members[i];
-    let result = worktree::remove(
+    let result = worktree::remove_with_provider(
         core,
         Path::new(&m.repo),
         Path::new(&m.path),
         force,
         m.registration.as_deref().zip(m.generation.as_deref()),
+        m.provider.as_ref(),
         job.cancel,
         job.progress,
     );

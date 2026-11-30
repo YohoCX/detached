@@ -378,8 +378,7 @@ pub enum Kind {
     Untrusted,
 }
 
-pub const SESSION_CHAT_INSTRUCTIONS: &str =
-    "Use this folder as scratch for this chat. Ask about the goal, limits, and how to check the +    result. Use detached_read to find the session's checkouts. Coordinate work in those checkouts +    and only edit code yourself for a small change the user asks you to make.";
+pub const SESSION_CHAT_INSTRUCTIONS: &str = "Use this folder as scratch for this chat. Ask about the goal, limits, and how to check the +    result. Use detached_read to find the session's checkouts. Coordinate work in those checkouts +    and only edit code yourself for a small change the user asks you to make.";
 
 /// What an isolated session may not read or write, and its own temp dir.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -751,7 +750,9 @@ pub struct Failure {
 pub enum Cause {
     OutOfExtraUsage,
     /// The rejected window's reset in milliseconds since the epoch.
-    RateLimited { resets: u64 },
+    RateLimited {
+        resets: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]

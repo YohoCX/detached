@@ -185,6 +185,20 @@ pub(super) fn header(path: &str, repo: impl Into<SharedString>, cx: &App) -> Div
         .child(muted("viewer.repo", repo.into()))
 }
 
+pub(super) fn markdown_toggle(
+    on: bool,
+    change: impl Fn(bool, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    ui::segmented(
+        "viewer.md",
+        &[(false, "Source"), (true, "Preview")],
+        on,
+        change,
+        cx,
+    )
+}
+
 pub(super) fn conflict_bar(cx: &App) -> impl IntoElement {
     let t = theme(cx);
     let text = "This file has merge conflicts.";
@@ -276,10 +290,7 @@ impl DocKind for ViewerDocs {
                 Some(Shown::File(file)) => Some(file.clone()),
                 _ => None,
             });
-        file.map_or_else(
-            || Task::ready(()),
-            |f| f.update(cx, |f, cx| f.discard(cx)),
-        )
+        file.map_or_else(|| Task::ready(()), |f| f.update(cx, |f, cx| f.discard(cx)))
     }
 
     fn save(&self, view: &AnyView, _: &mut Window, cx: &mut App) -> Task<bool> {

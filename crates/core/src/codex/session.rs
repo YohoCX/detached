@@ -495,7 +495,9 @@ impl Live {
                 match &result {
                     Ok(_) => {
                         self.settings = next;
-                        self.update(Update::Config(self.settings.config(self.kind, &self.models)));
+                        self.update(Update::Config(
+                            self.settings.config(self.kind, &self.models),
+                        ));
                     }
                     Err(e) => self.update(Update::Refused(e.clone())),
                 }

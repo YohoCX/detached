@@ -344,7 +344,9 @@ pub fn server_with_mission(
     serve(mission, false, answer)
 }
 
-pub fn step_server(answer: impl Fn(Call) -> Result<Value, String> + Send + Sync + 'static) -> Tools {
+pub fn step_server(
+    answer: impl Fn(Call) -> Result<Value, String> + Send + Sync + 'static,
+) -> Tools {
     serve(false, true, answer)
 }
 
@@ -464,10 +466,6 @@ fn tools(mission: bool, step: bool) -> Value {
             "name": s("The process's name")}),
         &["op", "repo", "name"],
     );
-    let read = object(
-        json!({"query": s("A GraphQL query, such as { schema }")}),
-        &["query"],
-    );
     if step {
         let report = object(
             json!({"sha": s("The full stage commit SHA"), "summary": s("What changed and what you checked")}),
@@ -506,9 +504,8 @@ fn tools(mission: bool, step: bool) -> Value {
             "base": s("Starting ref for a new branch; defaults to the worktree recipe or HEAD")}),
         &["repo"],
     );
-    let count = |description: &str| {
-        json!({"type": "integer", "minimum": 0, "description": description})
-    };
+    let count =
+        |description: &str| json!({"type": "integer", "minimum": 0, "description": description});
     let scope = object(
         json!({"items": count("Work items"), "files": count("Files likely to change"),
             "repos": count("Repositories likely to change"), "owner_decisions": count("Decisions for the owner"),
@@ -522,7 +519,14 @@ fn tools(mission: bool, step: bool) -> Value {
             "scope": scope}),
         &["repos"],
     );
-    let gate = object(json!({"repo": s("The scoped checkout's absolute path")}), &["repo"]);
+    let read = object(
+        json!({"query": s("A GraphQL query, such as { schema }")}),
+        &["query"],
+    );
+    let gate = object(
+        json!({"repo": s("The scoped checkout's absolute path")}),
+        &["repo"],
+    );
     let mut actions = vec![
         "report_finding",
         "report_verdict",
@@ -756,9 +760,13 @@ mod tests {
         assert_eq!(call(&worker, ACT, args.clone())["isError"], false);
         args["args"]["sha"] = json!("HEAD");
         assert_eq!(call(&worker, ACT, args)["isError"], true);
-        let proc = json!({"action": "proc", "args": {"op": "start", "repo": "/stage", "name": "dev"}});
+        let proc =
+            json!({"action": "proc", "args": {"op": "start", "repo": "/stage", "name": "dev"}});
         assert_eq!(call(&worker, ACT, proc)["isError"], false);
-        assert_eq!(call(&worker, READ, json!({"query": "{ schema }"}))["isError"], true);
+        assert_eq!(
+            call(&worker, READ, json!({"query": "{ schema }"}))["isError"],
+            true
+        );
         let gate = json!({"action": "gate", "args": {"repo": "/stage"}});
         assert_eq!(call(&worker, ACT, gate)["isError"], true);
     }

@@ -12,7 +12,6 @@ use gpui_kit::{
     MouseButton, ParentElement, Pixels, Role, SharedString, StatefulInteractiveElement, Styled,
     Window, div, point, prelude::FluentBuilder, relative,
 };
-use kernel::activity::Activity;
 use kernel::doc::Doc;
 use kernel::proc::{self, State as ProcState};
 use kernel::repo::Repo;
@@ -163,7 +162,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
     let enabled_plugins: Vec<_> = d
         .plugins
         .iter()
-        .filter(|p| p.state == PluginState::On && !p.shadowed)
+        .filter(|p| p.state == PluginState::On && !p.shadowed && !p.manifest.tabs.is_empty())
         .collect();
     let plugins_section = div()
         .id("rail.plugins")
@@ -190,7 +189,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                 .text_size(text::BODY)
                 .text_color(t.muted)
                 .hover(|s| s.bg(t.hover).text_color(t.fg))
-                .on_click(|_, _, cx| settings::open(cx, "skills"))
+                .on_click(|_, _, cx| settings::open(cx, "plugins"))
                 .child(Icon::Gear.size(control::ICON))
                 .child(div().flex_1().min_w_0().truncate().child("Manage plugins…")),
         );
@@ -855,49 +854,36 @@ fn explorer_fold_button(cx: &App) -> AnyElement {
 
 fn plugin_row(plugin: &Plugin, cx: &App) -> AnyElement {
     let t = theme(cx);
-    let name = plugin.manifest.name.clone();
-    let id = plugin.manifest.id.clone();
-    let sub = if plugin.manifest.tabs.is_empty() {
-        plugin.manifest.version.clone()
-    } else {
-        plugin
-            .manifest
-            .tabs
-            .iter()
-            .take(2)
-            .map(|t| t.id.as_str())
-            .collect::<Vec<_>>()
-            .join("·")
-    };
-    let click_name = name.clone();
-    ui::pressable(SharedString::from(format!("rail.plugin.{id}")))
-        .test_support()
-        .role(Role::Button)
-        .aria_label(name.clone())
-        .h(rail::ROW)
-        .px(space::MD)
-        .gap(space::MD)
-        .rounded(radius::ITEM)
-        .text_size(text::BODY)
-        .text_color(t.muted)
-        .hover(|s| s.bg(t.hover).text_color(t.fg))
-        .on_click(move |_, _, cx| {
-            Activity::global(cx).update(cx, |a, cx| {
-                a.say(format!("Plugin {click_name} is enabled"), false, cx);
-            });
-        })
-        .child(Icon::Plugin.size(control::ICON))
-        .child(div().flex_1().min_w_0().truncate().child(name))
-        .when(!sub.is_empty(), |d| {
-            d.child(
-                div()
-                    .flex_none()
-                    .font_family(mono(cx))
-                    .text_size(text::LETTER)
-                    .text_color(t.muted)
-                    .child(sub),
-            )
-        })
+    let m = &plugin.manifest;
+    div()
+        .flex()
+        .flex_col()
+        .gap(space::XXS)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .px(space::MD)
+                .text_color(t.muted)
+                .child(Icon::Plugin.size(control::ICON))
+                .child(m.name.clone()),
+        )
+        .children(m.tabs.iter().map(|tab| {
+            let id = format!("plugin.{}.{}", m.id, tab.id);
+            ui::pressable(SharedString::from(format!("rail.{id}")))
+                .test_support()
+                .role(Role::Button)
+                .aria_label(tab.title.clone())
+                .h(rail::ROW)
+                .px(space::LG)
+                .rounded(radius::ITEM)
+                .text_size(text::BODY)
+                .text_color(t.muted)
+                .hover(|s| s.bg(t.hover).text_color(t.fg))
+                .on_click(move |_, w, cx| actions::dispatch(w, cx, &id))
+                .child(tab.title.clone())
+        }))
         .into_any_element()
 }
 

@@ -3,10 +3,8 @@
 The new design, missions (the chat as conductor, the plan loop) and remote R1, on a fixed foundation; every
 tech debt and backlog row done or dropped.
 
-**Status (2026-11-30): phase 0 done but spikes A and B (the owner's machines). Phases 1 and 2 done and merged
-to main (design approved 2026-11-27). Phase 3 is running (M1, M5 and M7–M10 done).
-Phase 4's runner, generated STATE, retry limits, recovery and trust checks (L1–L5) are implemented.
-Phases 5 and 6 have yet to start.**
+**Status (2026-11-30): phase 0 done but spikes A and B (the owner's machines). Phases 1–3 done and merged to
+main (design approved 2026-11-27); phase 6 P1–P3 merged; phase 4 L1–L5 done; phase 5 waits for the spikes.**
 
 Decisions: [release](docs/decisions/2026-11-27-release-0.8.0.md), [missions](docs/decisions/2026-11-27-missions.md),
 [remote transport](docs/decisions/2026-11-27-remote-transport.md), [Codex app-server](docs/decisions/2026-11-27-codex-app-server.md), [design](docs/decisions/2026-11-27-design-stillness.md), [Windows paused](docs/decisions/2026-11-30-windows-paused.md). Remote details: [PLAN-REMOTE.md](PLAN-REMOTE.md).
@@ -16,8 +14,8 @@ Decisions: [release](docs/decisions/2026-11-27-release-0.8.0.md), [missions](doc
 - Four tracks, one worktree and branch each: `080/foundation`, `080/design`, `080/missions`, `080/remote`.
 - Agents by kind of task (the owner, 2026-11-30): core, kernel and protocol work on Codex `gpt-6.2-sol` high,
   UI and design on Antigravity `gemini-4-neon-high`; one task each in a fresh session, the
-  CLAUDE.md code style in every prompt. Nobody runs `make check`, a build or the tests until the end; agents
-  write the tests with the code. The owner runs the gate once, then we debug.
+  CLAUDE.md code style in every prompt. Agents run `cargo check` before they answer (the owner, 2026-11-30);
+  nobody runs `make check` or the tests until the end; agents write the tests with the code. The owner runs the gate once, then we debug.
 - Order: phase 0 → phase 1 (with phase 2 alongside) → phases 3 and 5 → phase 4 → phase 6. The design is approved
   before shell code; `work` (M5) before the loop; F2–F4 before ⌘J, missions and R1.
 - Estimates are scope (decision): items, files, repos, owner decisions.
@@ -102,14 +100,14 @@ Decisions: [release](docs/decisions/2026-11-27-release-0.8.0.md), [missions](doc
 ## Phase 4: the plan loop (`080/missions`)
 
 1. **L1 The runner:** one step at a time, fresh session per step, resume within a step; the brief (item and check,
-   STATE, the previous report, branch and SHA, `may_need` docs); `report_step`; the gate; SHA check; record.
-2. **L2 STATE** generated from the record, in the git-dir store.
+   STATE, the previous report, branch and SHA, `may_need` docs); `report_step`; the gate; SHA check; record. Done.
+2. **L2 STATE** generated from the record, in the git-dir store. Done.
 3. **L3 Patience and limits:** stop when the diff hash or the failing set does not change twice; budget and hard
-   stop; sleep to a known reset, else pause; chats first.
+   stop; sleep to a known reset, else pause; chats first. Done.
 4. **L4 Recovery:** the record written before dispatch, replayed on start; a landed commit verified once; a dirty
-   tree kept on a backup ref and the step rerun.
+   tree kept on a backup ref and the step rerun. Done.
 5. **L5 Trust:** trusted repos in orchestrator mode only; a step's tools `proc` and `report_step`; no push; no ref
-   outside the stage branch moves; a trust change is a checkpoint.
+   outside the stage branch moves; a trust change is a checkpoint. Done.
 6. **L6 First run:** 5–10 core/kernel items with crate tests as the gate, one interrupted after its commit.
 
 ## Phase 5: remote R1 (`080/remote`)
@@ -121,7 +119,7 @@ reconnect contract; host resilience (`Restart=`, restarted agents, "host down").
 ## Phase 6: the rest and the release
 
 1. **P1 Files:** markdown preview in a loose-file tab; image files open in a tab.
-2. **P2 Git:** auto-fetch (300 s, quiet); the smarter switcher (recent and waiting first, `!123`).
+2. **P2 Git:** auto-fetch (300 s, quiet); the smarter switcher (recent and waiting first, `!123`). Done (2026-11-30).
 3. **P3 Plugins for DHP:** the manifest tables and TUI tabs DHP needs, the DHP plugin (`wt`, pg-dev, redis-dev as
    an environment provider), the env store's overrides it uses.
 4. **P4 Platforms:** Linux packages started on a desktop; adapters.yml's first build (if M14 is no-go); the GitHub token pull checked.

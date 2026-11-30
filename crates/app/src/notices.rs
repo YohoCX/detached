@@ -121,7 +121,11 @@ fn toast(
             .max_h(space::PAGE * 5.)
             .overflow_y_scroll()
             .text_size(text::SMALL)
-            .text_color(if n.level == Level::Error { t.fg } else { t.muted })
+            .text_color(if n.level == Level::Error {
+                t.fg
+            } else {
+                t.muted
+            })
             .child(SelectableText::new("text", b))
     });
 

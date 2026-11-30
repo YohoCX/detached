@@ -343,7 +343,10 @@ fn the_background_hud_answers_and_goes_away_when_the_queue_clears(cx: &mut TestA
     };
     wait_until(app, |app| hud(app).is_some());
     let mut popup = VisualTestContext::from_window(hud(app).unwrap(), cx);
-    assert_eq!(label(&mut popup, "ask.sheet.command").as_deref(), Some("echo waiting"));
+    assert_eq!(
+        label(&mut popup, "ask.sheet.command").as_deref(),
+        Some("echo waiting")
+    );
     popup.click("ask.sheet.allow");
     wait_until(app, |app| hud(app).is_none());
     assert!(app.update(|_, cx| Waiting::get(cx).entries().next().is_none()));

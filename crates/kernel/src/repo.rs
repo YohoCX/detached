@@ -49,6 +49,7 @@ pub struct Repo {
     /// The ref the tree browses; None is the working tree.
     pub tree_ref: Option<String>,
     pub outcome: Option<Outcome>,
+    pub auto_fetch_error: Option<String>,
     /// Bumped by each outcome, so a fade clears only the one it was set for.
     outcomes: u64,
 }
@@ -62,6 +63,7 @@ impl Repo {
             compare: None,
             tree_ref: None,
             outcome: None,
+            auto_fetch_error: None,
             outcomes: 0,
         }
     }

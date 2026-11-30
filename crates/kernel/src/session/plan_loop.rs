@@ -56,7 +56,10 @@ pub(crate) fn recover(cx: &mut App) {
         for repo in core.all_repos() {
             let result = (|| {
                 let store = Arc::new(Store::open(&core, Path::new(&repo.path))?);
-                if !store.plan_store().is_some_and(|path| seen.insert(path.to_owned())) {
+                if !store
+                    .plan_store()
+                    .is_some_and(|path| seen.insert(path.to_owned()))
+                {
                     return Ok::<_, Error>(());
                 }
                 for saved in store.active_plans::<(Launch, Progress)>()? {
@@ -68,7 +71,8 @@ pub(crate) fn recover(cx: &mut App) {
                                     active.push((id, launch, store.clone(), progress));
                                 }
                                 _ => errors.push(Error::Other(format!(
-                                    "Plan {id} no longer has its recorded checkout {}.", launch.plan.repo
+                                    "Plan {id} no longer has its recorded checkout {}.",
+                                    launch.plan.repo
                                 ))),
                             }
                         }
@@ -96,7 +100,8 @@ pub(crate) fn recover(cx: &mut App) {
                     && !busy(cx, &launch.plan.repo)
                     && (1..=launch.plan.steps.len()).contains(&progress.step.index)
                     && progress.step.plan == id
-                    && (!matches!(progress.phase, Phase::Dispatched { .. }) || progress.step.attempts > 0)
+                    && (!matches!(progress.phase, Phase::Dispatched { .. })
+                        || progress.step.attempts > 0)
                 {
                     let mut spec = Spec::new(provider, &launch.plan.repo, backend::Kind::Chat);
                     spec.model.clone_from(&launch.model);
@@ -104,18 +109,26 @@ pub(crate) fn recover(cx: &mut App) {
                     spec.validate_choices = true;
                     launch_run(cx, id, launch, spec, store, progress);
                 } else {
-                    notice(cx, format!("Could not recover plan {id} in {}.", launch.plan.repo));
+                    notice(
+                        cx,
+                        format!("Could not recover plan {id} in {}.", launch.plan.repo),
+                    );
                 }
             }
         });
-    }).detach();
+    })
+    .detach();
 }
 
 pub(crate) fn stop(cx: &mut App, group: &[String]) -> Vec<Entity<Session>> {
     cx.global_mut::<Sessions>()
         .loops
         .values_mut()
-        .filter(|c| group.iter().any(|id| *id == c.conductor || c.workers.contains(id)))
+        .filter(|c| {
+            group
+                .iter()
+                .any(|id| *id == c.conductor || c.workers.contains(id))
+        })
         .filter_map(|c| {
             if let Some(stop) = c.stop.take() {
                 _ = stop.send(());
@@ -236,7 +249,13 @@ fn launch_run(
             workers: progress.step.worker.clone().into_iter().collect(),
         },
     );
-    let run = Run { id, launch: Arc::new(launch), spec, store, cancelled: cancelled.shared() };
+    let run = Run {
+        id,
+        launch: Arc::new(launch),
+        spec,
+        store,
+        cancelled: cancelled.shared(),
+    };
     cx.spawn(async move |cx| {
         let result = run.execute(progress, cx).await;
         cx.update(|cx| {
@@ -273,7 +292,9 @@ pub(super) fn resume(
         .filter(|c| id == Some(&c.conductor) && c.stop.is_some())
         .and_then(|c| c.resume.as_ref());
     let Some(pause) = pause else {
-        return Task::ready(Err("This mission chat has no paused step for that plan.".into()));
+        return Task::ready(Err(
+            "This mission chat has no paused step for that plan.".into()
+        ));
     };
     let Some(reason) = &pause.approval else {
         return Task::ready(unpause(cx, act));
@@ -316,7 +337,9 @@ pub(super) fn report(
 ) -> Result<Value, String> {
     report.check()?;
     if !s.step_active()
-        || s.items.iter().any(|i| matches!(i, Item::Act(Act::ReportStep(_))))
+        || s.items
+            .iter()
+            .any(|i| matches!(i, Item::Act(Act::ReportStep(_))))
     {
         return Err("The running step accepts one report per attempt.".into());
     }
@@ -379,7 +402,10 @@ struct Progress {
 
 #[derive(Clone, Serialize, Deserialize)]
 enum Phase {
-    Ready { hint: Option<String>, reset: Option<u64> },
+    Ready {
+        hint: Option<String>,
+        reset: Option<u64>,
+    },
     Dispatched {
         id: String,
         head: String,
@@ -395,7 +421,10 @@ enum Phase {
 #[derive(Clone, Serialize, Deserialize)]
 enum Next {
     Continue,
-    Pause { approval: Option<String>, reset: Option<u64> },
+    Pause {
+        approval: Option<String>,
+        reset: Option<u64>,
+    },
     Sleep(u64),
     Stop,
 }
@@ -410,7 +439,10 @@ impl Progress {
             budget: launch.plan.budget,
             patience: Patience::default(),
             recovery_head: None,
-            phase: Phase::Ready { hint: None, reset: None },
+            phase: Phase::Ready {
+                hint: None,
+                reset: None,
+            },
             guard: None,
             checkpoint: None,
         }
@@ -444,7 +476,11 @@ impl From<String> for WorkerError {
 }
 
 impl Patience {
-    fn observe(&mut self, tree: Option<String>, failing_set: Option<String>) -> Option<&'static str> {
+    fn observe(
+        &mut self,
+        tree: Option<String>,
+        failing_set: Option<String>,
+    ) -> Option<&'static str> {
         fn unchanged(last: &mut (Option<String>, u8), next: Option<String>) -> bool {
             last.1 = if next.is_some() && last.0 == next {
                 last.1 + 1
@@ -530,7 +566,8 @@ impl Run {
                         && let Some(deadline) = reset_deadline(cx, at)
                     {
                         let executor = cx.background_executor();
-                        let timer = executor.timer(deadline.saturating_duration_since(executor.now()));
+                        let timer =
+                            executor.timer(deadline.saturating_duration_since(executor.now()));
                         if matches!(select(self.cancelled.clone(), timer).await, Either::Left(_)) {
                             break;
                         }
@@ -541,9 +578,7 @@ impl Run {
                     p.step.attempts += 1;
                     let mut attempt = Attempt::default();
                     let id = backend::random();
-                    let result = match self.worker(
-                        cx, &mut p, &mut attempt, &state, &id,
-                    ).await {
+                    let result = match self.worker(cx, &mut p, &mut attempt, &state, &id).await {
                         Ok(report) => {
                             p.step.report = Some(report);
                             if let Phase::Dispatched { attempt: saved, .. } = &mut p.phase {
@@ -561,20 +596,32 @@ impl Run {
                     }
                     self.settle(cx, &mut p, attempt, result).await?;
                 }
-                Phase::Dispatched { id, head, mut attempt } => {
+                Phase::Dispatched {
+                    id,
+                    head,
+                    mut attempt,
+                } => {
                     let guard = guard.as_ref().expect("recovery has a trust checkpoint");
-                    let recovered = cx.update(|cx| {
-                        let core = crate::core(cx).clone();
-                        let launch = self.launch.clone();
-                        let report = p.step.report.clone();
-                        let dispatch = id.clone();
-                        let (guard, provider) = (guard.clone(), self.spec.provider);
-                        blocking::run(cx, move || {
-                            check_recovery_policy(&core)?;
-                            guard.check(&launch.plan.guard(&core, &launch.owner, provider)?)?;
-                            launch.plan.recover(&core, &launch.owner, &head, &dispatch, report)
+                    let recovered = cx
+                        .update(|cx| {
+                            let core = crate::core(cx).clone();
+                            let launch = self.launch.clone();
+                            let report = p.step.report.clone();
+                            let dispatch = id.clone();
+                            let (guard, provider) = (guard.clone(), self.spec.provider);
+                            blocking::run(cx, move || {
+                                check_recovery_policy(&core)?;
+                                guard.check(&launch.plan.guard(
+                                    &core,
+                                    &launch.owner,
+                                    provider,
+                                )?)?;
+                                launch
+                                    .plan
+                                    .recover(&core, &launch.owner, &head, &dispatch, report)
+                            })
                         })
-                    }).await;
+                        .await;
                     let recovered = match recovered {
                         Ok(recovered) => recovered,
                         Err(error) => {
@@ -584,8 +631,14 @@ impl Run {
                             let resume = cx.update(|cx| {
                                 self.running(cx).ok()?;
                                 let (reply, resume) = oneshot::channel();
-                                self.control(cx).resume = Some(Pause { reply, approval: None });
-                                notice(cx, format!("Plan {} paused during recovery. {error}", self.id));
+                                self.control(cx).resume = Some(Pause {
+                                    reply,
+                                    approval: None,
+                                });
+                                notice(
+                                    cx,
+                                    format!("Plan {} paused during recovery. {error}", self.id),
+                                );
                                 Some(resume)
                             });
                             let Some(resume) = resume else { break };
@@ -598,7 +651,8 @@ impl Run {
                     match recovered {
                         Recovery::Verify(report) => {
                             p.step.report = Some(report);
-                            let result = self.verify(cx, &mut p.step, &mut attempt, &id, guard).await;
+                            let result =
+                                self.verify(cx, &mut p.step, &mut attempt, &id, guard).await;
                             if self.interrupted(cx, &mut p, &attempt).await? {
                                 continue;
                             }
@@ -636,13 +690,17 @@ impl Run {
                         cx.update(|cx| {
                             self.running(cx).ok()?;
                             let (reply, resume) = oneshot::channel();
-                            self.control(cx).resume = Some(Pause { reply, approval: approval.clone() });
+                            self.control(cx).resume = Some(Pause {
+                                reply,
+                                approval: approval.clone(),
+                            });
                             Some(resume)
                         })
                     } else {
                         None
                     };
-                    self.deliver(cx, &p.step, self.outcome(&p.step, &next)).await;
+                    self.deliver(cx, &p.step, self.outcome(&p.step, &next))
+                        .await;
                     let (hint, reset) = match next {
                         Next::Stop => break,
                         Next::Pause { reset, .. } => {
@@ -658,7 +716,12 @@ impl Run {
                             break;
                         }
                         let report = p.step.report.take().expect("a passed step has a report");
-                        p.step = Progress::step(&self.id, &self.launch, p.step.index + 1, report.sha.clone());
+                        p.step = Progress::step(
+                            &self.id,
+                            &self.launch,
+                            p.step.index + 1,
+                            report.sha.clone(),
+                        );
                         p.previous = Some(report);
                         p.metrics = Metrics::default();
                         p.patience = Patience::default();
@@ -671,14 +734,17 @@ impl Run {
         }
 
         let (store, id) = (self.store.clone(), self.id.clone());
-        cx.update(|cx| blocking::run(cx, move || store.finish_plan(&id))).await
+        cx.update(|cx| blocking::run(cx, move || store.finish_plan(&id)))
+            .await
     }
 
     async fn guard(&self, cx: &mut AsyncApp) -> Result<Guard, Error> {
         let (launch, provider) = (self.launch.clone(), self.spec.provider);
         cx.update(|cx| {
             let core = crate::core(cx).clone();
-            blocking::run(cx, move || launch.plan.guard(&core, &launch.owner, provider))
+            blocking::run(cx, move || {
+                launch.plan.guard(&core, &launch.owner, provider)
+            })
         })
         .await
     }
@@ -701,9 +767,13 @@ impl Run {
             return Ok(false);
         }
         let reason = self.guard_issue(cx, p).await.or_else(|| {
-            attempt.trust_changed.then(|| "The plan worker's checkout or trust changed.".into())
+            attempt
+                .trust_changed
+                .then(|| "The plan worker's checkout or trust changed.".into())
         });
-        let Some(reason) = reason else { return Ok(false) };
+        let Some(reason) = reason else {
+            return Ok(false);
+        };
         if let Phase::Dispatched { attempt: saved, .. } = &mut p.phase {
             *saved = attempt.clone();
         } else {
@@ -729,7 +799,9 @@ impl Run {
                 });
                 Some(resume)
             });
-            let Some(resume) = resume else { return Ok(false) };
+            let Some(resume) = resume else {
+                return Ok(false);
+            };
             let text = format!(
                 "Plan {} paused at a checkpoint in step {}. {reason}",
                 self.id, p.step.index,
@@ -737,15 +809,25 @@ impl Run {
             let saved = cx.update(|cx| {
                 let conductor = &self.launch.conductor;
                 inbox::report_as(
-                    cx, conductor, conductor, format!("report:{}", backend::random()), text,
+                    cx,
+                    conductor,
+                    conductor,
+                    format!("report:{}", backend::random()),
+                    text,
                 )
             });
             if let Err(e) = saved.await {
                 cx.update(|cx| notice(cx, format!("Could not save the plan report. {e}")));
             }
-            let Ok(hint) = resume.await else { return Ok(false) };
+            let Ok(hint) = resume.await else {
+                return Ok(false);
+            };
             match self.guard(cx).await {
-                Ok(current) if p.guard.as_ref().is_none_or(|guard| guard.refs == current.refs) => {
+                Ok(current)
+                    if p.guard
+                        .as_ref()
+                        .is_none_or(|guard| guard.refs == current.refs) =>
+                {
                     p.guard = Some(current);
                     p.checkpoint = None;
                     if let Phase::Ready { hint: previous, .. } = &mut p.phase
@@ -756,7 +838,9 @@ impl Run {
                     self.save(cx, p).await?;
                 }
                 Ok(current) => {
-                    p.checkpoint = p.guard.as_ref()
+                    p.checkpoint = p
+                        .guard
+                        .as_ref()
                         .and_then(|guard| guard.check(&current).err())
                         .map(|e| e.to_string());
                 }
@@ -778,7 +862,11 @@ impl Run {
         let stopped = cx.update(|cx| self.running(cx)).is_err();
         let hard_stop = result.is_err() && p.step.attempts >= MAX_ATTEMPTS;
         let finished = result.is_ok() && p.step.index == self.launch.plan.steps.len();
-        let budget_reason = if !stopped && !hard_stop && !finished && p.budget.is_some_and(|b| p.spent >= b) {
+        let budget_reason = if !stopped
+            && !hard_stop
+            && !finished
+            && p.budget.is_some_and(|b| p.spent >= b)
+        {
             p.budget.take().map(|b| format!(
                 "The plan reached its budget of {b} tokens ({} reported). Continuing requires approval.", p.spent
             ))
@@ -822,7 +910,11 @@ impl Run {
         } else {
             Next::Continue
         };
-        p.phase = Phase::Settled { at: now(), gate, next };
+        p.phase = Phase::Settled {
+            at: now(),
+            gate,
+            next,
+        };
         self.save(cx, p).await
     }
 
@@ -838,9 +930,17 @@ impl Run {
             let report = step.report.as_ref().expect("a passed step has a report");
             let mut text = format!(
                 "Plan {} passed step {} of {} at {}.\n{}",
-                self.id, step.index, self.launch.plan.steps.len(), report.sha, report.summary,
+                self.id,
+                step.index,
+                self.launch.plan.steps.len(),
+                report.sha,
+                report.summary,
             );
-            if let Next::Pause { approval: Some(reason), .. } = next {
+            if let Next::Pause {
+                approval: Some(reason),
+                ..
+            } = next
+            {
                 text.push('\n');
                 text.push_str(reason);
             }
@@ -849,8 +949,12 @@ impl Run {
     }
 
     fn save(&self, cx: &mut AsyncApp, progress: &Progress) -> Task<Result<(), Error>> {
-        let (store, launch, id, progress) =
-            (self.store.clone(), self.launch.clone(), self.id.clone(), progress.clone());
+        let (store, launch, id, progress) = (
+            self.store.clone(),
+            self.launch.clone(),
+            self.id.clone(),
+            progress.clone(),
+        );
         cx.update(|cx| blocking::run(cx, move || store.save_plan(&id, &(&*launch, progress))))
     }
 
@@ -891,7 +995,9 @@ impl Run {
         let started = cx.update(|cx| {
             let (core, launch) = (crate::core(cx).clone(), self.launch.clone());
             let (base, index, resuming) = (
-                p.recovery_head.clone().unwrap_or_else(|| step.base_sha.clone()),
+                p.recovery_head
+                    .clone()
+                    .unwrap_or_else(|| step.base_sha.clone()),
                 step.index - 1,
                 past.is_some(),
             );
@@ -901,7 +1007,10 @@ impl Run {
             blocking::run(cx, move || {
                 check_recovery_policy(&core)?;
                 guard.check(&launch.plan.guard(&core, &launch.owner, provider)?)?;
-                let (checkout, head) = launch.plan.step_checkout(&core, &launch.owner, &base, resuming)?;
+                let (checkout, head) =
+                    launch
+                        .plan
+                        .step_checkout(&core, &launch.owner, &base, resuming)?;
                 let brief = launch.plan.brief(index, &head, &state, previous.as_ref());
                 Ok::<_, Error>((checkout, head, brief))
             })
@@ -920,7 +1029,10 @@ impl Run {
                 why = why,
             ),
             (Some(why), None) => {
-                format!("{brief}\n\nPrevious attempt\n{why}\n{}", hint.unwrap_or_default())
+                format!(
+                    "{brief}\n\nPrevious attempt\n{why}\n{}",
+                    hint.unwrap_or_default()
+                )
             }
             (None, _) => brief,
         };
@@ -931,7 +1043,12 @@ impl Run {
             let mut spec = self.spec.clone();
             spec.exit_guard = Some(Arc::new(closed));
             let worker = work::Live::open(
-                spec, past.clone(), checkout, self.launch.owner.clone(), Worker::Step(trust), cx,
+                spec,
+                past.clone(),
+                checkout,
+                self.launch.owner.clone(),
+                Worker::Step(trust),
+                cx,
             );
             self.control(cx).worker = Some(worker.session.downgrade());
             Ok::<_, String>(worker)
@@ -943,7 +1060,9 @@ impl Run {
                 None => id != self.launch.conductor && self.control(cx).workers.insert(id.clone()),
             });
             if !expected {
-                return Err(WorkerError::Failed("The backend returned an unexpected worker conversation.".into()));
+                return Err(WorkerError::Failed(
+                    "The backend returned an unexpected worker conversation.".into(),
+                ));
             }
             if past.is_none() {
                 cx.update(|cx| inbox::join_worker(cx, self.launch.conductor.clone(), id.clone()))
@@ -953,7 +1072,11 @@ impl Run {
             self.chats_first(cx).await?;
             p.step.worker = Some(id);
             p.recovery_head = None;
-            p.phase = Phase::Dispatched { id: dispatch.into(), head, attempt: Attempt::default() };
+            p.phase = Phase::Dispatched {
+                id: dispatch.into(),
+                head,
+                attempt: Attempt::default(),
+            };
             self.save(cx, p).await.map_err(WorkerError::Checkpoint)?;
             cx.update(|cx| {
                 self.running(cx)?;
@@ -1007,7 +1130,8 @@ impl Run {
                         _ => None,
                     })
                     .ok_or_else(|| "The worker ended without report_step.".into())
-            }).map_err(WorkerError::Failed)
+            })
+            .map_err(WorkerError::Failed)
         }
         .await;
         cx.update(|cx| {
@@ -1044,7 +1168,12 @@ impl Run {
                     guard.check(&plan.guard(&core, &launch.owner, provider)?)?;
                     plan.verify(&core, &launch.owner, &base, &report)?;
                     let gate = gate::run_once_on(
-                        &core, Path::new(&plan.repo), &plan.branch, &report.sha, &dispatch, cancel,
+                        &core,
+                        Path::new(&plan.repo),
+                        &plan.branch,
+                        &report.sha,
+                        &dispatch,
+                        cancel,
                     )?;
                     guard.check(&plan.guard(&core, &launch.owner, provider)?)?;
                     plan.verify(&core, &launch.owner, &base, &report)?;
@@ -1082,9 +1211,14 @@ impl Run {
 }
 
 fn check_recovery_policy(core: &detached_core::state::AppState) -> Result<(), Error> {
-    let config: Config = core.get_settings().block(adapters::BLOCK).unwrap_or_default();
+    let config: Config = core
+        .get_settings()
+        .block(adapters::BLOCK)
+        .unwrap_or_default();
     if config.council == CouncilStart::Never {
-        return Err(Error::Other("Settings no longer allow the plan to start workers.".into()));
+        return Err(Error::Other(
+            "Settings no longer allow the plan to start workers.".into(),
+        ));
     }
     Ok(())
 }
@@ -1129,8 +1263,9 @@ mod tests {
         let (chat, repo) = plan_chat(&f, "echo checked >> ../gate-runs", cx);
         let git = |args: &[&str], kind| out(&f.core.env(), Path::new(&repo), args, kind).unwrap();
         let start = git(&["rev-parse", "HEAD"], Kind::Read).trim().to_owned();
-        let (owner, conductor) =
-            chat.read_with(cx, |s, _| (s.who.workset.clone().unwrap(), s.id.clone().unwrap()));
+        let (owner, conductor) = chat.read_with(cx, |s, _| {
+            (s.who.workset.clone().unwrap(), s.id.clone().unwrap())
+        });
         let launch = Launch {
             plan: Plan {
                 repo: repo.clone(),
@@ -1153,7 +1288,11 @@ mod tests {
         let mut p = Progress::first("plan", &launch);
         p.guard = Some(launch.plan.guard(&f.core, &launch.owner, &CLAUDE).unwrap());
         p.step.attempts = 1;
-        p.phase = Phase::Dispatched { id: "dispatch".into(), head: start, attempt: Attempt::default() };
+        p.phase = Phase::Dispatched {
+            id: "dispatch".into(),
+            head: start,
+            attempt: Attempt::default(),
+        };
         store.save_plan("plan", &(&launch, p)).unwrap();
         let checked = if dirty {
             fs::write(Path::new(&repo).join("abandoned.txt"), "unfinished").unwrap();
@@ -1162,8 +1301,14 @@ mod tests {
             git(&["commit", "--allow-empty", "-m", "Landed"], Kind::Write);
             let sha = git(&["rev-parse", "HEAD"], Kind::Read).trim().to_owned();
             let gate = gate::run_once_on(
-                &f.core, Path::new(&repo), "loop-tree", &sha, "dispatch", &Cancel::default(),
-            ).unwrap();
+                &f.core,
+                Path::new(&repo),
+                "loop-tree",
+                &sha,
+                "dispatch",
+                &Cancel::default(),
+            )
+            .unwrap();
             Some((sha, gate.log_id))
         };
 
@@ -1183,13 +1328,34 @@ mod tests {
             assert_eq!(report.summary, "Reran");
             assert!(step.worker.is_some());
             assert!(!Path::new(&repo).join("abandoned.txt").exists());
-            let refs = git(&["for-each-ref", "--format=%(refname)", "refs/detached/loop/dispatch/"], Kind::Read);
+            let refs = git(
+                &[
+                    "for-each-ref",
+                    "--format=%(refname)",
+                    "refs/detached/loop/dispatch/",
+                ],
+                Kind::Read,
+            );
             let tree = refs.lines().find(|name| name.ends_with("/tree")).unwrap();
-            assert_eq!(git(&["show", &format!("{tree}:abandoned.txt")], Kind::Read), "unfinished");
+            assert_eq!(
+                git(&["show", &format!("{tree}:abandoned.txt")], Kind::Read),
+                "unfinished"
+            );
         }
-        assert_eq!(fs::read_to_string(f.dir.path().join("gate-runs")).unwrap(), "checked\n");
-        assert!(store.active_plans::<(Launch, Progress)>().unwrap().is_empty());
-        assert_eq!(cx.update(|cx| inbox::Messages::get(cx).inbox(&conductor).len()), 1);
+        assert_eq!(
+            fs::read_to_string(f.dir.path().join("gate-runs")).unwrap(),
+            "checked\n"
+        );
+        assert!(
+            store
+                .active_plans::<(Launch, Progress)>()
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            cx.update(|cx| inbox::Messages::get(cx).inbox(&conductor).len()),
+            1
+        );
     }
 
     #[test]

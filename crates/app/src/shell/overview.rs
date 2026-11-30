@@ -192,56 +192,56 @@ pub(super) fn render(
         && working.is_empty()
         && working_chats.is_none()
         && done_chats.is_none())
-        .then(|| {
-            ui::card(div(), cx)
-                .id("overview.empty")
-                .test_support()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(space::LG)
-                .px(space::XL)
-                .py(space::LG)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(space::XXS)
-                        .child(
-                            div()
-                                .text_size(text::BODY)
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.fg)
-                                .child("All quiet"),
-                        )
-                        .child(
-                            div()
-                                .text_size(text::SMALL)
-                                .text_color(t.muted)
-                                .child("Start a new mission or open Main checkouts from the rail."),
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .child(
-                            ui::quiet_button("overview.main", "Main checkouts", cx)
-                                .test_support()
-                                .h(segment::HEIGHT)
-                                .on_click(|_, w, cx| {
-                                    sessions::select(detached_core::sessions::MAIN, w, cx)
-                                }),
-                        )
-                        .child(
-                            ui::primary_button("overview.newMission", "New mission", cx)
-                                .test_support()
-                                .h(segment::HEIGHT)
-                                .on_click(|_, w, cx| actions::dispatch(w, cx, "mission.new")),
-                        ),
-                )
-        });
+    .then(|| {
+        ui::card(div(), cx)
+            .id("overview.empty")
+            .test_support()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(space::LG)
+            .px(space::XL)
+            .py(space::LG)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::XXS)
+                    .child(
+                        div()
+                            .text_size(text::BODY)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.fg)
+                            .child("All quiet"),
+                    )
+                    .child(
+                        div()
+                            .text_size(text::SMALL)
+                            .text_color(t.muted)
+                            .child("Start a new mission or open Main checkouts from the rail."),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(
+                        ui::quiet_button("overview.main", "Main checkouts", cx)
+                            .test_support()
+                            .h(segment::HEIGHT)
+                            .on_click(|_, w, cx| {
+                                sessions::select(detached_core::sessions::MAIN, w, cx)
+                            }),
+                    )
+                    .child(
+                        ui::primary_button("overview.newMission", "New mission", cx)
+                            .test_support()
+                            .h(segment::HEIGHT)
+                            .on_click(|_, w, cx| actions::dispatch(w, cx, "mission.new")),
+                    ),
+            )
+    });
 
     let switch_chord = keymap::chord_for("session.switch", cx);
     let everywhere_chord = keymap::chord_for("search.everywhere", cx);

@@ -1,4 +1,4 @@
-//! Markdown on the kit's TextView: repo files with their images and links, MR text, mermaid.
+//! Markdown on the kit's TextView: files, MR and chat text, and Mermaid.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -230,6 +230,10 @@ impl Markdown {
             });
         } else if let Links::Agent { folder, rev } = &self.links {
             open_agent_link(&url, folder, rev.clone(), cx).detach();
+        } else if let Links::Loose { path } = &self.links {
+            if let Some(file) = loose_path(&url, path) {
+                super::open_paths(cx, vec![file]);
+            }
         } else if let Links::Repo { repo, rev, path } = &self.links
             && !url.is_empty()
             && !has_scheme(&url)
@@ -268,7 +272,7 @@ impl Markdown {
 impl Render for Markdown {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.feed(cx);
-        let file = matches!(self.links, Links::Repo { .. });
+        let file = matches!(self.links, Links::Repo { .. } | Links::Loose { .. });
         let this = cx.weak_entity();
         let click = this.clone();
         let measure = this.clone();
@@ -741,6 +745,9 @@ fn image_url(links: &Links, url: &str) -> Option<String> {
         Links::Agent { .. } => None,
         Links::Repo { path, .. } if !has_scheme(url) => repo_path(url, path),
         Links::Repo { .. } => secure(url).then(|| url.into()),
+        Links::Loose { path } => {
+            (secure(url) || loose_image_path(url, path).is_some()).then(|| url.into())
+        }
         Links::Forge {
             project_url,
             gitlab,
@@ -758,10 +765,15 @@ fn fetch(core: &AppState, links: &Links, from: &str) -> Option<Arc<Image>> {
     if from.to_ascii_lowercase().starts_with("data:") {
         return data_image(from);
     }
-    let Links::Repo { repo, rev, .. } = links else {
-        return None;
+    let data = match links {
+        Links::Repo { repo, rev, .. } => api::read_image(core, repo, rev.as_deref(), from),
+        Links::Loose { path } => {
+            let relative = loose_image_path(from, path)?;
+            api::read_image(core, path.parent()?.to_str()?, None, &relative)
+        }
+        _ => return None,
     };
-    data_image(&api::read_image(core, repo, rev.as_deref(), from).ok()??)
+    data_image(&data.ok()??)
 }
 
 /// Web images load a few at a time on threads of their own, so a slow host cannot hold core's
@@ -815,7 +827,7 @@ fn get(agent: &ureq::Agent, url: &str) -> Option<Arc<Image>> {
 }
 
 /// A base64 or percent-encoded data URL's image.
-pub(super) fn data_image(url: &str) -> Option<Arc<Image>> {
+pub(crate) fn data_image(url: &str) -> Option<Arc<Image>> {
     let (head, data) = url.get(5..)?.split_once(',')?;
     let bytes = match head.strip_suffix(";base64") {
         Some(_) => base64::engine::general_purpose::STANDARD
@@ -1110,6 +1122,20 @@ fn repo_path(url: &str, from: &str) -> Option<String> {
     let path = joined.path().strip_prefix('/')?;
     let path = percent_decode_str(path).decode_utf8().ok()?;
     (!network_path(path.as_bytes())).then(|| path.into_owned())
+}
+
+fn loose_path(url: &str, from: &Path) -> Option<PathBuf> {
+    if url.is_empty() || has_scheme(url) || network_path(url.as_bytes()) {
+        return None;
+    }
+    let joined = Url::from_file_path(from).ok()?.join(url).ok()?;
+    let path = joined.to_file_path().ok()?;
+    (!joined.has_host() && !network_path(path.as_os_str().as_encoded_bytes())).then_some(path)
+}
+
+fn loose_image_path(url: &str, from: &Path) -> Option<String> {
+    let path = loose_path(url, from)?;
+    Some(slashed(path.strip_prefix(from.parent()?).ok()?.to_str()?))
 }
 
 /// GitLab uploads under the project, other root-relative URLs under the base URL, relative ones
@@ -1564,6 +1590,29 @@ mod tests {
         });
         cx.foreground_executor().block_test(job);
         cx.read(|cx| assert_eq!(Workspace::get(cx).shown(), Some(&preview)));
+    }
+
+    #[test]
+    fn loose_markdown_resolves_links_and_keeps_inline_images_in_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("docs");
+        let path = folder.join("guide.md");
+        assert_eq!(
+            loose_path("img/a%20b.svg", &path),
+            Some(folder.join("img/a b.svg"))
+        );
+        assert_eq!(
+            loose_path("../other.md", &path),
+            Some(dir.path().join("other.md"))
+        );
+        let links = Links::Loose { path };
+        assert_eq!(
+            image_url(&links, "img/a%20b.svg").as_deref(),
+            Some("img/a%20b.svg")
+        );
+        assert_eq!(image_url(&links, "../a.svg"), None);
+        assert_eq!(image_url(&links, "//example.com/a.svg"), None);
+        assert_eq!(image_url(&links, "file:///a.svg"), None);
     }
 
     #[test]

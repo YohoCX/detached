@@ -477,9 +477,9 @@ impl Live {
                                     Ok(())
                                 }
                                 Event::Update(_, Update::Refused(why)) => Err(why.clone()),
-                                _ => Err(format!(
-                                    "The agent did not set {category} to {canonical}."
-                                )),
+                                _ => {
+                                    Err(format!("The agent did not set {category} to {canonical}."))
+                                }
                             };
                             if matches!(event, Event::Config(..)) {
                                 demux.got(event);

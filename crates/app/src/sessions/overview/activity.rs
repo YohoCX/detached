@@ -9,9 +9,8 @@ use detached_core::types::{
 };
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, EntityId, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    div,
+    AnyElement, App, Context, Entity, EntityId, FontWeight, IntoElement, ParentElement, Role,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
 };
 use kernel::council::{self, fixes, live};
 use kernel::doc::Doc;
@@ -411,16 +410,20 @@ impl MonitoredRepo {
             if !relevant(round) {
                 continue;
             }
-            for thread in track.gating().filter(|t| t.fate == Fate::Open && track.complete) {
-                let point = track
-                    .rounds
-                    .iter()
-                    .zip(&thread.marks)
-                    .rev()
-                    .find_map(|(round, mark)| {
-                        let id = mark.as_ref()?.finding()?;
-                        relevant(round).then_some((round, id))
-                    });
+            for thread in track
+                .gating()
+                .filter(|t| t.fate == Fate::Open && track.complete)
+            {
+                let point =
+                    track
+                        .rounds
+                        .iter()
+                        .zip(&thread.marks)
+                        .rev()
+                        .find_map(|(round, mark)| {
+                            let id = mark.as_ref()?.finding()?;
+                            relevant(round).then_some((round, id))
+                        });
                 let Some((round, id)) = point else { continue };
                 if fixes::find(cx, [&repo.path, task, round, id])
                     .is_some_and(|f| f.read(cx).phase.active())

@@ -540,7 +540,10 @@ mod tests {
             "docs/decisions/2026-01-03-invalid.md",
             "---\ncovers: ../outside\n---\n# Invalid\nDiscard the immutable snapshot.\n",
         );
-        write("docs/KEYMAP.md", "# Keys\nDiscard the immutable snapshot.\n");
+        write(
+            "docs/KEYMAP.md",
+            "# Keys\nDiscard the immutable snapshot.\n",
+        );
 
         let docs = Docs::read(&r);
         let hits = docs.find("IMMUTABLE SNAPSHOTS");

@@ -87,7 +87,9 @@ mod tests {
         assert_eq!(get().unwrap(), format!("Edited instructions.\n\n{SCOPE}"));
 
         let local = [(Default::default(), b"Local instructions.".to_vec())].into();
-        store.write(&sb.state, Kind::Playbooks, name, &local).unwrap();
+        store
+            .write(&sb.state, Kind::Playbooks, name, &local)
+            .unwrap();
         assert_eq!(get().unwrap(), format!("Local instructions.\n\n{SCOPE}"));
     }
 }

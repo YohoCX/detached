@@ -194,8 +194,21 @@ pub fn source(env: &Env, repo: &Path) -> Result<Option<Source>> {
     if head.trim().is_empty() {
         return Ok(None);
     }
-    let fmt = "--format=%(push:remotename)%00%(push)%00%(upstream:remotename)%00%(upstream)";
-    let line = out(env, repo, &["for-each-ref", fmt, head.trim()], Kind::Read)?;
+    source_ref(env, repo, head.trim())
+}
+
+pub(super) fn source_ref(env: &Env, repo: &Path, reference: &str) -> Result<Option<Source>> {
+    let fmt = concat!(
+        "--format=%(refname)%00%(push:remotename)%00%(push)",
+        "%00%(upstream:remotename)%00%(upstream)"
+    );
+    let lines = out(env, repo, &["for-each-ref", fmt, reference], Kind::Read)?;
+    let Some(line) = lines.lines().find_map(|line| {
+        let (name, source) = line.split_once('\0')?;
+        (name == reference).then_some(source)
+    }) else {
+        return Ok(None);
+    };
     let f: Vec<&str> = line.trim_end().split('\0').collect();
     let pick = |remote: &str, tracking: &str| {
         let branch = tracking.strip_prefix(&format!("refs/remotes/{remote}/"))?;

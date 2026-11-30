@@ -321,9 +321,7 @@ impl WorkingChanges {
                 .bg(t.card)
         })
         .when(!tile, |d| d.w_full())
-        .when(selected, |d| {
-            d.bg(t.active_bg).shadow(vec![ui::marker(cx)])
-        })
+        .when(selected, |d| d.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
         .when(!selected, |d| {
             d.hover(|s| s.bg(if tile { t.card_hover } else { t.hover }))
         })
@@ -494,12 +492,7 @@ impl WorkingChanges {
                             .child(full),
                     ),
             )
-            .child(
-                ui::card_inset(div(), cx)
-                    .min_w_0()
-                    .p(space::MD)
-                    .child(body),
-            )
+            .child(ui::card_inset(div(), cx).min_w_0().p(space::MD).child(body))
     }
     fn body(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
@@ -578,11 +571,15 @@ impl WorkingChanges {
                 .items_center()
                 .gap(space::SM)
                 .child(
-                    chip("room.changes.repo.all".into(), format!("All repos · {total}"), all_on)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.repo_filter = None;
-                            this.sync(None, cx);
-                        })),
+                    chip(
+                        "room.changes.repo.all".into(),
+                        format!("All repos · {total}"),
+                        all_on,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.repo_filter = None;
+                        this.sync(None, cx);
+                    })),
                 )
                 .children(groups.iter().enumerate().map(|(i, (repo, _, _, files))| {
                     let on = self.repo_filter.as_deref() == Some(repo.path.as_str());
@@ -633,13 +630,21 @@ impl WorkingChanges {
                 let work = Workspace::get(cx);
                 let filter = this.repo_filter.as_deref();
                 let mut all: Vec<(DiffDoc, String, util::Status)> = Vec::new();
-                for repo in work.session_repos().iter().filter(|r| filter.is_none_or(|f| f == r.path)) {
+                for repo in work
+                    .session_repos()
+                    .iter()
+                    .filter(|r| filter.is_none_or(|f| f == r.path))
+                {
                     let Some(st) = Repo::get(cx, &repo.path).and_then(Repo::status) else {
                         continue;
                     };
                     let mut seen = HashSet::new();
                     for c in st.changes.iter().filter(|c| seen.insert(&c.path)) {
-                        all.push((diff_doc(&repo.path, c), repo.name.clone(), util::status_of(c)));
+                        all.push((
+                            diff_doc(&repo.path, c),
+                            repo.name.clone(),
+                            util::status_of(c),
+                        ));
                     }
                 }
                 if all.is_empty() {
@@ -655,23 +660,26 @@ impl WorkingChanges {
                         let docs: Vec<DiffDoc> = all.iter().map(|(d, ..)| d.clone()).collect();
                         let items: Vec<_> = all
                             .into_iter()
-                            .map(|(doc, repo_name, st)| crate::shell::popups::QuickLookItem::Diff {
-                                doc,
-                                repo_name,
-                                status: Some(st),
-                            })
+                            .map(
+                                |(doc, repo_name, st)| crate::shell::popups::QuickLookItem::Diff {
+                                    doc,
+                                    repo_name,
+                                    status: Some(st),
+                                },
+                            )
                             .collect();
                         let weak = cx.weak_entity();
-                        let on_select = std::rc::Rc::new(move |next: usize, _: &mut Window, cx: &mut App| {
-                            if let Some(doc) = docs.get(next).cloned() {
-                                weak.update(cx, |this, cx| {
-                                    this.select(Some(doc), cx);
-                                    this.load_preview(cx);
-                                    cx.notify();
-                                })
-                                .ok();
-                            }
-                        });
+                        let on_select =
+                            std::rc::Rc::new(move |next: usize, _: &mut Window, cx: &mut App| {
+                                if let Some(doc) = docs.get(next).cloned() {
+                                    weak.update(cx, |this, cx| {
+                                        this.select(Some(doc), cx);
+                                        this.load_preview(cx);
+                                        cx.notify();
+                                    })
+                                    .ok();
+                                }
+                            });
                         crate::shell::popups::open_quick_look(items, idx, Some(on_select), w, cx);
                         cx.stop_propagation();
                     }

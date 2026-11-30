@@ -123,7 +123,14 @@ impl WorkingChanges {
                     note,
                     changes: changes.clone(),
                 });
-                (Annotation { side, line, view: view.into() }, source)
+                (
+                    Annotation {
+                        side,
+                        line,
+                        view: view.into(),
+                    },
+                    source,
+                )
             })
             .collect();
         diff.update(cx, |diff, cx| diff.set_review_annotations(notes, cx));
@@ -155,7 +162,9 @@ impl WorkingChanges {
                 }),
             Destination::New => chat::fresh_session_chat(cx),
         };
-        let Some((repo, n, chat)) = target else { return };
+        let Some((repo, n, chat)) = target else {
+            return;
+        };
         if chat.read(cx).owned_by(workspace, &self.session)
             && chat.update(cx, |chat, cx| chat.send(prompt, cx))
         {

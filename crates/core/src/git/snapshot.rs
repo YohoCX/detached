@@ -93,15 +93,32 @@ pub(crate) fn back_up_dirty(env: &Env, repo: &Path, head: &str, prefix: &str) ->
     let tree = index.run(env, repo, &["write-tree"])?;
     let backup = format!("{prefix}{}/", crate::backend::random());
     for (name, oid) in [("index", staged.trim()), ("tree", tree.trim())] {
-        out(env, repo, &["update-ref", &format!("{backup}{name}"), oid], Kind::Write)?;
+        out(
+            env,
+            repo,
+            &["update-ref", &format!("{backup}{name}"), oid],
+            Kind::Write,
+        )?;
     }
     // A two-tree merge checks for untracked paths that would be overwritten.
     index.run(
         env,
         repo,
-        &["read-tree", "--no-recurse-submodules", "-m", "-u", tree.trim(), arg(head)?],
+        &[
+            "read-tree",
+            "--no-recurse-submodules",
+            "-m",
+            "-u",
+            tree.trim(),
+            arg(head)?,
+        ],
     )?;
-    out(env, repo, &["read-tree", "--reset", arg(head)?], Kind::Write)?;
+    out(
+        env,
+        repo,
+        &["read-tree", "--reset", arg(head)?],
+        Kind::Write,
+    )?;
     Ok(backup)
 }
 
@@ -262,12 +279,26 @@ mod tests {
         fs::write(repo.join("new.txt"), "untracked\n").unwrap();
         fs::write(repo.join("ignored.log"), "keep here\n").unwrap();
         let backup = locked(&sb.state, &repo, || {
-            back_up_dirty(&sb.state.env(), &repo, &head, "refs/detached/loop/dispatch/")
+            back_up_dirty(
+                &sb.state.env(),
+                &repo,
+                &head,
+                "refs/detached/loop/dispatch/",
+            )
         })
         .unwrap();
-        assert_eq!(sb.git(&repo, &["show", &format!("{backup}index:a.txt")]), "staged");
-        assert_eq!(sb.git(&repo, &["show", &format!("{backup}tree:a.txt")]), "working");
-        assert_eq!(sb.git(&repo, &["show", &format!("{backup}tree:new.txt")]), "untracked");
+        assert_eq!(
+            sb.git(&repo, &["show", &format!("{backup}index:a.txt")]),
+            "staged"
+        );
+        assert_eq!(
+            sb.git(&repo, &["show", &format!("{backup}tree:a.txt")]),
+            "working"
+        );
+        assert_eq!(
+            sb.git(&repo, &["show", &format!("{backup}tree:new.txt")]),
+            "untracked"
+        );
         assert_eq!(sb.git(&repo, &["rev-parse", "HEAD"]), head);
         assert_eq!(sb.git(&repo, &["status", "--porcelain"]), "");
         assert_eq!(read(&repo, "a.txt").as_deref(), Some("a\n"));

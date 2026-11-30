@@ -35,9 +35,10 @@ The Needs you sheet and HUD, Overview, the session switcher, and the macOS Dock 
 3. A docs reload contributes each path whose covered files have newer commits. A Council reload
    contributes tracked fixes with a passing re-check that are awaiting disposition.
 4. The shell Overview, Cmd+J ask sheet, Cmd+K switcher, HUD and Dock badge read the global queue.
-   The session room filters it by workspace and session. The sheet can answer permissions and
-   questions in place, merge or dismiss a ready fix, update or ignore a stale doc, or open an entry
-   in its own workspace and session.
+   The switcher puts waiting entries above recent tabs and avoids repeating those chats in its
+   empty-query list. The session room filters by workspace and session. The sheet can answer
+   permissions and questions in place, merge or dismiss a ready fix, update or ignore a stale doc,
+   or open an entry in its own workspace and session.
 5. The sheet keeps its selected entry by key when the queue changes. It reads the whole input and
    Always scope from that ask's feed item. Fix and stale-doc actions read the current checkout
    details for the selected entry.

@@ -81,9 +81,11 @@ impl Metrics {
         }
         self.duration_ms = self.duration_ms.saturating_add(turn.duration_ms);
         for share in &turn.limit_share {
-            if let Some(total) = self.limit_share.iter_mut().find(|s| {
-                s.window == share.window && s.resets_at_ms == share.resets_at_ms
-            }) {
+            if let Some(total) = self
+                .limit_share
+                .iter_mut()
+                .find(|s| s.window == share.window && s.resets_at_ms == share.resets_at_ms)
+            {
                 total.percent += share.percent;
             } else {
                 self.limit_share.push(share.clone());
@@ -226,13 +228,13 @@ impl Store {
                 continue;
             }
             let id = entry.file_name().to_string_lossy().into_owned();
-            let record = self.plan_path(&id, "active.json").and_then(|path| {
-                match fs::read(path) {
+            let record = self
+                .plan_path(&id, "active.json")
+                .and_then(|path| match fs::read(path) {
                     Ok(bytes) => Ok(Some((id, serde_json::from_slice(&bytes)?))),
                     Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
                     Err(e) => Err(e.into()),
-                }
-            });
+                });
             active.extend(record.transpose());
         }
         Ok(active)
@@ -260,7 +262,9 @@ impl Store {
             let details = record
                 .step
                 .filter(|s| s.plan == id && s.index == index)
-                .ok_or_else(|| Error::Other(format!("Invalid record for plan {id} step {index}.")))?;
+                .ok_or_else(|| {
+                    Error::Other(format!("Invalid record for plan {id} step {index}."))
+                })?;
             usage.add_turn(&record.metrics);
             let item = details.item.trim().lines().next().unwrap_or_default();
             let attempts = details.attempts;
@@ -279,7 +283,10 @@ impl Store {
                     .as_deref()
                     .and_then(|text| text.lines().next())
                     .unwrap_or("Awaiting verification");
-                let _ = writeln!(progress, "Step {index} (attempt {attempts}) — {item}\n{reason}");
+                let _ = writeln!(
+                    progress,
+                    "Step {index} (attempt {attempts}) — {item}\n{reason}"
+                );
                 break;
             }
         }
@@ -488,7 +495,9 @@ mod tests {
         assert!(!failed.contains(&"1".repeat(40)));
         assert!(!failed.contains("Full output"));
         assert_eq!(
-            store.write_plan_state("another-plan", &plan, &start).unwrap(),
+            store
+                .write_plan_state("another-plan", &plan, &start)
+                .unwrap(),
             initial.replacen("Plan plan", "Plan another-plan", 1)
         );
 
@@ -508,7 +517,10 @@ mod tests {
         assert!(passed.contains("5h — 2.50%"));
         assert!(!passed.contains("The check failed"));
         fs::remove_file(&path).unwrap();
-        assert_eq!(main.write_plan_state("plan", &plan, &start).unwrap(), passed);
+        assert_eq!(
+            main.write_plan_state("plan", &plan, &start).unwrap(),
+            passed
+        );
         assert!(store.write_plan_state("../escape", &plan, &start).is_err());
         store.save_plan("plan", &plan).unwrap();
         let active = main.active_plans::<Plan>().unwrap().pop().unwrap().unwrap();

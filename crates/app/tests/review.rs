@@ -63,7 +63,7 @@ fn review_shows_each_repo_and_requires_a_second_key_to_merge_two(cx: &mut TestAp
     app.simulate_resize(size(px(1400.), px(900.)));
     app.click("rail.review");
     wait_until(app, |app| app.find("review.merge").is_some());
-    for i in 0..2 {
+    for i in 0..2usize {
         for (id, text) in [
             ("review.base", "origin/HEAD"),
             ("review.commit", "↑1"),
@@ -82,7 +82,7 @@ fn review_shows_each_repo_and_requires_a_second_key_to_merge_two(cx: &mut TestAp
     }
     app.press("enter");
     wait_until(app, |app| {
-        (0..2).all(|i| {
+        (0..2usize).all(|i| {
             app.find(("review.result", i))
                 .is_some_and(|e| e.label() == Some("Already merged"))
         })
@@ -143,7 +143,7 @@ fn explicit_publish_pushes_ahead_members_and_reuses_their_merge_requests(cx: &mu
     }
     app.click("review.confirm");
     wait_until(app, |app| {
-        (0..3)
+        (0..3usize)
             .filter(|&i| app.find(("review.mr", i)).is_some())
             .count()
             == 2

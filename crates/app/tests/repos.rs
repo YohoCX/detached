@@ -135,7 +135,8 @@ fn a_refused_watch_is_visible_in_the_window(cx: &mut TestAppContext) {
     cx.update(|_, cx| kernel::invalidate::watch(cx));
     wait_until(cx, |cx| {
         let id = cx.activity(|a, _| {
-            a.notices.iter()
+            a.notices
+                .iter()
                 .find(|n| n.title == "File watching is incomplete")
                 .map(|n| n.id as usize)
         });
@@ -1330,6 +1331,30 @@ fn an_applied_git_path_shows_its_env_and_settings_load_what_they_can_with_it_bro
     cx.click("settings.nav.repository");
     assert_eq!(label(cx, ("settings.excluded", 0usize)), lib);
     assert!(said(cx).unwrap().error, "the repo's accounts need git");
+}
+
+#[gpui_kit::test]
+fn git_settings_turn_auto_fetch_off(cx: &mut TestAppContext) {
+    let app = &mut open_app(cx);
+    app.update(|_, cx| settings::open(cx, "git"));
+    let field = "settings.autoFetchSeconds";
+    wait_until(app, |app| {
+        app.find(field).is_some_and(|e| e.value() == Some("300"))
+    });
+    app.click(field);
+    app.press("secondary-a");
+    app.input("0");
+    app.click("settings.applyAutoFetch");
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            detached_core::git::pull::auto_fetch_seconds(kernel::settings::Settings::get(cx)) == 0
+        })
+    });
+    app.click("settings.close");
+    app.update(|_, cx| settings::open(cx, "git"));
+    wait_until(app, |app| {
+        app.find(field).is_some_and(|e| e.value() == Some("0"))
+    });
 }
 
 #[gpui_kit::test]

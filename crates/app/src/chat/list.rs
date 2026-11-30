@@ -231,7 +231,7 @@ fn new_chat_menu(cx: &App) -> DrawnMenu {
         return menu.item_if(false, "No repository selected", |_, _| {});
     }
     let repos = Workspace::get(cx).repos();
-    places
+    let menu = places
         .into_iter()
         .enumerate()
         .fold(menu, |menu, (i, path)| {
@@ -247,7 +247,17 @@ fn new_chat_menu(cx: &App) -> DrawnMenu {
             let name = label(&path, cx);
             menu.item(name, move |_, cx| super::new_chat(path.clone(), cx))
                 .hint(hint)
+        });
+    if let Some(path) = Workspace::get(cx).session_current()
+        && super::worktree_repo(path, cx).is_some()
+    {
+        let path = path.to_owned();
+        menu.item("In a new worktree…", move |w, cx| {
+            super::new_worktree_chat(path.clone(), w, cx)
         })
+    } else {
+        menu
+    }
 }
 
 fn tick(n: &mut usize) -> usize {
@@ -358,9 +368,11 @@ impl ChatList {
         let key = (cwd.to_string(), p.id);
         let room = detached_core::sessions::chat_owner(kernel::core(cx), cwd)
             .and_then(|(ws, id)| detached_core::sessions::chat_root(kernel::core(cx), ws, id));
-        if let Some((_, p)) = self.past.iter().find(|(k, _)| {
-            *k == key || k.1 == p.id && room.as_deref() == Some(Path::new(&k.0))
-        }) {
+        if let Some((_, p)) = self
+            .past
+            .iter()
+            .find(|(k, _)| *k == key || k.1 == p.id && room.as_deref() == Some(Path::new(&k.0)))
+        {
             p.resource().update(cx, |r, cx| r.edit(f, cx));
         }
     }
@@ -981,7 +993,18 @@ impl ChatList {
         ground: Hsla,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let provider = self.conversation(&key, cx).map(|(.., p)| p);
+        let conversation = self.conversation(&key, cx);
+        let provider = conversation.as_ref().map(|(.., p)| *p);
+        let cleanup = conversation.as_ref().and_then(|(cwd, ..)| {
+            let w = Workspace::get(cx);
+            w.sessions()
+                .iter()
+                .find(|s| s.id == w.session_id())?
+                .members
+                .iter()
+                .find(|m| &m.path == cwd && m.has_provider() && m.state.usable())
+                .map(|m| m.repo.clone())
+        });
         let ask = match provider.filter(|p| p.delete == DeletePolicy::KeepExternal) {
             Some(p) => format!("Delete here? {} keeps its copy", p.name),
             None => "Delete for good?".into(),
@@ -1013,6 +1036,15 @@ impl ChatList {
                 small(ui::danger_button((yes, ix), "Delete", cx))
                     .on_click(cx.listener(move |l, _, window, cx| l.delete(&key, window, cx))),
             );
+        let buttons = buttons.children(cleanup.map(|repo| {
+            small(ui::button(("chats.cleanup", ix), "Worktree cleanup…", cx)).on_click(cx.listener(
+                move |l, _, _, cx| {
+                    l.deleting = None;
+                    crate::sessions::provision::remove_member(repo.clone(), cx);
+                    cx.notify();
+                },
+            ))
+        }));
         let row = div()
             .id((row, ix))
             .test_support()

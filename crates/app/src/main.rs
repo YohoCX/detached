@@ -186,6 +186,10 @@ fn claim_or_handoff(data: &Path, headless: bool, paths: &[PathBuf]) -> Option<co
             }
             None
         }
+        // A Detached from before 0.8.0 owns the socket and refuses `Show` as a CLI ask.
+        Err(e) if e.to_string() == core_owner::REFUSED => fail(detached_core::error::Error::Other(
+            "An older Detached is running on this data directory; quit it and start again.".into(),
+        )),
         Err(show_err) => match core_owner::bind(&socket) {
             // The previous owner exited between bind and connect.
             Ok(bound) => Some(bound),
