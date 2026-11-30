@@ -93,6 +93,41 @@ fn an_unknown_frame_and_an_unsupported_request_leave_the_session_running() {
 }
 
 #[test]
+fn a_result_without_an_assistant_message_reports_the_init_model_and_failed_turn_usage() {
+    let run = boot();
+    std::fs::write(
+        run.sb.dir.path().join("claude-config/fake.json"),
+        r#"{"actual_model":"claude-opus-routed"}"#,
+    )
+    .unwrap();
+    let mut spec = chat(&run);
+    spec.model = Some("opus".into());
+    let s = open(&run, &spec).unwrap();
+    let (_, events) = turn(&s, "fail before an answer");
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::Update(Update::TurnUsage { tokens: Some((100, 10)), .. })
+    )));
+    assert!(matches!(events.last(), Some(Event::Ended(Err(_), config))
+        if config.model.as_deref() == Some("claude-opus-routed")));
+}
+
+#[test]
+fn a_rate_limit_reset_is_attached_to_its_failed_turn_only() {
+    let run = boot();
+    let s = open(&run, &chat(&run)).unwrap();
+    let (_, events) = turn(&s, "limited-until 1800000000");
+    assert!(matches!(events.last(), Some(Event::Ended(Err(f), _))
+        if f.cause == Some(Cause::RateLimited { resets: 1_800_000_000_000 })));
+    let (_, events) = turn(&s, "fail again");
+    assert!(matches!(events.last(), Some(Event::Ended(Err(f), _)) if f.cause.is_none()));
+    assert_eq!(
+        rejected_reset(&json!({"status": "allowed_warning", "resetsAt": 1800000000})),
+        None
+    );
+}
+
+#[test]
 fn a_refused_effort_switch_keeps_the_effort_the_turn_used() {
     let run = boot();
     std::fs::write(
@@ -144,6 +179,86 @@ fn a_model_the_cli_does_not_offer_is_refused() {
     };
     assert!(config.iter().any(|c| c.id == "model" && c.value == "haiku"));
     assert_eq!(turn(&s, "model").0, "haiku default");
+}
+
+#[test]
+fn a_mode_ack_reports_the_cli_s_refusal() {
+    let run = boot();
+    std::fs::write(
+        run.sb.dir.path().join("claude-config/fake.json"),
+        r#"{"refuse_mode":"default"}"#,
+    )
+    .unwrap();
+    let mut spec = chat(&run);
+    spec.mode = "auto".into();
+    let s = open(&run, &spec).unwrap();
+    let (ack, result) = mpsc::channel();
+    s.0.set_with_ack(
+        Setting::Mode("ask".into()),
+        Some(Box::new(move |r| _ = ack.send(r))),
+    )
+    .unwrap();
+    assert_eq!(
+        result.recv_timeout(WAIT).unwrap().unwrap_err(),
+        "unsupported_request: set_permission_mode"
+    );
+    assert_eq!(turn(&s, "model").0, "default auto");
+}
+
+#[test]
+fn a_mode_claude_does_not_offer_is_refused() {
+    let run = boot();
+    for bad in ["nonsense", "dontAsk", "", "full", "bypassPermissions"] {
+        let mut spec = chat(&run);
+        spec.mode = bad.into();
+        let e = open(&run, &spec).err().unwrap().to_string();
+        assert!(e.contains("no mode") && e.contains(bad), "{bad:?}: {e}");
+        assert!(flags(&spec, "s1", false, Default::default()).is_err());
+    }
+    for full in ["full", "bypassPermissions"] {
+        let mut untrusted = Spec::new(&CLAUDE, &run.repo, Kind::Untrusted);
+        untrusted.mode = full.into();
+        assert!(flags(&untrusted, "s1", false, Default::default()).is_err());
+
+        let mut trusted_chat = chat(&run);
+        (trusted_chat.trusted, trusted_chat.mode) = (true, full.into());
+        let a = flags(&trusted_chat, "s1", false, Default::default()).unwrap();
+        assert_eq!(after(&a, "--permission-mode"), Some("bypassPermissions"));
+
+        let mut verifier = Spec::new(&CLAUDE, &run.repo, Kind::Verifier);
+        verifier.mode = full.into();
+        let a = flags(&verifier, "s1", false, Default::default()).unwrap();
+        assert_eq!(after(&a, "--permission-mode"), Some("bypassPermissions"));
+    }
+
+    let s = open(&run, &chat(&run)).unwrap();
+    let Ok(Event::Opened(opened)) = s.1.recv() else {
+        panic!("not opened");
+    };
+    let modes = opened.config.iter().find(|c| c.id == "mode").unwrap();
+    assert_eq!(modes.values, ["auto", "edits", "plan", "ask"]);
+
+    for bad in ["nonsense", "dontAsk", "", "full", "bypassPermissions"] {
+        let e = s.0.set(Setting::Mode(bad.into())).unwrap_err().to_string();
+        assert!(e.contains("no mode") && e.contains(bad), "{bad:?}: {e}");
+    }
+    assert_eq!(turn(&s, "model").0, "default default");
+
+    s.0.set(Setting::Mode("edits".into())).unwrap();
+    let (_, events) = until(&s.1, |_, e| matches!(e, Event::Update(Update::Config(_))));
+    let Some(Event::Update(Update::Config(config))) = events.last() else {
+        unreachable!()
+    };
+    assert!(config.iter().any(|c| c.id == "mode" && c.value == "edits"));
+    assert_eq!(turn(&s, "model").0, "default acceptEdits");
+
+    s.0.set(Setting::Mode("default".into())).unwrap();
+    let (_, events) = until(&s.1, |_, e| matches!(e, Event::Update(Update::Config(_))));
+    let Some(Event::Update(Update::Config(config))) = events.last() else {
+        unreachable!()
+    };
+    assert!(config.iter().any(|c| c.id == "mode" && c.value == "ask"));
+    assert_eq!(turn(&s, "model").0, "default default");
 }
 
 #[test]
@@ -454,7 +569,7 @@ fn a_wsl_place_runs_wsl_exe_before_the_leash_and_names_the_env_through_wslenv() 
     let (program, args) = command(
         &spec,
         "claude".into(),
-        flags(&spec, "s1", false, Default::default()),
+        flags(&spec, "s1", false, Default::default()).unwrap(),
     );
     assert_eq!(program, PathBuf::from("wsl.exe"));
     let front = [
@@ -596,7 +711,7 @@ fn a_sandbox_and_a_run_s_mcp_file_go_into_one_settings_flag_and_the_read_rules()
         tmp: Some(run.sb.path("tmp/p1")),
     });
     let off = ["x".to_string()].into();
-    let a = flags(&spec, "s1", false, off);
+    let a = flags(&spec, "s1", false, off).unwrap();
     assert_eq!(a.iter().filter(|f| *f == "--settings").count(), 1);
     let settings: Value = serde_json::from_str(after(&a, "--settings").unwrap()).unwrap();
     let sb = &settings["sandbox"];
@@ -623,7 +738,7 @@ fn a_sandbox_and_a_run_s_mcp_file_go_into_one_settings_flag_and_the_read_rules()
 
     let mut verifier = Spec::new(&CLAUDE, &run.repo, Kind::Verifier);
     verifier.mode = "bypassPermissions".into();
-    let a = flags(&verifier, "s2", false, Default::default());
+    let a = flags(&verifier, "s2", false, Default::default()).unwrap();
     assert_eq!(after(&a, "--tools"), Some("Read,Grep,Glob,Bash"));
     assert_eq!(after(&a, "--setting-sources"), Some("user"));
     assert!(a.contains(&"--strict-mcp-config".into()) && !a.contains(&"--settings".into()));
@@ -631,7 +746,7 @@ fn a_sandbox_and_a_run_s_mcp_file_go_into_one_settings_flag_and_the_read_rules()
         deny_write: vec![run.sb.path("common")],
         ..b::Sandbox::default()
     });
-    let a = flags(&verifier, "s2", false, Default::default());
+    let a = flags(&verifier, "s2", false, Default::default()).unwrap();
     let settings: Value = serde_json::from_str(after(&a, "--settings").unwrap()).unwrap();
     assert!(
         settings["sandbox"]["network"].is_null(),
@@ -647,7 +762,7 @@ fn a_sandbox_and_a_run_s_mcp_file_go_into_one_settings_flag_and_the_read_rules()
 
     let mut finder = chat(&run);
     finder.trusted = true;
-    let a = flags(&finder, "s3", false, Default::default());
+    let a = flags(&finder, "s3", false, Default::default()).unwrap();
     assert!(a.contains(&"--strict-mcp-config".into()) && after(&a, "--mcp-config").is_none());
     assert_eq!(after(&a, "--setting-sources"), Some("user,project,local"));
     let vars = env(&run.sb.state, &finder);
@@ -671,14 +786,22 @@ fn the_probe_passes_only_when_its_write_is_denied_and_reaches_its_responder_what
         env.vars.retain(|(n, _)| n != k);
         env.vars.push((k.into(), v.into()));
     }
-    let fake = |sandbox: &str| {
+    let fake = |sandbox: &str, refresh: bool| {
         let config = run.sb.path("claude-config/fake.json");
         std::fs::write(config, json!({"sandbox": sandbox}).to_string()).unwrap();
-        backend().probe(&run.sb.state, None).unwrap()
+        if refresh {
+            backend().reprobe(&run.sb.state, None).unwrap()
+        } else {
+            backend().probe(&run.sb.state, None).unwrap()
+        }
     };
-    assert_eq!(fake("works"), Probe::Passed);
-    assert!(matches!(fake("off"), Probe::Failed(e) if e.contains("wrote")));
-    assert!(matches!(fake("unavailable"), Probe::Failed(_)));
+    assert_eq!(fake("works", false), Probe::Passed);
+    if crate::os::boot_id().is_some() {
+        assert_eq!(fake("off", false), Probe::Passed);
+    }
+    assert!(matches!(fake("off", true), Probe::Failed(e) if e.contains("wrote")));
+    assert!(matches!(fake("unavailable", false), Probe::Failed(_)));
+    assert_eq!(fake("works", false), Probe::Passed);
 }
 
 #[test]
@@ -728,4 +851,30 @@ fn the_cli_gets_a_prompt_s_parts_as_content_blocks() {
     s.0.prompt(&prompt).unwrap();
     let (said, _) = until(&s.1, |_, e| matches!(e, Event::Ended(..)));
     assert_eq!(said, "text,image:image/png,text");
+}
+
+#[test]
+fn always_rule_names_what_it_allows_for_each_tool() {
+    let (key, always) = always_rule("Bash", &json!({"command": "echo a\nb", "timeout": 1000}));
+    assert_eq!(key, Some(json!(["Bash", "echo a\nb"]).to_string()));
+    assert_eq!(always.as_deref(), Some("this exact command in this session"));
+
+    let (key, always) = always_rule("Bash", &json!({"timeout": 1000}));
+    assert_eq!(key, Some(r#"["Bash",{"timeout":1000}]"#.into()));
+    assert_eq!(
+        always.as_deref(),
+        Some("this exact Run call with the same input in this session")
+    );
+
+    let (key, always) = always_rule("Write", &json!({"b": 2, "a": 1}));
+    assert_eq!(key, Some(r#"["Write",{"a":1,"b":2}]"#.into()));
+    assert_eq!(
+        always.as_deref(),
+        Some("this exact Write call with the same input in this session")
+    );
+
+    assert_eq!(
+        always_rule("AskUserQuestion", &json!({"questions": []})),
+        (None, None)
+    );
 }

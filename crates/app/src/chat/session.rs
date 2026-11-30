@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use detached_core::adapters::{CLAUDE, Provider};
 use detached_core::backend::{Kind, Model, Part, Prompt, Setting, SlashCommand, Spec, StopReason};
 use detached_core::chat_settings::{Choices, Preset};
+use detached_core::error::{Error, Result};
 use detached_core::trust::{self, Project};
 use detached_core::types::RepoInfo;
 use gpui_kit::{App, Context, Entity, Subscription, Task};
@@ -14,6 +15,7 @@ use kernel::blocking;
 use kernel::session::{Answer, End, Item, Session, State as Run};
 use kernel::settings::Settings;
 use kernel::ui_state;
+use kernel::waiting::Waiting;
 use kernel::workspace::Workspace;
 use serde::Deserialize;
 use serde_json::Value;
@@ -391,21 +393,37 @@ impl Chat {
         cx.notify();
     }
 
-    pub fn answer(&self, at: (usize, usize), answer: Answer, cx: &mut Context<Self>) {
-        if let Some(s) = self.sessions.get(at.0) {
-            s.update(cx, |s, cx| s.answer(at.1, answer, cx));
-        }
+    pub fn answer(&self, id: &str, answer: Answer, cx: &mut Context<Self>) -> Result<()> {
+        let Some(s) = self.ask_session(id, cx) else {
+            return Err(Error::Other("The ask is no longer waiting.".into()));
+        };
+        s.update(cx, |s, cx| s.answer(id, answer, cx))
     }
 
     pub fn answer_questions(
         &self,
-        at: (usize, usize),
+        id: &str,
         answers: BTreeMap<String, String>,
         cx: &mut Context<Self>,
-    ) {
-        if let Some(s) = self.sessions.get(at.0) {
-            s.update(cx, |s, cx| s.answer_questions(at.1, answers, cx));
-        }
+    ) -> Result<()> {
+        let Some(s) = self.ask_session(id, cx) else {
+            return Err(Error::Other("The ask is no longer waiting.".into()));
+        };
+        s.update(cx, |s, cx| s.answer_questions(id, answers, cx))
+    }
+
+    fn ask_session(&self, id: &str, cx: &App) -> Option<Entity<Session>> {
+        self.sessions
+            .iter()
+            .rev()
+            .find(|s| {
+                s.read(cx)
+                    .items
+                    .iter()
+                    .rev()
+                    .any(|i| matches!(i, Item::Ask { id: ask_id, .. } if ask_id == id))
+            })
+            .cloned()
     }
 
     /// Runs `f` on the session at `at.0` with item `at.1`: going back to before a turn.
@@ -572,21 +590,13 @@ impl Chat {
 
     /// Where the chat stands, for its icon in the lists.
     pub fn state(&self, cx: &App) -> State {
-        let Some(s) = self.current().map(|s| s.read(cx)) else {
+        let Some(s) = self.current() else {
             return State::Idle;
         };
-        let waiting = |i: &Item| {
-            matches!(
-                i,
-                Item::Ask {
-                    answer: Answer::Waiting,
-                    ..
-                }
-            )
-        };
-        if s.items.iter().any(waiting) {
+        if Waiting::get(cx).has_ask(s.entity_id()) {
             return State::Waiting;
         }
+        let s = s.read(cx);
         // A background task can wake the agent again, so the chat is not done while one runs.
         if s.busy() || !s.tasks.is_empty() {
             return State::Working;
@@ -645,14 +655,9 @@ impl Chat {
         })
     }
 
-    /// Ends its sessions for good, out of any group: the chat is going away, or shows another
-    /// conversation.
+    /// Ends the live sessions when the chat closes or changes conversations.
     pub fn end(&mut self, cx: &mut Context<Self>) {
         for s in self.sessions.drain(..) {
-            if let Some(id) = s.read(cx).id.clone() {
-                kernel::inbox::join(cx, &id, None);
-                kernel::inbox::set_wake(cx, &id, false);
-            }
             s.update(cx, |s, cx| s.end(cx));
         }
         self._watch.clear();

@@ -97,7 +97,9 @@ fn adding_a_folder_lists_nested_repos_worktrees_under_their_repo_and_branch_stat
     let headers: Vec<_> = rows_now.iter().filter(|r| r.path.is_none()).collect();
     let headers: Vec<_> = headers.iter().map(|r| &r.label).collect();
     assert_eq!(headers, ["ws", "group"]);
-    // Windows: the worktree's link is unchecked (docs/TECHDEBT.md).
+    assert_eq!(row(cx, &api).label, "api");
+    assert_eq!(row(cx, &web).label, "web");
+    // Git for Windows may spell the worktree's linked path differently.
     if cfg!(unix) {
         let names: Vec<_> = rows_now
             .iter()
@@ -121,6 +123,24 @@ fn adding_a_folder_lists_nested_repos_worktrees_under_their_repo_and_branch_stat
     let ws = rows(cx).into_iter().find(|r| r.path.is_none()).unwrap();
     cx.click(ws.id);
     assert_eq!(paths(cx), [solo]);
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_refused_watch_is_visible_in_the_window(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        repo(sb, "app");
+    });
+    std::fs::remove_dir_all(cx.sb.repo("app").join(".git/refs")).unwrap();
+    cx.update(|_, cx| kernel::invalidate::watch(cx));
+    wait_until(cx, |cx| {
+        let id = cx.activity(|a, _| {
+            a.notices.iter()
+                .find(|n| n.title == "File watching is incomplete")
+                .map(|n| n.id as usize)
+        });
+        id.is_some_and(|id| cx.find(("notice", id)).is_some_and(|n| n.visible()))
+    });
 }
 
 #[gpui_kit::test]

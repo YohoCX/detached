@@ -67,7 +67,7 @@ fn cli_start_reports_an_occupied_connection_differently_from_a_startup_error(
     drop(server);
 
     let dir = path.parent().unwrap();
-    std::fs::remove_dir(dir).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
     std::fs::write(dir, "blocks creation of the CLI socket directory").unwrap();
     let unavailable = start(app);
     assert!(
@@ -139,6 +139,31 @@ fn version_runs_without_a_socket() {
     let version = String::from_utf8(out.stdout).unwrap();
     assert_eq!(
         version.trim(),
+        format!("detached-cli {}", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_appimage_cli_link_runs_the_bundled_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("Detached.AppImage");
+    let link = dir.path().join("detached-cli");
+    std::fs::write(&image, "").unwrap();
+    std::os::unix::fs::symlink(&image, &link).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_detached"))
+        .arg("--version")
+        .env("APPIMAGE", &image)
+        .env("ARGV0", &link)
+        .env("DETACHED_CONFIG_DIR", image.join("config"))
+        .env("DETACHED_DATA_DIR", image.join("data"))
+        .env("DETACHED_CACHE_DIR", image.join("cache"))
+        .env_remove(SOCKET_VAR)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap().trim(),
         format!("detached-cli {}", env!("CARGO_PKG_VERSION"))
     );
 }
@@ -253,6 +278,18 @@ fn env_run_twice_at_once_asks_once(cx: &mut TestAppContext) {
     let greeted = |p| std::fs::read_to_string(p).is_ok_and(|s| s.trim() == "got-hello");
     wait_until(&mut app, |_| said.iter().all(greeted));
     assert!(!app.has_pending_prompt());
+}
+
+#[gpui_kit::test]
+fn show_is_answered_outside_a_tab_without_opening_a_second_window(cx: &mut TestAppContext) {
+    let (mut app, _) = open(cx);
+    let data = app.update(|_, cx| kernel::core(cx).data_dir.clone());
+    let run = std::thread::spawn(move || {
+        detached_core::owner::show(&data, detached_core::owner::DisplayEnv::default())
+    });
+    wait_until(&mut app, |_| run.is_finished());
+    run.join().unwrap().unwrap();
+    assert_eq!(app.update(|_, cx| cx.windows().len()), 1);
 }
 
 #[gpui_kit::test]

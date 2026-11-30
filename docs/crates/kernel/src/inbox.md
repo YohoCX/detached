@@ -6,44 +6,49 @@ covers:
 # kernel::inbox
 
 ## Purpose
-Messages between agent sessions (PLAN-AGENT-HOST §9): each session's `Inbox`, the owner's groups,
-wake with its cap, a group's Stop, and `watch`. A message is data the receiver reads through
-`detached_read`'s `inbox`; the wake prompt, `WAKE`, carries none of it. The host's tools call
-`send` and `watch` (`crates/kernel/src/session.rs`, `host_tools`); the chat's group menu calls
-`join` and `set_wake`, its Stop calls `stop`.
+Messages between agent sessions (PLAN-AGENT-HOST §9), including worker reports and watch results.
+Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixed prompt `WAKE`.
 
 ## Public API
-- `Messages` — the global entity: `inboxes` by session id, `groups`, `wake` (ids with wake on);
-  `Messages::get(cx)`, `group(id)`, `inbox(id)`, `fresh_name()`.
-- `Message { id, from, text, reply_to, read }` — `from` is a session id or `DETACHED`.
+- `Messages` holds a disk-backed snapshot in `saved`. Read it with `Messages::get(cx)`,
+  `group(id)`, `inbox(id)` and `fresh_name()`.
+- `Message { id, from, text, reply_to, read, report }` identifies its sender by conversation ID or `DETACHED`.
 - `join(cx, id, Some(name) | None)` — into a group, made if new, or out; an empty group goes.
+- `new_group(cx, id)` creates a group with the first available name and puts `id` in it.
 - `set_wake(cx, id, on)`.
-- `send(cx, from, &SendAct)` — refused unless `to` is another member of `from`'s group.
+- `send(cx, from, &SendAct) -> Task<Result<String>>` saves a message for another member of the sender's group.
+- `report(cx, from, to, text) -> Task<Result<()>>` saves a worker's final report for its conductor in the same group.
+  The host calls this with the worker and conductor it assigned. Repeating the same report is idempotent.
 - `watch(cx, watcher, &WatchAct) -> Result<String>` — one message once a running process is ready
   (or exits or fails first), or once a pipeline ends.
 - `stop(cx, &session)` — cancels the running turns of the session's group and holds its wakes.
 - `WAKE`, `CAP` (5), `HELD` (the note of a wake refused), `DETACHED`.
 
 ## Flow
-1. `deliver` appends to the receiver's inbox and, with its wake on, calls `Session::wake` on its
-   open session.
+1. `deliver` queues an inbox append. The writer saves to `messages.json` in the data directory before
+   publishing the updated inbox, posting a report notice, or waking the receiver. A failed save leaves
+   the live state intact. The read tool also saves read status before returning the messages.
 2. `Session::wake`: busy or starting, it sets `wake_due` and is woken when its turn ends; idle,
-   `spend` counts the turn against the group's cap (a lone session counts alone), the backend's
-   mode switch sets `ASKING` before every wake prompt, and the turn runs with `WAKE` and an
-   `Item::Woken`.
-3. In woken turns the session's always-rules are not consulted, a frame naming another mode
-   cancels the turn, and `Session::set` holds every setting. Once idle with no wake due, `unwake`
-   sets the owner's mode back and applies what was held.
-4. A user's prompt in any member (`user_turn`) clears the group's count; `stop` sets it to `CAP`.
+   `spend` counts ordinary wakes against the group's cap (a lone session counts alone). Reports
+   skip the count and take priority when wake requests arrive during a turn. The backend must
+   acknowledge asking mode before the session records `Item::Woken` and sends `WAKE`.
+3. While a wake is pending or running, the session suspends always-rules and holds settings.
+   A refusal aborts the wake. If the acknowledgement is missing after 10 seconds, the session
+   closes and returns queued prompts. A later mode change away from asking cancels the woken
+   turn. Once idle with no wake due, `unwake` restores the owner's mode and applies held settings.
+4. `stop` holds all wakes, including report wakes. A user's prompt in any group member releases the
+   hold and clears the count.
 5. `watch` observes the `Proc` entity, or holds an `Interest` in `forge::pipelines(repo)`, reloads
    it every 10 s and reads only loads made after the watch: the first fresh list fixes the lowest
    id that counts (its newest if that runs, else the next). The first answer delivers once and
    drops the watch.
 
 ## Gotchas
-- Inboxes, groups and wake are kept by conversation id and live for the run, not across restarts;
-  `Chat::end` takes its sessions out of their group and turns wake off.
-- On ACP the mode switch fails today, so no ACP session is woken.
+- Inboxes, groups and wake preferences follow conversation IDs across tab closes and app restarts.
+  Deleting a conversation clears its own inbox and membership. Wake counts and watches live in memory.
+- Report wakes honor the recipient's wake setting. A conversation that resumes with wake enabled
+  can pick up an unread report received while its agent was closed.
+- Waking requires the provider to support an in-session switch to asking mode.
 
 ## Tests
 - `crates/kernel/src/inbox/tests.rs` on `fake_claude` (`fake-wake:`, `reply`, `bash`): a message is
@@ -51,5 +56,10 @@ wake with its cap, a group's Stop, and `watch`. A message is data the receiver r
   woken turn held until a user turn; always-rules suspended; `auto` asked in and back after; a
   frame in another mode stops the turn; two sessions finish one change and one Stop ends both; a
   process's readiness and a pipeline's end each give one message.
-- `crates/app/tests/chat.rs` `chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_on`.
+- The same tests cover a reload, a report save failure and retry, a report waking at the cap, and a
+  resumed receiver waking for an unread report.
+- Codex and Antigravity tests cover confirmed wakes in asking mode and previous mode restoration.
+  The Codex test also covers a missing acknowledgement and the returned queued prompt.
+- `crates/app/tests/chat.rs` checks the message menu after reopening a chat and the inbox after a
+  delayed wake acknowledgement.
 - Run: `cargo test -p detached-kernel inbox::`.

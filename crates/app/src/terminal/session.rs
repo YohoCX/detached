@@ -93,7 +93,11 @@ pub struct Started {
 
 /// The shell in `cwd`, a thread reading its output into the emulator, one writing its input and
 /// one waiting for its exit. `socket` is the owner socket's, for `detached-cli`.
-pub fn start(cwd: PathBuf, socket: Option<PathBuf>) -> io::Result<Started> {
+pub fn start(
+    cwd: PathBuf,
+    socket: Option<PathBuf>,
+    graphical: Option<gpui_kit::GraphicalEnvironment>,
+) -> io::Result<Started> {
     let grid = Grid { cols: 80, rows: 24 };
     let mut cmd = if cfg!(windows) {
         CommandBuilder::new("powershell")
@@ -103,6 +107,9 @@ pub fn start(cwd: PathBuf, socket: Option<PathBuf>) -> io::Result<Started> {
     cmd.cwd(&cwd);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
+    if let Some(env) = graphical {
+        apply_graphical(&mut cmd, &env);
+    }
     if let Some(socket) = socket {
         cmd.env(detached_core::owner::SOCKET_VAR, socket);
     }
@@ -160,6 +167,23 @@ pub fn start(cwd: PathBuf, socket: Option<PathBuf>) -> io::Result<Started> {
         rx,
     })
 }
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+fn apply_graphical(cmd: &mut CommandBuilder, env: &gpui_kit::GraphicalEnvironment) {
+    for (name, value) in [
+        ("WAYLAND_DISPLAY", &env.wayland_display),
+        ("DISPLAY", &env.x11_display),
+        ("XDG_RUNTIME_DIR", &env.xdg_runtime_dir),
+    ] {
+        match value {
+            Some(v) => cmd.env(name, v),
+            None => cmd.env_remove(name),
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+fn apply_graphical(_: &mut CommandBuilder, _: &gpui_kit::GraphicalEnvironment) {}
 
 fn thread(name: &str, f: impl FnOnce() + Send + 'static) -> io::Result<()> {
     std::thread::Builder::new()

@@ -13,6 +13,32 @@ use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::os;
 
+/// The launcher's graphical session, sent with `Ask::Show`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayEnv {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wayland_display: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x11_display: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xdg_runtime_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activation_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<u32>,
+}
+
+impl DisplayEnv {
+    /// Display variables applied to child processes on Linux and FreeBSD.
+    pub fn vars(&self) -> [(&'static str, Option<&str>); 3] {
+        [
+            ("WAYLAND_DISPLAY", self.wayland_display.as_deref()),
+            ("DISPLAY", self.x11_display.as_deref()),
+            ("XDG_RUNTIME_DIR", self.xdg_runtime_dir.as_deref()),
+        ]
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Ask {
@@ -22,6 +48,8 @@ pub enum Ask {
     Env(String),
     /// Files for the running app to open; answered to any local process, not only a terminal tab.
     Open(Vec<PathBuf>),
+    /// Show or activate the window on the launcher's display; answered to any local process.
+    Show(DisplayEnv),
 }
 
 /// Answers an ask; the tab is its id from `Tabs::add`, None for an `Open` from outside a tab.
@@ -62,43 +90,106 @@ pub fn socket(data: &Path) -> PathBuf {
     }
 }
 
+/// A bound owner socket; ownership of the data dir is held until dropped or passed to `serve`.
+pub struct Bound {
+    path: PathBuf,
+    listener: Option<sys::Listener>,
+    #[cfg(unix)]
+    lock: Option<std::fs::File>,
+}
+
+impl Bound {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn serve(mut self, tabs: Arc<Tabs>, handle: Handler) -> Result<Server> {
+        let mut listener = self.listener.take().expect("bound listener");
+        #[cfg(unix)]
+        let lock = self.lock.take();
+        let path = std::mem::take(&mut self.path);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (handle, stopped) = (Arc::new(handle), stop.clone());
+        let spawned = std::thread::Builder::new()
+            .name("owner socket".into())
+            .spawn(move || {
+                loop {
+                    let accepted = listener.accept();
+                    if stopped.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    match accepted {
+                        Ok((conn, pid)) => {
+                            let tab = pid.and_then(|p| tabs.of(p));
+                            let handle = handle.clone();
+                            let _ = std::thread::Builder::new()
+                                .spawn(move || answer(conn, tab, &handle));
+                        }
+                        Err(e) => {
+                            eprintln!("owner socket: {e}");
+                            // Out of descriptors lasts a while: no busy loop meanwhile.
+                            std::thread::sleep(std::time::Duration::from_millis(100));
+                        }
+                    }
+                }
+            });
+        if let Err(e) = spawned {
+            #[cfg(unix)]
+            let _ = std::fs::remove_file(&path);
+            return Err(e.into());
+        }
+        Ok(Server {
+            path,
+            stop,
+            #[cfg(unix)]
+            _lock: lock,
+        })
+    }
+}
+
+impl Drop for Bound {
+    fn drop(&mut self) {
+        if self.listener.take().is_some() {
+            #[cfg(unix)]
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
 /// Listens until dropped.
 pub struct Server {
     path: PathBuf,
     stop: Arc<AtomicBool>,
+    #[cfg(unix)]
+    _lock: Option<std::fs::File>,
+}
+
+/// Claims ownership of the socket at `path` atomically, before starting the accept loop.
+pub fn bind(path: &Path) -> Result<Bound> {
+    #[cfg(unix)]
+    let (listener, lock) = sys::listen(path)?;
+    #[cfg(windows)]
+    let listener = sys::listen(path)?;
+    Ok(Bound {
+        path: path.into(),
+        listener: Some(listener),
+        #[cfg(unix)]
+        lock: Some(lock),
+    })
 }
 
 pub fn serve(path: &Path, tabs: Arc<Tabs>, handle: Handler) -> Result<Server> {
-    let mut listener = sys::listen(path)?;
-    let stop = Arc::new(AtomicBool::new(false));
-    let (handle, stopped) = (Arc::new(handle), stop.clone());
-    std::thread::Builder::new()
-        .name("owner socket".into())
-        .spawn(move || {
-            loop {
-                let accepted = listener.accept();
-                if stopped.load(Ordering::SeqCst) {
-                    return;
-                }
-                match accepted {
-                    Ok((conn, pid)) => {
-                        let tab = pid.and_then(|p| tabs.of(p));
-                        let handle = handle.clone();
-                        let _ =
-                            std::thread::Builder::new().spawn(move || answer(conn, tab, &handle));
-                    }
-                    Err(e) => {
-                        eprintln!("owner socket: {e}");
-                        // Out of descriptors lasts a while: no busy loop meanwhile.
-                        std::thread::sleep(std::time::Duration::from_millis(100));
-                    }
-                }
-            }
-        })?;
-    Ok(Server {
-        path: path.into(),
-        stop,
-    })
+    bind(path)?.serve(tabs, handle)
+}
+
+/// Whether `err` means another process already owns the socket.
+pub fn is_in_use(err: &Error) -> bool {
+    match err {
+        Error::Io(e) if e.kind() == io::ErrorKind::AddrInUse => true,
+        #[cfg(windows)]
+        Error::Io(e) if e.kind() == io::ErrorKind::PermissionDenied => true,
+        _ => false,
+    }
 }
 
 impl Drop for Server {
@@ -116,7 +207,7 @@ fn answer(conn: sys::Conn, tab: Option<u64>, handle: &Handler) {
     let ask = reader.read_line(&mut line).map_err(Error::from);
     let ask = ask.and_then(|_| Ok(serde_json::from_str::<Ask>(&line)?));
     let reply = match (tab, ask) {
-        (Some(_), Ok(ask)) | (None, Ok(ask @ Ask::Open(_))) => {
+        (Some(_), Ok(ask)) | (None, Ok(ask @ (Ask::Open(_) | Ask::Show(_)))) => {
             handle(tab, ask).map_err(|e| e.to_string())
         }
         (None, _) => Err(REFUSED.to_string()),
@@ -144,15 +235,33 @@ pub fn open(data: &Path, paths: Vec<PathBuf>) -> Result<()> {
     ask(&socket(data), &Ask::Open(paths)).map(drop)
 }
 
+/// Has the app running on `data` show or activate its window on `env`.
+pub fn show(data: &Path, env: DisplayEnv) -> Result<()> {
+    ask(&socket(data), &Ask::Show(env)).map(drop)
+}
+
 /// Puts `detached-cli` from `exe_dir` on the PATH: a link in `~/.local/bin` on Unix, `exe_dir` in
 /// the user's Path on Windows. Says where, and whether the login PATH has it yet.
 pub fn install(exe_dir: &Path, env: &Env) -> Result<String> {
-    let cli = exe_dir.join(format!("detached-cli{}", std::env::consts::EXE_SUFFIX));
-    if !cli.is_file() {
+    let appimage = if cfg!(target_os = "linux") {
+        std::env::var_os("APPIMAGE").map(PathBuf::from)
+    } else {
+        None
+    };
+    install_target(exe_dir, env, appimage.as_deref())
+}
+
+fn install_target(exe_dir: &Path, env: &Env, appimage: Option<&Path>) -> Result<String> {
+    let sibling = exe_dir.join(format!("detached-cli{}", std::env::consts::EXE_SUFFIX));
+    if !sibling.is_file() {
         return Err(Error::Other(format!(
             "No {} beside Detached.",
-            cli.display()
+            sibling.display()
         )));
+    }
+    let cli = appimage.unwrap_or(&sibling);
+    if !cli.is_absolute() || !cli.is_file() {
+        return Err(Error::Other(format!("Cannot link {}.", cli.display())));
     }
     let home = env.vars.iter().find(|(k, _)| k == "HOME");
     let home = home.map(|(_, v)| PathBuf::from(v)).or_else(dirs::home_dir);
@@ -165,15 +274,17 @@ pub fn install(exe_dir: &Path, env: &Env) -> Result<String> {
     {
         std::fs::create_dir_all(&dir)?;
         let link = dir.join("detached-cli");
-        if std::fs::read_link(&link).ok().as_ref() != Some(&cli) {
-            if link.exists() {
+        let old = std::fs::read_link(&link).ok();
+        if old.as_deref() != Some(cli) {
+            let mounted = appimage.is_some() && old.as_deref() == Some(sibling.as_path());
+            if link.exists() && !mounted {
                 let e = format!("{} is there already; move it away first.", link.display());
                 return Err(Error::Other(e));
             }
             if link.symlink_metadata().is_ok() {
                 std::fs::remove_file(&link)?;
             }
-            std::os::unix::fs::symlink(&cli, &link)?;
+            std::os::unix::fs::symlink(cli, &link)?;
         }
     }
     #[cfg(windows)]
@@ -212,12 +323,29 @@ mod sys {
 
     pub struct Listener(UnixListener);
 
-    pub fn listen(path: &Path) -> io::Result<Listener> {
-        use std::fs::{DirBuilder, Permissions, set_permissions};
+    pub fn listen(path: &Path) -> io::Result<(Listener, std::fs::File)> {
+        use std::fs::{DirBuilder, OpenOptions, Permissions, TryLockError, set_permissions};
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         let dir = path.parent().unwrap_or(Path::new("."));
         DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
         set_permissions(dir, Permissions::from_mode(0o700))?;
+        let lock_path = path.with_extension("lock");
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)?;
+        set_permissions(&lock_path, Permissions::from_mode(0o600))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                let e = "the detached-cli socket is already in use";
+                return Err(io::Error::new(io::ErrorKind::AddrInUse, e));
+            }
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
+        // Catches an older process listening on the socket without the lock file.
         if connect(path).is_ok() {
             let e = "the detached-cli socket is already in use";
             return Err(io::Error::new(io::ErrorKind::AddrInUse, e));
@@ -225,7 +353,7 @@ mod sys {
         let _ = std::fs::remove_file(path);
         let listener = UnixListener::bind(path)?;
         set_permissions(path, Permissions::from_mode(0o600))?;
-        Ok(Listener(listener))
+        Ok((Listener(listener), lock))
     }
 
     pub fn connect(path: &Path) -> io::Result<Conn> {
@@ -545,33 +673,51 @@ mod tests {
             vars: vec![("HOME".into(), home.display().to_string())],
             ..Default::default()
         };
-        assert!(install(&exe, &env("/usr/bin".into())).is_err());
+        let install = |path| install_target(&exe, &env(path), None);
+        assert!(install("/usr/bin".into()).is_err());
         std::fs::create_dir(&exe).unwrap();
         std::fs::write(exe.join("detached-cli"), "").unwrap();
-        let said = install(&exe, &env("/usr/bin".into())).unwrap();
+        let said = install("/usr/bin".into()).unwrap();
         assert!(said.contains("Add that folder"), "{said}");
         let link = home.join(".local/bin/detached-cli");
         assert_eq!(std::fs::read_link(&link).unwrap(), exe.join("detached-cli"));
         let path = format!("/usr/bin:{}", home.join(".local/bin").display());
-        assert!(
-            install(&exe, &env(path.clone()))
-                .unwrap()
-                .contains("is on the PATH")
-        );
+        assert!(install(path.clone()).unwrap().contains("is on the PATH"));
         let theirs = dir.path().join("theirs");
         std::fs::write(&theirs, "").unwrap();
         std::fs::remove_file(&link).unwrap();
         std::os::unix::fs::symlink(&theirs, &link).unwrap();
-        let refused = install(&exe, &env(path.clone())).unwrap_err().to_string();
+        let refused = install(path.clone()).unwrap_err().to_string();
         assert!(refused.contains(&link.display().to_string()), "{refused}");
         assert_eq!(std::fs::read_link(&link).unwrap(), theirs);
         std::fs::remove_file(&theirs).unwrap();
-        install(&exe, &env(path.clone())).unwrap();
+        install(path.clone()).unwrap();
         assert_eq!(std::fs::read_link(&link).unwrap(), exe.join("detached-cli"));
         std::fs::remove_file(&link).unwrap();
         std::fs::write(&link, "a script").unwrap();
-        assert!(install(&exe, &env(path)).is_err());
+        assert!(install(path).is_err());
         assert_eq!(std::fs::read_to_string(&link).unwrap(), "a script");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn installing_from_an_appimage_replaces_the_mount_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let mount = dir.path().join("mount");
+        let image = dir.path().join("Detached.AppImage");
+        std::fs::create_dir(&mount).unwrap();
+        std::fs::write(mount.join("detached-cli"), "").unwrap();
+        std::fs::write(&image, "").unwrap();
+        let env = Env {
+            vars: vec![("HOME".into(), dir.path().display().to_string())],
+            ..Default::default()
+        };
+        install_target(&mount, &env, None).unwrap();
+        install_target(&mount, &env, Some(&image)).unwrap();
+        std::fs::remove_dir_all(mount).unwrap();
+        let link = dir.path().join(".local/bin/detached-cli");
+        assert_eq!(std::fs::read_link(&link).unwrap(), image);
+        assert!(link.is_file());
     }
 
     #[test]
@@ -616,5 +762,88 @@ mod tests {
         let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(path.parent().unwrap()), 0o700);
         assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&path.with_extension("lock")), 0o600);
+    }
+
+    #[test]
+    fn show_is_answered_outside_a_tab_and_carries_the_display_env() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = socket(dir.path());
+        let handle: Handler =
+            Box::new(|tab, ask| Ok(serde_json::json!({ "tab": tab, "ask": ask })));
+        let _server = serve(&path, Arc::default(), handle).unwrap();
+        let env = DisplayEnv {
+            wayland_display: Some("wayland-0".into()),
+            x11_display: Some(":0".into()),
+            xdg_runtime_dir: Some("/run/user/1000".into()),
+            activation_token: Some("tok-1".into()),
+            session_id: Some(2),
+        };
+        let reply = ask(&path, &Ask::Show(env.clone())).unwrap();
+        assert_eq!(reply["tab"], Value::Null);
+        let roundtrip: Ask = serde_json::from_value(reply["ask"].clone()).unwrap();
+        assert_eq!(roundtrip, Ask::Show(env.clone()));
+        assert!(show(dir.path(), env).is_ok());
+        assert_eq!(
+            serde_json::to_value(Ask::Show(DisplayEnv::default())).unwrap(),
+            serde_json::json!({ "show": {} })
+        );
+    }
+
+    #[test]
+    fn bind_takes_ownership_atomically_and_serves_waiting_clients() {
+        use std::sync::Barrier;
+        let dir = tempfile::tempdir().unwrap();
+        let path = socket(dir.path());
+        let n = 6;
+        let barrier = Arc::new(Barrier::new(n));
+        let threads: Vec<_> = (0..n)
+            .map(|_| {
+                let (b, p) = (barrier.clone(), path.clone());
+                std::thread::spawn(move || {
+                    b.wait();
+                    bind(&p)
+                })
+            })
+            .collect();
+        let (mut won, mut lost) = (vec![], vec![]);
+        for t in threads {
+            match t.join().unwrap() {
+                Ok(bound) => won.push(bound),
+                Err(e) => lost.push(e),
+            }
+        }
+        assert_eq!(won.len(), 1);
+        assert_eq!(lost.len(), n - 1);
+        assert!(lost.iter().all(is_in_use), "{lost:?}");
+
+        let bound = won.pop().unwrap();
+        assert!(bind(&path).err().is_some_and(|e| is_in_use(&e)));
+        let env = DisplayEnv {
+            wayland_display: Some("wayland-1".into()),
+            ..DisplayEnv::default()
+        };
+        let (data, sent) = (dir.path().to_path_buf(), env.clone());
+        let client = std::thread::spawn(move || show(&data, sent));
+        let seen = Arc::new(Mutex::new(None));
+        let capture = seen.clone();
+        let server = bound
+            .serve(
+                Arc::default(),
+                Box::new(move |_, ask| {
+                    *capture.lock().unwrap() = Some(ask);
+                    Ok(Value::Null)
+                }),
+            )
+            .unwrap();
+        client.join().unwrap().unwrap();
+        assert_eq!(seen.lock().unwrap().take(), Some(Ask::Show(env)));
+        drop(server);
+
+        let bound = bind(&path).unwrap();
+        drop(bound);
+        #[cfg(unix)]
+        assert!(!path.exists());
+        let _again = bind(&path).unwrap();
     }
 }

@@ -79,7 +79,11 @@ impl Terminals {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<Session>> {
-        let session = match session::start(cwd, crate::owner::socket(cx)) {
+        let session = match session::start(
+            cwd,
+            crate::owner::socket(cx),
+            cx.graphical_environment(),
+        ) {
             Ok(started) => cx.new(|cx| Session::new(started, cx)),
             Err(e) => {
                 let e = format!("Cannot start the shell: {e}");
@@ -308,7 +312,9 @@ fn intercept(cx: &mut App) {
                     ))
                 || (mac
                     && e.keystroke.modifiers.platform
-                    && (a.starts_with("pane.") || a.starts_with("tab.") || a == "session.switch"))
+                    && (a.starts_with("pane.")
+                        || a.starts_with("tab.")
+                        || matches!(a, "session.switch" | "waiting.show")))
         }) {
             return;
         }

@@ -47,7 +47,7 @@ pub(crate) fn open(repo: &str, task: &str, round: &str, finding: Option<&str>, c
     Workspace::global(cx).update(cx, |w, cx| w.show(doc, cx));
 }
 
-fn round_doc(repo: &str, task: &str, round: &str, finding: Option<&str>, cx: &mut App) -> Doc {
+pub(crate) fn round_doc(repo: &str, task: &str, round: &str, finding: Option<&str>, cx: &mut App) -> Doc {
     if let Some(finding) = finding {
         kernel::ui_state::set(&selection_key(repo, task, round), finding, cx);
         kernel::ui_state::set("council.mode", 2usize, cx);

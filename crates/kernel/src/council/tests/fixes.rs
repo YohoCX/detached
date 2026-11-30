@@ -108,6 +108,7 @@ fn a_fix_commits_on_its_own_branch_passes_its_recheck_and_stays_fix_ready_until_
     cx: &mut TestAppContext,
 ) {
     let f = boot(cx);
+    f.list(cx);
     trust(&f);
     mode(&f, "review", &["find", "verify"], &["f1"]);
     mode(&f, "gate", &["find", "verify", "gate"], &["f1"]);
@@ -179,6 +180,14 @@ fn a_fix_commits_on_its_own_branch_passes_its_recheck_and_stays_fix_ready_until_
     let k = tracked(&f);
     assert_eq!(k.threads[0].fate, Fate::FixReady);
     assert_eq!(k.gating().count(), 1, "fix ready gates the loop");
+    let indexed = |cx: &App| {
+        use crate::waiting::{Kind, Waiting};
+        Waiting::get(cx).entries().any(|entry| {
+            entry.repo == repo
+                && matches!(&entry.kind, Kind::Fix { finding, .. } if finding == "f1-1")
+        })
+    };
+    wait_for(cx, LONG, indexed);
     drop(fx);
 
     let done = cx.update(|cx| {
@@ -189,6 +198,7 @@ fn a_fix_commits_on_its_own_branch_passes_its_recheck_and_stays_fix_ready_until_
         )
     });
     wait(done, cx).unwrap();
+    wait_for(cx, LONG, |cx| !indexed(cx));
     assert!(!Path::new(&fixing.tree).exists());
     assert_eq!(
         git(&f, &["rev-parse", &fixing.branch]).trim(),

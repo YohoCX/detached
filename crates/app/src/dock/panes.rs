@@ -24,10 +24,17 @@ struct Panes {
     focus: HashMap<String, NodeId>,
     bounds: HashMap<NodeId, Bounds<Pixels>>,
     constraints_pending: bool,
+    asking: bool,
     history: HashMap<String, Vec<(Doc, NodeId)>>,
 }
 
 impl Global for Panes {}
+
+pub(super) fn reset_asking(cx: &mut App) {
+    if cx.try_global::<Panes>().is_some() {
+        cx.global_mut::<Panes>().asking = false;
+    }
+}
 
 fn tree(area: &DockArea) -> &PaneNode {
     area.layout(DockPlacement::Center)
@@ -1014,19 +1021,57 @@ pub(super) fn confirm_close(
         })
         .detach();
     };
-    confirm_unsaved(changed, stop, w, cx);
+    confirm_unsaved(changed, |_, w, cx| stop(w, cx), w, cx);
 }
 
-/// Asks to save or discard the changes of `tabs`, then runs `then`; Cancel or a failed save stops.
-pub(super) fn confirm_unsaved(
-    tabs: Vec<gpui_kit::Entity<DocTab>>,
+/// Asks before quitting while chats are live; calls `then` on Quit.
+pub(super) fn confirm_live_quit(
+    live: Vec<String>,
     then: impl FnOnce(&mut Window, &mut App) + 'static,
     w: &mut Window,
     cx: &mut App,
 ) {
-    if tabs.is_empty() {
+    if live.is_empty() {
         return then(w, cx);
     }
+    if cx.default_global::<Panes>().asking {
+        return;
+    }
+    cx.default_global::<Panes>().asking = true;
+    let prompt = w.prompt(
+        PromptLevel::Warning,
+        "Quit Detached and end live chats?",
+        Some(&live.join("\n")),
+        &["Quit", "Cancel"],
+        cx,
+    );
+    w.spawn(cx, async move |cx| {
+        let quit = matches!(prompt.await, Ok(0));
+        let _ = cx.update(|w, cx| {
+            cx.default_global::<Panes>().asking = false;
+            if quit {
+                then(w, cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// Asks to save or discard the changes of `tabs`, then runs `then(discarded)`;
+/// Cancel or a failed save stops.
+pub(super) fn confirm_unsaved(
+    tabs: Vec<gpui_kit::Entity<DocTab>>,
+    then: impl FnOnce(bool, &mut Window, &mut App) + 'static,
+    w: &mut Window,
+    cx: &mut App,
+) {
+    if tabs.is_empty() {
+        return then(false, w, cx);
+    }
+    if cx.default_global::<Panes>().asking {
+        return;
+    }
+    cx.default_global::<Panes>().asking = true;
     let names: Vec<_> = tabs
         .iter()
         .map(|t| t.read(cx).name(cx).to_string())
@@ -1045,18 +1090,26 @@ pub(super) fn confirm_unsaved(
                 saves.collect::<Vec<_>>()
             };
             let saves = cx.update(save).unwrap_or_default();
-            if futures::future::join_all(saves)
+            let ok = futures::future::join_all(saves)
                 .await
                 .into_iter()
-                .all(|ok| ok)
-            {
-                let _ = cx.update(then);
-            }
+                .all(|ok| ok);
+            let _ = cx.update(|w, cx| {
+                cx.default_global::<Panes>().asking = false;
+                if ok {
+                    then(false, w, cx);
+                }
+            });
         }
         Ok(1) => {
-            let _ = cx.update(then);
+            let _ = cx.update(|w, cx| {
+                cx.default_global::<Panes>().asking = false;
+                then(true, w, cx);
+            });
         }
-        _ => {}
+        _ => {
+            let _ = cx.update(|_, cx| cx.default_global::<Panes>().asking = false);
+        }
     })
     .detach();
 }

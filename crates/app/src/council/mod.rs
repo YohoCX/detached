@@ -8,6 +8,7 @@ mod task;
 pub mod timeline;
 
 pub(crate) use task::open as show_finding;
+pub(crate) use task::round_doc;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;

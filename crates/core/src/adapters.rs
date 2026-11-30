@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::env::consts::EXE_SUFFIX;
 use std::fs::{self, File};
-use std::io::{Read, Seek, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::Ordering;
@@ -781,18 +781,54 @@ fn cli_command(provider: &Provider, exe: &Path, env: &Env, args: &[&str]) -> Com
 }
 
 fn cli_probe(cmd: &mut Command, timeout: Duration) -> Result<Output> {
-    let child = cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
-    let pid = child.id();
+    let until = Instant::now() + timeout;
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(unix)]
+    let mut child = cmd.spawn()?;
+    #[cfg(windows)]
+    let (mut child, job) = crate::proc::job::Job::spawn(cmd)?;
+    let stdout = probe_pipe(child.stdout.take().unwrap());
+    let stderr = probe_pipe(child.stderr.take().unwrap());
+    let result = (|| -> Result<Output> {
+        let recv = |rx: mpsc::Receiver<io::Result<Vec<u8>>>| {
+            rx.recv_timeout(until.saturating_duration_since(Instant::now()))
+                .map_err(|e| Error::Other(e.to_string()))?
+                .map_err(Error::from)
+        };
+        let (stdout, stderr) = (recv(stdout)?, recv(stderr)?);
+        // Keep the group leader unreaped while a descendant might still hold a pipe.
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(Output {
+                    status,
+                    stdout,
+                    stderr,
+                });
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(Error::Other("CLI probe timed out".into()));
+            }
+            thread::sleep(left.min(Duration::from_millis(10)));
+        }
+    })();
+    if result.is_err() {
+        #[cfg(unix)]
+        crate::os::kill(child.id(), false);
+        #[cfg(windows)]
+        job.kill();
+        thread::spawn(move || _ = child.wait());
+    }
+    result
+}
+
+fn probe_pipe(mut pipe: impl Read + Send + 'static) -> mpsc::Receiver<io::Result<Vec<u8>>> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
-        let _ = tx.send(child.wait_with_output());
+        let mut bytes = Vec::new();
+        let _ = tx.send(pipe.read_to_end(&mut bytes).map(|_| bytes));
     });
-    Ok(rx.recv_timeout(timeout).map_err(|err| {
-        if err == mpsc::RecvTimeoutError::Timeout {
-            thread::spawn(move || crate::os::kill(pid, false));
-        }
-        Error::Other(err.to_string())
-    })??)
+    rx
 }
 
 fn parse_version(text: &str) -> Option<Version> {
@@ -878,6 +914,34 @@ mod tests {
 
     use super::testutil::{self, Fixture};
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_timed_out_probe_kills_a_descendant_holding_its_pipe() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("child");
+        let mut cmd = Command::new("sh");
+        crate::os::group(&mut cmd)
+            .args(["-c", "sleep 60 & echo $! > \"$1\"", "probe"])
+            .arg(&file);
+        assert!(cli_probe(&mut cmd, crate::testutil::scaled(Duration::from_secs(2))).is_err());
+        let pid = fs::read_to_string(file).unwrap();
+        let until = Instant::now() + crate::testutil::scaled(Duration::from_secs(10));
+        loop {
+            let out = Command::new("ps")
+                .args(["-o", "stat=", "-p", pid.trim()])
+                .output()
+                .unwrap();
+            let state = String::from_utf8_lossy(&out.stdout);
+            if state.trim().is_empty() || state.trim_start().starts_with('Z') {
+                break;
+            }
+            assert!(
+                Instant::now() < until,
+                "probe descendant is still running: {state}"
+            );
+        }
+    }
 
     fn v(s: &str) -> Version {
         Version::parse(s).unwrap()

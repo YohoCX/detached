@@ -75,6 +75,7 @@ pub const ACTIONS: &[Action] = &[
     a("panel.sessions", "Show or Hide Sessions", Group::View),
     a("panel.changes", "Session Changes", Group::View),
     a("session.switch", "Switch Session or Tab", Group::View),
+    a("waiting.show", "Needs you", Group::View),
     a("session.next", "Next Session", Group::View),
     a("session.prev", "Previous Session", Group::View),
     a("tabs.switcher", "Switch Tab", Group::View),

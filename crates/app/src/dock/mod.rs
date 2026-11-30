@@ -20,7 +20,7 @@ use gpui_kit::base::dock::{
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
     Global, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 
 use crate::actions::{self, Group, Registration};
@@ -75,8 +75,17 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     register_doc(cx, "tool", ToolDocs);
     let mut all = tabs::register(cx);
     all.extend(panes::register(cx));
+    cx.on_window_closed(|cx, _| {
+        save_current(cx);
+        if cx.windows().is_empty() {
+            panes::reset_asking(cx);
+            save_drafts(cx);
+        }
+    })
+    .detach();
     cx.on_app_quit(|cx| {
         save_current(cx);
+        save_drafts(cx);
         std::future::ready(())
     })
     .detach();
@@ -286,6 +295,7 @@ pub fn current_area(cx: &App) -> Option<Entity<DockArea>> {
 }
 
 pub(super) fn new_window(window: &mut Window, cx: &mut App) {
+    panes::reset_asking(cx);
     if cx.try_global::<Layouts>().is_some() {
         cx.remove_global::<Layouts>();
     }
@@ -582,29 +592,110 @@ fn unsaved_tabs(cx: &App) -> Vec<Entity<DocTab>> {
         .collect()
 }
 
+fn save_drafts(cx: &App) {
+    let tabs = unsaved_tabs(cx);
+    if tabs.is_empty() {
+        return;
+    }
+    let data_dir = &kernel::core(cx).data_dir;
+    for tab in tabs {
+        if let Some((path, draft)) = tab.read(cx).draft(cx) {
+            let _ = detached_core::drafts::save(data_dir, &path, &draft);
+        }
+    }
+}
+
+fn discard_tabs(tabs: &[Entity<DocTab>], cx: &mut App) -> Vec<Task<()>> {
+    tabs.iter()
+        .map(|t| t.update(cx, |t, cx| t.discard(cx)))
+        .collect()
+}
+
+fn confirm_and_discard(
+    tabs: Vec<Entity<DocTab>>,
+    then: impl FnOnce(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let discard = tabs.clone();
+    panes::confirm_unsaved(
+        tabs,
+        move |discarded, w, cx| {
+            if !discarded {
+                return then(w, cx);
+            }
+            let tasks = discard_tabs(&discard, cx);
+            w.spawn(cx, async move |cx| {
+                futures::future::join_all(tasks).await;
+                let _ = cx.update(then);
+            })
+            .detach();
+        },
+        window,
+        cx,
+    );
+}
+
 /// The window is closing: asks about unsaved tabs; false when it asked, and closes after the answer.
 pub fn confirm_window_close(window: &mut Window, cx: &mut App) -> bool {
     let tabs = unsaved_tabs(cx);
     let ask = !tabs.is_empty();
     if ask {
-        panes::confirm_unsaved(tabs, |w, _| w.remove_window(), window, cx);
+        confirm_and_discard(tabs, |w, _| w.remove_window(), window, cx);
     }
     !ask
 }
 
-/// Quits once unsaved tabs are saved or discarded.
+/// Quits once live chats are confirmed and unsaved tabs are saved or discarded.
 pub fn quit(cx: &mut App) {
     let tabs = unsaved_tabs(cx);
+    let live = crate::chat::live(cx);
     let window = cx.active_window().or_else(|| cx.windows().first().copied());
-    match window.filter(|_| !tabs.is_empty()) {
-        Some(window) => {
-            let ask = |w: &mut Window, cx: &mut App| {
-                panes::confirm_unsaved(tabs, |_, cx| cx.quit(), w, cx)
-            };
-            window.update(cx, |_, w, cx| ask(w, cx)).ok();
-        }
+    match window.filter(|_| !tabs.is_empty() || !live.is_empty()) {
+        Some(window) => cx.defer(move |cx| {
+            window
+                .update(cx, |_, w, cx| {
+                    panes::confirm_live_quit(
+                        live,
+                        move |w, cx| confirm_and_discard(tabs, |_, cx| cx.quit(), w, cx),
+                        w,
+                        cx,
+                    )
+                })
+                .ok();
+        }),
         None => cx.quit(),
     }
+}
+
+/// Asks about unsaved tabs before running `run`; quits once `run` resolves to true.
+pub fn confirm_restart(
+    run: impl FnOnce(&mut Window, &mut App) -> Task<bool> + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let tabs = unsaved_tabs(cx);
+    let discard = tabs.clone();
+    panes::confirm_unsaved(
+        tabs,
+        move |discarded, w, cx| {
+            let done = run(w, cx);
+            cx.spawn(async move |cx| {
+                if done.await {
+                    let tasks = if discarded {
+                        cx.update(|cx| discard_tabs(&discard, cx))
+                    } else {
+                        vec![]
+                    };
+                    futures::future::join_all(tasks).await;
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
+        },
+        window,
+        cx,
+    );
 }
 
 fn remove_doc(tab: Entity<DocTab>, window: &mut Window, cx: &mut App) {

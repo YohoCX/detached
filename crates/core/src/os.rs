@@ -44,6 +44,32 @@ pub fn now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
+pub(crate) fn boot_id() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    {
+        let id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+        let id = id.trim();
+        (!id.is_empty()).then(|| id.to_owned())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut boot: libc::timeval = unsafe { std::mem::zeroed() };
+        let mut len = size_of_val(&boot);
+        let status = unsafe {
+            libc::sysctlbyname(
+                c"kern.boottime".as_ptr(),
+                (&raw mut boot).cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        (status == 0 && boot.tv_sec != 0).then(|| format!("{}.{}", boot.tv_sec, boot.tv_usec))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    None
+}
+
 /// Unix time `t` in the local time zone.
 pub fn local(t: i64) -> libc::tm {
     // SAFETY: only writes into the zeroed `tm` we own.

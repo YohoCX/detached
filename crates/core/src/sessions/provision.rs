@@ -70,7 +70,7 @@ pub fn begin(
         created: crate::os::now(),
     };
     for request in requests {
-        let member = pending(core, ws, &set, request)?;
+        let member = pending(core, ws, &set, request, None)?;
         set.members.push(member);
     }
     let path = path(core, ws, &set.id)?;
@@ -97,7 +97,13 @@ pub fn discard_draft(core: &AppState, ws: &str, id: &str) -> Result<bool> {
     Ok(true)
 }
 
-fn pending(core: &AppState, ws: &str, set: &Workset, request: &Request) -> Result<Member> {
+fn pending(
+    core: &AppState,
+    ws: &str,
+    set: &Workset,
+    request: &Request,
+    saved_base: Option<ComparisonBase>,
+) -> Result<Member> {
     let repo = repository(core, ws, &request.repo)?;
     if set
         .members
@@ -111,6 +117,8 @@ fn pending(core: &AppState, ws: &str, set: &Workset, request: &Request) -> Resul
     let main = Path::new(&repo.path);
     worktree::check_branch(core, main, &request.branch)?;
     let path = worktree::root(&core.data_dir, main, Path::new(&repo.folder)).join(&request.branch);
+    let base =
+        saved_base.unwrap_or_else(|| comparison_base(core, main, request.base.as_deref()));
     Ok(Member {
         repo: repo.path,
         path: path.to_string_lossy().into_owned(),
@@ -120,6 +128,7 @@ fn pending(core: &AppState, ws: &str, set: &Workset, request: &Request) -> Resul
         stage: Stage::Pending,
         error: None,
         base: request.base.clone(),
+        comparison_base: Some(base),
         steps: vec![],
         registration: None,
         generation: None,
@@ -131,7 +140,7 @@ pub fn begin_add(core: &AppState, ws: &str, id: &str, request: &Request) -> Resu
     let path = path(core, ws, id)?;
     let mut set = load(&path)?;
     active(&set)?;
-    let member = pending(core, ws, &set, request)?;
+    let member = pending(core, ws, &set, request, None)?;
     set.members.push(member);
     save(&path, &set)?;
     Ok(set)
@@ -155,24 +164,7 @@ pub fn add_existing(core: &AppState, ws: &str, id: &str, worktree: &str) -> Resu
             "This repository is already in the session".into(),
         ));
     }
-    let registration = row
-        .registration
-        .ok_or_else(|| Error::Other("Missing worktree registration".into()))?;
-    let mut member = Member {
-        repo: row.repo,
-        path: row.path,
-        branch: row.branch,
-        base_sha: row.head,
-        state: MemberState::Ready,
-        stage: Stage::Ready,
-        error: None,
-        base: None,
-        steps: vec![],
-        registration: None,
-        generation: None,
-    };
-    member.bind(registration)?;
-    set.members.push(member);
+    set.members.push(row.into_member(core)?);
     save(&path, &set)?;
     Ok(set)
 }
@@ -234,6 +226,14 @@ pub fn provision(core: &AppState, job: Job<'_>, override_branch: Option<&str>) -
             "This worktree does not need provisioning".into(),
         ));
     }
+    let member = &mut set.members[i];
+    if member.comparison_base.is_none() {
+        member.comparison_base = Some(if member.base_sha.is_empty() {
+            comparison_base(core, Path::new(&member.repo), member.base.as_deref())
+        } else {
+            member.base_ref()
+        });
+    }
     if let Some(branch) = override_branch {
         if stage != Stage::Pending {
             return Err(Error::Other(
@@ -252,6 +252,7 @@ pub fn provision(core: &AppState, job: Job<'_>, override_branch: Option<&str>) -
                     base: old.base,
                     branch: branch.into(),
                 },
+                old.comparison_base,
             )?,
         );
         save(&path, &set)?;

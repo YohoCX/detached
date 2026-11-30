@@ -57,10 +57,16 @@ name = "drive"
 harness = false
 
 [build-dependencies]
+cc = "1"
 sha2 = "0.11"
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSDockTile", "NSResponder"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
 
 [dev-dependencies]
 detached-core = { workspace = true, features = ["testutil", "e2e"] }

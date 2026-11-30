@@ -2,12 +2,16 @@
 
 mod common;
 
+use std::path::PathBuf;
+
 use common::*;
 use detached_app::chat;
-use detached_app::{settings, terminal};
+use detached_app::{files, settings, terminal};
+use detached_core::os::canonical;
 use detached_core::update::testutil::{Server, keys};
 use detached_core::update::{Install, Release};
-use gpui_kit::{TestAppContext, VisualTestContext};
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext};
 use kernel::update::{State, Update};
 use semver::Version;
 use tempfile::TempDir;
@@ -256,4 +260,105 @@ fn restart_now_installs_the_package_and_a_failure_shows_on_the_page(cx: &mut Tes
     let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
     assert_eq!(left.len(), 1, "the app and no package or temp folder");
     assert!(app.is_dir());
+}
+
+fn editor_text(cx: &mut VisualTestContext) -> Option<String> {
+    let code = ElementId::from("viewer.code");
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        let all = w.find_all("input-state").into_iter();
+        let mut editors = all.filter(|e| e.path().contains(&code));
+        editors.next()?.value().map(Into::into)
+    })
+}
+
+fn edit_loose(cx: &mut TestApp, name: &str, text: &str) -> (PathBuf, SharedString) {
+    let file = cx.sb.path(name);
+    std::fs::write(&file, text).unwrap();
+    let path = file.clone();
+    cx.update(|_, cx| files::open_paths(cx, vec![path]));
+    settle(cx);
+    wait_until(cx, |cx| editor_text(cx).as_deref() == Some(text));
+    let tab = SharedString::from(format!("doc.loose.{}", canonical(&file).unwrap().display()));
+    cx.input("X");
+    wait_until(cx, |cx| {
+        cx.find(tab.clone())
+            .and_then(|t| t.label().map(|l| l.ends_with('•')))
+            == Some(true)
+    });
+    (file, tab)
+}
+
+#[gpui_kit::test]
+fn restart_now_asks_about_unsaved_edits_before_installing(cx: &mut TestAppContext) {
+    let cx = &mut open_app(cx);
+    let (file, tab) = edit_loose(cx, "notes.txt", "orig");
+    let dirty = |cx: &mut VisualTestContext| {
+        cx.find(tab.clone())
+            .and_then(|t| t.label().map(|l| l.ends_with('•')))
+            == Some(true)
+    };
+    let (key, sign) = keys();
+    let server = Server::start(&sign, "9.9.9", b"not a zip", &sign(b"not a zip"));
+    let dir = feed(cx, &server, &key);
+    let app = dir.path().join("Detached.app");
+    std::fs::create_dir(&app).unwrap();
+    set(cx, |u| u.install = Some(Install::Mac(app)));
+    page(cx);
+    cx.click("settings.update.check");
+    wait_until(cx, |cx| state(cx) == State::Offered);
+    cx.click("settings.update.download");
+    wait_until(cx, |cx| state(cx) == State::Ready);
+
+    cx.click("settings.update.restart");
+    assert!(cx.has_pending_prompt());
+    assert_eq!(state(cx), State::Ready);
+    cx.simulate_prompt_answer("Cancel");
+    settle(cx);
+    assert_eq!(state(cx), State::Ready);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "orig");
+
+    cx.click("settings.update.restart");
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Discard");
+    wait_until(cx, |cx| matches!(state(cx), State::Failed(_)));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "orig");
+    assert!(dirty(cx), "a failed install keeps unsaved edits");
+
+    cx.click("settings.update.download");
+    wait_until(cx, |cx| state(cx) == State::Ready);
+    cx.click("settings.update.restart");
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Save");
+    wait_until(cx, |cx| matches!(state(cx), State::Failed(_)));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "Xorig");
+    assert!(!dirty(cx));
+}
+
+#[gpui_kit::test]
+fn restart_anyway_asks_about_unsaved_edits_after_the_live_warning(cx: &mut TestAppContext) {
+    let cx = &mut open_app(cx);
+    let (file, _) = edit_loose(cx, "notes.txt", "orig");
+    offer(cx, Install::Windows);
+    set(cx, |u| u.state = State::Ready);
+    cx.update(|_, cx| {
+        let talked = chat::session("/x/api", 0, cx);
+        talked.update(cx, |s, _| s.topic = Some("work".into()));
+    });
+    page(cx);
+    cx.click("settings.update.restart");
+    assert!(cx.find("settings.update.warning").is_some());
+    assert!(!cx.has_pending_prompt());
+
+    cx.click("settings.update.anyway");
+    assert!(cx.has_pending_prompt());
+    assert_eq!(state(cx), State::Ready);
+    cx.simulate_prompt_answer("Cancel");
+    settle(cx);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "orig");
+
+    cx.click("settings.update.restart");
+    cx.click("settings.update.anyway");
+    cx.simulate_prompt_answer("Save");
+    wait_until(cx, |_| std::fs::read_to_string(&file).unwrap() == "Xorig");
 }

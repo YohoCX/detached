@@ -13,6 +13,8 @@ pub struct Env {
     pub vars: Vec<(String, String)>,
     /// Empty on Windows, where the app has the user's environment as is.
     pub login: Arc<Vec<(String, String)>>,
+    /// Attached display session's variables, overriding the process's own.
+    pub display: Option<crate::owner::DisplayEnv>,
 }
 
 impl Env {
@@ -44,6 +46,7 @@ impl Env {
                 git,
                 vars: vec![],
                 login: Arc::new(login),
+                display: None,
             },
             from_shell,
         )

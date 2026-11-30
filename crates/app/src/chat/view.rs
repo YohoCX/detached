@@ -39,10 +39,12 @@ use kernel::blocking;
 use kernel::council::launch;
 use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::inbox::{self, Messages};
+use kernel::repo::Repo;
 use kernel::resource::Interest;
 use kernel::session::{Answer, Back, Item, Session, State};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
+use serde_json::Value;
 
 /// How close to the end still counts as following it.
 const SUGGESTIONS: u32 = 8;
@@ -186,8 +188,6 @@ fn byte_size(n: usize) -> String {
 /// An item by its session's place in the chat and its own in the session.
 type At = (usize, usize);
 
-type AskKey = (EntityId, usize);
-
 #[derive(Default)]
 struct Choice {
     options: Vec<usize>,
@@ -213,9 +213,11 @@ pub struct ChatView {
     toggled: HashSet<String>,
     /// Tool calls whose output shows.
     outputs: HashSet<String>,
+    /// Ask cards whose folded input is expanded, by ask id.
+    expanded_asks: HashSet<String>,
     /// Each whole text laid out, with the text it was laid out from.
     texts: HashMap<(EntityId, usize), (String, Entity<Markdown>)>,
-    picked: HashMap<AskKey, Vec<Choice>>,
+    picked: HashMap<String, Vec<Choice>>,
     changed_files: HashSet<At>,
     /// The past conversations of the provider it names.
     past: (&'static str, Interest<Vec<Past>>),
@@ -325,6 +327,7 @@ impl ChatView {
             suggest: None,
             toggled: HashSet::new(),
             outputs: HashSet::new(),
+            expanded_asks: HashSet::new(),
             texts: HashMap::new(),
             picked: HashMap::new(),
             changed_files: HashSet::new(),
@@ -1235,7 +1238,7 @@ impl ChatView {
         let mine = (id.as_deref())
             .and_then(|id| m.group(id))
             .map(|g| g.name.clone());
-        let wake = id.as_deref().is_some_and(|id| m.wake.contains(id));
+        let wake = id.as_deref().is_some_and(|id| m.saved.wake.contains(id));
         let on = id.is_some();
         let id = id.unwrap_or_default();
         let join = |name: Option<String>| {
@@ -1246,12 +1249,16 @@ impl ChatView {
             }
         };
         let mut menu = menu.section("Messages between agents");
-        for g in m.groups.iter().filter(|g| Some(&g.name) != mine.as_ref()) {
+        for g in m.saved.groups.iter().filter(|g| Some(&g.name) != mine.as_ref()) {
             let label = format!("Join {} ({})", g.name, g.members.len());
             menu = menu.item_if(on, label, join(Some(g.name.clone())));
         }
         let fresh = m.fresh_name();
-        menu = menu.item_if(on, format!("New group: {fresh}"), join(Some(fresh.clone())));
+        let (member, me) = (id.clone(), self.me.clone());
+        menu = menu.item_if(on, format!("New group: {fresh}"), move |window, cx| {
+            inbox::new_group(cx, &member);
+            me.update(cx, |this, cx| this.focus(window, cx)).ok();
+        });
         if let Some(g) = &mine {
             menu = menu.item(format!("Leave {g}"), join(None));
         }
@@ -1724,10 +1731,12 @@ impl ChatView {
             }
             Item::PastTurn(config) => self.end(i, at, true, None, config, cx),
             Item::Ask {
+                id,
                 tool,
                 answer,
+                always,
                 questions,
-            } => self.ask(i, at, tool, *answer, questions, cx),
+            } => self.ask(i, id, tool, *answer, always.as_deref(), questions, cx),
             Item::Changes { .. } | Item::Docs { .. } => unreachable!(),
             Item::Note(text) => self
                 .row(i, text.clone())
@@ -1869,9 +1878,10 @@ impl ChatView {
     fn ask(
         &self,
         i: usize,
-        at: At,
+        id: &str,
         tool: &Tool,
         answer: Answer,
+        always: Option<&str>,
         questions: &[Question],
         cx: &App,
     ) -> AnyElement {
@@ -1893,30 +1903,111 @@ impl ChatView {
             _ => state,
         };
         let name = self.session.read(cx).provider.name;
+        let tool_title = title(tool);
         let title = match (council, asking) {
             (true, _) => format!("{name} asks to start a Council"),
             (_, true) => format!("{name} asks to use {}", kind(tool)),
             _ => format!("{name} asks"),
         };
+        let (place, place_path) = self.ask_place(cx);
+        let place_row = div()
+            .id(("chat.ask.place", i))
+            .test_support()
+            .aria_label(SharedString::from(place.clone()))
+            .text_size(text::SMALL)
+            .text_color(t.muted)
+            .tooltip(move |window, cx| Tooltip::new(place_path.clone()).build(window, cx))
+            .child(place);
         let said = if council { council_lines(tool) } else { vec![] };
         let detail_lines: String = said.iter().map(|l| format!(" {l}")).collect();
         let lines = said
             .into_iter()
             .map(|l| div().text_size(text::SMALL).text_color(t.muted).child(l));
         let detail = title_of(tool, asking);
-        let open = answer == Answer::Waiting;
-        let key = (self.session.read(cx).sessions[at.0].entity_id(), at.1);
-        let choices = self.picked.get(&key);
-        let button = |id: &'static str, label: &'static str, primary: bool, answer: Answer| {
-            let session = self.session.clone();
-            let b = match primary {
-                true => ui::primary_button((id, i), label, cx),
-                false => ui::button((id, i), label, cx),
+        let body = (asking && !council).then(|| ask_input(tool)).flatten();
+        let header_detail = (!tool_title.is_empty()
+            && Some(tool_title.as_str()) != body.as_ref().map(|(s, _)| s.as_str()))
+        .then(|| {
+            div()
+                .text_size(text::SMALL)
+                .font_family(theme::mono(cx))
+                .whitespace_normal()
+                .child(tool_title)
+        });
+        let input_block = body.map(|(full_text, full)| {
+            let folded = (!full).then(|| fold_input(&full_text)).flatten();
+            let expanded = self.expanded_asks.contains(id);
+            let (shown, toggle) = match folded {
+                Some((preview, more)) => (
+                    if expanded { full_text } else { preview },
+                    Some(if expanded { "Show less".into() } else { more }),
+                ),
+                None => (full_text, None),
             };
-            b.test_support()
-                .on_click(move |_, _, cx| session.update(cx, |s, cx| s.answer(at, answer, cx)))
+            let code = div()
+                .id(("chat.ask.input", i))
+                .test_support()
+                .aria_label(SharedString::from(shown.clone()))
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(radius::ITEM)
+                .border_1()
+                .border_color(t.line)
+                .bg(t.code_block_bg)
+                .text_size(theme::doc::CODE)
+                .line_height(px(18.))
+                .font_family(theme::mono(cx))
+                .whitespace_normal()
+                .child(shown);
+            let toggle = toggle.map(|label| {
+                let (me, ask_id) = (self.me.clone(), id.to_string());
+                div().flex().child(
+                    ui::quiet_button(("chat.ask.more", i), label.clone(), cx)
+                        .role(Role::Button)
+                        .aria_label(SharedString::from(label))
+                        .aria_expanded(expanded)
+                        .test_support()
+                        .on_click(move |_, _, cx| {
+                            me.update(cx, |this, cx| {
+                                if !this.expanded_asks.remove(&ask_id) {
+                                    this.expanded_asks.insert(ask_id.clone());
+                                }
+                                cx.notify();
+                            })
+                            .ok();
+                        }),
+                )
+            });
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(code)
+                .children(toggle)
+        });
+        let open = answer == Answer::Waiting;
+        let always_note = open.then_some(always).flatten().map(|rule| {
+            let text = format!("Always allows {rule}.");
+            div()
+                .id(("chat.ask.always", i))
+                .test_support()
+                .aria_label(SharedString::from(text.clone()))
+                .text_size(text::SMALL)
+                .text_color(t.muted)
+                .child(text)
+        });
+        let choices = self.picked.get(id);
+        let button = |btn: &'static str, label: &'static str, primary: bool, answer: Answer| {
+            let (session, ask_id) = (self.session.clone(), id.to_string());
+            let b = match primary {
+                true => ui::primary_button((btn, i), label, cx),
+                false => ui::button((btn, i), label, cx),
+            };
+            b.test_support().on_click(move |_, _, cx| {
+                let _ = session.update(cx, |s, cx| s.answer(&ask_id, answer, cx));
+            })
         };
-        let complete = open && self.answers(key, questions, cx).is_some();
+        let complete = open && self.answers(id, questions, cx).is_some();
         let rows = questions.iter().enumerate().map(|(q, question)| {
             let choice = choices.and_then(|choices| choices.get(q));
             let input = choice
@@ -1924,7 +2015,7 @@ impl ChatView {
                 .map(|(input, _)| input);
             let options = question.options.iter().enumerate().map(|(o, c)| {
                 let on = choice.is_some_and(|c| c.options.contains(&o));
-                let (me, multi) = (self.me.clone(), question.multi);
+                let (me, multi, ask_id) = (self.me.clone(), question.multi, id.to_string());
                 ui::row(
                     SharedString::from(format!("chat.option.{i}.{q}.{o}")),
                     on,
@@ -1936,7 +2027,7 @@ impl ChatView {
                 .items_start()
                 .when(open, |b| {
                     b.on_click(move |_, _, cx| {
-                        me.update(cx, |v, cx| v.pick(key, q, o, multi, cx)).ok();
+                        me.update(cx, |v, cx| v.pick(&ask_id, q, o, multi, cx)).ok();
                     })
                 })
                 .child(
@@ -1951,7 +2042,7 @@ impl ChatView {
                         .child(c.description.clone()),
                 )
             });
-            let me = self.me.clone();
+            let (me, ask_id) = (self.me.clone(), id.to_string());
             let other = open.then(|| {
                 let multi = question.multi;
                 Button::new(SharedString::from(format!("chat.other.{i}.{q}")))
@@ -1965,19 +2056,19 @@ impl ChatView {
                     .hover(|s| s.bg(t.hover))
                     .child("Other…")
                     .on_click(move |_, window, cx| {
-                        me.update(cx, |this, cx| this.edit_other(key, q, multi, window, cx))
+                        me.update(cx, |this, cx| this.edit_other(&ask_id, q, multi, window, cx))
                             .ok();
                     })
             });
             let field = input.filter(|_| open).map(|input| {
-                let (me, input_state) = (self.me.clone(), input.clone());
+                let (me, input_state, ask_id) = (self.me.clone(), input.clone(), id.to_string());
                 div()
                     .id(SharedString::from(format!("chat.other.input.{i}.{q}")))
                     .test_support()
                     .capture_action(move |_: &Enter, window, cx| {
                         cx.stop_propagation();
                         if !input_state.read(cx).value().trim().is_empty() {
-                            me.update(cx, |this, cx| this.submit_questions(at, window, cx))
+                            me.update(cx, |this, cx| this.submit_questions(&ask_id, window, cx))
                                 .ok();
                         }
                     })
@@ -2018,12 +2109,13 @@ impl ChatView {
                     Answer::Rejected,
                 )),
                 true if council => {
-                    let session = self.session.clone();
+                    let (session, ask_id) = (self.session.clone(), id.to_string());
                     let always = ui::button(("chat.council.always", i), "Always", cx)
                         .test_support()
                         .on_click(move |_, _, cx| {
-                            let (session, saved) = (
+                            let (session, ask_id, saved) = (
                                 session.clone(),
+                                ask_id.clone(),
                                 kernel::agents::set_council(cx, CouncilStart::Free),
                             );
                             cx.spawn(async move |cx| {
@@ -2032,7 +2124,7 @@ impl ChatView {
                                 } else {
                                     Answer::Once
                                 };
-                                session.update(cx, |s, cx| s.answer(at, a, cx));
+                                let _ = session.update(cx, |s, cx| s.answer(&ask_id, a, cx));
                             })
                             .detach();
                         });
@@ -2047,17 +2139,21 @@ impl ChatView {
                 }
                 true => b
                     .child(button("chat.allow", "Allow", true, Answer::Once))
-                    .child(button("chat.always", "Always allow", false, Answer::Always))
+                    .when(always.is_some(), |b| {
+                        b.child(button("chat.always", "Always allow", false, Answer::Always))
+                    })
                     .child(button("chat.deny", "Deny", false, Answer::Rejected)),
                 false => {
-                    let me = self.me.clone();
+                    let (me, ask_id) = (self.me.clone(), id.to_string());
                     b.when(complete, |b| {
                         b.child(
                             ui::primary_button(("chat.allow", i), "Answer", cx)
                                 .test_support()
                                 .on_click(move |_, window, cx| {
-                                    me.update(cx, |this, cx| this.submit_questions(at, window, cx))
-                                        .ok();
+                                    me.update(cx, |this, cx| {
+                                        this.submit_questions(&ask_id, window, cx)
+                                    })
+                                    .ok();
                                 }),
                         )
                     })
@@ -2084,17 +2180,12 @@ impl ChatView {
             .border_1()
             .border_color(if open { t.warning } else { t.line })
             .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-            .when(!detail.is_empty(), |b| {
-                b.child(
-                    div()
-                        .text_size(text::SMALL)
-                        .font_family(theme::mono(cx))
-                        .whitespace_normal()
-                        .child(detail.clone()),
-                )
-            })
+            .child(place_row)
+            .children(header_detail)
+            .children(input_block)
             .children(lines)
             .children(rows)
+            .children(always_note)
             .children(buttons)
             .when(!open, |b| {
                 b.child(
@@ -2107,15 +2198,42 @@ impl ChatView {
             .into_any_element()
     }
 
-    fn choice(&mut self, key: AskKey, q: usize) -> &mut Choice {
-        let choices = self.picked.entry(key).or_default();
+    fn ask_place(&self, cx: &App) -> (String, String) {
+        let chat = self.session.read(cx);
+        let workspace = chat
+            .owner
+            .as_ref()
+            .and_then(|(id, _)| Settings::get(cx).workspaces.iter().find(|w| w.id == *id))
+            .map(|w| w.name.as_str())
+            .or_else(|| Workspace::get(cx).name(cx));
+        let checkout = super::chat_place(chat, cx);
+        let branch = Repo::get(cx, &chat.repo)
+            .and_then(Repo::status)
+            .and_then(|s| {
+                s.branch
+                    .clone()
+                    .or_else(|| s.head.as_deref().map(|h| h.chars().take(7).collect()))
+            });
+        let checkout = match branch {
+            Some(branch) => format!("{checkout} ({branch})"),
+            None => checkout,
+        };
+        let label = match workspace {
+            Some(ws) if !ws.is_empty() => format!("{ws} · {checkout}"),
+            _ => checkout,
+        };
+        (label, chat.repo.clone())
+    }
+
+    fn choice(&mut self, key: &str, q: usize) -> &mut Choice {
+        let choices = self.picked.entry(key.to_string()).or_default();
         if choices.len() <= q {
             choices.resize_with(q + 1, Choice::default);
         }
         &mut choices[q]
     }
 
-    fn pick(&mut self, key: AskKey, q: usize, o: usize, multi: bool, cx: &mut Context<Self>) {
+    fn pick(&mut self, key: &str, q: usize, o: usize, multi: bool, cx: &mut Context<Self>) {
         let choice = self.choice(key, q);
         match choice.options.iter().position(|x| *x == o) {
             Some(at) if multi => _ = choice.options.remove(at),
@@ -2130,7 +2248,7 @@ impl ChatView {
 
     fn edit_other(
         &mut self,
-        key: AskKey,
+        key: &str,
         q: usize,
         multi: bool,
         window: &mut Window,
@@ -2155,11 +2273,11 @@ impl ChatView {
 
     fn answers(
         &self,
-        key: AskKey,
+        key: &str,
         questions: &[Question],
         cx: &App,
     ) -> Option<BTreeMap<String, String>> {
-        let choices = self.picked.get(&key)?;
+        let choices = self.picked.get(key)?;
         questions
             .iter()
             .enumerate()
@@ -2185,19 +2303,23 @@ impl ChatView {
             .collect()
     }
 
-    fn submit_questions(&mut self, at: At, window: &mut Window, cx: &mut Context<Self>) {
-        let s = &self.session.read(cx).sessions[at.0];
-        let Some(Item::Ask {
-            questions,
-            answer: Answer::Waiting,
-            ..
-        }) = s.read(cx).items.get(at.1)
-        else {
-            return;
+    fn submit_questions(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let answers = {
+            let app: &App = cx;
+            self.session.read(app).sessions.iter().rev().find_map(|s| {
+                s.read(app).items.iter().rev().find_map(|i| match i {
+                    Item::Ask {
+                        id: ask_id,
+                        questions,
+                        answer: Answer::Waiting,
+                        ..
+                    } if ask_id == id => self.answers(id, questions, app),
+                    _ => None,
+                })
+            })
         };
-        if let Some(answers) = self.answers((s.entity_id(), at.1), questions, cx) {
-            self.session
-                .update(cx, |s, cx| s.answer_questions(at, answers, cx));
+        if let Some(answers) = answers {
+            let _ = self.session.update(cx, |s, cx| s.answer_questions(id, answers, cx));
             self.focus(window, cx);
         }
     }
@@ -2718,6 +2840,67 @@ fn title_of(t: &Tool, asking: bool) -> String {
     }
 }
 
+const ASK_FOLD_LINES: usize = 6;
+const ASK_FOLD_CHARS: usize = 480;
+
+/// The ask's whole input for the card, and whether it is never folded (shell commands).
+fn ask_input(tool: &Tool) -> Option<(String, bool)> {
+    let input = tool.input.as_ref().filter(|v| !v.is_null())?;
+    let bash = matches!(tool.kind.as_deref(), Some("Bash" | "execute"));
+    if bash
+        && let Some(obj) = input.as_object()
+        && let Some(cmd) = obj.get("command").and_then(Value::as_str)
+    {
+        let mut text = cmd.to_string();
+        for (k, v) in obj {
+            if k != "command" {
+                text.push('\n');
+                text.push_str(&format_field(k, v));
+            }
+        }
+        return (!text.is_empty()).then_some((text, true));
+    }
+    let text = match input {
+        Value::String(s) => s.clone(),
+        Value::Object(obj) if !obj.is_empty() => obj
+            .iter()
+            .map(|(k, v)| format_field(k, v))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string()),
+    };
+    (!text.is_empty()).then_some((text, bash))
+}
+
+fn format_field(k: &str, v: &Value) -> String {
+    match v {
+        Value::String(s) if s.contains('\n') => format!("{k}:\n{s}"),
+        Value::String(s) => format!("{k}: {s}"),
+        Value::Object(_) | Value::Array(_) => format!(
+            "{k}: {}",
+            serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string())
+        ),
+        _ => format!("{k}: {v}"),
+    }
+}
+
+/// Folds long non-command ask inputs into a preview and expand label.
+fn fold_input(text: &str) -> Option<(String, String)> {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() > ASK_FOLD_LINES {
+        let preview = lines[..ASK_FOLD_LINES].join("\n");
+        let preview = match preview.char_indices().nth(ASK_FOLD_CHARS) {
+            Some((cut, _)) => format!("{}…", &preview[..cut]),
+            None => preview,
+        };
+        return Some((preview, format!("Show all {} lines", lines.len())));
+    }
+    if let Some((cut, _)) = text.char_indices().nth(ASK_FOLD_CHARS) {
+        return Some((format!("{}…", &text[..cut]), "Show full input".into()));
+    }
+    None
+}
+
 /// The end of what a call printed, or why it was denied.
 fn output(t: &Tool) -> String {
     t.output_text()
@@ -3109,7 +3292,10 @@ fn meter(fill: f32, low: bool, cx: &App) -> Div {
 
 #[cfg(test)]
 mod tests {
-    use super::friendly_model_id;
+    use detached_core::backend::Tool;
+    use serde_json::json;
+
+    use super::{ask_input, fold_input, friendly_model_id};
 
     #[test]
     fn a_model_id_reads_as_its_family_and_version() {
@@ -3120,5 +3306,52 @@ mod tests {
         );
         assert_eq!(friendly_model_id("claude-fable-5-1"), "Fable 5.1");
         assert_eq!(friendly_model_id("good"), "Good");
+    }
+
+    #[test]
+    fn ask_input_shows_bash_in_full_and_formats_other_tools() {
+        let long = "x".repeat(250);
+        let bash = Tool {
+            kind: Some("Bash".into()),
+            title: Some(long[..200].into()),
+            input: Some(json!({"command": format!("{long}\nrm -rf /"), "timeout": 5000})),
+            ..Tool::default()
+        };
+        assert_eq!(
+            ask_input(&bash),
+            Some((format!("{long}\nrm -rf /\ntimeout: 5000"), true))
+        );
+
+        let write = Tool {
+            kind: Some("Write".into()),
+            title: Some("notes.txt".into()),
+            input: Some(json!({"file_path": "notes.txt", "content": "a\nb"})),
+            ..Tool::default()
+        };
+        let (text, full) = ask_input(&write).unwrap();
+        assert!(!full);
+        assert!(text.contains("file_path: notes.txt"), "{text}");
+        assert!(text.contains("content:\na\nb"), "{text}");
+
+        let bare = Tool {
+            kind: Some("edit".into()),
+            title: Some("Write notes.txt".into()),
+            input: None,
+            ..Tool::default()
+        };
+        assert_eq!(ask_input(&bare), None);
+    }
+
+    #[test]
+    fn fold_input_folds_after_six_lines_or_long_single_line() {
+        assert_eq!(fold_input("a\nb\nc\nd\ne\nf"), None);
+        assert_eq!(
+            fold_input("1\n2\n3\n4\n5\n6\n7\n8"),
+            Some(("1\n2\n3\n4\n5\n6".into(), "Show all 8 lines".into()))
+        );
+        let wide = "a".repeat(500);
+        let (preview, label) = fold_input(&wide).unwrap();
+        assert_eq!(preview, format!("{}…", "a".repeat(480)));
+        assert_eq!(label, "Show full input");
     }
 }

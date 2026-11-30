@@ -4,13 +4,20 @@
 
 use std::any::Any;
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::rc::Rc;
 
+use detached_core::backend;
 use detached_core::error::{Error, Result};
 use detached_core::host::{SendAct, WatchAct};
-use gpui::{App, AppContext, Entity, Global};
+pub use detached_core::inbox::{Group, Inbox, Message};
+use detached_core::inbox::{Saved, Store};
+use futures::StreamExt;
+use futures::channel::{mpsc, oneshot};
+use gpui::{App, AppContext, AsyncApp, Entity, Global, Task};
 
+use crate::activity::{Activity, Notice};
+use crate::blocking;
 use crate::forge;
 use crate::host::Identity;
 use crate::proc;
@@ -19,7 +26,7 @@ use crate::session::{self, Session, State};
 
 /// The wake prompt.
 pub const WAKE: &str = "You have new messages";
-/// Woken turns a group runs without a user turn between.
+/// Ordinary woken turns a group runs without a user turn between.
 pub const CAP: u32 = 5;
 /// How often a pipeline watch reloads the branch's pipelines.
 const POLL: std::time::Duration = std::time::Duration::from_secs(10);
@@ -29,50 +36,172 @@ pub const DETACHED: &str = "detached";
 pub const HELD: &str = "New messages wait: this group's woken turns are held after 5 without a \
     message from you, or after a Stop. Your next message lets them go on.";
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct Message {
-    pub id: String,
-    /// The sending session's id, or `DETACHED`.
-    pub from: String,
-    pub text: String,
-    pub reply_to: Option<String>,
-    /// A read of the inbox returned it.
-    pub read: bool,
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Wake {
+    Message,
+    Report,
 }
 
-/// A session's messages, oldest first.
 #[derive(Default)]
-pub struct Inbox {
-    pub messages: Vec<Message>,
-}
-
-/// Sessions that message each other, by their ids.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Group {
-    pub name: String,
-    pub members: Vec<String>,
+struct Budget {
+    turns: u32,
+    stopped: bool,
 }
 
 #[derive(Default)]
 pub struct Messages {
-    /// By session id, so a resumed session has the inbox it had.
-    pub inboxes: HashMap<String, Inbox>,
-    pub groups: Vec<Group>,
-    /// The sessions with wake on.
-    pub wake: HashSet<String>,
-    /// Woken turns since the last user turn, by group or by a lone session's id; a Stop sets CAP.
-    woken: HashMap<String, u32>,
+    pub saved: Saved,
+    loaded: bool,
+    woken: HashMap<String, Budget>,
     next: u64,
-    watches: Vec<(u64, Box<dyn Any>)>,
+    watches: Vec<(u64, String, Box<dyn Any>)>,
 }
 
-struct GlobalMessages(Entity<Messages>);
+type Edit = Box<dyn FnOnce(&mut Saved) -> Result<bool>>;
+
+struct Write {
+    edit: Edit,
+    arrival: Option<(String, Wake)>,
+    reply: oneshot::Sender<Result<()>>,
+}
+
+struct GlobalMessages(Entity<Messages>, mpsc::UnboundedSender<Write>);
 
 impl Global for GlobalMessages {}
 
 pub(crate) fn init(cx: &mut App) {
     let m = cx.new(|_| Messages::default());
-    cx.set_global(GlobalMessages(m));
+    let (tx, mut rx) = mpsc::unbounded::<Write>();
+    cx.set_global(GlobalMessages(m.clone(), tx));
+    let core = crate::core(cx).clone();
+    let load = blocking::run(cx, move || {
+        let store = Store::open(&core)?;
+        Ok::<_, Error>((store.load()?, store))
+    });
+    cx.spawn(async move |cx| {
+        let store = match load.await {
+            Ok((saved, store)) => {
+                cx.update(|cx| {
+                    let pending: Vec<_> = saved
+                        .wake
+                        .iter()
+                        .filter(|id| has_report(&saved, id))
+                        .cloned()
+                        .collect();
+                    m.update(cx, |m, cx| {
+                        m.saved = saved;
+                        m.loaded = true;
+                        cx.notify();
+                    });
+                    for id in pending {
+                        wake(cx, &id, Wake::Report);
+                    }
+                });
+                Ok(store)
+            }
+            Err(e) => {
+                let why = format!("Could not load messages: {e}");
+                cx.update(|cx| {
+                    m.update(cx, |m, _| m.loaded = true);
+                    problem(cx, &why);
+                });
+                Err(why)
+            }
+        };
+        while let Some(Write {
+            edit,
+            arrival,
+            reply,
+        }) = rx.next().await
+        {
+            let result = match &store {
+                Ok(store) => commit(cx, &m, store, edit, arrival).await,
+                Err(why) => Err(Error::Other(why.clone())),
+            };
+            let _ = reply.send(result);
+        }
+    })
+    .detach();
+}
+
+async fn commit(
+    cx: &mut AsyncApp,
+    m: &Entity<Messages>,
+    store: &Store,
+    edit: Edit,
+    arrival: Option<(String, Wake)>,
+) -> Result<()> {
+    let mut saved = cx.update(|cx| m.read(cx).saved.clone());
+    if !edit(&mut saved)? {
+        return Ok(());
+    }
+    let store = store.clone();
+    let done = cx.update(|cx| {
+        blocking::run(cx, move || {
+            store.save(&saved)?;
+            Ok::<_, Error>(saved)
+        })
+    });
+    let saved = done.await?;
+    cx.update(|cx| {
+        m.update(cx, |m, cx| {
+            m.saved = saved;
+            cx.notify();
+        });
+        if let Some((to, why)) = arrival {
+            if why == Wake::Report {
+                Activity::global(cx).update(cx, |a, cx| {
+                    a.notify(
+                        Notice {
+                            title: "Worker report received".into(),
+                            ..Notice::default()
+                        },
+                        cx,
+                    );
+                });
+            }
+            wake(cx, &to, why);
+        }
+    });
+    Ok(())
+}
+
+fn write(
+    cx: &App,
+    edit: impl FnOnce(&mut Saved) -> Result<bool> + 'static,
+    arrival: Option<(String, Wake)>,
+) -> Task<Result<()>> {
+    let (reply, done) = oneshot::channel();
+    let _ = cx.global::<GlobalMessages>().1.unbounded_send(Write {
+        edit: Box::new(edit),
+        arrival,
+        reply,
+    });
+    cx.spawn(async move |_| {
+        done.await
+            .map_err(|_| Error::Other("The message store closed.".into()))?
+    })
+}
+
+pub(crate) fn ready(cx: &App) -> Task<()> {
+    if Messages::get(cx).loaded {
+        return Task::ready(());
+    }
+    let done = write(cx, |_| Ok(false), None);
+    cx.spawn(async move |_| _ = done.await)
+}
+
+fn save_in_background(cx: &App, done: Task<Result<()>>) {
+    cx.spawn(async move |cx| {
+        if let Err(e) = done.await {
+            cx.update(|cx| problem(cx, &format!("Could not save messages: {e}")));
+        }
+    })
+    .detach();
+}
+
+fn problem(cx: &mut App, why: &str) {
+    Activity::global(cx).update(cx, |a, cx| a.say(why, true, cx));
 }
 
 impl Messages {
@@ -86,19 +215,16 @@ impl Messages {
 
     /// Session `id`'s group.
     pub fn group(&self, id: &str) -> Option<&Group> {
-        self.groups
-            .iter()
-            .find(|g| g.members.iter().any(|m| m == id))
+        group(&self.saved, id)
     }
 
     /// The first "Group n" not taken.
     pub fn fresh_name(&self) -> String {
-        let taken = |n: &usize| self.groups.iter().any(|g| g.name == format!("Group {n}"));
-        format!("Group {}", (1..).find(|n| !taken(n)).unwrap_or(1))
+        fresh_name(&self.saved)
     }
 
     pub fn inbox(&self, id: &str) -> &[Message] {
-        self.inboxes.get(id).map_or(&[], |i| &i.messages)
+        self.saved.inboxes.get(id).map_or(&[], |i| &i.messages)
     }
 
     /// Where `id`'s woken turns count.
@@ -112,72 +238,169 @@ impl Messages {
     }
 }
 
+fn fresh_name(saved: &Saved) -> String {
+    let taken = |n: &usize| saved.groups.iter().any(|g| g.name == format!("Group {n}"));
+    format!("Group {}", (1..).find(|n| !taken(n)).unwrap_or(1))
+}
+
+fn group<'a>(saved: &'a Saved, id: &str) -> Option<&'a Group> {
+    saved
+        .groups
+        .iter()
+        .find(|g| g.members.iter().any(|m| m == id))
+}
+
+fn leave(saved: &mut Saved, id: &str) {
+    for g in &mut saved.groups {
+        g.members.retain(|m| m != id);
+    }
+    saved.groups.retain(|g| !g.members.is_empty());
+}
+
 /// Moves session `id` into group `name`, made if new, or out of its group with None; a group left
 /// empty goes.
 pub fn join(cx: &mut App, id: &str, name: Option<String>) {
-    Messages::global(cx).update(cx, |m, cx| {
-        m.groups
-            .iter_mut()
-            .for_each(|g| g.members.retain(|x| x != id));
-        if let Some(name) = name {
-            match m.groups.iter_mut().find(|g| g.name == name) {
-                Some(g) => g.members.push(id.into()),
-                None => m.groups.push(Group {
-                    name,
-                    members: vec![id.into()],
-                }),
+    move_to(cx, id, move |_| name);
+}
+
+pub fn new_group(cx: &mut App, id: &str) {
+    move_to(cx, id, |saved| Some(fresh_name(saved)));
+}
+
+fn move_to(cx: &App, id: &str, name: impl FnOnce(&Saved) -> Option<String> + 'static) {
+    let id = id.to_string();
+    let done = write(
+        cx,
+        move |saved| {
+            let name = name(saved);
+            if group(saved, &id).map(|g| &g.name) == name.as_ref() {
+                return Ok(false);
             }
-        }
-        m.groups.retain(|g| !g.members.is_empty());
-        cx.notify();
-    });
+            leave(saved, &id);
+            if let Some(name) = name {
+                match saved.groups.iter_mut().find(|g| g.name == name) {
+                    Some(g) => g.members.push(id),
+                    None => saved.groups.push(Group {
+                        name,
+                        members: vec![id],
+                    }),
+                }
+            }
+            Ok(true)
+        },
+        None,
+    );
+    save_in_background(cx, done);
 }
 
 pub fn set_wake(cx: &mut App, id: &str, on: bool) {
-    Messages::global(cx).update(cx, |m, cx| {
-        match on {
-            true => m.wake.insert(id.into()),
-            false => m.wake.remove(id),
-        };
-        cx.notify();
-    });
+    let id = id.to_string();
+    let done = write(
+        cx,
+        move |saved| {
+            Ok(if on {
+                saved.wake.insert(id)
+            } else {
+                saved.wake.remove(&id)
+            })
+        },
+        None,
+    );
+    save_in_background(cx, done);
 }
 
 /// `from`'s message to a session of its group.
-pub fn send(cx: &mut App, from: &str, m: &SendAct) -> Result<String> {
-    let mates = Messages::get(cx).group(from);
-    if m.to == from || !mates.is_some_and(|g| g.members.contains(&m.to)) {
-        return Err(Error::Other(format!(
-            "{} is not another session of this one's group: `group` lists those `send` reaches.",
-            m.to
-        )));
-    }
-    deliver(cx, &m.to, from, m.text.clone(), m.reply_to.clone());
-    Ok(format!("Sent to {}.", m.to))
+pub fn send(cx: &App, from: &str, m: &SendAct) -> Task<Result<String>> {
+    let to = m.to.clone();
+    let done = deliver(
+        cx,
+        to.clone(),
+        true,
+        Message {
+            id: backend::random(),
+            from: from.into(),
+            text: m.text.clone(),
+            reply_to: m.reply_to.clone(),
+            read: false,
+            report: false,
+        },
+    );
+    cx.spawn(async move |_| {
+        done.await?;
+        Ok(format!("Sent to {to}."))
+    })
 }
 
-/// Puts a message into `to`'s inbox, and wakes `to` when its wake is on.
-fn deliver(cx: &mut App, to: &str, from: &str, text: String, reply_to: Option<String>) {
-    let wake = Messages::global(cx).update(cx, |m, cx| {
-        let id = m.next().to_string();
-        let message = Message {
-            id,
+/// Keeps a worker's final report in its conductor's inbox before publishing the notice.
+pub fn report(cx: &App, from: &str, to: &str, text: String) -> Task<Result<()>> {
+    deliver(
+        cx,
+        to.into(),
+        true,
+        Message {
+            id: format!("report:{from}"),
             from: from.into(),
             text,
-            reply_to,
+            reply_to: None,
             read: false,
-        };
-        m.inboxes
-            .entry(to.into())
-            .or_default()
-            .messages
-            .push(message);
-        cx.notify();
-        m.wake.contains(to)
-    });
-    if let Some(s) = live(cx, to).filter(|_| wake) {
-        s.update(cx, |s, cx| s.wake(cx));
+            report: true,
+        },
+    )
+}
+
+fn deliver(cx: &App, to: String, grouped: bool, message: Message) -> Task<Result<()>> {
+    let why = if message.report {
+        Wake::Report
+    } else {
+        Wake::Message
+    };
+    let arrival = Some((to.clone(), why));
+    write(
+        cx,
+        move |saved| {
+            let from = &message.from;
+            if grouped
+                && (from == &to || !group(saved, from).is_some_and(|g| g.members.contains(&to)))
+            {
+                return Err(Error::Other(format!(
+                    "{to} is not another session of this one's group: `group` lists those `send` reaches."
+                )));
+            }
+            let inbox = &mut saved.inboxes.entry(to).or_default().messages;
+            if message.report
+                && let Some(kept) = inbox.iter().find(|m| m.id == message.id)
+            {
+                return if kept.text == message.text {
+                    Ok(false)
+                } else {
+                    Err(Error::Other("This worker's report is already kept.".into()))
+                };
+            }
+            inbox.push(message);
+            Ok(true)
+        },
+        arrival,
+    )
+}
+
+fn wake(cx: &mut App, id: &str, why: Wake) {
+    if Messages::get(cx).saved.wake.contains(id)
+        && let Some(s) = live(cx, id)
+    {
+        s.update(cx, |s, cx| s.wake(why, cx));
     }
+}
+
+fn has_report(saved: &Saved, id: &str) -> bool {
+    saved
+        .inboxes
+        .get(id)
+        .is_some_and(|i| i.messages.iter().any(|m| m.report && !m.read))
+}
+
+pub(crate) fn pending_report(cx: &App, id: &str) -> bool {
+    let saved = &Messages::get(cx).saved;
+    saved.wake.contains(id) && has_report(saved, id)
 }
 
 /// The open session with conversation `id`.
@@ -188,14 +411,16 @@ fn live(cx: &App, id: &str) -> Option<Entity<Session>> {
     })
 }
 
-/// Counts a woken turn of `id`; false once its group ran CAP of them since a user turn, or was
-/// stopped.
-pub(crate) fn spend(cx: &mut App, id: &str) -> bool {
+/// An explicit Stop holds all wakes. The count holds ordinary wakes only.
+pub(crate) fn spend(cx: &mut App, id: &str, why: Wake) -> bool {
     Messages::global(cx).update(cx, |m, _| {
         let key = m.circle(id);
-        let n = m.woken.entry(key).or_default();
-        *n += 1;
-        *n <= CAP
+        let budget = m.woken.entry(key).or_default();
+        if budget.stopped || (why == Wake::Message && budget.turns >= CAP) {
+            return false;
+        }
+        budget.turns += u32::from(why == Wake::Message);
+        true
     })
 }
 
@@ -208,15 +433,37 @@ pub(crate) fn user_turn(cx: &mut App, id: &str) {
 }
 
 /// Marks the messages a read returned to `id` as read.
-pub(crate) fn mark_read(cx: &mut App, id: &str, read: &[String]) {
-    Messages::global(cx).update(cx, |m, cx| {
-        let all = m.inboxes.get_mut(id).map(|i| i.messages.iter_mut());
-        all.into_iter()
-            .flatten()
-            .filter(|x| read.contains(&x.id))
-            .for_each(|x| x.read = true);
-        cx.notify();
-    });
+pub(crate) fn mark_read(cx: &App, id: String, read: Vec<String>) -> Task<Result<()>> {
+    write(
+        cx,
+        move |saved| {
+            let mut changed = false;
+            if let Some(inbox) = saved.inboxes.get_mut(&id) {
+                for m in &mut inbox.messages {
+                    if !m.read && read.contains(&m.id) {
+                        (m.read, changed) = (true, true);
+                    }
+                }
+            }
+            Ok(changed)
+        },
+        None,
+    )
+}
+
+pub(crate) fn forget(cx: &mut App, id: String) -> Task<Result<()>> {
+    Messages::global(cx).update(cx, |m, _| m.watches.retain(|(_, watcher, _)| watcher != &id));
+    write(
+        cx,
+        move |saved| {
+            let grouped = group(saved, &id).is_some();
+            leave(saved, &id);
+            let woke = saved.wake.remove(&id);
+            let had_inbox = saved.inboxes.remove(&id).is_some();
+            Ok(grouped || woke || had_inbox)
+        },
+        None,
+    )
 }
 
 /// The owner's Stop on `s`: every running turn of its group ends, and none is woken before a user
@@ -226,7 +473,7 @@ pub fn stop(cx: &mut App, s: &Entity<Session>) {
     if let Some(id) = s.read(cx).id.clone() {
         let mates = Messages::global(cx).update(cx, |m, _| {
             let key = m.circle(&id);
-            m.woken.insert(key, CAP);
+            m.woken.entry(key).or_default().stopped = true;
             m.group(&id).map_or(vec![], |g| g.members.clone())
         });
         all.extend(mates.iter().filter_map(|x| live(cx, x)).filter(|x| x != s));
@@ -234,11 +481,10 @@ pub fn stop(cx: &mut App, s: &Entity<Session>) {
     for s in all {
         s.update(cx, |s, cx| {
             if session::caps(s.spec.provider).stop_task {
-                s.cancel();
-                cx.notify();
+                s.cancel(cx);
             } else {
                 if s.state == State::Starting {
-                    s.cancel();
+                    s.cancel(cx);
                 }
                 s.cancel_and_end(cx);
             }
@@ -325,21 +571,36 @@ fn on_change<T: 'static>(
     keep: impl Any,
     check: impl Fn(&App) -> Option<String> + 'static,
 ) {
-    let (watcher, fired) = (watcher.to_string(), Rc::new(Cell::new(false)));
+    let (to, fired) = (watcher.to_string(), Rc::new(Cell::new(false)));
     let n = Messages::global(cx).update(cx, |m, _| m.next());
     let fire = Rc::new(move |cx: &mut App| {
         let Some(text) = check(cx).filter(|_| !fired.get()) else {
             return;
         };
         fired.set(true);
-        deliver(cx, &watcher, DETACHED, text, None);
+        let done = deliver(
+            cx,
+            to.clone(),
+            false,
+            Message {
+                id: backend::random(),
+                from: DETACHED.into(),
+                text,
+                reply_to: None,
+                read: false,
+                report: false,
+            },
+        );
+        save_in_background(cx, done);
         cx.defer(move |cx| {
-            Messages::global(cx).update(cx, |m, _| m.watches.retain(|(id, _)| *id != n))
+            Messages::global(cx).update(cx, |m, _| m.watches.retain(|(id, _, _)| *id != n))
         });
     });
     let on = fire.clone();
     let sub = cx.observe(e, move |_, cx| on(cx));
-    Messages::global(cx).update(cx, |m, _| m.watches.push((n, Box::new((sub, keep)))));
+    Messages::global(cx).update(cx, |m, _| {
+        m.watches.push((n, watcher.into(), Box::new((sub, keep))))
+    });
     fire(cx);
 }
 

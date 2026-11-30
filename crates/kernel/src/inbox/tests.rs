@@ -55,7 +55,7 @@ fn settled(all: &[&Entity<Session>], cx: &mut TestAppContext) {
     wait_until(cx, |cx| {
         all.iter().all(|s| {
             let s = s.read(cx);
-            s.state == State::Idle && !s.wake_due
+            s.state == State::Idle && s.wake_due.is_none()
         })
     });
 }
@@ -81,6 +81,164 @@ fn said_since_woken(s: &Entity<Session>, cx: &TestAppContext) -> String {
 
 fn inbox_of(id: &str, cx: &TestAppContext) -> Vec<Message> {
     cx.read(|cx| Messages::get(cx).inbox(id).to_vec())
+}
+
+fn finish<T: 'static>(cx: &TestAppContext, task: Task<T>) -> T {
+    cx.executor().allow_parking();
+    cx.foreground_executor().block_test(task)
+}
+
+#[gpui::test]
+fn reloading_messages_keeps_groups_wake_and_ordered_inboxes(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    cx.update(|cx| {
+        new_group(cx, "sender");
+        new_group(cx, "other");
+    });
+    group(&["sender", "receiver"], &["receiver"], cx);
+    let (one, two) = cx.update(|cx| {
+        let mut msg = SendAct {
+            to: "receiver".into(),
+            text: "one".into(),
+            reply_to: None,
+        };
+        let one = super::send(cx, "sender", &msg);
+        msg.text = "two".into();
+        let two = super::send(cx, "sender", &msg);
+        (one, two)
+    });
+    finish(cx, one).unwrap();
+    finish(cx, two).unwrap();
+    let first = inbox_of("receiver", cx)[0].id.clone();
+    let read = cx.update(|cx| mark_read(cx, "receiver".into(), vec![first]));
+    finish(cx, read).unwrap();
+    let original = inbox_of("receiver", cx);
+    assert_eq!(
+        original.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
+        ["one", "two"]
+    );
+    assert!(original[0].read && !original[1].read);
+
+    cx.update(init);
+    wait_until(cx, |cx| Messages::get(cx).loaded);
+    assert_eq!(inbox_of("receiver", cx), original);
+    cx.read(|cx| {
+        let messages = Messages::get(cx);
+        assert_eq!(
+            messages.group("sender").unwrap().members,
+            ["sender", "receiver"]
+        );
+        assert_eq!(messages.group("other").unwrap().name, "Group 2");
+        assert!(messages.saved.wake.contains("receiver"));
+    });
+}
+
+#[gpui::test]
+fn a_worker_report_survives_a_failed_write_and_wakes_off_the_cap(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    let (s, y) = open(
+        &f,
+        "default",
+        "fake: say ready\nfake-wake: query { inbox { text report } }",
+        cx,
+    );
+    group(&["worker", &y], &[&y], cx);
+    wait_until(cx, |cx| Messages::get(cx).saved.wake.contains(&y));
+    let go = f.dir.path().join("claude-config/finish-work");
+    s.update(cx, |s, cx| s.prompt("say busy;wait finish-work".into(), cx));
+    wait_until(cx, |cx| {
+        crate::session::tests::said_from(&s, 0, cx).contains("busy")
+    });
+    cx.update(|cx| {
+        assert!(spend(cx, &y, Wake::Report));
+        for _ in 0..CAP {
+            assert!(spend(cx, &y, Wake::Message));
+        }
+        assert!(!spend(cx, &y, Wake::Message));
+    });
+
+    let file = f.core.data_dir.join("messages.json");
+    let backup = file.with_extension("bak");
+    std::fs::rename(&file, &backup).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let submit = |cx: &mut App| report(cx, "worker", &y, "worker's result".into());
+    let notice = |cx: &App| {
+        Activity::global(cx)
+            .read(cx)
+            .notices
+            .iter()
+            .any(|n| n.title == "Worker report received")
+    };
+    let failed = cx.update(submit);
+    assert!(finish(cx, failed).is_err());
+    assert!(inbox_of(&y, cx).is_empty());
+    assert!(!cx.read(notice));
+    assert_eq!(cx.read(|cx| woken(&s, cx)), 0);
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::rename(&backup, &file).unwrap();
+
+    let store = Store::open(&f.core).unwrap();
+    let to = y.clone();
+    let checked = Rc::new(Cell::new(false));
+    let observed = checked.clone();
+    let _watch = cx.update(|cx| {
+        cx.observe(&Activity::global(cx), move |_, cx| {
+            if notice(cx) {
+                let saved = store.load().unwrap();
+                assert_eq!(saved.inboxes[&to].messages[0].text, "worker's result");
+                observed.set(true);
+            }
+        })
+    });
+    let kept = cx.update(submit);
+    finish(cx, kept).unwrap();
+    assert_eq!(cx.read(|cx| woken(&s, cx)), 0);
+    std::fs::write(go, "").unwrap();
+    wait_until(cx, |cx| {
+        woken(&s, cx) == 1 && Messages::get(cx).inbox(&y)[0].read
+    });
+    settled(&[&s], cx);
+    assert!(checked.get());
+    let read: Value = serde_json::from_str(&said_since_woken(&s, cx)).unwrap();
+    assert_eq!(
+        read["data"]["inbox"],
+        json!([{"report": true, "text": "worker's result"}])
+    );
+
+    let retry = cx.update(submit);
+    finish(cx, retry).unwrap();
+    assert_eq!(inbox_of(&y, cx).len(), 1);
+    assert_eq!(cx.read(|cx| woken(&s, cx)), 1);
+    cx.update(|cx| {
+        assert!(!spend(cx, &y, Wake::Message));
+        stop(cx, &s);
+        assert!(!spend(cx, &y, Wake::Report));
+    });
+}
+
+#[gpui::test]
+fn resuming_a_closed_receiver_wakes_it_for_the_kept_report(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    let (s, id) = open(
+        &f,
+        "default",
+        "fake: say ready\nfake-wake: query { inbox { text } }",
+        cx,
+    );
+    s.update(cx, |s, cx| s.end(cx));
+    group(&["worker", &id], &[&id], cx);
+    let kept = cx.update(|cx| report(cx, "worker", &id, "done while away".into()));
+    finish(cx, kept).unwrap();
+    assert!(!inbox_of(&id, cx)[0].read);
+
+    let resumed = cx.update(|cx| {
+        init(cx);
+        Session::open(Spec::new(&CLAUDE, &f.repo, Kind::Chat), Some(id.clone()), cx)
+    });
+    wait_for(cx, Duration::from_secs(60), |cx| woken(&resumed, cx) == 1);
+    settled(&[&resumed], cx);
+    assert!(said_since_woken(&resumed, cx).contains("done while away"));
+    assert!(inbox_of(&id, cx)[0].read);
 }
 
 #[gpui::test]
@@ -199,29 +357,29 @@ fn always_rules_are_suspended_in_a_woken_turn(cx: &mut TestAppContext) {
     let (a, x) = open(&f, "default", "say here", cx);
     let (b, y) = open(&f, "default", "fake: say ready\nfake-wake: ask", cx);
     b.update(cx, |s, cx| s.prompt("ask".into(), cx));
-    let at = waiting(&b, 0, cx);
-    b.update(cx, |s, cx| s.answer(at, Answer::Always, cx));
+    let id = waiting(&b, 0, cx);
+    b.update(cx, |s, cx| s.answer(&id, Answer::Always, cx)).unwrap();
     settled(&[&b], cx);
     assert_eq!(asked(&b, "ask", cx), Answer::Always, "the rule holds");
     group(&[&x, &y], &[&y], cx);
     let from = b.read_with(cx, |s, _| s.items.len());
     turn(&a, &send(&y, "go"), cx);
-    let at = waiting(&b, from, cx);
+    let id = waiting(&b, from, cx);
     assert!(b.read_with(cx, |s, _| s.items[from..].contains(&Item::Woken)));
-    b.update(cx, |s, cx| s.answer(at, Answer::Once, cx));
+    b.update(cx, |s, cx| s.answer(&id, Answer::Once, cx)).unwrap();
     settled(&[&a, &b], cx);
     assert_eq!(asked(&b, "ask", cx), Answer::Always, "and holds after it");
 }
 
-/// The index of the first waiting ask from `from` on, once there is one.
-fn waiting(s: &Entity<Session>, from: usize, cx: &mut TestAppContext) -> usize {
+/// The id of the first waiting ask from `from` on, once there is one.
+fn waiting(s: &Entity<Session>, from: usize, cx: &mut TestAppContext) -> String {
     let at = |cx: &App| {
-        let items = s.read(cx).items.iter().enumerate().skip(from);
-        items.into_iter().find_map(|(i, it)| match it {
+        s.read(cx).items.iter().skip(from).find_map(|it| match it {
             Item::Ask {
+                id,
                 answer: Answer::Waiting,
                 ..
-            } => Some(i),
+            } => Some(id.clone()),
             _ => None,
         })
     };
@@ -260,9 +418,9 @@ fn a_receiver_in_auto_is_woken_asking_and_auto_is_back_after_the_turn(cx: &mut T
     group(&[&x, &y], &[&y], cx);
     let from = b.read_with(cx, |s, _| s.items.len());
     turn(&a, &send(&y, "go"), cx);
-    let at = waiting(&b, from, cx);
+    let id = waiting(&b, from, cx);
     assert_eq!(cx.read(mode).as_deref(), Some("ask"));
-    b.update(cx, |s, cx| s.answer(at, Answer::Once, cx));
+    b.update(cx, |s, cx| s.answer(&id, Answer::Once, cx)).unwrap();
     settled(&[&a, &b], cx);
     wait_until(cx, |cx| mode(cx).as_deref() == Some("auto"));
     assert_eq!(turn(&b, "fake: model", cx), "default auto");
@@ -294,9 +452,9 @@ fn back_to_back_woken_turns_both_ask_and_a_model_picked_meanwhile_waits_for_thei
     b.update(cx, |s, _| s.set(Setting::Model("haiku".into())))
         .unwrap();
     turn(&a, &send(&y, "two"), cx);
-    b.update(cx, |s, cx| s.answer(first, Answer::Once, cx));
-    let second = waiting(&b, first + 1, cx);
-    b.update(cx, |s, cx| s.answer(second, Answer::Once, cx));
+    b.update(cx, |s, cx| s.answer(&first, Answer::Once, cx)).unwrap();
+    let second = waiting(&b, from, cx);
+    b.update(cx, |s, cx| s.answer(&second, Answer::Once, cx)).unwrap();
     settled(&[&a, &b], cx);
     let ran = b.read_with(cx, |s, _| {
         let said = s.items[from..]
@@ -357,7 +515,10 @@ fn two_grouped_sessions_finish_one_change_by_messages_and_one_stop_ends_both(
         s.prompt(format!("fake: {};wait never", send(&z, "start")), cx)
     });
     wait_until(cx, |cx| {
-        woken(&c, cx) == 1 && c.read(cx).state == State::Running
+        c.read(cx)
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Text(t) if t == "on it"))
     });
     cx.update(|cx| super::stop(cx, &a));
     settled(&[&a, &b, &c], cx);
@@ -370,8 +531,18 @@ fn two_grouped_sessions_finish_one_change_by_messages_and_one_stop_ends_both(
         });
         assert_eq!(stop, Some(Some(StopReason::Cancelled)));
     }
-    cx.update(|cx| deliver(cx, &z, &x, "late".into(), None));
-    cx.run_until_parked();
+    let late = cx.update(|cx| {
+        super::send(
+            cx,
+            &x,
+            &SendAct {
+                to: z.clone(),
+                text: "late".into(),
+                reply_to: None,
+            },
+        )
+    });
+    finish(cx, late).unwrap();
     assert_eq!(cx.read(|cx| woken(&c, cx)), 1, "no woken turn after a Stop");
     assert!(c.read_with(cx, |s, _| s.items.contains(&Item::Note(HELD.into()))));
 }
@@ -484,19 +655,21 @@ fn a_pipeline_ending_after_the_watch_puts_one_message_into_the_watcher_s_inbox(
 fn a_woken_turn_that_reports_another_mode_than_asking_is_stopped(cx: &mut TestAppContext) {
     let f = boot(cx);
     let (a, x) = open(&f, "default", "say here", cx);
-    let (b, y) = open(&f, "auto", "fake: say ready\nfake-wake: wait never", cx);
+    let (b, y) = open(&f, "auto", "fake: say ready\nfake-wake: say started;wait never", cx);
     group(&[&x, &y], &[&y], cx);
     turn(&a, &send(&y, "go"), cx);
     wait_until(cx, |cx| {
-        woken(&b, cx) == 1 && b.read(cx).state == State::Running
+        b.read(cx)
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Text(t) if t == "started"))
     });
     b.update(cx, |s, _| {
         s.update(detached_core::backend::Update::Mode("auto".into()))
     });
     settled(&[&a, &b], cx);
     b.read_with(cx, |s, _| {
-        let note =
-            Item::Note("The woken turn ran in auto, not asking first, so it stopped.".into());
+        let note = Item::Note("The woken turn stopped when the agent reported mode auto.".into());
         assert!(s.items.contains(&note), "{:?}", s.items);
         let last = s.items.iter().rev().find_map(|i| match i {
             Item::End { stop, .. } => Some(*stop),
@@ -536,7 +709,8 @@ fn a_codex_receiver_is_woken_read_only_and_its_mode_is_back_after_the_turn(
     turn(&b, "acp: say ready\nacp-wake: model", cx);
     let y = b.read_with(cx, |s, _| s.id.clone().unwrap());
     group(&[&x, &y], &[&y], cx);
-    turn(&a, &send(&y, "go"), cx);
+    let report = cx.update(|cx| report(cx, &x, &y, "the result".into()));
+    finish(cx, report).unwrap();
     wait_until(cx, |cx| woken(&b, cx) == 1);
     settled(&[&a, &b], cx);
     assert_eq!(said_since_woken(&b, cx), "gpt-5.5 read-only");
@@ -549,4 +723,46 @@ fn a_codex_receiver_is_woken_read_only_and_its_mode_is_back_after_the_turn(
             .filter(|i| matches!(i, Item::Note(_) | Item::Error(_)));
         assert_eq!(notes.count(), 0, "{:?}", s.items);
     });
+
+    let hold = Path::new(&f.repo).join("hold-config");
+    std::fs::write(&hold, "").unwrap();
+    turn(&a, &send(&y, "again"), cx);
+    wait_until(cx, |_| !hold.exists());
+    b.update(cx, |s, cx| s.prompt("my next prompt".into(), cx));
+    assert_eq!(cx.read(|cx| woken(&b, cx)), 1);
+    cx.executor().advance_clock(Duration::from_secs(11));
+    wait_until(cx, |cx| {
+        matches!(b.read(cx).state, State::Ended(crate::session::End::Failed(_)))
+    });
+    assert_eq!(cx.read(|cx| woken(&b, cx)), 1);
+    assert!(b.read_with(cx, |s, _| s.returned.as_deref() == Some("my next prompt")));
+    assert!(inbox_of(&y, cx).iter().any(|m| m.text == "again"));
+}
+
+#[gpui::test]
+fn an_antigravity_receiver_wakes_in_asking_mode(cx: &mut TestAppContext) {
+    use detached_core::adapters::{ANTIGRAVITY, BLOCK, Config};
+    let f = boot(cx);
+    let fake = detached_acp::testutil::fake();
+    let mut config: Config = f.core.get_settings().block(BLOCK).unwrap_or_default();
+    config
+        .cli
+        .insert(ANTIGRAVITY.id.into(), fake.display().to_string());
+    config.antigravity = true;
+    f.core.set_block(BLOCK, config).unwrap();
+    let mut spec = Spec::new(&ANTIGRAVITY, &f.repo, Kind::Chat);
+    spec.mode = "auto".into();
+    let s = cx.update(|cx| Session::open(spec, None, cx));
+    wait_for(cx, Duration::from_secs(60), |cx| {
+        s.read(cx).state == State::Idle
+    });
+    turn(&s, "acp: say ready\nacp-wake: model", cx);
+    let id = s.read_with(cx, |s, _| s.id.clone().unwrap());
+    group(&["worker", &id], &[&id], cx);
+    let kept = cx.update(|cx| report(cx, "worker", &id, "the result".into()));
+    finish(cx, kept).unwrap();
+    wait_until(cx, |cx| woken(&s, cx) == 1);
+    settled(&[&s], cx);
+    assert_eq!(said_since_woken(&s, cx), "gemini-4-neon default");
+    wait_until(cx, |cx| s.read(cx).option("mode") == Some("auto"));
 }

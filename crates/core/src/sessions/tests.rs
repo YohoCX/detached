@@ -34,90 +34,99 @@ fn adopts_without_touching_the_checkout_and_renames_by_id() {
 }
 
 #[test]
-fn session_base_reads_the_current_recipe_and_prefers_the_member_override() {
-    use crate::store::{Kind, RepoStore, Scope};
-
+fn an_adopted_member_keeps_its_base_after_origin_moves() {
     let (sb, ws, repo, path) = setup();
-    let mut set = adopt(&sb.state, &ws, "Renewal", std::slice::from_ref(&path)).unwrap();
-    let saved = set.clone();
-    let head = sb.commit(Path::new(&path), "work", "checkout\n", "checkout work");
-    sb.git(&repo, &["branch", "origin/HEAD", &head]);
-    sb.git(&repo, &["tag", "origin/release", &head]);
-
-    let check = |member: &Member, reference: &str, counts: (u32, u32)| {
-        let base = crate::api::compare_session_base(&sb.state, member).unwrap();
-        assert_eq!(base.reference, reference);
-        let cmp = base.comparison.unwrap();
-        assert_eq!(cmp.base, reference);
-        assert_eq!((cmp.ahead, cmp.behind), counts);
-    };
-    let member = &mut set.members[0];
-    check(member, "origin/HEAD", (1, 0));
-    member.base = Some("HEAD".into());
-    check(member, "HEAD", (1, 0));
+    let set = adopt(&sb.state, &ws, "Renewal", std::slice::from_ref(&path)).unwrap();
+    let original = sb.git(&repo, &["rev-parse", "HEAD"]);
+    sb.commit(Path::new(&path), "work", "checkout\n", "checkout work");
     let release = sb.commit(&repo, "release", "release\n", "release work");
-    check(member, "HEAD", (1, 1));
+    sb.git(&repo, &["update-ref", "refs/remotes/origin/main", &release]);
     sb.git(
         &repo,
         &["update-ref", "refs/remotes/origin/release", &release],
     );
+    sb.git(
+        &repo,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/release",
+        ],
+    );
 
-    let store = RepoStore::open(&sb.state, &repo).unwrap();
-    store
-        .set_default(&sb.state, Kind::Recipes, Scope::Shared)
-        .unwrap();
-    store
-        .write(
-            &sb.state,
-            Kind::Recipes,
-            worktree::RECIPE,
-            &[(PathBuf::new(), b"base = \"release\"\n".to_vec())].into(),
-        )
-        .unwrap();
-    let item = store
-        .item(&sb.state, Kind::Recipes, Scope::Shared, worktree::RECIPE)
-        .unwrap();
-    store.accept(&sb.state, &item).unwrap();
-    member.base = None;
-    check(member, "origin/release", (1, 1));
-    member.base = Some("origin/main".into());
-    check(member, "origin/main", (1, 0));
-    assert_eq!(list(&sb.state, &ws).unwrap().sets, [saved]);
+    let reloaded = list(&sb.state, &ws).unwrap().sets.remove(0);
+    assert_eq!(reloaded, set);
+    let base = crate::api::compare_session_base(&sb.state, &reloaded.members[0]).unwrap();
+    assert_eq!(base.reference, "origin/HEAD");
+    let cmp = base.comparison.unwrap();
+    assert_eq!(cmp.merge_base, original);
+    assert_eq!((cmp.ahead, cmp.behind), (1, 0));
+
+    drop_member(&sb.state, &ws, &set.id, &set.members[0].repo).unwrap();
+    let added = add_existing(&sb.state, &ws, &set.id, &path).unwrap();
+    let base = crate::api::compare_session_base(&sb.state, &added.members[0]).unwrap();
+    assert_eq!(base.reference, "origin/HEAD");
+    let cmp = base.comparison.unwrap();
+    assert_eq!((cmp.ahead, cmp.behind), (1, 1));
 }
 
 #[test]
-fn session_base_prefers_a_remote_branch_over_a_same_named_tag_for_legacy_overrides() {
+fn a_pending_member_keeps_its_override_when_the_remote_ref_and_branch_change() {
     let (sb, ws, repo, path) = setup();
-    let mut set = adopt(&sb.state, &ws, "Renewal", std::slice::from_ref(&path)).unwrap();
-    let member = &mut set.members[0];
+    let initial = sb.git(&repo, &["rev-parse", "HEAD"]);
     let head = sb.commit(Path::new(&path), "work", "checkout\n", "checkout work");
     sb.git(&repo, &["tag", "origin/release", &head]);
-    member.base = Some("origin/release".into());
-    assert_eq!(member.base_ref(&sb.state).unwrap(), "origin/release");
-
     sb.git(
         &repo,
-        &["update-ref", "refs/remotes/origin/release", "HEAD"],
+        &["update-ref", "refs/remotes/origin/release", &initial],
     );
+    let req = request(&repo, "planned", Some("origin/release"));
+    let set = begin(&sb.state, &ws, "Planned", "planned", std::slice::from_ref(&req)).unwrap();
     assert_eq!(
-        member.base_ref(&sb.state).unwrap(),
-        "refs/remotes/origin/release"
+        set.members[0].base_ref(),
+        ComparisonBase::Selected {
+            reference: "origin/release".into(),
+            sha: Ok(initial),
+        }
     );
-    let base = crate::api::compare_session_base(&sb.state, member).unwrap();
-    assert_eq!(base.reference, "origin/release");
-    let cmp = base.comparison.unwrap();
+
+    sb.git(&repo, &["update-ref", "refs/remotes/origin/release", &head]);
+    let cancel = crate::state::Cancel::default();
+    let renamed = provision(
+        &sb.state,
+        job(&ws, &set.id, &req.repo, &cancel),
+        Some("different"),
+    )
+    .unwrap();
+    let member = &renamed.members[0];
+    assert_eq!(member.stage, Stage::Ready, "{:?}", member.error);
+    assert_eq!(member.branch.as_deref(), Some("different"));
+    assert_eq!(member.base_ref(), set.members[0].base_ref());
+    let cmp = crate::api::compare_session_base(&sb.state, member)
+        .unwrap()
+        .comparison
+        .unwrap();
     assert_eq!((cmp.ahead, cmp.behind), (1, 0));
 }
 
 #[test]
-fn session_base_keeps_its_ref_when_origin_head_is_missing() {
+fn an_unresolved_base_keeps_its_label_when_the_ref_appears_later() {
     let (sb, ws, repo, path) = setup();
-    let set = adopt(&sb.state, &ws, "Renewal", &[path]).unwrap();
     sb.git(
         &repo,
         &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
     );
     sb.git(&repo, &["tag", "origin/HEAD"]);
+    let set = adopt(&sb.state, &ws, "Renewal", &[path]).unwrap();
+    sb.git(
+        &repo,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+
     let base = crate::api::compare_session_base(&sb.state, &set.members[0]).unwrap();
     assert_eq!(base.reference, "origin/HEAD");
     assert!(base.comparison.is_err());
@@ -475,6 +484,13 @@ fn session_base_provisions_from_the_remote_recipe_ref() {
     let cancel = crate::state::Cancel::default();
     let set = provision(&sb.state, job(&ws, &set.id, &request.repo, &cancel), None).unwrap();
     assert_eq!(set.members[0].base_sha, release);
+    assert_eq!(
+        set.members[0].base_ref(),
+        ComparisonBase::Selected {
+            reference: "origin/release".into(),
+            sha: Ok(release),
+        }
+    );
 }
 
 #[test]
@@ -646,10 +662,22 @@ fn a_cancelled_member_leaves_created_worktrees_and_pending_requests_in_the_journ
 }
 
 #[test]
-fn resume_recreates_a_missing_but_still_registered_worktree() {
+fn resume_recreates_a_legacy_worktree_and_keeps_its_recorded_base() {
     let (sb, ws, repo, path) = setup();
-    let set = adopt(&sb.state, &ws, "Missing", std::slice::from_ref(&path)).unwrap();
+    let mut set = adopt(&sb.state, &ws, "Missing", std::slice::from_ref(&path)).unwrap();
+    set.members[0].comparison_base = None;
+    let manifest = root(&sb.state)
+        .join(&ws)
+        .join("sessions")
+        .join(&set.id)
+        .join(MANIFEST);
+    fs::write(manifest, serde_json::to_vec_pretty(&set).unwrap()).unwrap();
     let path = Path::new(&set.members[0].path);
+    let head = sb.commit(path, "work", "work\n", "work");
+    let reloaded = list(&sb.state, &ws).unwrap().sets.remove(0);
+    let base = crate::api::compare_session_base(&sb.state, &reloaded.members[0]).unwrap();
+    assert_eq!(base.reference, &set.members[0].base_sha[..7]);
+    assert_eq!(base.comparison.unwrap().ahead, 1);
     archive(&sb.state, &ws, &set.id).unwrap();
     fs::remove_dir_all(path).unwrap();
     assert!(resume(&sb.state, &ws, &set.id, false).is_err());
@@ -667,6 +695,8 @@ fn resume_recreates_a_missing_but_still_registered_worktree() {
         "{:?}",
         result.members[0].error
     );
+    assert_eq!(result.members[0].base_sha, head);
+    assert_eq!(result.members[0].base_ref(), set.members[0].base_ref());
     assert!(
         resume(&sb.state, &ws, &set.id, false)
             .unwrap()
