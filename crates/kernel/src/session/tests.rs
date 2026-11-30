@@ -659,6 +659,103 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
     });
 }
 
+#[cfg(unix)]
+#[gpui::test]
+fn a_plan_retries_a_failed_gate_in_place_then_dispatches_a_fresh_worker(cx: &mut TestAppContext) {
+    use detached_core::adapters::CouncilStart;
+    use detached_core::council::marks;
+    use detached_core::git::runner::{Kind as Git, out};
+    use detached_core::processes::{self, Agents, Definition};
+    use detached_core::run_record::GateResult;
+
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let ws = cx.update(|cx| Workspace::get(cx).id().unwrap().to_string());
+    let repo = Path::new(&f.repo);
+    let checkout = f.dir.path().join("loop-tree");
+    out(
+        &f.core.env(),
+        repo,
+        &["worktree", "add", "-b", "loop-tree", checkout.to_str().unwrap()],
+        Git::Write,
+    )
+    .unwrap();
+    let set = sessions::adopt(&f.core, &ws, "Loop", &[checkout.display().to_string()]).unwrap();
+    let checkout = &set.members[0].path;
+    marks::mark_repo(&f.core, &f.repo).unwrap();
+    processes::save(
+        &f.core,
+        repo,
+        &Definition {
+            name: gate::NAME.into(),
+            command: r#"test "$(cat result.txt)" = good || { echo 'error: result is not good'; exit 7; }"#.into(),
+            agents: Agents::Start,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let changed = cx.update(|cx| crate::agents::set_council(cx, CouncilStart::Free));
+    assert!(cx.foreground_executor().block_test(changed));
+    let root = sessions::chat_root(&f.core, &ws, &set.id).unwrap().join("chat");
+    let spec = Spec::new(f.provider, root.to_str().unwrap(), Kind::Chat);
+    let chat = cx.update(|cx| Session::open_in_workset(spec, None, vec![], (ws, set.id), cx));
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    let launch = json!({"action": "loop", "args": {
+        "repo": checkout, "branch": "loop-tree", "steps": [
+            {"item": "fake: write result.txt bad; commit first; report-step First attempt\n\
+             fake-resume: write result.txt good; commit repair; report-step Fixed first result",
+                "check": "result.txt contains good"},
+            {"item": "fake: wait loop-second; write second.txt done; commit second; report-step Added second result",
+                "check": "second.txt exists"},
+        ]
+    }});
+    let prompt = format!("act {}", launch.to_string().replace(';', r"\u003b"));
+    chat.update(cx, |s, cx| s.prompt(prompt.into(), cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    assert!(!Path::new(checkout).join("result.txt").exists());
+    chat.update(cx, |s, cx| {
+        let id = s.replies.keys().next().unwrap().clone();
+        assert!(matches!(s.items.last(), Some(Item::Ask { always: None, .. })));
+        s.answer(&id, Answer::Once, cx).unwrap();
+    });
+    wait_until(cx, |cx| {
+        chat.read(cx).state == State::Idle && inbox::Messages::get(cx).inbox(&conductor)
+            .iter().any(|m| m.report && m.text.contains("error: result is not good"))
+    });
+    let store = run_record::Store::open(&f.core, repo).unwrap();
+    let failed = store.steps().unwrap();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].gate, Some(GateResult::Failed));
+    let first = failed[0].step.as_ref().unwrap();
+    let first_worker = first.worker.as_deref().unwrap();
+    assert_eq!(first.attempts, 1);
+    assert!(!Path::new(checkout).join("second.txt").exists());
+    let resume = json!({"action": "resume_loop", "args": {"plan": first.plan, "hint": "Fix the first result."}});
+    assert!(turn(&chat, &format!("act {resume}"), cx).contains(r#""resuming":true"#));
+    wait_until(cx, |cx| all(cx).any(|worker| {
+        let s = worker.read(cx);
+        s.is_worker() && s.turn_at().is_some()
+            && s.items.iter().any(|i| matches!(i, Item::User(p)
+                if p.contains("Completed 1 of 2 steps") && p.contains("Fixed first result")))
+    }));
+    std::fs::write(f.dir.path().join("claude-config/loop-second"), "").unwrap();
+    wait_until(cx, |cx| inbox::Messages::get(cx).inbox(&conductor)
+        .iter().any(|m| m.report && m.text.contains("passed step 2 of 2")));
+    let mut records = store.steps().unwrap();
+    records.sort_by_key(|r| r.step.as_ref().unwrap().index);
+    assert_eq!(records.len(), 2);
+    assert!(records.iter().all(|r| r.gate == Some(GateResult::Passed)));
+    let first = records[0].step.as_ref().unwrap();
+    let second = records[1].step.as_ref().unwrap();
+    assert_eq!(first.attempts, 2);
+    assert_eq!(first.worker.as_deref(), Some(first_worker));
+    assert_eq!(records[0].metrics.tokens, Some((200, 20)));
+    assert_ne!(first.worker, second.worker);
+    assert_eq!(first.report.as_ref().unwrap().sha, second.base_sha);
+    assert_eq!(std::fs::read_to_string(Path::new(checkout).join("second.txt")).unwrap(), "done");
+}
+
 #[gpui::test]
 fn a_chat_checks_its_checkout_and_reads_the_full_log(cx: &mut TestAppContext) {
     use detached_core::council::marks;

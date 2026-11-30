@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::council::{fix, run};
 use crate::error::{Error, Result};
-use crate::git::runner::{Kind, out};
 use crate::git::worktree;
 use crate::paths::directories;
 use crate::settings::FileProblem;
@@ -765,6 +764,7 @@ pub fn rename(core: &AppState, workspace: &str, id: &str, label: &str) -> Result
 }
 
 pub mod acceptance;
+pub mod plan_loop;
 mod overlap;
 mod provision;
 pub use overlap::{Overlap, overlaps};

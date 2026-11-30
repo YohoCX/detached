@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::backend::{Limit, StopReason};
 use crate::error::{Error, Result};
+use crate::sessions::plan_loop::StepReport;
 use crate::state::AppState;
 use crate::store::{self, RepoStore};
 
@@ -68,6 +69,26 @@ impl Metrics {
     pub fn total_tokens(&self) -> u64 {
         self.tokens.map_or(0, |(i, o)| i.saturating_add(o))
     }
+
+    pub fn add_turn(&mut self, turn: &Self) {
+        if turn.model.is_some() {
+            self.model.clone_from(&turn.model);
+        }
+        if let Some((i, o)) = turn.tokens {
+            let (input, output) = self.tokens.unwrap_or_default();
+            self.tokens = Some((input.saturating_add(i), output.saturating_add(o)));
+        }
+        self.duration_ms = self.duration_ms.saturating_add(turn.duration_ms);
+        for share in &turn.limit_share {
+            if let Some(total) = self.limit_share.iter_mut().find(|s| {
+                s.window == share.window && s.resets_at_ms == share.resets_at_ms
+            }) {
+                total.percent += share.percent;
+            } else {
+                self.limit_share.push(share.clone());
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -99,6 +120,22 @@ pub struct StepRecord {
     pub finished_at_ms: i64,
     pub metrics: Metrics,
     pub gate: Option<GateResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<PlanStep>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlanStep {
+    pub plan: String,
+    pub index: usize,
+    pub item: String,
+    pub branch: String,
+    pub base_sha: String,
+    pub worker: Option<String>,
+    pub attempts: usize,
+    pub report: Option<StepReport>,
+    pub failure: Option<String>,
+    pub log_id: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -380,6 +417,7 @@ mod tests {
             finished_at_ms: 8,
             metrics,
             gate: None,
+            step: None,
         };
         store.save_step(&step).unwrap();
         step.gate = Some(GateResult::Failed);

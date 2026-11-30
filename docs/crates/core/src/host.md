@@ -19,7 +19,8 @@ Streamable HTTP on 127.0.0.1 with a secret path per session.
 - `Act` — `ReportFinding(Finding)`, `ReportVerdict(Verdict)`, `ReportGroup(Group)`,
   `ReportOutcome(Outcome)`, `ReportSynthesis(Synthesis)`, `ReportIdea(Idea)`, `ReportRank(Rank)`,
   `Done(Done)`, `Proc(ProcAct)`, `Gate(GateAct)`, `Send(SendAct)`, `Watch(WatchAct)`,
-  `Council(CouncilAct)`, `Assemble(AssembleAct)`, `Work(WorkAct)`;
+  `Council(CouncilAct)`, `Assemble(AssembleAct)`, `Work(WorkAct)`,
+  `Loop(Plan)`, `ResumeLoop(ResumeLoop)`, `ReportStep(StepReport)`,
   serde-tagged as `{"action": "<snake_case>", "args": {...}}` (`crates/core/src/host.rs:23`).
 - `Act::name()` — the action's snake_case name, such as `"report_rank"`; what `Identity::may`
   checks, with `Outcome::check`, `Synthesis::check` and `Rank::check` refusing blank arguments.
@@ -51,8 +52,9 @@ Streamable HTTP on 127.0.0.1 with a secret path per session.
   and the historical `estimate` when scope is supplied. See [worker dispatch](../../kernel/src/session/work.md).
 - `server(answer) -> backend::Tools` — the server; `answer(Call)` returns the result or an error
   string the agent sees (`crates/core/src/host.rs:300`).
-- `server_with_mission(mission, answer)` — advertises `work` and adds conductor and playbook
-  instructions to the `detached_read` tool description when `mission` is true.
+- `server_with_mission(mission, answer)` advertises `work`, `loop`, `resume_loop` and playbook
+  instructions to mission conductors. [Plan loop](../../kernel/src/session/plan_loop.md)
+- `step_server(answer)` advertises `proc` and the typed `report_step` to a step worker.
 - `http::Route::new(tools, breach)` opens a private loopback path. Dropping the route revokes it.
 
 ## Flow
@@ -90,6 +92,7 @@ Streamable HTTP on 127.0.0.1 with a secret path per session.
 - `the_gate_action_takes_only_the_checkout_path` checks discovery and rejects command overrides.
 - `work_is_advertised_to_conductors_and_requires_a_checkout_and_brief` covers discovery, dispatch
   shape, typed scope and malformed arguments (`crates/core/src/host.rs`).
+- `only_the_step_worker_lists_the_typed_step_report` covers loop discovery and report validation.
 - Run: `cargo test -p detached-core host::`. How `Tools` reach the CLI is tested with a stub, not
   this server: `the_host_tools_answer_on_the_session_s_own_pipes_with_nothing_in_argv`
   (`crates/core/src/claude/tests.rs:168`); over HTTP by `crates/acp`'s

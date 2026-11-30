@@ -1,0 +1,235 @@
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use super::{acceptance::ancestor, worker_checkout};
+use crate::docs::Docs;
+use crate::error::{Error, Result};
+use crate::git::status;
+use crate::processes::{self, Agents, gate};
+use crate::state::AppState;
+use crate::types::RepoInfo;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    pub repo: String,
+    pub branch: String,
+    pub steps: Vec<Step>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Step {
+    pub item: String,
+    pub check: String,
+    #[serde(default)]
+    pub paths: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepReport {
+    pub sha: String,
+    pub summary: String,
+}
+
+impl Plan {
+    pub fn prepare(&self, core: &AppState, owner: &(String, String)) -> Result<String> {
+        if self.branch.trim().is_empty()
+            || self.steps.is_empty()
+            || self
+                .steps
+                .iter()
+                .any(|s| s.item.trim().is_empty() || s.check.trim().is_empty())
+        {
+            return Err(Error::Other(
+                "Give the plan a stage branch and each step an item and a check.".into(),
+            ));
+        }
+        let (_, head) = self.checkout(core, owner, true)?;
+        if processes::get(core, Path::new(&self.repo), gate::NAME)?.agents != Agents::Start {
+            return Err(Error::Other("The check process must let agents start it.".into()));
+        }
+        Ok(head)
+    }
+
+    pub fn step_checkout(
+        &self,
+        core: &AppState,
+        owner: &(String, String),
+        base: &str,
+        resuming: bool,
+    ) -> Result<(RepoInfo, String)> {
+        let (info, head) = self.checkout(core, owner, !resuming)?;
+        if head != base && (!resuming || !ancestor(&core.env(), Path::new(&self.repo), base, &head)?) {
+            return Err(Error::Other(format!(
+                "Stage HEAD {head} moved from the approved or verified commit {base}."
+            )));
+        }
+        Ok((info, head))
+    }
+
+    fn checkout(
+        &self,
+        core: &AppState,
+        owner: &(String, String),
+        clean: bool,
+    ) -> Result<(RepoInfo, String)> {
+        let info = worker_checkout(core, &owner.0, &owner.1, &self.repo)?;
+        let status = status::status(&core.env(), Path::new(&self.repo))?;
+        let head = status
+            .head
+            .filter(|_| status.branch.as_deref() == Some(&self.branch))
+            .ok_or_else(|| {
+                Error::Other(format!("Check out stage branch {} at a commit.", self.branch))
+            })?;
+        if status.in_progress.is_some() || (clean && !status.changes.is_empty()) {
+            return Err(Error::Other(
+                "The stage worktree must be clean and have no Git operation in progress.".into(),
+            ));
+        }
+        Ok((info, head))
+    }
+
+    pub fn verify(
+        &self,
+        core: &AppState,
+        owner: &(String, String),
+        base: &str,
+        report: &StepReport,
+    ) -> Result<()> {
+        let (_, head) = self.checkout(core, owner, true)?;
+        if head != report.sha {
+            return Err(Error::Other(format!(
+                "Reported SHA {} differs from stage HEAD {head}.",
+                report.sha
+            )));
+        }
+        if head == base || !ancestor(&core.env(), Path::new(&self.repo), base, &head)? {
+            return Err(Error::Other(format!("The step must commit on top of {base}.")));
+        }
+        Ok(())
+    }
+
+    pub fn brief(&self, index: usize, head: &str, previous: Option<&StepReport>) -> String {
+        let step = &self.steps[index];
+        let previous =
+            previous.map_or_else(|| "None".into(), |r| format!("{}\n{}", r.sha, r.summary));
+        let docs = Docs::read(Path::new(&self.repo))
+            .may_need(&step.paths)
+            .iter()
+            .map(|d| format!("{} ({})", d.doc, d.section))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!(
+            "Item\n{}\n\nCheck\n{}\n\nSTATE\nCompleted {index} of {} steps.\nStage branch {}\nHEAD {head}\n\n\
+             Previous report\n{previous}\n\nDocs that may need an update\n{}\n\n\
+             Work in this checkout and commit the step on the stage branch. Keep the worktree clean. \
+             Leave pushing to the owner. Call report_step with the full commit SHA and a summary, then end your turn. \
+             Detached runs the repository check before advancing.",
+            step.item, step.check, self.steps.len(), self.branch,
+            if docs.is_empty() { "None identified" } else { &docs },
+        )
+    }
+}
+
+impl StepReport {
+    pub fn check(&self) -> std::result::Result<(), String> {
+        if !matches!(self.sha.len(), 40 | 64)
+            || !self.sha.bytes().all(|b| b.is_ascii_hexdigit())
+            || self.summary.trim().is_empty()
+        {
+            return Err("Give report_step a full commit SHA and a summary.".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::council::marks;
+    use crate::git::testutil::Sandbox;
+    use crate::sessions;
+    use crate::state::Cancel;
+
+    #[test]
+    fn the_gate_and_report_are_bound_to_a_clean_stage_commit() {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("repo").canonicalize().unwrap();
+        let ws = sb.state.save_workspace("Work".into(), None).unwrap();
+        sb.state.add_folder(Some(ws.clone()), repo.display().to_string()).unwrap();
+        let tree = sb.path("stage");
+        sb.git(&repo, &["worktree", "add", "-qb", "stage", tree.to_str().unwrap()]);
+        let set = sessions::adopt(&sb.state, &ws, "Stage", &[tree.display().to_string()]).unwrap();
+        let owner = (ws, set.id);
+        let plan = Plan {
+            repo: set.members[0].path.clone(),
+            branch: "stage".into(),
+            steps: vec![Step { item: "Change the code".into(), check: "Read the result".into(), paths: vec![] }],
+        };
+        let tree = Path::new(&plan.repo);
+        let mut def = processes::Definition {
+            name: gate::NAME.into(),
+            command: "echo changed > gate-output".into(),
+            agents: Agents::Start,
+            ..Default::default()
+        };
+        processes::save(&sb.state, &repo, &def).unwrap();
+        assert!(plan.prepare(&sb.state, &owner).unwrap_err().to_string().contains("trusted"));
+        marks::mark_repo(&sb.state, repo.to_str().unwrap()).unwrap();
+        let base = plan.prepare(&sb.state, &owner).unwrap();
+        let mut report = StepReport { sha: base.clone(), summary: "Changed the code".into() };
+        assert!(plan.verify(&sb.state, &owner, &base, &report).is_err());
+        sb.commit(tree, "result.md", "checked", "step");
+        assert!(plan.verify(&sb.state, &owner, &base, &report).unwrap_err().to_string().contains("differs"));
+        assert!(gate::run_on(&sb.state, tree, &plan.branch, &base, &Cancel::default()).is_err());
+        assert!(!tree.join("gate-output").exists());
+
+        report.sha = sb.git(tree, &["rev-parse", "HEAD"]);
+        assert!(plan.verify(&sb.state, &owner, &base, &report).is_ok());
+        let gate = || gate::run_on(&sb.state, tree, &plan.branch, &report.sha, &Cancel::default());
+        assert!(gate().unwrap_err().to_string().contains("stage worktree"));
+        assert!(tree.join("gate-output").exists());
+        assert!(plan.verify(&sb.state, &owner, &base, &report).is_err());
+        std::fs::remove_file(tree.join("gate-output")).unwrap();
+        def.command = "echo checked".into();
+        processes::save(&sb.state, &repo, &def).unwrap();
+        assert_eq!(gate().unwrap().exit_code, Some(0));
+        assert!(plan.verify(&sb.state, &owner, &base, &report).is_ok());
+
+        let mut wrong_branch = plan.clone();
+        wrong_branch.branch = "main".into();
+        assert!(wrong_branch.verify(&sb.state, &owner, &base, &report).is_err());
+    }
+
+    #[test]
+    fn the_brief_includes_stage_state_previous_report_and_covered_docs() {
+        let sb = Sandbox::new();
+        let path = sb.path("checkout");
+        let docs = path.join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::write(
+            docs.join("INDEX.md"),
+            "- docs/status.md — src/status.rs — read when changing status.\n",
+        ).unwrap();
+        std::fs::write(docs.join("status.md"), "## Purpose\nStatus documentation\n").unwrap();
+        let plan = Plan {
+            repo: path.display().to_string(),
+            branch: "stage".into(),
+            steps: vec![Step {
+                item: "Update status".into(),
+                check: "Run the status checks".into(),
+                paths: vec!["src/status.rs".into()],
+            }; 2],
+        };
+        let report = StepReport { sha: "44".repeat(20), summary: "Added the model".into() };
+        let brief = plan.brief(1, &report.sha, Some(&report));
+        for expected in ["Update status", "Run the status checks", "Completed 1 of 2 steps",
+            "Stage branch stage", &report.sha, &report.summary, "docs/status.md (Flow)", "report_step"]
+        {
+            assert!(brief.contains(expected), "{brief}");
+        }
+    }
+}

@@ -13,6 +13,8 @@ Runs a checkout's configured check for the host and saves its diagnostics and re
 - `NAME` is `check`, the name to use in Processes or in a `check.toml` definition.
 - `run(state, repo, op)` waits for the check and returns a `Report` or a launch, capture or
   cancellation error.
+- `run_on(state, repo, branch, head, cancel)` runs a plan step's check against the given clean
+  stage commit and requires the checkout and definition to match at completion.
 - `Report` carries the exit code, the failure summary and the log's id and path.
 - `status(state, repo, branch, head)` reports whether a configured check passed or failed
   for that clean checkout, or whether it still needs to run.

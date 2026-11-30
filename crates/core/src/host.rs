@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::backend::Tools;
 use crate::run_record::Scope;
+use crate::sessions::plan_loop::{Plan, StepReport};
 
 pub const READ: &str = "detached_read";
 pub const ACT: &str = "detached_act";
@@ -39,6 +40,9 @@ pub enum Act {
     Council(CouncilAct),
     Assemble(AssembleAct),
     Work(WorkAct),
+    Loop(Plan),
+    ResumeLoop(ResumeLoop),
+    ReportStep(StepReport),
 }
 
 impl Act {
@@ -59,6 +63,9 @@ impl Act {
             Act::Council(_) => "council",
             Act::Assemble(_) => "assemble",
             Act::Work(_) => "work",
+            Act::Loop(_) => "loop",
+            Act::ResumeLoop(_) => "resume_loop",
+            Act::ReportStep(_) => "report_step",
         }
     }
 }
@@ -252,6 +259,13 @@ pub struct WorkAct {
     pub scope: Option<Scope>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResumeLoop {
+    pub plan: String,
+    pub hint: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Op {
@@ -327,13 +341,25 @@ pub fn server_with_mission(
     mission: bool,
     answer: impl Fn(Call) -> Result<Value, String> + Send + Sync + 'static,
 ) -> Tools {
+    serve(mission, false, answer)
+}
+
+pub fn step_server(answer: impl Fn(Call) -> Result<Value, String> + Send + Sync + 'static) -> Tools {
+    serve(false, true, answer)
+}
+
+fn serve(
+    mission: bool,
+    step: bool,
+    answer: impl Fn(Call) -> Result<Value, String> + Send + Sync + 'static,
+) -> Tools {
     Arc::new(move |m: Value| {
         let p = &m["params"];
         let result = match m["method"].as_str().unwrap_or_default() {
             "initialize" => json!({"protocolVersion": p["protocolVersion"],
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "detached-host", "version": env!("CARGO_PKG_VERSION")}}),
-            "tools/list" => tools(mission),
+            "tools/list" => tools(mission, step),
             "tools/call" => {
                 let (name, args) = (p["name"].as_str().unwrap_or_default(), &p["arguments"]);
                 let call = match name {
@@ -365,7 +391,7 @@ pub fn server_with_mission(
     })
 }
 
-fn tools(mission: bool) -> Value {
+fn tools(mission: bool, step: bool) -> Value {
     let s = |d: &str| json!({"type": "string", "description": d});
     let one_of = |v: &[&str]| json!({"type": "string", "enum": v});
     let object = |props: Value, required: &[&str]| json!({"type": "object", "properties": props, "required": required});
@@ -433,6 +459,26 @@ fn tools(mission: bool) -> Value {
             "name": s("The process's name")}),
         &["op", "repo", "name"],
     );
+    let read = object(
+        json!({"query": s("A GraphQL query, such as { schema }")}),
+        &["query"],
+    );
+    if step {
+        let report = object(
+            json!({"sha": s("The full stage commit SHA"), "summary": s("What changed and what you checked")}),
+            &["sha", "summary"],
+        );
+        let act = object(
+            json!({"action": one_of(&["proc", "report_step"]), "args": {"anyOf": [proc, report]}}),
+            &["action", "args"],
+        );
+        return json!({"tools": [
+            {"name": READ, "inputSchema": read,
+                "description": "Read the scoped repository's data and check logs using GraphQL."},
+            {"name": ACT, "inputSchema": act,
+                "description": "Manage a defined process with proc or report the step's committed SHA and summary."},
+        ]});
+    }
     let send = object(
         json!({"to": s("A session's id from `group`"), "text": s("The message"),
             "reply_to": s("The id of the message this answers")}),
@@ -474,10 +520,6 @@ fn tools(mission: bool) -> Value {
                 "description": "Repositories to add; pass [] to list the workspace's repositories"},
             "scope": scope}),
         &["repos"],
-    );
-    let read = object(
-        json!({"query": s("A GraphQL query, such as { schema }")}),
-        &["query"],
     );
     let gate = object(json!({"repo": s("The scoped checkout's absolute path")}), &["repo"]);
     let mut actions = vec![
@@ -523,17 +565,39 @@ fn tools(mission: bool) -> Value {
          without fragments, variables, directives or introspection; at most 8 deep and 256 KB of result.",
     );
     if mission {
-        actions.push("work");
-        args.push(object(
-            json!({"repo": s("The session worktree's absolute path"),
-                "brief": s("Goal, allowed changes, expected result and check"), "scope": scope}),
-            &["repo", "brief"],
-        ));
+        actions.extend(["work", "loop", "resume_loop"]);
+        let step = object(
+            json!({"item": s("The change to make"), "check": s("The step's acceptance check"),
+                "paths": {"type": "array", "items": {"type": "string"},
+                    "description": "Expected changed paths, relative to the checkout, for doc lookup"}}),
+            &["item", "check"],
+        );
+        args.extend([
+            object(
+                json!({"repo": s("The session worktree's absolute path"),
+                    "brief": s("Goal, allowed changes, expected result and check"), "scope": scope}),
+                &["repo", "brief"],
+            ),
+            object(
+                json!({"repo": s("The stage worktree's absolute path"), "branch": s("Its stage branch"),
+                    "steps": {"type": "array", "items": step, "minItems": 1}}),
+                &["repo", "branch", "steps"],
+            ),
+            object(
+                json!({"plan": s("The loop id"), "hint": s("Optional guidance for retrying the paused step")}),
+                &["plan"],
+            ),
+        ]);
         act_description.push_str(
             " `work` launches a worker in a trusted worktree of this session under the Council \
              launch policy. Include the brief's `scope` to show Detached's estimate from comparable \
              runs. Use the scope the owner agreed to. The action returns the worker's conversation \
              id and any estimate on dispatch. Read its final report through `detached_read`'s `inbox`.",
+        );
+        act_description.push_str(
+            " `loop` asks the user to confirm a sequential plan and returns its plan id. Its progress \
+             and any pause arrive as inbox reports. Use `resume_loop` to retry a paused step with \
+             the same worker conversation.",
         );
         read_description.push_str(
             " As the mission conductor, ask the owner for the goal, limits, what done looks like, \
@@ -655,6 +719,36 @@ mod tests {
         let extra = json!({"action": "work", "args": {"repo": "/checkout", "brief": "Check it",
             "mode": "full"}});
         assert_eq!(call(&tools, ACT, extra)["isError"], true);
+    }
+
+    #[test]
+    fn only_the_step_worker_lists_the_typed_step_report() {
+        let worker = step_server(|call| match call {
+            Call::Act(Act::ReportStep(report)) => {
+                report.check()?;
+                Ok(json!(report))
+            }
+            _ => Err("Expected report_step".into()),
+        });
+        let list = json!({"id": 1, "method": "tools/list"});
+        let schema = worker(list.clone());
+        assert_eq!(
+            schema["result"]["tools"][1]["inputSchema"]["properties"]["action"]["enum"],
+            json!(["proc", "report_step"]),
+        );
+        let mission = server_with_mission(true, |_| Ok(Value::Null));
+        let schema = mission(list);
+        let actions = schema["result"]["tools"][1]["inputSchema"]["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(actions.contains(&json!("loop")) && actions.contains(&json!("resume_loop")));
+        assert!(!actions.contains(&json!("report_step")));
+        let mut args = json!({"action": "report_step", "args": {
+            "sha": "ab".repeat(20), "summary": "Step finished"
+        }});
+        assert_eq!(call(&worker, ACT, args.clone())["isError"], false);
+        args["args"]["sha"] = json!("HEAD");
+        assert_eq!(call(&worker, ACT, args)["isError"], true);
     }
 
     #[test]

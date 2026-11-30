@@ -6,7 +6,7 @@ use crate::error::{Error, Result};
 use crate::git::runner::{Kind, Opts, out, run};
 use crate::git::{self, diff, remotes, status, worktree};
 use crate::processes::gate;
-use crate::state::{AppState, Cancel};
+use crate::state::AppState;
 use crate::types::{CreateMr, MergeRequest, RepoStatus};
 use crate::{api, forge};
 
@@ -189,7 +189,7 @@ fn target_branch(env: &Env, repo: &Path, base: &ComparisonBase) -> Result<String
         .ok_or_else(|| Error::Other("The saved base does not name a target branch.".into()))
 }
 
-fn ancestor(env: &Env, repo: &Path, first: &str, second: &str) -> Result<bool> {
+pub(super) fn ancestor(env: &Env, repo: &Path, first: &str, second: &str) -> Result<bool> {
     let found = run(
         env,
         repo,
@@ -514,6 +514,8 @@ mod tests {
     use crate::git::testutil::Sandbox;
     use crate::processes::{self, Definition};
     use crate::sessions;
+    use crate::sessions::Job;
+    use crate::state::Cancel;
 
     fn fixture() -> (Sandbox, String, Workset, PathBuf, PathBuf) {
         let sb = Sandbox::new();

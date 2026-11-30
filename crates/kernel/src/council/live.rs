@@ -847,7 +847,11 @@ impl Council {
             | Act::Send(_)
             | Act::Watch(_)
             | Act::Council(_)
-            | Act::Assemble(_) => {}
+            | Act::Assemble(_)
+            | Act::Work(_)
+            | Act::Loop(_)
+            | Act::ResumeLoop(_)
+            | Act::ReportStep(_) => {}
         }
     }
 

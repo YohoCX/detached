@@ -1,6 +1,6 @@
 //! A scripted `claude` on the stream-json frames, for the tests. A prompt is steps split by `;`:
 //! - `say <text>` streams the text in three chunks; `write <path> <text>` writes under the cwd;
-//!   `commit <message>` commits every change in the cwd with git;
+//!   `commit <message>` commits every change in the cwd with git, and `report-step <summary>` reports HEAD;
 //! - `stall` runs a command until `interrupt`; `hang` ignores `interrupt` and stdin's EOF;
 //! - `die` exits with code 3 mid-turn;
 //! - `ask [<tool> <json input>]` asks for the tool (Write notes.txt), offering a rule, and says
@@ -684,6 +684,20 @@ impl Turn<'_> {
                 let ok =
                     git(&["add", "-A"])? && git(&[&id[..], &["commit", "-qm", rest]].concat())?;
                 self.say(&format!("commit {ok} "));
+            }
+            "report-step" => {
+                let head = Command::new("git")
+                    .args(["rev-parse", "HEAD"])
+                    .current_dir(&cwd)
+                    .output()
+                    .map_err(err)?;
+                if !head.status.success() {
+                    return Err(Stop::Error("Cannot read HEAD".into()));
+                }
+                let act = json!({"action": "report_step", "args": {
+                    "sha": String::from_utf8_lossy(&head.stdout).trim(), "summary": rest,
+                }});
+                self.step(&format!("act {act}"))?;
             }
             "stall" => {
                 let mut child = me()

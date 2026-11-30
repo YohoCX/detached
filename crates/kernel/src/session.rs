@@ -41,6 +41,7 @@ use crate::resource::{self, Policy, Resource};
 use crate::waiting;
 use crate::workspace::Workspace;
 
+pub mod plan_loop;
 pub mod work;
 
 /// The mode that `set` takes back after a model without it.
@@ -281,6 +282,7 @@ struct Sessions {
     waiting: Vec<WeakEntity<Session>>,
     terminal: HashMap<String, Option<oneshot::Sender<()>>>,
     all: Vec<WeakEntity<Session>>,
+    loops: HashMap<String, plan_loop::Control>,
 }
 
 impl Global for Sessions {}
@@ -294,6 +296,7 @@ pub(crate) fn init(cx: &mut App) {
         waiting: vec![],
         terminal: HashMap::new(),
         all: vec![],
+        loops: HashMap::new(),
     });
     cx.spawn(async move |cx| {
         while let Some(first) = rx.next().await {
@@ -321,7 +324,9 @@ fn host_tools(
     tx: mpsc::UnboundedSender<Job>,
     room: Option<Arc<AppState>>,
 ) -> backend::Tools {
-    tools::server_with_mission(room.is_some(), move |call| {
+    let mission = room.is_some();
+    let step = who.can.contains(&"report_step");
+    let answer = move |call| {
         let (said, answer) = std::sync::mpsc::channel();
         let (mut who, me) = (who.clone(), me.clone());
         let repos = match (&room, &who.workset) {
@@ -451,6 +456,30 @@ fn host_tools(
                     cx.spawn(async move |_| _ = said.send(done.await)).detach();
                 })
             }
+            Call::Act(Act::Loop(plan)) => {
+                who.may(&Act::Loop(plan.clone()))?;
+                Box::new(move |cx| {
+                    let Some(me) = me.upgrade() else {
+                        _ = said.send(Err("The session is gone.".into()));
+                        return;
+                    };
+                    let done = plan_loop::start(cx, me, plan);
+                    cx.spawn(async move |_| _ = said.send(done.await)).detach();
+                })
+            }
+            Call::Act(act @ (Act::ResumeLoop(_) | Act::ReportStep(_))) => {
+                who.may(&act)?;
+                Box::new(move |cx| {
+                    let result = match (me.upgrade(), act) {
+                        (Some(me), Act::ResumeLoop(act)) => plan_loop::resume(cx, &me, act),
+                        (Some(me), Act::ReportStep(report)) => {
+                            me.update(cx, |s, cx| plan_loop::report(s, cx, report))
+                        }
+                        _ => Err("The session is gone.".into()),
+                    };
+                    _ = said.send(result);
+                })
+            }
             Call::Act(act @ (Act::Send(_) | Act::Watch(_))) => {
                 who.may(&act)?;
                 Box::new(move |cx| {
@@ -493,7 +522,12 @@ fn host_tools(
         let gone = || "Detached closed before it answered".to_string();
         tx.unbounded_send(job).map_err(|_| gone())?;
         answer.recv().map_err(|_| gone())?
-    })
+    };
+    if step {
+        tools::step_server(answer)
+    } else {
+        tools::server_with_mission(mission, answer)
+    }
 }
 
 /// A session's stream, as jobs for its entity; `id` is a resume's until `Opened` says it.
@@ -599,6 +633,12 @@ struct Room {
     worker: bool,
 }
 
+#[derive(Clone, Copy)]
+enum Worker {
+    Brief,
+    Step,
+}
+
 impl Session {
     /// Starts a session, or resumes the past session `past`, with its kind's host tools.
     pub fn open(spec: Spec, past: Option<String>, cx: &mut App) -> Entity<Session> {
@@ -611,7 +651,7 @@ impl Session {
         repos: Vec<RepoInfo>,
         cx: &mut App,
     ) -> Entity<Session> {
-        Self::open_with(spec, past, None, Some(repos), None, false, cx)
+        Self::open_with(spec, past, None, Some(repos), None, None, cx)
     }
 
     pub fn open_in_workset(
@@ -626,7 +666,7 @@ impl Session {
         spec.session_chat = workset.as_ref().is_some_and(|(ws, id)| {
             sessions::chat_owner(crate::core(cx), &spec.repo) == Some((ws.as_str(), id.as_str()))
         });
-        Self::open_with(spec, past, None, Some(repos), workset, false, cx)
+        Self::open_with(spec, past, None, Some(repos), workset, None, cx)
     }
 
     /// `open` for a council participant in its seat.
@@ -636,7 +676,7 @@ impl Session {
         seat: Option<Seat>,
         cx: &mut App,
     ) -> Entity<Session> {
-        Self::open_with(spec, past, seat, None, None, false, cx)
+        Self::open_with(spec, past, seat, None, None, None, cx)
     }
 
     /// Stays closed and notifies when its transcript or read error is ready.
@@ -709,18 +749,24 @@ impl Session {
         seat: Option<Seat>,
         repos: Option<Vec<RepoInfo>>,
         workset: Option<(String, String)>,
-        worker: bool,
+        worker: Option<Worker>,
         cx: &mut App,
     ) -> Entity<Session> {
         let s = cx.new(|cx| {
             let mut who = seat
                 .as_ref()
                 .map_or_else(|| Identity::of(spec.kind, &spec.repo), |s| s.who.clone());
-            if worker {
+            if let Some(worker) = worker {
                 who = Identity::fix();
+                if matches!(worker, Worker::Step) {
+                    who.can = &["proc", "report_step"];
+                }
             } else if workset.is_some() {
                 who.can = if spec.session_chat {
-                    &["proc", "gate", "send", "watch", "council", "assemble", "work"]
+                    &[
+                        "proc", "gate", "send", "watch", "council", "assemble", "work", "loop",
+                        "resume_loop",
+                    ]
                 } else {
                     &["proc", "gate", "send", "watch", "council", "assemble"]
                 };
@@ -746,7 +792,7 @@ impl Session {
             let tx = cx.global::<Sessions>().tx.clone();
             spec.tools = Some(host_tools(who.clone(), cx.weak_entity(), tx, core));
             let mut s = Self::new(spec, past, who, seat);
-            s.worker = worker;
+            s.worker = worker.is_some();
             s._held = Some(held);
             s.start(cx);
             s

@@ -18,7 +18,8 @@ its existing event log.
 - `TurnRecord` identifies the turn, session and provider and stores its metrics, outcome, cost,
   effort setting and the brief's scope when the turn runs a scoped worker.
 - `TurnOutcome` captures the provider's stop reason, failure or interruption.
-- `StepRecord` identifies a step and stores its metrics and optional `GateResult` (passed or failed).
+- `StepRecord` stores step metrics and the optional `GateResult`. Its `PlanStep` holds the stage
+  branch, base SHA, worker, attempt count, typed report, failure and gate log id.
 - `Store::open(core, cwd)` locates the records. With a checkout it uses
   `<git common dir>/detached/runs/`. Otherwise it uses `runs/` in the app's data directory.
 - `Store::save_turn` and `Store::save_step` atomically write one entry by id. Saving the same id
@@ -39,7 +40,8 @@ its existing event log.
    The `run_ended` event holds the Council's gate decision.
 4. Mission cards and the room show measured models and durations from the session records.
    Mission Peek also shows reported tokens and limit shares and the latest recorded Council gate.
-5. Step records live in `steps/`. The caller supplies the step metrics and gate result.
+5. The plan runner saves each attempt to `steps/`. A retry replaces that step's entry and adds
+   its measured tokens, duration and observed limit shares to the preceding attempts' totals.
 6. Worker estimates read completed briefs from the same repository's turn store. The scope
    counts, context fit, provider, actual model and effort must match. Five comparable turns
    unlock the median duration. Each quota window needs five observed shares for its own median.
@@ -53,6 +55,8 @@ its existing event log.
   can still have a model and duration.
 - Old records without a scope still load. Only successful scoped worker turns contribute
   estimates. A missing quota measurement contributes no sample. Measured zero counts.
+- Old step records without plan details still load. Limit shares accumulate within each quota
+  window and reset time. The step model is the most recently reported actual model.
 
 ## Tests
 

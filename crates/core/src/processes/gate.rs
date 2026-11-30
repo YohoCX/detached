@@ -95,14 +95,30 @@ fn log_dir(state: &AppState, repo: &Path) -> Result<PathBuf> {
 
 /// Runs the checkout's agent-enabled check and saves its redacted output.
 pub fn run(state: &AppState, repo: &Path, op: u64) -> Result<Report> {
-    state.op(op, |cancel| run_check(state, repo, cancel, true))
+    state.op(op, |cancel| run_check(state, repo, cancel, true, None))
+}
+
+pub fn run_on(
+    state: &AppState,
+    repo: &Path,
+    branch: &str,
+    head: &str,
+    cancel: &Cancel,
+) -> Result<Report> {
+    run_check(state, repo, cancel, true, Some((branch, head)))
 }
 
 pub(crate) fn run_for_review(state: &AppState, repo: &Path, cancel: &Cancel) -> Result<Report> {
-    run_check(state, repo, cancel, false)
+    run_check(state, repo, cancel, false, None)
 }
 
-fn run_check(state: &AppState, repo: &Path, cancel: &Cancel, agent: bool) -> Result<Report> {
+fn run_check(
+    state: &AppState,
+    repo: &Path,
+    cancel: &Cancel,
+    agent: bool,
+    expected: Option<(&str, &str)>,
+) -> Result<Report> {
     cancelled(cancel)?;
     let dir = log_dir(state, repo)?;
     let lock = state.locks.get(&dir);
@@ -118,6 +134,12 @@ fn run_check(state: &AppState, repo: &Path, cancel: &Cancel, agent: bool) -> Res
     fs::create_dir_all(&dir)?;
     let latest = dir.join("latest.json");
     let start = clean_head(state, repo);
+    let changed = || Error::Other("The stage worktree or check definition changed.".into());
+    if let Some((branch, head)) = expected
+        && !start.as_ref().is_some_and(|s| s.0 == branch && s.1 == head)
+    {
+        return Err(changed());
+    }
     match fs::remove_file(&latest) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -186,6 +208,8 @@ fn run_check(state: &AppState, repo: &Path, cancel: &Cancel, agent: bool) -> Res
             summary: summary.clone(),
         };
         store::atomic(&latest, &serde_json::to_vec(&checked)?)?;
+    } else if expected.is_some() {
+        return Err(changed());
     }
     Ok(Report {
         exit_code,
