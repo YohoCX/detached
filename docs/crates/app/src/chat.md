@@ -26,6 +26,8 @@ Main checkouts.
 2. An idle chat off screen for 30 minutes closes its agent. A queued turn, an unanswered ask
    or a running background task keeps it open. Showing the tab or an enabled inbox wake starts
    the agent on the same conversation.
+   With Keep awake set to Auto, running and queued turns and unanswered asks hold the
+   [host's idle-sleep inhibitor](../../core/src/os/sleep.md) across sessions, even without a window.
 3. Continue in terminal opens the configured provider CLI in the chat's folder using
    `claude --resume <id>` or `codex resume <id>`. The agent closes before the CLI starts.
 4. On CLI exit the chat appends new transcript rows and allows prompts again.

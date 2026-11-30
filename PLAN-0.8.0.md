@@ -141,7 +141,7 @@ setup, RM34 notifications, RM35 terminal tabs, RM36 docs and parity.
    the status line with the 5-hour and weekly windows, 80 % warn, 90 % alarm, dimmed after 30 minutes; Codex's from
    its `token_count` events where `core::codex` gets them.
 2. **X2 Keep awake:** `core::os` holds an idle-sleep inhibitor while any session's turn runs or waits, window or
-   not; Auto, On, Off in Settings; released on quit and on crash.
+   not; Auto, On, Off in Settings; released on quit and on crash. Done (2026-12-01).
 3. **X3 AI commit message:** in acceptance (M8), a one-shot agent call drafts the message from the staged diff; tied
    to HEAD and the tree OID, marked stale when either moves, never replaces typed text, cancellable.
 4. **X4 Which-key and labels:** after a leader chord a quiet hint of the next keys; `f` (from navigation, not text

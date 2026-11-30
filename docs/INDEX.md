@@ -15,6 +15,7 @@ PLAN-AGENT-HOST §12 defines the layout.
 - docs/crates/core/src/docs.md — crates/core/src/docs.rs, crates/kernel/src/docs.rs — read when changing how docs are indexed, routed, flagged stale or offered for an update after a turn, or a docs query that finds the wrong doc.
 - docs/crates/core/src/host.md — crates/core/src/host.rs, crates/core/src/host/http.rs — read when changing the MCP server behind `detached_read` and `detached_act`, action schemas including session assembly, or how tool errors reach the agent.
 - docs/crates/core/src/inbox.md — crates/core/src/inbox.rs — read when changing message storage, the persisted groups, or the on-disk report format.
+- docs/crates/core/src/os/sleep.md — crates/core/src/os/sleep.rs, crates/kernel/src/keep_awake.rs, crates/app/src/settings/agents.rs — read when changing idle sleep inhibition or the Keep awake setting.
 - docs/crates/core/src/playbooks.md — crates/core/src/playbooks.rs, crates/core/src/playbooks — read when changing mission playbooks, adding repo overrides, or debugging which instructions a conductor sees.
 - docs/crates/core/src/plugins.md — manifest formats, consent, scopes, CLI actions and environment providers — read when authoring a plugin or debugging command refusal or provisioning.
 - docs/crates/core/src/processes/gate.md — crates/core/src/processes/gate.rs, crates/core/src/processes.rs, crates/core/src/council/marks.rs — read when configuring a repo's check, diagnosing a trust refusal, or reading a gate summary or log.

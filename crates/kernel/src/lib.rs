@@ -15,6 +15,7 @@ pub mod forge;
 pub mod host;
 pub mod inbox;
 pub mod invalidate;
+pub mod keep_awake;
 pub mod nav;
 pub mod plugins;
 pub mod proc;
@@ -48,6 +49,7 @@ pub fn init(core: Arc<AppState>, cx: &mut App) {
     update::init(cx);
     agents::init(cx);
     waiting::init(cx);
+    keep_awake::init(cx);
     session::init(cx);
     inbox::init(cx);
     council::live::init(cx);

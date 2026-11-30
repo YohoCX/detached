@@ -796,7 +796,9 @@ impl Session {
                 repos.unwrap_or_else(|| who.repos(cx).to_vec())
             };
             workspace.update(cx, |w, cx| repos.iter().for_each(|r| w.hold(&r.path, cx)));
+            let entity_id = cx.entity_id();
             let held = cx.on_release(move |s: &mut Session, cx| {
+                crate::keep_awake::session_active(cx, entity_id, false);
                 s.interrupt_run(cx);
                 if !s.replies.is_empty() {
                     waiting::asks_removed(cx, s.replies.keys().map(String::as_str));
@@ -823,6 +825,13 @@ impl Session {
         let all = &mut cx.global_mut::<Sessions>().all;
         all.retain(|s| s.upgrade().is_some());
         all.push(s.downgrade());
+        cx.observe(&s, |s, cx| {
+            let live = s.read(cx);
+            let active =
+                !matches!(live.state, State::Ended(_)) && (live.busy() || !live.replies.is_empty());
+            crate::keep_awake::session_active(cx, s.entity_id(), active);
+        })
+        .detach();
         s
     }
 

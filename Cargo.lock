@@ -1631,6 +1631,7 @@ version = "0.7.2"
 dependencies = [
  "base64 0.23.1",
  "chrono",
+ "core-foundation 0.10.1",
  "dirs 7.0.0",
  "flate2",
  "grep-matcher",
@@ -1662,6 +1663,7 @@ dependencies = [
  "ureq",
  "walkdir",
  "windows-sys 0.61.2",
+ "zbus",
  "zstd",
 ]
 

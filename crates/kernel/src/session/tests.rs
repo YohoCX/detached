@@ -7,6 +7,7 @@ use detached_acp::testutil::install;
 use detached_core::adapters::{self, BLOCK, CLAUDE, CODEX, Config};
 use detached_core::backend::Kind;
 use detached_core::git::testutil::Sandbox;
+use detached_core::os::KeepAwake;
 use detached_core::proc;
 use gpui::TestAppContext;
 use serde_json::{Value, json};
@@ -54,6 +55,41 @@ both!(
     always_allow_stays_a_host_rule,
     a_trust_change_before_the_prompt_went_out_ends_the_session_unsent,
 );
+
+#[gpui::test]
+fn keep_awake_tracks_turns_and_mode_changes_without_a_window(cx: &mut TestAppContext) {
+    use crate::keep_awake::{requested, set_mode};
+
+    let f = boot_fake(cx, Fake::Claude);
+    let a = open(&f, Kind::Chat, cx);
+    let b = open(&f, Kind::Chat, cx);
+    assert!(cx.read(|cx| cx.windows().is_empty() && !requested(cx)));
+    a.update(cx, |s, cx| s.prompt("ask".into(), cx));
+    assert!(cx.read(requested));
+    b.update(cx, |s, cx| s.prompt("ask".into(), cx));
+    wait_until(cx, |cx| {
+        [&a, &b]
+            .into_iter()
+            .all(|s| asked(s, 0, cx).is_some_and(|(_, answer)| answer == Answer::Waiting))
+    });
+    assert!(cx.read(requested));
+
+    cx.update(|cx| set_mode(cx, KeepAwake::Off));
+    wait_until(cx, |cx| !requested(cx));
+    cx.update(|cx| set_mode(cx, KeepAwake::Auto));
+    wait_until(cx, requested);
+
+    a.update(cx, Session::cancel);
+    wait_until(cx, |cx| a.read(cx).state == State::Idle);
+    assert!(cx.read(requested));
+    cx.update(|_| drop(b));
+    wait_until(cx, |cx| !requested(cx));
+
+    cx.update(|cx| set_mode(cx, KeepAwake::On));
+    wait_until(cx, requested);
+    cx.update(|cx| cx.shutdown());
+    assert!(!cx.read(requested));
+}
 
 fn a_turn_keeps_the_model_and_effort_that_ran(fake: Fake, cx: &mut TestAppContext) {
     let f = boot_fake(cx, fake);
@@ -1545,9 +1581,11 @@ fn stopping_a_start_returns_the_queued_prompt(fake: Fake, cx: &mut TestAppContex
         wait_until(cx, |_| !held.exists());
         cx.update(|cx| {
             assert_eq!(s.read(cx).state, State::Starting);
+            assert!(crate::keep_awake::requested(cx));
             crate::inbox::stop(cx, &s);
         });
     }
+    assert!(!cx.read(crate::keep_awake::requested));
     s.read_with(cx, |s, _| {
         assert_eq!(s.returned.as_deref(), Some("hello"));
         assert!(s.unsent.is_none());
