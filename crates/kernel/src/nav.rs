@@ -121,7 +121,11 @@ pub(crate) fn file_available(loc: &Location) -> bool {
 /// Records `loc`.
 pub fn visit(cx: &mut App, loc: &Location) {
     let scope = Workspace::get(cx).scope().id().clone();
-    let n = nav(cx, &scope);
+    visit_in(cx, &scope, loc);
+}
+
+pub fn visit_in(cx: &mut App, scope: &ScopeId, loc: &Location) {
+    let n = nav(cx, scope);
     n.visit(loc);
     if loc.doc.is_none() {
         let recent = n.recent.clone();

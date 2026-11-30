@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::Read;
-use std::path::{Component, Path};
+use std::path::Path;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -211,6 +211,9 @@ pub fn file_diff(
 }
 
 pub fn content(state: &AppState, repo: &Path, side: &Side, path: &str) -> Result<Content> {
+    if !super::files::relative_path(Path::new(path)) {
+        return Ok(Content::Missing);
+    }
     let env = state.env();
     if *side == Side::Worktree {
         return worktree(&env, repo, path);
@@ -314,10 +317,7 @@ pub fn image_bytes(
     rev: Option<&str>,
     path: &str,
 ) -> Result<Option<Vec<u8>>> {
-    if !Path::new(path)
-        .components()
-        .all(|c| matches!(c, Component::Normal(_)))
-    {
+    if !super::files::relative_path(Path::new(path)) {
         return Ok(None);
     }
     let bytes = match rev {
@@ -390,7 +390,11 @@ fn classify(bytes: Vec<u8>) -> Content {
 
 /// A file outside any repo: UTF-8 text, else binary.
 pub fn loose(path: &Path) -> Result<Content> {
-    let size = fs::metadata(path)?.len();
+    let meta = fs::metadata(path)?;
+    if !meta.is_file() {
+        return Err(Error::Other(format!("Not a file: {}", path.display())));
+    }
+    let size = meta.len();
     if size > MAX_SIZE {
         return Ok(Content::TooLarge { size });
     }
@@ -452,6 +456,9 @@ fn worktree(env: &Env, repo: &Path, path: &str) -> Result<Content> {
         return Ok(Content::Text {
             text: target.to_string_lossy().into_owned(),
         });
+    }
+    if !meta.is_file() {
+        return Ok(Content::Missing);
     }
     if meta.len() > MAX_SIZE {
         return Ok(Content::TooLarge { size: meta.len() });
@@ -833,6 +840,37 @@ mod tests {
             assert_eq!(img(None, "nested/out.svg"), None);
             assert_eq!(img(None, "alias.svg"), svg);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repo_reads_keep_symlinks_at_the_checkout_boundary_and_skip_special_files() {
+        use std::os::unix::{fs::symlink, net::UnixListener};
+
+        let sb = Sandbox::new();
+        let work = sb.clone_pair("work");
+        let outside = sb.path("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("secret.svg"), "<svg/>").unwrap();
+        symlink(&outside, work.join("linked")).unwrap();
+        symlink(outside.join("secret.svg"), work.join("linked.svg")).unwrap();
+        let socket = work.join("socket");
+        let _listener = UnixListener::bind(&socket).unwrap();
+        let read = |path| content(&sb.state, &work, &Side::Worktree, path).unwrap();
+        assert_eq!(read("linked/secret.svg"), Content::Missing);
+        assert_eq!(
+            read("linked.svg"),
+            Content::Text {
+                text: outside.join("secret.svg").display().to_string(),
+            }
+        );
+        assert_eq!(
+            image_bytes(&sb.state, &work, None, "linked.svg").unwrap(),
+            None
+        );
+        assert_eq!(read(".git/config"), Content::Missing);
+        assert_eq!(read("socket"), Content::Missing);
+        assert!(loose(&socket).is_err());
     }
 
     #[test]

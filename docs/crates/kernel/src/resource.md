@@ -5,8 +5,7 @@ covers:
 # kernel::resource
 
 ## Purpose
-A `Resource<T>` is a value loaded through core once per key and kept for the session, with its
-last error and load time. An `Interest<T>` holds it; while at least one is alive, the resource's
+A `Resource<T>` holds a value loaded through core, its last error and load time. An `Interest<T>` holds it; while at least one is alive, the resource's
 `Policy` and its `On` inputs decide when it reloads. Views never schedule reloads themselves.
 
 ## Public API
@@ -24,6 +23,8 @@ last error and load time. An `Interest<T>` holds it; while at least one is alive
   and returns the blocking job, which runs through `blocking::run`.
 - `named(cx, scope, key, policy, on, load)` shares a resource by machine, workspace and key.
   Its loader takes the scope and app and returns the task from a named call.
+- `named_for_view(cx, scope, key, policy, on, load)` shares a named resource for the lifetime
+  of its view interests or other entity handles.
 - `Resource::on(on)` adds a reload input for a local closure-based resource. Chain calls to
   subscribe to several inputs.
 - `Resource::value`, `error`, `at` (pub fields), `loading()`, and `refresh(cx)`, which loads
@@ -65,9 +66,10 @@ last error and load time. An `Interest<T>` holds it; while at least one is alive
 
 ## Gotchas
 - One type per key. Reusing a key with another `T` panics. Keys carry the repo and parameters.
-- Resources are never removed from `Resources`; dropping every interest only stops reloads. A value
-  read without an interest may be stale, which is why `loaded` waits for a load that started after
-  the interest: one running when it was taken lands first and does not count.
+- Resources from `get` and `named` stay registered. A resource from `named_for_view` releases its
+  cached value when its last handle drops.
+- A value read without an interest may be stale. `loaded` waits for a load started after the
+  interest was taken.
 - `refresh` while a load runs lets it land and runs one more load after it, however many refreshes
   came meanwhile. A matching scoped invalidation discards the running result and queues one
   follow-up while held. Activation and poll ticks skip a resource whose load is running.
@@ -89,6 +91,7 @@ Unit tests in `crates/kernel/src/resource.rs` use GPUI's test context on a count
   follow-up load.
 - `an_edit_while_a_load_runs_drops_that_load_s_value`.
 - `scoped_invalidations_discard_running_reads_and_leave_other_workspaces_alone`.
+- `named_view_resources_share_while_held_and_release_their_value`.
 
 Real policies' polls are tested in `crates/kernel/src/forge.rs:214` (e.g.
 `a_pipeline_polls_every_5_s_only_while_it_runs_held_and_shown`). The `On::Status` path from a saved

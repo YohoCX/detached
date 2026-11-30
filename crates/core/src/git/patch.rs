@@ -3,13 +3,14 @@
 use std::path::Path;
 
 use imara_diff::{Algorithm, Diff, InternedInput, Token};
+use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
 use crate::git::diff::file_diff;
 use crate::state::AppState;
 use crate::types::{Content, DiffSide, FileDiff, Side};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FilePatch {
     /// The whole file as one hunk of context, in the form the kit's `DiffFile::parse` reads.
     Patch(String),

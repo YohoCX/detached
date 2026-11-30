@@ -1,14 +1,13 @@
 //! Files the system hands over: Finder, Explorer, `detached <file>` and a second process's socket call.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use detached_core::os;
 use detached_core::sessions::MAIN;
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
 use gpui_kit::App;
-use kernel::blocking;
-use kernel::doc::{Doc, Location};
+use kernel::calls::{Scope, ScopeId};
+use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
 /// The files among a command line's arguments, absolute; anything else is named on stderr.
@@ -47,102 +46,92 @@ pub fn listen(mut urls: mpsc::UnboundedReceiver<Vec<String>>, cx: &mut App) {
     .detach();
 }
 
-enum Target {
-    Repo { session: String, loc: Location },
-    Loose(String),
+pub(super) enum OpenFrom {
+    System,
+    Link(Scope, Option<u32>),
+    AddedRepo(Scope, String),
 }
 
-/// Opens each file in a tab of its own, in the session whose repo holds it, else as a plain
-/// tab. Files that arrive before the first listing wait for it. Each shows in its own update,
-/// as the shell opens the tab of the last one shown.
 pub fn open_paths(cx: &mut App, paths: Vec<PathBuf>) {
+    open_in(cx, paths, OpenFrom::System);
+}
+
+pub(super) fn open_in(cx: &mut App, paths: Vec<PathBuf>, from: OpenFrom) {
     if paths.is_empty() {
         return;
     }
+    let (scope, line, added) = match from {
+        OpenFrom::System => (None, None, None),
+        OpenFrom::Link(scope, line) => (Some(scope), line, None),
+        OpenFrom::AddedRepo(scope, repo) => (Some(scope), None, Some((MAIN.into(), repo))),
+    };
+    let from_os = scope.is_none();
+    let id = scope.as_ref().map(|s| s.id().clone());
     let workspace = Workspace::global(cx);
-    let listed = (!workspace.read(cx).loaded()).then(|| {
+    let loaded = move |w: &Workspace| w.loaded_in(id.as_ref().unwrap_or(w.local_id()));
+    let listed = (!loaded(workspace.read(cx))).then(|| {
         let (tx, rx) = oneshot::channel();
         let mut tx = Some(tx);
-        cx.observe(&workspace, move |w, cx| {
-            if w.read(cx).loaded()
+        let sub = cx.observe(&workspace, move |w, cx| {
+            if loaded(w.read(cx))
                 && let Some(tx) = tx.take()
             {
                 tx.send(()).ok();
             }
-        })
-        .detach();
-        rx
+        });
+        (sub, rx)
     });
     cx.spawn(async move |cx| {
-        if let Some(listed) = listed {
+        if let Some((_sub, listed)) = listed {
             listed.await.ok();
         }
-        let places = cx.update(|cx| places(cx));
-        let job = move || paths.iter().filter_map(|p| resolve(p, &places)).collect();
-        let targets: Vec<Target> = cx.update(|cx| blocking::run(cx, job)).await;
-        for target in targets {
-            cx.update(|cx| show(target, cx));
+        let (job, id, origin) = cx.update(|cx| {
+            let w = Workspace::get(cx);
+            let scope = scope.unwrap_or_else(|| Scope::local(w.local_id().workspace.clone()));
+            let id = scope.id().clone();
+            let origin = w.session_id_in(&id).to_owned();
+            let mut places = places(&id, cx);
+            places.extend(added);
+            (scope.resolve_files(cx, paths, places), id, origin)
+        });
+        match job.await {
+            Ok(targets) => {
+                for mut target in targets {
+                    cx.update(|cx| {
+                        let w = workspace.read(cx);
+                        if !from_os && (w.scope().id() != &id || w.session_id() != origin) {
+                            return;
+                        }
+                        let session = target.session.unwrap_or_else(|| w.session_id_in(&id).into());
+                        if let Doc::File(loc) = &mut target.doc {
+                            loc.line = line;
+                            kernel::nav::visit_in(cx, &id, loc);
+                        }
+                        workspace.update(cx, |w, cx| {
+                            w.show_in_scope(id.clone(), session, target.doc, true, cx);
+                        });
+                    });
+                }
+                if from_os {
+                    cx.update(|cx| cx.activate(true));
+                }
+            }
+            Err(error) => cx.update(|cx| super::markdown::link_error(error, cx)),
         }
-        cx.update(|cx| cx.activate(true));
     })
     .detach();
 }
 
-/// The (session, repo path) pairs a file may belong to, the current session's first.
-fn places(cx: &App) -> Vec<(String, String)> {
+fn places(id: &ScopeId, cx: &App) -> Vec<(String, String)> {
     let w = Workspace::get(cx);
-    let mains = w.repos().iter().filter(|r| r.worktree_of.is_none());
+    let mains = w.repos_in(id).iter().filter(|r| r.worktree_of.is_none());
     let mut places: Vec<_> = mains.map(|r| (MAIN.to_string(), r.path.clone())).collect();
-    for s in w.sessions().iter().filter(|s| s.visible()) {
+    for s in w.sessions_in(id).iter().filter(|s| s.visible()) {
         let members = s.members.iter().filter(|m| m.state.usable());
         places.extend(members.map(|m| (s.id.clone(), m.path.clone())));
     }
-    places.sort_by_key(|(session, _)| session != w.session_id());
+    places.sort_by_key(|(session, _)| session != w.session_id_in(id));
     places
-}
-
-/// Where `file` opens: the deepest repo root above it, the earlier place on a tie.
-fn resolve(file: &Path, places: &[(String, String)]) -> Option<Target> {
-    let file = os::canonical(file).ok().filter(|f| f.is_file())?;
-    let held = places.iter().filter_map(|(session, repo)| {
-        let root = os::canonical(Path::new(repo)).ok()?;
-        let path = file
-            .strip_prefix(&root)
-            .ok()?
-            .to_string_lossy()
-            .replace('\\', "/");
-        Some((root.components().count(), session, repo, path))
-    });
-    Some(match held.reduce(|a, b| if b.0 > a.0 { b } else { a }) {
-        Some((_, session, repo, path)) => Target::Repo {
-            session: session.clone(),
-            loc: Location {
-                repo: repo.clone(),
-                rev: None,
-                path,
-                line: None,
-                doc: None,
-            },
-        },
-        None => Target::Loose(file.to_string_lossy().into_owned()),
-    })
-}
-
-fn show(target: Target, cx: &mut App) {
-    let workspace = Workspace::global(cx);
-    let id = workspace.read(cx).id().map(String::from);
-    match (target, id) {
-        (Target::Repo { session, loc }, Some(id)) => {
-            kernel::nav::visit(cx, &loc);
-            workspace.update(cx, |w, cx| {
-                w.show_in_session_tab(id, session, Doc::from(loc), true, cx)
-            });
-        }
-        (Target::Loose(path), _) => {
-            workspace.update(cx, |w, cx| w.show_tab(Doc::Loose(path), true, cx))
-        }
-        (Target::Repo { .. }, None) => {}
-    }
 }
 
 #[cfg(test)]
@@ -170,34 +159,5 @@ mod tests {
     fn file_urls_become_paths() {
         let urls = strings(&["file:///tmp/a%20b.rs", "https://example.com/x"]);
         assert_eq!(url_paths(&urls), [PathBuf::from("/tmp/a b.rs")]);
-    }
-
-    #[test]
-    fn a_file_goes_to_the_deepest_repo_root_and_else_stays_loose() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = os::canonical(dir.path()).unwrap();
-        let (outer, inner) = (root.join("outer"), root.join("outer/inner"));
-        std::fs::create_dir_all(inner.join("src")).unwrap();
-        std::fs::write(inner.join("src/a.rs"), "").unwrap();
-        std::fs::write(root.join("loose.txt"), "").unwrap();
-        let place = |s: &str, p: &Path| (s.to_string(), p.display().to_string());
-        let places = [
-            place("one", &outer),
-            place("two", &inner),
-            place("three", &inner),
-        ];
-        match resolve(&inner.join("src/a.rs"), &places) {
-            Some(Target::Repo { session, loc }) => {
-                assert_eq!((session.as_str(), loc.path.as_str()), ("two", "src/a.rs"));
-                assert_eq!(loc.repo, inner.display().to_string());
-            }
-            _ => panic!("a repo file"),
-        }
-        let loose = resolve(&root.join("loose.txt"), &places);
-        assert!(
-            matches!(loose, Some(Target::Loose(p)) if p == root.join("loose.txt").display().to_string())
-        );
-        assert!(resolve(&root, &places).is_none());
-        assert!(resolve(&root.join("missing"), &places).is_none());
     }
 }

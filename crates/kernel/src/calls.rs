@@ -1,4 +1,5 @@
 use std::future::{Future, pending};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -16,14 +17,16 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::activity::Activity;
 use crate::blocking::{self, QueryId};
-use crate::doc::Location;
+use crate::doc::{DiffDoc, Location};
 use crate::remote::{self, Connection, Gate, Ticket, Version, within};
 use crate::workspace::Workspace;
 
+mod files;
 mod git;
 mod history;
 mod repos;
 pub use detached_core::types::Folders;
+pub use files::{FileData, FileRead, FileSource, OpenedFile};
 pub use git::{SyncOp, WorktreeEdit, WorktreeRecipe};
 pub use history::{CommitComparison, CommitView, EMPTY_TREE, FindMatch};
 pub use repos::{BranchEdit, BranchResult, WorkspaceEdit};
@@ -59,6 +62,29 @@ pub enum Call {
         limit: u32,
     },
     AvailableFiles(Vec<Location>),
+    FileTree {
+        repo: String,
+        rev: Option<String>,
+        dir: Option<String>,
+    },
+    ReadFile {
+        source: FileSource,
+        image: bool,
+    },
+    InlineImage {
+        root: String,
+        rev: Option<String>,
+        path: String,
+    },
+    FilePatch(DiffDoc),
+    CompareFiles {
+        repo: String,
+        base: String,
+    },
+    ResolveFiles {
+        paths: Vec<PathBuf>,
+        places: Vec<(String, String)>,
+    },
     SessionsForMr { number: u64 },
     Folders { path: Option<String> },
     Branches { repo: String },
@@ -91,6 +117,12 @@ impl Call {
             | Self::Find { .. }
             | Self::QuickOpen { .. }
             | Self::AvailableFiles(_)
+            | Self::FileTree { .. }
+            | Self::ReadFile { .. }
+            | Self::InlineImage { .. }
+            | Self::FilePatch(_)
+            | Self::CompareFiles { .. }
+            | Self::ResolveFiles { .. }
             | Self::SessionsForMr { .. }
             | Self::Folders { .. }
             | Self::Branches { .. }
@@ -240,6 +272,10 @@ impl Scope {
                     .ok_or_else(offline)
             })
             .transpose()
+    }
+
+    pub fn is_connected(&self) -> bool {
+        self.connection().is_ok()
     }
 
     pub(crate) fn stamp(&self) -> Option<Option<Ticket>> {
@@ -523,6 +559,12 @@ enum Reply {
     BranchesContaining(Vec<String>),
     CommitUrl(Option<String>),
     QuickOpen(Vec<FileMatch>),
+    FileTree(Vec<detached_core::types::FileEntry>),
+    FileRead(FileRead),
+    InlineImage(Option<String>),
+    FilePatch(detached_core::git::patch::FilePatch),
+    ComparedFiles(detached_core::types::CompareBase, Vec<detached_core::types::FileChange>),
+    OpenedFiles(Vec<OpenedFile>),
     AvailableFiles(Vec<Location>),
     SessionsForMr(Vec<String>),
     Folders(Folders),
@@ -784,6 +826,21 @@ fn dispatch(
                     limit,
                 } => api::quick_open(&core, &repos, rev.as_deref(), &query, limit)
                     .map(Reply::QuickOpen),
+                Call::FileTree { repo, rev, dir } => {
+                    files::tree(&core, &repo, rev.as_deref(), dir.as_deref())
+                }
+                Call::ReadFile { source, image } => files::read(&core, source, image),
+                Call::InlineImage { root, rev, path } => {
+                    files::inline_image(&core, &root, rev.as_deref(), &path)
+                }
+                Call::FilePatch(doc) => files::patch(&core, doc),
+                Call::CompareFiles { repo, base } => files::compare(&core, &repo, &base),
+                Call::ResolveFiles { paths, places } => Ok(Reply::OpenedFiles(
+                    paths
+                        .iter()
+                        .filter_map(|path| files::resolve(path, &places))
+                        .collect(),
+                )),
                 Call::AvailableFiles(mut files) => {
                     files.retain(crate::nav::file_available);
                     Ok(Reply::AvailableFiles(files))

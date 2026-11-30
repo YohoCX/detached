@@ -144,12 +144,6 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
     ]
 }
 
-/// Adds a local file's repository to the local workspace.
-pub(crate) fn add_folder(path: String, cx: &mut App) -> Task<()> {
-    let scope = Scope::local(Workspace::get(cx).local_id().workspace.clone());
-    workspace_then(&scope, WorkspaceEdit::AddFolder(path), cx, |_, _| {})
-}
-
 pub(crate) fn add_folders(window: &mut Window, cx: &mut App) {
     let scope = Workspace::get(cx).scope().clone();
     if !scope.id().is_local() {
@@ -181,7 +175,7 @@ pub(crate) fn add_folders(window: &mut Window, cx: &mut App) {
     .detach();
 }
 
-fn workspace_then(
+pub(crate) fn workspace_then(
     scope: &Scope,
     edit: WorkspaceEdit,
     cx: &App,

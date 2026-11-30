@@ -4,7 +4,6 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use detached_core::api;
 use detached_core::git::patch::FilePatch;
 use detached_core::types::{Content, Side};
 use gpui_kit::base::TestSupportExt;
@@ -15,7 +14,7 @@ use gpui_kit::{
     Task, Window, div, img, prelude::FluentBuilder, relative,
 };
 use kernel::blocking;
-use kernel::calls::{CommitComparison, CommitView, Scope};
+use kernel::calls::{CommitComparison, CommitView, FileData, FileSource, Scope};
 use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::workspace::Workspace;
 
@@ -230,9 +229,32 @@ impl QuickLook {
                     Err(error) => RawLoaded::Placeholder(error.to_string()),
                 })
             }
-            item => {
-                let core = kernel::core(cx).clone();
-                blocking::run(cx, move || load_raw(&core, item))
+            QuickLookItem::File {
+                repo, rev, path, ..
+            } => {
+                load_file(&self.scope, cx, repo, rev, path)
+            }
+            QuickLookItem::Diff { doc, .. } => {
+                let rev = match &doc.right {
+                    Side::Worktree | Side::Index => None,
+                    Side::Head => Some("HEAD".into()),
+                    Side::Rev { rev } => Some(rev.clone()),
+                };
+                let read = load_file(&self.scope, cx, doc.repo.clone(), rev, doc.path.clone());
+                let scope = self.scope.clone();
+                cx.spawn(async move |_, cx| {
+                    let loaded = read.await;
+                    if !matches!(loaded, RawLoaded::Placeholder(_)) {
+                        return loaded;
+                    }
+                    let lang = language_for(&doc.path);
+                    let patch = cx.update(|cx| scope.file_patch(cx, doc));
+                    match patch.await {
+                        Ok(FilePatch::Patch(text)) => RawLoaded::Code { lang: "diff", text },
+                        Ok(FilePatch::Unchanged(text)) => RawLoaded::Code { lang, text },
+                        _ => loaded,
+                    }
+                })
             }
         };
         self._load = cx.spawn_in(window, async move |this, cx| {
@@ -255,7 +277,8 @@ impl QuickLook {
                     }
                     RawLoaded::Markdown { links, text } => {
                         let bytes = text.len();
-                        let view = cx.new(|cx| Markdown::new(text, links, false, cx));
+                        let scope = ql.scope.clone();
+                        let view = cx.new(|cx| Markdown::new_in(scope, text, links, false, cx));
                         Loaded::Markdown { bytes, view }
                     }
                     RawLoaded::Image { ext, image } => Loaded::Image { ext, image },
@@ -684,80 +707,62 @@ pub(crate) fn open(
     crate::shell::open_overlay(layer, window, cx);
 }
 
-fn load_raw(core: &detached_core::state::AppState, item: QuickLookItem) -> RawLoaded {
-    match item {
-        QuickLookItem::File {
-            repo, rev, path, ..
-        } => load_file(core, repo, rev, path),
-        QuickLookItem::Diff { doc, .. } => {
-            let rev = match &doc.right {
-                Side::Worktree | Side::Index => None,
-                Side::Head => Some("HEAD".into()),
-                Side::Rev { rev } => Some(rev.clone()),
-            };
-            let loaded = load_file(core, doc.repo.clone(), rev, doc.path.clone());
-            if matches!(loaded, RawLoaded::Placeholder(_)) {
-                match api::file_patch(
-                    core,
-                    &doc.repo,
-                    &doc.path,
-                    doc.orig_path.as_deref(),
-                    &doc.left,
-                    &doc.right,
-                ) {
-                    Ok(FilePatch::Patch(patch)) => RawLoaded::Code {
-                        lang: "diff",
-                        text: patch,
-                    },
-                    Ok(FilePatch::Unchanged(text)) => RawLoaded::Code {
-                        lang: language_for(&doc.path),
-                        text,
-                    },
-                    _ => loaded,
-                }
-            } else {
-                loaded
-            }
-        }
-        QuickLookItem::Commit { .. } => unreachable!("commit previews use the scoped call"),
-    }
-}
-
 fn load_file(
-    core: &detached_core::state::AppState,
+    scope: &Scope,
+    cx: &App,
     repo: String,
     rev: Option<String>,
     path: String,
-) -> RawLoaded {
-    if let Some(ext) = image_ext(&path)
-        && let Ok(Some(url)) = api::read_image(core, &repo, rev.as_deref(), &path)
-        && let Some(image) = data_image(&url)
-    {
-        return RawLoaded::Image {
-            ext: ext.to_string(),
-            image,
-        };
-    }
-    match api::read_file(core, &repo, rev.as_deref(), &path) {
-        Ok(Content::Text { text }) if is_markdown(&path) => RawLoaded::Markdown {
-            links: Links::Repo { repo, rev, path },
-            text,
-        },
-        Ok(Content::Text { text } | Content::Conflicted { text }) => RawLoaded::Code {
-            lang: language_for(&path),
-            text,
-        },
-        Ok(Content::Binary) => RawLoaded::Placeholder("Binary file — cannot preview.".into()),
-        Ok(Content::TooLarge { size }) => RawLoaded::Placeholder(format!(
-            "File too large to preview ({}).",
-            human_bytes(size as usize)
-        )),
-        Ok(Content::Missing) => RawLoaded::Placeholder("File is no longer present.".into()),
-        Ok(Content::Submodule { commit }) => {
-            RawLoaded::Placeholder(format!("Submodule at {}", short_sha(&commit)))
+) -> Task<RawLoaded> {
+    let image = image_ext(&path)
+        .map(|_| scope.inline_image(cx, repo.clone(), rev.clone(), path.clone()));
+    let scope = scope.clone();
+    cx.spawn(async move |cx| {
+        if let Some(image) = image
+            && let Ok(Some(url)) = image.await
+        {
+            let decoded = cx.update(|cx| blocking::run(cx, move || data_image(&url)));
+            if let Some(image) = decoded.await {
+                return RawLoaded::Image {
+                    ext: image_ext(&path).unwrap_or_default().into(),
+                    image,
+                };
+            }
         }
-        Err(e) => RawLoaded::Placeholder(e.to_string()),
-    }
+        let source = FileSource::Repo {
+            repo: repo.clone(),
+            rev: rev.clone(),
+            path: path.clone(),
+        };
+        let read = cx.update(|cx| scope.read_file(cx, source, false));
+        match read.await.map(|file| file.data) {
+            Ok(FileData::Content(Content::Text { text })) if is_markdown(&path) => {
+                RawLoaded::Markdown {
+                    links: Links::Repo { repo, rev, path },
+                    text,
+                }
+            }
+            Ok(FileData::Content(Content::Text { text } | Content::Conflicted { text })) => {
+                RawLoaded::Code {
+                    lang: language_for(&path),
+                    text,
+                }
+            }
+            Ok(FileData::Image(_) | FileData::Content(Content::Binary)) => {
+                RawLoaded::Placeholder("Binary file — cannot preview.".into())
+            }
+            Ok(FileData::Content(Content::TooLarge { size })) => RawLoaded::Placeholder(
+                format!("File too large to preview ({}).", human_bytes(size as usize)),
+            ),
+            Ok(FileData::Content(Content::Missing)) => {
+                RawLoaded::Placeholder("File is no longer present.".into())
+            }
+            Ok(FileData::Content(Content::Submodule { commit })) => {
+                RawLoaded::Placeholder(format!("Submodule at {}", short_sha(&commit)))
+            }
+            Err(e) => RawLoaded::Placeholder(e.to_string()),
+        }
+    })
 }
 
 fn image_ext(path: &str) -> Option<&str> {

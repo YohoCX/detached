@@ -36,6 +36,9 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
   cancellation handle and a task for the truncation flag.
 - `Scope::quick_open(cx, repos, rev, query, limit)` — ranks matching paths on the selected kernel.
 - `Scope::available_files(cx, files)` — checks recent file locations against checkout boundaries.
+- `Scope::file_tree`, `read_file`, `inline_image`, `file_patch` and `compare_files` read and
+  compare files on the named kernel. `Scope::resolve_files` matches absolute paths to session
+  checkouts or loose files on that machine.
 - `Scope::sessions_for_mr(cx, number)` — matches the serving workspace's sessions by MR number.
 - `Pipe` — bounded send and receive channels of complete byte frames.
 - `Pipe::pair()` — creates two connected ends.
@@ -82,3 +85,5 @@ inactive host workspace. The owner's kernel test gate runs these tests.
 an inactive host workspace.
 `crates/kernel/src/calls/history.rs` covers commit details, ordered matches, in-flight cancellation,
 Quick Open and branch creation when Git resolves the same path to different repositories.
+`crates/kernel/src/calls/files.rs` covers historical trees, lazy ignored folders, text, images,
+patches, comparisons and checkout selection.

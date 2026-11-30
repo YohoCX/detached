@@ -1,38 +1,135 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use detached_core::error::Result as CoreResult;
+use detached_core::drafts::{self, Draft};
 use detached_core::types::Content;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, Image, ImageFormat, InteractiveElement, IntoElement, ObjectFit, ParentElement,
-    RenderImage, StatefulInteractiveElement, Styled, StyledImage, SvgRenderer, div, img,
+    App, Entity, Image, ImageFormat, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    RenderImage, StatefulInteractiveElement, Styled, StyledImage, div, img,
 };
 
 use crate::ui::{space, theme};
+use kernel::blocking;
+use kernel::calls::{FileData, FileSource, Scope};
+use kernel::resource::{self, On, Policy, Resource};
 
+#[derive(Clone)]
 pub(super) enum Loaded {
     File(Content),
     Image(Arc<RenderImage>),
 }
 
-impl Loaded {
-    pub(super) fn read(
-        path: &Path,
-        renderer: SvgRenderer,
-        image: Option<impl FnOnce() -> CoreResult<Option<Vec<u8>>>>,
-        file: impl FnOnce() -> CoreResult<Content>,
-    ) -> Result<Self, String> {
-        if let (Some(format), Some(image)) = (format(path), image)
-            && let Some(bytes) = image().map_err(|e| e.to_string())?
-        {
-            return Image::from_bytes(format, bytes)
-                .to_image_data(renderer)
-                .map(Self::Image)
-                .map_err(|_| "Could not decode image".into());
-        }
-        file().map(Self::File).map_err(|e| e.to_string())
+#[derive(Clone)]
+pub(super) struct TabContent {
+    pub content: Result<Loaded, String>,
+    pub repo: Option<PathBuf>,
+    pub draft: Option<Draft>,
+}
+
+pub(super) fn tab(
+    cx: &mut App,
+    scope: Scope,
+    source: FileSource,
+    draft_path: Option<PathBuf>,
+) -> Entity<Resource<TabContent>> {
+    let key = format!("file.tab\0{source:?}\0{}", draft_path.is_some());
+    let (path, on, fresh_for) = match &source {
+        FileSource::Repo { repo, rev, path } => (path, repo_inputs(repo, rev.as_deref(), path), None),
+        FileSource::Loose(path) => (
+            path,
+            vec![On::File(path.clone())],
+            Some(std::time::Duration::ZERO),
+        ),
+    };
+    let format = format(Path::new(path));
+    resource::named_for_view(
+        cx,
+        scope,
+        key,
+        Policy {
+            fresh_for,
+            poll: None,
+        },
+        on,
+        move |scope, cx| {
+            let source = source.clone();
+            let scope = scope.clone();
+            let renderer = cx.svg_renderer();
+            let draft = draft_path.as_ref().map(|path| {
+                let (dir, path) = (kernel::core(cx).data_dir.clone(), path.clone());
+                blocking::run(cx, move || drafts::load(&dir, &path))
+            });
+            cx.spawn(async move |cx| {
+                let draft = match draft {
+                    Some(draft) => draft.await,
+                    None => None,
+                };
+                let read = cx.update(|cx| {
+                    scope.read_file(cx, source, format.is_some() && draft.is_none())
+                });
+                let (data, repo) = match read.await {
+                    Ok(read) => (read.data, read.repo),
+                    Err(error) if draft.is_some() => {
+                        return Ok(TabContent {
+                            content: Err(error.to_string()),
+                            repo: None,
+                            draft,
+                        });
+                    }
+                    Err(error) => return Err(error),
+                };
+                let content = match data {
+                    FileData::Content(file) => Ok(Loaded::File(file)),
+                    FileData::Image(bytes) => {
+                        let format = format.expect("an image format was requested");
+                        cx.update(|cx| {
+                            blocking::run(cx, move || {
+                                Image::from_bytes(format, bytes)
+                                    .to_image_data(renderer)
+                                    .map(Loaded::Image)
+                                    .map_err(|_| "Could not decode image".into())
+                            })
+                        })
+                        .await
+                    }
+                };
+                Ok(TabContent {
+                    content,
+                    repo,
+                    draft,
+                })
+            })
+        },
+    )
+}
+
+pub(super) fn repo_inputs(repo: &str, rev: Option<&str>, path: &str) -> Vec<On> {
+    if rev.is_some() {
+        vec![On::Refs(repo.into()), On::Head(repo.into())]
+    } else {
+        vec![On::Status(repo.into()), file_input(repo, path)]
     }
+}
+
+pub(super) fn file_input(root: &str, path: &str) -> On {
+    On::File(Path::new(root).join(path).to_string_lossy().into_owned())
+}
+
+pub(super) fn tab_value(resource: &Resource<TabContent>, scope: &Scope) -> Option<TabContent> {
+    if resource.loading() {
+        return None;
+    }
+    if let Some(error) = &resource.error
+        && (scope.is_connected() || resource.value.is_none())
+    {
+        return Some(TabContent {
+            content: Err(error.clone()),
+            repo: None,
+            draft: None,
+        });
+    }
+    resource.value.clone()
 }
 
 fn format(path: &Path) -> Option<ImageFormat> {

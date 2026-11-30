@@ -1954,3 +1954,72 @@ fn a_change_row_spans_the_explorer(cx: &mut TestAppContext) {
     );
     assert!(row.bounds().size.width > rows.bounds().size.width - px(16.));
 }
+
+#[gpui_kit::test]
+fn host_files_follow_links_and_reload_in_the_host_workspace(cx: &mut TestAppContext) {
+    use detached_core::api;
+    use kernel::remote::{LinkState, Remote};
+
+    let host = cx.new_app();
+    let sb = Sandbox::new();
+    let path = repo(&sb, "host").canonicalize().unwrap();
+    let workspace_path = path.display().to_string();
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#;
+    sb.commit_files(&path, "files", [("notes.txt", "host before\n"), ("logo.svg", svg)]);
+    let guide = sb.path("guide.md");
+    std::fs::write(&guide, "# Host guide\n\n[Read notes](repos/host/notes.txt)").unwrap();
+    let (workspace, _) = api::add_folder_in(&sb.state, None, workspace_path).unwrap();
+    let Sandbox { dir: _host_dir, state } = sb;
+    host.update(|cx| kernel::init(Arc::new(state), cx));
+
+    let cx = &mut open_app_with(cx, |sb| {
+        let client = repo(sb, "client");
+        write(&client, [("notes.txt", "client text\n"), ("local.txt", "client only")]);
+    });
+    let remote = host.read(|server| {
+        cx.update(|_, cx| Remote::loopback("home".into(), workspace, server, cx))
+    });
+    wait_until(cx, |cx| cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online));
+    let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
+    cx.workspace(|w, cx| w.switch_scope(&scope, cx));
+    make_current(cx, &path);
+    if cx.find("tree.files").is_none() {
+        cx.click("sessions.row.main");
+    }
+    cx.click("tree.files");
+    wait_until(cx, |cx| tree(cx).iter().any(|name| name == "logo.svg"));
+    assert!(!tree(cx).iter().any(|name| name == "local.txt"));
+    click_row(cx, "logo.svg");
+    wait_until(cx, |cx| cx.find("file.image").is_some());
+
+    let guide_path = guide.canonicalize().unwrap().display().to_string();
+    cx.workspace(|w, cx| w.show_tab(Doc::Loose(guide_path), true, cx));
+    wait_until(cx, |cx| visible(cx, "Host guide"));
+    std::fs::write(&guide, "# Revised guide\n\n[Read notes](repos/host/notes.txt)").unwrap();
+    wait_watched(cx, |cx| visible(cx, "Revised guide") && visible(cx, "Read notes"));
+    click_text(cx, "Read notes", 0.5);
+    wait_until(cx, |cx| editor_text(cx).as_deref() == Some("host before\n"));
+    assert_eq!(shown_file(cx).unwrap().repo, path.display().to_string());
+
+    write(&path, [("notes.txt", "host after\n")]);
+    wait_watched(cx, |cx| editor_text(cx).as_deref() == Some("host after\n"));
+    show(
+        cx,
+        DiffDoc {
+            repo: path.display().to_string(),
+            path: "notes.txt".into(),
+            orig_path: None,
+            left: Side::Head,
+            right: Side::Worktree,
+        },
+        false,
+    );
+    wait_until(cx, |cx| text(cx, "new", 1).as_deref() == Some("host after"));
+    write(&path, [("notes.txt", "host again\n")]);
+    wait_watched(cx, |cx| text(cx, "new", 1).as_deref() == Some("host again"));
+
+    let local = cx.sb.repo("client").join("local.txt");
+    cx.update(|_, cx| files::open_paths(cx, vec![local]));
+    wait_until(cx, |cx| editor_text(cx).as_deref() == Some("client only"));
+    assert!(cx.workspace(|w, _| w.scope().id().is_local()));
+}
