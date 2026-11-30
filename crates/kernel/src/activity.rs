@@ -1,6 +1,7 @@
 //! What the app is doing and has said: running ops, notices, the status message, and the log of
 //! errors and warnings the Events app shows.
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -8,6 +9,9 @@ use detached_core::state::AppState;
 use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, Task};
 
 use crate::blocking;
+use crate::doc::Doc;
+
+const TOAST_TICK_MS: u64 = 250;
 
 /// A running network op, shown in the status bar with its latest progress line.
 #[derive(Clone, Debug, PartialEq)]
@@ -27,18 +31,37 @@ pub enum Level {
     Error,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToastSignal {
+    Neutral,
+    Ready,
+    Wait,
+    Fail,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ToastAction {
+    Command(String),
+    Doc(Doc),
+    Session(String),
+}
+
 /// `files` lists `repo`'s files a checkout left in conflict; `open` is a file an Open button shows
 /// in its default app.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Notice {
     pub id: u64,
     pub level: Level,
+    pub signal: Option<ToastSignal>,
     pub title: String,
     pub body: Option<String>,
     pub repo: Option<String>,
     pub files: Vec<String>,
     pub open: Option<PathBuf>,
     pub reveal: Option<PathBuf>,
+    pub action: Option<(String, ToastAction)>,
+    /// Auto-dismiss duration in ms; ignored for `Level::Error` (failures stay until dismissed).
+    pub duration_ms: Option<u64>,
 }
 
 /// An error or a warning, kept for the Events app.
@@ -74,6 +97,8 @@ pub struct Activity {
     /// Log entries since the Events app was last on screen.
     pub unread: usize,
     last_notice: u64,
+    timers: HashMap<u64, (u64, u64)>,
+    paused: HashSet<u64>,
 }
 
 struct GlobalActivity(Entity<Activity>);
@@ -148,7 +173,7 @@ impl Activity {
         cx.notify();
     }
 
-    /// Adds `n` with a fresh id; info notices go away after 6 s.
+    /// Adds `n` with a fresh id; info notices go away after 6 s, failures stay until dismissed.
     pub fn notify(&mut self, mut n: Notice, cx: &mut Context<Self>) -> u64 {
         self.last_notice += 1;
         let id = self.last_notice;
@@ -160,16 +185,68 @@ impl Activity {
             };
             self.record(n.level, text, cx);
         }
-        if n.level == Level::Info {
+        let auto_ms = if n.level == Level::Error || n.signal == Some(ToastSignal::Fail) {
+            0
+        } else {
+            n.duration_ms
+                .unwrap_or(if n.level == Level::Info { 6_000 } else { 0 })
+        };
+        if auto_ms > 0 {
+            self.timers.insert(id, (auto_ms, auto_ms));
             cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(Duration::from_secs(6)).await;
-                this.update(cx, |a, cx| a.dismiss(id, cx)).ok();
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(TOAST_TICK_MS))
+                        .await;
+                    let keep = this
+                        .update(cx, |a, cx| a.tick_notice(id, TOAST_TICK_MS, cx))
+                        .unwrap_or(false);
+                    if !keep {
+                        break;
+                    }
+                }
             })
             .detach();
         }
         self.notices.push(n);
         cx.notify();
         id
+    }
+
+    fn tick_notice(&mut self, id: u64, step: u64, cx: &mut Context<Self>) -> bool {
+        let Some((remaining, _)) = self.timers.get_mut(&id) else {
+            return false;
+        };
+        if self.paused.contains(&id) {
+            return true;
+        }
+        *remaining = remaining.saturating_sub(step);
+        if *remaining == 0 {
+            self.dismiss(id, cx);
+            return false;
+        }
+        cx.notify();
+        true
+    }
+
+    /// Remaining and total auto-dismiss milliseconds for notice `id`, if it auto-dismisses.
+    pub fn remaining(&self, id: u64) -> Option<(u64, u64)> {
+        self.timers.get(&id).copied()
+    }
+
+    pub fn is_paused(&self, id: u64) -> bool {
+        self.paused.contains(&id)
+    }
+
+    pub fn set_paused(&mut self, id: u64, paused: bool, cx: &mut Context<Self>) {
+        let changed = if paused {
+            self.paused.insert(id)
+        } else {
+            self.paused.remove(&id)
+        };
+        if changed {
+            cx.notify();
+        }
     }
 
     pub fn config_problem(problem: &detached_core::settings::FileProblem, cx: &mut App) {
@@ -208,6 +285,8 @@ impl Activity {
 
     pub fn dismiss(&mut self, id: u64, cx: &mut Context<Self>) {
         self.notices.retain(|n| n.id != id);
+        self.timers.remove(&id);
+        self.paused.remove(&id);
         cx.notify();
     }
 
@@ -366,6 +445,50 @@ mod tests {
             a.notices.iter().map(|n| n.id).collect::<Vec<_>>()
         });
         assert_eq!(ids, [warn]);
+    }
+
+    #[gpui::test]
+    fn toast_hover_pauses_auto_dismiss_and_failures_stay(cx: &mut TestAppContext) {
+        let (_dir, activity) = boot(cx);
+        let (ready, fail) = activity.update(cx, |a, cx| {
+            let ready = a.notify(
+                Notice {
+                    level: Level::Info,
+                    signal: Some(ToastSignal::Ready),
+                    title: "Ready".into(),
+                    duration_ms: Some(4_000),
+                    ..Notice::default()
+                },
+                cx,
+            );
+            let fail = a.notify(
+                Notice {
+                    level: Level::Error,
+                    signal: Some(ToastSignal::Fail),
+                    title: "CI failed".into(),
+                    duration_ms: Some(2_000),
+                    ..Notice::default()
+                },
+                cx,
+            );
+            (ready, fail)
+        });
+        assert_eq!(activity.read_with(cx, |a, _| a.remaining(fail)), None);
+        cx.executor().advance_clock(Duration::from_secs(2));
+        assert_eq!(
+            activity.read_with(cx, |a, _| a.remaining(ready)),
+            Some((2_000, 4_000))
+        );
+        activity.update(cx, |a, cx| a.set_paused(ready, true, cx));
+        cx.executor().advance_clock(Duration::from_secs(5));
+        assert_eq!(
+            activity.read_with(cx, |a, _| a.remaining(ready)),
+            Some((2_000, 4_000))
+        );
+        activity.update(cx, |a, cx| a.set_paused(ready, false, cx));
+        cx.executor().advance_clock(Duration::from_secs(2));
+        let ids: Vec<_> = activity.read_with(cx, |a, _| a.notices.iter().map(|n| n.id).collect());
+        assert_eq!(ids, [fail]);
     }
 
     #[gpui::test]

@@ -129,7 +129,7 @@ impl Render for Page {
             let name = div()
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(ui::space::SM)
                 .child(
                     div()
                         .truncate()
@@ -180,7 +180,7 @@ impl Render for Page {
                 .flex()
                 .items_center()
                 .min_w_0()
-                .gap(px(8.))
+                .gap(ui::space::MD)
                 .child(div().flex_none().w(px(136.)).child(f.source.title()))
                 .child(ui::page::path(
                     SharedString::from(format!("{id}.path")),

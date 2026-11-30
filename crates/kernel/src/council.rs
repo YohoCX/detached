@@ -8,7 +8,7 @@ use detached_core::council::track::{self, Fate, Track};
 use detached_core::council::{self, Counts, Fix, Run, Thread, fix, run};
 use gpui::{App, Entity};
 
-use crate::resource::{self, Policy, Resource};
+use crate::resource::{self, On, Policy, Resource};
 
 pub mod fixes;
 pub mod launch;
@@ -61,6 +61,47 @@ pub struct Check {
 }
 
 impl Rounds {
+    pub(crate) fn ready_fixes<'a>(
+        &'a self,
+        repo: &'a str,
+        cx: &'a App,
+    ) -> impl Iterator<Item = (&'a str, &'a str, &'a str, &'a str)> + 'a {
+        self.tasks.iter().flat_map(move |(task, entry)| {
+            entry.track.iter().flat_map(move |track| {
+                track
+                    .threads
+                    .iter()
+                    .filter(|t| t.fate == Fate::FixReady)
+                    .flat_map(move |thread| {
+                        track.rounds.iter().zip(&thread.marks).rev().filter_map(
+                            move |(round, mark)| {
+                                let finding = mark.as_ref()?.finding()?;
+                                let state = self.records.get(&(task.clone(), round.clone()))?;
+                                let fix = state.fixes.get(finding)?;
+                                let subject = &state.started.as_ref()?.subject;
+                                if fix.merged || fix.discarded || subject.repo != repo {
+                                    return None;
+                                }
+                                let check = entry
+                                    .fixing
+                                    .get(&(round.clone(), finding.into()))?
+                                    .check
+                                    .as_ref()?;
+                                let running = fixes::find(cx, [repo, task, round, finding])
+                                    .is_some_and(|fix| fix.read(cx).phase.active());
+                                (check.passed == Some(true) && !running).then_some((
+                                    task.as_str(),
+                                    round.as_str(),
+                                    finding,
+                                    thread.title.as_str(),
+                                ))
+                            },
+                        )
+                    })
+            })
+        })
+    }
+
     /// The next round of a live task: a gate on its subject, the roster re-reviews default to, with
     /// the owner's trust choice, budget and "Codex verifies" of the round before.
     /// None for an issue, a document or a question, which have no diff to gate.
@@ -108,6 +149,7 @@ pub fn rounds_view(cx: &mut App, repo: &str, read_only: bool) -> Entity<Resource
     let key = format!("{scope}\0{repo}");
     let repo = repo.to_string();
     resource::get(cx, key, || {
+        let on = On::Refs(repo.clone());
         Resource::new(
             Policy {
                 fresh_for: Some(Duration::from_secs(30)),
@@ -240,6 +282,7 @@ pub fn rounds_view(cx: &mut App, repo: &str, read_only: bool) -> Entity<Resource
                 }
             },
         )
+        .on(on)
     })
 }
 

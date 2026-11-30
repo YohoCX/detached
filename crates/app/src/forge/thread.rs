@@ -4,14 +4,14 @@ use gpui_kit::component::input::{Enter, InputEvent, Textarea, TextareaState};
 use gpui_kit::{
     AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, KeyDownEvent,
     ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, WeakEntity, Window,
-    div, prelude::FluentBuilder, px,
+    div, prelude::FluentBuilder,
 };
 
 use super::mr_page::MrPage;
 use super::now;
 use crate::files::{Links, Markdown};
 use crate::ui::page::button;
-use crate::ui::{self, radius, text, theme};
+use crate::ui::{self, radius, space, text, theme};
 use crate::util::ago;
 
 /// An MR thread: its notes, Reply and Resolve. Without a thread, the box for a new comment.
@@ -170,12 +170,12 @@ impl Thread {
             .aria_label(n.body.clone())
             .flex()
             .flex_col()
-            .gap(px(2.))
-            .when(k > 0, |d| d.pt(px(8.)).border_t_1().border_color(t.line))
+            .gap(space::XXS)
+            .when(k > 0, |d| d.pt(space::MD).border_t_1().border_color(t.line))
             .child(
                 div()
                     .flex()
-                    .gap(px(8.))
+                    .gap(space::MD)
                     .text_size(text::SMALL)
                     .child(
                         div()
@@ -193,7 +193,7 @@ impl Thread {
         div()
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(space::MD)
             .child(
                 div()
                     .id("thread.text")
@@ -204,7 +204,7 @@ impl Thread {
                 div()
                     .flex()
                     .justify_end()
-                    .gap(px(6.))
+                    .gap(space::SM)
                     .when(closes, |d| {
                         d.child(button(
                             "thread.cancel",
@@ -237,7 +237,7 @@ impl Thread {
             .flex()
             .items_center()
             .justify_end()
-            .gap(px(6.))
+            .gap(space::SM)
             .when(th.resolved, |d| {
                 d.child(
                     div()
@@ -284,7 +284,7 @@ impl Render for Thread {
                 .aria_label(at.clone())
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(space::SM)
                 .min_w_0()
                 .text_color(t.muted)
                 .child(div().font_family(theme::mono(cx)).truncate().child(at))
@@ -294,7 +294,7 @@ impl Render for Thread {
                             .id("thread.outdated")
                             .test_support()
                             .flex_none()
-                            .px(px(6.))
+                            .px(space::SM)
                             .border_1()
                             .border_color(t.warning)
                             .rounded(radius::PILL)
@@ -321,9 +321,9 @@ impl Render for Thread {
         div()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .px(px(12.))
-            .py(px(10.))
+            .gap(space::MD)
+            .px(space::LG)
+            .py(space::MD)
             .border_1()
             .border_color(t.line)
             .rounded(radius::FIELD)

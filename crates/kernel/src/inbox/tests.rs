@@ -55,7 +55,7 @@ fn settled(all: &[&Entity<Session>], cx: &mut TestAppContext) {
     wait_until(cx, |cx| {
         all.iter().all(|s| {
             let s = s.read(cx);
-            s.state == State::Idle && !s.wake_due
+            s.state == State::Idle && s.wake_due.is_none()
         })
     });
 }
@@ -81,6 +81,164 @@ fn said_since_woken(s: &Entity<Session>, cx: &TestAppContext) -> String {
 
 fn inbox_of(id: &str, cx: &TestAppContext) -> Vec<Message> {
     cx.read(|cx| Messages::get(cx).inbox(id).to_vec())
+}
+
+fn finish<T: 'static>(cx: &TestAppContext, task: Task<T>) -> T {
+    cx.executor().allow_parking();
+    cx.foreground_executor().block_test(task)
+}
+
+#[gpui::test]
+fn reloading_messages_keeps_groups_wake_and_ordered_inboxes(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    cx.update(|cx| {
+        new_group(cx, "sender");
+        new_group(cx, "other");
+    });
+    group(&["sender", "receiver"], &["receiver"], cx);
+    let (one, two) = cx.update(|cx| {
+        let mut msg = SendAct {
+            to: "receiver".into(),
+            text: "one".into(),
+            reply_to: None,
+        };
+        let one = super::send(cx, "sender", &msg);
+        msg.text = "two".into();
+        let two = super::send(cx, "sender", &msg);
+        (one, two)
+    });
+    finish(cx, one).unwrap();
+    finish(cx, two).unwrap();
+    let first = inbox_of("receiver", cx)[0].id.clone();
+    let read = cx.update(|cx| mark_read(cx, "receiver".into(), vec![first]));
+    finish(cx, read).unwrap();
+    let original = inbox_of("receiver", cx);
+    assert_eq!(
+        original.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
+        ["one", "two"]
+    );
+    assert!(original[0].read && !original[1].read);
+
+    cx.update(init);
+    wait_until(cx, |cx| Messages::get(cx).loaded);
+    assert_eq!(inbox_of("receiver", cx), original);
+    cx.read(|cx| {
+        let messages = Messages::get(cx);
+        assert_eq!(
+            messages.group("sender").unwrap().members,
+            ["sender", "receiver"]
+        );
+        assert_eq!(messages.group("other").unwrap().name, "Group 2");
+        assert!(messages.saved.wake.contains("receiver"));
+    });
+}
+
+#[gpui::test]
+fn a_worker_report_survives_a_failed_write_and_wakes_off_the_cap(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    let (s, y) = open(
+        &f,
+        "default",
+        "fake: say ready\nfake-wake: query { inbox { text report } }",
+        cx,
+    );
+    group(&["worker", &y], &[&y], cx);
+    wait_until(cx, |cx| Messages::get(cx).saved.wake.contains(&y));
+    let go = f.dir.path().join("claude-config/finish-work");
+    s.update(cx, |s, cx| s.prompt("say busy;wait finish-work".into(), cx));
+    wait_until(cx, |cx| {
+        crate::session::tests::said_from(&s, 0, cx).contains("busy")
+    });
+    cx.update(|cx| {
+        assert!(spend(cx, &y, Wake::Report));
+        for _ in 0..CAP {
+            assert!(spend(cx, &y, Wake::Message));
+        }
+        assert!(!spend(cx, &y, Wake::Message));
+    });
+
+    let file = f.core.data_dir.join("messages.json");
+    let backup = file.with_extension("bak");
+    std::fs::rename(&file, &backup).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let submit = |cx: &mut App| report(cx, "worker", &y, "worker's result".into());
+    let notice = |cx: &App| {
+        Activity::global(cx)
+            .read(cx)
+            .notices
+            .iter()
+            .any(|n| n.title == "Worker report received")
+    };
+    let failed = cx.update(submit);
+    assert!(finish(cx, failed).is_err());
+    assert!(inbox_of(&y, cx).is_empty());
+    assert!(!cx.read(notice));
+    assert_eq!(cx.read(|cx| woken(&s, cx)), 0);
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::rename(&backup, &file).unwrap();
+
+    let store = Store::open(&f.core).unwrap();
+    let to = y.clone();
+    let checked = Rc::new(Cell::new(false));
+    let observed = checked.clone();
+    let _watch = cx.update(|cx| {
+        cx.observe(&Activity::global(cx), move |_, cx| {
+            if notice(cx) {
+                let saved = store.load().unwrap();
+                assert_eq!(saved.inboxes[&to].messages[0].text, "worker's result");
+                observed.set(true);
+            }
+        })
+    });
+    let kept = cx.update(submit);
+    finish(cx, kept).unwrap();
+    assert_eq!(cx.read(|cx| woken(&s, cx)), 0);
+    std::fs::write(go, "").unwrap();
+    wait_until(cx, |cx| {
+        woken(&s, cx) == 1 && Messages::get(cx).inbox(&y)[0].read
+    });
+    settled(&[&s], cx);
+    assert!(checked.get());
+    let read: Value = serde_json::from_str(&said_since_woken(&s, cx)).unwrap();
+    assert_eq!(
+        read["data"]["inbox"],
+        json!([{"report": true, "text": "worker's result"}])
+    );
+
+    let retry = cx.update(submit);
+    finish(cx, retry).unwrap();
+    assert_eq!(inbox_of(&y, cx).len(), 1);
+    assert_eq!(cx.read(|cx| woken(&s, cx)), 1);
+    cx.update(|cx| {
+        assert!(!spend(cx, &y, Wake::Message));
+        stop(cx, &s);
+        assert!(!spend(cx, &y, Wake::Report));
+    });
+}
+
+#[gpui::test]
+fn resuming_a_closed_receiver_wakes_it_for_the_kept_report(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    let (s, id) = open(
+        &f,
+        "default",
+        "fake: say ready\nfake-wake: query { inbox { text } }",
+        cx,
+    );
+    s.update(cx, |s, cx| s.end(cx));
+    group(&["worker", &id], &[&id], cx);
+    let kept = cx.update(|cx| report(cx, "worker", &id, "done while away".into()));
+    finish(cx, kept).unwrap();
+    assert!(!inbox_of(&id, cx)[0].read);
+
+    let resumed = cx.update(|cx| {
+        init(cx);
+        Session::open(Spec::new(&CLAUDE, &f.repo, Kind::Chat), Some(id.clone()), cx)
+    });
+    wait_for(cx, Duration::from_secs(60), |cx| woken(&resumed, cx) == 1);
+    settled(&[&resumed], cx);
+    assert!(said_since_woken(&resumed, cx).contains("done while away"));
+    assert!(inbox_of(&id, cx)[0].read);
 }
 
 #[gpui::test]
@@ -131,6 +289,44 @@ fn a_message_reaches_the_receiver_as_a_tool_result_never_as_prompt_text(cx: &mut
     );
     let all = turn(&b, "query { inbox(all: true) { id read replyTo } }", cx);
     assert!(all.contains(r#""read":true,"replyTo":null"#), "{all}");
+}
+
+#[gpui::test]
+fn a_message_wakes_a_hibernated_receiver_when_it_resumes(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    let (s, id) = open(
+        &f,
+        "default",
+        "fake: say ready\nfake-wake: query { inbox { text } }",
+        cx,
+    );
+    s.update(cx, |s, cx| s.set_visible(false, cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(30 * 60));
+    assert!(s.read_with(cx, |s, _| s.state == State::Ended(session::End::Hibernated)));
+
+    group(&["sender", &id], &[&id], cx);
+    let sent = cx.update(|cx| {
+        super::send(
+            cx,
+            "sender",
+            &SendAct {
+                to: id.clone(),
+                text: "Ready while away".into(),
+                reply_to: None,
+            },
+        )
+    });
+    finish(cx, sent).unwrap();
+    assert!(s.read_with(cx, |s, _| s.wake_requested()));
+    let resumed = cx.update(|cx| {
+        let resumed = Session::open(Spec::new(&CLAUDE, &f.repo, Kind::Chat), Some(id.clone()), cx);
+        resumed.update(cx, |resumed, cx| resumed.resume_wake(&s, cx));
+        resumed
+    });
+    wait_until(cx, |cx| woken(&resumed, cx) == 1);
+    settled(&[&resumed], cx);
+    assert!(said_since_woken(&resumed, cx).contains("Ready while away"));
 }
 
 #[gpui::test]
@@ -357,7 +553,10 @@ fn two_grouped_sessions_finish_one_change_by_messages_and_one_stop_ends_both(
         s.prompt(format!("fake: {};wait never", send(&z, "start")), cx)
     });
     wait_until(cx, |cx| {
-        woken(&c, cx) == 1 && c.read(cx).state == State::Running
+        c.read(cx)
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Text(t) if t == "on it"))
     });
     cx.update(|cx| super::stop(cx, &a));
     settled(&[&a, &b, &c], cx);
@@ -370,8 +569,18 @@ fn two_grouped_sessions_finish_one_change_by_messages_and_one_stop_ends_both(
         });
         assert_eq!(stop, Some(Some(StopReason::Cancelled)));
     }
-    cx.update(|cx| deliver(cx, &z, &x, "late".into(), None));
-    cx.run_until_parked();
+    let late = cx.update(|cx| {
+        super::send(
+            cx,
+            &x,
+            &SendAct {
+                to: z.clone(),
+                text: "late".into(),
+                reply_to: None,
+            },
+        )
+    });
+    finish(cx, late).unwrap();
     assert_eq!(cx.read(|cx| woken(&c, cx)), 1, "no woken turn after a Stop");
     assert!(c.read_with(cx, |s, _| s.items.contains(&Item::Note(HELD.into()))));
 }
@@ -404,8 +613,15 @@ fn a_process_becoming_ready_puts_one_message_into_the_watcher_s_inbox(cx: &mut T
         .unwrap();
     cx.run_until_parked();
     assert!(inbox_of("w", cx).is_empty());
+    cx.read(|cx| {
+        let active: Vec<_> = Messages::get(cx).watches().collect();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].watcher, "w");
+        assert_eq!(active[0].target, "process: dev");
+    });
     std::fs::write(Path::new(&f.repo).join("go"), "").unwrap();
     wait_until(cx, |cx| !Messages::get(cx).inbox("w").is_empty());
+    wait_until(cx, |cx| Messages::get(cx).watches().next().is_none());
     let stopped = cx.update(|cx| proc::stop(cx, &f.repo, "dev", false));
     cx.foreground_executor().block_test(stopped).unwrap();
     cx.run_until_parked();
@@ -460,6 +676,12 @@ fn a_pipeline_ending_after_the_watch_puts_one_message_into_the_watcher_s_inbox(
     };
     cx.update(|cx| watch(cx, "w", &Identity::owner(), &w))
         .unwrap();
+    cx.read(|cx| {
+        let active: Vec<_> = Messages::get(cx).watches().collect();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].watcher, "w");
+        assert_eq!(active[0].target, "pipeline");
+    });
     tick(cx);
     assert!(inbox_of("w", cx).is_empty(), "the pipeline that had ended");
     forge.reset(seed(vec![
@@ -475,6 +697,7 @@ fn a_pipeline_ending_after_the_watch_puts_one_message_into_the_watcher_s_inbox(
     for _ in 0..3 {
         tick(cx);
     }
+    wait_until(cx, |cx| Messages::get(cx).watches().next().is_none());
     let got = inbox_of("w", cx);
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].text, "Pipeline 7 on main in a: success.");
@@ -484,19 +707,21 @@ fn a_pipeline_ending_after_the_watch_puts_one_message_into_the_watcher_s_inbox(
 fn a_woken_turn_that_reports_another_mode_than_asking_is_stopped(cx: &mut TestAppContext) {
     let f = boot(cx);
     let (a, x) = open(&f, "default", "say here", cx);
-    let (b, y) = open(&f, "auto", "fake: say ready\nfake-wake: wait never", cx);
+    let (b, y) = open(&f, "auto", "fake: say ready\nfake-wake: say started;wait never", cx);
     group(&[&x, &y], &[&y], cx);
     turn(&a, &send(&y, "go"), cx);
     wait_until(cx, |cx| {
-        woken(&b, cx) == 1 && b.read(cx).state == State::Running
+        b.read(cx)
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Text(t) if t == "started"))
     });
-    b.update(cx, |s, _| {
-        s.update(detached_core::backend::Update::Mode("auto".into()))
+    b.update(cx, |s, cx| {
+        s.update(detached_core::backend::Update::Mode("auto".into()), cx)
     });
     settled(&[&a, &b], cx);
     b.read_with(cx, |s, _| {
-        let note =
-            Item::Note("The woken turn ran in auto, not asking first, so it stopped.".into());
+        let note = Item::Note("The woken turn stopped when the agent reported mode auto.".into());
         assert!(s.items.contains(&note), "{:?}", s.items);
         let last = s.items.iter().rev().find_map(|i| match i {
             Item::End { stop, .. } => Some(*stop),
@@ -541,7 +766,8 @@ fn a_codex_receiver_is_woken_read_only_and_its_mode_is_back_after_the_turn(
     turn(&b, "say ready", cx);
     let y = b.read_with(cx, |s, _| s.id.clone().unwrap());
     group(&[&x, &y], &[&y], cx);
-    turn(&a, &send(&y, "go"), cx);
+    let report = cx.update(|cx| report(cx, &x, &y, "the result".into()));
+    finish(cx, report).unwrap();
     wait_until(cx, |cx| woken(&b, cx) == 1);
     settled(&[&a, &b], cx);
     assert_eq!(said_since_woken(&b, cx), "gpt-5.5-mini medium readOnly");
@@ -554,4 +780,77 @@ fn a_codex_receiver_is_woken_read_only_and_its_mode_is_back_after_the_turn(
             .filter(|i| matches!(i, Item::Note(_) | Item::Error(_)));
         assert_eq!(notes.count(), 0, "{:?}", s.items);
     });
+
+    std::fs::write(home.join("refuse-setting"), "").unwrap();
+    turn(&a, &send(&y, "again"), cx);
+    wait_until(cx, |cx| {
+        b.read(cx).items.iter().any(|i| {
+            matches!(i, Item::Error(e) if e.contains("could not switch to asking"))
+        })
+    });
+    assert_eq!(cx.read(|cx| woken(&b, cx)), 1);
+    assert_eq!(cx.read(mode).as_deref(), Some("auto"));
+}
+
+#[gpui::test]
+fn a_missing_wake_ack_closes_the_session_and_returns_its_queued_prompt(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::adapters::{BLOCK, CODEX, Config};
+    let f = boot(cx);
+    let fake = detached_acp::testutil::fake();
+    detached_acp::testutil::install_as(&f.core, CODEX.adapter().unwrap(), &fake, "2.6.0");
+    let mut config: Config = f.core.get_settings().block(BLOCK).unwrap_or_default();
+    config.cli.insert(CODEX.id.into(), fake.display().to_string());
+    config.codex = true;
+    config.codex_acp = true;
+    f.core.set_block(BLOCK, config).unwrap();
+    let mut spec = Spec::new(&CODEX, &f.repo, Kind::Chat);
+    spec.mode = detached_core::backend::Mode::Auto.as_str().into();
+    let b = cx.update(|cx| Session::open(spec, None, cx));
+    wait_for(cx, Duration::from_secs(60), |cx| b.read(cx).state == State::Idle);
+    let y = b.read_with(cx, |s, _| s.id.clone().unwrap());
+    group(&["sender", &y], &[&y], cx);
+    let hold = Path::new(&f.repo).join("hold-config");
+    std::fs::write(&hold, "").unwrap();
+    let report = cx.update(|cx| report(cx, "sender", &y, "the result".into()));
+    finish(cx, report).unwrap();
+    wait_until(cx, |_| !hold.exists());
+    b.update(cx, |s, cx| s.prompt("my next prompt".into(), cx));
+    assert_eq!(cx.read(|cx| woken(&b, cx)), 0);
+    cx.executor().advance_clock(Duration::from_secs(11));
+    wait_until(cx, |cx| {
+        matches!(b.read(cx).state, State::Ended(crate::session::End::Failed(_)))
+    });
+    assert_eq!(cx.read(|cx| woken(&b, cx)), 0);
+    assert!(b.read_with(cx, |s, _| s.returned.as_deref() == Some("my next prompt")));
+    assert!(inbox_of(&y, cx).iter().any(|m| m.text == "the result"));
+}
+
+#[gpui::test]
+fn an_antigravity_receiver_wakes_in_asking_mode(cx: &mut TestAppContext) {
+    use detached_core::adapters::{ANTIGRAVITY, BLOCK, Config};
+    let f = boot(cx);
+    let fake = detached_acp::testutil::fake();
+    let mut config: Config = f.core.get_settings().block(BLOCK).unwrap_or_default();
+    config
+        .cli
+        .insert(ANTIGRAVITY.id.into(), fake.display().to_string());
+    config.antigravity = true;
+    f.core.set_block(BLOCK, config).unwrap();
+    let mut spec = Spec::new(&ANTIGRAVITY, &f.repo, Kind::Chat);
+    spec.mode = "auto".into();
+    let s = cx.update(|cx| Session::open(spec, None, cx));
+    wait_for(cx, Duration::from_secs(60), |cx| {
+        s.read(cx).state == State::Idle
+    });
+    turn(&s, "acp: say ready\nacp-wake: model", cx);
+    let id = s.read_with(cx, |s, _| s.id.clone().unwrap());
+    group(&["worker", &id], &[&id], cx);
+    let kept = cx.update(|cx| report(cx, "worker", &id, "the result".into()));
+    finish(cx, kept).unwrap();
+    wait_until(cx, |cx| woken(&s, cx) == 1);
+    settled(&[&s], cx);
+    assert_eq!(said_since_woken(&s, cx), "gemini-4-neon default");
+    wait_until(cx, |cx| s.read(cx).option("mode") == Some("auto"));
 }

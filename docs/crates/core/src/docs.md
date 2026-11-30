@@ -44,6 +44,8 @@ and the turn's "docs may need" line. It only reads: agents write docs, the host 
    decision to answer the query.
 6. A turn's end lists what changed and runs `may_need` on it (`crates/kernel/src/session.rs:1072`);
    a rename counts by both its names, and the needs become an `Item::Docs` after the `Changes` item.
+7. The waiting index holds the docs resource for each live checkout and lists the docs with
+   newer covered commits (`crates/kernel/src/waiting.rs`).
 
 ## Gotchas
 - The index and `covers:` are the repo's, so every path goes through `inside`
@@ -57,7 +59,8 @@ and the turn's "docs may need" line. It only reads: agents write docs, the host 
   not make its doc stale.
 - `may_need` skips a doc the turn changed itself, and plans: their covers are broad.
 - Plans cover whole crates, so they read as possibly stale after most commits.
-- `load` runs two git commands per doc with covers, on every status load of a held repo.
+- `load` runs two git commands per doc with covers. The waiting index keeps the resource held
+  across sessions, so it reloads on their checkout status updates and window activation.
 
 ## Tests
 - `crates/core/src/docs.rs:406`:

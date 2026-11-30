@@ -75,6 +75,7 @@ pub const ACTIONS: &[Action] = &[
     a("panel.sessions", "Show or Hide Sessions", Group::View),
     a("panel.changes", "Session Changes", Group::View),
     a("session.switch", "Switch Session or Tab", Group::View),
+    a("waiting.show", "Needs you", Group::View),
     a("session.next", "Next Session", Group::View),
     a("session.prev", "Previous Session", Group::View),
     a("tabs.switcher", "Switch Tab", Group::View),
@@ -103,6 +104,11 @@ pub const ACTIONS: &[Action] = &[
     a("panel.projectTab", "Project", Group::View),
     a("panel.events", "Events", Group::View),
     a("panel.repositories", "Repositories", Group::View),
+    a("panel.overview", "Overview", Group::View),
+    a("panel.review", "Review", Group::View),
+    a("panel.rightRail", "Show or Hide Right Rail", Group::View),
+    a("session.chatOnly", "Chat Only", Group::View),
+    a("peek.toggle", "Quick Look / Peek", Group::View),
 ];
 
 pub fn find(id: &str) -> Option<&'static Action> {

@@ -1599,6 +1599,7 @@ name = "detached-app"
 version = "0.7.2"
 dependencies = [
  "base64 0.23.1",
+ "cc",
  "detached-core",
  "detached-forge-fake",
  "detached-kernel",
@@ -1607,6 +1608,9 @@ dependencies = [
  "gpui-kit",
  "markdown",
  "mermaid-rs-renderer",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
  "semver",

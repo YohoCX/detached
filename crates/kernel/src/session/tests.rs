@@ -94,6 +94,71 @@ fn a_turn_keeps_the_model_and_effort_that_ran(fake: Fake, cx: &mut TestAppContex
             .collect();
         assert_eq!(got, [(Some(ran), Some("high")), (Some(ran), Some("low"))]);
     });
+    let store = run_record::Store::open(&f.core, Path::new(&f.repo)).unwrap();
+    wait_until(cx, |_| store.turns().is_ok_and(|turns| turns.len() == 2));
+    let turns = store.turns().unwrap();
+    s.read_with(cx, |s, _| {
+        let feed = s
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::End { record, .. } => record.as_deref(),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(feed.len(), 2);
+        assert!(feed.into_iter().all(|turn| turns.contains(turn)));
+        for turn in turns {
+            assert_eq!(Some(&turn.session), s.id.as_ref());
+            assert_eq!(turn.metrics.model.as_deref(), Some(ran));
+            assert_eq!(turn.outcome, TurnOutcome::Stopped(StopReason::EndTurn));
+        }
+    });
+}
+
+#[gpui::test]
+fn failed_and_interrupted_turns_keep_the_metrics_the_backend_reported(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let limit = |percent| json!({
+        "five_hour": {"utilization": percent, "resets_at": "2099-01-01T00:00:00Z"}
+    });
+    std::fs::write(
+        f.dir.path().join("claude-config/fake.json"),
+        json!({
+            "actual_model": "claude-opus-routed",
+            "rate_limits": limit(10.),
+            "rate_limits_after": limit(12.5),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let s = open(&f, Kind::Chat, cx);
+    assert_eq!(turn(&s, "fail provider error", cx), "");
+    let from = s.read_with(cx, |s, _| s.items.len());
+    s.update(cx, |s, cx| s.prompt("ask".into(), cx));
+    wait_until(cx, |cx| asked(&s, from, cx).is_some());
+    cx.executor().advance_clock(Duration::from_secs(3));
+    s.update(cx, |s, cx| s.end(cx));
+
+    let store = run_record::Store::open(&f.core, Path::new(&f.repo)).unwrap();
+    wait_until(cx, |_| store.turns().is_ok_and(|turns| turns.len() == 2));
+    let turns = store.turns().unwrap();
+    let failed = turns
+        .iter()
+        .find(|t| t.outcome == TurnOutcome::Failed)
+        .unwrap();
+    assert_eq!(failed.metrics.model.as_deref(), Some("claude-opus-routed"));
+    assert_eq!(failed.metrics.tokens, Some((100, 10)));
+    assert_eq!(failed.metrics.limit_share.len(), 1);
+    assert_eq!(failed.metrics.limit_share[0].percent, 2.5);
+    let stopped = turns
+        .iter()
+        .find(|t| t.outcome == TurnOutcome::Interrupted)
+        .unwrap();
+    assert_eq!(stopped.metrics.model, failed.metrics.model);
+    assert!(stopped.metrics.duration_ms >= 3_000);
+    assert_eq!(stopped.metrics.tokens, None);
+    assert!(stopped.metrics.limit_share.is_empty());
 }
 
 fn an_opened_session_remembers_its_provider_s_models_when_they_differ(
@@ -459,7 +524,7 @@ fn a_named_chat_keeps_its_workspace_and_stop_clears_its_assembly_ask(cx: &mut Te
             panic!("Expected a one-time ask")
         };
         let id = id.clone();
-        s.cancel();
+        s.cancel(cx);
         assert!(s.answer(&id, Answer::Once, cx).is_err());
     });
     assert!(!Path::new(&set.members[0].path).exists());
@@ -546,7 +611,7 @@ fn stopping_a_chat_cancels_its_running_check(cx: &mut TestAppContext) {
     let prompt = format!("act {args}");
     chat.update(cx, |s, cx| s.prompt(prompt.clone().into(), cx));
     wait_until(cx, |_| repo.join("gate-started").is_file());
-    chat.update(cx, |s, _| s.cancel());
+    chat.update(cx, |s, cx| s.cancel(cx));
     wait_until(cx, |cx| {
         let s = chat.read(cx);
         s.state == State::Idle && s.gate_op.is_none()
@@ -655,7 +720,7 @@ fn a_chat_after_a_switch_snapshots_its_own_repos_and_its_proc_and_watch_find_the
         assert!(w.repos().iter().all(|r| r.path != f.repo));
         assert!(w.repo(&f.repo).is_some(), "the chat holds its repo");
     });
-    s.update(cx, |s, cx| s.wake(cx));
+    s.update(cx, |s, cx| s.wake(Wake::Message, cx));
     wait_until(cx, |cx| s.read(cx).state == State::Idle);
     turn(&s, "write a.txt made;say done", cx);
     s.read_with(cx, |s, cx| {
@@ -741,8 +806,8 @@ fn a_start_that_ends_during_replay_keeps_only_its_diagnostics(cx: &mut TestAppCo
         s.update(cx, |s, cx| {
             s.prompt("retry me".into(), cx);
             s.version = Some("test".into());
-            s.update(Update::User("earlier".into()));
-            s.update(Update::Text("replayed".into()));
+            s.update(Update::User("earlier".into()), cx);
+            s.update(Update::Text("replayed".into()), cx);
             s.fail("agent exited".into());
             s.close(End::Crashed("agent exited".into()), cx);
             assert_eq!(s.items, [Item::Error("agent exited".into())]);
@@ -753,6 +818,7 @@ fn a_start_that_ends_during_replay_keeps_only_its_diagnostics(cx: &mut TestAppCo
 
 #[gpui::test]
 fn hibernation_requires_thirty_quiet_minutes_off_screen(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
     let delay = Duration::from_secs(30 * 60);
     let s = cx.update(|cx| {
         let spec = Spec::new(&CLAUDE, ".", Kind::Chat);
@@ -778,7 +844,7 @@ fn hibernation_requires_thirty_quiet_minutes_off_screen(cx: &mut TestAppContext)
     cx.executor().advance_clock(delay);
     assert_eq!(state(&s, cx), State::Idle);
     s.update(cx, |s, cx| {
-        s.drop_replies();
+        s.drop_replies(cx);
         s.on(Event::Update(Update::Tasks(vec![backend::Task {
             id: "worker".into(),
             description: "Working".into(),
@@ -829,7 +895,7 @@ fn a_queued_prompt_comes_back_with_its_attachments(cx: &mut TestAppContext) {
                 parts: vec![file.clone()],
             };
             s.prompt_parts(prompt, cx);
-            s.cancel();
+            s.cancel(cx);
             assert_eq!(s.returned.as_deref(), Some("look"));
             assert_eq!(s.kept, [file]);
         });
@@ -860,7 +926,7 @@ fn chunks_go_on_with_their_message_and_a_break_starts_the_next(cx: &mut TestAppC
         },
         text("done"),
     ];
-    s.update(cx, |s, _| updates.into_iter().for_each(|u| s.update(u)));
+    s.update(cx, |s, cx| updates.into_iter().for_each(|u| s.update(u, cx)));
     let items = [
         Item::User("A".into()),
         Item::User("B".into()),
@@ -886,7 +952,7 @@ fn cancel_ends_the_turn_even_before_its_prompt_went_out_and_answers_its_asks(
     let s = open(&f, Kind::Chat, cx);
     s.update(cx, |s, cx| {
         s.prompt("stall".into(), cx);
-        s.cancel();
+        s.cancel(cx);
     });
     wait_until(cx, |cx| s.read(cx).state == State::Idle);
     s.read_with(cx, |s, _| {
@@ -902,7 +968,9 @@ fn cancel_ends_the_turn_even_before_its_prompt_went_out_and_answers_its_asks(
     let from = s.read_with(cx, |s, _| s.items.len());
     s.update(cx, |s, cx| s.prompt("ask".into(), cx));
     wait_until(cx, |cx| asked(&s, from, cx).is_some());
-    s.update(cx, |s, _| s.cancel());
+    assert!(cx.read(|cx| waiting::Waiting::get(cx).has_ask(s.entity_id())));
+    s.update(cx, |s, cx| s.cancel(cx));
+    assert!(!cx.read(|cx| waiting::Waiting::get(cx).has_ask(s.entity_id())));
     wait_until(cx, |cx| s.read(cx).state == State::Idle);
     assert_eq!(cx.read(|cx| asked(&s, from, cx)).unwrap().1, Answer::Gone);
     let picked = match fake {
@@ -1151,7 +1219,12 @@ fn always_allow_stays_a_host_rule(fake: Fake, cx: &mut TestAppContext) {
         wait_until(cx, |cx| asked(&s, from, cx).is_some());
         let (id, answer) = cx.read(|cx| asked(&s, from, cx)).unwrap();
         if answer == Answer::Waiting {
-            s.update(cx, |s, cx| s.answer(&id, Answer::Always, cx)).unwrap();
+            let expects_rule = prompt != "ask -";
+            s.update(cx, |s, cx| {
+                assert_eq!(s.ask_rule(&id).is_some(), expects_rule);
+                s.answer(&id, Answer::Always, cx).unwrap();
+                assert!(s.ask_rule(&id).is_none());
+            });
         }
         wait_until(cx, |cx| s.read(cx).state == State::Idle);
         (answer, said(&s, from, cx))
@@ -1197,7 +1270,19 @@ fn two_asks_in_one_acp_session_have_own_ids_and_stale_or_duplicate_answers_are_r
     assert!(!first.is_empty() && !second.is_empty() && first != second);
     assert_eq!((both[0].1, both[1].1), (Answer::Waiting, Answer::Waiting));
 
+    let next = open(&f, Kind::Chat, cx);
+    next.update(cx, |s, cx| s.prompt("ask".into(), cx));
+    wait_until(cx, |cx| waiting::Waiting::get(cx).entries().count() == 3);
+    let (fresh, _) = cx.read(|cx| asked(&next, 0, cx)).unwrap();
+    assert_ne!(fresh, first);
+    assert!(next.update(cx, |s, cx| s.answer(&first, Answer::Once, cx)).is_err());
     assert!(s.update(cx, |s, cx| s.answer(&second, Answer::Rejected, cx)).is_ok());
+    cx.read(|cx| {
+        let index = waiting::Waiting::get(cx);
+        assert!(index.ask(&first).is_some());
+        assert!(index.ask(&second).is_none());
+        assert!(index.ask(&fresh).is_some());
+    });
     assert_eq!(
         cx.read(|cx| asks(&s, cx)),
         vec![
@@ -1215,16 +1300,14 @@ fn two_asks_in_one_acp_session_have_own_ids_and_stale_or_duplicate_answers_are_r
     assert_eq!(said(&s, 0, cx), "picked allow_once reject_once");
     s.update(cx, |s, cx| s.end(cx));
 
-    let next = open(&f, Kind::Chat, cx);
-    next.update(cx, |s, cx| s.prompt("ask".into(), cx));
-    wait_until(cx, |cx| asked(&next, 0, cx).is_some());
-    let (fresh, _) = cx.read(|cx| asked(&next, 0, cx)).unwrap();
-    assert_ne!(fresh, first);
-    assert!(next.update(cx, |s, cx| s.answer(&first, Answer::Once, cx)).is_err());
     assert_eq!(cx.read(|cx| asked(&next, 0, cx)).unwrap().1, Answer::Waiting);
     assert!(next.update(cx, |s, cx| s.answer(&fresh, Answer::Once, cx)).is_ok());
     wait_until(cx, |cx| next.read(cx).state == State::Idle);
     assert_eq!(said(&next, 0, cx), "picked allow_once");
+    next.update(cx, |s, cx| s.prompt("ask".into(), cx));
+    wait_until(cx, |cx| waiting::Waiting::get(cx).has_ask(next.entity_id()));
+    cx.update(|_| drop(next));
+    wait_until(cx, |cx| waiting::Waiting::get(cx).entries().next().is_none());
 }
 
 /// A skill with one SKILL.md in `dir`.

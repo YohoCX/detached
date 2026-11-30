@@ -18,7 +18,7 @@ use gpui_kit::{
 
 use super::api::{DiffDoc, Location, Side, show_companion_diff};
 use crate::ui::suggest::Commit;
-use crate::ui::{self, Icon, Suggest, text, theme};
+use crate::ui::{self, Icon, Suggest, space, text, theme};
 use crate::util::{Status, base_name, dir_name, status_of};
 use kernel::doc::Doc;
 use kernel::invalidate;
@@ -214,6 +214,45 @@ impl Changes {
             .position(|f| Some(&f.1.path) == selected.as_ref());
         let k = &e.keystroke;
         match k.key.as_str() {
+            "space" if !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform => {
+                let Some(i) = at else { return };
+                let ws = Workspace::get(cx);
+                let Some(repo) = ws.current().map(String::from) else {
+                    return;
+                };
+                let repo_name = ws.name_of(&repo).to_string();
+                let left = self.done(cx).map_or(Side::Head, |(info, _)| Side::Rev {
+                    rev: info.merge_base.clone(),
+                });
+                let items: Vec<_> = files
+                    .iter()
+                    .map(|(_, c)| crate::shell::popups::QuickLookItem::Diff {
+                        doc: DiffDoc {
+                            repo: repo.clone(),
+                            path: c.path.clone(),
+                            orig_path: c.orig_path.clone(),
+                            left: left.clone(),
+                            right: Side::Worktree,
+                        },
+                        repo_name: repo_name.clone(),
+                        status: Some(status_of(c)),
+                    })
+                    .collect();
+                let targets: Vec<(usize, FileChange)> =
+                    files.iter().map(|&(row, c)| (row, c.clone())).collect();
+                let weak = cx.weak_entity();
+                let on_select: Rc<dyn Fn(usize, &mut Window, &mut App)> =
+                    Rc::new(move |next, w, cx| {
+                        if let Some((row, change)) = targets.get(next).cloned() {
+                            weak.update(cx, |this, cx| {
+                                this.select(change, false, w, cx);
+                                this.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+                            })
+                            .ok();
+                        }
+                    });
+                crate::shell::popups::open_quick_look(items, i, Some(on_select), w, cx);
+            }
             "down" if k.modifiers.secondary(cx) => {
                 let repo = Workspace::get(cx).current().map(String::from);
                 if let (Some(repo), Some(i)) = (repo, at) {
@@ -272,9 +311,9 @@ impl Changes {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(4.))
+            .gap(space::XS)
             .h(px(44.))
-            .px(px(12.))
+            .px(space::LG)
             .child(
                 div()
                     .flex_1()
@@ -311,9 +350,9 @@ impl Changes {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.))
-            .px(px(12.))
-            .pb(px(8.))
+            .gap(space::SM)
+            .px(space::LG)
+            .pb(space::MD)
             .text_size(text::SMALL)
             .child(div().text_color(t.muted).child("with"))
             .child(
@@ -353,10 +392,10 @@ impl Changes {
             .aria_expanded(open)
             .flex()
             .items_center()
-            .gap(px(4.))
+            .gap(space::XS)
             .w_full()
-            .h(px(28.))
-            .px(px(6.))
+            .h(ui::theme::control::HEIGHT)
+            .px(space::SM)
             .text_size(text::LABEL)
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(t.muted)
@@ -393,9 +432,9 @@ impl Changes {
             .aria_description(format!("{st:?}").to_lowercase())
             .aria_selected(on)
             .w_full()
-            .h(px(28.))
-            .pl(px(14.))
-            .pr(px(8.))
+            .h(ui::theme::control::HEIGHT)
+            .pl(space::LG)
+            .pr(space::MD)
             .whitespace_nowrap()
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
@@ -435,8 +474,8 @@ impl Render for Changes {
                 .id("changes.empty")
                 .test_support()
                 .aria_label(text.clone())
-                .px(px(16.))
-                .py(px(12.))
+                .px(space::XL)
+                .py(space::LG)
                 .text_color(if error { t.error } else { t.muted })
                 .child(text)
                 .into_any_element()
@@ -478,7 +517,7 @@ impl Render for Changes {
                 )
                 .track_scroll(&self.scroll)
                 .size_full()
-                .px(px(6.));
+                .px(space::SM);
                 div()
                     .id("changes.rows")
                     .test_support()
@@ -496,7 +535,7 @@ impl Render for Changes {
             .flex()
             .flex_col()
             .size_full()
-            .pb(px(6.))
+            .pb(space::SM)
             .child(self.header(cx))
             .when(self.key.is_some(), |d| d.child(self.base_row(cx)))
             .child(body)

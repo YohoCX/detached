@@ -340,7 +340,7 @@ fn the_env_deny_refuses_read_and_cat(cx: &mut TestAppContext) {
 #[ignore = "make agent-test"]
 fn a_cancel_mid_command_ends_the_turn_and_the_command(cx: &mut TestAppContext) {
     let (_f, _api, marker, s) = mid_command("cancel", cx);
-    s.update(cx, |s, _| s.cancel());
+    s.update(cx, |s, cx| s.cancel(cx));
     wait_for(cx, START, |cx| s.read(cx).state == State::Idle);
     s.read_with(cx, |s, _| {
         let Some(Item::End { stop, .. }) = s.items.last() else {

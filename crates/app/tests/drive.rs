@@ -313,6 +313,7 @@ mod drive {
         let sock = dir.path().join("sock");
         let listener = listen(dir.path());
         let cmds = [
+            "click sessions.row.main",
             "tree",
             "click pane.new",
             "click menu.item:0",
@@ -325,10 +326,11 @@ mod drive {
         ];
         let client = thread::spawn(move || cmds.map(|c| send(&sock, c)));
         serve(listener, dir.path(), 1);
-        let [tree, menu, click, typed, key, wait, shot, missing, quit] = client.join().unwrap();
+        let [enter, tree, menu, click, typed, key, wait, shot, missing, quit] =
+            client.join().unwrap();
         let ids = tree["ok"].as_array().expect("tree lists elements");
         assert!(ids.iter().any(|e| e["id"] == "pane.new"), "{tree}");
-        for ok in [menu, click, typed, key, wait, quit] {
+        for ok in [enter, menu, click, typed, key, wait, quit] {
             assert_eq!(ok, json!({ "ok": null }));
         }
         let png = shot["ok"].as_str().expect("shot returns its path");

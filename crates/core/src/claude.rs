@@ -115,6 +115,7 @@ for remaining in 5 4 3 2 1 0; do
 done
 wait "$pid""#;
 const WAIT: Duration = Duration::from_secs(60);
+const LIMITS_WAIT: Duration = Duration::from_secs(2);
 /// The manifest's names that hold a Windows path, which `WSLENV` translates for the distro.
 const PATHS: &[&str] = &[
     "CLAUDE_CONFIG_DIR",
@@ -179,7 +180,11 @@ impl Backend for Direct {
     }
 
     fn probe(&self, core: &AppState, wsl: Option<&str>) -> Result<backend::Probe> {
-        probe::run(core, wsl)
+        probe::run(core, wsl, false)
+    }
+
+    fn reprobe(&self, core: &AppState, wsl: Option<&str>) -> Result<backend::Probe> {
+        probe::run(core, wsl, true)
     }
 }
 
@@ -309,7 +314,27 @@ fn command(spec: &Spec, cli: OsString, flags: Vec<String>) -> (PathBuf, Vec<OsSt
 
 /// Checks the CLI, spawns it on `spec`'s flags and initializes it.
 fn start(core: &AppState, spec: &Spec, resume: Option<&str>, events: Events) -> Result<Live> {
-    start_in(core, spec, resume, events, env(core, spec))
+    start_mode(spec)?;
+    let env = env(core, spec);
+    let cli = match &spec.wsl {
+        Some(d) => distro_cli(d, &env)?,
+        None => configured_cli(core, spec.provider, spec.open_deadline)?,
+    };
+    start_in(core, spec, resume, events, env, cli)
+}
+
+fn configured_cli(
+    core: &AppState,
+    p: &Provider,
+    deadline: Option<Instant>,
+) -> Result<(OsString, Version)> {
+    let config: adapters::Config = core.get_settings().block(BLOCK).unwrap_or_default();
+    let setting = config.cli.get(p.id).map(String::as_str);
+    let env = core.env();
+    let cli = adapters::find_cli(p, setting, &env)
+        .ok_or_else(|| Error::Other(format!("{} has no CLI: see the Agents page", p.name)))?;
+    let has = adapters::cli_version_until(p, &cli, &env, deadline)?;
+    Ok((cli.into_os_string(), has))
 }
 
 fn start_in(
@@ -318,21 +343,9 @@ fn start_in(
     resume: Option<&str>,
     events: Events,
     env: Vec<(String, OsString)>,
+    (cli, has): (OsString, Version),
 ) -> Result<Live> {
     let p = spec.provider;
-    start_mode(spec)?;
-    let (cli, has) = match &spec.wsl {
-        Some(d) => distro_cli(d, &env)?,
-        None => {
-            let config: adapters::Config = core.get_settings().block(BLOCK).unwrap_or_default();
-            let setting = config.cli.get(p.id).map(String::as_str);
-            let cli = adapters::find_cli(p, setting, &core.env()).ok_or_else(|| {
-                Error::Other(format!("{} has no CLI: see the Agents page", p.name))
-            })?;
-            let has = adapters::cli_version_until(p, &cli, &core.env(), spec.open_deadline)?;
-            (cli.into_os_string(), has)
-        }
-    };
     let catalog = adapters::stored(&core.data_dir);
     let note = match adapters::check_own_cli(p, catalog.as_ref(), &has) {
         Cli::Ok => None,
@@ -370,13 +383,16 @@ fn start_in(
         Some(_) => std::env::temp_dir(),
         None => spec.repo.clone().into(),
     };
-    let proc = Proc::spawn(&proc::Spec {
-        program,
-        args,
-        cwd,
-        env,
-        temporary_dir: spec.temporary_dir.clone(),
-    })?;
+    let proc = Proc::spawn_guarded(
+        &proc::Spec {
+            program,
+            args,
+            cwd,
+            env,
+            temporary_dir: spec.temporary_dir.clone(),
+        },
+        spec.exit_guard.clone(),
+    )?;
     let live = Live::run(proc, spec, plugin)?;
     let mut init = json!({"subtype": "initialize"});
     if spec.kind == Kind::Chat && spec.trusted {
@@ -465,7 +481,7 @@ fn start_in(
     };
     live.0
         .open(opened, history.flatten().unwrap_or_default(), events)?;
-    live.0.limits();
+    live.0.limits(wait().min(LIMITS_WAIT));
     Ok(live)
 }
 
@@ -664,7 +680,7 @@ fn rule_path(p: &Path) -> String {
 }
 
 /// A session's CLI; dropped, it closes as `close` says, on a thread of its own.
-struct Live(Arc<Client>);
+struct Live(Arc<Client>, Option<proc::ExitGuard>);
 
 type Then = Box<dyn FnOnce(&Arc<Client>, std::result::Result<Value, String>) + Send>;
 
@@ -704,6 +720,8 @@ struct State {
     setting_seq: u64,
     prompt_seq: u64,
     turn_config: TurnConfig,
+    before_limits: Option<String>,
+    limit_reset: Option<u64>,
     lacks: Vec<Piece>,
 }
 
@@ -734,7 +752,7 @@ impl Live {
         });
         let reader = c.clone();
         thread::spawn(move || reader.read(stdout));
-        Ok(Live(c))
+        Ok(Live(c, spec.exit_guard.clone()))
     }
 }
 
@@ -742,7 +760,11 @@ impl Drop for Live {
     fn drop(&mut self) {
         let c = self.0.clone();
         c.closing.store(true, Ordering::SeqCst);
-        thread::spawn(move || c.close());
+        let guard = self.1.take();
+        thread::spawn(move || {
+            c.close();
+            drop(guard);
+        });
     }
 }
 
@@ -769,11 +791,26 @@ impl backend::Session for Live {
         let mut st = self.0.state.lock().unwrap();
         (st.busy, st.cancelled) = (true, false);
         st.turn.clear();
+        st.limit_reset = None;
         st.prompt_seq = st.setting_seq;
         st.turn_config = TurnConfig {
             effort: st.effort(),
             ..TurnConfig::default()
         };
+        if !st.lacks.contains(&Piece::Limits) {
+            st.before_limits = Some(self.0.request(json!({"subtype": "get_usage"}), |c, r| {
+                // A sample returned after inference starts can include this turn.
+                let before_model = {
+                    let st = c.state.lock().unwrap();
+                    st.busy && st.turn_config.model.is_none()
+                };
+                if let Ok(u) = r
+                    && before_model
+                {
+                    c.update(Update::Limits(limits(&u["rate_limits"])));
+                }
+            }));
+        }
         let message = json!({"role": "user", "content": content(prompt)});
         let sent = self
             .0
@@ -794,7 +831,7 @@ impl backend::Session for Live {
         tasks.iter().for_each(|t| self.0.stop(t));
     }
 
-    fn set(&self, setting: Setting) -> Result<()> {
+    fn set_with_ack(&self, setting: Setting, ack: Option<backend::SettingAck>) -> Result<()> {
         let mut st = self.0.state.lock().unwrap();
         let (id, value, body) = match setting {
             Setting::Model(m) => {
@@ -818,10 +855,26 @@ impl backend::Session for Live {
         };
         st.setting_seq += 1;
         let seq = st.setting_seq;
-        self.0.request(body, move |c, r| match r {
-            Ok(_) => c.configure(id, value, seq),
-            Err(e) if id == "effort" => c.lost(&e, Piece::Effort),
-            Err(_) => {}
+        self.0.request(body, move |c, r| {
+            let result = r.and_then(|response| {
+                if ack.is_some()
+                    && id == "mode"
+                    && let Some(mode) = response["mode"].as_str()
+                    && adapters::CLAUDE.canonical_mode(mode) != value
+                {
+                    return Err(format!("The agent reported mode {mode}."));
+                }
+                c.configure(id, value, seq);
+                Ok(())
+            });
+            if let Err(e) = &result
+                && id == "effort"
+            {
+                c.lost(e, Piece::Effort);
+            }
+            if let Some(ack) = ack {
+                ack(result);
+            }
         });
         Ok(())
     }
@@ -845,7 +898,9 @@ fn effort_request(e: &str) -> Value {
 }
 
 fn assistant_model(v: &Value) -> Option<&str> {
-    v["message"]["model"].as_str().filter(|m| !m.is_empty())
+    v["message"]["model"]
+        .as_str()
+        .filter(|m| !m.is_empty() && *m != "<synthetic>")
 }
 
 impl Client {
@@ -859,7 +914,7 @@ impl Client {
         &self,
         body: Value,
         then: impl FnOnce(&Arc<Client>, std::result::Result<Value, String>) + Send + 'static,
-    ) {
+    ) -> String {
         let id = format!("host-{}", self.next.fetch_add(1, Ordering::SeqCst));
         self.pending
             .lock()
@@ -869,13 +924,15 @@ impl Client {
         if !self.send(frame) {
             self.pending.lock().unwrap().remove(&id);
         }
+        id
     }
 
     // Call off the reader thread, which must dispatch the response.
     fn call(&self, body: Value, timeout: Duration) -> Result<std::result::Result<Value, String>> {
         let (tx, rx) = mpsc::channel();
-        self.request(body, move |_, r| _ = tx.send(r));
+        let id = self.request(body, move |_, r| _ = tx.send(r));
         rx.recv_timeout(timeout).map_err(|_| {
+            self.pending.lock().unwrap().remove(&id);
             Error::Other(format!(
                 "claude did not start: {}",
                 last(&self.proc.stderr())
@@ -1057,10 +1114,7 @@ impl Client {
             }
             "assistant" => {
                 if let Some(model) = assistant_model(v) {
-                    let mut st = self.state.lock().unwrap();
-                    if st.busy {
-                        st.turn_config.model = Some(model.into());
-                    }
+                    self.actual_model(model);
                 }
                 for b in blocks.filter(|b| b["type"] == "tool_use") {
                     let (id, name) = (text(&b["id"]), text(&b["name"]));
@@ -1085,6 +1139,12 @@ impl Client {
                 }
             }
             "result" => self.ended(v),
+            "rate_limit_event" => {
+                let mut st = self.state.lock().unwrap();
+                if st.busy && let Some(reset) = rejected_reset(&v["rate_limit_info"]) {
+                    st.limit_reset = Some(st.limit_reset.map_or(reset, |old| old.max(reset)));
+                }
+            }
             "system" => self.system(v),
             _ => {}
         }
@@ -1094,6 +1154,11 @@ impl Client {
         let task = text(&v["task_id"]);
         match v["subtype"].as_str().unwrap_or_default() {
             "init" | "status" => {
+                if v["subtype"] == "init"
+                    && let Some(model) = v["model"].as_str().filter(|m| !m.is_empty())
+                {
+                    self.actual_model(model);
+                }
                 if let Some(m) = v["permissionMode"].as_str() {
                     let m = adapters::CLAUDE.canonical_mode(m);
                     let mut st = self.state.lock().unwrap();
@@ -1146,7 +1211,15 @@ impl Client {
         }
     }
 
-    /// A turn's result: its usage and context first, then `Ended`; the plan's limits after.
+    fn actual_model(&self, model: &str) {
+        let mut st = self.state.lock().unwrap();
+        if st.busy && st.turn_config.model.as_deref() != Some(model) {
+            st.turn_config.model = Some(model.into());
+            drop(st);
+            self.update(Update::ActualModel(model.into()));
+        }
+    }
+
     fn ended(self: &Arc<Self>, v: &Value) {
         let mut st = self.state.lock().unwrap();
         st.busy = false;
@@ -1159,7 +1232,12 @@ impl Client {
         if model.is_some_and(|m| m.efforts.is_empty()) {
             config.effort = None;
         }
+        let before_limits = st.before_limits.take();
+        let limit_reset = st.limit_reset.take();
         drop(st);
+        if let Some(id) = before_limits {
+            self.pending.lock().unwrap().remove(&id);
+        }
         let usage = &v["usage"];
         let tokens = (usage["input_tokens"].as_u64()).zip(usage["output_tokens"].as_u64());
         let turn = if cancelled {
@@ -1172,9 +1250,9 @@ impl Client {
             let text = v["result"].as_str().map(String::from);
             let text = text.unwrap_or_else(|| errors.filter_map(Value::as_str).collect());
             Err(Failure {
-                cause: text
-                    .contains("out of extra usage")
-                    .then_some(Cause::OutOfExtraUsage),
+                cause: limit_reset.map(|resets| Cause::RateLimited { resets }).or_else(|| {
+                    text.contains("out of extra usage").then_some(Cause::OutOfExtraUsage)
+                }),
                 text,
             })
         } else {
@@ -1187,10 +1265,21 @@ impl Client {
             Ok(Turn { stop, tokens })
         };
         let cost = v["total_cost_usd"].as_f64();
-        let ended = move |c: &Arc<Client>| c.emit(Event::Ended(turn, config));
-        match self.lacks(Piece::Context) {
-            true => ended(self),
-            false => self.request(json!({"subtype": "get_context_usage"}), move |c, r| {
+        self.update(Update::TurnUsage { tokens, cost });
+        let ended = move |c: &Arc<Client>| {
+            if c.lacks(Piece::Limits) {
+                return c.emit(Event::Ended(turn, config));
+            }
+            let c = c.clone();
+            thread::spawn(move || {
+                c.limits(LIMITS_WAIT);
+                c.emit(Event::Ended(turn, config));
+            });
+        };
+        if self.lacks(Piece::Context) {
+            ended(self);
+        } else {
+            self.request(json!({"subtype": "get_context_usage"}), move |c, r| {
                 match r {
                     Ok(u) => {
                         let parts = u["categories"].as_array().into_iter().flatten();
@@ -1211,19 +1300,15 @@ impl Client {
                     Err(e) => c.lost(&e, Piece::Context),
                 }
                 ended(c);
-            }),
+            });
         }
-        self.limits();
     }
 
-    /// Asks for the plan's limits, unless the CLI lacks the request.
-    fn limits(&self) {
-        if !self.lacks(Piece::Limits) {
-            self.request(json!({"subtype": "get_usage"}), |c, r| match r {
-                // An API key's account has no plan limits.
-                Ok(u) => c.update(Update::Limits(limits(&u["rate_limits"]))),
-                Err(e) => c.lost(&e, Piece::Limits),
-            });
+    fn limits(&self, wait: Duration) {
+        match self.call(json!({"subtype": "get_usage"}), wait) {
+            Ok(Ok(u)) => self.update(Update::Limits(limits(&u["rate_limits"]))),
+            Ok(Err(e)) => self.lost(&e, Piece::Limits),
+            Err(_) => {}
         }
     }
 
@@ -1403,6 +1488,20 @@ fn account(a: &Value) -> Account {
         plan: cloud.unwrap_or(plan),
         email: a["email"].as_str().map(String::from),
     }
+}
+
+fn rejected_reset(info: &Value) -> Option<u64> {
+    if info["status"] != "rejected" {
+        return None;
+    }
+    let regular = info["resetsAt"].as_u64();
+    let overage = info["overageResetsAt"].as_u64();
+    regular
+        .into_iter()
+        .chain(overage)
+        .filter(|&at| at != 0)
+        .min()?
+        .checked_mul(1000)
 }
 
 /// The plan's windows, as `/usage` shows them; one without a figure is left out.

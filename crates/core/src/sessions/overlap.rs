@@ -7,7 +7,7 @@ use crate::git::{diff, log, status, worktree};
 use crate::state::AppState;
 use crate::types::Side;
 
-use super::{Member, read_worksets, real};
+use super::{ComparisonBase, Member, read_worksets, real};
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Overlap {
@@ -43,11 +43,11 @@ pub fn overlaps(core: &AppState, session: &str, repos: &[String]) -> Result<Vec<
             let Some((target, paths)) = targets.get_mut(&key(member)) else {
                 continue;
             };
-            let paths = paths.get_or_insert_with(|| changes(core, &env, target));
+            let paths = paths.get_or_insert_with(|| changes(&env, target));
             if paths.is_empty() {
                 continue;
             }
-            let peer = changes(core, &env, member);
+            let peer = changes(&env, member);
             let mut paths: Vec<_> = paths.intersection(&peer).cloned().collect();
             if !paths.is_empty() {
                 paths.sort();
@@ -63,26 +63,26 @@ pub fn overlaps(core: &AppState, session: &str, repos: &[String]) -> Result<Vec<
     Ok(warnings)
 }
 
-fn changes(core: &AppState, env: &Env, member: &Member) -> HashSet<String> {
-    let repo = Path::new(&member.repo);
+fn changes(env: &Env, member: &Member) -> HashSet<String> {
     let path = Path::new(&member.path);
     let Ok(mut status) = status::status(env, path) else {
         return HashSet::new();
     };
     if let Some(head) = status.head {
-        let base = member
-            .base_ref(core)
-            .and_then(|base| {
-                if base == "refs/remotes/origin/HEAD" {
-                    diff::default_base(env, repo)
-                } else {
-                    Ok(base)
-                }
-            })
-            .and_then(|base| worktree::sha(env, repo, &base))
-            .and_then(|base| log::merge_base(env, path, &base, &head))
-            .or_else(|_| log::merge_base(env, path, &member.base_sha, &head));
-        if let Ok(rev) = base
+        let repo = Path::new(&member.repo);
+        let base = match member.base_ref() {
+            ComparisonBase::Selected { sha: Ok(sha), .. } => Some(sha),
+            ComparisonBase::Selected { reference, .. } if reference == "origin/HEAD" => {
+                diff::default_base(env, repo)
+                    .and_then(|base| worktree::sha(env, repo, &base))
+                    .ok()
+            }
+            _ => None,
+        };
+        let rev = base
+            .and_then(|base| log::merge_base(env, path, &base, &head).ok())
+            .or_else(|| log::merge_base(env, path, &member.base_sha, &head).ok());
+        if let Some(rev) = rev
             && let Ok(committed) =
                 diff::list_changes(env, path, &Side::Rev { rev }, &Side::Rev { rev: head })
         {
@@ -139,6 +139,8 @@ mod tests {
         };
         let left = adopt(&ws, "Left", &left);
         let right = adopt(&other_ws, "Right", &right);
+        let left_head = sb.git(Path::new(&left.members[0].path), &["rev-parse", "HEAD"]);
+        sb.git(&repo, &["update-ref", "refs/remotes/origin/main", &left_head]);
         assert_eq!(
             overlaps(&sb.state, &left.id, &repos).unwrap(),
             [Overlap {

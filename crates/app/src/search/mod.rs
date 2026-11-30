@@ -75,7 +75,7 @@ fn open(mode: Mode, cx: &mut App) {
     s.checkout = None;
     if s.mode == Some(mode) && mode == Mode::File {
         s.all = !s.all;
-    } else if s.mode == Some(Mode::Session) && mode == Mode::Session {
+    } else if s.mode == Some(mode) && mode == Mode::Session {
         s.mode = None;
     } else {
         s.mode = Some(mode);
@@ -168,12 +168,12 @@ impl Render for Pill {
             .role(Role::Button)
             .aria_label("Search everywhere")
             .aria_description(chord.clone())
-            .gap(px(8.))
+            .gap(ui::space::MD)
             .w(px(380.).min(window.viewport_size().width * 0.28))
             .min_w_0()
-            .h(px(28.))
-            .pl(px(12.))
-            .pr(px(10.))
+            .h(ui::theme::control::HEIGHT)
+            .pl(ui::space::LG)
+            .pr(ui::space::MD)
             .rounded(radius::KBD)
             .bg(t.input)
             .border_1()

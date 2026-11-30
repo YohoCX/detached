@@ -22,7 +22,7 @@ use gpui_kit::base::{
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, AppContext, ClipboardItem, Context, Entity, FontWeight, Global,
+    AnyElement, App, AppContext, BoxShadow, ClipboardItem, Context, Entity, FontWeight, Global,
     HighlightStyle, Image, ImageFormat, ImageSource, InteractiveElement, IntoElement, ListOffset,
     Overflow, ParentElement, Pixels, Render, SharedString, SharedUri, StatefulInteractiveElement,
     StyleRefinement, Styled, Task, WeakEntity, Window, div, img, px, relative,
@@ -33,7 +33,7 @@ use url::Url;
 
 use super::api::{Links, Location, open};
 use super::code::fence_language;
-use crate::ui::theme::{self, doc, radius, text, theme};
+use crate::ui::theme::{self, doc, radius, space, text, theme};
 use crate::ui::{self, Icon};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::blocking;
@@ -368,7 +368,7 @@ fn diagram(this: &WeakEntity<Markdown>, node: &MarkdownNode, cx: &mut App) -> An
         .id("md.mermaid.source")
         .test_support()
         .aria_label(source.clone())
-        .p(px(10.))
+        .p(space::LG)
         .rounded(radius::ITEM)
         .bg(t.hover)
         .font_family(theme::mono(cx))
@@ -387,7 +387,7 @@ fn diagram(this: &WeakEntity<Markdown>, node: &MarkdownNode, cx: &mut App) -> An
         Some((_, Err(e))) => div()
             .flex()
             .flex_col()
-            .gap(px(4.))
+            .gap(space::XS)
             .child(pre)
             .child(
                 div()
@@ -443,14 +443,15 @@ fn style(file: bool, chat: bool, chat_width: Pixels, cx: &App) -> TextViewStyle 
                 .font_family(theme::mono(cx))
                 .text_size(doc::CODE)
                 .line_height(px(20.))
-                .px(px(12.))
-                .pt(px(32.))
-                .pb(px(8.)),
+                .px(space::LG)
+                .pt(space::PAGE)
+                .pb(space::MD),
             StyleRefinement::default().font_family(theme::mono(cx)),
         ),
         false => (block, StyleRefinement::default()),
     };
     let rule = t.line;
+    let bg = t.panel_bg.blend(t.code);
     let mut table = StyleRefinement::default();
     if chat {
         table.overflow.x = Some(Overflow::Scroll);
@@ -479,7 +480,11 @@ fn style(file: bool, chat: bool, chat_width: Pixels, cx: &App) -> TextViewStyle 
                     FontWeight::BOLD
                 });
             match file && level <= 2 {
-                true => s.pb(px(6.)).border_b_1().border_color(rule),
+                // List rows ignore margin, so inset shadows place the 1px rule above the gap.
+                true => s.pb(space::SM + px(1.) + space::LG).shadow(vec![
+                    BoxShadow::new(px(0.), -(space::LG + px(1.)), rule).inset(),
+                    BoxShadow::new(px(0.), -space::LG, bg).inset(),
+                ]),
                 false => s,
             }
         })
@@ -489,12 +494,12 @@ fn style(file: bool, chat: bool, chat_width: Pixels, cx: &App) -> TextViewStyle 
         })
         .with_code_block(block)
         .with_table(table)
-        .with_inline_code_style(inline.text_size(code).rounded(radius::LETTER).px(px(4.)))
+        .with_inline_code_style(inline.text_size(code).rounded(radius::LETTER).px(space::XS))
         .with_blockquote_style(
             StyleRefinement::default()
                 .border_l(px(3.))
                 .border_color(t.line)
-                .pl(px(10.)),
+                .pl(space::LG),
         )
 }
 
@@ -810,7 +815,7 @@ fn get(agent: &ureq::Agent, url: &str) -> Option<Arc<Image>> {
 }
 
 /// A base64 or percent-encoded data URL's image.
-fn data_image(url: &str) -> Option<Arc<Image>> {
+pub(super) fn data_image(url: &str) -> Option<Arc<Image>> {
     let (head, data) = url.get(5..)?.split_once(',')?;
     let bytes = match head.strip_suffix(";base64") {
         Some(_) => base64::engine::general_purpose::STANDARD
@@ -1162,7 +1167,7 @@ fn heading(source: &str, id: &str) -> Option<(usize, Range<usize>)> {
     })
 }
 
-pub(super) fn is_markdown(path: &str) -> bool {
+pub(crate) fn is_markdown(path: &str) -> bool {
     let path = path.to_lowercase();
     path.ends_with(".md") || path.ends_with(".markdown")
 }
@@ -1742,5 +1747,28 @@ mod tests {
         let want = "a\\\nb\\\r\nc\n\n```\nd\ne\n```\n\n`f\ng` h";
         assert_eq!(prepare(md, &github(), true), want);
         assert_eq!(prepare(md, &repo("a.md"), false), md);
+    }
+
+    #[gpui_kit::test]
+    fn file_h1_and_h2_leave_space_under_their_rule(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let file_style = style(true, false, px(0.), cx);
+            let want_pb = StyleRefinement::default()
+                .pb(space::SM + px(1.) + space::LG)
+                .padding
+                .bottom;
+            for level in [1, 2] {
+                let h = file_style.heading(level);
+                assert_eq!(h.padding.bottom, want_pb, "h{level}");
+                let shadows = h.box_shadow.as_deref().unwrap();
+                assert_eq!(shadows.len(), 2, "h{level}");
+                assert!(shadows[0].inset && shadows[1].inset);
+                assert_eq!(shadows[0].offset.y, -(space::LG + px(1.)));
+                assert_eq!(shadows[1].offset.y, -space::LG);
+            }
+            assert_eq!(file_style.heading(3).box_shadow, None);
+            assert_eq!(style(false, true, px(0.), cx).heading(1).box_shadow, None);
+        });
     }
 }

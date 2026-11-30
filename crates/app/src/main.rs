@@ -14,6 +14,21 @@ use kernel::ui_state;
 mod session_cli;
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("APPIMAGE").is_some()
+        && std::env::var_os("ARGV0")
+            .is_some_and(|arg| Path::new(&arg).file_name() == Some("detached-cli".as_ref()))
+    {
+        use std::os::unix::process::CommandExt;
+
+        let exe = std::env::current_exe().unwrap_or_else(|e| fail(e));
+        fail(
+            std::process::Command::new(exe.with_file_name("detached-cli"))
+                .args(std::env::args_os().skip(1))
+                .env_remove("ARGV0")
+                .exec(),
+        );
+    }
     if let Ok(dir) = detached_core::paths::config_dir() {
         let default = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
@@ -49,6 +64,12 @@ fn main() {
     } else {
         None
     };
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if bound.is_some()
+        && let Ok(dir) = detached_core::paths::config_dir()
+    {
+        _ = detached_core::crash::install(&dir);
+    }
     let core = match AppState::boot() {
         Ok(s) => Arc::new(s),
         Err(e) => {
@@ -181,6 +202,12 @@ mod mac {
     gpui_kit::actions!(detached, [Quit, Hide, HideOthers, ShowAll, Minimize, Zoom]);
 
     pub fn init(keys: Task<()>, cx: &mut App) {
+        use kernel::waiting::Waiting;
+
+        cx.observe(&Waiting::global(cx), |index, cx| {
+            badge(index.read(cx).entries().count())
+        })
+        .detach();
         cx.on_action(|_: &Quit, cx| detached_app::dock::quit(cx));
         cx.on_action(|_: &Hide, cx| cx.hide());
         cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -199,6 +226,19 @@ mod mac {
             cx.update(menus);
         })
         .detach();
+    }
+
+    fn badge(count: usize) {
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::NSApplication;
+        use objc2_foundation::NSString;
+
+        if let Some(thread) = MainThreadMarker::new() {
+            let label = (count > 0).then(|| NSString::from_str(&count.to_string()));
+            NSApplication::sharedApplication(thread)
+                .dockTile()
+                .setBadgeLabel(label.as_deref());
+        }
     }
 
     fn with_window(cx: &mut App, f: impl FnOnce(&mut gpui_kit::Window)) {

@@ -1,5 +1,6 @@
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -525,6 +526,25 @@ fn a_refused_setting_keeps_the_confirmed_mode() {
     assert_eq!(reason, "setting refused");
     assert_eq!(turn(&rx).0, "gpt-5.5-mini medium readOnly");
     close(session, &rx);
+}
+
+#[test]
+fn the_cli_holds_its_exit_guard_until_shutdown() {
+    struct OnExit(mpsc::Sender<()>);
+    impl Drop for OnExit {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+
+    let (sb, _, mut spec) = setup();
+    let (tx, exited) = mpsc::channel();
+    spec.exit_guard = Some(Arc::new(OnExit(tx)));
+    let (session, rx, _) = open(&sb, &spec, None);
+    drop(spec);
+    assert_eq!(exited.try_recv(), Err(mpsc::TryRecvError::Empty));
+    close(session, &rx);
+    exited.recv_timeout(wait()).unwrap();
 }
 
 #[test]

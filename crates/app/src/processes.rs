@@ -27,7 +27,7 @@ use kernel::workspace::Workspace;
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, AppSpec, DocKind};
 use crate::ui::page::{Opt, Pick, button, labeled, muted, row, select};
-use crate::ui::{self, Edge, text, theme};
+use crate::ui::{self, Edge, space, text, theme};
 use kernel::doc::Doc;
 
 /// The lines of the log drawn.
@@ -69,6 +69,10 @@ impl Global for RevealRun {}
 pub(crate) fn show_run(repo: String, name: String, w: &mut Window, cx: &mut App) {
     cx.default_global::<RevealRun>().0 = Some((repo.clone(), name));
     dock::open_doc(Doc::Process { repo }, true, w, cx);
+}
+
+pub(crate) fn embedded(repo: Option<String>, w: &mut Window, cx: &mut App) -> AnyView {
+    cx.new(|cx| Processes::new(w, repo, cx)).into()
 }
 
 impl DocKind for ProcessDoc {
@@ -350,7 +354,7 @@ impl Processes {
             .size_full()
             .flex()
             .flex_col()
-            .p(px(4.))
+            .p(space::XS)
             .overflow_y_scroll()
             .children(rows);
         ui::pane("processes.list", Edge::Right, 240., 160., 400.)
@@ -375,8 +379,8 @@ impl Processes {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .p(px(8.))
-                    .gap(px(6.))
+                    .p(space::MD)
+                    .gap(space::SM)
                     .child(labeled("processes.untrusted", said))
                     .child(
                         row()
@@ -467,8 +471,8 @@ impl Processes {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .p(px(8.))
-            .gap(px(6.))
+            .p(space::MD)
+            .gap(space::SM)
             .child(
                 row()
                     .child(
@@ -517,7 +521,7 @@ impl Processes {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .p(px(8.))
+            .p(space::MD)
             .overflow_y_scroll()
             .child(
                 row()
@@ -586,7 +590,7 @@ fn log(lines: Vec<String>, cx: &App) -> impl IntoElement {
         .flex_1()
         .min_h_0()
         .overflow_y_scroll()
-        .p(px(6.))
+        .p(space::SM)
         .rounded(ui::radius::ITEM)
         .bg(theme(cx).code)
         .font_family(theme::mono(cx))
@@ -666,9 +670,9 @@ impl Render for Processes {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.))
-            .px(px(8.))
-            .py(px(4.))
+            .gap(space::SM)
+            .px(space::MD)
+            .py(space::XS)
             .border_b_1()
             .border_color(theme(cx).line)
             .child(
@@ -697,7 +701,7 @@ impl Render for Processes {
             .size_full()
             .child(bar)
             .child(match note {
-                Some(n) => div().p(px(10.)).child(muted(n, cx)).into_any_element(),
+                Some(n) => div().p(space::MD).child(muted(n, cx)).into_any_element(),
                 None => div()
                     .flex()
                     .flex_1()

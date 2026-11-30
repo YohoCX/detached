@@ -46,10 +46,12 @@ fn an_edited_theme_shows_and_a_broken_one_keeps_the_last(cx: &mut TestAppContext
     });
     let user_bg = |cx: &mut VisualTestContext| cx.update(|_, cx| theme::theme(cx).user_bg);
     let red_user = user_bg(cx);
+    let before = cx.update(|_, cx| std::sync::Arc::downgrade(&theme::theme(cx)));
     let file = cx.sb.state.config_dir.join(MINE);
     std::fs::write(&file, mine("#00ff00")).unwrap();
     let green: Hsla = rgb(0x00ff00).into();
     wait_until(cx, |cx| accent(cx) == green);
+    assert!(before.upgrade().is_none(), "reloaded theme drops old tokens");
     assert_ne!(user_bg(cx), red_user, "derived from the edited accent");
 
     std::fs::write(&file, "{ not json").unwrap();
@@ -70,8 +72,18 @@ fn an_edited_theme_shows_and_a_broken_one_keeps_the_last(cx: &mut TestAppContext
 fn another_theme_is_chosen_and_kept_across_a_restart(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
     let (names, chosen) = cx.update(|_, cx| theme::names(cx));
-    assert_eq!(names, ["Indigo", "Slate", "Fleet", "Classic", "Catppuccin"]);
-    assert_eq!(chosen, "Indigo");
+    assert_eq!(
+        names,
+        [
+            "Stillness",
+            "Indigo",
+            "Slate",
+            "Fleet",
+            "Classic",
+            "Catppuccin"
+        ]
+    );
+    assert_eq!(chosen, "Stillness");
     let default = accent(cx);
     let fonts = |cx: &mut VisualTestContext| {
         cx.update(|_, cx| {
@@ -136,7 +148,7 @@ fn opening_the_themes_folder_seeds_a_copy_to_edit(_cx: &mut TestAppContext) {
     let text = std::fs::read_to_string(dir.path().join("my-theme.json")).unwrap();
     let seeded: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(seeded["name"], "My theme");
-    assert_eq!(seeded["extends"], "Indigo");
+    assert_eq!(seeded["extends"], "Stillness");
     std::fs::write(dir.path().join("my-theme.json"), "{}").unwrap();
     theme::seed(dir.path()).unwrap();
     assert_eq!(

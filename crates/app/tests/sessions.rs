@@ -89,7 +89,7 @@ fn overview_warns_about_overlapping_commits_in_clean_worktrees(cx: &mut TestAppC
             == Some("api · Overlapping changes with Review · README.md")
     });
     wait_until(app, |app| app.find("overview.start").is_some());
-    app.click("sessions.row.main");
+    app.workspace(|w, cx| w.switch_session(sessions::MAIN, cx));
     assert!(app.find(("overview.overlap", 0usize)).is_none());
 }
 
@@ -330,8 +330,9 @@ fn the_list_switches_the_tree_go_to_file_and_find_to_the_session_members(cx: &mu
     assert_eq!(main.label(), Some("Main checkouts"));
     assert_eq!(named.label(), Some("Renewal"));
     assert!(main.bounds().top() < named.bounds().top());
-    assert!(in_list(cx, sessions::MAIN));
     cx.click("sessions.row.main");
+    cx.press("secondary-2");
+    assert!(in_list(cx, sessions::MAIN));
     wait_until(cx, |cx| root(cx, 1).as_deref() == Some("web"));
     assert_eq!(root(cx, 0).as_deref(), Some("api"));
     let expanded =
@@ -433,6 +434,7 @@ fn adopts_one_worktree_per_repo_and_keeps_the_name_editable(cx: &mut TestAppCont
     let list = sessions::list(&cx.sb.state, &ws).unwrap().sets;
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].members.len(), 1);
+    cx.press("secondary-2");
     cx.click("sessions.rename");
     cx.input("Next release");
     cx.click("sessions.submit");
@@ -943,6 +945,7 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
     wait_until(&mut app, |cx| {
         cx.workspace(|w, _| w.session_name() == "Banner copy")
     });
+    app.press("secondary-2");
 
     session_menu(&mut app, "Add repository…");
     wait_until(&mut app, |cx| {
@@ -1143,6 +1146,7 @@ fn a_terminal_moves_live_and_restarts_in_its_pane_and_worktree(cx: &mut TestAppC
     });
     let mut again = VisualTestContext::from_window(again, &app.cx.cx);
     wait_until(&mut again, |cx| terminal(cx).is_some_and(|new| new != id));
+    again.click("sessions.row.main");
     assert_ne!(at(&mut again), moved);
     let restored_id = terminal(&mut again).unwrap();
     let tab = again
@@ -1336,6 +1340,7 @@ fn a_live_layout_keeps_an_unavailable_document_as_a_closable_tab(cx: &mut TestAp
             )],
         );
     });
+    app.click("sessions.row.main");
     wait_until(app, |cx| {
         label(cx, "dock.missing").is_some_and(|label| label.contains("memento.txt"))
     });
@@ -1568,6 +1573,8 @@ fn the_live_columns_list_a_session_without_its_ready_repos_and_fold_to_the_rail(
             .collect::<Vec<_>>()
     });
     assert_eq!(repos.len(), 11);
+    app.click("sessions.row.main");
+    app.press("secondary-2");
     for path in &repos {
         let row = SharedString::from(format!("sessions.member.{path}"));
         assert!(app.find(row).is_none(), "the explorer lists {path}");
@@ -1590,7 +1597,7 @@ fn the_live_columns_list_a_session_without_its_ready_repos_and_fold_to_the_rail(
         w.bounds_changed(cx);
     });
     wait_until(app, |app| app.find("sessions").is_none());
-    assert_eq!(bounds(app, "shell.rail").size.width, px(36.));
+    assert_eq!(bounds(app, "shell.rail").size.width, px(44.));
     assert!(app.find("session.explorer").is_none());
     assert!(app.find("sessions.rows").is_none());
     app.press("secondary-2");
@@ -1621,6 +1628,7 @@ fn revealing_a_background_document_restores_its_session_and_existing_tab(cx: &mu
     });
     let ws = workspace(&app.sb);
     app.click(SharedString::from(format!("sessions.row.{named}")));
+    app.press("secondary-2");
     let doc = Doc::File(Location {
         repo: app.sb.path("api-topic").display().to_string(),
         path: "api-topic.txt".into(),
@@ -1670,7 +1678,7 @@ fn a_clean_overview_starts_a_session_chat(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn overview_follows_a_chat_permission_only_in_its_own_session(cx: &mut TestAppContext) {
+fn a_waiting_chat_appears_in_its_overview_and_the_global_queue(cx: &mut TestAppContext) {
     let mut sets = vec![];
     let app = &mut open_app_with(cx, |sb| {
         claude(sb, &detached_core::testutil::claude::fake());
@@ -1693,8 +1701,8 @@ fn overview_follows_a_chat_permission_only_in_its_own_session(cx: &mut TestAppCo
     let repo = api.members[0].path.clone();
     let api_tab = SharedString::from(format!("sessions.row.{}", api.id));
     let web_tab = SharedString::from(format!("sessions.row.{}", web.id));
-    let activity = SharedString::from(format!("overview.chat.{repo}.0"));
-    app.click(api_tab.clone());
+    app.click(api_tab);
+    app.press("secondary-2");
     wait_until(app, |app| in_list(app, &api.id));
     app.update(|_, cx| {
         detached_app::chat::ask(repo.clone(), "wait overview-allow; ask".into(), cx)
@@ -1703,18 +1711,41 @@ fn overview_follows_a_chat_permission_only_in_its_own_session(cx: &mut TestAppCo
     app.click("doc.session-overview");
     wait_until(app, |app| app.find("overview.running").is_some());
     std::fs::write(app.sb.path("claude/overview-allow"), "").unwrap();
+    let ask_row = |app: &mut VisualTestContext| {
+        app.update(|_, cx| {
+            kernel::waiting::Waiting::get(cx)
+                .entries()
+                .find_map(|entry| match &entry.kind {
+                    kernel::waiting::Kind::Ask { id, .. } => {
+                        Some(SharedString::from(format!("waiting.ask.{id}")))
+                    }
+                    _ => None,
+                })
+        })
+    };
     wait_until(app, |app| {
-        label(app, activity.clone()).is_some_and(|s| s.starts_with("Permission requested"))
+        ask_row(app)
+            .and_then(|id| label(app, id))
+            .is_some_and(|s| s.starts_with("Permission requested"))
     });
+    let activity = ask_row(app).unwrap();
     assert!(app.find("overview.running").is_none());
     app.click(web_tab);
     wait_until(app, |app| {
         in_list(app, &web.id) && app.find("overview.start").is_some()
     });
     assert!(app.find("overview.needsYou").is_none());
-    app.click(api_tab);
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "session.switch"));
+    wait_until(app, |app| {
+        label(app, ("palette.row", 0usize)).is_some_and(|s| s.starts_with("Permission requested"))
+    });
+    app.press("escape");
+    app.click(SharedString::from(format!("sessions.row.{}", sessions::MAIN)));
     wait_until(app, |app| app.find(activity.clone()).is_some());
-    app.click(activity);
+    app.press("secondary-j");
+    wait_until(app, |app| app.find("ask.sheet.command").is_some());
+    app.click("ask.sheet.open");
+    wait_until(app, |app| in_list(app, &api.id) && app.find("doc.chat").is_some());
     assert_eq!(
         app.workspace(|w, _| w.shown().cloned()),
         Some(Doc::Chat { repo, n: 0 })
@@ -1733,4 +1764,8 @@ fn overview_follows_a_chat_permission_only_in_its_own_session(cx: &mut TestAppCo
     app.click("doc.session-overview");
     wait_until(app, |app| app.find("overview.start").is_some());
     assert!(app.find("overview.needsYou").is_none());
+    app.press("secondary-j");
+    wait_until(app, |app| app.activity(|a, _| {
+        a.message.as_ref().is_some_and(|m| m.text == "Nothing waiting for you")
+    }));
 }

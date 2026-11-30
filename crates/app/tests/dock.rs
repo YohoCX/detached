@@ -254,6 +254,7 @@ fn former_zone_apps_open_as_center_tabs_from_new_tab_and_the_palette(cx: &mut Te
             }
         });
     };
+    app.click("sessions.row.main");
     for (label, _, id, kind) in tools {
         app.click("pane.new");
         pick_menu_item(app, label);
@@ -276,6 +277,7 @@ fn new_tab_opens_directly_for_a_single_checkout(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         repo(sb, "only");
     });
+    cx.click("sessions.row.main");
     cx.click("pane.new");
     pick_menu_item(cx, "Log");
     assert!(cx.find("palette").is_none());
@@ -425,6 +427,8 @@ fn open_documents_come_back_after_a_restart_and_close_on_their_button(cx: &mut T
     );
     choose_chat_checkout(cx, &solo);
     let again = reopen(cx);
+    in_window(cx, again, |w, cx| w.click("sessions.row.main", cx));
+    settle(cx);
     in_window(cx, again, |w, _| {
         assert_eq!(
             w.find("doc.chat").checked(),
@@ -642,6 +646,8 @@ fn a_workspace_switch_hides_its_tabs_shows_the_other_s_and_a_restart_keeps_both(
         Some(file(&app, "README.md"))
     );
     let again = reopen(cx);
+    in_window(cx, again, |w, cx| w.click("sessions.row.main", cx));
+    settle(cx);
     assert!(in_window(cx, again, |w, _| w
         .try_find("doc.file.README.md")
         .is_some()));
@@ -912,4 +918,53 @@ fn a_workspace_with_a_docked_terminal_is_not_deleted_and_otherwise_its_tabs_go(
         tabs.len()
     });
     assert_eq!(n, 1, "only the current workspace overview comes back");
+}
+
+#[gpui_kit::test]
+fn dropping_a_terminal_tab_on_the_bottom_zone_splits_and_releasing_outside_keeps_it(
+    cx: &mut TestAppContext,
+) {
+    plain_shell();
+    let cx = &mut open_app_with(cx, |sb| drop(repo(sb, "only")));
+    cx.simulate_resize(gpui_kit::size(px(1400.), px(900.)));
+    cx.click("sessions.row.main");
+    cx.update(|w, cx| dock::open("terminal", w, cx));
+    settle(cx);
+    let docked = cx.update(|_, cx| Terminals::global(cx).read(cx).docked.clone());
+    assert_eq!(docked.len(), 1);
+    let tab = SharedString::from(format!("doc.terminal.{}", docked[0].entity_id().as_u64()));
+    let pane_id = cx.update(|_, cx| {
+        let area = dock::current_area(cx).unwrap();
+        let mut node = None;
+        area.read(cx)
+            .layout(DockPlacement::Center)
+            .unwrap()
+            .root()
+            .walk(&mut |n| {
+                if matches!(n.kind(), PaneRef::Tabs { .. }) {
+                    node = Some(n.id().as_u64() as usize);
+                }
+            });
+        node.unwrap()
+    });
+    let pane = cx.find(("pane.body", pane_id)).unwrap().bounds();
+    let rail = cx.find("shell.rail").unwrap().bounds().center();
+    let tab_bounds = cx.find(tab.clone()).unwrap().bounds();
+    let from = point(tab_bounds.left() + px(4.), tab_bounds.center().y);
+    cx.update(|w, cx| w.drag(from, rail, cx));
+    settle(cx);
+    assert_eq!(
+        cx.find(tab.clone()).unwrap().bounds().top(),
+        cx.find("doc.session-overview").unwrap().bounds().top(),
+        "releasing over the rail keeps the terminal in its pane"
+    );
+
+    let bottom_zone = point(pane.center().x, pane.bottom() - px(24.));
+    cx.update(|w, cx| w.drag(from, bottom_zone, cx));
+    settle(cx);
+    assert!(
+        cx.find(tab).unwrap().bounds().top()
+            > cx.find("doc.session-overview").unwrap().bounds().bottom(),
+        "dropping on the bottom zone splits the pane below"
+    );
 }

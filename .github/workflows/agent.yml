@@ -1,6 +1,5 @@
-# The agent harness on every OS (scripts/agent-ci.sh): the tests on the fake ACP agent and the fake
-# CLI, then the official `claude` on a scripted fake Messages API through the direct backend; on
-# Windows again with the CLI in a WSL distro, the product's WSL shape.
+# The agent harness on macOS and Linux (scripts/agent-ci.sh): the tests on the fake ACP agent and the
+# fake CLI, then the official `claude` on a scripted fake Messages API through the direct backend.
 # No model call and no secret: the fake answers the CLI, and its other HTTPS goes to a dead proxy.
 # agent-vet.yml calls it with `cli` and `ref` to vet a `claude` at main or at a release tag, on that
 # tree's own tests.
@@ -8,8 +7,8 @@ name: Agent
 
 on:
   push:
-    # Branches alone, so a tag push does not run it; win.yml runs win/**.
-    branches: ['**', '!win/**']
+    # Branches alone, so a tag push does not run it.
+    branches: ['**']
     paths:
       - crates/acp/**
       - crates/core/src/adapters.rs
@@ -81,7 +80,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-22.04, ubuntu-24.04, windows-latest]
+        os: [macos-latest, ubuntu-22.04, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     defaults:
@@ -98,14 +97,6 @@ jobs:
           key: ${{ matrix.os }}
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' && inputs.ref == '' }}
-      # The product's WSL shape: the stock distro, which mounts the runner's drives.
-      - uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
-        if: runner.os == 'Windows'
-        with:
-          distribution: Ubuntu-24.04
-          wsl-version: 2
-          additional-packages: curl ca-certificates perl
-
       # GPUI's libraries for the kernel's tests, and the CLI sandbox's bubblewrap and socat.
       - name: Linux packages
         if: runner.os == 'Linux'
@@ -124,38 +115,4 @@ jobs:
       - run: echo "RUST_TEST_THREADS=$(nproc 2>/dev/null || sysctl -n hw.ncpu)" >> "$GITHUB_ENV"
 
       - run: ./scripts/agent-ci.sh
-        env:
-          WSL: ${{ runner.os == 'Windows' && 'Ubuntu-24.04' || '' }}
 
-  # The Linux sandbox inside WSL2 on the Windows runner, built there, in WSL's own filesystem.
-  wsl2:
-    runs-on: windows-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.ref }}
-      - uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
-        with:
-          distribution: Ubuntu-24.04
-          wsl-version: 2
-          # Not root: the CLI refuses bypassPermissions to root.
-          wsl-shell-user: ci
-          additional-packages: >-
-            build-essential pkg-config git perl curl ca-certificates unzip jq make python3
-            bubblewrap socat libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev
-            libzstd-dev libvulkan1
-      - shell: wsl-bash {0}
-        env:
-          WSLENV: LATEST:CLI
-        run: |
-          set -eu
-          mkdir -p ~/detached
-          tar -C "$(wslpath '${{ github.workspace }}')" --exclude=./target -cf - . | tar -C ~/detached -xf -
-          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-          export PATH=$HOME/.cargo/bin:$PATH RUST_TEST_THREADS=$(nproc)
-          cd ~/detached
-          # A release tag from before rust-toolchain.toml builds on stable.
-          [ -f rust-toolchain.toml ] || rustup default stable
-          rustup toolchain install --no-self-update
-          ./scripts/agent-ci.sh

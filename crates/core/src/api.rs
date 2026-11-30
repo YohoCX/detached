@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::git::patch::{self, FilePatch};
 use crate::git::runner::{self, Kind};
 use crate::git::snapshot::{self, Restore};
@@ -229,13 +229,17 @@ pub struct SessionBase {
     pub comparison: Result<CompareBase>,
 }
 
-/// Base selection errors return directly. Git comparison errors accompany the selected ref.
+/// Base selection errors return directly. Comparison errors accompany the saved label.
 pub fn compare_session_base(s: &AppState, member: &crate::sessions::Member) -> Result<SessionBase> {
-    let base = member.base_ref(s)?;
-    let reference = base.trim_start_matches("refs/remotes/").to_owned();
-    let env = s.env();
-    let comparison = worktree::sha(&env, Path::new(&member.repo), &base)
-        .and_then(|sha| diff::compare_base(&env, Path::new(&member.path), Some(&sha)))
+    use crate::sessions::ComparisonBase;
+
+    let (reference, sha) = match member.base_ref() {
+        ComparisonBase::Selected { reference, sha } => (reference, sha),
+        ComparisonBase::Unavailable(error) => return Err(Error::Other(error)),
+    };
+    let comparison = sha
+        .map_err(Error::Other)
+        .and_then(|sha| diff::compare_base(&s.env(), Path::new(&member.path), Some(&sha)))
         .map(|mut comparison| {
             comparison.base.clone_from(&reference);
             comparison

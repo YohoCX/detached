@@ -17,7 +17,7 @@ use gpui_kit::{
 
 use crate::actions::{self, Run};
 use crate::ui::page::{card, item, layout, path};
-use crate::ui::{self, text, theme, theme::mono};
+use crate::ui::{self, space, text, theme, theme::mono};
 use kernel::blocking;
 
 const MAC: bool = cfg!(target_os = "macos");
@@ -52,7 +52,9 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("tabs.prev", "Cmd+Shift+["),
     ("panel.sessions", "Cmd+2"),
     ("panel.changes", "Cmd+0"),
+    ("session.chatOnly", "Cmd+Shift+M"),
     ("session.switch", "Cmd+K"),
+    ("waiting.show", "Cmd+J"),
     ("session.next", "Cmd+Alt+]"),
     ("session.prev", "Cmd+Alt+["),
     ("pane.splitRight", "Cmd+\\"),
@@ -361,7 +363,7 @@ impl Render for Page {
                 let chord = chord_for(a.id, cx);
                 item(a.title, None, cx)
                     .min_h(px(34.))
-                    .py(px(4.))
+                    .py(space::XS)
                     .id(SharedString::from(format!("keymap.{}", a.id)))
                     .test_support()
                     .aria_label(a.title)

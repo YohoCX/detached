@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::backend::{Answer, Exit, Mode, Setting};
+use crate::backend::{Answer, Exit, Mode, Setting, SettingAck};
 use crate::error::{Error, Result};
 use crate::proc::{self, GRACE, Proc};
 
@@ -15,7 +15,7 @@ pub(super) enum Input {
     Frame(Value),
     Eof,
     Prompt(Value, Option<Mode>),
-    Set(Setting),
+    Set(Setting, Option<SettingAck>),
     Cancel,
     StopTask(String),
     Answer(Value, Answer),
@@ -31,8 +31,8 @@ pub(super) struct Transport {
 }
 
 impl Transport {
-    pub fn spawn(spec: &proc::Spec) -> Result<Self> {
-        let mut proc = Proc::spawn(spec)?;
+    pub fn spawn(spec: &proc::Spec, exit_guard: Option<proc::ExitGuard>) -> Result<Self> {
+        let mut proc = Proc::spawn_guarded(spec, exit_guard)?;
         let (Some(mut stdin), Some(stdout)) = (proc.stdin.take(), proc.stdout.take()) else {
             proc.kill();
             return Err(Error::Other("Codex has no pipes.".into()));

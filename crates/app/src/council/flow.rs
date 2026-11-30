@@ -259,7 +259,7 @@ fn cards(run: &Run, layout: Layout, cx: &Context<round::RunView>) -> AnyElement 
                 .flex()
                 .flex_col()
                 .justify_center()
-                .pl(px(18.))
+                .pl(space::XL)
                 .pr(GAP)
                 .rounded(theme::radius::ITEM)
                 .bg(theme(cx).header_bg)

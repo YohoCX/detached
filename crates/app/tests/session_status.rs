@@ -4,8 +4,6 @@ use std::path::Path;
 use std::time::Duration;
 
 use common::*;
-use detached_core::git::worktree::RECIPE;
-use detached_core::store::{Kind, RepoStore, Scope};
 use detached_core::{api, sessions};
 use detached_forge_fake::Status;
 use gpui_kit::base::test_support::texts;
@@ -39,6 +37,7 @@ fn open_session(app: &mut TestApp, paths: &[String]) {
     let session = SharedString::from(format!("sessions.row.{}", set.id));
     wait_until(app, |cx| cx.find(session.clone()).is_some());
     app.click(session);
+    app.click("room.lens.council");
 }
 
 #[gpui_kit::test]
@@ -104,6 +103,10 @@ fn named_overview_shows_each_checkout_and_creates_an_mr_for_the_clicked_repo(
     assert!(app.find(("overview.repo.createMr", gitlab)).is_none());
 
     app.workspace(|w, cx| w.set_current(Some(paths[0].clone()), cx));
+    let main = app.sb.forge_dir().join("github");
+    let newer = app.sb.commit(&main, "new-base.txt", "new\n", "Advance origin");
+    app.sb
+        .git(&main, &["update-ref", "refs/remotes/origin/main", &newer]);
     app.sb.commit(
         Path::new(&paths[1]),
         "more.txt",
@@ -214,52 +217,40 @@ fn changing_the_mr_remote_updates_the_overview_link_and_reopened_page(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn the_base_label_explains_comparison_and_selection_failures(cx: &mut TestAppContext) {
+fn the_base_label_keeps_the_creation_error_when_the_ref_is_restored(cx: &mut TestAppContext) {
     let (mut app, _forge, _) = open_forge(cx);
     let path = checkout(&app, "gitlab");
     let main = app.sb.forge_dir().join("gitlab");
     app.sb
         .git(&main, &["update-ref", "-d", "refs/remotes/origin/main"]);
-    open_session(&mut app, &[path]);
+    open_session(&mut app, std::slice::from_ref(&path));
 
     let base = ("overview.repo.base", 0usize);
-    let tooltip = |cx: &mut VisualTestContext, reason: &str| {
-        cx.update(|w, cx| w.hover(base, cx));
-        settle(cx);
-        cx.executor().advance_clock(Duration::from_millis(500));
-        settle(cx);
-        wait_until(cx, |cx| {
-            cx.update(|w, cx| {
-                w.render_frame(cx);
-                texts(w)
-                    .iter()
-                    .any(|t| t.visible() && t.text().contains(reason))
-            })
-        });
-    };
-    wait_until(&mut app, |cx| {
+    let unavailable = |cx: &mut VisualTestContext| {
         label(cx, base).as_deref() == Some("Base origin/HEAD · comparison unavailable")
-    });
-    tooltip(&mut app, "Needed a single revision");
-
-    let store = RepoStore::open(&app.sb.state, &main).unwrap();
-    let recipe = store
-        .path(&app.sb.state, Kind::Recipes, Scope::Shared, RECIPE)
-        .unwrap();
-    let reason = format!(
-        "Accept the worktree recipe {} on the Sharing page first",
-        recipe.display()
-    );
-    std::fs::create_dir_all(recipe.parent().unwrap()).unwrap();
-    std::fs::write(recipe, "base = 'main'\n").unwrap();
-    app.sb.git(&main, &["add", ".detached"]);
-    app.sb.git(&main, &["commit", "-qm", "Shared recipe"]);
-    app.update(|_, cx| invalidate::status(cx, main.to_str().unwrap()).detach());
+    };
+    wait_until(&mut app, unavailable);
+    app.sb
+        .git(&main, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    app.sb.commit(Path::new(&path), "work.txt", "work\n", "Local work");
+    app.update(|_, cx| invalidate::status(cx, &path).detach());
     wait_until(&mut app, |cx| {
-        label(cx, base).as_deref() == Some("Base unavailable")
+        unavailable(cx)
+            && label(cx, ("overview.repo.upstream", 0usize)).as_deref()
+                == Some("Upstream origin/feature · ↑1 ↓0")
     });
-    app.update(|w, cx| w.hover("overview.repositories", cx));
-    tooltip(&mut app, &reason);
+    app.update(|w, cx| w.hover(base, cx));
+    settle(&app);
+    app.executor().advance_clock(Duration::from_millis(500));
+    settle(&app);
+    wait_until(&mut app, |cx| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            texts(w)
+                .iter()
+                .any(|t| t.visible() && t.text().contains("Needed a single revision"))
+        })
+    });
 }
 
 #[gpui_kit::test]

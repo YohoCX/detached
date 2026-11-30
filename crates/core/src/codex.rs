@@ -152,13 +152,16 @@ fn connect(
         Some(dir) => dir.clone(),
         None => Arc::new(backend::probe_dir()?),
     };
-    let mut client = Transport::spawn(&proc::Spec {
-        program: cli,
-        args,
-        cwd: dir.path().into(),
-        env: vars,
-        temporary_dir: Some(dir),
-    })?;
+    let mut client = Transport::spawn(
+        &proc::Spec {
+            program: cli,
+            args,
+            cwd: dir.path().into(),
+            env: vars,
+            temporary_dir: Some(dir),
+        },
+        spec.exit_guard.clone(),
+    )?;
     client.call(
         "initialize",
         json!({
@@ -440,8 +443,8 @@ impl backend::Session for Open {
         let _ = self.send(Input::Cancel);
     }
 
-    fn set(&self, setting: Setting) -> Result<()> {
-        self.send(Input::Set(setting))
+    fn set_with_ack(&self, setting: Setting, ack: Option<backend::SettingAck>) -> Result<()> {
+        self.send(Input::Set(setting, ack))
     }
 
     fn stop_task(&self, id: &str) {

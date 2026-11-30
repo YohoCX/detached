@@ -808,16 +808,18 @@ Later steps add to the SDL:
 
 ## 9. Messages between agents
 
-- Each session has a `kernel::Inbox`. `send { to, text, reply_to? }` appends to another session's
-  inbox; a reply is a `send` with `reply_to`.
+- Each conversation has an inbox in `kernel::inbox`. `send { to, text, reply_to? }` appends to
+  another conversation's inbox. Groups, inboxes and wake preferences persist in `messages.json`.
 - A message is data: the receiver reads its inbox with `detached_read`, labelled with its sender,
   never in a prompt.
 - **Wake.** An idle receiver with wake on gets a fixed prompt, "You have new messages", that carries
   no sender text. A busy one gets it with its next turn. No steering: a steer sent as a tool call
   was announced got lost 2 of 2 times.
-- **Groups.** Sessions message only within an owner-made group; there is none by default. At most 5
-  woken turns run in a group without a user turn between. One Stop ends the group's turns.
-  Council participants are in no group.
+- **Groups.** Sessions message only within an owner-made group. At most five ordinary woken turns
+  run in a group without a user turn between. One Stop ends the group's turns and holds further
+  wakes. Council participants are in no group.
+- **Worker reports.** The host saves the report in the conductor's inbox before its notice. Report
+  wakes skip the count and still honor the recipient's wake preference and the group's Stop.
 - **`watch`** (H10) puts one message into the watcher's inbox when a process becomes ready or a
   pipeline ends.
 - **Left open:** a tool result can still mislead a model. The mode, the suspended rules and the cap
@@ -1991,10 +1993,12 @@ The owner checks: the same, and one with `off` cannot.
 
 ### Step H10. Messages, groups and `watch`
 
+**Status (2026-11-30): F12 added persistent groups, inboxes and wake preferences, plus worker
+reports and report wakes. Claude, Codex and Antigravity use the mode acknowledgement before waking.**
+
 **Status (2026-11-17): built, with every test below; waiting for the owner's check.**
-`kernel::inbox` keeps each session's `Inbox` by its conversation id (a resume reads the same one),
-the owner's groups and the sessions with wake on, none by default; groups and wake live for the
-run, and a chat that ends leaves both. The chat's identity gains `send` and `watch` (council
+`kernel::inbox` keeps each session's `Inbox` by its conversation id, the owner's groups and the
+sessions with wake on, none by default. The chat's identity gains `send` and `watch` (council
 participants have neither). `send { to, text, reply_to? }` reaches only another session of the
 sender's group and shows in the sender's feed. The SDL has `inbox(all: Boolean)`, which returns the
 unread messages and marks what it returned read, `Message { id from replyTo text read }` (`from` is
@@ -2005,11 +2009,10 @@ takes it once its turn ends. Each woken turn first sets `default` through the ba
 (on Claude `set_permission_mode`, sent before every wake prompt, whatever the kernel's copy of the
 mode says) and takes no always-rule. Woken turns that follow one another keep `default`; after the
 last, the owner's mode comes back, then any mode, model or effort the owner picked meanwhile, which
-waits until then. A frame naming another mode during a woken turn cancels it. The ACP backend
-switches no mode yet, so an ACP session is never woken (TECHDEBT). The cap counts woken turns per group,
-or per lone session for a watch's wake; the sixth gets a note and the messages wait, and a user
-turn in the group lets five more run. Stop in a chat cancels every running turn of its group, drops
-the wakes due and holds the group like the cap until the owner's next message. `watch { repo,
+waits until then. A frame naming another mode during a woken turn cancels it. The cap counts ordinary
+woken turns per group, or per lone session for a watch's wake. The sixth gets a note and the messages
+wait. A user turn in the group lets five more run. Stop in a chat cancels every running turn of its
+group, drops the wakes due and holds all wakes until the owner's next message. `watch { repo,
 process | pipeline }` puts one message from `detached` into the watcher's inbox: a running process
 once ready (or its exit or failure first), a pipeline of the repo's branch once it ends, judged on a load
 made after the watch: the newest then if it runs, else the next one (or the id given, or a newer

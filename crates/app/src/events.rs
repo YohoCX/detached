@@ -9,7 +9,7 @@ use gpui_kit::{
 
 use crate::actions::Registration;
 use crate::dock::{self, AppSpec};
-use crate::ui::{self, Icon, text, theme};
+use crate::ui::{self, Icon, space, text, theme};
 use kernel::activity::{Activity, Level};
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
@@ -74,11 +74,11 @@ impl Render for Events {
                 .group(ui::HOVER)
                 .flex()
                 .items_start()
-                .gap(px(8.))
-                .px(px(10.))
-                .py(px(5.))
+                .gap(space::MD)
+                .px(space::MD)
+                .py(space::XS)
                 .hover(|s| s.bg(t.hover))
-                .child(div().pt(px(3.)).text_color(color).child(icon.size(px(12.))))
+                .child(div().pt(space::XXS).text_color(color).child(icon.size(px(12.))))
                 .child(
                     div()
                         .flex_1()
@@ -114,8 +114,8 @@ impl Render for Events {
             .flex()
             .flex_none()
             .items_center()
-            .px(px(8.))
-            .py(px(4.))
+            .px(space::MD)
+            .py(space::XS)
             .child(ui::segmented(
                 "events.filter",
                 &[
@@ -155,7 +155,7 @@ impl Render for Events {
                     .min_h_0()
                     .overflow_y_scroll()
                     .children(rows)
-                    .children(empty.map(|e| div().p(px(16.)).text_color(t.muted).child(e))),
+                    .children(empty.map(|e| div().p(space::XL).text_color(t.muted).child(e))),
             )
     }
 }

@@ -776,10 +776,14 @@ pub(super) fn participants(council: &Entity<Council>, cx: &App) -> AnyElement {
         };
         let raised = recorded.map_or(0, |r| r.raised);
         let tokens = recorded.map_or(0, |r| r.tokens);
+        let actual = recorded
+            .and_then(|r| r.actual.as_deref())
+            .filter(|m| *m != l.model.as_str())
+            .map(|m| format!("{m} (requested {})", l.model));
+        let model = actual.as_deref().unwrap_or(&l.model);
         let label = format!(
-            "{} · {} · {state} · {raised} found · {} · attempt {}",
+            "{} · {model} · {state} · {raised} found · {} · attempt {}",
             l.name,
-            l.model,
             self::tokens(tokens),
             l.attempt
         );
@@ -806,7 +810,7 @@ pub(super) fn participants(council: &Entity<Council>, cx: &App) -> AnyElement {
                 div()
                     .flex()
                     .min_w_0()
-                    .gap(px(6.))
+                    .gap(space::SM)
                     .items_center()
                     .child(ui::dot(color))
                     .child(
@@ -835,6 +839,13 @@ pub(super) fn participants(council: &Entity<Council>, cx: &App) -> AnyElement {
                         n => format!("{n} found · {} tokens", self::tokens(tokens)),
                     }),
             )
+            .children(actual.map(|model| {
+                div()
+                    .text_size(text::SMALL)
+                    .text_color(t.muted)
+                    .truncate()
+                    .child(model)
+            }))
             .children(activity.map(|a| {
                 div()
                     .text_size(text::SMALL)
@@ -999,7 +1010,7 @@ pub fn status(cx: &App) -> Vec<AnyElement> {
                 .aria_label(text.clone())
                 .flex()
                 .items_center()
-                .gap(px(4.))
+                .gap(space::XS)
                 .max_w(px(360.))
                 .child(div().min_w_0().truncate().text_color(t.fg).child(text))
                 .child(

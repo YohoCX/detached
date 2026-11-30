@@ -100,12 +100,27 @@ struct Shared {
     /// Background tasks running, by id and description.
     tasks: Vec<(String, String)>,
     fake: Value,
+    turned: bool,
     hooks: bool,
     mcp: bool,
     hold: bool,
     /// The transcript's last line.
     leaf: Option<String>,
     lines: u64,
+}
+
+impl Shared {
+    fn actual_model(&self) -> String {
+        if let Some(model) = self.fake["actual_model"].as_str() {
+            return model.into();
+        }
+        let model = if self.model == "default" {
+            "sonnet"
+        } else {
+            &self.model
+        };
+        format!("claude-{model}-9")
+    }
 }
 
 type Out = Arc<Mutex<std::io::Stdout>>;
@@ -298,11 +313,14 @@ fn main() {
                                 {"name": "Free space", "tokens": 198800}]}),
                         c => c.clone(),
                     }),
-                    "get_usage" => Some(match s.fake.get("rate_limits") {
-                        Some(r) => json!({"rate_limits": r}),
-                        None => json!({"rate_limits": {"five_hour":
-                            {"utilization": 12.5, "resets_at": "2026-11-16T17:00:00Z"}}}),
-                    }),
+                    "get_usage" => {
+                        let after = s.turned.then(|| s.fake.get("rate_limits_after")).flatten();
+                        Some(match after.or_else(|| s.fake.get("rate_limits")) {
+                            Some(r) => json!({"rate_limits": r}),
+                            None => json!({"rate_limits": {"five_hour":
+                                {"utilization": 12.5, "resets_at": "2026-11-16T17:00:00Z"}}}),
+                        })
+                    }
                     "set_model" => {
                         s.model = r["model"].as_str().unwrap_or_default().into();
                         // A model without `auto` drops the session to `default`, as the CLI does.
@@ -320,8 +338,16 @@ fn main() {
                         Some(json!({"model": s.model}))
                     }
                     "set_permission_mode" => {
-                        s.mode = r["mode"].as_str().unwrap_or_default().into();
-                        Some(json!({"mode": s.mode}))
+                        if let Some(name) = s.fake["mode_ack_wait"].as_str() {
+                            std::fs::write(config_dir().join("mode-ack-pending"), "").unwrap();
+                            wait_file(name);
+                        }
+                        if s.fake["refuse_mode"] == r["mode"] {
+                            None
+                        } else {
+                            s.mode = r["mode"].as_str().unwrap_or_default().into();
+                            Some(json!({"mode": s.mode}))
+                        }
                     }
                     _ => None,
                 };
@@ -367,9 +393,7 @@ fn log(event: &str) {
 
 fn initialize(s: &Shared) -> Value {
     if let Some(name) = s.fake["init_wait"].as_str() {
-        while !config_dir().join(name).exists() {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_file(name);
     }
     if s.fake["init_exit"] == true {
         eprintln!("fake_claude: died at initialize");
@@ -398,6 +422,13 @@ fn initialize(s: &Shared) -> Value {
         "current_permission_mode": s.mode,
         "pid": std::process::id(),
     })
+}
+
+fn wait_file(name: &str) {
+    let path = config_dir().join(name);
+    while !path.exists() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// The running tasks as the CLI reports them.
@@ -539,12 +570,15 @@ impl Turn<'_> {
         self.transcript("user", &json!({"role": "user", "content": self.content}));
         let s = self.shared.lock().unwrap();
         let init = json!({"type": "system", "subtype": "init", "session_id": s.id,
-            "model": s.model, "permissionMode": s.mode});
+            "model": s.actual_model(), "permissionMode": s.mode});
         drop(s);
         self.send(init);
         let result = steps.split(';').try_for_each(|step| self.step(step.trim()));
         let said = self.said.lock().unwrap().clone();
-        let id = self.shared.lock().unwrap().id.clone();
+        let mut s = self.shared.lock().unwrap();
+        s.turned = true;
+        let id = s.id.clone();
+        drop(s);
         let (subtype, error, result) = match result {
             Ok(()) => ("success", false, said),
             Err(Stop::Cancelled) => ("error_during_execution", true, String::new()),
@@ -571,13 +605,7 @@ impl Turn<'_> {
     fn message(&self, role: &'static str, content: Value) {
         let mut message = json!({"role": role, "content": content});
         if role == "assistant" {
-            let s = self.shared.lock().unwrap();
-            let model = if s.model == "default" {
-                "sonnet"
-            } else {
-                &s.model
-            };
-            message["model"] = json!(format!("claude-{model}-9"));
+            message["model"] = json!(self.shared.lock().unwrap().actual_model());
         }
         self.transcript(role, &message);
         self.send(json!({"type": role, "message": message, "parent_tool_use_id": null}));
@@ -833,6 +861,14 @@ impl Turn<'_> {
             }
             "probe" => self.probe().map_err(err)?,
             "fail" => return Err(Stop::Error(rest.into())),
+            "limited-until" => {
+                let resets = rest.parse::<u64>().map_err(err)?;
+                self.send(json!({
+                    "type": "rate_limit_event",
+                    "rate_limit_info": {"status": "rejected", "resetsAt": resets},
+                }));
+                return Err(Stop::Error("Usage unavailable".into()));
+            }
             "first" => {
                 let (name, step) = rest.split_once(' ').unwrap_or((rest, ""));
                 let marker = config_dir().join(name);

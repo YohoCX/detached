@@ -243,12 +243,25 @@ pub fn show(data: &Path, env: DisplayEnv) -> Result<()> {
 /// Puts `detached-cli` from `exe_dir` on the PATH: a link in `~/.local/bin` on Unix, `exe_dir` in
 /// the user's Path on Windows. Says where, and whether the login PATH has it yet.
 pub fn install(exe_dir: &Path, env: &Env) -> Result<String> {
-    let cli = exe_dir.join(format!("detached-cli{}", std::env::consts::EXE_SUFFIX));
-    if !cli.is_file() {
+    let appimage = if cfg!(target_os = "linux") {
+        std::env::var_os("APPIMAGE").map(PathBuf::from)
+    } else {
+        None
+    };
+    install_target(exe_dir, env, appimage.as_deref())
+}
+
+fn install_target(exe_dir: &Path, env: &Env, appimage: Option<&Path>) -> Result<String> {
+    let sibling = exe_dir.join(format!("detached-cli{}", std::env::consts::EXE_SUFFIX));
+    if !sibling.is_file() {
         return Err(Error::Other(format!(
             "No {} beside Detached.",
-            cli.display()
+            sibling.display()
         )));
+    }
+    let cli = appimage.unwrap_or(&sibling);
+    if !cli.is_absolute() || !cli.is_file() {
+        return Err(Error::Other(format!("Cannot link {}.", cli.display())));
     }
     let home = env.vars.iter().find(|(k, _)| k == "HOME");
     let home = home.map(|(_, v)| PathBuf::from(v)).or_else(dirs::home_dir);
@@ -261,15 +274,17 @@ pub fn install(exe_dir: &Path, env: &Env) -> Result<String> {
     {
         std::fs::create_dir_all(&dir)?;
         let link = dir.join("detached-cli");
-        if std::fs::read_link(&link).ok().as_ref() != Some(&cli) {
-            if link.exists() {
+        let old = std::fs::read_link(&link).ok();
+        if old.as_deref() != Some(cli) {
+            let mounted = appimage.is_some() && old.as_deref() == Some(sibling.as_path());
+            if link.exists() && !mounted {
                 let e = format!("{} is there already; move it away first.", link.display());
                 return Err(Error::Other(e));
             }
             if link.symlink_metadata().is_ok() {
                 std::fs::remove_file(&link)?;
             }
-            std::os::unix::fs::symlink(&cli, &link)?;
+            std::os::unix::fs::symlink(cli, &link)?;
         }
     }
     #[cfg(windows)]
@@ -658,33 +673,51 @@ mod tests {
             vars: vec![("HOME".into(), home.display().to_string())],
             ..Default::default()
         };
-        assert!(install(&exe, &env("/usr/bin".into())).is_err());
+        let install = |path| install_target(&exe, &env(path), None);
+        assert!(install("/usr/bin".into()).is_err());
         std::fs::create_dir(&exe).unwrap();
         std::fs::write(exe.join("detached-cli"), "").unwrap();
-        let said = install(&exe, &env("/usr/bin".into())).unwrap();
+        let said = install("/usr/bin".into()).unwrap();
         assert!(said.contains("Add that folder"), "{said}");
         let link = home.join(".local/bin/detached-cli");
         assert_eq!(std::fs::read_link(&link).unwrap(), exe.join("detached-cli"));
         let path = format!("/usr/bin:{}", home.join(".local/bin").display());
-        assert!(
-            install(&exe, &env(path.clone()))
-                .unwrap()
-                .contains("is on the PATH")
-        );
+        assert!(install(path.clone()).unwrap().contains("is on the PATH"));
         let theirs = dir.path().join("theirs");
         std::fs::write(&theirs, "").unwrap();
         std::fs::remove_file(&link).unwrap();
         std::os::unix::fs::symlink(&theirs, &link).unwrap();
-        let refused = install(&exe, &env(path.clone())).unwrap_err().to_string();
+        let refused = install(path.clone()).unwrap_err().to_string();
         assert!(refused.contains(&link.display().to_string()), "{refused}");
         assert_eq!(std::fs::read_link(&link).unwrap(), theirs);
         std::fs::remove_file(&theirs).unwrap();
-        install(&exe, &env(path.clone())).unwrap();
+        install(path.clone()).unwrap();
         assert_eq!(std::fs::read_link(&link).unwrap(), exe.join("detached-cli"));
         std::fs::remove_file(&link).unwrap();
         std::fs::write(&link, "a script").unwrap();
-        assert!(install(&exe, &env(path)).is_err());
+        assert!(install(path).is_err());
         assert_eq!(std::fs::read_to_string(&link).unwrap(), "a script");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn installing_from_an_appimage_replaces_the_mount_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let mount = dir.path().join("mount");
+        let image = dir.path().join("Detached.AppImage");
+        std::fs::create_dir(&mount).unwrap();
+        std::fs::write(mount.join("detached-cli"), "").unwrap();
+        std::fs::write(&image, "").unwrap();
+        let env = Env {
+            vars: vec![("HOME".into(), dir.path().display().to_string())],
+            ..Default::default()
+        };
+        install_target(&mount, &env, None).unwrap();
+        install_target(&mount, &env, Some(&image)).unwrap();
+        std::fs::remove_dir_all(mount).unwrap();
+        let link = dir.path().join(".local/bin/detached-cli");
+        assert_eq!(std::fs::read_link(&link).unwrap(), image);
+        assert!(link.is_file());
     }
 
     #[test]

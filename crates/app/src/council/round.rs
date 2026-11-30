@@ -194,13 +194,13 @@ impl RunView {
         let (text, fate) = self.mark(&f.id, cx)?;
         let verified = self.record(cx)?.found(&f.id)?.verdict.is_some();
         let id = f.id.clone();
-        let mut row = div().flex().flex_wrap().gap(px(6.)).items_center().child(
+        let mut row = div().flex().flex_wrap().gap(space::SM).items_center().child(
             div()
                 .id("council.disposition")
                 .test_support()
                 .aria_label(text.clone())
                 .min_w_0()
-                .mr(px(4.))
+                .mr(space::XS)
                 .truncate()
                 .text_size(text::SMALL)
                 .text_color(theme(cx).muted)
@@ -391,8 +391,8 @@ impl RunView {
                 None => verdict.to_string(),
             };
             let small =
-                |b: gpui_kit::Stateful<gpui_kit::Div>| b.h(px(20.)).px(px(8.)).test_support();
-            let mut actions = div().flex().gap(px(4.));
+                |b: gpui_kit::Stateful<gpui_kit::Div>| b.h(px(20.)).px(space::MD).test_support();
+            let mut actions = div().flex().gap(space::XS);
             if self.can_fix(&f.id, cx) {
                 let finding = f.clone();
                 let id = SharedString::from(format!("council.row.fix.{}", f.id));
@@ -436,9 +436,9 @@ impl RunView {
             .overflow_hidden()
             .flex_col()
             .items_start()
-            .gap(px(2.))
+            .gap(space::XXS)
             .px(GAP)
-            .py(px(6.))
+            .py(space::SM)
             .when(
                 matches!(fate, Some(Fate::Dismissed(_) | Fate::Deferred)),
                 |r| r.opacity(0.55),
@@ -449,7 +449,7 @@ impl RunView {
                     .items_center()
                     .w_full()
                     .min_w_0()
-                    .gap(px(8.))
+                    .gap(space::MD)
                     .child(ui::badge(f.severity.clone(), severity(&f.severity, cx), cx))
                     .child(
                         div()
@@ -471,7 +471,7 @@ impl RunView {
                     .w_full()
                     .min_w_0()
                     .h(px(20.))
-                    .gap(px(6.))
+                    .gap(space::SM)
                     .text_size(text::SMALL)
                     .text_color(t.muted)
                     .child(
@@ -516,7 +516,7 @@ impl RunView {
                             div()
                                 .px(GAP)
                                 .pt(GAP)
-                                .pb(px(4.))
+                                .pb(space::XS)
                                 .text_size(text::LABEL)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme(cx).muted)
@@ -569,7 +569,7 @@ impl RunView {
                         .flex()
                         .flex_none()
                         .items_center()
-                        .gap(px(4.))
+                        .gap(space::XS)
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
@@ -604,7 +604,7 @@ impl RunView {
             ui::pane("council.findings.diff", Edge::Top, 360., 120., 1400.)
                 .flex()
                 .flex_col()
-                .gap(px(6.))
+                .gap(space::SM)
                 .pt(GAP)
                 .px(GAP)
                 .border_t_1()
@@ -730,7 +730,7 @@ impl RunView {
             div()
                 .min_w_0()
                 .truncate()
-                .px(px(6.))
+                .px(space::SM)
                 .rounded(theme::radius::KBD)
                 .bg(t.selected_inactive)
                 .font_family(theme::mono(cx))
@@ -758,16 +758,16 @@ impl RunView {
             .flex_col()
             .flex_none()
             .justify_center()
-            .gap(px(2.))
+            .gap(space::XXS)
             .min_h(px(44.))
-            .px(px(12.))
-            .py(px(8.))
+            .px(space::LG)
+            .py(space::MD)
             .min_w_0()
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(space::MD)
                     .min_w_0()
                     .child(
                         div()
@@ -780,7 +780,7 @@ impl RunView {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(4.))
+                            .gap(space::XS)
                             .min_w_0()
                             .child(chip(&s.branch))
                             .child(div().text_color(t.muted).child("→"))
@@ -794,7 +794,7 @@ impl RunView {
                             .flex()
                             .flex_none()
                             .items_center()
-                            .gap(px(6.))
+                            .gap(space::SM)
                             .text_size(text::SMALL)
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(ink)
@@ -892,7 +892,7 @@ impl Render for RunView {
                             .min_w_0()
                             .overflow_hidden()
                             .flex_wrap()
-                            .gap(px(6.))
+                            .gap(space::SM)
                             .children(run.participants.iter().enumerate().map(|(i, p)| {
                                 let label = format!(
                                     "{} · {} · {}{}{}",
@@ -926,10 +926,10 @@ impl Render for RunView {
                                     .min_w_0()
                                     .max_w_full()
                                     .h(px(26.))
-                                    .px(px(10.))
+                                    .px(space::MD)
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.))
+                                    .gap(space::SM)
                                     .rounded(theme::radius::PILL)
                                     .bg(t.hover)
                                     .text_size(text::SMALL)

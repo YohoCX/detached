@@ -91,11 +91,16 @@ pub struct Spec {
     pub temporary_dir: Option<Arc<tempfile::TempDir>>,
 }
 
+/// Released after the process is reaped.
+pub type ExitGuard = Arc<dyn Send + Sync>;
+
 /// A running process; its exit is waited for on a thread of its own.
 pub struct Proc {
     pid: u32,
     pub stdin: Option<ChildStdin>,
     pub stdout: Option<ChildStdout>,
+    #[cfg(windows)]
+    job: Arc<job::Job>,
     exit: Arc<(Mutex<Option<ExitStatus>>, Condvar)>,
     stderr: Arc<Mutex<Vec<u8>>>,
     stderr_done: Mutex<Option<mpsc::Receiver<()>>>,
@@ -103,6 +108,10 @@ pub struct Proc {
 
 impl Proc {
     pub fn spawn(spec: &Spec) -> Result<Proc> {
+        Self::spawn_guarded(spec, None)
+    }
+
+    pub fn spawn_guarded(spec: &Spec, exit_guard: Option<ExitGuard>) -> Result<Proc> {
         let mut cmd = Command::new(&spec.program);
         crate::os::group(&mut cmd)
             .args(&spec.args)
@@ -115,7 +124,7 @@ impl Proc {
         let mut child = unbusy(|| cmd.spawn())?;
         #[cfg(windows)]
         let job = match job::Job::new(std::os::windows::io::AsRawHandle::as_raw_handle(&child)) {
-            Ok(job) => job,
+            Ok(job) => Arc::new(job),
             Err(e) => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -141,19 +150,29 @@ impl Proc {
         let exit = Arc::new((Mutex::new(None), Condvar::new()));
         let done = exit.clone();
         let temporary_dir = spec.temporary_dir.clone();
+        #[cfg(windows)]
+        let child_job = job.clone();
         thread::spawn(move || {
             let status = child.wait();
             #[cfg(windows)]
-            drop(job);
+            {
+                child_job.kill();
+                while child_job.active() {
+                    thread::sleep(Duration::from_millis(50));
+                }
+            }
             drop(temporary_dir);
             let (lock, cvar) = &*done;
             *lock.lock().unwrap() = Some(status.unwrap_or_else(|_| failed()));
             cvar.notify_all();
+            drop(exit_guard);
         });
         Ok(Proc {
             pid,
             stdin,
             stdout,
+            #[cfg(windows)]
+            job,
             exit,
             stderr,
             stderr_done: Mutex::new(Some(drained)),
@@ -195,8 +214,14 @@ impl Proc {
 
     // A group with a process keeps its id from reuse, so only a gone one is left alone.
     fn signal(&self, term: bool) {
+        #[cfg(unix)]
         if self.running() {
             crate::os::kill(self.pid, term);
+        }
+        #[cfg(windows)]
+        {
+            let _ = term;
+            self.job.kill();
         }
     }
 
@@ -239,16 +264,25 @@ fn failed() -> ExitStatus {
 
 #[cfg(windows)]
 pub(crate) mod job {
-    use std::os::windows::io::RawHandle;
+    use std::io;
+    use std::os::windows::io::{AsRawHandle, RawHandle};
+    use std::os::windows::process::CommandExt;
+    use std::process::{Child, Command};
     use std::ptr::null;
 
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, RtlNtStatusToDosError};
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
         QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
     };
+    use windows_sys::Win32::System::Threading::{CREATE_NO_WINDOW, CREATE_SUSPENDED};
+
+    #[link(name = "ntdll")]
+    unsafe extern "system" {
+        fn NtResumeProcess(process: HANDLE) -> i32;
+    }
 
     /// Kills every process still in it when dropped.
     pub struct Job(HANDLE);
@@ -258,6 +292,30 @@ pub(crate) mod job {
     unsafe impl Sync for Job {}
 
     impl Job {
+        pub fn spawn(cmd: &mut Command) -> io::Result<(Child, Job)> {
+            // The CLI must join the job before it can start any children.
+            let mut child = cmd
+                .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
+                .spawn()?;
+            let handle = child.as_raw_handle();
+            match Self::new(handle).and_then(|job| {
+                let status = unsafe { NtResumeProcess(handle) };
+                if status < 0 {
+                    return Err(io::Error::from_raw_os_error(
+                        unsafe { RtlNtStatusToDosError(status) } as i32,
+                    ));
+                }
+                Ok(job)
+            }) {
+                Ok(job) => Ok((child, job)),
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    Err(e)
+                }
+            }
+        }
+
         /// A job with the process `child` in it. Its own children join it as they start; any it
         /// started before this call stay out.
         pub fn new(child: RawHandle) -> std::io::Result<Job> {

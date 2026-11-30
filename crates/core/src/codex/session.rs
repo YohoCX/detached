@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 
 use crate::adapters::CODEX;
 use crate::backend::{
-    Answer, Config, Event, Events, Failure, Kind, Mode, Opened, Piece, Reply, Setting, StopReason,
-    Task, Tool, Turn, TurnConfig, Update,
+    Answer, Config, Event, Events, Failure, Kind, Mode, Opened, Piece, Reply, Setting, SettingAck,
+    StopReason, Task, Tool, Turn, TurnConfig, Update,
 };
 use crate::error::{Error, Result};
 use crate::host::http::Route;
@@ -123,7 +123,7 @@ enum Request {
     Start,
     Interrupt,
     Clean(Option<Outcome>),
-    Set(Settings),
+    Set(Settings, Option<SettingAck>),
     Limits,
     Tasks,
     Terminate,
@@ -294,7 +294,7 @@ impl Live {
         while !self
             .pending
             .values()
-            .any(|(_, r)| matches!(r, Request::Set(_) | Request::Clean(_)))
+            .any(|(_, r)| matches!(r, Request::Set(..) | Request::Clean(_)))
             && let Some(input) = self.waiting.front()
         {
             if self.turn.is_some() && matches!(input, Input::Prompt(..)) {
@@ -302,17 +302,17 @@ impl Live {
             }
             match self.waiting.pop_front() {
                 Some(Input::Prompt(input, need)) => self.prompt(input, need)?,
-                Some(Input::Set(setting)) => {
+                Some(Input::Set(setting, ack)) => {
                     let mut next = self.settings.clone();
                     match next.change(setting, self.kind, &self.models) {
                         Ok(()) => {
                             self.request(
                                 "thread/settings/update",
                                 next.params(self.kind, &self.id, &self.extra_dirs),
-                                Request::Set(next),
+                                Request::Set(next, ack),
                             )?;
                         }
-                        Err(e) => self.update(Update::Refused(e.to_string())),
+                        Err(e) => self.answered(Request::Set(next, ack), Err(e.to_string()))?,
                     }
                 }
                 _ => unreachable!(),
@@ -491,15 +491,18 @@ impl Live {
                     self.finish(outcome);
                 }
             }
-            Request::Set(next) => match result {
-                Ok(_) => {
-                    self.settings = next;
-                    self.update(Update::Config(
-                        self.settings.config(self.kind, &self.models),
-                    ));
+            Request::Set(next, ack) => {
+                match &result {
+                    Ok(_) => {
+                        self.settings = next;
+                        self.update(Update::Config(self.settings.config(self.kind, &self.models)));
+                    }
+                    Err(e) => self.update(Update::Refused(e.clone())),
                 }
-                Err(e) => self.update(Update::Refused(e)),
-            },
+                if let Some(ack) = ack {
+                    ack(result.map(|_| ()));
+                }
+            }
             Request::Limits => match result {
                 Ok(value) => self.update(Update::Limits(wire::limits(value))),
                 Err(_) => self.update(Update::Lacks(Piece::Limits)),
@@ -706,6 +709,10 @@ impl Live {
             self.asks.clear();
             self.tools.clear();
             self.streamed.clear();
+            self.update(Update::TurnUsage {
+                tokens: turn.tokens,
+                cost: None,
+            });
             (self.events)(Event::Ended(outcome, turn.config));
         }
     }

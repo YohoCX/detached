@@ -341,6 +341,40 @@ fn a_gate_on_a_clean_branch_says_ship_and_one_with_a_verified_major_does_not(
             gate: Some(Gate::Ship)
         })
     );
+    let (task, run) = p.read_with(cx, |p, _| (p.task.clone(), p.run.clone()));
+    let dir = record_dir(&f, &task, &run);
+    wait_for(cx, LONG, |_| {
+        record::read(&dir).is_ok_and(|events| {
+            matches!(events.last(), Some((_, record::Event::RunEnded(_))))
+        })
+    });
+    let events = record::read(&dir).unwrap();
+    let clean = events.iter().find_map(|(_, e)| match e {
+        record::Event::TurnFinished {
+            participant,
+            attempt: 1,
+            record,
+        } if participant == "clean" => Some(record),
+        _ => None,
+    });
+    let clean = clean.unwrap();
+    assert_eq!(clean.metrics.model.as_deref(), Some("claude-opus-9"));
+    assert_eq!(clean.metrics.tokens, Some((100, 10)));
+    assert_eq!(clean.metrics.limit_share[0].percent, 0.);
+    let replay = State::replay(&events);
+    assert_eq!(
+        replay.ended,
+        Some(End::Done {
+            gate: Some(Gate::Ship)
+        })
+    );
+    let participant = replay
+        .participants
+        .iter()
+        .find(|p| p.name == "clean")
+        .unwrap();
+    assert_eq!(participant.actual, clean.metrics.model);
+    assert_eq!(participant.tokens, 110);
 
     role(
         &f,
@@ -531,25 +565,32 @@ fn a_stalled_participant_retries_and_a_sleep_gap_does_not_stall_it(cx: &mut Test
 }
 
 #[gpui::test]
-fn cancel_ends_every_participant_and_the_run_with_what_it_had(cx: &mut TestAppContext) {
+fn cancel_waits_for_running_and_retired_participants_before_teardown(cx: &mut TestAppContext) {
     let f = boot(cx);
     trust(&f);
     mode(&f, "review", &["find"], &["f1", "f2"]);
     role(&f, "f1", &format!("fake: {};hang", finding(1, LINE)));
-    role(&f, "f2", "fake: hang");
+    role(&f, "f2", &format!("fake: hold;{}", done()));
     let p = start(&f, "review", cx);
-    wait_for(cx, LONG, |cx| p.read(cx).state.findings.len() == 1);
-    let sessions: Vec<_> = p.read_with(cx, |p, _| {
-        p.live.iter().filter_map(|l| l.session.clone()).collect()
+    wait_for(cx, LONG, |cx| {
+        let p = p.read(cx);
+        p.state.findings.len() == 1 && p.live[1].status == live::Status::Done
     });
+    let session = p.read_with(cx, |p, _| p.live[0].session.clone().unwrap());
     p.update(cx, |p, cx| p.cancel(cx));
     let s = ended(&p, cx);
     assert_eq!(s.ended, Some(End::Cancelled));
     assert_eq!(s.findings.len(), 1);
-    for s in sessions {
-        s.read_with(cx, |s, _| {
-            assert!(matches!(s.state, crate::session::State::Ended(_)))
-        });
+    assert!(session.read_with(cx, |s, _| {
+        matches!(s.state, crate::session::State::Ended(_))
+    }));
+    for entry in std::fs::read_dir(f.dir.path().join("claude-config")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "live")
+            && let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path)
+        {
+            assert!(file.try_lock().is_ok(), "CLI still running: {path:?}");
+        }
     }
 }
 
@@ -944,6 +985,29 @@ fn a_rate_limit_backs_off_without_an_attempt_and_out_of_extra_usage_waits_for_yo
         "it waits for you"
     );
     p.update(cx, |p, cx| p.resume(cx));
+    assert_eq!(ended(&p, cx).participants[0].attempt, 1);
+}
+
+#[gpui::test]
+fn a_rate_limit_with_a_reset_resumes_at_the_reported_time(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    cx.update(|cx| live::set_wall(cx, || 1_800_000_000_000));
+    trust(&f);
+    mode(&f, "review", &["find"], &["f1"]);
+    role(
+        &f,
+        "f1",
+        &format!("fake: first limited limited-until 1800000060;{}", done()),
+    );
+    let p = start(&f, "review", cx);
+    wait_for(cx, LONG, |cx| p.read(cx).state.paused.is_some());
+    cx.executor().advance_clock(Duration::from_secs(30));
+    cx.run_until_parked();
+    assert_eq!(
+        p.read_with(cx, |p, _| p.state.paused.clone()).as_deref(),
+        Some("Rate limited: waiting for the reset")
+    );
+    cx.executor().advance_clock(Duration::from_secs(35));
     assert_eq!(ended(&p, cx).participants[0].attempt, 1);
 }
 

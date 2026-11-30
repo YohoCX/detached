@@ -1,7 +1,7 @@
 //! The one place that decides what is stale: a job's end or a write, the rescan, window activation,
 //! time and the watcher.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem;
 use std::sync::Arc;
 
@@ -13,10 +13,11 @@ use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
 use gpui::{App, BorrowAppContext, Context, Global, Subscription, Task};
 
-use crate::activity::{Activity, OpEnded};
+use crate::activity::{Activity, Level, Notice, OpEnded};
 use crate::blocking;
 use crate::repo::Repo;
 use crate::resource::{self, Input, On};
+use crate::waiting;
 use crate::workspace::{Workspace, pick};
 
 struct Visible(bool);
@@ -186,16 +187,18 @@ fn pass(cx: &mut App, all: bool) {
                 (crate::core(cx).clone(), listed, all, asked)
             });
             let want = asked.clone();
-            let (id, list, sessions) = cx
+            let (id, list, sessions, checkouts) = cx
                 .update(|cx| {
                     blocking::run(cx, move || {
                         _ = api::assign_ids(&core);
-                        let id = pick(&api::get_settings(&core).workspaces, want.as_deref());
-                        let list = id
-                            .as_deref()
-                            .map_or_else(Vec::new, |id| api::list_repos(&core, id));
+                        let settings = api::get_settings(&core);
+                        let id = pick(&settings.workspaces, want.as_deref());
+                        let list = RepoList::new(
+                            id.as_deref()
+                                .map_or_else(Vec::new, |id| api::list_repos(&core, id)),
+                        );
                         let sessions = id.as_deref().map(|id| {
-                            detached_core::sessions::list_for(&core, id, &list).map_err(|error| {
+                            detached_core::sessions::list_for(&core, id, &list.repos).map_err(|error| {
                                 FileProblem {
                                     file: core.data_dir.join("workspaces"),
                                     error: error.to_string(),
@@ -203,14 +206,38 @@ fn pass(cx: &mut App, all: bool) {
                                 }
                             })
                         });
-                        (id, RepoList::new(list), sessions)
+                        let mut checkouts = Vec::new();
+                        for w in &settings.workspaces {
+                            if Some(&w.id) == id.as_ref() {
+                                let sets = sessions.as_ref().and_then(|s| s.as_ref().ok());
+                                checkouts.extend(waiting::checkouts(
+                                    &w.id,
+                                    &list,
+                                    sets.map_or(&[], |s| s.sets.as_slice()),
+                                ));
+                            } else {
+                                let repos = RepoList::new(api::list_repos(&core, &w.id));
+                                let sets =
+                                    detached_core::sessions::list_for(&core, &w.id, &repos.repos);
+                                checkouts.extend(waiting::checkouts(
+                                    &w.id,
+                                    &repos,
+                                    sets.as_ref().map_or(&[], |s| s.sets.as_slice()),
+                                ));
+                            }
+                        }
+                        (id, list, sessions, checkouts)
                     })
                 })
                 .await;
             let repos = cx.update(|cx| {
                 let workspace = Workspace::global(cx);
                 if cx.global::<Rescan>().listed == listed {
+                    waiting::set_checkouts(cx, checkouts);
                     workspace.update(cx, |w, cx| w.listed(asked, id, list, sessions, cx));
+                    if cx.has_global::<Watch>() {
+                        follow(cx);
+                    }
                 }
                 let away = cx.try_global::<Away>().map_or(0, |a| a.0);
                 let loaded = cx.try_global::<Loaded>().map(|l| &l.0);
@@ -311,6 +338,7 @@ struct Watch {
     /// The repositories and active worktrees applied to the watcher.
     applied: Option<Watched>,
     busy: bool,
+    errors: HashSet<String>,
     _workspace: Subscription,
 }
 
@@ -320,14 +348,16 @@ impl Global for Watch {}
 /// statuses refresh on activation alone.
 pub fn watch(cx: &mut App) {
     let (tx, mut rx) = mpsc::unbounded();
-    let Ok(watcher) = Watcher::new(move |b| _ = tx.unbounded_send(b)) else {
-        return;
+    let watcher = match Watcher::new(move |b| _ = tx.unbounded_send(b)) {
+        Ok(watcher) => watcher,
+        Err(e) => return watch_notice(e.to_string(), cx),
     };
     let workspace = cx.observe(&Workspace::global(cx), |_, cx| follow(cx));
     cx.set_global(Watch {
         watcher: Arc::new(watcher),
         applied: None,
         busy: false,
+        errors: HashSet::new(),
         _workspace: workspace,
     });
     follow(cx);
@@ -346,7 +376,7 @@ pub fn watching(cx: &App) -> bool {
         let applied = watch.applied.as_ref();
         !watch.busy
             && applied.is_some_and(|(repos, paths)| {
-                repos.iter().eq(w.listed_repos()) && *paths == worktrees(w)
+                repos.iter().eq(watch_repos(cx)) && *paths == worktrees(w)
             })
     })
 }
@@ -358,10 +388,18 @@ fn worktrees(work: &Workspace) -> Vec<String> {
         .collect()
 }
 
+fn watch_repos(cx: &App) -> impl Iterator<Item = &RepoInfo> {
+    let mut seen = HashSet::new();
+    Workspace::get(cx)
+        .listed_repos()
+        .chain(waiting::repos(cx))
+        .filter(move |&r| seen.insert(r.path.as_str()))
+}
+
 /// Sets the watcher to the workspace, one set at a time, the last one to what it is by then.
 fn follow(cx: &mut App) {
     let w = Workspace::get(cx);
-    let want = (w.listed_repos().cloned().collect(), worktrees(w));
+    let want = (watch_repos(cx).cloned().collect(), worktrees(w));
     let watch = cx.global_mut::<Watch>();
     if watch.busy || watch.applied.as_ref() == Some(&want) {
         return;
@@ -392,10 +430,22 @@ fn follow(cx: &mut App) {
 }
 
 fn changed(cx: &mut App, b: Batch) {
+    let seen = &mut cx.global_mut::<Watch>().errors;
+    let mut errors = b.errors.into_iter().filter(|e| seen.insert(e.clone()));
+    if let Some(first) = errors.next() {
+        let more = errors.count();
+        let body = if more == 0 {
+            first
+        } else {
+            format!("{first}\n{more} more watch errors")
+        };
+        watch_notice(body, cx);
+    }
     for repo in &b.repos {
         status(cx, repo).detach();
     }
     for repo in &b.refs {
+        resource::input(cx, Input::On(On::Refs(repo.clone())));
         Repo::update(cx, repo, |r, cx| {
             if r.branch_names.is_some() {
                 r.load_branch_names(cx);
@@ -404,12 +454,44 @@ fn changed(cx: &mut App, b: Batch) {
     }
 }
 
+fn watch_notice(body: String, cx: &mut App) {
+    let notice = Notice {
+        level: Level::Warn,
+        title: "File watching is incomplete".into(),
+        body: Some(body),
+        ..Notice::default()
+    };
+    Activity::global(cx).update(cx, |a, cx| a.notify(notice, cx));
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
 
     use super::*;
     use crate::wait_until;
+
+    #[gpui::test]
+    fn a_refused_watch_raises_one_warning(cx: &mut TestAppContext) {
+        let _dir = crate::boot(cx);
+        cx.update(|cx| {
+            watch(cx);
+            for _ in 0..2 {
+                changed(
+                    cx,
+                    Batch {
+                        errors: ["watch refused for settings".into()].into(),
+                        ..Batch::default()
+                    },
+                );
+            }
+            let notices = &Activity::global(cx).read(cx).notices;
+            assert_eq!(notices.len(), 1);
+            assert_eq!(notices[0].level, Level::Warn);
+            assert_eq!(notices[0].title, "File watching is incomplete");
+            assert_eq!(notices[0].body.as_deref(), Some("watch refused for settings"));
+        });
+    }
 
     #[gpui::test]
     fn activation_loads_the_statuses_loaded_before_the_window_went_away_and_a_rescan_all(

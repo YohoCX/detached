@@ -1,0 +1,3793 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stillness Popups</title>
+<style>
+/* ==========================================================================
+   Stillness Design System — D2 Tokens + Tonal Cards + Popup Layers
+   Monochrome at rest; color strictly as signal (amber=wait/stale, green=ready, red=fail).
+   Tonal cards: NO border, NO colored side stripe; a card is a step of background tone,
+   and a signal is only a dot.
+   ========================================================================== */
+:root {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+
+  /* Spacing scale */
+  --sp-xxs: 2px;
+  --sp-xs: 4px;
+  --sp-sm: 6px;
+  --sp-md: 8px;
+  --sp-lg: 12px;
+  --sp-xl: 16px;
+  --sp-xxl: 24px;
+  --sp-page: 32px;
+
+  /* Radii */
+  --r-badge: 4px;
+  --r-letter: 5px;
+  --r-kbd: 6px;
+  --r-segment: 7px;
+  --r-item: 8px;
+  --r-widget: 10px;
+  --r-panel: 12px;
+  --r-glass: 16px;
+  --r-pill: 999px;
+
+  /* Type ramp */
+  --t-letter: 10px;
+  --t-label: 11px;
+  --t-small: 12px;
+  --t-body: 13px;
+  --t-title: 14px;
+  --t-heading: 15px;
+  --t-page: 18px;
+
+  /* Motion (fast, calm, no bounce) */
+  --ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --dur-popover: 120ms;
+  --dur-peek: 140ms;
+  --dur-sheet: 160ms;
+
+  /* Light Mode Palette */
+  --canvas-bg: #e7e8eb;
+  --ground: #f2f3f5;
+  --panel: #ffffff;
+  --surface-subtle: #f7f7f9;
+  --code-bg: #f6f7f9;
+  --popover: #ffffff;
+  --card: #f4f5f7;
+  --card-hover: #eceef1;
+  --card-inset: #ffffff;
+  --scrim: rgba(15, 17, 22, 0.24);
+  --desktop-bg: linear-gradient(145deg, #cfd4dc 0%, #dce0e6 48%, #c7cdd7 100%);
+  --desktop-bar: rgba(255, 255, 255, 0.78);
+  --editor-bg: #fafafb;
+  --editor-chrome: #efeff2;
+  --fg: #141517;
+  --muted: #595d66;
+  --subtle: #666a73;
+  --line: #e4e5e8;
+  --panel-edge: #d3d5da;
+  --hover: rgba(20, 21, 23, 0.045);
+  --selected: rgba(20, 21, 23, 0.08);
+  --selected-inactive: rgba(20, 21, 23, 0.045);
+  --selected-ring: #141517;
+  --primary: #141517;
+  --primary-fg: #ffffff;
+  --primary-hover: #2c2e33;
+  --input-bg: #ffffff;
+  --segment-bg: #ffffff;
+  --user-bg: #f1f2f4;
+  --shadow-glass: 0 0 0 1px rgba(20, 21, 23, 0.08), 0 14px 36px rgba(20, 21, 23, 0.14);
+  --shadow-popover: 0 0 0 1px rgba(20, 21, 23, 0.08), 0 10px 28px rgba(20, 21, 23, 0.13);
+  --shadow-sheet: 0 0 0 1px rgba(20, 21, 23, 0.08), 0 24px 64px rgba(15, 17, 22, 0.22);
+  --shadow-window: 0 24px 64px rgba(15, 17, 22, 0.16), 0 0 0 1px rgba(15, 17, 22, 0.1);
+  --shadow-segment: 0 1px 2px rgba(20, 21, 23, 0.08);
+
+  /* Signal Colors (ONLY for state signals) */
+  --wait: #925003;
+  --wait-dot: #d97706;
+  --wait-bg: rgba(217, 119, 6, 0.09);
+  --wait-border: rgba(180, 98, 6, 0.30);
+
+  --ready: #116329;
+  --ready-dot: #16a34a;
+  --ready-bg: rgba(22, 163, 74, 0.09);
+  --ready-border: rgba(17, 99, 41, 0.28);
+
+  --fail: #b91c1c;
+  --fail-dot: #dc2626;
+  --fail-bg: rgba(220, 38, 38, 0.08);
+  --fail-border: rgba(185, 28, 28, 0.30);
+
+  /* Diff & Git status */
+  --diff-add: #116329;
+  --diff-add-bg: rgba(22, 163, 74, 0.10);
+  --diff-del: #b91c1c;
+  --diff-del-bg: rgba(220, 38, 38, 0.09);
+  --diff-mod: #5a468c;
+  --diff-conflict: #9f1c7a;
+
+  /* D2 Syntax block (light) */
+  --syn-kw: #6b3fa0;
+  --syn-str: #116329;
+  --syn-type: #0f5f7a;
+  --syn-fn: #1f4e99;
+  --syn-num: #9a4a06;
+  --syn-cmt: #666a73;
+  --syn-const: #8a2c5a;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --canvas-bg: #07080a;
+    --ground: #0e0f12;
+    --panel: #15161a;
+    --surface-subtle: #1b1d22;
+    --code-bg: #121317;
+    --popover: #1e2026;
+    --card: #1c1e23;
+    --card-hover: #23262d;
+    --card-inset: #15161a;
+    --scrim: rgba(4, 5, 8, 0.56);
+    --desktop-bg: linear-gradient(145deg, #101218 0%, #161922 50%, #0d0f14 100%);
+    --desktop-bar: rgba(21, 22, 26, 0.84);
+    --editor-bg: #121317;
+    --editor-chrome: #181a20;
+    --fg: #ededf0;
+    --muted: #9a9da6;
+    --subtle: #7e828c;
+    --line: #25272e;
+    --panel-edge: #2f323b;
+    --hover: rgba(255, 255, 255, 0.05);
+    --selected: rgba(255, 255, 255, 0.095);
+    --selected-inactive: rgba(255, 255, 255, 0.05);
+    --selected-ring: #d8dae0;
+    --primary: #ededf0;
+    --primary-fg: #0e0f12;
+    --primary-hover: #d5d7dd;
+    --input-bg: rgba(255, 255, 255, 0.035);
+    --segment-bg: #262932;
+    --user-bg: #1e2026;
+    --shadow-glass: 0 0 0 1px rgba(255, 255, 255, 0.09), 0 18px 46px rgba(0, 0, 0, 0.62);
+    --shadow-popover: 0 0 0 1px rgba(255, 255, 255, 0.09), 0 14px 36px rgba(0, 0, 0, 0.58);
+    --shadow-sheet: 0 0 0 1px rgba(255, 255, 255, 0.09), 0 28px 72px rgba(0, 0, 0, 0.72);
+    --shadow-window: 0 28px 80px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.09);
+    --shadow-segment: 0 1px 2px rgba(0, 0, 0, 0.35);
+
+    --wait: #f0b14b;
+    --wait-dot: #f59e0b;
+    --wait-bg: rgba(240, 177, 75, 0.11);
+    --wait-border: rgba(240, 177, 75, 0.30);
+
+    --ready: #5cd685;
+    --ready-dot: #34d399;
+    --ready-bg: rgba(92, 214, 133, 0.11);
+    --ready-border: rgba(92, 214, 133, 0.28);
+
+    --fail: #f57c7c;
+    --fail-dot: #f87171;
+    --fail-bg: rgba(245, 124, 124, 0.12);
+    --fail-border: rgba(245, 124, 124, 0.32);
+
+    --diff-add: #5cd685;
+    --diff-add-bg: rgba(92, 214, 133, 0.11);
+    --diff-del: #f57c7c;
+    --diff-del-bg: rgba(245, 124, 124, 0.11);
+    --diff-mod: #c5b4f5;
+    --diff-conflict: #ef89cf;
+
+    --syn-kw: #c5a3f5;
+    --syn-str: #7ee09b;
+    --syn-type: #74cde0;
+    --syn-fn: #8ab8f7;
+    --syn-num: #f0b14b;
+    --syn-cmt: #7e828c;
+    --syn-const: #e89bc2;
+  }
+}
+
+:root[data-theme="dark"] {
+  --canvas-bg: #07080a;
+  --ground: #0e0f12;
+  --panel: #15161a;
+  --surface-subtle: #1b1d22;
+  --code-bg: #121317;
+  --popover: #1e2026;
+  --card: #1c1e23;
+  --card-hover: #23262d;
+  --card-inset: #15161a;
+  --scrim: rgba(4, 5, 8, 0.56);
+  --desktop-bg: linear-gradient(145deg, #101218 0%, #161922 50%, #0d0f14 100%);
+  --desktop-bar: rgba(21, 22, 26, 0.84);
+  --editor-bg: #121317;
+  --editor-chrome: #181a20;
+  --fg: #ededf0;
+  --muted: #9a9da6;
+  --subtle: #7e828c;
+  --line: #25272e;
+  --panel-edge: #2f323b;
+  --hover: rgba(255, 255, 255, 0.05);
+  --selected: rgba(255, 255, 255, 0.095);
+  --selected-inactive: rgba(255, 255, 255, 0.05);
+  --selected-ring: #d8dae0;
+  --primary: #ededf0;
+  --primary-fg: #0e0f12;
+  --primary-hover: #d5d7dd;
+  --input-bg: rgba(255, 255, 255, 0.035);
+  --segment-bg: #262932;
+  --user-bg: #1e2026;
+  --shadow-glass: 0 0 0 1px rgba(255, 255, 255, 0.09), 0 18px 46px rgba(0, 0, 0, 0.62);
+  --shadow-popover: 0 0 0 1px rgba(255, 255, 255, 0.09), 0 14px 36px rgba(0, 0, 0, 0.58);
+  --shadow-sheet: 0 0 0 1px rgba(255, 255, 255, 0.09), 0 28px 72px rgba(0, 0, 0, 0.72);
+  --shadow-window: 0 28px 80px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  --shadow-segment: 0 1px 2px rgba(0, 0, 0, 0.35);
+
+  --wait: #f0b14b;
+  --wait-dot: #f59e0b;
+  --wait-bg: rgba(240, 177, 75, 0.11);
+  --wait-border: rgba(240, 177, 75, 0.30);
+
+  --ready: #5cd685;
+  --ready-dot: #34d399;
+  --ready-bg: rgba(92, 214, 133, 0.11);
+  --ready-border: rgba(92, 214, 133, 0.28);
+
+  --fail: #f57c7c;
+  --fail-dot: #f87171;
+  --fail-bg: rgba(245, 124, 124, 0.12);
+  --fail-border: rgba(245, 124, 124, 0.32);
+
+  --diff-add: #5cd685;
+  --diff-add-bg: rgba(92, 214, 133, 0.11);
+  --diff-del: #f57c7c;
+  --diff-del-bg: rgba(245, 124, 124, 0.11);
+  --diff-mod: #c5b4f5;
+  --diff-conflict: #ef89cf;
+
+  --syn-kw: #c5a3f5;
+  --syn-str: #7ee09b;
+  --syn-type: #74cde0;
+  --syn-fn: #8ab8f7;
+  --syn-num: #f0b14b;
+  --syn-cmt: #7e828c;
+  --syn-const: #e89bc2;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+html, body {
+  font-family: var(--font-sans);
+  font-size: var(--t-body);
+  line-height: 1.45;
+  color: var(--fg);
+  background: var(--canvas-bg);
+  -webkit-font-smoothing: antialiased;
+  min-height: 100vh;
+}
+
+.mono { font-family: var(--font-mono); }
+.muted { color: var(--muted); }
+.subtle { color: var(--subtle); }
+.truncate { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ==========================================================================
+   Canvas Top Navigation (9 Use Cases + All 9 + System/Light/Dark)
+   ========================================================================== */
+.canvas-nav {
+  position: sticky;
+  top: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 18px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.canvas-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+.canvas-brand .tag {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--muted);
+  padding: 2px 6px;
+  background: var(--card);
+  border-radius: var(--r-kbd);
+}
+.canvas-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--hover);
+  padding: 3px;
+  border-radius: var(--r-widget);
+  overflow-x: auto;
+  max-width: 100%;
+}
+.canvas-tab {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 5px 9px;
+  border-radius: var(--r-segment);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.canvas-tab:hover { color: var(--fg); }
+.canvas-tab.active {
+  background: var(--segment-bg);
+  color: var(--fg);
+  font-weight: 600;
+  box-shadow: var(--shadow-segment);
+}
+.canvas-tab .num {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--subtle);
+}
+.canvas-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.canvas-stage {
+  padding: 20px 24px 56px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 36px;
+  overflow-x: auto;
+}
+.screen-page {
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+.screen-page.active { display: flex; }
+body.show-all .screen-page { display: flex; }
+
+.screen-caption {
+  width: 1440px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.screen-caption .cap-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.screen-caption strong { color: var(--fg); font-weight: 600; }
+.screen-caption .cap-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.kind-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--r-pill);
+  background: var(--panel);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  box-shadow: var(--shadow-segment);
+}
+
+/* ==========================================================================
+   App Frame (Exact 1440 x 900)
+   ========================================================================== */
+.app-window {
+  width: 1440px;
+  height: 900px;
+  background: var(--ground);
+  border-radius: 14px;
+  box-shadow: var(--shadow-window);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  flex-shrink: 0;
+}
+.desktop-window {
+  width: 1440px;
+  height: 900px;
+  background: var(--desktop-bg);
+  border-radius: 14px;
+  box-shadow: var(--shadow-window);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  flex-shrink: 0;
+}
+
+/* Title Bar */
+.titlebar {
+  height: 38px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 12px 0 16px;
+  background: var(--ground);
+  border-bottom: 1px solid var(--line);
+  user-select: none;
+}
+.traffic-lights {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-right: 10px;
+}
+.tl {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--panel-edge);
+}
+.tb-group { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tb-spacer { flex: 1; }
+.ws-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: var(--r-item);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.host-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--r-pill);
+  background: var(--panel);
+  font-size: 11px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+}
+
+/* ==========================================================================
+   Shared Stillness Primitives
+   ========================================================================== */
+.btn-primary {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 13px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--primary);
+  background: var(--primary);
+  color: var(--primary-fg);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn-primary:hover { background: var(--primary-hover); }
+.btn-primary.sm { height: 24px; padding: 0 11px; font-size: 11.5px; }
+
+.btn-ghost {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: var(--r-item);
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn-ghost:hover { background: var(--hover); color: var(--fg); }
+.btn-ghost.sm { height: 24px; padding: 0 7px; font-size: 11.5px; }
+.btn-ghost.active { background: var(--selected); color: var(--fg); font-weight: 600; }
+
+.btn-outline {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--panel-edge);
+  background: var(--input-bg);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn-outline:hover { background: var(--hover); }
+.btn-outline.sm { height: 24px; padding: 0 10px; font-size: 11.5px; }
+
+.btn-close {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-kbd);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1;
+}
+.btn-close:hover { background: var(--hover); color: var(--fg); }
+
+.kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--r-kbd);
+  border: 1px solid var(--panel-edge);
+  background: var(--surface-subtle);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--muted);
+  line-height: 1;
+}
+.btn-primary .kbd {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: var(--primary-fg);
+}
+:root[data-theme="dark"] .btn-primary .kbd {
+  background: rgba(0, 0, 0, 0.14);
+  border-color: rgba(0, 0, 0, 0.22);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .btn-primary .kbd {
+    background: rgba(0, 0, 0, 0.14);
+    border-color: rgba(0, 0, 0, 0.22);
+  }
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: inline-block;
+}
+.dot.neutral { background: var(--muted); }
+.dot.pulse { background: var(--fg); box-shadow: 0 0 0 3px var(--selected); }
+.dot.wait { background: var(--wait-dot); }
+.dot.ready { background: var(--ready-dot); }
+.dot.fail { background: var(--fail-dot); }
+
+.signal-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--r-pill);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.signal-pill.wait { background: var(--wait-bg); color: var(--wait); }
+.signal-pill.ready { background: var(--ready-bg); color: var(--ready); }
+.signal-pill.fail { background: var(--fail-bg); color: var(--fail); }
+.signal-pill.neutral { background: var(--hover); color: var(--muted); }
+
+.status-letter {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: var(--r-letter);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  border: 1px solid currentColor;
+  flex-shrink: 0;
+}
+.status-letter.M { color: var(--diff-mod); border-color: color-mix(in srgb, var(--diff-mod) 45%, transparent); }
+.status-letter.A { color: var(--diff-add); border-color: color-mix(in srgb, var(--diff-add) 45%, transparent); }
+.status-letter.D { color: var(--diff-del); border-color: color-mix(in srgb, var(--diff-del) 45%, transparent); }
+
+.seg {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--r-item);
+  background: var(--hover);
+  gap: 2px;
+}
+.seg-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--r-segment);
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.seg-btn:hover { color: var(--fg); }
+.seg-btn.active {
+  background: var(--segment-bg);
+  color: var(--fg);
+  font-weight: 600;
+  box-shadow: var(--shadow-segment);
+}
+
+.icon {
+  width: 14px;
+  height: 14px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
+.section-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+/* ==========================================================================
+   3-Zone Shell + Tonal Cards (NO borders, NO side stripes)
+   ========================================================================== */
+.shell-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  background: var(--ground);
+  padding: 8px;
+  gap: 8px;
+  position: relative;
+}
+.left-rail {
+  width: 220px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  border: 1px solid var(--panel-edge);
+  border-radius: var(--r-panel);
+  padding: 10px 8px;
+  gap: 12px;
+  overflow: hidden;
+}
+.rail-group { display: flex; flex-direction: column; gap: 2px; }
+.rail-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 8px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--subtle);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.rail-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 29px;
+  padding: 0 8px;
+  border-radius: var(--r-item);
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.rail-item:hover { background: var(--hover); color: var(--fg); }
+.rail-item.active {
+  background: var(--selected);
+  color: var(--fg);
+  font-weight: 600;
+  box-shadow: 0 0 0 1.5px var(--selected-ring);
+}
+.rail-item .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rail-item .count { font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
+.rail-item .count.ready { color: var(--ready); font-weight: 600; }
+.rail-item .count.wait { color: var(--wait); font-weight: 600; }
+
+.session-rail-item {
+  display: flex;
+  flex-direction: column;
+  padding: 5px 8px;
+  border-radius: var(--r-item);
+  cursor: pointer;
+  gap: 1px;
+}
+.session-rail-item:hover { background: var(--hover); }
+.session-rail-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--fg);
+}
+.session-rail-sub {
+  font-size: 11px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  padding-left: 12px;
+  display: flex;
+  justify-content: space-between;
+}
+
+.quota-strip {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.quota-row { display: flex; flex-direction: column; gap: 3px; padding: 0 6px; }
+.quota-meta { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--muted); }
+.quota-meta strong { font-weight: 600; color: var(--fg); font-family: var(--font-mono); font-size: 11px; }
+.quota-meta strong.low { color: var(--wait); }
+.meter-track { width: 100%; height: 4px; border-radius: var(--r-pill); background: var(--line); overflow: hidden; }
+.meter-fill { height: 100%; border-radius: var(--r-pill); background: var(--fg); opacity: 0.72; }
+.meter-fill.low { background: var(--wait-dot); opacity: 1; }
+
+.center-panel {
+  flex: 1;
+  min-width: 0;
+  background: var(--panel);
+  border: 1px solid var(--panel-edge);
+  border-radius: var(--r-panel);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  position: relative;
+}
+.center-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 20px 24px 72px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.right-rail {
+  width: 340px;
+  flex-shrink: 0;
+  background: var(--panel);
+  border: 1px solid var(--panel-edge);
+  border-radius: var(--r-panel);
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  padding: 14px 12px;
+  gap: 16px;
+}
+
+.page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.page-title { font-size: var(--t-page); font-weight: 600; letter-spacing: -0.02em; }
+.page-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+/* Tonal cards: step of tone, NO border, NO stripe; signal is a dot */
+.needs-list, .rail-card-list { display: flex; flex-direction: column; gap: 6px; }
+.needs-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: var(--r-panel);
+  background: var(--card);
+  cursor: pointer;
+  transition: background 120ms var(--ease-out);
+}
+.needs-card:hover { background: var(--card-hover); }
+.needs-card.focused-trigger { box-shadow: 0 0 0 2px var(--selected-ring); }
+.needs-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.needs-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.needs-head::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--wait-dot);
+  flex-shrink: 0;
+}
+.needs-meta { font-size: 11.5px; color: var(--muted); font-family: var(--font-mono); }
+.needs-cmd {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  padding: 6px 9px;
+  border-radius: var(--r-item);
+  background: var(--card-inset);
+  color: var(--fg);
+  margin-top: 2px;
+}
+.needs-scope { font-size: 11px; color: var(--muted); }
+.needs-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; padding-top: 2px; }
+
+.mission-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.mission-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 13px 15px;
+  border-radius: var(--r-panel);
+  background: var(--card);
+  cursor: pointer;
+  transition: background 120ms var(--ease-out);
+  outline: none;
+}
+.mission-card:hover { background: var(--card-hover); }
+.mission-card.focused-trigger { box-shadow: 0 0 0 2px var(--selected-ring); }
+.mc-line1 { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 600; }
+.mc-line2 { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); font-family: var(--font-mono); flex-wrap: wrap; }
+.mc-line3 { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--subtle); }
+
+.activity-row {
+  padding: 9px 11px;
+  border-radius: var(--r-item);
+  background: var(--card);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.activity-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12px; font-weight: 600; }
+.activity-detail { font-size: 11.5px; color: var(--muted); display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+
+.event-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 9px;
+  border-radius: var(--r-item);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background 120ms var(--ease-out);
+  position: relative;
+}
+.event-row:hover { background: var(--card); }
+.event-row.active-anchor { background: var(--selected); }
+.event-row.focused-trigger { box-shadow: 0 0 0 2px var(--selected-ring); }
+.event-time { font-family: var(--font-mono); font-size: 10.5px; color: var(--subtle); width: 24px; flex-shrink: 0; padding-top: 1px; }
+
+.proc-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: var(--r-item);
+  background: var(--card);
+  font-size: 12px;
+}
+
+.tonal-box {
+  padding: 11px 13px;
+  border-radius: var(--r-panel);
+  background: var(--card);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.tonal-inset {
+  padding: 8px 10px;
+  border-radius: var(--r-item);
+  background: var(--card-inset);
+}
+
+.option-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 10px;
+  border-radius: var(--r-pill);
+  background: var(--card-inset);
+  font-size: 11.5px;
+  color: var(--fg);
+  cursor: pointer;
+}
+.option-chip.picked { background: var(--selected); font-weight: 600; box-shadow: inset 0 0 0 1.5px var(--selected-ring); }
+
+/* Session room / Tree / Diff */
+.slim-rail {
+  width: 44px;
+  flex-shrink: 0;
+  background: var(--panel);
+  border: 1px solid var(--panel-edge);
+  border-radius: var(--r-panel);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 8px 0;
+  gap: 6px;
+}
+.slim-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--r-item);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  position: relative;
+}
+.slim-icon.active { background: var(--selected); color: var(--fg); }
+.slim-icon .pip { position: absolute; top: 5px; right: 5px; width: 6px; height: 6px; border-radius: 50%; }
+
+.file-tree-pane {
+  width: 224px;
+  flex-shrink: 0;
+  background: var(--panel);
+  border: 1px solid var(--panel-edge);
+  border-radius: var(--r-panel);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.tree-header {
+  height: 36px;
+  padding: 0 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+  font-weight: 600;
+}
+.tree-list { flex: 1; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 7px;
+  border-radius: 6px;
+  color: var(--fg);
+  cursor: pointer;
+}
+.tree-row:hover { background: var(--hover); }
+.tree-row.selected { background: var(--selected); font-weight: 600; }
+.tree-row.focused-trigger { box-shadow: 0 0 0 1.5px var(--selected-ring); }
+.tree-row.repo { font-weight: 600; margin-top: 4px; cursor: default; }
+.tree-row .peek-btn {
+  margin-left: auto;
+  opacity: 0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--muted);
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--card);
+}
+.tree-row:hover .peek-btn, .tree-row.selected .peek-btn { opacity: 1; }
+.tree-indent-1 { padding-left: 16px; }
+.tree-indent-2 { padding-left: 26px; }
+
+.room-split { flex: 1; min-width: 0; display: flex; gap: 8px; min-height: 0; }
+.room-left {
+  width: 390px;
+  flex-shrink: 0;
+  background: var(--panel);
+  border: 1px solid var(--panel-edge);
+  border-radius: var(--r-panel);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.room-right {
+  flex: 1;
+  min-width: 0;
+  background: var(--panel);
+  border: 1px solid var(--panel-edge);
+  border-radius: var(--r-panel);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.pane-band {
+  height: 36px;
+  flex-shrink: 0;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.tabbar {
+  height: 36px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 10px;
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--line);
+}
+.doc-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--r-item);
+  font-size: 12px;
+  color: var(--muted);
+}
+.doc-tab.active { background: var(--panel); color: var(--fg); font-weight: 600; box-shadow: var(--shadow-segment); }
+
+.diff-code { font-family: var(--font-mono); font-size: 12px; line-height: 1.58; background: var(--code-bg); }
+.diff-file-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 12px;
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--line);
+  border-top: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  cursor: pointer;
+}
+.diff-file-head:hover { background: var(--card-hover); }
+.diff-line { display: grid; grid-template-columns: 36px 36px 18px 1fr; padding: 0 12px 0 6px; white-space: pre; }
+.diff-line .ln { color: var(--subtle); text-align: right; padding-right: 8px; user-select: none; font-size: 11px; }
+.diff-line .sig { text-align: center; user-select: none; }
+.diff-line.add { background: var(--diff-add-bg); }
+.diff-line.add .sig { color: var(--diff-add); font-weight: 700; }
+.diff-line.del { background: var(--diff-del-bg); }
+.diff-line.del .sig { color: var(--diff-del); font-weight: 700; }
+
+.code-line { display: grid; grid-template-columns: 42px 1fr; padding: 0 14px 0 6px; white-space: pre; font-family: var(--font-mono); font-size: 12px; line-height: 1.6; }
+.code-line .ln { color: var(--subtle); text-align: right; padding-right: 12px; user-select: none; font-size: 11px; }
+
+.kw { color: var(--syn-kw); }
+.str { color: var(--syn-str); }
+.ty { color: var(--syn-type); }
+.fn { color: var(--syn-fn); }
+.num { color: var(--syn-num); }
+.cmt { color: var(--syn-cmt); }
+
+.dispatch-float {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  transform: translateX(-50%);
+  width: 560px;
+  background: var(--popover);
+  border-radius: var(--r-glass);
+  box-shadow: var(--shadow-glass);
+  padding: 8px 10px 8px 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* ==========================================================================
+   POPUP OVERLAY PRIMITIVES (Fast 120-160ms, no bounce, scrim ONLY for sheets)
+   ========================================================================== */
+.layer-scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--scrim);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-sheet) var(--ease-out);
+  z-index: 40;
+}
+.layer-scrim.open { opacity: 1; pointer-events: auto; }
+
+/* 1. Mission Peek — centered in-window sheet */
+.mission-sheet {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 820px;
+  max-height: 780px;
+  background: var(--popover);
+  border-radius: var(--r-glass);
+  box-shadow: var(--shadow-sheet);
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  opacity: 0;
+  transform: translate(-50%, -48.5%) scale(0.975);
+  pointer-events: none;
+  transition: opacity var(--dur-sheet) var(--ease-out), transform var(--dur-sheet) var(--ease-out);
+}
+.mission-sheet.open { opacity: 1; transform: translate(-50%, -50%) scale(1); pointer-events: auto; }
+.sheet-foot span { white-space: nowrap; }
+
+.sheet-head {
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-shrink: 0;
+}
+.sheet-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.sheet-foot {
+  padding: 12px 18px;
+  border-top: 1px solid var(--line);
+  background: var(--surface-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+/* 2. Ask Sheet — centered in-window sheet */
+.ask-sheet-wrap {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 50;
+  pointer-events: none;
+}
+.ask-sheet {
+  width: 590px;
+  max-height: 760px;
+  background: var(--popover);
+  border-radius: var(--r-glass);
+  box-shadow: var(--shadow-sheet);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  opacity: 0;
+  transform: scale(0.975) translateY(6px);
+  pointer-events: none;
+  transition: opacity var(--dur-peek) var(--ease-out), transform var(--dur-peek) var(--ease-out);
+}
+.ask-sheet.open { opacity: 1; transform: scale(1) translateY(0); pointer-events: auto; }
+.ask-slide-in { animation: askSlide var(--dur-peek) var(--ease-out); }
+@keyframes askSlide {
+  from { opacity: 0; transform: translateX(14px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+/* 3. Quick Look — in-window peek (NO scrim!) */
+.ql-backdrop-click {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: none;
+}
+.ql-backdrop-click.open { display: block; }
+.ql-peek {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 790px;
+  height: 570px;
+  background: var(--popover);
+  border-radius: var(--r-glass);
+  box-shadow: var(--shadow-sheet);
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  opacity: 0;
+  transform: translate(-50%, -48.5%) scale(0.975);
+  pointer-events: none;
+  transition: opacity var(--dur-peek) var(--ease-out), transform var(--dur-peek) var(--ease-out);
+}
+.ql-peek.open { opacity: 1; transform: translate(-50%, -50%) scale(1); pointer-events: auto; }
+
+/* 4. Event Peek — anchored popover (NO scrim!) */
+.event-popover {
+  position: absolute;
+  right: 358px;
+  width: 416px;
+  background: var(--popover);
+  border-radius: var(--r-glass);
+  box-shadow: var(--shadow-popover);
+  z-index: 50;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  opacity: 0;
+  transform: translateX(6px);
+  pointer-events: none;
+  transition: opacity var(--dur-popover) var(--ease-out), transform var(--dur-popover) var(--ease-out), top var(--dur-popover) var(--ease-out);
+}
+.event-popover.open { opacity: 1; transform: translateX(0); pointer-events: auto; }
+
+/* 5. Fake Desktop + Needs-you HUD (PopUp window above all apps) */
+.mac-menubar {
+  height: 28px;
+  background: var(--desktop-bar);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 14px;
+  font-size: 12px;
+  user-select: none;
+  z-index: 10;
+}
+.mac-menu-left, .mac-menu-right { display: flex; align-items: center; gap: 14px; }
+.fake-editor {
+  position: absolute;
+  top: 52px;
+  left: 44px;
+  width: 1120px;
+  height: 760px;
+  background: var(--editor-bg);
+  border-radius: 12px;
+  box-shadow: var(--shadow-window);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.fake-editor-bar {
+  height: 36px;
+  background: var(--editor-chrome);
+  border-bottom: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  padding: 0 14px;
+  gap: 10px;
+  font-size: 12px;
+}
+.mac-dock {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  height: 54px;
+  padding: 6px 10px;
+  border-radius: 16px;
+  background: var(--desktop-bar);
+  backdrop-filter: blur(14px);
+  box-shadow: var(--shadow-popover);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  z-index: 20;
+}
+.dock-app {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--card);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 700;
+  font-family: var(--font-mono);
+  color: var(--fg);
+  position: relative;
+  cursor: pointer;
+}
+.dock-app.active-app { background: var(--primary); color: var(--primary-fg); }
+.dock-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: var(--r-pill);
+  background: var(--wait-dot);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.hud-popup {
+  position: absolute;
+  top: 42px;
+  right: 18px;
+  width: 392px;
+  background: var(--popover);
+  border-radius: var(--r-glass);
+  box-shadow: var(--shadow-sheet);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  opacity: 0;
+  transform: translateY(-8px) scale(0.985);
+  pointer-events: none;
+  transition: opacity var(--dur-peek) var(--ease-out), transform var(--dur-peek) var(--ease-out);
+}
+.hud-popup.open { opacity: 1; transform: translateY(0) scale(1); pointer-events: auto; }
+
+/* 6. Action Toasts (bottom-right stack) */
+.toast-stack {
+  position: absolute;
+  right: 18px;
+  bottom: 18px;
+  width: 382px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 55;
+  pointer-events: none;
+}
+.toast-item {
+  background: var(--popover);
+  border-radius: var(--r-panel);
+  box-shadow: var(--shadow-popover);
+  padding: 12px 14px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: auto;
+  position: relative;
+  overflow: hidden;
+  animation: toastIn var(--dur-popover) var(--ease-out);
+}
+@keyframes toastIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.toast-progress {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--fg);
+  opacity: 0.22;
+  transition: width 100ms linear;
+}
+.toast-item.paused .toast-progress { opacity: 0.45; }
+
+/* 7. Floating Mini Monitor */
+.mini-monitor {
+  position: absolute;
+  top: 52px;
+  right: 18px;
+  width: 408px;
+  background: var(--popover);
+  border-radius: var(--r-glass);
+  box-shadow: var(--shadow-sheet);
+  z-index: 55;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  opacity: 0;
+  transform: translateY(-6px) scale(0.985);
+  pointer-events: none;
+  transition: opacity var(--dur-peek) var(--ease-out), transform var(--dur-peek) var(--ease-out), width var(--dur-sheet) var(--ease-out);
+}
+.mini-monitor.open { opacity: 1; transform: translateY(0) scale(1); pointer-events: auto; }
+.mini-monitor.expanded { width: 560px; }
+
+/* 8. Global Dispatch (Spotlight-like PopUp window) */
+.spotlight-popup {
+  position: absolute;
+  top: 146px;
+  left: 50%;
+  width: 632px;
+  background: var(--popover);
+  border-radius: var(--r-glass);
+  box-shadow: var(--shadow-sheet);
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  opacity: 0;
+  transform: translate(-50%, -8px) scale(0.985);
+  pointer-events: none;
+  transition: opacity var(--dur-popover) var(--ease-out), transform var(--dur-popover) var(--ease-out);
+}
+.spotlight-popup.open { opacity: 1; transform: translate(-50%, 0) scale(1); pointer-events: auto; }
+.spotlight-input {
+  width: 100%;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 14.5px;
+  font-weight: 500;
+}
+.spotlight-input::placeholder { color: var(--muted); font-weight: 400; }
+.spot-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--r-item);
+  cursor: pointer;
+}
+.spot-row:hover { background: var(--hover); }
+.spot-row.active { background: var(--selected); }
+
+/* 9. Rules Page Grid */
+.rules-grid {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 18px 22px 24px;
+  display: grid;
+  grid-template-columns: 1.05fr 0.95fr;
+  gap: 14px;
+  align-content: start;
+}
+.rule-box {
+  background: var(--panel);
+  border-radius: var(--r-panel);
+  padding: 15px 17px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  box-shadow: var(--shadow-segment);
+}
+.spec-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.spec-table th {
+  text-align: left;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.spec-table td {
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+.spec-table tr:last-child td { border-bottom: none; }
+
+/* Inline subtle feedback banner inside a frame */
+.frame-feedback {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%) translateY(8px);
+  background: var(--primary);
+  color: var(--primary-fg);
+  padding: 6px 14px;
+  border-radius: var(--r-pill);
+  font-size: 12px;
+  font-weight: 500;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms var(--ease-out), transform 140ms var(--ease-out);
+  z-index: 90;
+}
+.frame-feedback.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+/* Markdown preview inside Quick Look */
+.md-preview { padding: 20px 26px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+.md-preview h1 { font-size: 18px; font-weight: 600; letter-spacing: -0.02em; margin-bottom: 2px; }
+.md-preview h2 { font-size: 14px; font-weight: 600; margin-top: 6px; margin-bottom: 2px; }
+.md-preview p { font-size: 13px; line-height: 1.6; color: var(--fg); }
+.md-preview ul { padding-left: 18px; display: flex; flex-direction: column; gap: 5px; font-size: 13px; }
+.md-preview code { font-family: var(--font-mono); font-size: 11.5px; background: var(--card); padding: 1px 5px; border-radius: 4px; }
+</style>
+</head>
+<body>
+
+<!-- ==================== CANVAS NAVIGATION BAR ==================== -->
+<header class="canvas-nav">
+  <div class="canvas-brand">
+    <span>Detached 0.8.0</span>
+    <span class="tag">Stillness · Popup Screens</span>
+  </div>
+
+  <nav class="canvas-tabs" aria-label="Popup use cases">
+    <button class="canvas-tab active" data-screen="1"><span class="num">1</span> Mission peek</button>
+    <button class="canvas-tab" data-screen="2"><span class="num">2</span> Ask sheet</button>
+    <button class="canvas-tab" data-screen="3"><span class="num">3</span> Quick Look</button>
+    <button class="canvas-tab" data-screen="4"><span class="num">4</span> Event peek</button>
+    <button class="canvas-tab" data-screen="5"><span class="num">5</span> Needs-you HUD</button>
+    <button class="canvas-tab" data-screen="6"><span class="num">6</span> Action toasts</button>
+    <button class="canvas-tab" data-screen="7"><span class="num">7</span> Mini monitor</button>
+    <button class="canvas-tab" data-screen="8"><span class="num">8</span> Global dispatch</button>
+    <button class="canvas-tab" data-screen="9"><span class="num">9</span> Rules</button>
+  </nav>
+
+  <div class="canvas-controls">
+    <button class="btn-ghost sm" id="toggle-all" title="Stack all 9 screens">All 9</button>
+    <div class="seg" role="group" aria-label="Theme mode">
+      <button class="seg-btn active" data-mode="system">System</button>
+      <button class="seg-btn" data-mode="light">Light</button>
+      <button class="seg-btn" data-mode="dark">Dark</button>
+    </div>
+  </div>
+</header>
+
+<main class="canvas-stage">
+
+<!-- ========================================================================
+     USE CASE 1: MISSION PEEK (in-window sheet)
+     ======================================================================== -->
+<section class="screen-page active" id="screen-1">
+  <div class="screen-caption">
+    <div class="cap-left">
+      <strong>1. Mission peek</strong>
+      <span>Click any mission card or press <span class="kbd">Space</span> → large centered sheet over Overview (<span class="kbd">↑</span><span class="kbd">↓</span> moves cards while open, <span class="kbd">↵</span> opens room) → closes by <span class="kbd">Esc</span>, <span class="kbd">Space</span>, click outside, or ×</span>
+    </div>
+    <div class="cap-right">
+      <span class="kind-badge">in-window sheet</span>
+      <button class="btn-primary sm" id="s1-trigger-btn">Open Mission peek <span class="kbd">Space</span></button>
+    </div>
+  </div>
+
+  <div class="app-window" id="s1-window">
+    <div class="titlebar">
+      <div class="traffic-lights"><span class="tl"></span><span class="tl"></span><span class="tl"></span></div>
+      <div class="tb-group">
+        <span class="ws-pill">Detached ▾</span>
+        <span class="host-chip"><span class="dot ready"></span>home-linux · iroh</span>
+      </div>
+      <div class="tb-spacer"></div>
+      <div class="tb-group">
+        <button class="btn-ghost sm"><span class="dot wait"></span>Needs you · 4 <span class="kbd">⌘J</span></button>
+        <button class="btn-ghost sm">Fetch all</button>
+        <button class="btn-primary sm">New mission <span class="kbd">⌘N</span></button>
+      </div>
+    </div>
+
+    <div class="shell-body">
+      <aside class="left-rail">
+        <div class="rail-group">
+          <div class="rail-item active">
+            <svg class="icon" viewBox="0 0 16 16"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>
+            <span class="label">Overview</span><span class="count wait">4</span>
+          </div>
+          <div class="rail-item">
+            <svg class="icon" viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></svg>
+            <span class="label">Review</span><span class="count ready">2</span>
+          </div>
+          <div class="rail-item">
+            <svg class="icon" viewBox="0 0 16 16"><path d="M2.5 3.5h11v7.5H6l-3.5 2.5V3.5z"/></svg>
+            <span class="label">Chats</span><span class="count">5</span>
+          </div>
+        </div>
+        <div class="rail-group">
+          <div class="rail-heading"><span>Sessions</span><span class="mono">+</span></div>
+          <div class="session-rail-item"><div class="session-rail-top"><span class="dot ready"></span><span class="truncate">080/foundation</span></div><div class="session-rail-sub"><span>F10 · 2 repos</span><span>ready</span></div></div>
+          <div class="session-rail-item"><div class="session-rail-top"><span class="dot ready"></span><span class="truncate">080/missions-m7</span></div><div class="session-rail-sub"><span>M7 · 1 repo</span><span>ready</span></div></div>
+          <div class="session-rail-item"><div class="session-rail-top"><span class="dot wait"></span><span class="truncate">080/missions</span></div><div class="session-rail-sub"><span>M5 · 2 repos</span><span>1 ask</span></div></div>
+          <div class="session-rail-item"><div class="session-rail-top"><span class="dot pulse"></span><span class="truncate">080/loop</span></div><div class="session-rail-sub"><span>F1–F7 · 5/7</span><span>running</span></div></div>
+          <div class="session-rail-item"><div class="session-rail-top"><span class="dot fail"></span><span class="truncate">080/remote</span></div><div class="session-rail-sub"><span>R1 · iroh</span><span>CI fail</span></div></div>
+        </div>
+        <div class="quota-strip">
+          <div class="quota-row"><div class="quota-meta"><span>Claude · 5-hour</span><strong>64% left</strong></div><div class="meter-track"><div class="meter-fill" style="width:64%;"></div></div></div>
+          <div class="quota-row"><div class="quota-meta"><span>Claude · Week</span><strong class="low">9% left</strong></div><div class="meter-track"><div class="meter-fill low" style="width:9%;"></div></div></div>
+          <div class="quota-row"><div class="quota-meta"><span>Codex · 5-hour</span><strong>82% left</strong></div><div class="meter-track"><div class="meter-fill" style="width:82%;"></div></div></div>
+        </div>
+      </aside>
+
+      <section class="center-panel">
+        <div class="center-scroll">
+          <div class="page-head">
+            <div>
+              <div class="page-title">Overview</div>
+              <div class="page-sub">Click any mission card (or press Space on the focused card) to peek without leaving Overview</div>
+            </div>
+            <span class="muted mono" style="font-size:11px;">Space peek · ↑↓ navigate · ↵ room</span>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <span class="section-label" style="display:inline-flex;align-items:center;gap:6px;"><span class="dot wait"></span>Needs you · 2</span>
+            <div class="needs-list">
+              <div class="needs-card">
+                <div class="needs-body">
+                  <div class="needs-head"><span>Claude asks to run Bash</span><span class="needs-meta">080/missions · worker-m5 · detached</span></div>
+                  <div class="needs-cmd">git worktree add ../wt/m5-worker -b 080/m5-worker origin/main</div>
+                </div>
+                <div class="needs-actions">
+                  <button class="btn-ghost sm">Deny</button>
+                  <button class="btn-primary sm">Allow once</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <span class="section-label" style="display:inline-flex;align-items:center;gap:6px;"><span class="dot ready"></span>Ready to accept · 2</span>
+            <div class="mission-grid">
+              <div class="mission-card focused-trigger" data-mission="0" tabindex="0">
+                <div class="mc-line1">
+                  <span class="dot ready"></span>
+                  <span class="truncate" style="flex:1;">F10 Waiting index &amp; F3 stable ask ids</span>
+                  <span class="signal-pill ready">Peek · Space</span>
+                </div>
+                <div class="mc-line2"><span>080/foundation</span><span>·</span><span>2 repos</span><span>·</span><span>+418 −92</span><span>·</span><span>Gate ✓ · Council 0</span></div>
+                <div class="mc-line3"><span>4 commits ahead of main</span><span class="mono">Opus 4.5 · 4m 12s · 1.8%</span></div>
+              </div>
+
+              <div class="mission-card" data-mission="1" tabindex="0">
+                <div class="mc-line1">
+                  <span class="dot ready"></span>
+                  <span class="truncate" style="flex:1;">M7 Diff Notes batch to chat</span>
+                  <span class="signal-pill ready">Review →</span>
+                </div>
+                <div class="mc-line2"><span>080/missions-m7</span><span>·</span><span>1 repo</span><span>·</span><span>+264 −31</span><span>·</span><span>Gate ✓</span></div>
+                <div class="mc-line3"><span>2 commits ahead of main · 5 files</span><span class="mono">Sonnet 4.5 · 2m 40s · 0.6%</span></div>
+              </div>
+            </div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <span class="section-label">Working · 2</span>
+            <div class="mission-grid">
+              <div class="mission-card" data-mission="2" tabindex="0">
+                <div class="mc-line1">
+                  <span class="dot pulse"></span>
+                  <span class="truncate" style="flex:1;">M5 Work tool &amp; conductor inbox</span>
+                  <span class="signal-pill wait">1 ask</span>
+                </div>
+                <div class="mc-line2"><span>080/missions</span><span>·</span><span>detached, adapters</span><span>·</span><span>worker-m5 live</span></div>
+                <div class="mc-line3"><span>6 files touched · 2 inbox messages</span><span class="mono">Opus 4.5 · 2m 18s</span></div>
+              </div>
+
+              <div class="mission-card" data-mission="3" tabindex="0">
+                <div class="mc-line1">
+                  <span class="dot pulse"></span>
+                  <span class="truncate" style="flex:1;">Plan loop: Foundation F1–F7</span>
+                  <span class="signal-pill neutral">Step 5/7</span>
+                </div>
+                <div class="mc-line2"><span>080/loop</span><span>·</span><span>detached</span><span>·</span><span>F5 gate running</span></div>
+                <div class="mc-line3"><span>Stage 080/foundation-stage · 4 commits</span><span class="mono">Opus 4.5 · 11m · 2.6%</span></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="dispatch-float">
+          <svg class="icon" style="color:var(--muted);" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+          <span class="muted" style="flex:1;font-size:13px;">Jump to session, file, !123, or type a new mission…</span>
+          <span class="kbd">⌘K</span>
+        </div>
+      </section>
+
+      <aside class="right-rail">
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <span class="section-label">Working now · 3</span>
+          <div class="rail-card-list">
+            <div class="activity-row"><div class="activity-top"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="dot pulse"></span>worker-m5</span><span class="mono muted" style="font-size:11px;">1m 42s</span></div><div class="activity-detail"><span class="mono truncate">crates/core/src/host.rs</span><span>Opus 4.5</span></div></div>
+            <div class="activity-row"><div class="activity-top"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="dot pulse"></span>loop-step-5 (F5)</span><span class="mono muted" style="font-size:11px;">0m 48s</span></div><div class="activity-detail"><span class="mono truncate">cargo test -p detached-core</span><span>Opus 4.5</span></div></div>
+            <div class="activity-row"><div class="activity-top"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="dot pulse"></span>council-verifier</span><span class="mono muted" style="font-size:11px;">0m 51s</span></div><div class="activity-detail"><span class="mono truncate">R1 reconnect race</span><span>Codex</span></div></div>
+          </div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <span class="section-label">Events</span>
+          <div class="event-row"><span class="event-time">2m</span><span class="dot neutral" style="margin-top:5px;"></span><div><strong>080/missions</strong> — worker-m5 report persisted</div></div>
+          <div class="event-row"><span class="event-time">9m</span><span class="dot fail" style="margin-top:5px;"></span><div><strong>CI failed</strong> — #4812 on 080/remote (win-x64)</div></div>
+          <div class="event-row"><span class="event-time">14m</span><span class="dot wait" style="margin-top:5px;"></span><div><strong>Stale doc</strong> — docs/KEYMAP.md behind keymap.rs</div></div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- SCRIM + MISSION PEEK SHEET -->
+    <div class="layer-scrim" id="s1-scrim"></div>
+    <aside class="mission-sheet" id="s1-sheet" role="dialog" aria-label="Mission peek">
+      <div class="sheet-head">
+        <div style="min-width:0;display:flex;flex-direction:column;gap:4px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span class="dot ready" id="s1-dot"></span>
+            <span style="font-size:16px;font-weight:600;letter-spacing:-0.015em;" id="s1-title">F10 Waiting index &amp; F3 stable ask ids</span>
+            <span class="signal-pill ready" id="s1-pill">Ready to accept</span>
+          </div>
+          <div class="mono muted" style="font-size:11.5px;" id="s1-meta">080/foundation · 2 repos · Opus 4.5 · 4m 12s · 1.8% week limit</div>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+          <span class="mono muted" style="font-size:11px;" id="s1-pos">1 / 4</span>
+          <button class="btn-ghost sm" id="s1-prev" title="Previous mission (↑)">↑</button>
+          <button class="btn-ghost sm" id="s1-next" title="Next mission (↓)">↓</button>
+          <span class="kind-badge" style="height:20px;font-size:10px;">in-window sheet</span>
+          <button class="btn-close" id="s1-close" title="Close (Esc / Space)">×</button>
+        </div>
+      </div>
+
+      <div class="sheet-body" id="s1-body"></div>
+
+      <div class="sheet-foot">
+        <div style="display:flex;align-items:center;gap:10px;font-size:11.5px;" class="muted">
+          <span><span class="kbd">↑</span><span class="kbd">↓</span> switch mission</span>
+          <span><span class="kbd">Space</span> toggle peek</span>
+          <span><span class="kbd">Esc</span> close</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button class="btn-ghost sm" id="s1-open-room">Open room <span class="kbd">↵</span></button>
+          <button class="btn-outline sm" id="s1-rework">Rework <span class="kbd">C</span></button>
+          <button class="btn-primary sm" id="s1-accept">Accept &amp; merge <span class="kbd">A</span></button>
+        </div>
+      </div>
+    </aside>
+    <div class="frame-feedback" id="s1-feedback"></div>
+  </div>
+</section>
+
+<!-- ========================================================================
+     USE CASE 2: ASK SHEET (in-window sheet)
+     ======================================================================== -->
+<section class="screen-page" id="screen-2">
+  <div class="screen-caption">
+    <div class="cap-left">
+      <strong>2. Ask sheet</strong>
+      <span>Click any "Needs you" item (or <span class="kbd">⌘J</span> / <span class="kbd">J</span>) → centered full F4 ask card → <span class="kbd">A</span> allow once, <span class="kbd">W</span> always, <span class="kbd">D</span> deny slides next ask in; <span class="kbd">Esc</span>, <span class="kbd">⌘J</span>, click outside, or × closes</span>
+    </div>
+    <div class="cap-right">
+      <span class="kind-badge">in-window sheet</span>
+      <button class="btn-ghost sm" id="s2-reset-btn" style="display:none;">Reset 4 asks</button>
+      <button class="btn-primary sm" id="s2-trigger-btn">Open Ask sheet <span class="kbd">⌘J</span></button>
+    </div>
+  </div>
+
+  <div class="app-window" id="s2-window">
+    <div class="titlebar">
+      <div class="traffic-lights"><span class="tl"></span><span class="tl"></span><span class="tl"></span></div>
+      <div class="tb-group">
+        <span class="ws-pill">Detached ▾</span>
+        <span class="host-chip"><span class="dot ready"></span>home-linux · iroh</span>
+      </div>
+      <div class="tb-spacer"></div>
+      <div class="tb-group">
+        <button class="btn-ghost sm" id="s2-top-needs"><span class="dot wait"></span>Needs you · <span id="s2-count-top">4</span> <span class="kbd">⌘J</span></button>
+        <button class="btn-primary sm">New mission <span class="kbd">⌘N</span></button>
+      </div>
+    </div>
+
+    <div class="shell-body">
+      <aside class="left-rail">
+        <div class="rail-group">
+          <div class="rail-item active">
+            <svg class="icon" viewBox="0 0 16 16"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>
+            <span class="label">Overview</span><span class="count wait" id="s2-count-rail">4</span>
+          </div>
+          <div class="rail-item"><svg class="icon" viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></svg><span class="label">Review</span><span class="count ready">2</span></div>
+          <div class="rail-item"><svg class="icon" viewBox="0 0 16 16"><path d="M2.5 3.5h11v7.5H6l-3.5 2.5V3.5z"/></svg><span class="label">Chats</span><span class="count">5</span></div>
+        </div>
+        <div class="rail-group">
+          <div class="rail-heading"><span>Sessions</span></div>
+          <div class="session-rail-item"><div class="session-rail-top"><span class="dot wait"></span><span class="truncate">080/missions</span></div><div class="session-rail-sub"><span>M5 · 2 repos</span><span>1 ask</span></div></div>
+          <div class="session-rail-item"><div class="session-rail-top"><span class="dot wait"></span><span class="truncate">080/loop</span></div><div class="session-rail-sub"><span>F5 · gate</span><span>1 ask</span></div></div>
+          <div class="session-rail-item"><div class="session-rail-top"><span class="dot wait"></span><span class="truncate">080/remote</span></div><div class="session-rail-sub"><span>R1 · iroh</span><span>question</span></div></div>
+          <div class="session-rail-item"><div class="session-rail-top"><span class="dot ready"></span><span class="truncate">080/foundation</span></div><div class="session-rail-sub"><span>F10 · fix</span><span>ready</span></div></div>
+        </div>
+        <div class="quota-strip">
+          <div class="quota-row"><div class="quota-meta"><span>Claude · 5-hour</span><strong>64% left</strong></div><div class="meter-track"><div class="meter-fill" style="width:64%;"></div></div></div>
+          <div class="quota-row"><div class="quota-meta"><span>Claude · Week</span><strong class="low">9% left</strong></div><div class="meter-track"><div class="meter-fill low" style="width:9%;"></div></div></div>
+        </div>
+      </aside>
+
+      <section class="center-panel">
+        <div class="center-scroll">
+          <div class="page-head">
+            <div>
+              <div class="page-title">Overview</div>
+              <div class="page-sub">Click any item in Needs you to inspect the whole command, checkout &amp; Always scope in a centered sheet</div>
+            </div>
+            <button class="btn-ghost sm" id="s2-jump-btn">Review asks <span class="kbd">⌘J</span></button>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <span class="section-label" style="display:inline-flex;align-items:center;gap:6px;"><span class="dot wait"></span>Needs you · <span id="s2-count-head">4</span></span>
+            <div class="needs-list" id="s2-needs-list"></div>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:8px;opacity:0.78;">
+            <span class="section-label" style="display:inline-flex;align-items:center;gap:6px;"><span class="dot ready"></span>Ready to accept · 2</span>
+            <div class="mission-grid">
+              <div class="mission-card"><div class="mc-line1"><span class="dot ready"></span><span>F10 Waiting index &amp; F3 stable ask ids</span></div><div class="mc-line2"><span>080/foundation · 2 repos · +418 −92 · Gate ✓</span></div></div>
+              <div class="mission-card"><div class="mc-line1"><span class="dot ready"></span><span>M7 Diff Notes batch to chat</span></div><div class="mc-line2"><span>080/missions-m7 · 1 repo · +264 −31 · Gate ✓</span></div></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <aside class="right-rail">
+        <span class="section-label">Working now · 3</span>
+        <div class="rail-card-list">
+          <div class="activity-row"><div class="activity-top"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="dot wait"></span>worker-m5</span><span class="signal-pill wait">waiting</span></div><div class="activity-detail"><span class="mono truncate">Bash ask #f3-918a</span><span>080/missions</span></div></div>
+          <div class="activity-row"><div class="activity-top"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="dot wait"></span>loop-step-5 (F5)</span><span class="signal-pill wait">waiting</span></div><div class="activity-detail"><span class="mono truncate">Bash ask #f3-921c</span><span>080/loop</span></div></div>
+          <div class="activity-row"><div class="activity-top"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="dot wait"></span>conductor</span><span class="signal-pill wait">question</span></div><div class="activity-detail"><span class="mono truncate">Relay timeout choice</span><span>080/remote</span></div></div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- SCRIM + CENTERED ASK SHEET -->
+    <div class="layer-scrim" id="s2-scrim"></div>
+    <div class="ask-sheet-wrap">
+      <div class="ask-sheet" id="s2-sheet" role="dialog" aria-label="Full Ask Sheet">
+        <div class="sheet-head">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span class="dot wait"></span>
+            <span style="font-size:14px;font-weight:600;" id="s2-sheet-kicker">Needs you · 1 of 4</span>
+            <span class="mono muted" style="font-size:11px;" id="s2-sheet-id">ask #f3-918a</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <span class="kind-badge" style="height:20px;font-size:10px;">in-window sheet</span>
+            <button class="btn-close" id="s2-close" title="Close (Esc / ⌘J)">×</button>
+          </div>
+        </div>
+        <div class="sheet-body" id="s2-sheet-body" style="padding:18px 20px;"></div>
+        <div class="sheet-foot" id="s2-sheet-foot"></div>
+      </div>
+    </div>
+    <div class="frame-feedback" id="s2-feedback"></div>
+  </div>
+</section>
+
+<!-- ========================================================================
+     USE CASE 3: QUICK LOOK FOR FILES (in-window peek — NO scrim)
+     ======================================================================== -->
+<section class="screen-page" id="screen-3">
+  <div class="screen-caption">
+    <div class="cap-left">
+      <strong>3. Quick Look for files</strong>
+      <span>Select a file in tree, commit, or diff row + press <span class="kbd">Space</span> (or click Peek) → code, rendered Markdown, or image preview → <span class="kbd">←</span><span class="kbd">→</span> siblings; <span class="kbd">Space</span>, <span class="kbd">Esc</span>, click outside, or × closes</span>
+    </div>
+    <div class="cap-right">
+      <span class="kind-badge">in-window peek</span>
+      <button class="btn-primary sm" id="s3-trigger-btn">Quick Look selected <span class="kbd">Space</span></button>
+    </div>
+  </div>
+
+  <div class="app-window" id="s3-window">
+    <div class="titlebar">
+      <div class="traffic-lights"><span class="tl"></span><span class="tl"></span><span class="tl"></span></div>
+      <div class="tb-group">
+        <span class="ws-pill">Detached ▾</span><span class="muted">/</span>
+        <span style="font-size:12.5px;font-weight:600;">080/missions</span>
+        <span class="mono muted" style="font-size:11.5px;">2 repos · base 9f3c2a1</span>
+      </div>
+      <div class="tb-spacer"></div>
+      <div class="tb-group">
+        <button class="btn-ghost sm active">Files <span class="kbd">⌘1</span></button>
+        <button class="btn-ghost sm">Chat only</button>
+        <button class="btn-ghost sm"><span class="dot wait"></span>1 ask <span class="kbd">⌘J</span></button>
+      </div>
+    </div>
+
+    <div class="shell-body">
+      <aside class="slim-rail">
+        <div class="slim-icon"><svg class="icon" viewBox="0 0 16 16"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg></div>
+        <div class="slim-icon"><svg class="icon" viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></svg><span class="pip" style="background:var(--ready-dot);"></span></div>
+        <div class="slim-icon active"><svg class="icon" viewBox="0 0 16 16"><path d="M5 3v10M11 5v6M5 6h6"/></svg><span class="pip" style="background:var(--wait-dot);"></span></div>
+      </aside>
+
+      <aside class="file-tree-pane">
+        <div class="tree-header"><span>Session files</span><span class="kbd">Space</span></div>
+        <div class="tree-list" id="s3-tree">
+          <div class="tree-row repo"><span class="muted">▾</span><span>detached</span><span class="mono muted" style="margin-left:auto;font-size:10.5px;">4 files</span></div>
+          <div class="tree-row tree-indent-1" style="cursor:default;"><span class="muted">▾</span><span>crates/core/src</span></div>
+          <div class="tree-row tree-indent-2 selected focused-trigger" data-ql="0"><span class="status-letter M">M</span><span class="mono truncate">host.rs</span><span class="peek-btn">Space</span></div>
+          <div class="tree-row tree-indent-2" data-ql="1"><span class="status-letter A">A</span><span class="mono truncate">work.rs</span><span class="peek-btn">Space</span></div>
+          <div class="tree-row tree-indent-1" style="cursor:default;"><span class="muted">▾</span><span>docs/decisions</span></div>
+          <div class="tree-row tree-indent-2" data-ql="2"><span class="status-letter M">M</span><span class="mono truncate">2026-11-27-missions.md</span><span class="peek-btn">Space</span></div>
+          <div class="tree-row tree-indent-1" style="cursor:default;"><span class="muted">▾</span><span>crates/app/tests/snapshots</span></div>
+          <div class="tree-row tree-indent-2" data-ql="3"><span class="status-letter A">A</span><span class="mono truncate">overview_tonal.png</span><span class="peek-btn">Space</span></div>
+        </div>
+      </aside>
+
+      <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:8px;">
+        <div class="tabbar" style="border-radius:var(--r-panel);border:1px solid var(--panel-edge);">
+          <div class="doc-tab active">Session room</div>
+          <div class="doc-tab mono">host.rs</div>
+          <div class="doc-tab mono">work.rs</div>
+          <div class="tb-spacer"></div>
+          <span class="muted mono" style="font-size:11px;">Select any file, commit or diff row → press Space</span>
+        </div>
+
+        <div class="room-split">
+          <div class="room-left">
+            <div class="pane-band"><span style="font-weight:600;font-size:12.5px;">Turns &amp; Commits</span><span class="mono muted" style="font-size:11px;">080/missions</span></div>
+            <div style="padding:12px;display:flex;flex-direction:column;gap:12px;overflow-y:auto;">
+              <div class="tonal-box">
+                <div style="display:flex;justify-content:space-between;font-size:12px;"><strong>Turn #6 · worker-m5</strong><span class="mono muted">2m ago</span></div>
+                <div class="muted" style="font-size:12px;">Persisted group inbox under <span class="mono">.git/detached/groups</span> and added <span class="mono">work.rs</span> brief schema.</div>
+                <div class="tonal-inset" style="display:flex;justify-content:space-between;font-size:11.5px;">
+                  <span class="mono">Snapshot #6 · +148 −22</span>
+                  <button class="btn-ghost sm" data-ql-open="0" style="height:20px;">Peek host.rs</button>
+                </div>
+              </div>
+
+              <div style="display:flex;flex-direction:column;gap:4px;">
+                <span class="section-label">Commits (click to Quick Look)</span>
+                <div class="activity-row" style="cursor:pointer;" data-ql-open="0">
+                  <div class="activity-top"><span class="mono">a4f91c2</span><span class="mono muted">detached</span></div>
+                  <div class="muted" style="font-size:11.5px;">core: persist group inboxes in host.rs</div>
+                </div>
+                <div class="activity-row" style="cursor:pointer;" data-ql-open="1">
+                  <div class="activity-top"><span class="mono">8c20e41</span><span class="mono muted">detached</span></div>
+                  <div class="muted" style="font-size:11.5px;">core: add WorkBrief &amp; Report in work.rs</div>
+                </div>
+                <div class="activity-row" style="cursor:pointer;" data-ql-open="2">
+                  <div class="activity-top"><span class="mono">3d71b09</span><span class="mono muted">docs</span></div>
+                  <div class="muted" style="font-size:11.5px;">docs: record missions decision &amp; Mermaid flow</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="room-right">
+            <div class="pane-band">
+              <div class="seg"><button class="seg-btn active">Changes</button><button class="seg-btn">Preview</button><button class="seg-btn">Council &amp; CI</button></div>
+              <span class="mono muted" style="font-size:11px;">Click diff header to Quick Look</span>
+            </div>
+            <div style="flex:1;overflow-y:auto;" class="diff-code">
+              <div class="diff-file-head" style="border-top:none;" data-ql-open="0">
+                <span style="display:inline-flex;align-items:center;gap:7px;"><span class="status-letter M">M</span><strong>detached / crates/core/src/host.rs</strong></span>
+                <span class="muted"><span style="color:var(--diff-add);">+42</span> <span style="color:var(--diff-del);">−11</span> · Space to peek</span>
+              </div>
+              <div class="diff-line"><span class="ln">138</span><span class="ln">138</span><span class="sig"> </span><span>    <span class="kw">pub fn</span> <span class="fn">deliver_report</span>(&amp;<span class="kw">self</span>, group: &amp;<span class="ty">GroupId</span>, msg: <span class="ty">Report</span>) -&gt; <span class="ty">Result</span>&lt;()&gt; {</span></div>
+              <div class="diff-line del"><span class="ln">139</span><span class="ln"></span><span class="sig">-</span><span>        <span class="kw">self</span>.inboxes.<span class="fn">push_mem</span>(group, msg);</span></div>
+              <div class="diff-line add"><span class="ln"></span><span class="ln">139</span><span class="sig">+</span><span>        <span class="kw">let</span> path = <span class="kw">self</span>.store.<span class="fn">group_inbox</span>(group)?;</span></div>
+              <div class="diff-line add"><span class="ln"></span><span class="ln">140</span><span class="sig">+</span><span>        <span class="fn">append_atomic</span>(&amp;path, &amp;msg)?;</span></div>
+              <div class="diff-line add"><span class="ln"></span><span class="ln">141</span><span class="sig">+</span><span>        <span class="kw">self</span>.<span class="fn">wake_conductor</span>(group, <span class="ty">WakeReason</span>::Report)</span></div>
+
+              <div class="diff-file-head" data-ql-open="1">
+                <span style="display:inline-flex;align-items:center;gap:7px;"><span class="status-letter A">A</span><strong>detached / crates/core/src/work.rs</strong></span>
+                <span class="muted"><span style="color:var(--diff-add);">+112</span> · Space to peek</span>
+              </div>
+              <div class="diff-line add"><span class="ln"></span><span class="ln">1</span><span class="sig">+</span><span><span class="cmt">//! Worker briefs and persisted reports for session conductors (M5).</span></span></div>
+              <div class="diff-line add"><span class="ln"></span><span class="ln">2</span><span class="sig">+</span><span><span class="kw">pub struct</span> <span class="ty">WorkBrief</span> { <span class="kw">pub</span> repo: <span class="ty">RepoId</span>, <span class="kw">pub</span> title: <span class="ty">String</span>, <span class="kw">pub</span> check: <span class="ty">String</span> }</span></div>
+
+              <div class="diff-file-head" data-ql-open="2">
+                <span style="display:inline-flex;align-items:center;gap:7px;"><span class="status-letter M">M</span><strong>detached / docs/decisions/2026-11-27-missions.md</strong></span>
+                <span class="muted">Markdown · Space to render</span>
+              </div>
+
+              <div class="diff-file-head" data-ql-open="3">
+                <span style="display:inline-flex;align-items:center;gap:7px;"><span class="status-letter A">A</span><strong>detached / crates/app/tests/snapshots/overview_tonal.png</strong></span>
+                <span class="muted">Image · 1440×900 · Space to view</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- NO SCRIM for in-window peek; invisible click-catcher only -->
+    <div class="ql-backdrop-click" id="s3-backdrop"></div>
+    <div class="ql-peek" id="s3-peek" role="dialog" aria-label="Quick Look preview">
+      <div class="sheet-head" style="padding:11px 16px;">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <span class="status-letter M" id="s3-ql-status">M</span>
+          <span class="mono truncate" style="font-weight:600;font-size:12.5px;" id="s3-ql-path">detached / crates/core/src/host.rs</span>
+          <span class="mono muted" style="font-size:11px;" id="s3-ql-meta">Rust · 4.2 KB</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+          <span class="mono muted" style="font-size:11px;" id="s3-ql-idx">1 / 4</span>
+          <button class="btn-ghost sm" id="s3-prev" title="Previous sibling (←)">←</button>
+          <button class="btn-ghost sm" id="s3-next" title="Next sibling (→)">→</button>
+          <span class="kind-badge" style="height:20px;font-size:10px;">in-window peek</span>
+          <button class="btn-close" id="s3-close" title="Close (Space / Esc)">×</button>
+        </div>
+      </div>
+      <div id="s3-ql-body" style="flex:1;min-height:0;overflow-y:auto;background:var(--code-bg);"></div>
+      <div class="sheet-foot" style="padding:9px 16px;">
+        <div class="muted" style="font-size:11.5px;display:flex;gap:12px;">
+          <span><span class="kbd">←</span><span class="kbd">→</span> siblings</span>
+          <span><span class="kbd">Space</span> close</span>
+          <span>No scrim — context stays visible</span>
+        </div>
+        <button class="btn-primary sm" id="s3-open-tab">Open in tab <span class="kbd">↵</span></button>
+      </div>
+    </div>
+    <div class="frame-feedback" id="s3-feedback"></div>
+  </div>
+</section>
+
+<!-- ========================================================================
+     USE CASE 4: EVENT PEEK (popover anchored to right-rail row)
+     ======================================================================== -->
+<section class="screen-page" id="screen-4">
+  <div class="screen-caption">
+    <div class="cap-left">
+      <strong>4. Event peek</strong>
+      <span>Click an event in the right rail (CI failed, Council finding, Stale doc) → anchored popover with compressed failures or actions → closes by <span class="kbd">Esc</span>, click outside, ×, or clicking the row again</span>
+    </div>
+    <div class="cap-right">
+      <span class="kind-badge">popover</span>
+      <button class="btn-primary sm" id="s4-trigger-btn">Peek CI failed</button>
+    </div>
+  </div>
+
+  <div class="app-window" id="s4-window">
+    <div class="titlebar">
+      <div class="traffic-lights"><span class="tl"></span><span class="tl"></span><span class="tl"></span></div>
+      <div class="tb-group"><span class="ws-pill">Detached ▾</span><span class="host-chip"><span class="dot ready"></span>home-linux · iroh</span></div>
+      <div class="tb-spacer"></div>
+      <div class="tb-group"><button class="btn-ghost sm"><span class="dot wait"></span>Needs you · 4 <span class="kbd">⌘J</span></button></div>
+    </div>
+
+    <div class="shell-body">
+      <aside class="left-rail">
+        <div class="rail-group">
+          <div class="rail-item active"><svg class="icon" viewBox="0 0 16 16"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg><span class="label">Overview</span></div>
+          <div class="rail-item"><svg class="icon" viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></svg><span class="label">Review</span><span class="count ready">2</span></div>
+          <div class="rail-item"><svg class="icon" viewBox="0 0 16 16"><path d="M2.5 3.5h11v7.5H6l-3.5 2.5V3.5z"/></svg><span class="label">Chats</span><span class="count">5</span></div>
+        </div>
+        <div class="rail-group">
+          <div class="rail-heading"><span>Sessions</span></div>
+          <div class="session-rail-item"><div class="session-rail-top"><span class="dot ready"></span><span>080/foundation</span></div><div class="session-rail-sub"><span>F10 · 2 repos</span><span>ready</span></div></div>
+          <div class="session-rail-item"><div class="session-rail-top"><span class="dot wait"></span><span>080/missions</span></div><div class="session-rail-sub"><span>M5 · 2 repos</span><span>1 ask</span></div></div>
+          <div class="session-rail-item"><div class="session-rail-top"><span class="dot fail"></span><span>080/remote</span></div><div class="session-rail-sub"><span>R1 · iroh</span><span>CI fail</span></div></div>
+        </div>
+        <div class="quota-strip">
+          <div class="quota-row"><div class="quota-meta"><span>Claude · 5-hour</span><strong>64% left</strong></div><div class="meter-track"><div class="meter-fill" style="width:64%;"></div></div></div>
+          <div class="quota-row"><div class="quota-meta"><span>Claude · Week</span><strong class="low">9% left</strong></div><div class="meter-track"><div class="meter-fill low" style="width:9%;"></div></div></div>
+        </div>
+      </aside>
+
+      <section class="center-panel">
+        <div class="center-scroll">
+          <div class="page-head">
+            <div>
+              <div class="page-title">Overview</div>
+              <div class="page-sub">Click any of the three events in the right rail to anchor a popover — clicking another replaces it in place</div>
+            </div>
+          </div>
+          <div class="mission-grid">
+            <div class="mission-card"><div class="mc-line1"><span class="dot ready"></span><span>F10 Waiting index &amp; F3 stable ask ids</span></div><div class="mc-line2"><span>080/foundation · 2 repos · +418 −92</span></div><div class="mc-line3"><span>4 commits ahead</span><span class="mono">Opus 4.5 · 4m 12s</span></div></div>
+            <div class="mission-card"><div class="mc-line1"><span class="dot pulse"></span><span>M5 Work tool &amp; conductor inbox</span></div><div class="mc-line2"><span>080/missions · detached, adapters</span></div><div class="mc-line3"><span>6 files touched</span><span class="mono">Opus 4.5 · 2m 18s</span></div></div>
+            <div class="mission-card"><div class="mc-line1"><span class="dot pulse"></span><span>Plan loop: Foundation F1–F7</span></div><div class="mc-line2"><span>080/loop · Step 5/7 · F5 gate</span></div><div class="mc-line3"><span>Stage 080/foundation-stage</span><span class="mono">Opus 4.5 · 11m</span></div></div>
+            <div class="mission-card"><div class="mc-line1"><span class="dot fail"></span><span>R1 Remote iroh relay transport</span></div><div class="mc-line2"><span>080/remote · detached · CI #4812</span></div><div class="mc-line3"><span>win-x64 2 tests failed</span><span class="mono">Codex · 6m 05s</span></div></div>
+          </div>
+        </div>
+      </section>
+
+      <aside class="right-rail" id="s4-rail">
+        <div style="display:flex;flex-direction:column;gap:8px;">
+          <span class="section-label">Working now · 2</span>
+          <div class="rail-card-list">
+            <div class="activity-row"><div class="activity-top"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="dot pulse"></span>worker-m5</span><span class="mono muted" style="font-size:11px;">1m 42s</span></div><div class="activity-detail"><span class="mono truncate">crates/core/src/host.rs</span><span>Opus 4.5</span></div></div>
+            <div class="activity-row"><div class="activity-top"><span style="display:inline-flex;align-items:center;gap:6px;"><span class="dot pulse"></span>loop-step-5 (F5)</span><span class="mono muted" style="font-size:11px;">0m 48s</span></div><div class="activity-detail"><span class="mono truncate">cargo test -p detached-core</span><span>Opus 4.5</span></div></div>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;">
+            <span class="section-label">Events · click to peek</span>
+            <span class="mono muted" style="font-size:10.5px;">popover</span>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:4px;">
+            <div class="event-row" data-event="ci" style="background:var(--card);">
+              <span class="event-time">4m</span>
+              <span class="dot fail" style="margin-top:6px;"></span>
+              <div><strong>CI failed</strong> — Pipeline <span class="mono">#4812</span> on <span class="mono">080/remote</span> (<span class="mono">win-x64</span>)</div>
+            </div>
+            <div class="event-row" data-event="council" style="background:var(--card);">
+              <span class="event-time">8m</span>
+              <span class="dot wait" style="margin-top:6px;"></span>
+              <div><strong>Council finding #1</strong> — <span class="mono">store.rs:84</span> path check on <span class="mono">080/missions</span></div>
+            </div>
+            <div class="event-row" data-event="stale" style="background:var(--card);">
+              <span class="event-time">14m</span>
+              <span class="dot wait" style="margin-top:6px;"></span>
+              <div><strong>Stale doc</strong> — <span class="mono">docs/KEYMAP.md</span> behind <span class="mono">keymap.rs</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <span class="section-label">Processes · 2</span>
+          <div class="proc-row"><span class="dot ready"></span><div style="flex:1;"><strong>pg-dev</strong> <span class="mono muted">:5432</span></div><span class="mono muted" style="font-size:11px;">42 MB</span></div>
+          <div class="proc-row"><span class="dot ready"></span><div style="flex:1;"><strong>redis-dev</strong> <span class="mono muted">:6379</span></div><span class="mono muted" style="font-size:11px;">11 MB</span></div>
+        </div>
+      </aside>
+    </div>
+
+    <!-- ANCHORED EVENT POPOVER (no scrim) -->
+    <div class="ql-backdrop-click" id="s4-backdrop"></div>
+    <div class="event-popover" id="s4-popover" role="dialog" aria-label="Event peek">
+      <div class="sheet-head" style="padding:12px 14px;">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <span class="dot fail" id="s4-dot"></span>
+          <strong class="truncate" style="font-size:13px;" id="s4-title">CI failed · #4812</strong>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <span class="kind-badge" style="height:20px;font-size:10px;">popover</span>
+          <button class="btn-close" id="s4-close" title="Close (Esc)">×</button>
+        </div>
+      </div>
+      <div id="s4-body" style="padding:12px 14px;display:flex;flex-direction:column;gap:10px;"></div>
+      <div class="sheet-foot" id="s4-foot" style="padding:10px 14px;"></div>
+    </div>
+    <div class="frame-feedback" id="s4-feedback"></div>
+  </div>
+</section>
+
+<!-- ========================================================================
+     USE CASE 5: NEEDS-YOU HUD (PopUp window above all apps — non-activating)
+     ======================================================================== -->
+<section class="screen-page" id="screen-5">
+  <div class="screen-caption">
+    <div class="cap-left">
+      <strong>5. Needs-you HUD</strong>
+      <span>Waiting asks appear over another app (click Detached Dock icon or <span class="kbd">H</span>) → compact non-activating <span class="mono">WindowKind::PopUp</span> (editor keeps focus) → auto-hides when empty, or <span class="kbd">Esc</span>, click outside, ×, <span class="kbd">H</span></span>
+    </div>
+    <div class="cap-right">
+      <span class="kind-badge">PopUp window (above all apps)</span>
+      <button class="btn-ghost sm" id="s5-restore-btn" style="display:none;">Restore 3 asks</button>
+      <button class="btn-primary sm" id="s5-trigger-btn">Toggle Needs-you HUD <span class="kbd">H</span></button>
+    </div>
+  </div>
+
+  <div class="desktop-window" id="s5-window">
+    <!-- macOS menu bar stays on Zed (proving HUD does not steal focus!) -->
+    <div class="mac-menubar">
+      <div class="mac-menu-left">
+        <strong style="font-size:13px;"></strong>
+        <strong>Zed</strong>
+        <span class="muted">File</span><span class="muted">Edit</span><span class="muted">Selection</span><span class="muted">View</span><span class="muted">Go</span>
+        <span class="signal-pill neutral" style="margin-left:8px;">Active app: Zed (cursor stays focused)</span>
+      </div>
+      <div class="mac-menu-right mono" style="font-size:11px;">
+        <span class="muted">No menu-bar tray in GPUI</span>
+        <span>Fri 15:34</span>
+      </div>
+    </div>
+
+    <!-- Fake focused editor window underneath -->
+    <div class="fake-editor" id="s5-editor">
+      <div class="fake-editor-bar">
+        <div class="traffic-lights"><span class="tl" style="background:#ef6a63;"></span><span class="tl" style="background:#f4be4f;"></span><span class="tl" style="background:#61c554;"></span></div>
+        <span class="mono" style="font-weight:600;">detached</span>
+        <span class="muted">/</span>
+        <span class="mono muted">crates/app/src/shell.rs</span>
+        <div class="tb-spacer"></div>
+        <span class="signal-pill ready">Editor focused</span>
+      </div>
+      <div style="flex:1;padding:14px 0;overflow:hidden;">
+        <div class="code-line"><span class="ln">84</span><span><span class="kw">impl</span> <span class="ty">Shell</span> {</span></div>
+        <div class="code-line"><span class="ln">85</span><span>    <span class="kw">pub fn</span> <span class="fn">open_overlay</span>(&amp;<span class="kw">mut self</span>, layer: <span class="ty">OverlayLayer</span>, cx: &amp;<span class="kw">mut</span> <span class="ty">Context</span>&lt;<span class="kw">Self</span>&gt;) {</span></div>
+        <div class="code-line"><span class="ln">86</span><span>        <span class="cmt">// One layer at a time: push previous to back stack, replace active</span></span></div>
+        <div class="code-line"><span class="ln">87</span><span>        <span class="kw">if let</span> <span class="ty">Some</span>(prev) = <span class="kw">self</span>.active_overlay.<span class="fn">replace</span>(layer) {</span></div>
+        <div class="code-line"><span class="ln">88</span><span>            <span class="kw">self</span>.overlay_back = <span class="ty">Some</span>(prev);</span></div>
+        <div class="code-line"><span class="ln">89</span><span>        }</span></div>
+        <div class="code-line"><span class="ln">90</span><span>        cx.<span class="fn">notify</span>();</span></div>
+        <div class="code-line"><span class="ln">91</span><span>    }</span></div>
+        <div class="code-line"><span class="ln">92</span><span></span></div>
+        <div class="code-line"><span class="ln">93</span><span>    <span class="kw">pub fn</span> <span class="fn">close_overlay</span>(&amp;<span class="kw">mut self</span>, window: &amp;<span class="kw">mut</span> <span class="ty">Window</span>, cx: &amp;<span class="kw">mut</span> <span class="ty">Context</span>&lt;<span class="kw">Self</span>&gt;) {</span></div>
+        <div class="code-line"><span class="ln">94</span><span>        <span class="kw">if let</span> <span class="ty">Some</span>(closed) = <span class="kw">self</span>.active_overlay.<span class="fn">take</span>() {</span></div>
+        <div class="code-line"><span class="ln">95</span><span>            <span class="kw">if let</span> <span class="ty">Some</span>(handle) = closed.return_focus {</span></div>
+        <div class="code-line"><span class="ln">96</span><span>                handle.<span class="fn">focus</span>(window);<span style="display:inline-block;width:2px;height:14px;background:var(--fg);vertical-align:middle;margin-left:1px;"></span></span></div>
+        <div class="code-line"><span class="ln">97</span><span>            }</span></div>
+        <div class="code-line"><span class="ln">98</span><span>        }</span></div>
+        <div class="code-line"><span class="ln">99</span><span>    }</span></div>
+        <div class="code-line"><span class="ln">100</span><span>}</span></div>
+      </div>
+    </div>
+
+    <!-- Fake macOS Dock with Detached amber badge (click to toggle HUD) -->
+    <div class="mac-dock">
+      <div class="dock-app active-app" title="Zed (active app)">Z</div>
+      <div class="dock-app" title="Terminal">&gt;_</div>
+      <div class="dock-app" title="Browser">W</div>
+      <div class="dock-app" id="s5-dock-detached" title="Detached — click to toggle Needs-you HUD (H)">
+        D
+        <span class="dock-badge" id="s5-dock-badge">3</span>
+      </div>
+    </div>
+
+    <!-- NEEDS-YOU HUD (PopUp window above all apps) -->
+    <aside class="hud-popup" id="s5-hud" role="dialog" aria-label="Needs-you HUD">
+      <div class="sheet-head" style="padding:11px 14px;">
+        <div style="display:flex;align-items:center;gap:7px;">
+          <span class="dot wait"></span>
+          <strong style="font-size:13px;">Needs you · <span id="s5-hud-count">3</span></strong>
+          <span class="mono muted" style="font-size:10.5px;">non-activating</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <button class="btn-ghost sm" id="s5-open-detached" style="height:22px;font-size:11px;">Open Detached →</button>
+          <button class="btn-close" id="s5-close" title="Hide HUD (Esc / H)">×</button>
+        </div>
+      </div>
+      <div id="s5-hud-list" style="padding:10px 12px;display:flex;flex-direction:column;gap:8px;max-height:560px;overflow-y:auto;"></div>
+      <div style="padding:8px 14px;border-top:1px solid var(--line);background:var(--surface-subtle);display:flex;justify-content:space-between;align-items:center;font-size:11px;" class="muted">
+        <span>WindowKind::PopUp · Zed keeps focus</span>
+        <span>Auto-hides at 0</span>
+      </div>
+    </aside>
+    <div class="frame-feedback" id="s5-feedback"></div>
+  </div>
+</section>
+
+<!-- ========================================================================
+     USE CASE 6: ACTION TOASTS (in-window peek — bottom-right stack)
+     ======================================================================== -->
+<section class="screen-page" id="screen-6">
+  <div class="screen-caption">
+    <div class="cap-left">
+      <strong>6. Action toasts</strong>
+      <span>Background event fires (click triggers or <span class="kbd">T</span>) → bottom-right stack with 1 primary action each, auto-dismiss except failures, hover pauses → closes by timeout, ×, <span class="kbd">Esc</span>, click outside, or <span class="kbd">T</span></span>
+    </div>
+    <div class="cap-right">
+      <span class="kind-badge">in-window peek</span>
+      <button class="btn-primary sm" id="s6-fire-all">Fire all 4 toasts <span class="kbd">T</span></button>
+    </div>
+  </div>
+
+  <div class="app-window" id="s6-window">
+    <div class="titlebar">
+      <div class="traffic-lights"><span class="tl"></span><span class="tl"></span><span class="tl"></span></div>
+      <div class="tb-group">
+        <span class="ws-pill">Detached ▾</span><span class="muted">/</span>
+        <span style="font-size:12.5px;font-weight:600;">080/missions</span>
+      </div>
+      <div class="tb-spacer"></div>
+      <div class="tb-group">
+        <button class="btn-ghost sm" data-toast-fire="report">+ Worker report</button>
+        <button class="btn-ghost sm" data-toast-fire="ready">+ Ready to accept</button>
+        <button class="btn-ghost sm" data-toast-fire="limit">+ Loop paused</button>
+        <button class="btn-ghost sm" data-toast-fire="ci">+ CI failed</button>
+      </div>
+    </div>
+
+    <div class="shell-body">
+      <aside class="left-rail">
+        <div class="rail-group">
+          <div class="rail-item"><svg class="icon" viewBox="0 0 16 16"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg><span class="label">Overview</span></div>
+          <div class="rail-item"><svg class="icon" viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7"/></svg><span class="label">Review</span><span class="count ready">2</span></div>
+          <div class="rail-item active"><svg class="icon" viewBox="0 0 16 16"><path d="M2.5 3.5h11v7.5H6l-3.5 2.5V3.5z"/></svg><span class="label">080/missions</span></div>
+        </div>
+        <div class="quota-strip">
+          <div class="quota-row"><div class="quota-meta"><span>Claude · 5-hour</span><strong>64% left</strong></div><div class="meter-track"><div class="meter-fill" style="width:64%;"></div></div></div>
+          <div class="quota-row"><div class="quota-meta"><span>Claude · Week</span><strong class="low">9% left</strong></div><div class="meter-track"><div class="meter-fill low" style="width:9%;"></div></div></div>
+        </div>
+      </aside>
+
+      <section class="center-panel" id="s6-base-area">
+        <div class="tabbar">
+          <div class="doc-tab active mono">crates/core/src/host.rs</div>
+          <div class="doc-tab">Session room</div>
+          <div class="tb-spacer"></div>
+          <span class="muted mono" style="font-size:11px;">Hover any toast to pause its timer · Failures never auto-dismiss</span>
+        </div>
+        <div style="flex:1;padding:18px 20px;overflow:hidden;background:var(--code-bg);">
+          <div class="code-line"><span class="ln">135</span><span><span class="cmt">/// Persist a worker's report to disk before emitting a wake notice (F12).</span></span></div>
+          <div class="code-line"><span class="ln">136</span><span><span class="kw">pub fn</span> <span class="fn">deliver_report</span>(&amp;<span class="kw">self</span>, group: &amp;<span class="ty">GroupId</span>, msg: <span class="ty">Report</span>) -&gt; <span class="ty">Result</span>&lt;()&gt; {</span></div>
+          <div class="code-line"><span class="ln">137</span><span>    <span class="kw">let</span> path = <span class="kw">self</span>.store.<span class="fn">group_inbox</span>(group)?;</span></div>
+          <div class="code-line"><span class="ln">138</span><span>    <span class="fn">append_atomic</span>(&amp;path, &amp;msg)?;</span></div>
+          <div class="code-line"><span class="ln">139</span><span>    <span class="kw">if let</span> <span class="ty">Some</span>(owner) = <span class="kw">self</span>.groups.<span class="fn">conductor</span>(group) {</span></div>
+          <div class="code-line"><span class="ln">140</span><span>        <span class="kw">self</span>.<span class="fn">wake_if_idle</span>(owner, <span class="ty">WakeReason</span>::Report)?;</span></div>
+          <div class="code-line"><span class="ln">141</span><span>    }</span></div>
+          <div class="code-line"><span class="ln">142</span><span>    <span class="ty">Ok</span>(())</span></div>
+          <div class="code-line"><span class="ln">143</span><span>}</span></div>
+          <div style="margin-top:24px;max-width:520px;" class="tonal-box">
+            <div style="font-weight:600;font-size:13px;">Try the toast stack</div>
+            <div class="muted" style="font-size:12px;">Click any event button in the title bar above or press <span class="kbd">T</span> to fire all four toasts. Hover any toast to pause its countdown. Notice CI failed stays until dismissed.</div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;">
+              <button class="btn-outline sm" data-toast-fire="report">Worker report (6s)</button>
+              <button class="btn-outline sm" data-toast-fire="ready">Ready to accept (8s)</button>
+              <button class="btn-outline sm" data-toast-fire="limit">Loop paused (10s)</button>
+              <button class="btn-outline sm" data-toast-fire="ci">CI failed (sticky)</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- BOTTOM-RIGHT TOAST STACK -->
+    <div class="toast-stack" id="s6-toast-stack" aria-live="polite"></div>
+    <div class="frame-feedback" id="s6-feedback"></div>
+  </div>
+</section>
+
+<!-- ========================================================================
+     USE CASE 7: FLOATING MINI MONITOR (Floating window above parent)
+     ======================================================================== -->
+<section class="screen-page" id="screen-7">
+  <div class="screen-caption">
+    <div class="cap-left">
+      <strong>7. Floating mini monitor</strong>
+      <span>Click Monitor button (or <span class="kbd">⌘⇧M</span> / <span class="kbd">M</span>) → small always-on-top strip of live turns, loop step &amp; quota → click any row to expand into Mission peek (<span class="kbd">←</span> back) → closes by <span class="kbd">Esc</span>, <span class="kbd">M</span>, click outside, or ×</span>
+    </div>
+    <div class="cap-right">
+      <span class="kind-badge">Floating</span>
+      <button class="btn-primary sm" id="s7-trigger-btn">Toggle Mini monitor <span class="kbd">⌘⇧M</span></button>
+    </div>
+  </div>
+
+  <div class="app-window" id="s7-window">
+    <div class="titlebar">
+      <div class="traffic-lights"><span class="tl"></span><span class="tl"></span><span class="tl"></span></div>
+      <div class="tb-group">
+        <span class="ws-pill">Detached ▾</span><span class="muted">/</span>
+        <span style="font-size:12.5px;font-weight:600;">080/missions</span>
+        <span class="mono muted" style="font-size:11.5px;">Focus code tab · rails hidden</span>
+      </div>
+      <div class="tb-spacer"></div>
+      <div class="tb-group">
+        <button class="btn-ghost sm" id="s7-tb-btn"><span class="dot pulse"></span>Live monitor · 3 <span class="kbd">⌘⇧M</span></button>
+        <button class="btn-ghost sm"><span class="dot wait"></span>1 ask <span class="kbd">⌘J</span></button>
+      </div>
+    </div>
+
+    <div class="shell-body" id="s7-base">
+      <section class="center-panel">
+        <div class="tabbar">
+          <div class="doc-tab active mono">crates/kernel/src/waiting.rs</div>
+          <div class="doc-tab mono">crates/kernel/src/session.rs</div>
+          <div class="doc-tab">Terminal · cargo test</div>
+          <div class="tb-spacer"></div>
+          <span class="muted mono" style="font-size:11px;">Distraction-free code view — pop the Floating strip to watch live turns</span>
+        </div>
+        <div style="flex:1;padding:18px 20px;overflow:hidden;background:var(--code-bg);">
+          <div class="code-line"><span class="ln">1</span><span><span class="cmt">//! F10: One kernel entity of every ask, ready Council fix and stale doc across sessions.</span></span></div>
+          <div class="code-line"><span class="ln">2</span><span><span class="kw">use</span> crate::session::{<span class="ty">AskId</span>, <span class="ty">SessionId</span>};</span></div>
+          <div class="code-line"><span class="ln">3</span><span></span></div>
+          <div class="code-line"><span class="ln">4</span><span><span class="kw">pub struct</span> <span class="ty">WaitingIndex</span> {</span></div>
+          <div class="code-line"><span class="ln">5</span><span>    items: <span class="ty">Vec</span>&lt;<span class="ty">WaitingItem</span>&gt;,</span></div>
+          <div class="code-line"><span class="ln">6</span><span>    revision: <span class="ty">u64</span>,</span></div>
+          <div class="code-line"><span class="ln">7</span><span>}</span></div>
+          <div class="code-line"><span class="ln">8</span><span></span></div>
+          <div class="code-line"><span class="ln">9</span><span><span class="kw">impl</span> <span class="ty">WaitingIndex</span> {</span></div>
+          <div class="code-line"><span class="ln">10</span><span>    <span class="kw">pub fn</span> <span class="fn">push_ask</span>(&amp;<span class="kw">mut self</span>, id: <span class="ty">AskId</span>, session: <span class="ty">SessionId</span>, summary: <span class="ty">String</span>) {</span></div>
+          <div class="code-line"><span class="ln">11</span><span>        <span class="kw">if self</span>.items.<span class="fn">iter</span>().<span class="fn">any</span>(|i| i.id == id) { <span class="kw">return</span>; }</span></div>
+          <div class="code-line"><span class="ln">12</span><span>        <span class="kw">self</span>.items.<span class="fn">push</span>(<span class="ty">WaitingItem</span>::<span class="fn">ask</span>(id, session, summary));</span></div>
+          <div class="code-line"><span class="ln">13</span><span>        <span class="kw">self</span>.revision += <span class="num">1</span>;</span></div>
+          <div class="code-line"><span class="ln">14</span><span>    }</span></div>
+          <div class="code-line"><span class="ln">15</span><span>}</span></div>
+        </div>
+      </section>
+    </div>
+
+    <!-- FLOATING MINI MONITOR -->
+    <div class="ql-backdrop-click" id="s7-backdrop"></div>
+    <aside class="mini-monitor" id="s7-monitor" role="dialog" aria-label="Floating mini monitor">
+      <div class="sheet-head" style="padding:10px 14px;align-items:center;">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <button class="btn-ghost sm" id="s7-back" style="display:none;padding:0 6px;">← Strip</button>
+          <span class="dot pulse"></span>
+          <strong style="font-size:12.5px;" id="s7-mon-title">Live monitor · 3 turns</strong>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;">
+          <span class="mono muted" style="font-size:11px;">5h 64%</span>
+          <span class="mono" style="font-size:11px;color:var(--wait);font-weight:600;">Wk 9%</span>
+          <span class="kind-badge" style="height:20px;font-size:10px;">Floating</span>
+          <button class="btn-close" id="s7-close" title="Close (Esc / ⌘⇧M)">×</button>
+        </div>
+      </div>
+
+      <!-- Compact strip view -->
+      <div id="s7-strip-view" style="padding:10px 12px;display:flex;flex-direction:column;gap:6px;">
+        <div class="activity-row" style="cursor:pointer;" data-mon-row="0">
+          <div class="activity-top">
+            <span style="display:inline-flex;align-items:center;gap:6px;"><span class="dot pulse"></span>worker-m5 <span class="mono muted" style="font-weight:400;">080/missions</span></span>
+            <span class="signal-pill wait">1 ask</span>
+          </div>
+          <div class="activity-detail"><span class="mono truncate">crates/core/src/host.rs · Opus 4.5</span><span class="mono">1m 42s · peek →</span></div>
+        </div>
+
+        <div class="activity-row" style="cursor:pointer;" data-mon-row="1">
+          <div class="activity-top">
+            <span style="display:inline-flex;align-items:center;gap:6px;"><span class="dot pulse"></span>loop-step-5 (F5) <span class="mono muted" style="font-weight:400;">080/loop</span></span>
+            <span class="signal-pill neutral">Step 5/7</span>
+          </div>
+          <div class="activity-detail"><span class="mono truncate">cargo test -p detached-core · 2.6% budget</span><span class="mono">0m 48s · peek →</span></div>
+        </div>
+
+        <div class="activity-row" style="cursor:pointer;" data-mon-row="2">
+          <div class="activity-top">
+            <span style="display:inline-flex;align-items:center;gap:6px;"><span class="dot pulse"></span>council-verifier <span class="mono muted" style="font-weight:400;">080/remote</span></span>
+            <span class="signal-pill fail">CI #4812</span>
+          </div>
+          <div class="activity-detail"><span class="mono truncate">R1 reconnect race · Codex app-server</span><span class="mono">0m 51s · peek →</span></div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 2px 2px;font-size:11px;" class="muted">
+          <span>Click any row to expand into Mission peek</span>
+          <span class="mono">WindowKind::Floating</span>
+        </div>
+      </div>
+
+      <!-- Expanded mission peek inside the Floating window -->
+      <div id="s7-peek-view" style="display:none;padding:14px 16px;flex-direction:column;gap:12px;"></div>
+    </aside>
+    <div class="frame-feedback" id="s7-feedback"></div>
+  </div>
+</section>
+
+<!-- ========================================================================
+     USE CASE 8: GLOBAL DISPATCH (PopUp window above all apps — ⌘⇧Space)
+     ======================================================================== -->
+<section class="screen-page" id="screen-8">
+  <div class="screen-caption">
+    <div class="cap-left">
+      <strong>8. Global dispatch</strong>
+      <span>Press <span class="kbd">⌘⇧Space</span> (or <span class="kbd">K</span> in mock) from any app → Spotlight-like PopUp to start a mission or jump to a session / MR → <span class="kbd">↑</span><span class="kbd">↓</span>, <span class="kbd">↵</span>; closes by <span class="kbd">Esc</span>, <span class="kbd">⌘⇧Space</span>, click outside, or ×</span>
+    </div>
+    <div class="cap-right">
+      <span class="kind-badge">PopUp window (above all apps)</span>
+      <button class="btn-primary sm" id="s8-trigger-btn">Open Global dispatch <span class="kbd">⌘⇧Space</span></button>
+    </div>
+  </div>
+
+  <div class="desktop-window" id="s8-window">
+    <div class="mac-menubar">
+      <div class="mac-menu-left">
+        <strong style="font-size:13px;"></strong>
+        <strong>Ghostty</strong>
+        <span class="muted">Shell</span><span class="muted">Edit</span><span class="muted">View</span><span class="muted">Window</span>
+        <span class="signal-pill neutral" style="margin-left:8px;">Global hotkey: ⌘⇧Space (native macOS helper)</span>
+      </div>
+      <div class="mac-menu-right mono" style="font-size:11px;"><span>Fri 15:35</span></div>
+    </div>
+
+    <!-- Fake background terminal window -->
+    <div class="fake-editor" style="left:80px;top:64px;width:1280px;height:748px;">
+      <div class="fake-editor-bar">
+        <div class="traffic-lights"><span class="tl"></span><span class="tl"></span><span class="tl"></span></div>
+        <span class="mono muted">zsh — ~/dev/personal/multirepo-git</span>
+        <div class="tb-spacer"></div>
+        <span class="mono muted" style="font-size:11px;">Press ⌘⇧Space (or K) from anywhere to summon Detached</span>
+      </div>
+      <div style="padding:18px 22px;font-family:var(--font-mono);font-size:12.5px;line-height:1.7;color:var(--muted);">
+        <div><span style="color:var(--fg);font-weight:600;">$</span> cargo test -p detached-core --test inbox</div>
+        <div>   Compiling detached-core v0.8.0</div>
+        <div>    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.14s</div>
+        <div>     Running tests/inbox.rs (target/debug/deps/inbox-8f91c2a)</div>
+        <div style="color:var(--ready);">test inbox::persists_report_before_wake ... ok</div>
+        <div style="color:var(--ready);">test inbox::wakes_hibernated_conductor ... ok</div>
+        <div style="color:var(--ready);">test inbox::refuses_stale_ask_id ... ok</div>
+        <div>test result: ok. 3 passed; 0 failed; 0 ignored; 0.04s</div>
+        <div style="margin-top:10px;"><span style="color:var(--fg);font-weight:600;">$</span> _</div>
+      </div>
+    </div>
+
+    <div class="mac-dock">
+      <div class="dock-app">Z</div>
+      <div class="dock-app active-app">&gt;_</div>
+      <div class="dock-app">W</div>
+      <div class="dock-app" id="s8-dock-btn" title="Open Global dispatch (⌘⇧Space)">D<span class="dock-badge">4</span></div>
+    </div>
+
+    <!-- SPOTLIGHT-LIKE GLOBAL DISPATCH POPUP -->
+    <div class="ql-backdrop-click" id="s8-backdrop"></div>
+    <div class="spotlight-popup" id="s8-spotlight" role="dialog" aria-label="Global dispatch">
+      <div style="padding:14px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px;">
+        <svg class="icon" style="width:16px;height:16px;color:var(--muted);" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+        <input class="spotlight-input" id="s8-input" type="text" placeholder="Start a new mission, or jump to session, file, !123…" autocomplete="off">
+        <span class="kind-badge" style="height:20px;font-size:10px;">PopUp</span>
+        <button class="btn-close" id="s8-close" title="Close (Esc / ⌘⇧Space)">×</button>
+      </div>
+      <div id="s8-results" style="padding:8px;max-height:390px;overflow-y:auto;display:flex;flex-direction:column;gap:2px;"></div>
+      <div style="padding:9px 14px;border-top:1px solid var(--line);background:var(--surface-subtle);display:flex;align-items:center;justify-content:space-between;font-size:11px;" class="muted">
+        <div style="display:flex;gap:12px;">
+          <span><span class="kbd">↑</span><span class="kbd">↓</span> navigate</span>
+          <span><span class="kbd">↵</span> open / launch</span>
+          <span><span class="kbd">Esc</span> dismiss</span>
+        </div>
+        <span class="mono">⌘⇧Space · native macOS hotkey</span>
+      </div>
+    </div>
+    <div class="frame-feedback" id="s8-feedback"></div>
+  </div>
+</section>
+
+<!-- ========================================================================
+     USE CASE 9: THE RULES PAGE (Layering, Motion, Sizes, Keymap, Wayland)
+     ======================================================================== -->
+<section class="screen-page" id="screen-9">
+  <div class="screen-caption">
+    <div class="cap-left">
+      <strong>9. Popup rules &amp; platform contract</strong>
+      <span>One layer at a time, close methods, focus return, motion (120–160 ms, no bounce), scrims, sizing, keyboard map, and macOS vs. Linux Wayland behavior</span>
+    </div>
+    <div class="cap-right">
+      <span class="kind-badge">D1 / D2 / D3 spec</span>
+      <span class="mono">1440 × 900</span>
+    </div>
+  </div>
+
+  <div class="app-window">
+    <div class="titlebar">
+      <div class="traffic-lights"><span class="tl"></span><span class="tl"></span><span class="tl"></span></div>
+      <div class="tb-group">
+        <span class="ws-pill">Detached 0.8.0</span><span class="muted">/</span>
+        <span style="font-size:12.5px;font-weight:600;">Popup Architecture &amp; Rules</span>
+      </div>
+      <div class="tb-spacer"></div>
+      <span class="mono muted" style="font-size:11px;">gpui-pre 0.3.11 · Stillness tonal cards</span>
+    </div>
+
+    <div class="rules-grid">
+      <!-- LEFT COLUMN -->
+      <div style="display:flex;flex-direction:column;gap:14px;">
+        <!-- 1. Layering, Close Methods & Focus Return -->
+        <div class="rule-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span class="section-label">1. One layer at a time · Close · Focus return</span>
+            <span class="mono muted" style="font-size:11px;">No modal stacks</span>
+          </div>
+          <div class="tonal-box" style="flex-direction:row;align-items:center;justify-content:space-between;gap:10px;">
+            <div style="display:flex;align-items:center;gap:8px;font-size:12px;">
+              <span class="tonal-inset mono" style="padding:4px 8px;">Base view</span>
+              <span class="muted">→</span>
+              <span class="tonal-inset mono" style="padding:4px 8px;">Popup A</span>
+              <span class="muted">→</span>
+              <span class="tonal-inset mono" style="padding:4px 8px;font-weight:600;">Popup B <span class="muted">(replaces A)</span></span>
+            </div>
+            <span class="signal-pill neutral">← Back returns to A</span>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:12px;">
+            <div class="tonal-box">
+              <strong>4 guaranteed close paths</strong>
+              <span class="muted">Every popup closes by <span class="kbd">Esc</span>, click outside, its <span class="mono">×</span> button, and pressing its trigger key again (<span class="mono">Space</span>, <span class="mono">⌘J</span>, <span class="mono">⌘⇧M</span>, <span class="mono">⌘⇧Space</span>).</span>
+            </div>
+            <div class="tonal-box">
+              <strong>Exact focus return</strong>
+              <span class="muted">Closing restores focus to the trigger element — or to the last sibling visited via <span class="mono">↑/↓</span> (Mission peek) or <span class="mono">←/→</span> (Quick Look).</span>
+            </div>
+          </div>
+          <div style="font-size:12px;color:var(--muted);">
+            <strong>Exception:</strong> bottom-right Action toasts are passive notifications and never displace an active sheet or popover.
+          </div>
+        </div>
+
+        <!-- 2. Motion, Scrims & Tonal Surfaces -->
+        <div class="rule-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span class="section-label">2. Motion · Scrims · Tonal cards</span>
+            <span class="mono muted" style="font-size:11px;">120–160 ms · zero bounce</span>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;font-size:12px;">
+            <div class="tonal-box">
+              <span class="mono" style="font-weight:600;">120 ms</span>
+              <span class="muted">Popovers, toasts &amp; Global dispatch (<span class="mono">ease-out</span>, 4–6px slide).</span>
+            </div>
+            <div class="tonal-box">
+              <span class="mono" style="font-weight:600;">140 ms</span>
+              <span class="muted">Quick Look, Ask sheet &amp; HUD (<span class="mono">0.975 → 1.0</span> scale + fade).</span>
+            </div>
+            <div class="tonal-box">
+              <span class="mono" style="font-weight:600;">160 ms</span>
+              <span class="muted">Mission peek, centered (<span class="mono">0.975 → 1.0</span> scale + fade, no bounce).</span>
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:12px;">
+            <div class="tonal-box">
+              <strong>Scrim ONLY for sheets</strong>
+              <span class="muted">Mission peek and Ask sheet dim the window (<span class="mono">24%</span> light / <span class="mono">56%</span> dark). Quick Look, popovers, toasts, Floating and PopUp windows never draw a scrim.</span>
+            </div>
+            <div class="tonal-box">
+              <strong>Tonal cards inside popups</strong>
+              <span class="muted">Cards inside sheets/HUD/popovers use <span class="mono">--card</span> / <span class="mono">--card-inset</span> tone steps — zero borders, zero colored side stripes; signal is only a 6px dot.</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3. Sizes & Window Kinds -->
+        <div class="rule-box">
+          <span class="section-label">3. Sizes &amp; GPUI window kinds</span>
+          <table class="spec-table">
+            <thead>
+              <tr><th>Use case</th><th>GPUI kind</th><th>Size</th><th>Scrim</th><th>Window</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>1. Mission peek</strong></td><td class="mono">in-window sheet</td><td class="mono">820 × ≤780, centered</td><td>Yes</td><td>In-window</td></tr>
+              <tr><td><strong>2. Ask sheet</strong></td><td class="mono">in-window sheet</td><td class="mono">590 × auto</td><td>Yes</td><td>In-window</td></tr>
+              <tr><td><strong>3. Quick Look</strong></td><td class="mono">in-window peek</td><td class="mono">790 × 570</td><td>No</td><td>In-window</td></tr>
+              <tr><td><strong>4. Event peek</strong></td><td class="mono">popover</td><td class="mono">416 × auto</td><td>No</td><td>In-window</td></tr>
+              <tr><td><strong>5. Needs-you HUD</strong></td><td class="mono">PopUp window</td><td class="mono">392 × auto</td><td>No</td><td>Separate</td></tr>
+              <tr><td><strong>6. Action toasts</strong></td><td class="mono">in-window peek</td><td class="mono">382 × stack</td><td>No</td><td>In-window</td></tr>
+              <tr><td><strong>7. Mini monitor</strong></td><td class="mono">Floating</td><td class="mono">408 → 560</td><td>No</td><td>Separate</td></tr>
+              <tr><td><strong>8. Global dispatch</strong></td><td class="mono">PopUp window</td><td class="mono">632 × auto</td><td>No</td><td>Separate</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- RIGHT COLUMN -->
+      <div style="display:flex;flex-direction:column;gap:14px;">
+        <!-- 4. Keyboard Map -->
+        <div class="rule-box">
+          <span class="section-label">4. Keyboard map</span>
+          <table class="spec-table">
+            <thead>
+              <tr><th>Key</th><th>Scope</th><th>Action</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><span class="kbd">Space</span></td><td>Overview card / File tree / Diff</td><td>Toggle Mission peek or Quick Look</td></tr>
+              <tr><td><span class="kbd">↑</span> <span class="kbd">↓</span></td><td>Mission peek open</td><td>Move to previous / next mission card</td></tr>
+              <tr><td><span class="kbd">←</span> <span class="kbd">→</span></td><td>Quick Look open</td><td>Step through sibling files</td></tr>
+              <tr><td><span class="kbd">↵</span></td><td>Peek / Quick Look / Dispatch</td><td>Open full room / file tab / launch</td></tr>
+              <tr><td><span class="kbd">⌘J</span></td><td>Anywhere in Detached</td><td>Toggle centered Ask sheet (M9)</td></tr>
+              <tr><td><span class="kbd">A</span> <span class="kbd">W</span> <span class="kbd">D</span></td><td>Ask sheet open</td><td>Allow once / Always / Deny → next ask</td></tr>
+              <tr><td><span class="kbd">⌘⇧M</span></td><td>Detached window</td><td>Toggle Floating mini monitor</td></tr>
+              <tr><td><span class="kbd">⌘⇧Space</span></td><td>Any app (macOS helper)</td><td>Toggle Global dispatch PopUp</td></tr>
+              <tr><td><span class="kbd">Esc</span></td><td>Any active popup</td><td>Close active layer &amp; return focus</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- 5. Separate Window vs. In-Window & Linux Wayland Fallbacks -->
+        <div class="rule-box">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <span class="section-label">5. Separate window vs. in-window &amp; Linux Wayland</span>
+            <span class="mono muted" style="font-size:11px;">GPUI 0.3.11 reality</span>
+          </div>
+          <div style="font-size:12px;color:var(--muted);line-height:1.5;">
+            Keep popups <strong>in-window</strong> whenever the user is already looking at Detached (1–4, 6): zero OS focus flicker, identical rendering across macOS, Linux and Windows. Use a <strong>separate window</strong> only when crossing app boundaries (5, 8) or detaching over full-screen code (7).
+          </div>
+          <table class="spec-table">
+            <thead>
+              <tr><th>Capability</th><th>macOS (GPUI 0.3.11)</th><th>Linux Wayland fallback</th></tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>In-window overlays</strong><br><span class="muted">Sheets, Quick Look, Popovers, Toasts</span></td>
+                <td><span class="dot ready"></span> Full support</td>
+                <td><span class="dot ready"></span> Identical (in-window)</td>
+              </tr>
+              <tr>
+                <td><strong>Floating</strong><br><span class="muted">7. Mini monitor</span></td>
+                <td><span class="dot ready"></span> <span class="mono">WindowKind::Floating</span> above parent</td>
+                <td><span class="dot wait"></span> Wayland forbids client-pinned/positioned windows → <strong>in-window corner strip</strong> inside Detached</td>
+              </tr>
+              <tr>
+                <td><strong>PopUp above all apps</strong><br><span class="muted">5. Needs-you HUD</span></td>
+                <td><span class="dot ready"></span> <span class="mono">WindowKind::PopUp</span> non-activating <span class="mono">NSPanel</span></td>
+                <td><span class="dot wait"></span> No universal non-activating overlay (Mutter lacks <span class="mono">wlr-layer-shell</span>) → <strong>freedesktop D-Bus action notifications</strong> + <span class="kbd">⌘J</span> sheet</td>
+              </tr>
+              <tr>
+                <td><strong>Global hotkey</strong><br><span class="muted">8. Global dispatch</span></td>
+                <td><span class="dot wait"></span> Not in GPUI → small native macOS helper (~60 LoC <span class="mono">RegisterEventHotKey</span>) opens <span class="mono">PopUp</span></td>
+                <td><span class="dot wait"></span> Portal <span class="mono">GlobalShortcuts</span> or WM binding calling <span class="mono">detached --dispatch</span> via F2 owner socket → raises window + dispatch</td>
+              </tr>
+              <tr>
+                <td><strong>Menu bar / tray</strong></td>
+                <td colspan="2" class="muted">Not in GPUI — Dock badge (M9) + Needs-you HUD cover background awareness with zero tray dependency.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<script>
+(function () {
+  /* ========================================================================
+     1. Canvas Navigation & Theme Toggle
+     ======================================================================== */
+  var currentScreen = '1';
+  var tabs = document.querySelectorAll('.canvas-tab');
+  var pages = document.querySelectorAll('.screen-page');
+  var toggleAll = document.getElementById('toggle-all');
+
+  function showScreen(n) {
+    currentScreen = String(n);
+    document.body.classList.remove('show-all');
+    toggleAll.classList.remove('active');
+    tabs.forEach(function (t) { t.classList.toggle('active', t.dataset.screen === currentScreen); });
+    pages.forEach(function (p) { p.classList.toggle('active', p.id === 'screen-' + currentScreen); });
+    window.scrollTo({ top: 0 });
+  }
+  tabs.forEach(function (t) { t.addEventListener('click', function () { showScreen(t.dataset.screen); }); });
+  toggleAll.addEventListener('click', function () {
+    var on = document.body.classList.toggle('show-all');
+    toggleAll.classList.toggle('active', on);
+  });
+
+  var modeBtns = document.querySelectorAll('[data-mode]');
+  modeBtns.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var mode = btn.dataset.mode;
+      modeBtns.forEach(function (b) { b.classList.toggle('active', b === btn); });
+      if (mode === 'system') document.documentElement.removeAttribute('data-theme');
+      else document.documentElement.setAttribute('data-theme', mode);
+    });
+  });
+
+  function flashFeedback(id, text) {
+    var el = document.getElementById(id);
+    if (!el) return;
+    el.textContent = text;
+    el.classList.add('show');
+    clearTimeout(el._t);
+    el._t = setTimeout(function () { el.classList.remove('show'); }, 1800);
+  }
+
+  /* ========================================================================
+     USE CASE 1: MISSION PEEK (in-window sheet)
+     ======================================================================== */
+  var missions = [
+    {
+      title: 'F10 Waiting index & F3 stable ask ids',
+      dot: 'ready', pillClass: 'ready', pillText: 'Ready to accept',
+      meta: '080/foundation · 2 repos · Opus 4.5 · 4m 12s · 1.8% week limit',
+      summary: 'One kernel WaitingIndex entity across every session (asks, ready Council fixes, stale docs). Asks keyed by host-generated AskId with first-answer-wins refusal of stale ids.',
+      gate: 'cargo test -p detached-core -p detached-kernel — 248 passed · 0 failed · 14.2s',
+      council: 'Verified by Opus 4.5 + Codex · 0 blocking · 1 non-blocking fix merged',
+      primaryLabel: 'Accept & merge (2 repos)', primaryKey: 'A',
+      turns: [
+        { who: 'Turn #5 · worker-f10', time: '4m ago', text: 'Implemented kernel::waiting::WaitingIndex + Dock badge subscription; all 248 tests green.', diff: '+290 −44' },
+        { who: 'Turn #4 · worker-f3', time: '11m ago', text: 'Replaced usize ask index with host AskId in kernel::Session::answer and adapters schema.', diff: '+128 −48' }
+      ],
+      repos: [
+        { name: 'detached', base: 'main @ 9f3c2a1', head: 'e81a04f (↑3)', stat: '+377 −87', status: 'Fast-forward clean', files: ['crates/kernel/src/waiting.rs', 'crates/kernel/src/session.rs', 'crates/app/src/shell.rs'] },
+        { name: 'detached-adapters', base: 'main @ 4b10e8d', head: '7c22b10 (↑1)', stat: '+41 −5', status: 'Fast-forward clean', files: ['schema/ask-reply.json'] }
+      ]
+    },
+    {
+      title: 'M7 Diff Notes batch to chat',
+      dot: 'ready', pillClass: 'ready', pillText: 'Ready to accept',
+      meta: '080/missions-m7 · 1 repo · Sonnet 4.5 · 2m 40s · 0.6% week limit',
+      summary: 'Inline Diff Notes anchored to unified and split diff lines with a sticky batch footer sending all queued notes to the session conductor in one turn.',
+      gate: 'cargo test -p detached-app --test diff_notes — 34 passed · 0 failed · 6.1s',
+      council: 'Not run yet · press G in Review queue to run Council gate',
+      primaryLabel: 'Accept & merge (1 repo)', primaryKey: 'A',
+      turns: [
+        { who: 'Turn #3 · worker-m7', time: '6m ago', text: 'Wired DiffNoteBatch into DiffView and composer attachment chips.', diff: '+264 −31' }
+      ],
+      repos: [
+        { name: 'detached', base: 'main @ 9f3c2a1', head: '2a09c8e (↑2)', stat: '+264 −31', status: 'Fast-forward clean', files: ['crates/app/src/diff_view.rs', 'crates/app/src/chat/composer.rs'] }
+      ]
+    },
+    {
+      title: 'M5 Work tool & conductor inbox',
+      dot: 'pulse', pillClass: 'wait', pillText: '1 ask waiting',
+      meta: '080/missions · 2 repos · Opus 4.5 · 2m 18s · worker-m5 live',
+      summary: 'Conductor dispatches scoped worker briefs into session worktrees with disk-persisted group inboxes (.git/detached/groups) and wake-off-cap delivery (F12).',
+      gate: 'Waiting on Bash permission ask #f3-918a (git worktree add ../wt/m5-worker)',
+      council: 'Pending worker completion',
+      primaryLabel: 'Answer waiting ask', primaryKey: 'A',
+      turns: [
+        { who: 'Turn #6 · worker-m5 (live)', time: 'now', text: 'Persisted inbox atomically in core::host::deliver_report; awaiting worktree permission.', diff: '+148 −22' },
+        { who: 'Turn #5 · conductor', time: '9m ago', text: 'Dispatched worker-m5 with M5 brief and F12 persistence acceptance checks.', diff: 'brief' }
+      ],
+      repos: [
+        { name: 'detached', base: 'main @ 9f3c2a1', head: 'a4f91c2 (↑2)', stat: '+214 −38', status: 'Working tree dirty (+2 files)', files: ['crates/core/src/host.rs', 'crates/core/src/work.rs', 'crates/kernel/src/inbox.rs'] },
+        { name: 'detached-adapters', base: 'main @ 4b10e8d', head: '3d71b09 (↑1)', stat: '+41 −5', status: 'Clean', files: ['work-schema.json'] }
+      ]
+    },
+    {
+      title: 'Plan loop: Foundation F1–F7',
+      dot: 'pulse', pillClass: 'neutral', pillText: 'Step 5 / 7',
+      meta: '080/loop · 1 repo · Opus 4.5 · 11m · 2.6% / 15% loop budget',
+      summary: 'Sequential plan loop running fresh worker sessions on stage branch 080/foundation-stage. Steps F1–F4 verified and recorded in .git/detached/loop/STATE.',
+      gate: 'Running step F5 gate: cargo test -p detached-core --test claude_mode (0m 48s)',
+      council: 'Deferred until stage branch completes F7',
+      primaryLabel: 'Pause after F5', primaryKey: 'A',
+      turns: [
+        { who: 'Step 5 · F5 Claude mode validation', time: 'running', text: 'Validating permission mode handshake in claude.rs:561 and :784.', diff: '+62 −14' },
+        { who: 'Step 4 · F4 Full ask card', time: '7m ago', text: 'Verified commit 51c0d9e · gate 214/214 passed · 0.6% limit.', diff: '+118 −27' }
+      ],
+      repos: [
+        { name: 'detached', base: 'main @ 9f3c2a1', head: '080/foundation-stage (↑4)', stat: '+512 −108', status: '4 verified commits · no push', files: ['crates/core/src/claude.rs', 'crates/core/src/host.rs'] }
+      ]
+    }
+  ];
+
+  var s1Open = false, s1Idx = 0;
+  var s1Cards = document.querySelectorAll('#screen-1 .mission-card');
+  var s1Scrim = document.getElementById('s1-scrim');
+  var s1Sheet = document.getElementById('s1-sheet');
+
+  function setS1Focus(idx) {
+    s1Idx = (idx + missions.length) % missions.length;
+    s1Cards.forEach(function (c, i) { c.classList.toggle('focused-trigger', i === s1Idx); });
+  }
+
+  function renderS1() {
+    var m = missions[s1Idx];
+    document.getElementById('s1-dot').className = 'dot ' + m.dot;
+    document.getElementById('s1-title').textContent = m.title;
+    var pill = document.getElementById('s1-pill');
+    pill.className = 'signal-pill ' + m.pillClass;
+    pill.textContent = m.pillText;
+    document.getElementById('s1-meta').textContent = m.meta;
+    document.getElementById('s1-pos').textContent = (s1Idx + 1) + ' / ' + missions.length;
+    document.getElementById('s1-accept').innerHTML = m.primaryLabel + ' <span class="kbd">' + m.primaryKey + '</span>';
+
+    var turnsHtml = m.turns.map(function (t) {
+      return '<div class="tonal-box"><div style="display:flex;justify-content:space-between;font-size:12px;"><strong>' + t.who + '</strong><span class="mono muted">' + t.diff + ' · ' + t.time + '</span></div><div class="muted" style="font-size:12px;">' + t.text + '</div></div>';
+    }).join('');
+
+    var reposHtml = m.repos.map(function (r) {
+      return '<div class="tonal-box" style="gap:8px;"><div style="display:flex;justify-content:space-between;align-items:center;"><strong class="mono">' + r.name + '</strong><span class="mono muted" style="font-size:11.5px;">' + r.base + ' → ' + r.head + '</span></div><div style="display:flex;justify-content:space-between;font-size:12px;"><span class="mono">' + r.stat + '</span><span style="color:var(--ready);font-weight:600;">' + r.status + '</span></div><div class="tonal-inset mono muted" style="font-size:11px;">' + r.files.join(' · ') + '</div></div>';
+    }).join('');
+
+    document.getElementById('s1-body').innerHTML =
+      '<div class="tonal-box"><span class="section-label">Session summary</span><div style="font-size:13px;line-height:1.5;">' + m.summary + '</div><div class="tonal-inset mono" style="font-size:11.5px;display:flex;justify-content:space-between;gap:8px;"><span>' + m.gate + '</span></div><div class="muted" style="font-size:11.5px;">Council: ' + m.council + '</div></div>' +
+      '<div style="display:flex;flex-direction:column;gap:7px;"><span class="section-label">Recent turns</span>' + turnsHtml + '</div>' +
+      '<div style="display:flex;flex-direction:column;gap:7px;"><span class="section-label">Changes per repo</span>' + reposHtml + '</div>';
+  }
+
+  function openS1(idx) {
+    if (typeof idx === 'number') setS1Focus(idx);
+    renderS1();
+    s1Open = true;
+    s1Scrim.classList.add('open');
+    s1Sheet.classList.add('open');
+  }
+  function closeS1() {
+    s1Open = false;
+    s1Scrim.classList.remove('open');
+    s1Sheet.classList.remove('open');
+    setS1Focus(s1Idx);
+    if (s1Cards[s1Idx]) s1Cards[s1Idx].focus({ preventScroll: true });
+  }
+
+  s1Cards.forEach(function (card, idx) {
+    card.addEventListener('click', function () {
+      if (s1Open && s1Idx === idx) closeS1();
+      else openS1(idx);
+    });
+  });
+  document.getElementById('s1-trigger-btn').addEventListener('click', function () { s1Open ? closeS1() : openS1(s1Idx); });
+  document.getElementById('s1-scrim').addEventListener('click', closeS1);
+  document.getElementById('s1-close').addEventListener('click', closeS1);
+  document.getElementById('s1-prev').addEventListener('click', function () { setS1Focus(s1Idx - 1); renderS1(); });
+  document.getElementById('s1-next').addEventListener('click', function () { setS1Focus(s1Idx + 1); renderS1(); });
+  document.getElementById('s1-open-room').addEventListener('click', function () {
+    var t = missions[s1Idx].title; closeS1(); flashFeedback('s1-feedback', 'Opened Session room: ' + t);
+  });
+  document.getElementById('s1-rework').addEventListener('click', function () {
+    var t = missions[s1Idx].title; closeS1(); flashFeedback('s1-feedback', 'Opened Diff Notes rework for: ' + t);
+  });
+  document.getElementById('s1-accept').addEventListener('click', function () {
+    var m = missions[s1Idx]; closeS1(); flashFeedback('s1-feedback', m.primaryLabel + ' — ' + m.title);
+  });
+
+  /* ========================================================================
+     USE CASE 2: ASK SHEET (centered in-window sheet, A / W / D slides next in)
+     ======================================================================== */
+  var initialAsks = [
+    {
+      id: 'ask #f3-918a', kind: 'bash',
+      title: 'Claude asks to run Bash',
+      who: '080/missions · worker-m5 · detached',
+      command: 'git worktree add ../wt/m5-worker -b 080/m5-worker origin/main && git -C ../wt/m5-worker status --short',
+      workspace: 'Detached (~/dev/multirepo-git)',
+      checkout: 'detached · worktree 080/missions (base 9f3c2a1)',
+      trust: 'Orchestrator (trusted repo · no push)',
+      alwaysScope: 'Allows "git worktree add ..." in repo detached (workspace Detached) only — never other repos.'
+    },
+    {
+      id: 'ask #f3-921c', kind: 'bash',
+      title: 'Claude asks to run Bash',
+      who: '080/loop · loop-step-5 (F5) · detached',
+      command: 'cargo test -p detached-core --test claude_mode -- --nocapture',
+      workspace: 'Detached (~/dev/multirepo-git)',
+      checkout: 'detached · stage worktree 080/foundation-stage',
+      trust: 'Orchestrator · loop tools: proc, report_step',
+      alwaysScope: 'Allows "cargo test -p detached-core ..." in repo detached only.'
+    },
+    {
+      id: 'ask #f3-924e', kind: 'question',
+      title: 'Codex has a question',
+      who: '080/remote · conductor · detached',
+      question: 'Should iroh relay fallback wait 5s or 15s before switching from direct path after macOS wake?',
+      options: ['5s (Recommended)', '15s', 'Wait for first ping timeout'],
+      picked: 0,
+      workspace: 'Detached',
+      checkout: 'detached · worktree 080/remote',
+      trust: 'Conductor interview'
+    },
+    {
+      id: 'fix #f10-002', kind: 'fix',
+      title: 'Council fix ready · Finding #2',
+      who: '080/foundation · detached · fix/council-f10-2',
+      command: 'Drop stale Interest entry when a session archives — verified by Opus 4.5 + Codex, gate 248/248 green (+18 −4)',
+      workspace: 'Detached',
+      checkout: 'detached · branch fix/council-f10-2',
+      trust: 'Fast-forward clean into 080/foundation',
+      alwaysScope: 'Merges only this verified Council fix commit into the session branch.'
+    }
+  ];
+
+  var s2Asks = initialAsks.map(function (x) { return Object.assign({}, x); });
+  var s2Open = false, s2Idx = 0;
+  var s2Scrim = document.getElementById('s2-scrim');
+  var s2Sheet = document.getElementById('s2-sheet');
+
+  function renderS2Base() {
+    var n = s2Asks.length;
+    document.getElementById('s2-count-top').textContent = n;
+    document.getElementById('s2-count-rail').textContent = n;
+    document.getElementById('s2-count-head').textContent = n;
+    document.getElementById('s2-reset-btn').style.display = n < initialAsks.length ? 'inline-flex' : 'none';
+    var list = document.getElementById('s2-needs-list');
+    if (n === 0) {
+      list.innerHTML = '<div class="tonal-box" style="align-items:center;padding:22px;"><span class="dot ready"></span><strong>All caught up — 0 items waiting</strong><button class="btn-outline sm" id="s2-inline-reset">Restore 4 demo asks</button></div>';
+      document.getElementById('s2-inline-reset').addEventListener('click', resetS2);
+      return;
+    }
+    list.innerHTML = s2Asks.map(function (a, i) {
+      var preview = a.command || a.question;
+      return '<div class="needs-card' + (i === s2Idx ? ' focused-trigger' : '') + '" data-ask-idx="' + i + '">' +
+        '<div class="needs-body">' +
+        '<div class="needs-head"><span>' + a.title + '</span><span class="needs-meta">' + a.who + '</span></div>' +
+        '<div class="needs-cmd truncate">' + preview + '</div>' +
+        '<div class="needs-scope">' + a.checkout + ' · Click to inspect full card</div>' +
+        '</div>' +
+        '<div class="needs-actions"><button class="btn-primary sm">Inspect</button></div>' +
+        '</div>';
+    }).join('');
+    list.querySelectorAll('[data-ask-idx]').forEach(function (el) {
+      el.addEventListener('click', function () { openS2(Number(el.dataset.askIdx)); });
+    });
+  }
+
+  function renderS2Sheet(animate) {
+    var body = document.getElementById('s2-sheet-body');
+    var foot = document.getElementById('s2-sheet-foot');
+    if (s2Asks.length === 0) {
+      document.getElementById('s2-sheet-kicker').textContent = 'Needs you · 0 remaining';
+      document.getElementById('s2-sheet-id').textContent = 'caught up';
+      body.innerHTML = '<div class="tonal-box" style="align-items:center;padding:28px 16px;gap:8px;"><span class="dot ready"></span><strong>Queue clear</strong><span class="muted" style="font-size:12px;">All waiting asks answered. Closing sheet…</span></div>';
+      foot.innerHTML = '<span class="muted" style="font-size:11.5px;">0 waiting</span><button class="btn-primary sm" id="s2-done-close">Done</button>';
+      document.getElementById('s2-done-close').addEventListener('click', closeS2);
+      setTimeout(function () { if (s2Open && s2Asks.length === 0) closeS2(); }, 650);
+      return;
+    }
+    if (s2Idx >= s2Asks.length) s2Idx = 0;
+    var a = s2Asks[s2Idx];
+    document.getElementById('s2-sheet-kicker').textContent = 'Needs you · ' + (s2Idx + 1) + ' of ' + s2Asks.length;
+    document.getElementById('s2-sheet-id').textContent = a.id;
+
+    var mainBlock = '';
+    if (a.kind === 'question') {
+      mainBlock =
+        '<div class="tonal-box" style="gap:10px;"><div style="font-size:14px;font-weight:600;">' + a.title + '</div>' +
+        '<div class="mono muted" style="font-size:11.5px;">' + a.who + '</div>' +
+        '<div style="font-size:13px;">' + a.question + '</div>' +
+        '<div style="display:flex;gap:6px;flex-wrap:wrap;" id="s2-opts">' +
+        a.options.map(function (o, oi) { return '<span class="option-chip' + (oi === a.picked ? ' picked' : '') + '" data-opt="' + oi + '">' + o + '</span>'; }).join('') +
+        '</div></div>';
+    } else {
+      mainBlock =
+        '<div class="tonal-box" style="gap:8px;"><div style="font-size:14px;font-weight:600;">' + a.title + '</div>' +
+        '<div class="mono muted" style="font-size:11.5px;">' + a.who + '</div>' +
+        '<span class="section-label" style="margin-top:4px;">Whole command / action</span>' +
+        '<pre class="tonal-inset mono" style="font-size:12px;white-space:pre-wrap;word-break:break-word;line-height:1.55;">' + a.command + '</pre></div>';
+    }
+
+    var metaGrid =
+      '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:12px;">' +
+      '<div class="tonal-box"><span class="section-label">Workspace</span><span class="mono" style="font-size:11.5px;">' + a.workspace + '</span></div>' +
+      '<div class="tonal-box"><span class="section-label">Checkout</span><span class="mono" style="font-size:11.5px;">' + a.checkout + '</span></div>' +
+      '</div>' +
+      (a.alwaysScope ? '<div class="tonal-box" style="font-size:12px;"><span class="section-label">What "Always" allows</span><span>' + a.alwaysScope + '</span></div>' : '');
+
+    body.innerHTML = mainBlock + metaGrid;
+    if (animate) {
+      body.classList.remove('ask-slide-in');
+      void body.offsetWidth;
+      body.classList.add('ask-slide-in');
+    }
+    body.querySelectorAll('[data-opt]').forEach(function (chip) {
+      chip.addEventListener('click', function () {
+        a.picked = Number(chip.dataset.opt);
+        renderS2Sheet(false);
+      });
+    });
+
+    if (a.kind === 'question') {
+      foot.innerHTML = '<span class="muted" style="font-size:11.5px;"><span class="kbd">Esc</span> close</span><div style="display:flex;gap:6px;"><button class="btn-ghost sm" id="s2-deny">Dismiss <span class="kbd">D</span></button><button class="btn-primary sm" id="s2-allow">Send answer <span class="kbd">A</span></button></div>';
+    } else if (a.kind === 'fix') {
+      foot.innerHTML = '<span class="muted" style="font-size:11.5px;"><span class="kbd">Esc</span> close</span><div style="display:flex;gap:6px;"><button class="btn-ghost sm" id="s2-deny">Dismiss <span class="kbd">D</span></button><button class="btn-primary sm" id="s2-allow">Merge fix <span class="kbd">A</span></button></div>';
+    } else {
+      foot.innerHTML = '<span class="muted" style="font-size:11.5px;">First answer wins (F3) · <span class="kbd">Esc</span> close</span>' +
+        '<div style="display:flex;gap:6px;">' +
+        '<button class="btn-ghost sm" id="s2-deny">Deny <span class="kbd">D</span></button>' +
+        '<button class="btn-outline sm" id="s2-always">Always <span class="kbd">W</span></button>' +
+        '<button class="btn-primary sm" id="s2-allow">Allow once <span class="kbd">A</span></button>' +
+        '</div>';
+    }
+    var btnA = document.getElementById('s2-allow');
+    var btnW = document.getElementById('s2-always');
+    var btnD = document.getElementById('s2-deny');
+    if (btnA) btnA.addEventListener('click', function () { answerS2('Allowed once'); });
+    if (btnW) btnW.addEventListener('click', function () { answerS2('Allowed always (scoped)'); });
+    if (btnD) btnD.addEventListener('click', function () { answerS2('Denied'); });
+  }
+
+  function answerS2(verb) {
+    if (s2Asks.length === 0) return;
+    var removed = s2Asks.splice(s2Idx, 1)[0];
+    flashFeedback('s2-feedback', verb + ' · ' + removed.id);
+    renderS2Base();
+    renderS2Sheet(true);
+  }
+  function openS2(idx) {
+    if (s2Asks.length === 0) resetS2();
+    if (typeof idx === 'number') s2Idx = idx;
+    renderS2Sheet(false);
+    s2Open = true;
+    s2Scrim.classList.add('open');
+    s2Sheet.classList.add('open');
+  }
+  function closeS2() {
+    s2Open = false;
+    s2Scrim.classList.remove('open');
+    s2Sheet.classList.remove('open');
+    renderS2Base();
+  }
+  function resetS2() {
+    s2Asks = initialAsks.map(function (x) { return Object.assign({}, x); });
+    s2Idx = 0;
+    renderS2Base();
+    if (s2Open) renderS2Sheet(true);
+  }
+
+  renderS2Base();
+  document.getElementById('s2-trigger-btn').addEventListener('click', function () { s2Open ? closeS2() : openS2(0); });
+  document.getElementById('s2-top-needs').addEventListener('click', function () { s2Open ? closeS2() : openS2(0); });
+  document.getElementById('s2-jump-btn').addEventListener('click', function () { s2Open ? closeS2() : openS2(0); });
+  document.getElementById('s2-reset-btn').addEventListener('click', resetS2);
+  document.getElementById('s2-scrim').addEventListener('click', closeS2);
+  document.getElementById('s2-close').addEventListener('click', closeS2);
+
+  /* ========================================================================
+     USE CASE 3: QUICK LOOK FOR FILES (in-window peek — NO scrim)
+     ======================================================================== */
+  var qlFiles = [
+    {
+      status: 'M', path: 'detached / crates/core/src/host.rs', meta: 'Rust · 4.2 KB · UTF-8', kind: 'code',
+      html:
+        '<div style="padding:14px 0;">' +
+        '<div class="code-line"><span class="ln">134</span><span><span class="cmt">/// Persist a worker report before emitting any wake notice (F12).</span></span></div>' +
+        '<div class="code-line"><span class="ln">135</span><span><span class="kw">impl</span> <span class="ty">Host</span> {</span></div>' +
+        '<div class="code-line"><span class="ln">136</span><span>    <span class="kw">pub fn</span> <span class="fn">deliver_report</span>(&amp;<span class="kw">self</span>, group: &amp;<span class="ty">GroupId</span>, msg: <span class="ty">Report</span>) -&gt; <span class="ty">Result</span>&lt;()&gt; {</span></div>' +
+        '<div class="code-line"><span class="ln">137</span><span>        <span class="kw">let</span> path = <span class="kw">self</span>.store.<span class="fn">group_inbox</span>(group)?;</span></div>' +
+        '<div class="code-line"><span class="ln">138</span><span>        <span class="fn">append_atomic</span>(&amp;path, &amp;msg)?;</span></div>' +
+        '<div class="code-line"><span class="ln">139</span><span>        <span class="kw">if let</span> <span class="ty">Some</span>(owner) = <span class="kw">self</span>.groups.<span class="fn">conductor</span>(group) {</span></div>' +
+        '<div class="code-line"><span class="ln">140</span><span>            <span class="kw">self</span>.<span class="fn">wake_if_idle</span>(owner, <span class="ty">WakeReason</span>::Report)?;</span></div>' +
+        '<div class="code-line"><span class="ln">141</span><span>        }</span></div>' +
+        '<div class="code-line"><span class="ln">142</span><span>        <span class="ty">Ok</span>(())</span></div>' +
+        '<div class="code-line"><span class="ln">143</span><span>    }</span></div>' +
+        '<div class="code-line"><span class="ln">144</span><span></span></div>' +
+        '<div class="code-line"><span class="ln">145</span><span>    <span class="kw">pub fn</span> <span class="fn">launch_work</span>(&amp;<span class="kw">self</span>, brief: <span class="ty">WorkBrief</span>) -&gt; <span class="ty">Result</span>&lt;<span class="ty">WorkerId</span>&gt; {</span></div>' +
+        '<div class="code-line"><span class="ln">146</span><span>        <span class="kw">self</span>.<span class="fn">assert_trusted</span>(&amp;brief.repo)?;</span></div>' +
+        '<div class="code-line"><span class="ln">147</span><span>        <span class="kw">self</span>.workers.<span class="fn">spawn_in_worktree</span>(brief)</span></div>' +
+        '<div class="code-line"><span class="ln">148</span><span>    }</span></div>' +
+        '<div class="code-line"><span class="ln">149</span><span>}</span></div></div>'
+    },
+    {
+      status: 'A', path: 'detached / crates/core/src/work.rs', meta: 'Rust · 2.1 KB · UTF-8', kind: 'code',
+      html:
+        '<div style="padding:14px 0;">' +
+        '<div class="code-line"><span class="ln">1</span><span><span class="cmt">//! M5: Worker briefs and persisted reports for session conductors.</span></span></div>' +
+        '<div class="code-line"><span class="ln">2</span><span><span class="kw">use</span> serde::{<span class="ty">Deserialize</span>, <span class="ty">Serialize</span>};</span></div>' +
+        '<div class="code-line"><span class="ln">3</span><span></span></div>' +
+        '<div class="code-line"><span class="ln">4</span><span><span class="kw">#[derive(Debug, Clone, Serialize, Deserialize)]</span></span></div>' +
+        '<div class="code-line"><span class="ln">5</span><span><span class="kw">pub struct</span> <span class="ty">WorkBrief</span> {</span></div>' +
+        '<div class="code-line"><span class="ln">6</span><span>    <span class="kw">pub</span> repo: <span class="ty">String</span>,</span></div>' +
+        '<div class="code-line"><span class="ln">7</span><span>    <span class="kw">pub</span> title: <span class="ty">String</span>,</span></div>' +
+        '<div class="code-line"><span class="ln">8</span><span>    <span class="kw">pub</span> check_cmd: <span class="ty">String</span>,</span></div>' +
+        '<div class="code-line"><span class="ln">9</span><span>    <span class="kw">pub</span> group: <span class="ty">String</span>,</span></div>' +
+        '<div class="code-line"><span class="ln">10</span><span>}</span></div>' +
+        '<div class="code-line"><span class="ln">11</span><span></span></div>' +
+        '<div class="code-line"><span class="ln">12</span><span><span class="kw">#[derive(Debug, Clone, Serialize, Deserialize)]</span></span></div>' +
+        '<div class="code-line"><span class="ln">13</span><span><span class="kw">pub struct</span> <span class="ty">Report</span> {</span></div>' +
+        '<div class="code-line"><span class="ln">14</span><span>    <span class="kw">pub</span> worker: <span class="ty">String</span>,</span></div>' +
+        '<div class="code-line"><span class="ln">15</span><span>    <span class="kw">pub</span> commit: <span class="ty">Option</span>&lt;<span class="ty">String</span>&gt;,</span></div>' +
+        '<div class="code-line"><span class="ln">16</span><span>    <span class="kw">pub</span> gate_ok: <span class="ty">bool</span>,</span></div>' +
+        '<div class="code-line"><span class="ln">17</span><span>    <span class="kw">pub</span> summary: <span class="ty">String</span>,</span></div>' +
+        '<div class="code-line"><span class="ln">18</span><span>}</span></div></div>'
+    },
+    {
+      status: 'M', path: 'detached / docs/decisions/2026-11-27-missions.md', meta: 'Markdown · rendered · 3.4 KB', kind: 'md',
+      html:
+        '<div class="md-preview" style="background:var(--panel);min-height:100%;">' +
+        '<h1>Missions: the chat is the conductor</h1>' +
+        '<p class="muted" style="font-size:12px;">2026-11-27 · Decided · Track 080/missions</p>' +
+        '<h2>Decided</h2>' +
+        '<ul>' +
+        '<li><strong>The chat conducts.</strong> The conductor interviews the owner, proposes a way of working in words, and launches via <code>detached_act</code>.</li>' +
+        '<li><strong>A new mission is an empty session.</strong> It shows only as its tab until repos are assembled.</li>' +
+        '<li><strong>Workers persist before waking.</strong> Reports write to <code>.git/detached/groups/&lt;id&gt;.jsonl</code> before waking the conductor (F12).</li>' +
+        '</ul>' +
+        '<div class="tonal-box" style="margin-top:4px;padding:16px;"><span class="section-label">Mermaid diagram (Rust SVG)</span>' +
+        '<svg viewBox="0 0 600 84" style="width:100%;max-width:560px;height:auto;margin-top:6px;">' +
+        '<rect x="8" y="16" width="144" height="44" rx="10" fill="none" stroke="currentColor" stroke-opacity="0.45"/>' +
+        '<text x="80" y="42" text-anchor="middle" fill="currentColor" font-size="12" font-family="Inter,sans-serif" font-weight="600">Conductor Chat</text>' +
+        '<line x1="152" y1="38" x2="210" y2="38" stroke="currentColor" stroke-opacity="0.5" stroke-width="1.5"/>' +
+        '<rect x="214" y="16" width="148" height="44" rx="10" fill="none" stroke="currentColor" stroke-opacity="0.45"/>' +
+        '<text x="288" y="42" text-anchor="middle" fill="currentColor" font-size="12" font-family="Inter,sans-serif" font-weight="600">worker-m5 (wt)</text>' +
+        '<line x1="362" y1="38" x2="420" y2="38" stroke="currentColor" stroke-opacity="0.5" stroke-width="1.5"/>' +
+        '<rect x="424" y="16" width="166" height="44" rx="10" fill="none" stroke="currentColor" stroke-opacity="0.45"/>' +
+        '<text x="507" y="42" text-anchor="middle" fill="currentColor" font-size="12" font-family="Inter,sans-serif" font-weight="600">.git/detached/groups</text>' +
+        '</svg></div></div>'
+    },
+    {
+      status: 'A', path: 'detached / crates/app/tests/snapshots/overview_tonal.png', meta: 'PNG Image · 1440 × 900 · 184 KB', kind: 'img',
+      html:
+        '<div style="height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;gap:12px;">' +
+        '<svg viewBox="0 0 640 380" style="width:100%;max-width:600px;border-radius:10px;box-shadow:var(--shadow-popover);background:var(--ground);">' +
+        '<rect x="0" y="0" width="640" height="28" fill="var(--ground)"/>' +
+        '<circle cx="18" cy="14" r="4" fill="var(--panel-edge)"/><circle cx="32" cy="14" r="4" fill="var(--panel-edge)"/><circle cx="46" cy="14" r="4" fill="var(--panel-edge)"/>' +
+        '<rect x="8" y="34" width="108" height="338" rx="8" fill="var(--panel)"/>' +
+        '<rect x="124" y="34" width="350" height="338" rx="8" fill="var(--panel)"/>' +
+        '<rect x="482" y="34" width="150" height="338" rx="8" fill="var(--panel)"/>' +
+        '<rect x="138" y="54" width="322" height="58" rx="8" fill="var(--card)"/>' +
+        '<circle cx="152" cy="70" r="3.5" fill="var(--wait-dot)"/>' +
+        '<rect x="164" y="66" width="140" height="8" rx="4" fill="var(--fg)" opacity="0.7"/>' +
+        '<rect x="150" y="84" width="240" height="16" rx="5" fill="var(--card-inset)"/>' +
+        '<rect x="138" y="132" width="156" height="72" rx="8" fill="var(--card)"/>' +
+        '<circle cx="152" cy="148" r="3.5" fill="var(--ready-dot)"/>' +
+        '<rect x="304" y="132" width="156" height="72" rx="8" fill="var(--card)"/>' +
+        '<circle cx="318" cy="148" r="3.5" fill="var(--ready-dot)"/>' +
+        '<rect x="138" y="216" width="156" height="72" rx="8" fill="var(--card)"/>' +
+        '<rect x="304" y="216" width="156" height="72" rx="8" fill="var(--card)"/>' +
+        '<rect x="494" y="54" width="126" height="44" rx="7" fill="var(--card)"/>' +
+        '<rect x="494" y="106" width="126" height="44" rx="7" fill="var(--card)"/>' +
+        '<text x="320" y="352" text-anchor="middle" fill="var(--muted)" font-size="11" font-family="JetBrains Mono,monospace">snapshot: overview_tonal.png · 1440×900 · 100% match</text>' +
+        '</svg>' +
+        '<div class="mono muted" style="font-size:11px;">P1 image preview · Fit to peek · Zero borders on tonal cards</div></div>'
+    }
+  ];
+
+  var s3Open = false, s3Idx = 0;
+  var s3TreeRows = document.querySelectorAll('#s3-tree [data-ql]');
+  var s3Peek = document.getElementById('s3-peek');
+  var s3Backdrop = document.getElementById('s3-backdrop');
+
+  function selectS3(idx) {
+    s3Idx = (idx + qlFiles.length) % qlFiles.length;
+    s3TreeRows.forEach(function (r) {
+      var match = Number(r.dataset.ql) === s3Idx;
+      r.classList.toggle('selected', match);
+      r.classList.toggle('focused-trigger', match);
+    });
+  }
+  function renderS3() {
+    var f = qlFiles[s3Idx];
+    var st = document.getElementById('s3-ql-status');
+    st.className = 'status-letter ' + f.status;
+    st.textContent = f.status;
+    document.getElementById('s3-ql-path').textContent = f.path;
+    document.getElementById('s3-ql-meta').textContent = f.meta;
+    document.getElementById('s3-ql-idx').textContent = (s3Idx + 1) + ' / ' + qlFiles.length;
+    document.getElementById('s3-ql-body').innerHTML = f.html;
+  }
+  function openS3(idx) {
+    if (typeof idx === 'number') selectS3(idx);
+    renderS3();
+    s3Open = true;
+    s3Peek.classList.add('open');
+    s3Backdrop.classList.add('open');
+  }
+  function closeS3() {
+    s3Open = false;
+    s3Peek.classList.remove('open');
+    s3Backdrop.classList.remove('open');
+    selectS3(s3Idx);
+  }
+
+  s3TreeRows.forEach(function (row) {
+    row.addEventListener('click', function () {
+      var idx = Number(row.dataset.ql);
+      if (s3Open && s3Idx === idx) closeS3();
+      else { selectS3(idx); openS3(idx); }
+    });
+  });
+  document.querySelectorAll('#screen-3 [data-ql-open]').forEach(function (el) {
+    el.addEventListener('click', function () { openS3(Number(el.dataset.qlOpen)); });
+  });
+  document.getElementById('s3-trigger-btn').addEventListener('click', function () { s3Open ? closeS3() : openS3(s3Idx); });
+  document.getElementById('s3-backdrop').addEventListener('click', closeS3);
+  document.getElementById('s3-close').addEventListener('click', closeS3);
+  document.getElementById('s3-prev').addEventListener('click', function () { selectS3(s3Idx - 1); renderS3(); });
+  document.getElementById('s3-next').addEventListener('click', function () { selectS3(s3Idx + 1); renderS3(); });
+  document.getElementById('s3-open-tab').addEventListener('click', function () {
+    var p = qlFiles[s3Idx].path; closeS3(); flashFeedback('s3-feedback', 'Opened tab: ' + p);
+  });
+
+  /* ========================================================================
+     USE CASE 4: EVENT PEEK (anchored popover)
+     ======================================================================== */
+  var eventData = {
+    ci: {
+      top: 192, dot: 'fail', title: 'CI failed · Pipeline #4812',
+      body:
+        '<div class="mono muted" style="font-size:11.5px;">080/remote · detached · job win-x64 · 4m ago</div>' +
+        '<div class="tonal-box"><span class="section-label">Compressed failures (M6)</span>' +
+        '<pre class="tonal-inset mono" style="font-size:11px;white-space:pre-wrap;line-height:1.5;color:var(--fg);">FAILED owner_socket::windows_pipe_handoff\n  crates/core/src/owner.rs:142 — ERROR_PIPE_BUSY (231)\nFAILED owner_socket::second_launch_sends_show\n  timed out waiting 500ms for Ask::Show ack\n\n2 failed · 246 passed · cargo test -p detached-core</pre>' +
+        '<div id="s4-full-log" style="display:none;font-size:10.5px;" class="tonal-inset mono muted">[15:28:11] spawning detached.exe --host-pipe \\\\.\\pipe\\detached-test-918\n[15:28:11] client 2 connect retry 1/3 -> ERROR_PIPE_BUSY\n[15:28:12] assertion left == right failed in owner.rs:142</div></div>',
+      foot:
+        '<button class="btn-ghost sm" id="s4-act-log">Full log</button>' +
+        '<button class="btn-primary sm" id="s4-act-main">Send to conductor</button>'
+    },
+    council: {
+      top: 252, dot: 'wait', title: 'Council finding #1 · store.rs:84',
+      body:
+        '<div class="mono muted" style="font-size:11.5px;">080/missions · Opus 4.5 + Codex verified · non-blocking</div>' +
+        '<div class="tonal-box"><div style="font-size:12.5px;">Validate <span class="mono">GroupId</span> characters before joining <span class="mono">.git/detached/groups</span> so a malformed id cannot escape the store directory.</div>' +
+        '<pre class="tonal-inset mono" style="font-size:11px;line-height:1.5;">- let p = self.root.join(format!("{id}.jsonl"));\n+ ensure!(is_safe_id(id), "invalid group id");</pre></div>',
+      foot:
+        '<button class="btn-ghost sm" id="s4-act-sec">Defer</button>' +
+        '<button class="btn-primary sm" id="s4-act-main">Fix in worktree</button>'
+    },
+    stale: {
+      top: 312, dot: 'wait', title: 'Stale doc · docs/KEYMAP.md',
+      body:
+        '<div class="mono muted" style="font-size:11.5px;">080/missions · detached · covered code changed 14m ago</div>' +
+        '<div class="tonal-box"><div style="font-size:12.5px;"><span class="mono">crates/app/src/keymap.rs</span> added <span class="mono">needs.jump</span> (<span class="kbd">⌘J</span>) and <span class="mono">peek.toggle</span> (<span class="kbd">Space</span>) after <span class="mono">docs/KEYMAP.md</span> was last updated.</div></div>',
+      foot:
+        '<button class="btn-ghost sm" id="s4-act-sec">Ignore</button>' +
+        '<button class="btn-primary sm" id="s4-act-main">Update doc</button>'
+    }
+  };
+
+  var s4Active = null;
+  var s4Popover = document.getElementById('s4-popover');
+  var s4Backdrop = document.getElementById('s4-backdrop');
+  var s4Rows = document.querySelectorAll('#s4-rail [data-event]');
+
+  function openS4(key) {
+    if (s4Active === key) { closeS4(); return; }
+    s4Active = key;
+    var d = eventData[key];
+    s4Rows.forEach(function (r) { r.classList.toggle('active-anchor', r.dataset.event === key); });
+    s4Popover.style.top = d.top + 'px';
+    document.getElementById('s4-dot').className = 'dot ' + d.dot;
+    document.getElementById('s4-title').textContent = d.title;
+    document.getElementById('s4-body').innerHTML = d.body;
+    document.getElementById('s4-foot').innerHTML = d.foot;
+    s4Popover.classList.add('open');
+    s4Backdrop.classList.add('open');
+
+    var logBtn = document.getElementById('s4-act-log');
+    if (logBtn) logBtn.addEventListener('click', function () {
+      var log = document.getElementById('s4-full-log');
+      var vis = log.style.display === 'block';
+      log.style.display = vis ? 'none' : 'block';
+      logBtn.textContent = vis ? 'Full log' : 'Hide log';
+    });
+    var secBtn = document.getElementById('s4-act-sec');
+    if (secBtn) secBtn.addEventListener('click', function () {
+      var label = secBtn.textContent; closeS4(); flashFeedback('s4-feedback', label + ': ' + d.title);
+    });
+    var mainBtn = document.getElementById('s4-act-main');
+    if (mainBtn) mainBtn.addEventListener('click', function () {
+      var label = mainBtn.textContent; closeS4(); flashFeedback('s4-feedback', label + ' — ' + d.title);
+    });
+  }
+  function closeS4() {
+    var prev = s4Active;
+    s4Active = null;
+    s4Popover.classList.remove('open');
+    s4Backdrop.classList.remove('open');
+    s4Rows.forEach(function (r) {
+      r.classList.remove('active-anchor');
+      r.classList.toggle('focused-trigger', r.dataset.event === prev);
+    });
+  }
+
+  s4Rows.forEach(function (row) {
+    row.addEventListener('click', function () { openS4(row.dataset.event); });
+  });
+  document.getElementById('s4-trigger-btn').addEventListener('click', function () { s4Active ? closeS4() : openS4('ci'); });
+  document.getElementById('s4-backdrop').addEventListener('click', closeS4);
+  document.getElementById('s4-close').addEventListener('click', closeS4);
+
+  /* ========================================================================
+     USE CASE 5: NEEDS-YOU HUD (PopUp window above all apps — auto-hides at 0)
+     ======================================================================== */
+  var hudInitial = [
+    { id: 'f3-918a', who: 'worker-m5 · Bash', repo: '080/missions · detached', cmd: 'git worktree add ../wt/m5-worker -b 080/m5-worker origin/main', kind: 'bash' },
+    { id: 'f3-921c', who: 'loop-step-5 · Bash', repo: '080/loop · detached', cmd: 'cargo test -p detached-core -p detached-kernel', kind: 'bash' },
+    { id: 'f3-924e', who: '080/remote · Codex', repo: 'Question · iroh relay', cmd: 'Switch from direct path after 5s or 15s on wake?', kind: 'q' }
+  ];
+  var s5Asks = hudInitial.map(function (x) { return Object.assign({}, x); });
+  var s5Open = false;
+  var s5Hud = document.getElementById('s5-hud');
+
+  function renderS5() {
+    var n = s5Asks.length;
+    document.getElementById('s5-hud-count').textContent = n;
+    var badge = document.getElementById('s5-dock-badge');
+    badge.textContent = n;
+    badge.style.display = n > 0 ? 'flex' : 'none';
+    document.getElementById('s5-restore-btn').style.display = n < hudInitial.length ? 'inline-flex' : 'none';
+
+    var list = document.getElementById('s5-hud-list');
+    if (n === 0) {
+      list.innerHTML = '<div class="tonal-box" style="align-items:center;padding:16px;"><span class="dot ready"></span><strong>0 waiting — auto-hiding HUD</strong></div>';
+      setTimeout(function () { if (s5Asks.length === 0) closeS5(); }, 650);
+      return;
+    }
+    list.innerHTML = s5Asks.map(function (a, i) {
+      var btns = a.kind === 'bash'
+        ? '<button class="btn-ghost sm" data-hud-act="' + i + ':Denied">Deny</button><button class="btn-outline sm" data-hud-act="' + i + ':Allowed always">Always</button><button class="btn-primary sm" data-hud-act="' + i + ':Allowed once">Allow once</button>'
+        : '<button class="btn-ghost sm" data-hud-act="' + i + ':Answered 15s">15s</button><button class="btn-primary sm" data-hud-act="' + i + ':Answered 5s">5s ✓</button>';
+      return '<div class="tonal-box" style="gap:6px;">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;font-size:12px;"><span style="display:inline-flex;align-items:center;gap:6px;font-weight:600;"><span class="dot wait"></span>' + a.who + '</span><span class="mono muted" style="font-size:10.5px;">' + a.repo + '</span></div>' +
+        '<div class="tonal-inset mono" style="font-size:11px;word-break:break-word;">' + a.cmd + '</div>' +
+        '<div style="display:flex;justify-content:flex-end;gap:4px;">' + btns + '</div></div>';
+    }).join('');
+    list.querySelectorAll('[data-hud-act]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        var parts = b.dataset.hudAct.split(':');
+        var item = s5Asks.splice(Number(parts[0]), 1)[0];
+        flashFeedback('s5-feedback', parts[1] + ' (' + item.id + ') · Zed never lost focus');
+        renderS5();
+      });
+    });
+  }
+  function openS5() {
+    if (s5Asks.length === 0) restoreS5();
+    renderS5();
+    s5Open = true;
+    s5Hud.classList.add('open');
+  }
+  function closeS5() {
+    s5Open = false;
+    s5Hud.classList.remove('open');
+  }
+  function restoreS5() {
+    s5Asks = hudInitial.map(function (x) { return Object.assign({}, x); });
+    renderS5();
+  }
+  renderS5();
+  document.getElementById('s5-trigger-btn').addEventListener('click', function () { s5Open ? closeS5() : openS5(); });
+  document.getElementById('s5-dock-detached').addEventListener('click', function () { s5Open ? closeS5() : openS5(); });
+  document.getElementById('s5-restore-btn').addEventListener('click', function () { restoreS5(); openS5(); });
+  document.getElementById('s5-close').addEventListener('click', closeS5);
+  document.getElementById('s5-open-detached').addEventListener('click', function () { closeS5(); flashFeedback('s5-feedback', 'Raised Detached main window → Overview'); });
+  document.getElementById('s5-editor').addEventListener('click', function () { if (s5Open) closeS5(); });
+
+  /* ========================================================================
+     USE CASE 6: ACTION TOASTS (bottom-right stack, hover pauses, failures sticky)
+     ======================================================================== */
+  var toastTemplates = {
+    report: { dot: 'neutral', title: 'worker-m5 report kept', sub: '080/missions · +148 −22 · inbox persisted (F12)', action: 'Read report', duration: 6000 },
+    ready:  { dot: 'ready',   title: '080/foundation ready to accept', sub: 'F10 + F3 · 2 repos · 267 tests ✓ · Council 0', action: 'Review', duration: 8000 },
+    limit:  { dot: 'wait',    title: 'Plan loop paused · Week limit 9%', sub: '080/loop · sleeping until 19:00 reset (chats first)', action: 'Inspect loop', duration: 10000 },
+    ci:     { dot: 'fail',    title: 'CI failed · Pipeline #4812', sub: '080/remote · win-x64 · 2 tests failed in owner_socket', action: 'Inspect failures', duration: 0 }
+  };
+  var s6Stack = document.getElementById('s6-toast-stack');
+  var activeToasts = [];
+
+  function removeToast(t) {
+    var idx = activeToasts.indexOf(t);
+    if (idx !== -1) activeToasts.splice(idx, 1);
+    if (t.el && t.el.parentNode) t.el.parentNode.removeChild(t.el);
+  }
+  function clearAllToasts() {
+    while (activeToasts.length) removeToast(activeToasts[0]);
+  }
+  function fireToast(key) {
+    var tpl = toastTemplates[key];
+    if (!tpl) return;
+    // Prevent duplicate of same key in stack
+    activeToasts.filter(function (x) { return x.key === key; }).forEach(removeToast);
+
+    var el = document.createElement('div');
+    el.className = 'toast-item';
+    var isSticky = tpl.duration === 0;
+    el.innerHTML =
+      '<div style="display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">' +
+        '<div style="display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;"><span class="dot ' + tpl.dot + '"></span><span>' + tpl.title + '</span></div>' +
+        '<button class="btn-close" style="width:20px;height:20px;font-size:13px;" title="Dismiss">×</button>' +
+      '</div>' +
+      '<div class="muted" style="font-size:11.5px;padding-left:13px;">' + tpl.sub + '</div>' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;padding-left:13px;">' +
+        '<span class="mono muted toast-timer-label" style="font-size:10.5px;">' + (isSticky ? 'Stays until dismissed' : (tpl.duration / 1000).toFixed(0) + 's · hover pauses') + '</span>' +
+        '<button class="btn-primary sm toast-act-btn">' + tpl.action + '</button>' +
+      '</div>' +
+      (isSticky ? '' : '<div class="toast-progress" style="width:100%;"></div>');
+
+    var obj = { key: key, el: el, total: tpl.duration, remaining: tpl.duration, paused: false };
+    el.querySelector('.btn-close').addEventListener('click', function () { removeToast(obj); });
+    el.querySelector('.toast-act-btn').addEventListener('click', function () {
+      removeToast(obj);
+      flashFeedback('s6-feedback', tpl.action + ' → ' + tpl.title);
+    });
+    el.addEventListener('mouseenter', function () {
+      obj.paused = true;
+      el.classList.add('paused');
+      if (!isSticky) el.querySelector('.toast-timer-label').textContent = 'Paused on hover';
+    });
+    el.addEventListener('mouseleave', function () {
+      obj.paused = false;
+      el.classList.remove('paused');
+    });
+
+    s6Stack.appendChild(el);
+    activeToasts.push(obj);
+  }
+
+  setInterval(function () {
+    for (var i = activeToasts.length - 1; i >= 0; i--) {
+      var t = activeToasts[i];
+      if (t.total === 0 || t.paused) continue;
+      t.remaining -= 100;
+      var pct = Math.max(0, (t.remaining / t.total) * 100);
+      var bar = t.el.querySelector('.toast-progress');
+      if (bar) bar.style.width = pct + '%';
+      var lbl = t.el.querySelector('.toast-timer-label');
+      if (lbl) lbl.textContent = Math.ceil(t.remaining / 1000) + 's · hover pauses';
+      if (t.remaining <= 0) removeToast(t);
+    }
+  }, 100);
+
+  document.querySelectorAll('#screen-6 [data-toast-fire]').forEach(function (b) {
+    b.addEventListener('click', function () { fireToast(b.dataset.toastFire); });
+  });
+  document.getElementById('s6-fire-all').addEventListener('click', function () {
+    if (activeToasts.length > 0) { clearAllToasts(); return; }
+    ['report', 'ready', 'limit', 'ci'].forEach(fireToast);
+  });
+  document.getElementById('s6-base-area').addEventListener('click', function (e) {
+    if (!e.target.closest('button') && activeToasts.length > 0) clearAllToasts();
+  });
+
+  /* ========================================================================
+     USE CASE 7: FLOATING MINI MONITOR (expands into Mission peek on row click)
+     ======================================================================== */
+  var monitorPeeks = [
+    {
+      title: 'M5 Work tool & conductor inbox', session: '080/missions', status: '1 ask waiting', pill: 'wait',
+      summary: 'worker-m5 persisted inbox atomically in crates/core/src/host.rs (+148 −22) and is waiting for Bash worktree permission (#f3-918a).',
+      repos: 'detached (a4f91c2 ↑2) · detached-adapters (3d71b09 ↑1)',
+      action: 'Answer ask'
+    },
+    {
+      title: 'Plan loop: Foundation F1–F7', session: '080/loop · Step 5/7', status: 'F5 gate running', pill: 'neutral',
+      summary: 'Steps F1–F4 verified on 080/foundation-stage. Running cargo test -p detached-core --test claude_mode (0m 48s · 2.6% / 15% loop budget).',
+      repos: 'detached (080/foundation-stage ↑4 · no push)',
+      action: 'Pause after F5'
+    },
+    {
+      title: 'R1 Remote iroh relay transport', session: '080/remote', status: 'CI #4812 failed', pill: 'fail',
+      summary: 'council-verifier (Codex app-server) checking win-x64 pipe handoff race in owner_socket::windows_pipe_handoff.',
+      repos: 'detached (080/remote ↑5 · win-x64 failing)',
+      action: 'Inspect CI'
+    }
+  ];
+
+  var s7Open = false, s7Expanded = false;
+  var s7Mon = document.getElementById('s7-monitor');
+  var s7Backdrop = document.getElementById('s7-backdrop');
+  var s7Strip = document.getElementById('s7-strip-view');
+  var s7Peek = document.getElementById('s7-peek-view');
+  var s7Back = document.getElementById('s7-back');
+
+  function showS7Strip() {
+    s7Expanded = false;
+    s7Mon.classList.remove('expanded');
+    s7Strip.style.display = 'flex';
+    s7Peek.style.display = 'none';
+    s7Back.style.display = 'none';
+    document.getElementById('s7-mon-title').textContent = 'Live monitor · 3 turns';
+  }
+  function expandS7Row(idx) {
+    var d = monitorPeeks[idx];
+    s7Expanded = true;
+    s7Mon.classList.add('expanded');
+    s7Strip.style.display = 'none';
+    s7Peek.style.display = 'flex';
+    s7Back.style.display = 'inline-flex';
+    document.getElementById('s7-mon-title').textContent = d.session;
+    s7Peek.innerHTML =
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
+        '<strong style="font-size:14px;">' + d.title + '</strong>' +
+        '<span class="signal-pill ' + d.pill + '">' + d.status + '</span>' +
+      '</div>' +
+      '<div class="tonal-box"><span class="section-label">Live summary</span><div style="font-size:12.5px;">' + d.summary + '</div>' +
+      '<div class="tonal-inset mono muted" style="font-size:11px;">' + d.repos + '</div></div>' +
+      '<div style="display:flex;justify-content:space-between;align-items:center;">' +
+        '<span class="muted" style="font-size:11.5px;">One layer at a time · Back returns to strip</span>' +
+        '<div style="display:flex;gap:6px;"><button class="btn-ghost sm" id="s7-open-room">Open room</button><button class="btn-primary sm" id="s7-primary">' + d.action + '</button></div>' +
+      '</div>';
+    document.getElementById('s7-open-room').addEventListener('click', function () { closeS7(); flashFeedback('s7-feedback', 'Opened Session room: ' + d.session); });
+    document.getElementById('s7-primary').addEventListener('click', function () { closeS7(); flashFeedback('s7-feedback', d.action + ' — ' + d.session); });
+  }
+  function openS7() {
+    showS7Strip();
+    s7Open = true;
+    s7Mon.classList.add('open');
+    s7Backdrop.classList.add('open');
+    document.getElementById('s7-tb-btn').classList.add('active');
+  }
+  function closeS7() {
+    s7Open = false;
+    s7Mon.classList.remove('open');
+    s7Backdrop.classList.remove('open');
+    document.getElementById('s7-tb-btn').classList.remove('active');
+  }
+
+  document.getElementById('s7-trigger-btn').addEventListener('click', function () { s7Open ? closeS7() : openS7(); });
+  document.getElementById('s7-tb-btn').addEventListener('click', function () { s7Open ? closeS7() : openS7(); });
+  document.getElementById('s7-backdrop').addEventListener('click', closeS7);
+  document.getElementById('s7-close').addEventListener('click', closeS7);
+  s7Back.addEventListener('click', showS7Strip);
+  document.querySelectorAll('#s7-strip-view [data-mon-row]').forEach(function (r) {
+    r.addEventListener('click', function () { expandS7Row(Number(r.dataset.monRow)); });
+  });
+
+  /* ========================================================================
+     USE CASE 8: GLOBAL DISPATCH (Spotlight-like PopUp window, live filtering)
+     ======================================================================== */
+  var dispatchCatalog = [
+    { group: 'Waiting & recent sessions', dot: 'wait', title: '080/missions · M5 Work tool & conductor inbox', sub: '1 ask waiting · detached, adapters', badge: '1 ask', action: 'Jumped to 080/missions' },
+    { group: 'Waiting & recent sessions', dot: 'ready', title: '080/foundation · F10 Waiting index & F3 ids', sub: 'Ready to accept · 2 repos · 267 tests ✓', badge: 'Ready', action: 'Jumped to 080/foundation' },
+    { group: 'Waiting & recent sessions', dot: 'pulse', title: '080/loop · Plan loop F1–F7 (Step 5/7)', sub: 'F5 gate running · 2.6% / 15% budget', badge: 'Step 5/7', action: 'Jumped to 080/loop' },
+    { group: 'Waiting & recent sessions', dot: 'fail', title: '080/remote · R1 iroh relay transport', sub: 'CI #4812 failed on win-x64', badge: 'CI fail', action: 'Jumped to 080/remote' },
+    { group: 'MRs & files', dot: 'neutral', title: '!123 · MR: F10 Waiting index + F3 stable ask ids', sub: 'GitLab · detached · 2 approvals', badge: '!123', action: 'Opened MR !123 in Detached' },
+    { group: 'MRs & files', dot: 'neutral', title: 'crates/core/src/host.rs', sub: '080/missions · M +42 −11', badge: 'File', action: 'Opened host.rs in Detached' }
+  ];
+
+  var s8Open = false, s8Sel = 0, s8Items = [];
+  var s8Spot = document.getElementById('s8-spotlight');
+  var s8Backdrop = document.getElementById('s8-backdrop');
+  var s8Input = document.getElementById('s8-input');
+  var s8Results = document.getElementById('s8-results');
+
+  function renderS8() {
+    var q = s8Input.value.trim();
+    var ql = q.toLowerCase();
+    var newMissionItem = {
+      dot: 'pulse',
+      title: q ? 'Start new mission: "' + q + '"' : 'New mission · open empty session chat',
+      sub: 'Empty session tab until detached_act assembles worktrees (M1)',
+      badge: '⌘N',
+      action: q ? 'Started new mission: "' + q + '"' : 'Opened new empty mission tab'
+    };
+    var filtered = dispatchCatalog.filter(function (it) {
+      return !ql || it.title.toLowerCase().indexOf(ql) !== -1 || it.sub.toLowerCase().indexOf(ql) !== -1;
+    });
+    s8Items = [newMissionItem].concat(filtered);
+    if (s8Sel >= s8Items.length) s8Sel = 0;
+
+    s8Results.innerHTML = s8Items.map(function (it, i) {
+      return '<div class="spot-row' + (i === s8Sel ? ' active' : '') + '" data-spot="' + i + '">' +
+        '<span class="dot ' + it.dot + '"></span>' +
+        '<div style="flex:1;min-width:0;">' +
+          '<div class="truncate" style="font-size:13px;font-weight:600;">' + it.title + '</div>' +
+          '<div class="truncate muted mono" style="font-size:11px;">' + it.sub + '</div>' +
+        '</div>' +
+        '<span class="signal-pill neutral">' + it.badge + '</span>' +
+      '</div>';
+    }).join('');
+    s8Results.querySelectorAll('[data-spot]').forEach(function (r) {
+      r.addEventListener('click', function () {
+        var item = s8Items[Number(r.dataset.spot)];
+        closeS8();
+        flashFeedback('s8-feedback', item.action);
+      });
+    });
+  }
+  function openS8() {
+    s8Open = true;
+    s8Sel = 0;
+    s8Input.value = '';
+    renderS8();
+    s8Spot.classList.add('open');
+    s8Backdrop.classList.add('open');
+    setTimeout(function () { s8Input.focus(); }, 20);
+  }
+  function closeS8() {
+    s8Open = false;
+    s8Spot.classList.remove('open');
+    s8Backdrop.classList.remove('open');
+    s8Input.blur();
+  }
+
+  s8Input.addEventListener('input', function () { s8Sel = 0; renderS8(); });
+  document.getElementById('s8-trigger-btn').addEventListener('click', function () { s8Open ? closeS8() : openS8(); });
+  document.getElementById('s8-dock-btn').addEventListener('click', function () { s8Open ? closeS8() : openS8(); });
+  document.getElementById('s8-backdrop').addEventListener('click', closeS8);
+  document.getElementById('s8-close').addEventListener('click', closeS8);
+
+  /* ========================================================================
+     GLOBAL KEYBOARD HANDLER (per active screen + Esc + trigger keys)
+     ======================================================================== */
+  document.addEventListener('keydown', function (e) {
+    var inInput = document.activeElement && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA');
+
+    // Global chords that work even if input is focused
+    if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.code === 'Space') {
+      e.preventDefault();
+      if (currentScreen !== '8') showScreen('8');
+      s8Open ? closeS8() : openS8();
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'j') {
+      e.preventDefault();
+      if (currentScreen !== '2') showScreen('2');
+      s2Open ? closeS2() : openS2(0);
+      return;
+    }
+    if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'm') {
+      e.preventDefault();
+      if (currentScreen !== '7') showScreen('7');
+      s7Open ? closeS7() : openS7();
+      return;
+    }
+
+    // Escape closes active popup on current screen (or Back inside Mini monitor)
+    if (e.key === 'Escape') {
+      if (currentScreen === '1' && s1Open) { closeS1(); return; }
+      if (currentScreen === '2' && s2Open) { closeS2(); return; }
+      if (currentScreen === '3' && s3Open) { closeS3(); return; }
+      if (currentScreen === '4' && s4Active) { closeS4(); return; }
+      if (currentScreen === '5' && s5Open) { closeS5(); return; }
+      if (currentScreen === '6' && activeToasts.length) { clearAllToasts(); return; }
+      if (currentScreen === '7' && s7Open) { s7Expanded ? showS7Strip() : closeS7(); return; }
+      if (currentScreen === '8' && s8Open) { closeS8(); return; }
+      return;
+    }
+
+    // Screen 8 Spotlight navigation while input is focused
+    if (currentScreen === '8' && s8Open) {
+      if (e.key === 'ArrowDown') { e.preventDefault(); s8Sel = (s8Sel + 1) % s8Items.length; renderS8(); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); s8Sel = (s8Sel - 1 + s8Items.length) % s8Items.length; renderS8(); return; }
+      if (e.key === 'Enter' && s8Items[s8Sel]) {
+        e.preventDefault();
+        var picked = s8Items[s8Sel];
+        closeS8();
+        flashFeedback('s8-feedback', picked.action);
+        return;
+      }
+      return;
+    }
+
+    if (inInput || e.metaKey || e.ctrlKey || e.altKey) return;
+
+    // Number keys 1-9 switch screens
+    if (e.key >= '1' && e.key <= '9') { showScreen(e.key); return; }
+
+    // Screen 1: Space toggles peek, ↑/↓ moves cards, ↵ opens room, A/C act
+    if (currentScreen === '1') {
+      if (e.code === 'Space') { e.preventDefault(); s1Open ? closeS1() : openS1(s1Idx); return; }
+      if (e.key === 'ArrowDown') { e.preventDefault(); setS1Focus(s1Idx + 1); if (s1Open) renderS1(); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); setS1Focus(s1Idx - 1); if (s1Open) renderS1(); return; }
+      if (s1Open && e.key === 'Enter') {
+        e.preventDefault();
+        var mt = missions[s1Idx].title; closeS1(); flashFeedback('s1-feedback', 'Opened Session room: ' + mt); return;
+      }
+      if (s1Open && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        var ma = missions[s1Idx]; closeS1(); flashFeedback('s1-feedback', ma.primaryLabel + ' — ' + ma.title); return;
+      }
+      if (s1Open && e.key.toLowerCase() === 'c') {
+        e.preventDefault();
+        var mc = missions[s1Idx].title; closeS1(); flashFeedback('s1-feedback', 'Opened Diff Notes rework for: ' + mc); return;
+      }
+      return;
+    }
+
+    // Screen 2: J toggles Ask sheet; A / W / D answers when open
+    if (currentScreen === '2') {
+      var k2 = e.key.toLowerCase();
+      if (k2 === 'j') { e.preventDefault(); s2Open ? closeS2() : openS2(0); return; }
+      if (s2Open && s2Asks.length > 0) {
+        if (k2 === 'a') { e.preventDefault(); answerS2('Allowed once'); return; }
+        if (k2 === 'w') { e.preventDefault(); answerS2('Allowed always (scoped)'); return; }
+        if (k2 === 'd') { e.preventDefault(); answerS2('Denied'); return; }
+      }
+      return;
+    }
+
+    // Screen 3: Space toggles Quick Look, ←/→ steps siblings, ↵ opens tab
+    if (currentScreen === '3') {
+      if (e.code === 'Space') { e.preventDefault(); s3Open ? closeS3() : openS3(s3Idx); return; }
+      if (e.key === 'ArrowLeft') { e.preventDefault(); selectS3(s3Idx - 1); if (s3Open) renderS3(); return; }
+      if (e.key === 'ArrowRight') { e.preventDefault(); selectS3(s3Idx + 1); if (s3Open) renderS3(); return; }
+      if (e.key === 'Enter' && s3Open) {
+        e.preventDefault();
+        var fp = qlFiles[s3Idx].path; closeS3(); flashFeedback('s3-feedback', 'Opened tab: ' + fp); return;
+      }
+      return;
+    }
+
+    // Screen 5: H toggles HUD
+    if (currentScreen === '5' && e.key.toLowerCase() === 'h') {
+      e.preventDefault(); s5Open ? closeS5() : openS5(); return;
+    }
+
+    // Screen 6: T toggles toast stack
+    if (currentScreen === '6' && e.key.toLowerCase() === 't') {
+      e.preventDefault();
+      if (activeToasts.length) clearAllToasts();
+      else ['report', 'ready', 'limit', 'ci'].forEach(fireToast);
+      return;
+    }
+
+    // Screen 7: M toggles Mini monitor
+    if (currentScreen === '7' && e.key.toLowerCase() === 'm') {
+      e.preventDefault(); s7Open ? closeS7() : openS7(); return;
+    }
+
+    // Screen 8: K toggles Global dispatch (easy browser fallback for ⌘⇧Space)
+    if (currentScreen === '8' && e.key.toLowerCase() === 'k') {
+      e.preventDefault(); s8Open ? closeS8() : openS8(); return;
+    }
+  });
+})();
+</script>
+</body>
+</html>

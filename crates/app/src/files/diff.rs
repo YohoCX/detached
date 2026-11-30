@@ -162,7 +162,7 @@ impl DiffView {
     }
 
     /// A fresh show: loads `doc` and puts the cursor on its first change.
-    pub(super) fn show(&mut self, doc: DiffDoc, cx: &mut Context<Self>) {
+    pub(crate) fn show(&mut self, doc: DiffDoc, cx: &mut Context<Self>) {
         if doc != self.doc {
             self.doc = doc;
             self.last = None;
@@ -355,7 +355,7 @@ impl DiffView {
             .flex_wrap()
             .h_auto()
             .min_h(px(44.))
-            .py(px(6.))
+            .py(ui::space::SM)
             .child(
                 div()
                     .id("diff.pill")
@@ -364,8 +364,8 @@ impl DiffView {
                     .flex_none()
                     .max_w(gpui_kit::relative(0.4))
                     .truncate()
-                    .px(px(10.))
-                    .py(px(2.))
+                    .px(ui::space::MD)
+                    .py(ui::space::XXS)
                     .rounded(radius::PILL)
                     .bg(t.hover)
                     .text_size(text::SMALL)

@@ -1,0 +1,44 @@
+#include <ghostty/vt.h>
+#include <stddef.h>
+
+#define L(T) sizeof(T), _Alignof(T)
+#define O(T, f) offsetof(T, f)
+
+const size_t *detached_ghostty_layout(size_t index) {
+    static const size_t layouts[][11] = {
+        { L(GhosttyColorRgb), O(GhosttyColorRgb, r), O(GhosttyColorRgb, g), O(GhosttyColorRgb, b) },
+        { L(GhosttyString), O(GhosttyString, ptr), O(GhosttyString, len) },
+        { L(GhosttyBuffer), O(GhosttyBuffer, ptr), O(GhosttyBuffer, cap), O(GhosttyBuffer, len) },
+        { L(GhosttyPointCoordinate), O(GhosttyPointCoordinate, x), O(GhosttyPointCoordinate, y) },
+        { L(GhosttyPointValue), O(GhosttyPointValue, coordinate) },
+        { L(GhosttyPoint), O(GhosttyPoint, tag), O(GhosttyPoint, value) },
+        { L(GhosttyGridRef), O(GhosttyGridRef, node), O(GhosttyGridRef, x), O(GhosttyGridRef, y) },
+        { L(GhosttySelection), O(GhosttySelection, start), O(GhosttySelection, end),
+          O(GhosttySelection, rectangle) },
+        { L(GhosttyTerminalScrollViewportValue), O(GhosttyTerminalScrollViewportValue, delta) },
+        { L(GhosttyTerminalScrollViewport), O(GhosttyTerminalScrollViewport, tag),
+          O(GhosttyTerminalScrollViewport, value) },
+        { L(GhosttyTerminalModeConfig), O(GhosttyTerminalModeConfig, mode),
+          O(GhosttyTerminalModeConfig, value) },
+        { L(GhosttyStyle), O(GhosttyStyle, fg_color), O(GhosttyStyle, flags), O(GhosttyStyle, reserved) },
+        { L(GhosttyRenderStateCursor), O(GhosttyRenderStateCursor, size),
+          O(GhosttyRenderStateCursor, viewport_has_value), O(GhosttyRenderStateCursor, viewport_x),
+          O(GhosttyRenderStateCursor, viewport_y), O(GhosttyRenderStateCursor, wide_tail),
+          O(GhosttyRenderStateCursor, visible), O(GhosttyRenderStateCursor, blinking),
+          O(GhosttyRenderStateCursor, password_input), O(GhosttyRenderStateCursor, visual_style) },
+        { L(GhosttyRenderStateRowSelection), O(GhosttyRenderStateRowSelection, size),
+          O(GhosttyRenderStateRowSelection, start_x), O(GhosttyRenderStateRowSelection, end_x) },
+        { L(GhosttyClipboardContent), O(GhosttyClipboardContent, mime), O(GhosttyClipboardContent, data) },
+        { L(GhosttyClipboardWrite), O(GhosttyClipboardWrite, location), O(GhosttyClipboardWrite, contents),
+          O(GhosttyClipboardWrite, contents_len), O(GhosttyClipboardWrite, name),
+          O(GhosttyClipboardWrite, granted), O(GhosttyClipboardWrite, can_remember),
+          O(GhosttyClipboardWrite, ctx), O(GhosttyClipboardWrite, reply) },
+        { L(GhosttyClipboardWriteReply), O(GhosttyClipboardWriteReply, size),
+          O(GhosttyClipboardWriteReply, result), O(GhosttyClipboardWriteReply, remember) },
+        { L(GhosttySurfacePosition), O(GhosttySurfacePosition, x), O(GhosttySurfacePosition, y) },
+        { L(GhosttySelectionGestureGeometry), O(GhosttySelectionGestureGeometry, columns),
+          O(GhosttySelectionGestureGeometry, cell_width), O(GhosttySelectionGestureGeometry, padding_left),
+          O(GhosttySelectionGestureGeometry, screen_height) },
+    };
+    return index < sizeof(layouts) / sizeof(layouts[0]) ? layouts[index] : NULL;
+}

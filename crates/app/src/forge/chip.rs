@@ -184,7 +184,7 @@ impl MrChip {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(4.))
+                .gap(ui::space::XS)
                 .text_size(text::SMALL)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.muted)
@@ -199,10 +199,10 @@ impl MrChip {
             .occlude()
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(ui::space::MD)
             .w(px(440.))
-            .px(px(16.))
-            .py(px(14.))
+            .px(ui::space::XL)
+            .py(ui::space::LG)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
                 if e.keystroke.key == "escape" {
                     this.close(cx);
@@ -219,7 +219,7 @@ impl MrChip {
                     .test_support()
                     .aria_label(format!("{from} into {into}"))
                     .flex()
-                    .gap(px(4.))
+                    .gap(ui::space::XS)
                     .text_size(text::SMALL)
                     .text_color(t.muted)
                     .child(div().font_family(theme::mono(cx)).child(from))
@@ -265,7 +265,7 @@ impl MrChip {
                 div()
                     .flex()
                     .justify_end()
-                    .gap(px(8.))
+                    .gap(ui::space::MD)
                     .child(
                         ui::button("mr.cancel", "Cancel", cx)
                             .test_support()

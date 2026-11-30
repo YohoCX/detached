@@ -26,7 +26,7 @@ use super::{Chip, CommitDetails, Pick, chip, lanes, message, pick};
 use crate::actions::{self, Group, Registration};
 use crate::dock;
 use crate::repos::{self, CheckoutTarget};
-use crate::ui::{self, Edge, Icon, radius, text, theme};
+use crate::ui::{self, Edge, Icon, radius, space, text, theme};
 use crate::util::{ago, now, when};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::blocking::{self, QueryId};
@@ -558,9 +558,9 @@ impl Log {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.))
-            .px(px(10.))
-            .py(px(6.))
+            .gap(space::SM)
+            .px(space::MD)
+            .py(space::SM)
             .border_b_1()
             .border_color(t.line)
             .text_size(text::SMALL)
@@ -571,7 +571,7 @@ impl Log {
                     .test_support()
                     .aria_label(format!("New branch at {short}"))
                     .flex()
-                    .gap(px(4.))
+                    .gap(space::XS)
                     .text_color(t.muted)
                     .child("New branch at")
                     .child(div().font_family(theme::mono(cx)).child(short)),
@@ -621,7 +621,7 @@ impl Log {
                 .aria_label(tip.clone())
                 .min_w_0()
                 .max_w(px(120.))
-                .px(px(6.))
+                .px(space::SM)
                 .rounded(radius::KBD)
                 .border_1()
                 .border_color(color.opacity(0.35))
@@ -670,9 +670,9 @@ impl Log {
                     .aria_selected(on)
                     .w_full()
                     .h(px(ROW))
-                    .gap(px(10.))
-                    .pl(px(4.))
-                    .pr(px(8.))
+                    .gap(space::MD)
+                    .pl(space::XS)
+                    .pr(space::MD)
                     .whitespace_nowrap()
                     .when(graph, |row| {
                         row.child(
@@ -692,7 +692,7 @@ impl Log {
                             .flex_1()
                             .min_w_0()
                             .items_center()
-                            .gap(px(4.))
+                            .gap(space::XS)
                             .overflow_hidden()
                             .when(!r.refs.is_empty(), |d| {
                                 d.child(
@@ -706,7 +706,7 @@ impl Log {
                                             d.style().flex_shrink = Some(3.);
                                             d
                                         })
-                                        .gap(px(4.))
+                                        .gap(space::XS)
                                         .overflow_hidden()
                                         .children(chips)
                                         .children(more),
@@ -809,9 +809,9 @@ impl Render for Log {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.))
+            .gap(space::SM)
             .h(px(44.))
-            .px(px(12.))
+            .px(space::LG)
             .text_size(text::SMALL)
             .child(div().flex_none().w(px(180.)).child(refs))
             .children(inputs)
@@ -866,7 +866,54 @@ impl Render for Log {
                 .flex_1()
                 .min_w_0()
                 .child(canvas(measure, |_, _, _, _| {}).absolute().size_full())
-                .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+                    let m = &e.keystroke.modifiers;
+                    if e.keystroke.key == "space"
+                        && !m.control
+                        && !m.alt
+                        && !m.platform
+                        && !this.rows.is_empty()
+                        && let Some(repo) = this.filters.repo.clone()
+                    {
+                        let idx = this
+                            .rows
+                            .iter()
+                            .position(|r| this.sel.contains(&r.sha))
+                            .unwrap_or_else(|| this.anchor.min(this.rows.len() - 1));
+                        let repo_name = Workspace::get(cx).name_of(&repo).to_string();
+                        let start = idx.saturating_sub(50);
+                        let end = (idx + 50).min(this.rows.len());
+                        let slice = &this.rows[start..end];
+                        let items: Vec<_> = slice
+                            .iter()
+                            .map(|r| crate::shell::popups::QuickLookItem::Commit {
+                                repo: repo.clone(),
+                                repo_name: repo_name.clone(),
+                                sha: r.sha.clone(),
+                                subject: r.subject.clone(),
+                            })
+                            .collect();
+                        let weak = cx.weak_entity();
+                        let on_select = std::rc::Rc::new(move |next: usize, _: &mut Window, cx: &mut App| {
+                            let row = start + next;
+                            weak.update(cx, |log, cx| {
+                                if row < log.rows.len() {
+                                    log.choose(row, Pick::One, false, cx);
+                                    log.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+                                }
+                            })
+                            .ok();
+                        });
+                        crate::shell::popups::open_quick_look(
+                            items,
+                            idx - start,
+                            Some(on_select),
+                            w,
+                            cx,
+                        );
+                        cx.stop_propagation();
+                        return;
+                    }
                     let down = match e.keystroke.key.as_str() {
                         "down" => true,
                         "up" => false,
@@ -879,7 +926,7 @@ impl Render for Log {
                     uniform_list("log.rows", self.rows.len(), list)
                         .track_scroll(&self.scroll)
                         .flex_1()
-                        .px(px(6.)),
+                        .px(space::SM),
                 )
                 .into_any_element()
         };

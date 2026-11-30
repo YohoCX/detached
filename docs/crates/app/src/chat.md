@@ -24,10 +24,13 @@ their lifetime, and the terminal can take over a Claude or Codex conversation.
    `claude --resume <id>` or `codex resume <id>`. The agent closes before the CLI starts.
 4. On CLI exit the chat appends new transcript rows and allows prompts again.
    Chats can also open conversations created from the CLI.
+5. A named session's room uses its existing chat for quick prompts and Chat only. If the session
+   has no chat, it gives the new conversation its own scratch directory.
 
 ## Gotchas
 
-- An active tab in any visible pane counts as on screen, including an unfocused pane.
+- An active tab in any visible pane counts as on screen, including an unfocused pane. In Chat
+  only, the displayed chat counts as on screen.
 - Detached holds the conversation while the CLI is open. The CLI uses its own interactive
   permission and project settings.
 - If the provider rewrites the earlier transcript during the terminal session, close the chat
@@ -37,4 +40,5 @@ their lifetime, and the terminal can take over a Claude or Codex conversation.
 
 `crates/kernel/src/session/tests.rs` exercises the timer and the handoff's close and resume
 ordering. `crates/app/tests/chat.rs` covers Restart, reopening a hibernated tab, and bringing
-terminal transcript additions back into chat.
+terminal transcript additions back into chat. `crates/app/tests/session_room.rs` covers the room's
+first prompt creating a session chat.

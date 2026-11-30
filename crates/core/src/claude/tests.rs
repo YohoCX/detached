@@ -119,6 +119,41 @@ fn an_unknown_frame_and_an_unsupported_request_leave_the_session_running() {
 }
 
 #[test]
+fn a_result_without_an_assistant_message_reports_the_init_model_and_failed_turn_usage() {
+    let run = boot();
+    std::fs::write(
+        run.sb.dir.path().join("claude-config/fake.json"),
+        r#"{"actual_model":"claude-opus-routed"}"#,
+    )
+    .unwrap();
+    let mut spec = chat(&run);
+    spec.model = Some("opus".into());
+    let s = open(&run, &spec).unwrap();
+    let (_, events) = turn(&s, "fail before an answer");
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::Update(Update::TurnUsage { tokens: Some((100, 10)), .. })
+    )));
+    assert!(matches!(events.last(), Some(Event::Ended(Err(_), config))
+        if config.model.as_deref() == Some("claude-opus-routed")));
+}
+
+#[test]
+fn a_rate_limit_reset_is_attached_to_its_failed_turn_only() {
+    let run = boot();
+    let s = open(&run, &chat(&run)).unwrap();
+    let (_, events) = turn(&s, "limited-until 1800000000");
+    assert!(matches!(events.last(), Some(Event::Ended(Err(f), _))
+        if f.cause == Some(Cause::RateLimited { resets: 1_800_000_000_000 })));
+    let (_, events) = turn(&s, "fail again");
+    assert!(matches!(events.last(), Some(Event::Ended(Err(f), _)) if f.cause.is_none()));
+    assert_eq!(
+        rejected_reset(&json!({"status": "allowed_warning", "resetsAt": 1800000000})),
+        None
+    );
+}
+
+#[test]
 fn a_refused_effort_switch_keeps_the_effort_the_turn_used() {
     let run = boot();
     std::fs::write(
@@ -170,6 +205,30 @@ fn a_model_the_cli_does_not_offer_is_refused() {
     };
     assert!(config.iter().any(|c| c.id == "model" && c.value == "haiku"));
     assert_eq!(turn(&s, "model").0, "haiku default");
+}
+
+#[test]
+fn a_mode_ack_reports_the_cli_s_refusal() {
+    let run = boot();
+    std::fs::write(
+        run.sb.dir.path().join("claude-config/fake.json"),
+        r#"{"refuse_mode":"default"}"#,
+    )
+    .unwrap();
+    let mut spec = chat(&run);
+    spec.mode = "auto".into();
+    let s = open(&run, &spec).unwrap();
+    let (ack, result) = mpsc::channel();
+    s.0.set_with_ack(
+        Setting::Mode("ask".into()),
+        Some(Box::new(move |r| _ = ack.send(r))),
+    )
+    .unwrap();
+    assert_eq!(
+        result.recv_timeout(WAIT).unwrap().unwrap_err(),
+        "unsupported_request: set_permission_mode"
+    );
+    assert_eq!(turn(&s, "model").0, "default auto");
 }
 
 #[test]
@@ -753,14 +812,22 @@ fn the_probe_passes_only_when_its_write_is_denied_and_reaches_its_responder_what
         env.vars.retain(|(n, _)| n != k);
         env.vars.push((k.into(), v.into()));
     }
-    let fake = |sandbox: &str| {
+    let fake = |sandbox: &str, refresh: bool| {
         let config = run.sb.path("claude-config/fake.json");
         std::fs::write(config, json!({"sandbox": sandbox}).to_string()).unwrap();
-        backend().probe(&run.sb.state, None).unwrap()
+        if refresh {
+            backend().reprobe(&run.sb.state, None).unwrap()
+        } else {
+            backend().probe(&run.sb.state, None).unwrap()
+        }
     };
-    assert_eq!(fake("works"), Probe::Passed);
-    assert!(matches!(fake("off"), Probe::Failed(e) if e.contains("wrote")));
-    assert!(matches!(fake("unavailable"), Probe::Failed(_)));
+    assert_eq!(fake("works", false), Probe::Passed);
+    if crate::os::boot_id().is_some() {
+        assert_eq!(fake("off", false), Probe::Passed);
+    }
+    assert!(matches!(fake("off", true), Probe::Failed(e) if e.contains("wrote")));
+    assert!(matches!(fake("unavailable", false), Probe::Failed(_)));
+    assert_eq!(fake("works", false), Probe::Passed);
 }
 
 #[test]

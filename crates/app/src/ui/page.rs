@@ -11,6 +11,7 @@ use gpui_kit::{
     ease_out_quint, font, prelude::FluentBuilder, px,
 };
 
+use super::theme::{control, space};
 use super::{Icon, motion, radius, text, theme};
 
 /// A select option: its value and its text.
@@ -45,7 +46,7 @@ pub fn select<V: Clone + PartialEq + 'static>(
     Select::new(pick)
         .id(id)
         .h(px(32.))
-        .px(px(9.))
+        .px(space::MD)
         .bg(theme(cx).input)
         .rounded(radius::ITEM)
 }
@@ -147,8 +148,8 @@ pub fn prose(text: &str, color: Hsla, cx: &App) -> StyledText {
 pub fn error(id: impl Into<ElementId>, text: impl Into<SharedString>, cx: &App) -> AnyElement {
     labeled(id, text)
         .role(Role::Alert)
-        .px(px(14.))
-        .py(px(8.))
+        .px(space::LG)
+        .py(space::MD)
         .text_size(text::SMALL)
         .text_color(theme(cx).error)
         .into_any_element()
@@ -166,7 +167,7 @@ pub fn layout(
     let head = div()
         .flex()
         .items_start()
-        .gap(px(12.))
+        .gap(space::LG)
         .child(
             div()
                 .flex_1()
@@ -177,7 +178,7 @@ pub fn layout(
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(title.to_string()),
                 )
-                .child(div().mt(px(2.)).child(prose(&about, theme(cx).muted, cx))),
+                .child(div().mt(space::XXS).child(prose(&about, theme(cx).muted, cx))),
         )
         .children(action);
     div()
@@ -185,7 +186,7 @@ pub fn layout(
         .test_support()
         .flex()
         .flex_col()
-        .gap(px(24.))
+        .gap(space::XXL)
         .child(head)
 }
 
@@ -223,21 +224,21 @@ pub fn card<E: IntoElement>(
         .flex_col()
         .children(title.map(|title| {
             div()
-                .px(px(2.))
+                .px(space::XXS)
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title.to_string())
         }))
         .children(about.map(|a| {
             let about = prose(&a, t.muted, cx);
             div()
-                .px(px(2.))
-                .mt(px(2.))
+                .px(space::XXS)
+                .mt(space::XXS)
                 .text_size(text::SMALL)
                 .child(about)
         }))
         .child(
             div()
-                .mt(px(8.))
+                .mt(space::MD)
                 .flex()
                 .flex_col()
                 .rounded(radius::FIELD)
@@ -251,10 +252,10 @@ pub fn item(label: impl IntoElement, detail: Option<SharedString>, cx: &App) -> 
     div()
         .flex()
         .items_center()
-        .gap(px(12.))
+        .gap(space::LG)
         .min_h(px(44.))
-        .px(px(14.))
-        .py(px(8.))
+        .px(space::LG)
+        .py(space::MD)
         .child(
             div()
                 .flex()
@@ -296,7 +297,7 @@ pub fn state(label: impl Into<SharedString>, tone: Tone, cx: &App) -> Div {
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(6.))
+        .gap(space::SM)
         .text_size(text::SMALL)
         .font_weight(FontWeight::MEDIUM)
         .text_color(c)
@@ -309,7 +310,7 @@ pub fn tag(label: impl Into<SharedString>, cx: &App) -> Div {
     let t = theme(cx);
     div()
         .flex_none()
-        .px(px(6.))
+        .px(space::SM)
         .border_1()
         .border_color(t.line)
         .rounded(radius::BADGE)
@@ -378,12 +379,12 @@ pub fn toggle(
     let place = move |k: Div, at: f32| k.left(px(2. + 14. * at));
     let knob = div()
         .absolute()
-        .top(px(2.))
-        .size(px(14.))
+        .top(space::XXS)
+        .size(control::ICON)
         .rounded_full()
         .bg(if on { t.accent_fg } else { t.muted })
         .shadow(vec![
-            BoxShadow::new(px(0.), px(1.), t.scrim).blur_radius(px(2.)),
+            BoxShadow::new(px(0.), px(1.), t.scrim).blur_radius(space::XXS),
         ]);
     let knob = match n {
         0 => place(knob, on as u8 as f32).into_any_element(),
@@ -418,5 +419,5 @@ pub fn heading(title: &str, cx: &App) -> Div {
 }
 
 pub fn row() -> Div {
-    div().flex().items_center().gap(px(10.)).mb(px(6.))
+    div().flex().items_center().gap(space::MD).mb(space::SM)
 }

@@ -184,10 +184,10 @@ impl Page {
         let header = div()
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(ui::space::MD)
             .min_h(px(52.))
-            .px(px(14.))
-            .py(px(8.))
+            .px(ui::space::LG)
+            .py(ui::space::MD)
             .child(labeled(el("name"), p.name).font_weight(FontWeight::SEMIBOLD))
             .children(version.map(|v| {
                 div()

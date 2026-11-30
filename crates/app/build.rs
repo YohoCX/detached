@@ -96,6 +96,18 @@ fn ghostty() {
         }
         let _ = std::fs::remove_dir_all(&tmp);
     }
+    let headers = if os == "macos" {
+        dir.join(lib).join("Headers")
+    } else {
+        dir.join("include")
+    };
+    let layout = "src/terminal/ghostty/layout.c";
+    println!("cargo:rerun-if-changed={layout}");
+    cc::Build::new()
+        .std("c11")
+        .include(headers)
+        .file(layout)
+        .compile("detached_ghostty_layout");
     println!("cargo:rustc-link-search=native={}", dir.join(lib).display());
     if os == "windows" {
         println!("cargo:rustc-link-lib=static=ghostty-vt-static");

@@ -42,7 +42,7 @@ type Process { name: String!  command: String!  agents: ProcessAccess!  state: P
                exitCode: Int  ready: Boolean!
                log(last: Int): String }      # null where agents may not read it; 100 lines by default
 # from: the sending session's id, or "detached" for what `watch` puts there.
-type Message { id: ID!  from: String!  replyTo: ID  text: String!  read: Boolean! }
+type Message { id: ID!  from: String!  replyTo: ID  text: String!  read: Boolean!  report: Boolean! }
 type Session { id: ID!  provider: String!  model: String  title: String  state: SessionState!
                repo: Repo }
 enum ChangeKind { ADDED MODIFIED DELETED RENAMED CONFLICTED UNTRACKED }

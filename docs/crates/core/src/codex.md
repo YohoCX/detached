@@ -16,12 +16,14 @@ Detached.
 
 1. Start probes the CLI version, initializes the connection, reads the effective project
   configuration and lists models. The thread opens with the requested mode, model and effort.
-2. Each setting change waits for a bounded acknowledgement. A prompt uses the confirmed settings.
-  A wake prompt requires the confirmed asking mode.
+2. Each setting change waits for a bounded acknowledgement. The backend publishes the confirmed
+  setting before returning its acknowledgement to the kernel. A wake prompt requires confirmed
+  asking mode.
 3. A turn streams text, reasoning, tool output and usage. Codex's approval and question requests
   become the session's ask cards. Replies keep the server's request ID.
 4. Stop interrupts the active turn and waits for background-terminal cleanup before ending it.
-  Individual tasks can be stopped by their process ID. The next prompt uses the open thread.
+  Individual tasks can be stopped by their process ID. The next prompt uses the open thread. A
+  Council participant's process retains its exit guard until it is reaped.
 5. The passive archive reads Codex's active and archived rollouts without launching a process.
   Resume keeps the thread ID and replays paginated turns, with the rollout as a fallback.
   Deleting an owned chat archives its Codex thread.
@@ -45,6 +47,7 @@ Detached.
 ## Tests
 
 `fake_codex` drives startup, mode acknowledgements and timeouts, approvals, questions, host
-tools, output, Stop, usage and history. Kernel tests cover the chat and probe entry points.
+tools, output, Stop, exit guards, usage and history. Kernel tests cover the chat and probe entry
+points.
 `crates/app/tests/chat.rs` exercises Codex selection, command output and Stop through the composer.
 The owner's `make codex-live` exercises the installed CLI and its sandbox.

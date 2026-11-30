@@ -361,6 +361,7 @@ fn room(
 }
 
 fn split(side: Placement, doc: Option<Doc>, keyboard: bool, w: &mut Window, cx: &mut App) {
+    shell::enter_session(w, cx);
     super::with(cx, |a, cx| {
         let Some(node) = focused(a, cx) else { return };
         if !room(a, node, side, w, cx) {

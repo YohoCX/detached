@@ -16,6 +16,7 @@ pub mod error;
 pub mod forge;
 pub mod git;
 pub mod host;
+pub mod inbox;
 pub mod os;
 pub mod owner;
 pub mod paths;
@@ -23,6 +24,7 @@ pub mod playbooks;
 pub mod plugins;
 pub mod proc;
 pub mod processes;
+pub mod run_record;
 pub mod search;
 pub mod secrets;
 #[cfg(unix)]

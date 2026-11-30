@@ -90,10 +90,10 @@ impl MrList {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(4.))
+            .gap(ui::space::XS)
             .h(px(44.))
-            .pl(px(16.))
-            .pr(px(8.))
+            .pl(ui::space::XL)
+            .pr(ui::space::MD)
             .child(
                 div()
                     .flex_1()
@@ -152,7 +152,7 @@ impl MrList {
         let tag = |(text, ink, edge): (&'static str, Hsla, Hsla)| {
             div()
                 .flex_none()
-                .px(px(5.))
+                .px(ui::space::SM)
                 .border_1()
                 .border_color(edge)
                 .rounded(radius::BADGE)
@@ -161,7 +161,7 @@ impl MrList {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(text)
         };
-        let line = || div().flex().items_center().gap(px(6.)).min_w_0();
+        let line = || div().flex().items_center().gap(ui::space::SM).min_w_0();
         ui::row(("mr", n), shown, cx)
             .test_support()
             .role(Role::ListItem)
@@ -169,10 +169,10 @@ impl MrList {
             .aria_selected(shown)
             .flex_col()
             .items_stretch()
-            .gap(px(1.))
-            .mx(px(6.))
-            .mb(px(2.))
-            .py(px(5.))
+            .gap(ui::space::XXS)
+            .mx(ui::space::SM)
+            .mb(ui::space::XXS)
+            .py(ui::space::SM)
             .border_1()
             .border_color(if shown {
                 t.selected_ring
@@ -274,8 +274,8 @@ impl Render for MrList {
                 .test_support()
                 .aria_label(e.clone())
                 .flex_none()
-                .px(px(16.))
-                .pb(px(6.))
+                .px(ui::space::XL)
+                .pb(ui::space::SM)
                 .text_size(text::LABEL)
                 .text_color(t.error)
                 .truncate()
@@ -286,16 +286,16 @@ impl Render for MrList {
             .flex()
             .flex_col()
             .size_full()
-            .pb(px(6.))
+            .pb(ui::space::SM)
             .child(self.header(cx))
             .when(self.repo.is_some(), |d| {
                 d.child(
                     div()
                         .flex()
                         .flex_none()
-                        .gap(px(6.))
-                        .px(px(10.))
-                        .py(px(8.))
+                        .gap(ui::space::SM)
+                        .px(ui::space::MD)
+                        .py(ui::space::MD)
                         .text_size(text::SMALL)
                         .child(Input::new(&self.query).id("mrs.search").small().flex_1())
                         // The kit's Select fills its parent whatever its own width.

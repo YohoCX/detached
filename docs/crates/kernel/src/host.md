@@ -116,8 +116,8 @@ are refused before the resolver opens the log. See [gate](../../core/src/process
   wrong or missing arguments (enums checked against the SDL), a missing or extra selection.
 - A `Node` accessor hits `unreachable!` when a resolver row's type and the node it gets disagree.
 - `core::host`'s `detached_read` description is written by hand; keep it in line with the SDL.
-- `inbox` is the one read with an effect: the messages it returned are marked read once the answer
-  is final. `inbox` and `group` are empty for an identity without `send` or without a session.
+- `inbox` saves the returned messages as read once the answer is final. Its `report` field identifies
+  worker reports. `inbox` and `group` are empty for an identity without `send` or without a session.
 - `exec::run` returns the ids of the messages it returned beside the answer and its needs.
 - Assembly uses the calling chat's workspace even after a workspace switch. The worktree flow
   fetches before creating each checkout, so refs may be newer than in the preview.

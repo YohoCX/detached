@@ -202,6 +202,9 @@ fn menu_item(cx: &mut VisualTestContext, label: &str) -> Option<usize> {
 
 /// Opens `trigger`'s drawn menu and picks `label` in it.
 fn pick(cx: &mut VisualTestContext, trigger: &'static str, label: &str) {
+    if trigger == "pane.new" && cx.find("pane.new").is_none() {
+        cx.click("sessions.row.main");
+    }
     cx.click(trigger);
     let n = menu_item(cx, label).unwrap_or_else(|| panic!("{label} in {trigger}"));
     cx.click(("menu.item", n));
@@ -1751,19 +1754,23 @@ fn a_missing_transcript_shows_an_error_without_starting_the_agent(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn a_past_chat_can_join_a_group_but_can_only_enable_wake_once_live(cx: &mut TestAppContext) {
+fn message_group_and_wake_survive_closing_and_reopening_a_chat(cx: &mut TestAppContext) {
     let cx = &mut open_seeded(cx, |sb| {
         past(sb, &sb.solo(), "old1", "Fix the build", 60);
     });
     let repo = cx.sb.solo().display().to_string();
-    cx.update(|_, cx| chat::resume(repo, &CLAUDE, "old1".into(), cx));
+    cx.update(|_, cx| chat::resume(repo.clone(), &CLAUDE, "old1".into(), cx));
     wait_for_item(cx, "fixed");
     pick(cx, "chat.more", "New group: Group 1");
     pick(cx, "chat.more", "Wake on messages");
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            let messages = kernel::inbox::Messages::get(cx);
+            messages.group("old1").is_some_and(|g| g.name == "Group 1")
+        })
+    });
     cx.update(|_, cx| {
-        let messages = kernel::inbox::Messages::get(cx);
-        assert_eq!(messages.group("old1").unwrap().name, "Group 1");
-        assert!(!messages.wake.contains("old1"));
+        assert!(!kernel::inbox::Messages::get(cx).saved.wake.contains("old1"));
     });
     cx.press("escape");
     cx.click("chat.input");
@@ -1771,11 +1778,26 @@ fn a_past_chat_can_join_a_group_but_can_only_enable_wake_once_live(cx: &mut Test
     wait_for_item(cx, "said hello");
     idle(cx);
     pick(cx, "chat.more", "Wake on messages");
-    cx.update(|_, cx| {
-        let messages = kernel::inbox::Messages::get(cx);
-        assert_eq!(messages.group("old1").unwrap().name, "Group 1");
-        assert!(messages.wake.contains("old1"));
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| kernel::inbox::Messages::get(cx).saved.wake.contains("old1"))
     });
+    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "tab.close"));
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            chat::open(cx)
+                .iter()
+                .all(|(.., chat)| !chat.read(cx).shows("old1", cx))
+        })
+    });
+    cx.update(|_, cx| chat::resume(repo, &CLAUDE, "old1".into(), cx));
+    wait_for_item(cx, "said hello");
+    cx.click("chat.more");
+    assert!(menu_item(cx, "Leave Group 1").is_some());
+    let wake = menu_item(cx, "Wake on messages").unwrap();
+    assert_eq!(
+        cx.find(("menu.item", wake)).and_then(|e| e.checked()),
+        Some(true)
+    );
 }
 
 #[gpui_kit::test]
@@ -2743,6 +2765,7 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     say(cx, "die");
     wait_for_item(cx, "exited with code 3");
     idle(cx);
+    cx.press("secondary-2");
     cx.click("sessions.row.main");
     cx.update(|_, cx| {
         let chat = chat::find(&cwd, n, cx).unwrap();
@@ -2777,10 +2800,8 @@ fn a_folder_s_chat_snapshots_each_repo_in_it_and_goes_back_in_each(cx: &mut Test
     settle(cx);
     assert!(description(cx, "doc.chat").is_some_and(|l| l.ends_with("group/")));
     say(cx, "write api/README.md agent; write web/by-agent.txt x");
-    // Nested repo names hold `\` on Windows (docs/TECHDEBT.md).
-    let sep = std::path::MAIN_SEPARATOR;
-    let api = index_of(cx, &format!("changed in group{sep}api"));
-    index_of(cx, &format!("changed in group{sep}web"));
+    let api = index_of(cx, "changed in group/api");
+    index_of(cx, "changed in group/web");
     cx.click(("chat.back", api));
     wait_until(cx, |cx| items(cx)[api].ends_with("planned"));
     cx.click(("chat.back.confirm", api));
@@ -3247,7 +3268,7 @@ fn a_turn_that_changed_a_covered_file_offers_to_ask_for_the_doc_s_update(cx: &mu
 fn chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_on(
     cx: &mut TestAppContext,
 ) {
-    let cx = &mut open(cx);
+    let cx = &mut open_seeded(cx, |sb| fake(sb, json!({"mode_ack_wait":"allow-mode"})));
     say(cx, "say here");
     wait_for_item(cx, "Done in");
     idle(cx);
@@ -3271,8 +3292,11 @@ fn chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_o
     cx.press("escape");
     pick(cx, "chat.more", "New group: Group 1");
     pick(cx, "chat.more", "Wake on messages");
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| kernel::inbox::Messages::get(cx).saved.wake.contains(&second))
+    });
     cx.click("chat.more");
-    wait_until(cx, |cx| checked(cx, "Wake on messages") == Some(true));
+    assert_eq!(checked(cx, "Wake on messages"), Some(true));
     assert!(menu_item(cx, "Leave Group 1").is_some());
     cx.press("escape");
 
@@ -3285,6 +3309,10 @@ fn chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_o
     idle(cx);
 
     cx.workspace(|w, cx| w.show(Doc::Chat { repo: solo, n: 1 }, cx));
+    let pending = cx.sb.path("claude/mode-ack-pending");
+    wait_until(cx, |cx| pending.exists() && cx.find("chat.stop").is_some());
+    assert!(!items(cx).iter().any(|i| i.contains("Woken by new messages")));
+    std::fs::write(cx.sb.path("claude/allow-mode"), "").unwrap();
     wait_for_item(cx, "Woken by new messages");
     wait_for_item(cx, r#"{"data":{"inbox":[{"text":"hello there"}]}}"#);
     assert!(

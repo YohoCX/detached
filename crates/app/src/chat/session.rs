@@ -15,6 +15,7 @@ use kernel::blocking;
 use kernel::session::{Answer, End, Item, Session, State as Run};
 use kernel::settings::Settings;
 use kernel::ui_state;
+use kernel::waiting::Waiting;
 use kernel::workspace::Workspace;
 use serde::Deserialize;
 use serde_json::Value;
@@ -75,6 +76,10 @@ pub struct Chat {
 }
 
 impl Chat {
+    pub(crate) fn owner(&self) -> Option<(&str, &str)> {
+        self.owner.as_ref().map(|(w, s)| (w.as_str(), s.as_str()))
+    }
+
     pub(crate) fn owned_by(&self, workspace: &str, session: &str) -> bool {
         self.owner
             .as_ref()
@@ -175,14 +180,12 @@ impl Chat {
     }
 
     fn reopen(&mut self, cx: &mut Context<Self>) {
-        let Some(previous) = self.current().map(|s| s.read(cx)) else {
+        let Some(previous) = self.current().cloned() else {
             return;
         };
-        let (id, wake) = (previous.id.clone(), previous.wake_requested());
+        let id = previous.read(cx).id.clone();
         let s = self.open(id, cx);
-        if wake {
-            s.update(cx, |s, cx| s.wake(cx));
-        }
+        s.update(cx, |s, cx| s.resume_wake(&previous, cx));
     }
 
     pub(super) fn can_restart(&self, cx: &App) -> bool {
@@ -739,21 +742,13 @@ impl Chat {
 
     /// Where the chat stands, for its icon in the lists.
     pub fn state(&self, cx: &App) -> State {
-        let Some(s) = self.current().map(|s| s.read(cx)) else {
+        let Some(s) = self.current() else {
             return State::Idle;
         };
-        let waiting = |i: &Item| {
-            matches!(
-                i,
-                Item::Ask {
-                    answer: Answer::Waiting,
-                    ..
-                }
-            )
-        };
-        if s.items.iter().any(waiting) {
+        if Waiting::get(cx).has_ask(s.entity_id()) {
             return State::Waiting;
         }
+        let s = s.read(cx);
         // A background task can wake the agent again, so the chat is not done while one runs.
         if s.busy() || !s.tasks.is_empty() {
             return State::Working;
@@ -812,14 +807,9 @@ impl Chat {
         })
     }
 
-    /// Ends its sessions for good, out of any group: the chat is going away, or shows another
-    /// conversation.
+    /// Ends the live sessions when the chat closes or changes conversations.
     pub fn end(&mut self, cx: &mut Context<Self>) {
         for s in self.sessions.drain(..) {
-            if let Some(id) = s.read(cx).id.clone() {
-                kernel::inbox::join(cx, &id, None);
-                kernel::inbox::set_wake(cx, &id, false);
-            }
             s.update(cx, |s, cx| s.end(cx));
         }
         self._watch.clear();

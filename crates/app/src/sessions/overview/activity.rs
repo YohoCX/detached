@@ -3,44 +3,48 @@ use std::collections::{HashMap, HashSet};
 use detached_core::api::SessionBase;
 use detached_core::council::record::{Of, Subject};
 use detached_core::council::track::Fate;
-use detached_core::sessions::MAIN;
+use detached_core::sessions::{ComparisonBase, MAIN};
 use detached_core::types::{
-    MergeRequest, MrState, Pipeline, PipelineStatus, Project, Provider, RepoInfo,
+    CommitSummary, MergeRequest, MrState, Pipeline, PipelineStatus, Project, Provider, RepoInfo,
 };
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, EntityId, FontWeight, Hsla, IntoElement, ParentElement, Role,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    AnyElement, App, Context, Entity, EntityId, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div,
 };
 use kernel::council::{self, fixes, live};
 use kernel::doc::Doc;
+use kernel::inbox::Messages;
 use kernel::repo::Repo;
 use kernel::resource::{Interest, Resource};
-use kernel::session::{Answer, Item, Session, State};
+use kernel::session::{Session, State};
+use kernel::waiting::Waiting;
 use kernel::workspace::Workspace;
 use kernel::{forge, proc, workset};
 
 use super::{Overview, status};
-use crate::ui::{self, GAP, Icon, text, theme};
+use crate::ui::{self, Icon, Signal, space, text, theme};
 use crate::{chat, dock, util};
 
 pub(super) struct OverviewActivity {
     repos: HashMap<String, MonitoredRepo>,
     observed: HashMap<EntityId, Subscription>,
-    _registries: [Subscription; 4],
+    _registries: [Subscription; 5],
 }
 
 #[derive(Default)]
 pub(super) struct MonitoredRepo {
     rounds: Option<Interest<council::Rounds>>,
     base: Option<Base>,
+    commits: Option<(String, Interest<Vec<CommitSummary>>)>,
     branch: Option<TrackedBranch>,
     pipelines: Option<MrPipelines>,
 }
 
 struct Base {
     repo: String,
-    reference: Option<String>,
+    selection: ComparisonBase,
     comparison: Interest<SessionBase>,
 }
 
@@ -67,8 +71,13 @@ impl OverviewActivity {
                 proc::observe_runs(cx),
                 live::observe_runs(cx),
                 fixes::observe_runs(cx),
+                cx.observe(&Messages::global(cx), |_, _, cx| cx.notify()),
             ],
         }
+    }
+
+    pub(super) fn monitors(&self) -> &HashMap<String, MonitoredRepo> {
+        &self.repos
     }
 
     pub(super) fn rows(
@@ -86,29 +95,19 @@ impl OverviewActivity {
         let in_session = |repo: &str| repos.iter().find(|r| r.path == repo);
         let chats = chat::open(cx)
             .into_iter()
-            .filter(|(r, _, chat)| {
-                in_session(r).is_some() && chat.read(cx).owned_by(workspace, session)
-            })
+            .filter(|(.., chat)| chat.read(cx).owned_by(workspace, session))
             .collect::<Vec<_>>();
         let councils = live::all(cx);
         let fixes = fixes::all(cx).collect::<Vec<_>>();
         let mut seen = HashSet::new();
-        let (mut needs, mut running, mut statuses) = (vec![], vec![], vec![]);
-        let colors = theme(cx);
-        let (warning, active, error) = (colors.warning, colors.accent, colors.error);
+        let mut needs = waiting_rows(false, cx);
+        let (mut running, mut statuses) = (vec![], vec![]);
         for (repo, n, chat) in chats {
             self.watch(&chat, &mut seen, cx);
             let chat = chat.read(cx);
-            let Some(s) = chat.current().map(|s| s.read(cx)) else {
+            if !chat.current().is_some_and(|s| running_turn(s, cx)) {
                 continue;
-            };
-            let (rows, label, color) = if let Some(label) = waiting(s) {
-                (&mut needs, label, warning)
-            } else if s.state == State::Running {
-                (&mut running, "Agent running", active)
-            } else {
-                continue;
-            };
+            }
             let topic = chat
                 .topic(cx)
                 .map_or_else(|| "New chat".into(), util::first_line);
@@ -117,11 +116,11 @@ impl OverviewActivity {
                 chat::label(&repo, cx),
                 chat.provider.name
             );
-            rows.push(row(
+            running.push(row(
                 format!("overview.chat.{repo}.{n}"),
-                label.into(),
+                "Agent running".into(),
                 detail,
-                color,
+                Signal::Pulse,
                 move |_, cx| chat::foreground(repo.clone(), n, cx),
                 cx,
             ));
@@ -149,7 +148,7 @@ impl OverviewActivity {
             let detail = format!("{} · Council · {}", chat::label(&c.repo, cx), c.title());
             for (name, s) in members {
                 self.watch(&s, &mut seen, cx);
-                if !running_turn(s.read(cx)) {
+                if !running_turn(&s, cx) {
                     continue;
                 }
                 let doc = doc.clone();
@@ -157,7 +156,7 @@ impl OverviewActivity {
                     format!("overview.councilAgent.{}.{name}", s.entity_id().as_u64()),
                     format!("{name} is running"),
                     detail.clone(),
-                    active,
+                    Signal::Pulse,
                     move |w, cx| dock::open_doc(doc.clone(), true, w, cx),
                     cx,
                 ));
@@ -176,12 +175,12 @@ impl OverviewActivity {
             };
             self.watch(&s, &mut seen, cx);
             let f = fix.read(cx);
-            if running_turn(s.read(cx)) {
+            if running_turn(&s, cx) {
                 running.push(finding_row(
                     [&f.repo, &f.task, &f.run, &f.finding],
                     "Fix agent running",
                     f.task.clone(),
-                    active,
+                    Signal::Pulse,
                     cx,
                 ));
             }
@@ -198,7 +197,7 @@ impl OverviewActivity {
                         format!("overview.process.{}.{}", p.repo, p.name),
                         p.name.clone(),
                         format!("{} · Process running", repo.name),
-                        active,
+                        Signal::Ready,
                         move |w, cx| crate::processes::show_run(path.clone(), name.clone(), w, cx),
                         cx,
                     ));
@@ -207,7 +206,7 @@ impl OverviewActivity {
             let monitor = self.repos.entry(repo.path.clone()).or_default();
             monitor.follow(repo, cx);
             statuses.push(status::row(index, repo, monitor, cx));
-            monitor.findings(repo, &mut needs, warning, cx);
+            monitor.findings(repo, &mut needs, Signal::Wait, cx);
             for (mr, p) in monitor.failed(cx) {
                 let Ok(url) = url::Url::parse(&p.web_url) else {
                     continue;
@@ -230,7 +229,7 @@ impl OverviewActivity {
                         chat::label(&repo, cx),
                         util::first_line(&mr.title)
                     ),
-                    error,
+                    Signal::Fail,
                     move |_, cx| cx.open_url(url.as_str()),
                     cx,
                 ));
@@ -257,30 +256,42 @@ impl OverviewActivity {
 impl MonitoredRepo {
     fn follow(&mut self, repo: &RepoInfo, cx: &mut Context<Overview>) {
         if self.rounds.is_none() {
-            self.rounds = Some(Interest::view(council::rounds(cx, &repo.path), cx));
+            self.rounds = Some(Interest::shared_view(council::rounds(cx, &repo.path), cx));
         }
         let workspace = Workspace::get(cx);
         let member = workspace
             .sessions()
             .iter()
             .find(|set| set.id == workspace.session_id())
-            .and_then(|set| set.members.iter().find(|m| m.path == repo.path));
+            .and_then(|set| set.members.iter().find(|m| m.path == repo.path))
+            .map(|m| (m, m.base_ref()));
         match member {
-            Some(m)
+            Some((m, selection))
                 if self
                     .base
                     .as_ref()
-                    .is_none_or(|b| b.repo != m.repo || b.reference != m.base) =>
+                    .is_none_or(|b| b.repo != m.repo || b.selection != selection) =>
             {
                 let m = m.clone();
                 self.base = Some(Base {
                     comparison: Interest::view(workset::compare_base(cx, &m), cx),
                     repo: m.repo,
-                    reference: m.base,
+                    selection,
                 });
             }
             Some(_) => {}
             None => self.base = None,
+        }
+        let merge_base = self
+            .base(cx)
+            .filter(|r| r.error.is_none())
+            .and_then(|r| r.value.as_ref()?.comparison.as_ref().ok())
+            .map(|c| c.merge_base.clone());
+        if self.commits.as_ref().map(|(mb, _)| mb) != merge_base.as_ref() {
+            self.commits = merge_base.map(|mb| {
+                let r = workset::commits_ahead(cx, &repo.path, &mb);
+                (mb, Interest::view(r, cx))
+            });
         }
         let key = (|| {
             let status = Repo::get(cx, &repo.path)?.status()?;
@@ -329,6 +340,16 @@ impl MonitoredRepo {
         self.base.as_ref()?.comparison.loaded(cx)
     }
 
+    pub(super) fn commits<'a>(&self, cx: &'a App) -> Option<&'a [CommitSummary]> {
+        let r = self.commits.as_ref()?.1.loaded(cx)?;
+        r.value.as_deref().filter(|_| r.error.is_none())
+    }
+
+    pub(super) fn rounds<'a>(&self, cx: &'a App) -> Option<&'a council::Rounds> {
+        let r = self.rounds.as_ref()?.loaded(cx)?;
+        r.value.as_ref().filter(|_| r.error.is_none())
+    }
+
     pub(super) fn mr_lookup<'a>(&self, cx: &'a App) -> Option<&'a Resource<Option<MergeRequest>>> {
         self.branch.as_ref()?.mr.loaded(cx)
     }
@@ -362,7 +383,7 @@ impl MonitoredRepo {
             .collect()
     }
 
-    fn findings(&self, repo: &RepoInfo, needs: &mut Vec<AnyElement>, color: Hsla, cx: &App) {
+    fn findings(&self, repo: &RepoInfo, needs: &mut Vec<AnyElement>, signal: Signal, cx: &App) {
         let Some(r) = self.rounds.as_ref().and_then(|rounds| rounds.loaded(cx)) else {
             return;
         };
@@ -390,50 +411,27 @@ impl MonitoredRepo {
             if !relevant(round) {
                 continue;
             }
-            for thread in track
-                .gating()
-                .filter(|t| t.fate == Fate::Open && track.complete)
-                .chain(track.threads.iter().filter(|t| t.fate == Fate::FixReady))
-            {
-                let mut raised =
-                    track
-                        .rounds
-                        .iter()
-                        .zip(&thread.marks)
-                        .rev()
-                        .filter_map(|(round, mark)| {
-                            let id = mark.as_ref()?.finding()?;
-                            relevant(round).then_some((round, id))
-                        });
-                let point = match thread.fate {
-                    Fate::FixReady => raised.find(|(round, id)| {
-                        entry
-                            .fixing
-                            .get(&(round.to_string(), id.to_string()))
-                            .and_then(|s| s.check.as_ref())
-                            .is_some_and(|c| c.passed == Some(true))
-                    }),
-                    _ => raised.next(),
-                };
+            for thread in track.gating().filter(|t| t.fate == Fate::Open && track.complete) {
+                let point = track
+                    .rounds
+                    .iter()
+                    .zip(&thread.marks)
+                    .rev()
+                    .find_map(|(round, mark)| {
+                        let id = mark.as_ref()?.finding()?;
+                        relevant(round).then_some((round, id))
+                    });
                 let Some((round, id)) = point else { continue };
-                if fixes::find(cx, [&repo.path, task, round, id]).is_some_and(|f| {
-                    matches!(
-                        f.read(cx).phase,
-                        fixes::Phase::Making | fixes::Phase::Working | fixes::Phase::Checking
-                    )
-                }) {
+                if fixes::find(cx, [&repo.path, task, round, id])
+                    .is_some_and(|f| f.read(cx).phase.active())
+                {
                     continue;
                 }
-                let label = if thread.fate == Fate::FixReady {
-                    "Council fix ready"
-                } else {
-                    "Council review blocked"
-                };
                 needs.push(finding_row(
                     [&repo.path, task, round, id],
-                    label,
+                    "Council review blocked",
                     thread.title.clone(),
-                    color,
+                    signal,
                     cx,
                 ));
             }
@@ -441,23 +439,27 @@ impl MonitoredRepo {
     }
 }
 
-fn running_turn(session: &Session) -> bool {
-    session.state == State::Running && waiting(session).is_none()
+pub(super) fn waiting_rows(global: bool, cx: &App) -> Vec<AnyElement> {
+    Waiting::get(cx)
+        .entries()
+        .filter(|e| global || crate::waiting::here(e, cx))
+        .map(|e| {
+            let (label, detail, signal) = crate::waiting::label(e, cx);
+            let entry = e.clone();
+            row(
+                crate::waiting::key(e),
+                label.into(),
+                detail,
+                signal,
+                move |_, cx| crate::waiting::open(&entry, cx),
+                cx,
+            )
+        })
+        .collect()
 }
 
-fn waiting(session: &Session) -> Option<&'static str> {
-    session.items.iter().rev().find_map(|item| match item {
-        Item::Ask {
-            answer: Answer::Waiting,
-            questions,
-            ..
-        } => Some(if questions.is_empty() {
-            "Permission requested"
-        } else {
-            "Agent has a question"
-        }),
-        _ => None,
-    })
+fn running_turn(session: &Entity<Session>, cx: &App) -> bool {
+    session.read(cx).state == State::Running && !Waiting::get(cx).has_ask(session.entity_id())
 }
 
 fn on_subject(s: &Subject, repo: &str, branch: Option<&str>, mr: Option<&MergeRequest>) -> bool {
@@ -500,7 +502,7 @@ fn finding_row(
     [repo, task, round, id]: [&str; 4],
     label: &str,
     title: String,
-    color: Hsla,
+    signal: Signal,
     cx: &App,
 ) -> AnyElement {
     let detail = format!("{} · {title}", chat::label(repo, cx));
@@ -510,7 +512,7 @@ fn finding_row(
         key,
         label.into(),
         detail,
-        color,
+        signal,
         move |_, cx| crate::council::show_finding(&repo, &task, &round, Some(&id), cx),
         cx,
     )
@@ -520,32 +522,38 @@ fn row(
     id: String,
     label: String,
     detail: String,
-    color: Hsla,
+    signal: Signal,
     open: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
     let t = theme(cx);
-    ui::row(SharedString::from(id), false, cx)
+    ui::card_button(SharedString::from(id), cx)
         .test_support()
         .role(Role::Button)
         .aria_label(format!("{label} · {detail}"))
         .cursor_pointer()
+        .w_full()
         .min_w_0()
-        .py(GAP / 2.)
-        .child(ui::dot(color))
+        .gap(space::MD)
+        .px(space::MD)
+        .py(space::SM)
+        .child(ui::signal_dot(signal, cx))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .child(
                     div()
-                        .text_size(text::HEADING)
-                        .font_weight(FontWeight::MEDIUM)
+                        .truncate()
+                        .text_size(text::SMALL)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.fg)
                         .child(label),
                 )
                 .child(
                     div()
-                        .text_size(text::BODY)
+                        .truncate()
+                        .text_size(text::LABEL)
                         .text_color(t.muted)
                         .child(detail),
                 ),

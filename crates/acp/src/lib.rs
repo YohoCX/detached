@@ -1,5 +1,5 @@
-//! Ordinary ACP sessions share adapters by executable and environment. A deadline-bound
-//! capability probe starts a private adapter. Each connection runs on its own thread under `block_on`.
+//! Ordinary ACP sessions share adapters by executable and environment. Tracked sessions and
+//! deadline-bound probes start private adapters. Each connection runs on its own thread.
 //! Only the blocking backend interface leaves this crate.
 
 use std::collections::{HashMap, VecDeque};
@@ -295,9 +295,16 @@ impl Acp {
             env: vars,
             temporary_dir: spec.temporary_dir.clone(),
         };
-        let live = match spec.open_deadline {
-            Some(deadline) => Arc::new(Live::start(p, &spec_proc, Some(deadline), None)?),
-            None => self.live(p, spec_proc)?,
+        let live = if spec.open_deadline.is_some() || spec.exit_guard.is_some() {
+            Arc::new(Live::start(
+                p,
+                &spec_proc,
+                spec.open_deadline,
+                None,
+                spec.exit_guard.clone(),
+            )?)
+        } else {
+            self.live(p, spec_proc)?
         };
         Ok((live, note))
     }
@@ -313,7 +320,7 @@ impl Acp {
             return Ok(live);
         }
         let entry = (Arc::downgrade(&self.adapters), key);
-        let live = Arc::new(Live::start(provider, &spec, None, Some(entry))?);
+        let live = Arc::new(Live::start(provider, &spec, None, Some(entry), None)?);
         *slot = Arc::downgrade(&live);
         Ok(live)
     }
@@ -399,10 +406,13 @@ impl Live {
         spec: &proc::Spec,
         deadline: Option<Instant>,
         entry: Option<(Weak<Adapters>, Key)>,
+        exit_guard: Option<proc::ExitGuard>,
     ) -> Result<Self> {
         let demux = Arc::new(Mutex::new(Demux::new(provider)));
         let to = demux.clone();
-        let adapter = Adapter::start(provider, spec, deadline, move |e| to.lock().unwrap().got(e))?;
+        let adapter = Adapter::start(provider, spec, deadline, exit_guard, move |e| {
+            to.lock().unwrap().got(e);
+        })?;
         Ok(Self {
             adapter,
             demux,
@@ -431,11 +441,18 @@ impl Live {
     fn dispatch(self: &Arc<Self>, id: &str, demux: &mut Demux) -> Result<()> {
         while let Some(state) = demux.configs.get_mut(id).filter(|s| s.setting.is_none()) {
             match state.queue.pop_front() {
-                Some(Request::Set(key, value)) => {
+                Some(Request::Set {
+                    key,
+                    value,
+                    category,
+                    canonical,
+                    ack,
+                }) => {
                     let live = Arc::downgrade(self);
                     let session = id.to_string();
                     let setting = Arc::new(());
                     let pending = Arc::downgrade(&setting);
+                    let confirmed = ack.is_some();
                     let sent = self.adapter.set(id, key, value, move |event| {
                         let Some(live) = live.upgrade() else { return };
                         let mut demux = live.demux.lock().unwrap();
@@ -447,7 +464,27 @@ impl Live {
                             return;
                         };
                         state.setting = None;
-                        demux.got(event);
+                        if let Some(ack) = ack {
+                            let result = match &event {
+                                Event::Config(_, options, _)
+                                    if options
+                                        .iter()
+                                        .any(|c| c.id == category && c.value == canonical) =>
+                                {
+                                    Ok(())
+                                }
+                                Event::Update(_, Update::Refused(why)) => Err(why.clone()),
+                                _ => Err(format!(
+                                    "The agent did not set {category} to {canonical}."
+                                )),
+                            };
+                            if matches!(event, Event::Config(..)) {
+                                demux.got(event);
+                            }
+                            ack(result);
+                        } else {
+                            demux.got(event);
+                        }
                         if let Err(e) = live.dispatch(&session, &mut demux) {
                             let failure = Failure {
                                 text: e.to_string(),
@@ -457,13 +494,22 @@ impl Live {
                         }
                     });
                     if let Err(e) = sent {
-                        demux.got(Event::Update(id.into(), Update::Refused(e.to_string())));
+                        if !confirmed {
+                            demux.got(Event::Update(id.into(), Update::Refused(e.to_string())));
+                        }
                     } else {
                         state.setting = Some(setting);
                         break;
                     }
                 }
-                Some(Request::Prompt(p)) => self.adapter.prompt(id, &p, state.snapshot())?,
+                Some(Request::Prompt(p)) => {
+                    let config = state.snapshot();
+                    let model = config.model.clone();
+                    self.adapter.prompt(id, &p, config)?;
+                    if let Some(model) = model {
+                        demux.got(Event::Update(id.into(), Update::ActualModel(model)));
+                    }
+                }
                 None => break,
             }
         }
@@ -496,7 +542,13 @@ impl SessionConfig {
 }
 
 enum Request {
-    Set(String, String),
+    Set {
+        key: String,
+        value: String,
+        category: &'static str,
+        canonical: String,
+        ack: Option<backend::SettingAck>,
+    },
     Prompt(Prompt),
 }
 
@@ -799,7 +851,7 @@ impl backend::Session for Open {
 
     /// Checked against the options the session last reported; the agent's answer comes as a
     /// config update, or as `Refused` when it keeps what it had.
-    fn set(&self, setting: Setting) -> Result<()> {
+    fn set_with_ack(&self, setting: Setting, ack: Option<backend::SettingAck>) -> Result<()> {
         let (k, canonical, wire_value) = match setting {
             Setting::Model(v) => ("model", v.clone(), v),
             Setting::Effort(v) => ("effort", v.clone(), v),
@@ -808,6 +860,9 @@ impl backend::Session for Open {
                 if self.provider.full_flag().is_some() {
                     if self.full_by_flag {
                         if canonical == Mode::Full.as_str() {
+                            if let Some(ack) = ack {
+                                ack(Ok(()));
+                            }
                             return Ok(());
                         }
                         return Err(Error::Other(format!(
@@ -851,7 +906,13 @@ impl backend::Session for Open {
             .get(k)
             .cloned()
             .unwrap_or_else(|| k.to_string());
-        state.queue.push_back(Request::Set(wire_key, wire_value));
+        state.queue.push_back(Request::Set {
+            key: wire_key,
+            value: wire_value,
+            category: k,
+            canonical,
+            ack,
+        });
         self.live.dispatch(&self.id, &mut demux)
     }
 
@@ -923,9 +984,10 @@ impl Adapter {
         provider: &'static Provider,
         spec: &proc::Spec,
         deadline: Option<Instant>,
+        exit_guard: Option<proc::ExitGuard>,
         on_event: impl Fn(Event) + Send + Sync + 'static,
     ) -> Result<Adapter> {
-        let mut proc = Proc::spawn(spec)?;
+        let mut proc = Proc::spawn_guarded(spec, exit_guard.clone())?;
         let pid = proc.pid();
         let (stdin, stdout) = (proc.stdin.take(), proc.stdout.take());
         let (Some(mut stdin), Some(stdout)) = (stdin, stdout) else {
@@ -1035,6 +1097,7 @@ impl Adapter {
                     stderr: proc.stderr_after_exit(),
                 };
                 on_exit(Event::Exited(exit, closing.load(Ordering::SeqCst)));
+                drop(exit_guard);
             })?;
         let fail = |e: String| Error::Other(format!("The adapter did not start: {e}"));
         let cx = match deadline {

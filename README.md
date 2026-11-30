@@ -1,6 +1,6 @@
 # Detached
 
-A native multi-repo git client for macOS, Windows and Linux, with AI agents beside your repos.
+A native multi-repo git client for macOS and Linux, with AI agents beside your repos.
 
 - **Every repo in one sidebar:** fetch and pull all, branches and smart checkout, diffs, files and
   find in files at any ref, the git log.
@@ -85,8 +85,7 @@ Settings › Agents shows the CLI version and whether it is logged in when the C
   agent before you see it; you Fix, Dismiss or Defer it. A Fix runs in a worktree on its own branch
   and is checked again. A subject you have not marked trusted, such as a merge request from a fork,
   gets a sandboxed, read-only review and no Fix. Stats shows how each role, lens and model did, and
-  past revmux rounds can be imported. With Codex on, Codex can verify the findings. On Windows a
-  Council reviews only subjects you trusted; the sandboxed review needs WSL, not built yet. A chat's
+  past revmux rounds can be imported. With Codex on, Codex can verify the findings. A chat's
   agent can start a Council too: Settings › Agents asks you first (the default), lets it start
   without asking, or never; trust rules stay the same.
 - **Agents read the client, not pasted text:** branches, merge requests, pipelines, docs and
@@ -126,14 +125,13 @@ curl -fsSL https://github.com/YohoCX/detached/releases/download/v0.3.0/install.s
   DETACHED_URL=https://github.com/YohoCX/detached/releases/download/v0.3.0/Detached-macos.zip sh
 ```
 
-Windows 10+ and Linux (x86-64, with a Vulkan or GL driver) packages are on the
-[releases page](https://github.com/YohoCX/detached/releases/latest): `Detached-windows-x64-setup.exe`
-(unsigned, so SmartScreen asks once), `Detached-linux-x86_64.AppImage` and
-`Detached-linux-amd64.deb`. They are built but not yet tested by hand. Tokens go to the Windows
-Credential Manager or the Secret Service (GNOME Keyring, KWallet).
+Linux (x86-64, with a Vulkan or GL driver) packages are on the
+[releases page](https://github.com/YohoCX/detached/releases/latest): `Detached-linux-x86_64.AppImage`
+and `Detached-linux-amd64.deb`. They are built but not yet tested by hand. Tokens go to the Secret
+Service (GNOME Keyring, KWallet). Windows is paused: 0.7.2 is its last package, and it gets no updates.
 
 Chats and Council need Claude Code, which Settings › Agents installs and logs in to; Codex is
-optional, and everything else works without either. The agents have been used by hand on macOS only; on Windows and Linux they have
+optional, and everything else works without either. The agents have been used by hand on macOS only; on Linux they have
 passed the automated tests alone.
 
 The app looks for a new release at launch and daily and offers it in the status bar, which opens
@@ -150,7 +148,7 @@ deb is updated by installing the new `.deb`.
 Needs Rust 1.90+, git and curl; on macOS the Xcode command line tools, on Linux the packages
 `.github/workflows/check.yml` installs. The terminal's emulator, libghostty-vt 1.0, is fetched by
 the build: prebuilt on macOS, built from Ghostty's source with [Zig](https://ziglang.org) 0.17 on
-`PATH` on Linux and Windows (a few minutes, once per target directory; `GHOSTTY_VT_DIR` keeps it
+`PATH` on Linux (a few minutes, once per target directory; `GHOSTTY_VT_DIR` keeps it
 in a directory of your choice).
 
 ```sh

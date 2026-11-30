@@ -45,6 +45,8 @@ pub enum Icon {
     More,
     Warning,
     Error,
+    Overview,
+    Plugin,
 }
 
 macro_rules! svg16 {
@@ -111,6 +113,12 @@ impl Icon {
             Icon::Warning => svg16!("M8 2.5 14 13H2zM8 6.5v3M8 11.5h.01"),
             Icon::Error => {
                 svg16!("M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11M8 5.5v3M8 10.5h.01")
+            }
+            Icon::Overview => svg16!(
+                "M2.5 2.5h4.5v4.5h-4.5zM9 2.5h4.5v4.5h-4.5zM2.5 9h4.5v4.5h-4.5zM9 9h4.5v4.5h-4.5z"
+            ),
+            Icon::Plugin => {
+                svg16!("M8 3a5 5 0 1 0 0 10 5 5 0 0 0 0-10M8 5.5v5M5.5 8h5")
             }
         }
     }

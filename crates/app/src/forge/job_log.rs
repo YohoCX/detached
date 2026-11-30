@@ -198,9 +198,9 @@ impl JobLog {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(8.))
+            .gap(ui::space::MD)
             .h(px(44.))
-            .px(px(16.))
+            .px(ui::space::XL)
             .border_b_1()
             .border_color(t.line)
             .whitespace_nowrap()
@@ -232,7 +232,7 @@ impl JobLog {
         let t = theme(cx);
         let l = &self.parser.lines[i];
         let text: String = l.spans.iter().map(|s| s.text.as_str()).collect();
-        let spans = l.spans.iter().enumerate().map(|(k, s)| span(k, s, t));
+        let spans = l.spans.iter().enumerate().map(|(k, s)| span(k, s, &t));
         div()
             .id(("line", i))
             .test_support()
@@ -240,8 +240,8 @@ impl JobLog {
             .flex()
             .items_center()
             .h(px(18.))
-            .pl(px(12. + l.depth as f32 * 16.))
-            .pr(px(12.))
+            .pl(ui::space::LG + ui::space::XL * l.depth)
+            .pr(ui::space::LG)
             .when_some(l.head, |d, h| {
                 let chevron = if h.open { Icon::Down } else { Icon::Chevron };
                 d.aria_expanded(h.open)
@@ -251,8 +251,8 @@ impl JobLog {
                     .child(
                         div()
                             .flex_none()
-                            .w(px(14.))
-                            .ml(px(-14.))
+                            .w(ui::theme::control::ICON)
+                            .ml(-ui::theme::control::ICON)
                             .text_color(t.muted)
                             .child(chevron.size(px(11.))),
                     )
@@ -287,7 +287,7 @@ impl JobLog {
                 .test_support()
                 .aria_label(format!("{}{}", glyph(&s.status), s.name))
                 .flex()
-                .gap(px(8.))
+                .gap(ui::space::MD)
                 .child(status(&s.status, cx))
                 .child(s.name.clone())
         };
@@ -297,9 +297,9 @@ impl JobLog {
             .aria_label(note)
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .px(px(16.))
-            .py(px(12.))
+            .gap(ui::space::SM)
+            .px(ui::space::XL)
+            .py(ui::space::LG)
             .child(div().text_color(theme(cx).muted).child(note))
             .children(steps.iter().enumerate().map(step))
             .into_any_element()

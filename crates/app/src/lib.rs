@@ -21,6 +21,7 @@ pub mod status_bar;
 pub mod terminal;
 pub mod ui;
 pub mod util;
+mod waiting;
 
 use gpui_kit::{App, Global};
 
@@ -28,6 +29,7 @@ use gpui_kit::{App, Global};
 /// this order.
 pub fn register(cx: &mut App) {
     let kept = [
+        shell::register(cx),
         dock::register(cx),
         nav::register(cx),
         repos::register(cx),
