@@ -476,6 +476,7 @@ impl EventPopover {
             )
             .child(
                 ui::card(div(), cx)
+                    .id("popover.log")
                     .p(space::LG)
                     .max_h(space::PAGE * 6.)
                     .overflow_y_scroll()

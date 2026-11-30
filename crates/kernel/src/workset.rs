@@ -253,7 +253,7 @@ mod tests {
             &env,
             Path::new(&path),
             &["commit", "-qm", "second commit", "--allow-empty"],
-            GitKind::Write,
+            Kind::Write,
         )
         .unwrap();
         let status = cx.update(|cx| invalidate::status(cx, &path));

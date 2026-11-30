@@ -373,7 +373,7 @@ fn explicit_quit_asks_about_live_chats_before_touching_unsaved_edits(cx: &mut Te
         talked.update(cx, |s, _| s.topic = Some("fix the login".into()));
     });
 
-    cx.cx.update(dock::quit);
+    cx.update(|_, cx| dock::quit(cx));
     settle(cx);
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("Cancel");
@@ -382,7 +382,7 @@ fn explicit_quit_asks_about_live_chats_before_touching_unsaved_edits(cx: &mut Te
     assert!(changed(cx, &file));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "before");
 
-    cx.cx.update(dock::quit);
+    cx.update(|_, cx| dock::quit(cx));
     settle(cx);
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("Quit");

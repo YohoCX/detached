@@ -390,7 +390,7 @@ const EXTENSIONS: &[(&str, &[&str])] = &[
 
 /// The kit's name for `path`'s language: by file name, then by the last extension (none when the
 /// name starts with the dot), else plain text.
-pub(super) fn language_for(path: &str) -> &'static str {
+pub(crate) fn language_for(path: &str) -> &'static str {
     static DOCKERFILE: Once = Once::new();
     DOCKERFILE.call_once(register_dockerfile);
     let name = base_name(path).to_lowercase();

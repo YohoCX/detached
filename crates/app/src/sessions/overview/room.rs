@@ -1189,6 +1189,7 @@ impl PreviewPane {
             );
         let body: AnyElement = match &self.loaded {
             Some((_, Ok(md))) => div()
+                .id("room.preview.markdown")
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()

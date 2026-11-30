@@ -18,6 +18,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::resource::Interest;
+use kernel::waiting::Waiting;
 use kernel::{activity::Activity, doc::Doc, doc::Location, proc as procs, repo::Repo, workspace::Workspace};
 
 use crate::dock::{self, DocKind};
@@ -715,12 +716,12 @@ fn start_actions(cx: &App) -> impl IntoElement + use<> {
         )
 }
 
-pub(super) fn section_label(
+pub(super) fn section_label<L: Into<SharedString>>(
     id: &'static str,
-    label: impl Into<SharedString>,
+    label: L,
     cx: &App,
-) -> impl IntoElement + use<> {
-    let label = label.into();
+) -> impl IntoElement + use<L> {
+    let label: SharedString = label.into();
     div()
         .id(id)
         .test_support()

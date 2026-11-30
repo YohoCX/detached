@@ -580,7 +580,7 @@ impl Shell {
         for (_, _, c) in chat::open(cx) {
             self.watch(&c, &mut seen, cx);
         }
-        for s in session::all(cx) {
+        for s in session::all(cx).collect::<Vec<_>>() {
             self.watch(&s, &mut seen, cx);
         }
         for p in proc::all(cx) {
@@ -589,7 +589,7 @@ impl Shell {
         for c in live::all(cx) {
             self.watch(&c, &mut seen, cx);
         }
-        for f in fixes::all(cx) {
+        for f in fixes::all(cx).collect::<Vec<_>>() {
             self.watch(&f, &mut seen, cx);
         }
         self.observed.retain(|id, _| seen.contains(id));

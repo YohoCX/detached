@@ -678,8 +678,8 @@ fn a_woken_turn_that_reports_another_mode_than_asking_is_stopped(cx: &mut TestAp
             .iter()
             .any(|i| matches!(i, Item::Text(t) if t == "started"))
     });
-    b.update(cx, |s, _| {
-        s.update(detached_core::backend::Update::Mode("auto".into()))
+    b.update(cx, |s, cx| {
+        s.update(detached_core::backend::Update::Mode("auto".into()), cx)
     });
     settled(&[&a, &b], cx);
     b.read_with(cx, |s, _| {

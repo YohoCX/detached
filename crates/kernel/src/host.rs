@@ -143,10 +143,10 @@ impl Identity {
 /// Answers `query` as `who` sees the app: `{data, errors?}`, or why it was refused.
 pub fn query(cx: &mut App, who: &Identity, query: &str) -> Task<Result<Value>> {
     let (who, query) = (who.clone(), query.to_string());
-    let ready = who.session.is_some().then(|| crate::inbox::ready(cx));
+    let loaded = who.session.is_some().then(|| crate::inbox::ready(cx));
     cx.spawn(async move |cx| {
-        if let Some(ready) = ready {
-            ready.await;
+        if let Some(loaded) = loaded {
+            loaded.await;
         }
         let q = query.clone();
         let first = cx.update(|cx| {

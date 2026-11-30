@@ -355,7 +355,7 @@ impl Render for AskSheet {
             } => {
                 if let Some(session) = session.upgrade() {
                     let s = session.read(cx);
-                    checkout = data::checkout_label(&s.spec.cwd, cx);
+                    checkout = data::checkout_label(&s.spec.repo, cx);
                     if let Some((tool, rule, questions)) = data::ask_item(s, id) {
                         if *question {
                             primary = "Open question";

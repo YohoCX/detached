@@ -223,7 +223,7 @@ pub(crate) fn ask_owned(
         .map(|t| t.n)
         .chain(
             registered(cx)
-                .filter(|(path, ..)| *path == repo)
+                .filter(|(path, ..)| **path == repo)
                 .map(|(_, n, _)| n),
         )
         .max()

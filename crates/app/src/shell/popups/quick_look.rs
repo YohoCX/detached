@@ -11,7 +11,7 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, Image, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, Role, SharedString,
+    IntoElement, KeyDownEvent, ParentElement, Render, Role,
     StatefulInteractiveElement, Styled, Task, Window, div, img, prelude::FluentBuilder, relative,
 };
 use kernel::blocking;

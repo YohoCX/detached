@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::council::{fix, run};
 use crate::error::{Error, Result};
-use crate::git::runner::{Kind, out};
 use crate::git::worktree;
 use crate::paths::directories;
 use crate::settings::FileProblem;

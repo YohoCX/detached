@@ -481,7 +481,7 @@ fn a_chat_after_a_switch_snapshots_its_own_repos_and_its_proc_and_watch_find_the
         assert!(w.repos().iter().all(|r| r.path != f.repo));
         assert!(w.repo(&f.repo).is_some(), "the chat holds its repo");
     });
-    s.update(cx, |s, cx| s.wake(cx));
+    s.update(cx, |s, cx| s.wake(crate::inbox::Wake::Message, cx));
     wait_until(cx, |cx| s.read(cx).state == State::Idle);
     turn(&s, "write a.txt made;say done", cx);
     s.read_with(cx, |s, cx| {

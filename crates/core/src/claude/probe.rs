@@ -92,7 +92,7 @@ fn key(core: &AppState, (cli, version): &(OsString, Version), boot: &str) -> Str
         helpers,
         namespaces
     ]);
-    format!("{:x}", Sha256::digest(setup.to_string()))
+    hex::encode(Sha256::digest(setup.to_string()))
 }
 
 fn attempt(core: &AppState, cli: (OsString, Version)) -> Result<Probe> {

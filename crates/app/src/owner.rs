@@ -470,7 +470,8 @@ mod tests {
         assert_eq!(&*log.borrow(), &["windowed"]);
 
         let w = cx.update(|cx| cx.windows()[0]);
-        cx.update_window(w, |_, w, _| w.remove_window()).unwrap();
+        cx.update(|cx| w.update(cx, |_, w, _| w.remove_window()))
+            .unwrap();
         cx.run_until_parked();
         assert!(cx.update(|cx| cx.windows().is_empty()));
         assert!(!windowed.get());

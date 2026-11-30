@@ -9,7 +9,7 @@ use detached_core::types::{
 };
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, EntityId, FontWeight, InteractiveElement, IntoElement,
+    AnyElement, App, Context, Entity, EntityId, FontWeight, IntoElement,
     ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
     div,
 };
