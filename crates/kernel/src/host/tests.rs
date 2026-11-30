@@ -176,6 +176,35 @@ fn a_repo_s_skills_load_within_the_wait_for_the_owner_and_its_subject(cx: &mut T
     }
 }
 
+#[gpui::test]
+fn playbooks_use_the_requested_repo_only_when_it_is_in_scope(cx: &mut TestAppContext) {
+    use detached_core::store::{Kind, RepoStore};
+
+    let (_dir, _forge, a, b) = boot(cx);
+    let core = cx.read(|cx| crate::core(cx).clone());
+    let store = RepoStore::open(&core, Path::new(&a)).unwrap();
+    let files = [(Default::default(), b"Check this repository's API.".to_vec())].into();
+    store
+        .write(&core, Kind::Playbooks, "work.md", &files)
+        .unwrap();
+    let q = format!(
+        r#"{{ builtin: playbook(name: "work") own: playbook(name: "work", repo: {a:?})
+            outside: playbook(name: "work", repo: {b:?}) }}"#
+    );
+    let out = ask(cx, &Identity::subject(&a, None), &q);
+    assert!(
+        out["data"]["builtin"]
+            .as_str()
+            .unwrap()
+            .starts_with("# Work")
+    );
+    let own = out["data"]["own"].as_str().unwrap();
+    assert!(own.starts_with("Check this repository's API."));
+    assert!(own.contains("Never estimate time"));
+    assert_eq!(out["data"]["outside"], Value::Null);
+    assert_eq!(out["errors"][0]["path"], json!(["outside"]));
+}
+
 fn git(repo: &str, args: &[&str]) {
     let id = [
         "-c",
@@ -248,6 +277,40 @@ fn docs_route_by_read_when_to_one_section_flag_a_stale_doc_and_write_nothing(
         String::from_utf8_lossy(&status.stdout),
         "",
         "the host wrote nothing"
+    );
+}
+
+#[gpui::test]
+fn docs_search_plans_and_decisions_in_a_repo_without_an_index(cx: &mut TestAppContext) {
+    let (_dir, _forge, _, b) = boot(cx);
+    let at = |p: &str| Path::new(&b).join(p);
+    std::fs::create_dir_all(at("docs/decisions")).unwrap();
+    let plan = format!(
+        "# Rollout\n\n## Steps\nRotate the checkpoint.\n\n## Detail\n{}",
+        "filler\n".repeat(100)
+    );
+    std::fs::write(at("PLAN-ROLL.md"), plan).unwrap();
+    let decision = "docs/decisions/2026-01-02-b.md";
+    std::fs::write(at(decision), "# B\nKeep the last checkpoint.\n").unwrap();
+
+    let q = format!(
+        r#"{{ repo(path: {b:?}) {{
+            docs(query: "checkpoint rotation") {{ path heading line text }}
+            missing: docs(query: "quiescence") {{ path }}
+        }} }}"#
+    );
+    let out = ask(cx, &Identity::subject(&b, None), &q);
+    assert_eq!(
+        out,
+        json!({"data": {"repo": {
+            "docs": [
+                {"path": "PLAN-ROLL.md", "heading": "Steps", "line": 3,
+                    "text": "Rotate the checkpoint."},
+                {"path": decision, "heading": null, "line": 1,
+                    "text": "# B\nKeep the last checkpoint."}
+            ],
+            "missing": []
+        }}})
     );
 }
 

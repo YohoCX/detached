@@ -1,11 +1,45 @@
+use std::time::Duration;
+
 use detached_core::api::{self, SessionBase};
 use detached_core::error::Result;
-use detached_core::sessions::{self, Job, Member, Workset};
+use detached_core::sessions::{self, Job, Member, Overlap, Workset};
 use detached_core::types::CommitSummary;
 use gpui::{App, Entity, Task};
 
 use crate::activity::Activity;
 use crate::resource::{self, On, Policy, Resource};
+use crate::workspace::Workspace;
+
+pub mod acceptance;
+pub mod assembly;
+
+const OVERLAP_POLL: Duration = Duration::from_secs(5);
+
+pub fn overlaps(cx: &mut App, workspace: &str, session: &str) -> Entity<Resource<Vec<Overlap>>> {
+    resource::get(cx, format!("session-overlaps:{workspace}:{session}"), || {
+        let (workspace, session) = (workspace.to_owned(), session.to_owned());
+        Resource::new(
+            Policy {
+                fresh_for: Some(Duration::ZERO),
+                poll: Some((OVERLAP_POLL, |_| true)),
+            },
+            move |cx| {
+                let w = Workspace::get(cx);
+                let active = w.id() == Some(workspace.as_str()) && w.session_id() == session;
+                let repos: Vec<_> = if active {
+                    w.session_repos()
+                        .iter()
+                        .filter_map(|r| r.worktree_of.clone())
+                        .collect()
+                } else {
+                    vec![]
+                };
+                let (core, session) = (crate::core(cx).clone(), session.clone());
+                move || sessions::overlaps(&core, &session, &repos)
+            },
+        )
+    })
+}
 
 pub fn commits_ahead(
     cx: &mut App,
@@ -103,6 +137,7 @@ pub fn change(
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::path::Path;
     use std::sync::Arc;
 
@@ -114,8 +149,48 @@ mod tests {
 
     use super::*;
     use crate::resource::Interest;
-    use crate::workspace::Workspace;
     use crate::{blocking, invalidate, wait_until};
+
+    #[gpui::test]
+    fn a_held_overlap_check_polls_the_other_sessions_worktree(cx: &mut TestAppContext) {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api");
+        let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+        sb.state
+            .add_folder(Some(ws.clone()), repo.display().to_string())
+            .unwrap();
+        let make = |branch: &str| {
+            let path = sb.path(branch);
+            let checkout = path.display().to_string();
+            sb.git(&repo, &["worktree", "add", "-qb", branch, &checkout]);
+            let set = sessions::adopt(&sb.state, &ws, branch, &[checkout]).unwrap();
+            (set, path.join("shared.txt"))
+        };
+        let (active, file) = make("active");
+        let (_, peer_file) = make("peer");
+        fs::write(file, "active edits").unwrap();
+        let Sandbox { dir: _dir, state } = sb;
+        cx.update(|cx| crate::init(Arc::new(state), cx));
+        wait_until(cx, |cx| !invalidate::rescanning(cx));
+        let interest = cx.update(|cx| {
+            Workspace::global(cx).update(cx, |w, cx| w.switch_session(&active.id, cx));
+            let resource = overlaps(cx, &ws, &active.id);
+            Interest::new(resource, cx)
+        });
+        let has = |cx: &App, count| {
+            interest
+                .loaded(cx)
+                .and_then(|r| r.value.as_ref())
+                .is_some_and(|v| v.len() == count)
+        };
+        wait_until(cx, |cx| has(cx, 0));
+        fs::write(&peer_file, "peer edits").unwrap();
+        cx.executor().advance_clock(OVERLAP_POLL);
+        wait_until(cx, |cx| has(cx, 1));
+        fs::remove_file(peer_file).unwrap();
+        cx.executor().advance_clock(OVERLAP_POLL);
+        wait_until(cx, |cx| has(cx, 0));
+    }
 
     #[gpui::test]
     fn a_held_session_base_counts_new_work_against_the_saved_commit(cx: &mut TestAppContext) {

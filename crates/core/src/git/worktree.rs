@@ -68,7 +68,7 @@ pub fn linked(env: &Env, repo: &Path) -> Result<Vec<Linked>> {
     Ok(all_linked(env, repo)?.into_iter().skip(1).collect())
 }
 
-fn all_linked(env: &Env, repo: &Path) -> Result<Vec<Linked>> {
+pub(crate) fn all_linked(env: &Env, repo: &Path) -> Result<Vec<Linked>> {
     let text = out(
         env,
         repo,

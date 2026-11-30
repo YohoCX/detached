@@ -219,7 +219,7 @@ pub fn sync_display(cx: &App) {
 }
 
 fn activate_open(cx: &mut App) -> bool {
-    let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
+    let Some(window) = crate::shell::main_window(cx) else {
         return false;
     };
     let _ = window.update(cx, |_, w, _| w.activate_window());
@@ -356,7 +356,7 @@ fn env(tab: u64, profile: String, cx: &mut App) -> Task<Result<Value>> {
 
 /// Asks the owner to allow `env run` in `tab`; a refusal is forgotten, so the next run asks again.
 fn ask(tab: u64, profile: &str, cx: &mut App) -> Task<std::result::Result<(), &'static str>> {
-    let window = cx.active_window().or_else(|| cx.windows().first().copied());
+    let window = crate::shell::main_window(cx);
     let msg = format!("A terminal tab asks for the env profile \"{profile}\".");
     let detail = Some("Allow `detached-cli env run` in this tab until it closes?");
     let prompt = |_, w: &mut Window, cx: &mut App| {

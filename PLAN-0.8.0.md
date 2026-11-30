@@ -3,8 +3,8 @@
 The new design, missions (the chat as conductor, the plan loop) and remote R1, on a fixed foundation; every
 tech debt and backlog row done or dropped.
 
-**Status (2026-11-30): phase 0 done but spikes A and B (the owner's machines). Phases 1 and 2 done and merged
-to main (design approved 2026-11-27); phase 3 running; phases 4–6 not started.**
+**Status (2026-11-30): phase 0 done but spikes A and B (the owner's machines). Phases 1–3 done and merged to
+main (design approved 2026-11-27); phase 4 (L1–L5) and phase 6 (P1–P3) running; phase 5 waits for the spikes.**
 
 Decisions: [release](docs/decisions/2026-11-27-release-0.8.0.md), [missions](docs/decisions/2026-11-27-missions.md),
 [remote transport](docs/decisions/2026-11-27-remote-transport.md), [Codex app-server](docs/decisions/2026-11-27-codex-app-server.md), [design](docs/decisions/2026-11-27-design-stillness.md), [Windows paused](docs/decisions/2026-11-30-windows-paused.md). Remote details: [PLAN-REMOTE.md](PLAN-REMOTE.md).
@@ -14,8 +14,8 @@ Decisions: [release](docs/decisions/2026-11-27-release-0.8.0.md), [missions](doc
 - Four tracks, one worktree and branch each: `080/foundation`, `080/design`, `080/missions`, `080/remote`.
 - Agents by kind of task (the owner, 2026-11-30): core, kernel and protocol work on Codex `gpt-6.2-sol` high,
   UI and design on Antigravity `gemini-4-neon-high`; one task each in a fresh session, the
-  CLAUDE.md code style in every prompt. Nobody runs `make check`, a build or the tests until the end; agents
-  write the tests with the code. The owner runs the gate once, then we debug.
+  CLAUDE.md code style in every prompt. Agents run `cargo check` before they answer (the owner, 2026-11-30);
+  nobody runs `make check` or the tests until the end; agents write the tests with the code. The owner runs the gate once, then we debug.
 - Order: phase 0 → phase 1 (with phase 2 alongside) → phases 3 and 5 → phase 4 → phase 6. The design is approved
   before shell code; `work` (M5) before the loop; F2–F4 before ⌘J, missions and R1.
 - Estimates are scope (decision): items, files, repos, owner decisions.

@@ -7,7 +7,7 @@ use imara_diff::{Algorithm, Diff, InternedInput, Token};
 use crate::error::Result;
 use crate::git::diff::file_diff;
 use crate::state::AppState;
-use crate::types::{Content, FileDiff, Side};
+use crate::types::{Content, DiffSide, FileDiff, Side};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum FilePatch {
@@ -18,6 +18,31 @@ pub enum FilePatch {
     /// The sides as `file_diff` reads them, when they are not two texts: either is binary, too
     /// large or a submodule, the right one is conflicted, or both are missing.
     Sides(FileDiff),
+}
+
+impl FilePatch {
+    pub fn line(&self, side: DiffSide, number: u32) -> Option<&str> {
+        let index = number.checked_sub(1)? as usize;
+        match self {
+            Self::Patch(patch) => {
+                let marker = match side {
+                    DiffSide::Old => b'-',
+                    DiffSide::New => b'+',
+                };
+                patch
+                    .lines()
+                    .skip_while(|line| !line.starts_with("@@ "))
+                    .skip(1)
+                    .filter(|line| {
+                        matches!(line.as_bytes().first(), Some(&c) if c == b' ' || c == marker)
+                    })
+                    .nth(index)
+                    .map(|line| &line[1..])
+            }
+            Self::Unchanged(text) => text.lines().nth(index),
+            Self::Sides(_) => None,
+        }
+    }
 }
 
 pub fn file_patch(
@@ -121,6 +146,28 @@ mod tests {
     use super::*;
     use crate::git::runner::{Kind, Opts, run};
     use crate::git::testutil::Sandbox;
+
+    #[test]
+    fn reads_each_side_of_a_patch_by_source_line_number() {
+        let patch = FilePatch::Patch(unified(
+            "old.txt",
+            "new.txt",
+            Some("same\nremoved\nlast"),
+            Some("same\n\nadded\nlast"),
+        ));
+        assert_eq!(patch.line(DiffSide::Old, 2), Some("removed"));
+        assert_eq!(patch.line(DiffSide::New, 2), Some(""));
+        assert_eq!(patch.line(DiffSide::New, 3), Some("added"));
+        assert_eq!(patch.line(DiffSide::Old, 3), Some("last"));
+        assert_eq!(patch.line(DiffSide::New, 4), Some("last"));
+        assert_eq!(patch.line(DiffSide::Old, 4), None);
+        assert_eq!(patch.line(DiffSide::New, 0), None);
+        let added = FilePatch::Patch(unified("f", "f", None, Some("first\n")));
+        assert_eq!(added.line(DiffSide::Old, 1), None);
+        assert_eq!(added.line(DiffSide::New, 1), Some("first"));
+        let rename = FilePatch::Unchanged("same\r\n".into());
+        assert_eq!(rename.line(DiffSide::Old, 1), Some("same"));
+    }
 
     fn patch(p: FilePatch) -> String {
         match p {

@@ -27,7 +27,8 @@ default chords.
 | `panel.projectTab` | Project app | — | 0.7.1 | V2 |
 | `panel.events` | Events app | — | 0.7.1 | F |
 | `panel.repositories` | Repositories app | — | 0.7.1 | V1 |
-| `session.new` | New Session… | Cmd+N | Sessions | F |
+| `mission.new` | New mission | Cmd+N | 0.8.0 | M1 |
+| `session.new` | New Session… | — | Sessions | F |
 | `session.adopt` | Adopt Worktrees… | — | Sessions | F |
 | `session.addRepo` | Add Repository… | — | Sessions | F |
 | `session.archiveCurrent` | Archive Session… | — | Sessions | F |
@@ -54,17 +55,20 @@ default chords.
 | `pipeline.run` | Run a pipeline for a branch | | M2 | V5 |
 | `markdown.preview` | Toggle the preview of an open markdown file | | M2 | V2 |
 | `panel.terminal` | Open a terminal below for the current repo, or focus its open terminal | Cmd+T | M2 | V7 |
-| `agent.chat` | A new chat about the current repo, or its empty one, in a tab | | M2 | H11 |
+| `agent.chat` | Open a session chat in a named session, or a chat about the current repo in Main checkouts | | M2 | H11 |
 | `tabs.next` / `tabs.prev` | Next / previous tab in the focused pane | Cmd+Shift+] / Cmd+Shift+[ | W4 | F |
 | `panel.sessions` | Show or Hide Sessions | Cmd+2 | Sessions | F |
 | `panel.changes` | Session Changes | Cmd+0 | Sessions | F |
 | `panel.overview` | Overview | — | 0.8.0 | F |
 | `panel.review` | Review | — | 0.8.0 | F |
+| `review.merge` | Accept and merge in Review | A | 0.8.0 | F |
+| `review.confirm` | Confirm an acceptance operation in Review | Enter | 0.8.0 | F |
+| `review.next` / `review.prev` | Next / previous session in Review | J / K | 0.8.0 | F |
 | `panel.rightRail` | Show or Hide Right Rail | — | 0.8.0 | F |
 | `session.chatOnly` | Chat Only | Cmd+Shift+M | 0.8.0 | F |
 | `peek.toggle` | Quick Look / Peek (contextual Space) | — | 0.8.0 | F |
 | `session.switch` | Switch Session or Tab | Cmd+K / Ctrl+Shift+K on Windows and Linux | Sessions | F |
-| `waiting.show` | Needs you (ask sheet) | Cmd+J | 0.8.0 | F |
+| `waiting.show` | Needs you across sessions (ask sheet) | Cmd+J | 0.8.0 | F |
 | `session.next` | Next Session | Cmd+Alt+] | Sessions | F |
 | `session.prev` | Previous Session | Cmd+Alt+[ | Sessions | F |
 | `pane.splitRight` | Split Right | Cmd+\ / Alt+Shift+= on Windows and Linux | Sessions | F |

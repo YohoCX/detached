@@ -24,6 +24,7 @@ use gpui_kit::{
 use detached_core::docs::Need;
 use detached_core::git::snapshot::Skip;
 use detached_core::host::Act;
+use detached_core::run_record::{Estimate, MIN_ESTIMATE_RUNS, Scope};
 use detached_core::types::Side;
 
 use super::session::{Chat, cached_efforts};
@@ -820,6 +821,7 @@ impl ChatView {
     fn bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
         let chat = self.session.read(cx);
+        let terminal = chat.terminal;
         let s = chat.current().map(|s| s.read(cx));
         let p = chat.provider;
         let pick = |setting: Setting| {
@@ -984,13 +986,19 @@ impl ChatView {
             .children(unknown);
         let session = self.session.clone();
         let me = self.me.clone();
-        let more = (self.messages(more, cx)).child(meters).separator().item(
+        let mut more = (self.messages(more, cx)).child(meters).separator().item(
             "Save as default",
             move |window, cx| {
                 session.update(cx, |s, cx| s.save_defaults(cx));
                 me.update(cx, |this, cx| this.focus(window, cx)).ok();
             },
         );
+        if chat.can_continue_in_terminal(cx) {
+            let chat = self.session.clone();
+            more = more.item("Continue in terminal", move |window, cx| {
+                chat.update(cx, |chat, cx| chat.continue_in_terminal(window, cx));
+            });
+        }
         let busy = chat.busy(cx);
         let empty = self.input.read(cx).value().trim().is_empty()
             && self.pasted.is_empty()
@@ -1011,6 +1019,17 @@ impl ChatView {
                 }))
                 .into_any_element()
         });
+        let restart = chat.can_restart(cx).then(|| {
+            ui::button("chat.restart", "Restart", cx)
+                .role(Role::Button)
+                .aria_label("Restart")
+                .test_support()
+                .flex_none()
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.session.update(cx, |chat, cx| chat.restart(cx));
+                    this.focus(window, cx);
+                }))
+        });
         let send = {
             let send = match empty {
                 true => ui::pill("chat.send", "Send")
@@ -1030,7 +1049,7 @@ impl ChatView {
                     this.send(window, cx);
                     this.focus(window, cx);
                 }));
-            ui::disabled(send, empty).test_support().into_any_element()
+            ui::disabled(send, empty || terminal).test_support().into_any_element()
         };
         let more_button = ui::titled(
             ui::icon_button("chat.more", Icon::More.size(px(14.)), cx),
@@ -1062,6 +1081,8 @@ impl ChatView {
             .child(pickers)
             .children(week)
             .children(stop)
+            .children(restart)
+            .when(terminal, |bar| bar.child("In terminal"))
             .child(send)
     }
 
@@ -1768,6 +1789,8 @@ impl ChatView {
             Item::Act(act) => {
                 let text = match act {
                     Act::Proc(p) => format!("{:?} the process {} in {}", p.op, p.name, p.repo),
+                    Act::Gate(g) => format!("Checked {}", g.repo),
+                    Act::Work(work) => format!("Started a worker in {}", work.repo),
                     Act::Send(m) => format!("To {}: {}", super::name_of(&m.to, cx), m.text),
                     Act::Watch(w) => match &w.process {
                         Some(p) => format!("Watching the process {p} in {}", w.repo),
@@ -1895,18 +1918,22 @@ impl ChatView {
         };
         let asking = questions.is_empty();
         let council = tool.kind.as_deref() == Some(launch::KIND);
+        let assembly = tool.kind.as_deref() == Some(kernel::workset::assembly::KIND);
+        let work = tool.kind.as_deref() == Some(kernel::session::work::KIND);
         let blocked = tool.input.as_ref().and_then(|i| i["blocked"].as_bool()) == Some(true);
-        let state = match (council, answer) {
-            (true, Answer::Once) => "started",
-            (true, Answer::Always) => "started; agents start a Council without asking from now on",
-            (true, Answer::Rejected) => "declined",
+        let state = match (council, assembly, answer) {
+            (true, _, Answer::Once) => "started",
+            (true, _, Answer::Always) => "started; agents start a Council without asking from now on",
+            (true, _, Answer::Rejected) | (_, true, Answer::Rejected) => "declined",
             _ => state,
         };
         let name = self.session.read(cx).provider.name;
         let tool_title = title(tool);
-        let title = match (council, asking) {
-            (true, _) => format!("{name} asks to start a Council"),
-            (_, true) => format!("{name} asks to use {}", kind(tool)),
+        let title = match (council, assembly, asking) {
+            (true, _, _) => format!("{name} asks to start a Council"),
+            (_, true, _) => format!("{name} asks to assemble this session"),
+            _ if work => format!("{name} asks to start a worker"),
+            (_, _, true) => format!("{name} asks to use {}", kind(tool)),
             _ => format!("{name} asks"),
         };
         let (place, place_path) = self.ask_place(cx);
@@ -1918,13 +1945,19 @@ impl ChatView {
             .text_color(t.muted)
             .tooltip(move |window, cx| Tooltip::new(place_path.clone()).build(window, cx))
             .child(place);
-        let said = if council { council_lines(tool) } else { vec![] };
+        let said = if council {
+            council_lines(tool)
+        } else if assembly {
+            assembly_lines(tool)
+        } else {
+            vec![]
+        };
         let detail_lines: String = said.iter().map(|l| format!(" {l}")).collect();
         let lines = said
             .into_iter()
             .map(|l| div().text_size(text::SMALL).text_color(t.muted).child(l));
         let detail = title_of(tool, asking);
-        let body = (asking && !council).then(|| ask_input(tool)).flatten();
+        let body = (asking && !council && !assembly).then(|| ask_input(tool)).flatten();
         let header_detail = (!tool_title.is_empty()
             && Some(tool_title.as_str()) != body.as_ref().map(|(s, _)| s.as_str()))
         .then(|| {
@@ -2102,6 +2135,17 @@ impl ChatView {
         let buttons = open.then(|| {
             let b = div().flex().gap(space::MD);
             match asking {
+                true if work => b
+                    .child(button("chat.work.start", "Start worker", true, Answer::Once))
+                    .child(button("chat.work.decline", "Decline", false, Answer::Rejected)),
+                true if assembly => b
+                    .child(button("chat.assemble", "Add worktrees", true, Answer::Once))
+                    .child(button(
+                        "chat.assemble.decline",
+                        "Decline",
+                        false,
+                        Answer::Rejected,
+                    )),
                 true if council && blocked => b.child(button(
                     "chat.council.decline",
                     "Decline",
@@ -2846,6 +2890,19 @@ const ASK_FOLD_CHARS: usize = 480;
 /// The ask's whole input for the card, and whether it is never folded (shell commands).
 pub(crate) fn ask_input(tool: &Tool) -> Option<(String, bool)> {
     let input = tool.input.as_ref().filter(|v| !v.is_null())?;
+    let work = tool.kind.as_deref() == Some(kernel::session::work::KIND);
+    if tool.kind.as_deref() == Some(kernel::workset::assembly::KIND) {
+        return Some((assembly_lines(tool).join("\n"), true));
+    }
+    if work && input.get("scope").is_some() {
+        let mut lines = estimate_lines(input);
+        lines.extend(
+            ["checkout", "brief"]
+                .into_iter()
+                .map(|key| format_field(key, &input[key])),
+        );
+        return Some((lines.join("\n"), true));
+    }
     let bash = matches!(tool.kind.as_deref(), Some("Bash" | "execute"));
     if bash
         && let Some(obj) = input.as_object()
@@ -2869,7 +2926,71 @@ pub(crate) fn ask_input(tool: &Tool) -> Option<(String, bool)> {
             .join("\n"),
         _ => serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string()),
     };
-    (!text.is_empty()).then_some((text, bash))
+    (!text.is_empty()).then_some((text, bash || work))
+}
+
+fn assembly_lines(tool: &Tool) -> Vec<String> {
+    let Some(input) = &tool.input else {
+        return vec![];
+    };
+    let mut lines = estimate_lines(input);
+    lines.extend(
+        input["worktrees"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|line| line.as_str().map(str::to_string)),
+    );
+    lines
+}
+
+fn estimate_lines(input: &Value) -> Vec<String> {
+    let Ok(scope) = serde_json::from_value::<Scope>(input["scope"].clone()) else {
+        return vec![];
+    };
+    let count = |n, unit| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
+    let context = if scope.fits_context {
+        "fits one context"
+    } else {
+        "needs multiple contexts"
+    };
+    let mut lines = vec![format!(
+        "Scope · {} · ~{} · {} · {} · {context}",
+        count(scope.items, "item"),
+        count(scope.files, "file"),
+        count(scope.repos, "repo"),
+        count(scope.owner_decisions, "owner decision"),
+    )];
+    if let Some(estimate) = input.get("estimate") {
+        let history = match serde_json::from_value::<Estimate>(estimate.clone()) {
+            Ok(Estimate {
+                duration_ms: Some(ms),
+                samples,
+                limit_share,
+            }) => {
+                let duration = span((ms / 1000) as i64);
+                let mut parts = vec![format!(
+                    "Estimated agent time · {duration} · {samples} comparable runs"
+                )];
+                if limit_share.is_empty() {
+                    parts.push("Limit share unavailable".into());
+                }
+                parts.extend(
+                    limit_share
+                        .into_iter()
+                        .map(|(window, percent)| format!("About {percent:.2}% of the {window} limit")),
+                );
+                parts.join(" · ")
+            }
+            Ok(estimate) => format!(
+                "{} of {MIN_ESTIMATE_RUNS} comparable runs for an estimate",
+                estimate.samples
+            ),
+            Err(_) => "Run estimate unavailable".into(),
+        };
+        lines.push(history);
+    }
+    lines
 }
 
 fn format_field(k: &str, v: &Value) -> String {
@@ -3210,7 +3331,9 @@ fn provider_rows(cx: &App) -> Vec<(&'static Provider, &'static str, bool)> {
                 _ if !config.shows(p) => ("Off", false),
                 _ if !a.loaded() => ("Checking…", false),
                 None => ("CLI not found", false),
-                _ if p.has_adapter() && r.installed.current.is_none() => ("No adapter", false),
+                _ if config.adapter(p).is_some() && r.installed.current.is_none() => {
+                    ("No adapter", false)
+                }
                 Some(LoginStatus::LoggedOut) => ("Not logged in", false),
                 Some(LoginStatus::LoggedIn) => ("Logged in", true),
                 Some(LoginStatus::Unknown) => ("Login status unknown", true),

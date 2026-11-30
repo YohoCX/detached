@@ -38,6 +38,7 @@ fn the_agents_page_installs_updates_and_rolls_back_codexs_adapter(cx: &mut TestA
         ]
         .into(),
         codex: true,
+        codex_acp: true,
         ..Config::default()
     };
     let cx = &mut open_app_with(cx, |sb| {

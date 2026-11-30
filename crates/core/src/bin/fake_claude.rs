@@ -77,6 +77,7 @@ const VALUED: &[&str] = &[
     "--settings",
     "--allowedTools",
     "--add-dir",
+    "--append-system-prompt",
     "--plugin-dir",
     "--mcp-config",
 ];

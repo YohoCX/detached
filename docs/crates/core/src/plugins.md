@@ -36,8 +36,9 @@ commands their tabs and worktree recipes may run.
    value refuses the command. An argument starting with a substituted option needs a
    preceding literal `--`.
 4. A session uses the repository's own recipe when present. It otherwise chooses the first
-   provider by id within the workspace, then by id among global providers. It records the
-   provider's scope and id for provisioning retries and removal.
+   provider by id within the workspace, then by id among global providers. Mission assembly
+   previews the provider's install for approval. The session records the provider's scope and
+   id for provisioning retries and removal.
 5. `[worktree]` declares the `install` and `teardown` argv, optional `base`, ignored `copies`,
    and optional `removes` text shown in cleanup. With `profile`, install stdout is a JSON
    object of string variables saved as encrypted checkout overrides for that profile.
@@ -59,5 +60,5 @@ commands their tabs and worktree recipes may run.
 ## Tests
 
 Core tests in `crates/core/src/plugins.rs` cover manifest parsing, scopes, consent, argv expansion,
-and command execution. `crates/core/src/sessions/tests.rs` covers provider precedence, setup,
-encrypted overrides, and teardown. Both run through the workspace gate.
+and command execution. `crates/core/src/sessions/tests.rs` covers provider precedence, mission
+assembly approval, setup, encrypted overrides, and teardown. Both run through the workspace gate.

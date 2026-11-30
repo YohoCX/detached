@@ -67,6 +67,33 @@ fn root(cx: &mut VisualTestContext, i: usize) -> Option<String> {
 }
 
 #[gpui_kit::test]
+fn overview_warns_about_overlapping_commits_in_clean_worktrees(cx: &mut TestAppContext) {
+    let mut active = None;
+    let app = &mut open_app_with(cx, |sb| {
+        let repo = repo(sb, "api");
+        for (branch, name) in [("feature", "Feature"), ("review", "Review")] {
+            let path = sb.path(&format!("api-{branch}"));
+            let checkout = path.display().to_string();
+            sb.git(&repo, &["worktree", "add", "-qb", branch, &checkout]);
+            sb.commit(&path, "README.md", name, name);
+            let set = sessions::adopt(&sb.state, &workspace(sb), name, &[checkout]).unwrap();
+            if branch == "feature" {
+                active = Some(set.id);
+            }
+        }
+    });
+    let id = active.unwrap();
+    app.click(SharedString::from(format!("sessions.row.{id}")));
+    wait_until(app, |app| {
+        label(app, ("overview.overlap", 0usize)).as_deref()
+            == Some("api · Overlapping changes with Review · README.md")
+    });
+    wait_until(app, |app| app.find("overview.start").is_some());
+    app.workspace(|w, cx| w.switch_session(sessions::MAIN, cx));
+    assert!(app.find(("overview.overlap", 0usize)).is_none());
+}
+
+#[gpui_kit::test]
 fn overview_previews_live_changes_from_the_sessions_exact_worktrees(cx: &mut TestAppContext) {
     let mut session = None;
     let app = &mut open_app_with(cx, |sb| {
@@ -385,7 +412,7 @@ fn adopts_one_worktree_per_repo_and_keeps_the_name_editable(cx: &mut TestAppCont
             ],
         );
     });
-    cx.press("secondary-n");
+    new_session_form(cx);
     cx.click("sessions.mode.adopt");
     wait_until(cx, |cx| cx.find(("sessions.candidate", 1usize)).is_some());
     cx.input("Release");
@@ -437,7 +464,7 @@ fn the_draft_stays_intact_when_leaving_the_worktree_picker(cx: &mut TestAppConte
         }
     });
     app.click(SharedString::from(format!("sessions.row.{original}")));
-    app.press("secondary-n");
+    new_session_form(app);
     app.update(|w, cx| {
         w.resize(size(px(900.), px(600.)));
         w.bounds_changed(cx);
@@ -503,7 +530,7 @@ fn the_draft_stays_intact_when_leaving_the_worktree_picker(cx: &mut TestAppConte
             Some(true)
         );
     }
-    app.press("secondary-n");
+    new_session_form(app);
     assert_eq!(
         value(app, "sessions.new.name".into()).as_deref(),
         Some("feature/app-maintenance")
@@ -572,7 +599,7 @@ fn empty_and_invalid_branches_cannot_create_a_session(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
     });
-    app.press("secondary-n");
+    new_session_form(app);
     app.click(("sessions.repository", 0usize));
     assert!(app.find(("sessions.refusal", 0usize)).is_none());
     assert_eq!(
@@ -616,7 +643,7 @@ fn the_base_picker_keeps_the_remote_ref_when_a_tag_has_the_same_name(cx: &mut Te
         sb.commit(&repo, "main", "main\n", "main moves");
         sb.git(&repo, &["tag", "origin/release"]);
     });
-    app.press("secondary-n");
+    new_session_form(app);
     app.update(|w, cx| w.within("sessions.new.name").click("input-state", cx));
     app.input("Renewal");
     app.click(("sessions.repository", 0usize));
@@ -886,7 +913,7 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
         repo(sb, "web");
     });
     let ws = workspace(&app.sb);
-    app.press("secondary-n");
+    new_session_form(&mut app);
     assert!(app.find("sessions.provision").is_some());
     assert_eq!(
         app.find("sessions.row.main").unwrap().selected(),
@@ -1404,7 +1431,7 @@ fn failed_creation_restores_the_editable_form_without_claiming_a_session(cx: &mu
     let mut app = open_app_with(cx, |sb| {
         repo(sb, "api");
     });
-    app.press("secondary-n");
+    new_session_form(&mut app);
     app.input("Blocked");
     app.click(("sessions.repository", 0usize));
     wait_until(&mut app, |cx| {
@@ -1623,7 +1650,7 @@ fn revealing_a_background_document_restores_its_session_and_existing_tab(cx: &mu
 }
 
 #[gpui_kit::test]
-fn a_clean_overview_starts_a_chat_in_the_chosen_member(cx: &mut TestAppContext) {
+fn a_clean_overview_starts_a_session_chat(cx: &mut TestAppContext) {
     let mut set = None;
     let app = &mut open_app_with(cx, |sb| {
         let paths = ["api", "web"].map(|name| checkout(sb, name).display().to_string());
@@ -1642,24 +1669,12 @@ fn a_clean_overview_starts_a_chat_in_the_chosen_member(cx: &mut TestAppContext) 
     });
     app.press("escape");
     app.click("overview.chat");
-    wait_until(app, |cx| cx.find(("palette.row", 1usize)).is_some());
-    assert!(app.find(("palette.row", 2usize)).is_none());
-    app.input("web");
-    wait_until(app, |cx| {
-        label(cx, ("palette.row", 0usize)).as_deref() == Some("web")
-    });
-    app.press("enter");
-    let web = set
-        .members
-        .iter()
-        .find(|m| m.path.ends_with("web-topic"))
-        .unwrap();
-    let shown = app.workspace(|w, _| w.shown().cloned());
-    assert!(
-        matches!(&shown, Some(Doc::Chat { repo, .. }) if repo == &web.path),
-        "expected chat on {}, showing {shown:?}",
-        web.path
-    );
+    wait_until(app, |cx| cx.find("chat.composer").is_some());
+    assert!(app.find("palette").is_none());
+    let Some(Doc::Chat { repo, .. }) = app.workspace(|w, _| w.shown().cloned()) else {
+        panic!("Expected a session chat");
+    };
+    assert_eq!(sessions::chat_owner(&app.sb.state, &repo).unwrap().1, set.id);
 }
 
 #[gpui_kit::test]

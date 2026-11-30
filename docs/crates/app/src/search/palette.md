@@ -27,6 +27,8 @@ The session switcher opens waiting entries, sessions and tabs from a single sear
    matches its source project and branch to the checkout's Git push or upstream branch
    (`crates/core/src/forge/mod.rs:218`). A match can open a live session or resume an archived one.
 4. An unmatched query offers to open New Session with the query in its name field.
+5. An empty mission is reachable through its chat tab. A visited tab appears once in the
+   empty-query list and remains searchable by its title.
 
 ## Gotchas
 
@@ -38,4 +40,5 @@ The session switcher opens waiting entries, sessions and tabs from a single sear
 - `crates/app/tests/sessions.rs` covers waiting precedence, a numbered jump to a waiting chat,
   both MR prefixes and the prefilled session form.
 - `crates/app/tests/terminal.rs` covers recent chat and terminal order and a numbered jump.
+- `crates/app/tests/shell_overview.rs` covers empty mission recency and reopening by title.
 - `crates/core/src/forge/tests.rs` covers matching the source branch and fork.

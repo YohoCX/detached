@@ -20,7 +20,7 @@ use gpui_kit::base::dock::{
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
     Global, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window, div, px,
+    StatefulInteractiveElement, Styled, Task, Window, WindowId, div, px,
 };
 
 use crate::actions::{self, Group, Registration};
@@ -75,8 +75,11 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     register_doc(cx, "tool", ToolDocs);
     let mut all = tabs::register(cx);
     all.extend(panes::register(cx));
-    cx.on_window_closed(|cx, _| {
-        save_current(cx);
+    cx.on_window_closed(|cx, id| {
+        if cx.try_global::<Layouts>().and_then(|z| z.window) == Some(id) {
+            save_current(cx);
+            set_visible(false, cx);
+        }
         if cx.windows().is_empty() {
             panes::reset_asking(cx);
             save_drafts(cx);
@@ -264,9 +267,20 @@ fn missing(state: &PanelState, cx: &mut App) -> Arc<dyn PanelView> {
     }))
 }
 
+#[derive(Default, PartialEq, Eq)]
+pub(crate) enum ChatVisibility {
+    #[default]
+    Hidden,
+    Dock,
+    Single((String, u32)),
+}
+
 #[derive(Default)]
 struct Layouts {
     current: String,
+    window: Option<WindowId>,
+    visible: bool,
+    chat_visibility: ChatVisibility,
     areas: HashMap<String, Entity<DockArea>>,
     saved_chats: RefCell<HashMap<String, Vec<(String, u32)>>>,
     visits: u64,
@@ -301,6 +315,8 @@ pub(super) fn new_window(window: &mut Window, cx: &mut App) {
         cx.remove_global::<Layouts>();
     }
     restore(window, cx);
+    cx.global_mut::<Layouts>().window = Some(window.window_handle().window_id());
+    set_visible(window.is_visible(), cx);
 }
 
 pub fn area(window: &mut Window, cx: &mut App) -> Entity<DockArea> {
@@ -419,15 +435,8 @@ fn build_area(key: String, window: &mut Window, cx: &mut App) -> Entity<DockArea
             dock.bottom_dock = None;
             let _ = area.load(dock, window, cx);
         }
-        let shown = active(&area);
-        if !docs(&area)
-            .iter()
-            .any(|(_, t)| t.read(cx).doc == Doc::SessionOverview)
-        {
-            panes::initialize(&mut area, window, cx);
-            if let Some(id) = shown.first() {
-                area.select_panel(*id, window, cx);
-            }
+        if needs_overview(&area, cx) {
+            initialize_overview(&mut area, window, cx);
         }
         area
     });
@@ -445,7 +454,39 @@ fn build_area(key: String, window: &mut Window, cx: &mut App) -> Entity<DockArea
         }
     })
     .detach();
+    let mut zoom = area.read(cx).zoomed_group();
+    cx.observe(&area, move |area, cx| {
+        let now = area.read(cx).zoomed_group();
+        if zoom != now {
+            zoom = now;
+            sync_chat_visibility(cx);
+        }
+    })
+    .detach();
     area
+}
+
+fn needs_overview(area: &DockArea, cx: &App) -> bool {
+    !Workspace::get(cx).session_tab_only()
+        && !docs(area)
+            .iter()
+            .any(|(_, t)| t.read(cx).doc == Doc::SessionOverview)
+}
+
+fn initialize_overview(area: &mut DockArea, window: &mut Window, cx: &mut Context<DockArea>) {
+    let shown = active(area);
+    panes::initialize(area, window, cx);
+    if let Some(id) = shown.first() {
+        area.select_panel(*id, window, cx);
+    }
+}
+
+pub(crate) fn ensure_overview(window: &mut Window, cx: &mut App) {
+    if let Some(area) = current_area(cx)
+        && needs_overview(area.read(cx), cx)
+    {
+        area.update(cx, |a, cx| initialize_overview(a, window, cx));
+    }
 }
 
 fn with(cx: &mut App, f: impl FnOnce(&mut DockArea, &mut Context<DockArea>)) {
@@ -653,7 +694,7 @@ pub fn confirm_window_close(window: &mut Window, cx: &mut App) -> bool {
 pub fn quit(cx: &mut App) {
     let tabs = unsaved_tabs(cx);
     let live = crate::chat::live(cx);
-    let window = cx.active_window().or_else(|| cx.windows().first().copied());
+    let window = crate::shell::main_window(cx);
     match window.filter(|_| !tabs.is_empty() || !live.is_empty()) {
         Some(window) => cx.defer(move |cx| {
             window
@@ -825,6 +866,50 @@ fn active(area: &DockArea) -> Vec<PanelId> {
         });
     }
     active
+}
+
+pub(crate) fn set_visible(visible: bool, cx: &mut App) {
+    cx.default_global::<Layouts>().visible = visible;
+    sync_chat_visibility(cx);
+}
+
+pub(crate) fn set_chat_visibility(visibility: ChatVisibility, cx: &mut App) {
+    let layouts = cx.default_global::<Layouts>();
+    if layouts.chat_visibility != visibility {
+        layouts.chat_visibility = visibility;
+        sync_chat_visibility(cx);
+    }
+}
+
+pub(crate) fn sync_chat_visibility(cx: &mut App) {
+    let mut shown = vec![];
+    let visibility = cx
+        .try_global::<Layouts>()
+        .filter(|layouts| layouts.visible)
+        .map(|layouts| &layouts.chat_visibility);
+    if let Some(ChatVisibility::Single(chat)) = visibility {
+        shown.push(chat.clone());
+    } else if matches!(visibility, Some(ChatVisibility::Dock))
+        && let Some(area) = current_area(cx)
+    {
+        let area = area.read(cx);
+        let zoomed = area.zoomed_group();
+        for (node, tabs, selected) in panes::groups(area) {
+            if zoomed.is_some_and(|zoomed| zoomed != node) {
+                continue;
+            }
+            if let Some(tab) = tabs
+                .get(selected)
+                .and_then(|id| area.panel(*id))
+                .and_then(|p| p.view().downcast::<DocTab>().ok())
+                && let Doc::Chat { repo, n } = &tab.read(cx).doc
+                && !tab.read(cx).archived()
+            {
+                shown.push((repo.clone(), *n));
+            }
+        }
+    }
+    crate::chat::visibility(&shown, cx);
 }
 
 pub(crate) fn switchable_tabs(cx: &App, skip_recent: bool) -> Vec<(PanelId, String)> {

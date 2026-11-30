@@ -1,15 +1,16 @@
 //! One shell on a PTY: the emulator, the threads around the PTY, and their events on the UI thread.
 
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc as channel};
 use std::time::Duration;
 
-use detached_core::{os, proc::Spec};
+use detached_core::os;
+use detached_core::proc::Spec;
 use detached_core::proc::pty::{self, ChildKiller, CommandBuilder, Pty, PtySize};
 use futures::StreamExt;
-use futures::channel::mpsc;
+use futures::channel::{mpsc, oneshot};
 use gpui_kit::{Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Pixels, Task};
 use parking_lot::Mutex;
 
@@ -60,7 +61,7 @@ pub struct Session {
     run: PtyRun,
     listener: Listener,
     shell: String,
-
+    command: bool,
     /// Where it started, for a new shell in its place after a restart.
     pub cwd: PathBuf,
     pub title: Option<String>,
@@ -83,7 +84,8 @@ pub struct Started {
     term: Arc<Mutex<Term>>,
     run: PtyRun,
     listener: Listener,
-    shell: Option<String>,
+    program: Option<String>,
+    plugin: bool,
     cwd: PathBuf,
     rx: mpsc::UnboundedReceiver<Event>,
 }
@@ -110,7 +112,6 @@ impl Drop for PtyRun {
 }
 
 pub(super) fn start_plugin(spec: Spec) -> io::Result<Started> {
-    let name = spec.program.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let mut cmd = CommandBuilder::new(spec.program);
     cmd.args(spec.args);
     cmd.env_clear();
@@ -118,7 +119,7 @@ pub(super) fn start_plugin(spec: Spec) -> io::Result<Started> {
         cmd.env(key, value);
     }
     cmd.cwd(&spec.cwd);
-    spawn(cmd, spec.cwd, Some(name))
+    spawn(cmd, spec.cwd, None, true)
 }
 
 /// The shell in `cwd`, a thread reading its output into the emulator, one writing its input and
@@ -127,11 +128,12 @@ pub fn start(
     cwd: PathBuf,
     socket: Option<PathBuf>,
     graphical: Option<gpui_kit::GraphicalEnvironment>,
+    command: Option<(CommandBuilder, oneshot::Sender<()>)>,
 ) -> io::Result<Started> {
-    let mut cmd = if cfg!(windows) {
-        CommandBuilder::new("powershell")
-    } else {
-        CommandBuilder::new_default_prog()
+    let (mut cmd, done) = match command {
+        Some((cmd, done)) => (cmd, Some(done)),
+        None if cfg!(windows) => (CommandBuilder::new("powershell"), None),
+        None => (CommandBuilder::new_default_prog(), None),
     };
     cmd.cwd(&cwd);
     cmd.env("TERM", "xterm-256color");
@@ -142,10 +144,23 @@ pub fn start(
     if let Some(socket) = socket {
         cmd.env(detached_core::owner::SOCKET_VAR, socket);
     }
-    spawn(cmd, cwd, None)
+    spawn(cmd, cwd, done, false)
 }
 
-fn spawn(cmd: CommandBuilder, cwd: PathBuf, shell: Option<String>) -> io::Result<Started> {
+fn spawn(
+    cmd: CommandBuilder,
+    cwd: PathBuf,
+    done: Option<oneshot::Sender<()>>,
+    plugin: bool,
+) -> io::Result<Started> {
+    let program = (plugin || done.is_some()).then(|| {
+        let program = &cmd.get_argv()[0];
+        Path::new(program)
+            .file_name()
+            .unwrap_or(program)
+            .to_string_lossy()
+            .into_owned()
+    });
     let grid = Grid { cols: 80, rows: 24 };
     let pty::Spawned {
         pty,
@@ -202,13 +217,17 @@ fn spawn(cmd: CommandBuilder, cwd: PathBuf, shell: Option<String>) -> io::Result
             ended.store(true, Ordering::Release);
             processes.terminate();
         }
+        if let Some(done) = done {
+            let _ = done.send(());
+        }
         let _ = events.unbounded_send(Event::Exit);
     })?;
     Ok(Started {
         term,
         run,
         listener,
-        shell,
+        program,
+        plugin,
         cwd,
         rx,
     })
@@ -240,7 +259,7 @@ fn thread(name: &str, f: impl FnOnce() + Send + 'static) -> io::Result<()> {
 
 impl Session {
     pub fn new(s: Started, cx: &mut Context<Self>) -> Self {
-        if s.shell.is_none() {
+        if !s.plugin {
             crate::owner::add_tab(cx.entity_id().as_u64(), &s.run.processes, cx);
         }
         let memory = memory(s.run.processes.clone(), cx);
@@ -248,7 +267,8 @@ impl Session {
             term: s.term,
             run: s.run,
             listener: s.listener,
-            shell: s.shell.unwrap_or_else(shell_name),
+            command: s.program.is_some(),
+            shell: s.program.unwrap_or_else(shell_name),
             cwd: s.cwd,
             title: None,
             memory: None,
@@ -262,6 +282,9 @@ impl Session {
     }
 
     pub fn running(&self) -> bool {
+        if self.command {
+            return true;
+        }
         #[cfg(unix)]
         return self.run.pty.foreground_job(self.run.pid);
         #[cfg(windows)]

@@ -62,6 +62,7 @@ impl DocKind for ArchiveDocs {
 }
 
 struct Archive {
+    workspace: Option<String>,
     folders: Vec<String>,
     past: Vec<(&'static str, Interest<History>)>,
     archived: Vec<detached_core::sessions::Workset>,
@@ -77,6 +78,7 @@ struct Archive {
 impl Archive {
     fn new(cx: &mut Context<Self>) -> Self {
         let mut view = Self {
+            workspace: None,
             folders: vec![],
             past: vec![],
             archived: vec![],
@@ -160,21 +162,24 @@ impl Archive {
             .cloned()
             .collect();
         let folders: Vec<_> = places.into_iter().collect();
-        if self.folders == folders {
+        let workspace = w.id().map(String::from);
+        if self.folders == folders && self.workspace == workspace {
             cx.notify();
             return;
         }
-        self.past = if folders.is_empty() {
-            vec![]
-        } else {
+        self.past = if let Some(ws) = &workspace {
             PROVIDERS
                 .iter()
                 .map(|provider| {
-                    let past = kernel::session::archive_past(provider, folders.clone(), cx);
+                    let past =
+                        kernel::session::archive_past(provider, ws.clone(), folders.clone(), cx);
                     (provider.id, Interest::view(past, cx))
                 })
                 .collect()
+        } else {
+            vec![]
         };
+        self.workspace = workspace;
         self.folders = folders;
         cx.notify();
     }

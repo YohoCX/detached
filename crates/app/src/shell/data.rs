@@ -1,6 +1,6 @@
 //! Read-only data feeds for the Stillness shell (left rail, right rail, Overview, title bar).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use detached_core::backend::{Question, Tool};
@@ -12,7 +12,7 @@ use detached_core::run_record::Metrics;
 use detached_core::sessions::{MAIN, MemberState, Workset};
 use detached_core::types::{Pipeline, PipelineStatus};
 use gpui_kit::{App, Entity, Window};
-use kernel::activity::{Activity, Level, Logged, Notice, ToastAction, ToastSignal};
+use kernel::activity::{Activity, Level, Logged};
 use kernel::council::{fixes, live};
 use kernel::doc::Doc;
 use kernel::repo::Repo;
@@ -90,7 +90,7 @@ pub(crate) fn ready_count(cx: &App) -> usize {
     w.sessions()
         .iter()
         .filter(|set| {
-            set.visible()
+            set.listed()
                 && set.members.iter().all(|m| {
                     m.state == MemberState::Ready
                         && !busy_cwds.contains(m.path.as_str())
@@ -136,7 +136,21 @@ pub(crate) fn answer_question(entry: &Entry, choice: Option<&str>, cx: &mut App)
         return false;
     };
     let choice = choice.unwrap_or(&q.options[0].label);
-    let answers = std::collections::BTreeMap::from([(q.question.clone(), choice.to_owned())]);
+    let answers = BTreeMap::from([(q.question.clone(), choice.to_owned())]);
+    answer_questions(entry, answers, cx)
+}
+
+pub(crate) fn answer_questions(
+    entry: &Entry,
+    answers: BTreeMap<String, String>,
+    cx: &mut App,
+) -> bool {
+    let Kind::Ask { id, session, .. } = &entry.kind else {
+        return false;
+    };
+    let Some(session) = session.upgrade() else {
+        return false;
+    };
     let result = session.update(cx, |s, cx| s.answer_questions(id, answers, cx));
     report_result(result, None, cx)
 }
@@ -148,8 +162,29 @@ pub(crate) fn answer(entry: &Entry, answer: Answer, cx: &mut App) -> bool {
     let Some(session) = session.upgrade() else {
         return false;
     };
+    let run = session.read(cx);
+    let Some((tool, rule, _)) = ask_item(run, id) else {
+        return false;
+    };
+    if council_blocked(tool) && answer != Answer::Rejected {
+        return false;
+    }
+    if answer == Answer::Always && rule.or_else(|| run.ask_rule(id)).is_none() {
+        return false;
+    }
+    let save_council = answer == Answer::Always
+        && tool.kind.as_deref() == Some(kernel::council::launch::KIND);
     let result = session.update(cx, |s, cx| s.answer(id, answer, cx));
-    report_result(result, None, cx)
+    let answered = report_result(result, None, cx);
+    if answered && save_council {
+        kernel::agents::set_council(cx, detached_core::adapters::CouncilStart::Free).detach();
+    }
+    answered
+}
+
+pub(crate) fn council_blocked(tool: &Tool) -> bool {
+    tool.kind.as_deref() == Some(kernel::council::launch::KIND)
+        && tool.input.as_ref().and_then(|i| i["blocked"].as_bool()) == Some(true)
 }
 
 fn report_result(
@@ -570,7 +605,7 @@ pub(crate) fn mission_cards(cx: &App) -> (Vec<MissionCard>, Vec<MissionCard>) {
     let mut ready = Vec::new();
     let mut working = Vec::new();
 
-    for set in w.sessions().iter().filter(|s| s.visible()) {
+    for set in w.sessions().iter().filter(|s| s.listed()) {
         let asks = session_asks(ws, &set.id, cx).count();
         let running = chat::open(cx)
             .into_iter()
@@ -979,10 +1014,7 @@ pub(crate) fn mission_peek_data(cx: &App, card: &MissionCard) -> MissionPeekData
     let primary_label = if has_asks {
         "Answer waiting ask".into()
     } else {
-        match repos.len() {
-            0 | 1 => "Accept & review".into(),
-            n => format!("Accept & review ({n} repos)"),
-        }
+        "Review acceptance".into()
     };
 
     MissionPeekData {
@@ -998,32 +1030,8 @@ pub(crate) fn mission_peek_data(cx: &App, card: &MissionCard) -> MissionPeekData
     }
 }
 
-/// Replaceable seam for M8 acceptance: enters the session for review and posts an action toast.
-pub(crate) fn accept_mission(session_id: &str, window: &mut Window, cx: &mut App) {
-    let title = session_name(Workspace::get(cx), session_id);
-    sessions::select(session_id, window, cx);
-    dock::open_doc(Doc::SessionOverview, true, window, cx);
-    let sid = session_id.to_string();
-    Activity::global(cx).update(cx, |a, cx| {
-        a.notify(
-            Notice {
-                level: Level::Info,
-                signal: Some(ToastSignal::Ready),
-                title: format!("{title} opened for acceptance"),
-                body: Some("Review changes and merge or open an MR from the session room.".into()),
-                action: Some(("Open room".into(), ToastAction::Session(sid))),
-                duration_ms: Some(6_000),
-                ..Notice::default()
-            },
-            cx,
-        );
-    });
-}
-
-/// Replaceable seam for M7 Diff Notes rework: enters the session room on Changes to send feedback.
 pub(crate) fn rework_mission(session_id: &str, window: &mut Window, cx: &mut App) {
-    sessions::select(session_id, window, cx);
-    dock::open_doc(Doc::SessionOverview, true, window, cx);
+    sessions::open_review(session_id, window, cx);
 }
 
 #[derive(Clone)]

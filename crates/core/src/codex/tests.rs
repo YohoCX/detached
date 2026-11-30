@@ -1,0 +1,749 @@
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::adapters::{self, CODEX};
+use crate::backend::{
+    self as seam, Answer, Event, Kind, Mode, Opened, Session, Setting, Spec, StopReason, Update,
+};
+use crate::chat_index;
+use crate::git::testutil::Sandbox;
+
+use super::backend;
+
+#[cfg(unix)]
+mod live;
+
+fn history_home() -> (Sandbox, PathBuf) {
+    let sb = Sandbox::new();
+    let home = sb.path("codex");
+    sb.state
+        .env
+        .write()
+        .unwrap()
+        .vars
+        .push(("CODEX_HOME".into(), home.display().to_string()));
+    (sb, home)
+}
+
+#[test]
+fn archive_reads_rollouts_without_an_adapter_or_a_final_newline() {
+    let (sb, home) = history_home();
+    let dir = home.join("sessions/2026/11/23");
+    std::fs::create_dir_all(&dir).unwrap();
+    let repo = sb.dir.path().display().to_string();
+    let id = "38d60b10-15d8-4def-a954-2ffb285421d1";
+    let file = dir.join(format!("rollout-2026-11-23T12-00-00-{id}.jsonl"));
+    let text = [
+        json!({"type":"session_meta", "payload":{"id":id, "cwd":repo}}),
+        json!({"type":"event_msg", "payload":{"type":"user_message", "message":"Earlier"}}),
+        json!({"type":"response_item", "payload":{"type":"function_call", "name":"lookup", "call_id":"call"}}),
+        json!({"type":"response_item", "payload":{"type":"function_call_output", "call_id":"call", "output":"recorded output"}}),
+        json!({"type":"response_item", "payload":{"type":"message", "role":"assistant",
+            "content":[{"type":"output_text", "text":"Replayed"}]}}),
+    ].map(|line| line.to_string()).join("\n");
+    std::fs::write(&file, &text).unwrap();
+    let spec = Spec::new(&CODEX, &repo, Kind::Chat);
+    let codex = backend();
+    let check = || {
+        let history = codex.archive_past(&sb.state, &CODEX, std::slice::from_ref(&repo));
+        assert!(history.errors.is_empty());
+        let past = history.chats;
+        assert_eq!((&*past[0].id, &*past[0].title), (id, "Earlier"));
+        let shown = codex.transcript(&sb.state, &spec, id).unwrap();
+        assert!(
+            matches!(&shown[..], [Update::User(a), Update::Break, Update::Tool(call), Update::Tool(result), Update::Text(b), Update::Break]
+            if a == "Earlier" && call.id == result.id && result.output == Some(json!("recorded output")) && b == "Replayed")
+        );
+    };
+    check();
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    let compressed = zstd::encode_all(text.as_bytes(), 1).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let packed = file.with_extension("jsonl.zst");
+    std::fs::write(&packed, &compressed).unwrap();
+    check();
+    assert_eq!(std::fs::read(packed).unwrap(), compressed);
+    assert!(!file.exists());
+    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
+}
+
+#[test]
+fn archive_scans_both_folders_and_reports_bad_rollouts_once() {
+    let (sb, home) = history_home();
+    let dir = home.join("archived_sessions");
+    std::fs::create_dir_all(&dir).unwrap();
+    let folders = ["one", "two"].map(|p| sb.path(p).display().to_string());
+    let rollout = |n, ext| {
+        dir.join(format!(
+            "rollout-2026-11-23T12-00-00-00000000-0000-0000-0000-{n:012}.{ext}"
+        ))
+    };
+    let meta =
+        |cwd: &str| json!({"type": "session_meta", "payload": {"cwd": cwd}}).to_string() + "\n";
+
+    std::fs::write(rollout(1, "jsonl"), meta(&folders[0])).unwrap();
+    let second = zstd::encode_all(meta(&folders[1]).as_bytes(), 1).unwrap();
+    std::fs::write(rollout(2, "jsonl.zst"), second).unwrap();
+    let corrupt = rollout(3, "jsonl.zst");
+    std::fs::write(&corrupt, "bad frame").unwrap();
+    let oversize = rollout(4, "jsonl.zst");
+    let oversized_record = meta(&folders[0]) + &"x".repeat(9 * 1024 * 1024);
+    std::fs::write(
+        &oversize,
+        zstd::encode_all(oversized_record.as_bytes(), 1).unwrap(),
+    )
+    .unwrap();
+
+    let codex = backend();
+    let history = codex.archive_past(&sb.state, &CODEX, &folders);
+    assert_eq!(history.chats.len(), 2);
+    for folder in &folders {
+        assert!(
+            history
+                .chats
+                .iter()
+                .any(|chat| chat.cwd.as_ref() == Some(folder))
+        );
+    }
+    assert_eq!(history.errors.len(), 2);
+    assert!(
+        history
+            .errors
+            .iter()
+            .any(|err| err.contains(corrupt.file_name().unwrap().to_str().unwrap()))
+    );
+    assert!(history.errors.iter().any(|err| {
+        err.contains(oversize.file_name().unwrap().to_str().unwrap()) && err.contains("8 MiB")
+    }));
+}
+
+#[test]
+fn codex_past_lists_rollouts_without_an_adapter() {
+    let (sb, home) = history_home();
+    let repo = sb.dir.path().display().to_string();
+    let other = sb.path("other").display().to_string();
+    let id = |n| format!("00000000-0000-0000-0000-{n:012}");
+    for (n, folder, cwd, known) in [
+        (1, "sessions/2026/11/23", &repo, true),
+        (2, "sessions/2026/11/23", &repo, true),
+        (3, "sessions/2026/11/23", &repo, false),
+        (4, "sessions/2026/11/23", &other, true),
+        (5, "archived_sessions", &repo, true),
+    ] {
+        let sid = id(n);
+        let dir = home.join(folder);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut file =
+            std::fs::File::create(dir.join(format!("rollout-2026-11-23T12-00-00-{sid}.jsonl")))
+                .unwrap();
+        let meta = json!({"type":"session_meta", "payload":{"id":sid, "cwd":cwd}});
+        let event =
+            json!({"type":"event_msg", "payload":{"type":"user_message", "message":"Earlier"}});
+        writeln!(file, "{meta}\n{event}").unwrap();
+        file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + n))
+            .unwrap();
+        if known {
+            chat_index::created(&sb.state, &sid, CODEX.id).unwrap();
+        }
+    }
+
+    let spec = Spec::new(&CODEX, &repo, Kind::Chat);
+    let codex = backend();
+    assert!(
+        adapters::installed(&sb.state.data_dir, CODEX.adapter().unwrap())
+            .current
+            .is_none()
+    );
+    let past = codex.past(&sb.state, &spec).unwrap();
+    let ids: Vec<_> = past.iter().map(|chat| chat.id.clone()).collect();
+    assert_eq!(ids, [id(2), id(1)]);
+    assert_eq!(past[0].title, "Earlier");
+    assert_eq!(past[0].cwd.as_deref(), Some(repo.as_str()));
+    assert!(past[0].modified > past[1].modified);
+    let archived = codex.transcript(&sb.state, &spec, &id(5)).unwrap();
+    assert!(matches!(&archived[..], [Update::User(text), Update::Break] if text == "Earlier"));
+}
+
+#[test]
+fn codex_past_reports_failed_scans_and_keeps_partial_results() {
+    let (sb, home) = history_home();
+    let repo = sb.dir.path().display().to_string();
+    let spec = Spec::new(&CODEX, &repo, Kind::Chat);
+    let codex = backend();
+    let good = "00000000-0000-0000-0000-000000000001";
+    let bad = "00000000-0000-0000-0000-000000000002";
+    let sessions = home.join("sessions");
+    let rollout = |id| sessions.join(format!("rollout-2026-11-23T12-00-00-{id}.jsonl"));
+    let past = || codex.past(&sb.state, &spec);
+    chat_index::created(&sb.state, good, CODEX.id).unwrap();
+
+    assert!(past().unwrap().is_empty());
+    std::fs::write(&home, "").unwrap();
+    assert!(past().unwrap_err().to_string().contains("not a directory"));
+    std::fs::remove_file(&home).unwrap();
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(&sessions, "").unwrap();
+    assert!(past().unwrap_err().to_string().contains("sessions"));
+    std::fs::remove_file(&sessions).unwrap();
+    std::fs::create_dir(&sessions).unwrap();
+
+    std::fs::write(rollout(bad).with_extension("jsonl.zst"), "bad frame").unwrap();
+    assert!(past().unwrap().is_empty());
+    let archived = codex.archive_past(&sb.state, &CODEX, std::slice::from_ref(&repo));
+    assert!(archived.errors[0].contains(bad));
+    chat_index::created(&sb.state, bad, CODEX.id).unwrap();
+    assert!(past().unwrap_err().to_string().contains(bad));
+    let meta = json!({"type": "session_meta", "payload": {"cwd": repo}});
+    std::fs::write(rollout(good), format!("{meta}\n")).unwrap();
+    let chats = past().unwrap();
+    assert_eq!(chats.len(), 1);
+    assert_eq!(chats[0].id, good);
+}
+
+#[test]
+fn codex_past_keeps_a_chat_when_title_lookup_hits_the_record_limit() {
+    let (sb, home) = history_home();
+    let repo = sb.dir.path().display().to_string();
+    let spec = Spec::new(&CODEX, &repo, Kind::Chat);
+    let codex = backend();
+    let id = "00000000-0000-0000-0000-000000000001";
+    chat_index::created(&sb.state, id, CODEX.id).unwrap();
+    let dir = home.join("sessions");
+    std::fs::create_dir_all(&dir).unwrap();
+    let meta = json!({"type": "session_meta", "payload": {"cwd": repo}});
+    let event = json!({"type": "event_msg", "payload": {"type": "user_message",
+        "message": "x".repeat(8 * 1024 * 1024)}});
+    std::fs::write(
+        dir.join(format!("rollout-2026-11-23T12-00-00-{id}.jsonl")),
+        format!("{meta}\n{event}\n"),
+    )
+    .unwrap();
+
+    let chats = codex.past(&sb.state, &spec).unwrap();
+    assert_eq!(chats.len(), 1);
+    assert_eq!(
+        (chats[0].id.as_str(), chats[0].title.as_str()),
+        (id, "Untitled")
+    );
+    let archived = codex.archive_past(&sb.state, &CODEX, &[repo]);
+    assert!(archived.chats.is_empty());
+    assert_eq!(archived.errors.len(), 1);
+    assert!(archived.errors[0].contains("8 MiB"));
+    assert!(
+        codex
+            .transcript(&sb.state, &spec, id)
+            .unwrap_err()
+            .to_string()
+            .contains("8 MiB")
+    );
+}
+
+fn setup() -> (Sandbox, PathBuf, Spec) {
+    let (sb, home) = history_home();
+    std::fs::create_dir_all(&home).unwrap();
+    let cli = crate::testutil::codex::fake();
+    sb.state
+        .set_block(
+            adapters::BLOCK,
+            adapters::Config {
+                cli: [(CODEX.id.into(), cli.display().to_string())].into(),
+                codex: true,
+                ..adapters::Config::default()
+            },
+        )
+        .unwrap();
+    let repo = sb.dir.path().display().to_string();
+    let mut spec = Spec::new(&CODEX, &repo, Kind::Chat);
+    spec.trusted = true;
+    (sb, home, spec)
+}
+
+fn open(
+    sb: &Sandbox,
+    spec: &Spec,
+    past: Option<&str>,
+) -> (Box<dyn Session>, Receiver<Event>, Opened) {
+    let (tx, rx) = mpsc::channel();
+    let events = Box::new(move |event| _ = tx.send(event));
+    let open = match past {
+        Some(id) => backend().resume(&sb.state, spec, id, events),
+        None => backend().open(&sb.state, spec, events),
+    }
+    .unwrap();
+    let Event::Opened(opened) = rx.recv_timeout(wait()).unwrap() else {
+        panic!("Opened was not the first event");
+    };
+    (open, rx, opened)
+}
+
+fn wait() -> Duration {
+    crate::testutil::scaled(Duration::from_secs(30))
+}
+
+fn until<T>(rx: &Receiver<Event>, mut found: impl FnMut(Event) -> Option<T>) -> T {
+    let end = Instant::now() + wait();
+    loop {
+        if let Some(v) = found(
+            rx.recv_timeout(end.saturating_duration_since(Instant::now()))
+                .unwrap(),
+        ) {
+            return v;
+        }
+    }
+}
+
+fn turn(rx: &Receiver<Event>) -> (String, seam::Turn, seam::TurnConfig) {
+    let mut text = String::new();
+    let (ended, config) = until(rx, |event| match event {
+        Event::Update(Update::Text(chunk)) => {
+            text.push_str(&chunk);
+            None
+        }
+        Event::Ended(r, config) => Some((r.unwrap(), config)),
+        _ => None,
+    });
+    (text, ended, config)
+}
+
+fn close(session: Box<dyn Session>, rx: &Receiver<Event>) {
+    drop(session);
+    until(rx, |e| matches!(e, Event::Closed).then_some(()));
+}
+
+fn frames(home: &std::path::Path) -> Vec<Value> {
+    std::fs::read_to_string(home.join("frames.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_session_chat_passes_writable_roots_when_starting_resuming_and_prompting() {
+    let (sb, home, mut spec) = setup();
+    spec.session_chat = true;
+    spec.mode = Mode::Edits.as_str().into();
+    spec.extra_dirs = ["api", "web"].map(|p| sb.path(p).display().to_string()).into();
+    let (session, rx, opened) = open(&sb, &spec, None);
+    session.prompt(&"say first".into()).unwrap();
+    assert_eq!(turn(&rx).0, "first");
+    close(session, &rx);
+
+    spec.extra_dirs.clear();
+    let (session, rx, _) = open(&sb, &spec, Some(&opened.id));
+    session.prompt(&"say resumed".into()).unwrap();
+    assert_eq!(turn(&rx).0, "resumed");
+    close(session, &rx);
+
+    let frames = frames(&home);
+    let params = |method: &'static str| {
+        frames
+            .iter()
+            .filter(move |f| f["method"] == method)
+            .map(|f| &f["params"])
+    };
+    let start = params("thread/start").next().unwrap();
+    assert_eq!(
+        start["developerInstructions"],
+        seam::SESSION_CHAT_INSTRUCTIONS
+    );
+    assert_eq!(
+        start["config"]["sandbox_workspace_write"]["writable_roots"],
+        json!([sb.path("api"), sb.path("web")])
+    );
+    let resume = params("thread/resume").next().unwrap();
+    assert_eq!(
+        resume["config"]["sandbox_workspace_write"]["writable_roots"],
+        json!(spec.extra_dirs)
+    );
+    let roots: Vec<_> = params("turn/start")
+        .map(|p| &p["sandboxPolicy"]["writableRoots"])
+        .collect();
+    assert_eq!(
+        roots,
+        [&json!([sb.path("api"), sb.path("web")]), &json!(spec.extra_dirs)]
+    );
+}
+
+#[test]
+fn a_direct_turn_streams_resumes_and_archives() {
+    let (sb, _, spec) = setup();
+    let (session, rx, opened) = open(&sb, &spec, None);
+    assert_eq!(opened.version, "0.166.0");
+    assert_eq!(opened.models.len(), 2);
+    assert_eq!(opened.account.unwrap().plan, "Pro");
+    assert!(opened.images);
+    session.prompt(&"run hi".into()).unwrap();
+    let mut outputs = vec![];
+    let mut limits = vec![];
+    let mut context = None;
+    let (ended, config) = until(&rx, |e| match e {
+        Event::Update(Update::Limits(v)) => {
+            limits = v;
+            None
+        }
+        Event::Update(Update::Usage { used, size, .. }) => {
+            context = Some((used, size));
+            None
+        }
+        Event::Update(Update::Tool(t)) => {
+            outputs.push(t.output_text());
+            None
+        }
+        Event::Ended(r, c) => Some((r.unwrap(), c)),
+        _ => None,
+    });
+    assert_eq!(outputs, ["", "hi", "hi\nhi\n", "hi\nhi\n"]);
+    assert_eq!(context, Some((16, 200)));
+    assert_eq!(ended.tokens, Some((12, 4)));
+    assert_eq!(config.model.as_deref(), Some("gpt-5.5-mini"));
+    assert_eq!(limits[0].resets, Some(1800000000000));
+    close(session, &rx);
+
+    let id = opened.id;
+    chat_index::created(&sb.state, &id, CODEX.id).unwrap();
+    assert_eq!(backend().past(&sb.state, &spec).unwrap()[0].title, "run hi");
+    let (session, rx, resumed) = open(&sb, &spec, Some(&id));
+    assert_eq!(resumed.id, id);
+    assert!(!resumed.unread);
+    until(&rx, |e| {
+        matches!(e, Event::Update(Update::PastTurn(_))).then_some(())
+    });
+    session.prompt(&"say continuing".into()).unwrap();
+    assert_eq!(turn(&rx).0, "continuing");
+    close(session, &rx);
+
+    backend().delete(&sb.state, &spec, &id).unwrap();
+    backend().delete(&sb.state, &spec, &id).unwrap();
+    assert!(backend().past(&sb.state, &spec).unwrap().is_empty());
+    assert!(
+        backend()
+            .transcript(&sb.state, &spec, &id)
+            .unwrap()
+            .contains(&Update::Text("continuing".into()))
+    );
+}
+
+#[test]
+fn interrupt_cleans_background_commands_and_keeps_the_thread_open() {
+    let (sb, home, spec) = setup();
+    let (session, rx, _) = open(&sb, &spec, None);
+    session.prompt(&"bg".into()).unwrap();
+    let pid: u32 = until(&rx, |e| match e {
+        Event::Update(Update::Tasks(tasks)) => tasks.first().map(|t| t.id.parse().unwrap()),
+        _ => None,
+    });
+    assert!(crate::testutil::alive(pid));
+    session.cancel();
+    assert_eq!(turn(&rx).1.stop, StopReason::Cancelled);
+    assert!(!crate::testutil::alive(pid));
+    session.prompt(&"say after Stop".into()).unwrap();
+    assert_eq!(turn(&rx).0, "after Stop");
+
+    session.prompt(&"task".into()).unwrap();
+    let task = until(&rx, |e| match e {
+        Event::Update(Update::Tasks(tasks)) => tasks.into_iter().next(),
+        _ => None,
+    });
+    session.stop_task(&task.id);
+    until(&rx, |e| {
+        matches!(e, Event::Update(Update::Tasks(t)) if t.is_empty()).then_some(())
+    });
+
+    close(session, &rx);
+    let frames = frames(&home);
+    let methods: Vec<_> = frames.iter().filter_map(|f| f["method"].as_str()).collect();
+    assert_eq!(methods.iter().filter(|m| **m == "thread/start").count(), 1);
+    let interrupt = methods.iter().position(|m| *m == "turn/interrupt").unwrap();
+    let clean = methods
+        .iter()
+        .position(|m| *m == "thread/backgroundTerminals/clean")
+        .unwrap();
+    assert!(interrupt < clean);
+    assert!(methods.contains(&"thread/backgroundTerminals/terminate"));
+}
+
+#[test]
+fn settings_are_confirmed_before_prompts_and_a_missing_ack_expires() {
+    let (sb, home, mut spec) = setup();
+    spec.mode = "agent".into();
+    spec.effort = Some("high".into());
+    let (session, rx, opened) = open(&sb, &spec, None);
+    assert!(
+        opened
+            .config
+            .iter()
+            .any(|c| c.id == "mode" && c.value == "auto")
+    );
+    session.set(Setting::Model("gpt-5.5".into())).unwrap();
+    session.set(Setting::Effort("xhigh".into())).unwrap();
+    session.set(Setting::Mode("edits".into())).unwrap();
+    session.prompt(&"model".into()).unwrap();
+    let (said, _, config) = turn(&rx);
+    assert_eq!(said, "gpt-5.5 xhigh workspaceWrite");
+    assert_eq!(config.effort.as_deref(), Some("xhigh"));
+
+    std::fs::write(home.join("ignore-setting"), "").unwrap();
+    session.set(Setting::Mode("ask".into())).unwrap();
+    session
+        .prompt_in_mode(&"say this must not be sent".into(), Mode::Ask)
+        .unwrap();
+    let refused = until(&rx, |e| match e {
+        Event::Update(Update::Refused(why)) => Some(why),
+        _ => None,
+    });
+    assert_eq!(refused, "Codex did not answer in time.");
+    until(&rx, |e| matches!(e, Event::Ended(Err(_), _)).then_some(()));
+    std::fs::remove_file(home.join("ignore-setting")).unwrap();
+    session.prompt(&"model".into()).unwrap();
+    assert_eq!(turn(&rx).0, "gpt-5.5 xhigh workspaceWrite");
+    close(session, &rx);
+    assert_eq!(
+        frames(&home)
+            .iter()
+            .filter(|f| f["method"] == "turn/start")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn a_refused_setting_keeps_the_confirmed_mode() {
+    let (sb, home, spec) = setup();
+    let (session, rx, _) = open(&sb, &spec, None);
+    std::fs::write(home.join("refuse-setting"), "").unwrap();
+    session.set(Setting::Mode("edits".into())).unwrap();
+    session.prompt(&"model".into()).unwrap();
+    let reason = until(&rx, |e| match e {
+        Event::Update(Update::Refused(reason)) => Some(reason),
+        _ => None,
+    });
+    assert_eq!(reason, "setting refused");
+    assert_eq!(turn(&rx).0, "gpt-5.5-mini medium readOnly");
+    close(session, &rx);
+}
+
+#[test]
+fn the_cli_holds_its_exit_guard_until_shutdown() {
+    struct OnExit(mpsc::Sender<()>);
+    impl Drop for OnExit {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+
+    let (sb, _, mut spec) = setup();
+    let (tx, exited) = mpsc::channel();
+    spec.exit_guard = Some(Arc::new(OnExit(tx)));
+    let (session, rx, _) = open(&sb, &spec, None);
+    drop(spec);
+    assert_eq!(exited.try_recv(), Err(mpsc::TryRecvError::Empty));
+    close(session, &rx);
+    exited.recv_timeout(wait()).unwrap();
+}
+
+#[test]
+fn a_prompt_keeps_its_files_and_images_in_the_resumed_turn() {
+    let (sb, home, spec) = setup();
+    let (session, rx, opened) = open(&sb, &spec, None);
+    let prompt = seam::Prompt {
+        text: "say attached".into(),
+        parts: vec![
+            seam::Part::File {
+                path: sb.path("notes.txt"),
+                text: Some("the notes".into()),
+            },
+            seam::Part::Image {
+                mime: "image/png".into(),
+                data: vec![0, 1, 2],
+            },
+        ],
+    };
+    session.prompt(&prompt).unwrap();
+    assert_eq!(turn(&rx).0, "attached");
+    close(session, &rx);
+    let prompt_frame = frames(&home)
+        .into_iter()
+        .find(|f| f["method"] == "turn/start")
+        .unwrap();
+    let input = &prompt_frame["params"]["input"];
+    assert_eq!(input[1]["text"], prompt.parts[0].as_text().unwrap());
+    assert_eq!(input[2]["url"], "data:image/png;base64,AAEC");
+
+    let (session, rx, _) = open(&sb, &spec, Some(&opened.id));
+    let attached = until(&rx, |e| match e {
+        Event::Update(Update::Attached(parts)) => Some(parts),
+        _ => None,
+    });
+    assert_eq!(attached, prompt.chips());
+    close(session, &rx);
+}
+
+#[test]
+fn a_command_approval_and_a_question_use_the_server_request_ids() {
+    let (sb, _, spec) = setup();
+    let (session, rx, _) = open(&sb, &spec, None);
+    for (prompt, answer, said) in [
+        ("ask", Answer::Allow, "accept"),
+        ("ask", Answer::Reject, "decline"),
+        (
+            "question",
+            Answer::Answers([("What color?".into(), "Blue".into())].into()),
+            "Blue",
+        ),
+    ] {
+        session.prompt(&prompt.into()).unwrap();
+        let (ask, reply) = until(&rx, |e| match e {
+            Event::Ask(ask, reply) => Some((ask, reply)),
+            _ => None,
+        });
+        if prompt == "ask" {
+            assert_eq!(ask.tool.input.as_ref().unwrap()["command"], "echo ask");
+            assert!(ask.always.as_deref().unwrap().contains("echo ask"));
+        } else {
+            assert_eq!(ask.questions[0].options[0].label, "Blue");
+        }
+        reply.send(answer);
+        assert_eq!(turn(&rx).0, said);
+    }
+    close(session, &rx);
+}
+
+#[test]
+fn trusted_codex_loads_only_the_hosts_tools() {
+    let (sb, home, mut spec) = setup();
+    let (tx, calls) = mpsc::channel();
+    spec.tools = Some(crate::host::server(move |call| {
+        tx.send(call).unwrap();
+        Ok(json!("recorded"))
+    }));
+    let dir = sb.path(".codex");
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = |name| format!("[mcp_servers.{name}]\ncommand = \"unused\"\n");
+    std::fs::write(home.join("config.toml"), config("user")).unwrap();
+    std::fs::write(dir.join("config.toml"), config("repo")).unwrap();
+    let (session, rx, _) = open(&sb, &spec, None);
+    session.prompt(&"host".into()).unwrap();
+    assert_eq!(turn(&rx).0, "called host");
+    assert!(matches!(
+        calls.try_recv().unwrap(),
+        crate::host::Call::Act(crate::host::Act::Done(_))
+    ));
+    close(session, &rx);
+
+    let log = frames(&home);
+    let started = log.iter().find(|f| f["method"] == "thread/start").unwrap();
+    let servers = started["params"]["config"]["mcp_servers"]
+        .as_object()
+        .unwrap();
+    assert_eq!(servers.len(), 3);
+    for name in ["user", "repo"] {
+        assert_eq!(servers[name], json!({"enabled":false}));
+    }
+    assert_eq!(
+        std::fs::read_to_string(home.join("config.toml")).unwrap(),
+        config("user")
+    );
+
+    spec.tools = None;
+    let (session, rx, _) = open(&sb, &spec, None);
+    close(session, &rx);
+    let frames = frames(&home);
+    let open = frames
+        .iter()
+        .rfind(|f| f["method"] == "thread/start")
+        .unwrap();
+    assert_eq!(
+        open["params"]["config"]["mcp_servers"]
+            .as_object()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn start_refuses_untrusted_chat_and_says_why_a_process_exited() {
+    let (sb, home, mut spec) = setup();
+    spec.trusted = false;
+    let error = |spec: &Spec| {
+        backend()
+            .open(&sb.state, spec, Box::new(|_| {}))
+            .err()
+            .unwrap()
+            .to_string()
+    };
+    assert!(error(&spec).contains("once you trust"));
+    assert!(!home.join("frames.jsonl").exists());
+    spec.trusted = true;
+    std::fs::write(home.join("crash-start"), "").unwrap();
+    assert!(error(&spec).contains("died opening its thread"));
+    std::fs::remove_file(home.join("crash-start")).unwrap();
+
+    let (session, rx, _) = open(&sb, &spec, None);
+    session.prompt(&"crash".into()).unwrap();
+    let exit = until(&rx, |e| match e {
+        Event::Exited(exit) => Some(exit),
+        _ => None,
+    });
+    assert_eq!(exit.code, Some(9));
+    assert!(exit.stderr.contains("died in its turn"));
+}
+
+#[test]
+fn an_untrusted_participant_uses_its_own_login_home_and_never_switches_out_of_the_profile() {
+    let (sb, home, mut spec) = setup();
+    std::fs::write(home.join("auth.json"), "{}").unwrap();
+    std::fs::write(
+        home.join("config.toml"),
+        "[mcp_servers.user]\ncommand = \"unused\"\n",
+    )
+    .unwrap();
+
+    let tmp = sb.path("isolated");
+    spec.kind = Kind::Untrusted;
+    spec.mode = "full".into();
+    spec.sandbox = Some(seam::Sandbox {
+        deny_read: vec![sb.path(".env")],
+        tmp: Some(tmp.clone()),
+        ..seam::Sandbox::default()
+    });
+    let (session, rx, opened) = open(&sb, &spec, None);
+    let mode = opened.config.iter().find(|c| c.id == "mode").unwrap();
+    assert_eq!(mode.value, "ask");
+    assert_eq!(mode.values, ["ask"]);
+    session.set(Setting::Mode("full".into())).unwrap();
+    until(&rx, |e| {
+        matches!(e, Event::Update(Update::Refused(_))).then_some(())
+    });
+    session.prompt(&"say review".into()).unwrap();
+    assert_eq!(turn(&rx).0, "review");
+    close(session, &rx);
+
+    let isolated = tmp.join("codex-home");
+    assert!(isolated.join("auth.json").is_file());
+    assert!(!isolated.join("config.toml").exists());
+    let profile = std::fs::read_to_string(sb.path(".codex/config.toml")).unwrap();
+    assert!(profile.contains("extends = \":read-only\""));
+    assert!(profile.contains(".env"));
+    let frames = frames(&isolated);
+    let start = frames
+        .iter()
+        .find(|f| f["method"] == "thread/start")
+        .unwrap();
+    assert_eq!(start["params"]["permissions"], "detached-reviewer");
+    assert_eq!(start["params"]["approvalPolicy"], "never");
+    assert!(
+        start["params"]["config"]["mcp_servers"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    let turn = frames.iter().find(|f| f["method"] == "turn/start").unwrap();
+    assert!(turn["params"].get("sandboxPolicy").is_none());
+}

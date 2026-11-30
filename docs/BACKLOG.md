@@ -4,14 +4,7 @@ Features after milestone 1, newest first.
 
 | Feature | Notes |
 | --- | --- |
-| Antigravity transcript tool outputs | Passive transcripts read `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl` and show tool calls without their outputs because `agy` logs tool results in subsequent `GENERIC` records without `tool_call_id`; match outputs reliably once the log carries call ids (or with a dedicated parser). |
 | Browser for agents (idea) | Detached starts Chrome or Chromium on its own profile and drives it over CDP; agents get open, screenshot, click, type, console and failed requests through Detached's own MCP, localhost first, trusted repos only, never in a Council on untrusted code. A process's URL opens in it. An element picker puts the clicked element's HTML, styles and selector into the composer. Its screenshots draw inline in the chat. An in-window tab over `wry` only if a separate window proves not enough: gpui-kit has no web view. |
-| Unseen completions on the Dock badge | Include chats that finished unseen in the Dock badge count. |
-| Restart an exited agent (idea) | A Restart chip on a chat whose agent exited or crashed: the same agent, folder and settings, resumed. |
-| Working and Done on global Overview | Show working and finished chats across sessions and workspaces, with the last message and a link to the chat. |
-| Diff notes to a chat | Notes on diff lines collect into one review; Send composes them, line-anchored, into one prompt for a chosen chat or a new one. Unresolved notes go into the next send. |
-| Continue a chat in the terminal | Copies a chat into a terminal tab (`claude --resume`, `codex resume`) and a CLI conversation back into a chat. |
-| Hibernate idle chats | A finished chat that is not on screen and untouched for N minutes (30 by default) stops its process and resumes when opened again; off while it waits for an answer or has a running subagent. |
 | Files and images in the prompt | Drop files from Finder or the project tree onto the composer, paste an image from the clipboard; a file goes in as a path mention, an image as the agent's image content. Dropping a file on a terminal pastes its path. |
 | Several agent accounts | Add Claude Code and Codex accounts in Settings › Agents, each in its own config home (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`) and logged in by its CLI there, so adding one never signs another out; the system login stays as the default. Pick the account per chat or as the default, switch from the limits chip in the status bar. A limits popover lists every account's windows, the tightest first, with a warning at 80%. On remote dev, accounts belong to the host. |
 | Bots on the home host (idea, not planned) | A bot takes a task from an issue, a schedule or a webhook, runs a chat in its own worktree and opens an MR for review in the client. Runs on the always-on host of remote dev, not a VPS. |

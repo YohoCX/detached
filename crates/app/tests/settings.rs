@@ -19,6 +19,19 @@ impl Render for Stub {
     }
 }
 
+#[gpui_kit::test]
+fn background_needs_you_alerts_can_be_turned_off(cx: &mut TestAppContext) {
+    let app = &mut open_app(cx);
+    app.update(|_, cx| settings::open(cx, "appearance"));
+    app.click("settings.waitingAlerts");
+    let (saved, problem) = kernel::ui_state::load(&app.sb.state.config_dir);
+    assert!(problem.is_none());
+    app.update(|_, cx| {
+        kernel::ui_state::install(saved, cx);
+        assert_eq!(kernel::ui_state::get::<bool>("waiting.desktopAlerts", cx), Some(false));
+    });
+}
+
 fn nav(cx: &mut TestApp) -> Vec<String> {
     cx.update(|w, _| {
         let all = w.within("settings.nav").elements();

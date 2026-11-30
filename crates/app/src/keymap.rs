@@ -24,6 +24,7 @@ const MAC: bool = cfg!(target_os = "macos");
 
 /// The shell's key context; it holds focus whenever nothing inside it does.
 pub const CONTEXT: &str = "Detached";
+pub const REVIEW: &str = "Detached Review";
 
 /// Around the viewer's read-only editor, where the app's chords beat the editor's own.
 pub const VIEWER: &str = "Viewer";
@@ -40,7 +41,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("nav.back", "Cmd+["),
     ("nav.forward", "Cmd+]"),
     ("panel.project", "Cmd+1"),
-    ("session.new", "Cmd+N"),
+    ("mission.new", "Cmd+N"),
     ("vcs.popup", "Ctrl+V"),
     ("diff.show", "Cmd+D"),
     ("diff.next", "F7"),
@@ -78,6 +79,10 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("pane.focusDown", "Cmd+Alt+Down"),
     ("pane.resizeDown", "Ctrl+Cmd+Down"),
     ("tab.moveDown", "Cmd+Alt+Shift+Down"),
+    ("review.merge", "A"),
+    ("review.confirm", "Enter"),
+    ("review.next", "J"),
+    ("review.prev", "K"),
 ];
 
 /// Chords kept free for actions that do not exist yet.
@@ -311,11 +316,19 @@ pub fn bind(overrides: &BTreeMap<String, String>, cx: &mut App) {
     let viewer = format!("{VIEWER} > Input");
     let contexts =
         [CONTEXT, &viewer].map(|c| KeyBindingContextPredicate::parse(c).ok().map(Rc::new));
+    let review = [KeyBindingContextPredicate::parse("Review")
+        .ok()
+        .map(Rc::new)];
     // GPUI tries the latest binding of a chord first; the first one listed has to win.
     let mut keys = vec![];
     for (id, c) in bound.iter().rev() {
         let Chord::Keys(k) = c else { continue };
-        for context in &contexts {
+        let scopes = if id.starts_with("review.") {
+            &review[..]
+        } else {
+            &contexts[..]
+        };
+        for context in scopes {
             let run = Box::new(Run(id));
             keys.extend(
                 KeyBinding::load(&k.keystroke(), run, context.clone(), false, None, cx).ok(),

@@ -5,6 +5,7 @@ mod data;
 mod overview;
 pub(crate) mod popups;
 mod rails;
+mod review;
 
 use std::collections::{HashMap, HashSet};
 
@@ -50,6 +51,7 @@ pub enum TopBar {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellView {
     Overview,
+    Review,
     Session,
     ChatOnly,
 }
@@ -77,6 +79,30 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         ),
         actions::register(cx, "panel.overview", "Overview", Group::View, show_overview),
         actions::register(cx, "panel.review", "Review", Group::View, open_review),
+        actions::register(cx, "review.merge", "Accept & Merge", Group::Vcs, |w, cx| {
+            review_action(w, cx, review::Review::merge);
+        }),
+        actions::register(
+            cx,
+            "review.confirm",
+            "Confirm Acceptance",
+            Group::Vcs,
+            |w, cx| review_action(w, cx, review::Review::confirm),
+        ),
+        actions::register(
+            cx,
+            "review.next",
+            "Next in Review",
+            Group::Navigate,
+            |w, cx| review_action(w, cx, |r, cx| r.step(1, cx)),
+        ),
+        actions::register(
+            cx,
+            "review.prev",
+            "Previous in Review",
+            Group::Navigate,
+            |w, cx| review_action(w, cx, |r, cx| r.step(-1, cx)),
+        ),
         actions::register(
             cx,
             "panel.rightRail",
@@ -141,6 +167,28 @@ pub fn open(cx: &mut App) -> gpui_kit::Result<AnyWindowHandle> {
     Ok(window)
 }
 
+pub fn main_window(cx: &App) -> Option<AnyWindowHandle> {
+    cx.active_window()
+        .into_iter()
+        .chain(cx.windows())
+        .find(|w| w.downcast::<Root>().is_some())
+}
+
+pub(crate) fn main_active(cx: &mut App) -> bool {
+    main_window(cx).is_some_and(|w| {
+        w.update(cx, |_, w, _| w.is_window_active() && w.is_visible())
+            .unwrap_or(false)
+    })
+}
+
+pub fn start_waiting_alerts(cx: &mut App) {
+    popups::waiting_hud::start(cx);
+}
+
+pub fn dismiss_waiting_hud(cx: &mut App) {
+    popups::waiting_hud::dismiss(cx);
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Side {
     Sessions,
@@ -199,7 +247,7 @@ impl Side {
     fn key_for(self, width: Pixels, view: ShellView, creating: bool) -> &'static str {
         let narrow = width < rail::NARROW;
         let overview = match self {
-            Self::Sessions => view == ShellView::Overview || creating,
+            Self::Sessions => matches!(view, ShellView::Overview | ShellView::Review) || creating,
             Self::Right => view == ShellView::Overview,
             Self::Explorer => false,
         };
@@ -325,6 +373,15 @@ fn waiting_entries<'a>(window: &Window, cx: &'a App) -> impl Iterator<Item = &'a
     visible_waiting(ignored, cx)
 }
 
+fn desktop_waiting(cx: &App) -> impl Iterator<Item = &Entry> {
+    let ignored = main_window(cx)
+        .and_then(|w| w.downcast::<Root>())
+        .and_then(|w| w.read(cx).ok())
+        .and_then(|root| root.view().clone().downcast::<Shell>().ok())
+        .map(|shell| &shell.read(cx).overview_state.read(cx).ignored_docs);
+    visible_waiting(ignored, cx)
+}
+
 fn visible_waiting<'a>(
     ignored: Option<&'a HashMap<String, HashSet<String>>>,
     cx: &'a App,
@@ -389,20 +446,41 @@ pub(crate) fn ignore_stale_doc(repo: String, path: String, window: &Window, cx: 
             st.ignored_docs.entry(repo).or_default().insert(path);
             cx.notify();
         });
+        cx.defer(popups::waiting_hud::refresh);
     }
 }
 
 fn open_review(window: &mut Window, cx: &mut App) {
-    if shell(window, cx).is_none() {
-        return;
-    }
     let (ready, _) = data::mission_cards(cx);
-    if let Some(card) = ready.first() {
-        sessions::select(&card.session_id, window, cx);
-        dock::open_doc(Doc::SessionOverview, true, window, cx);
-    } else {
-        show_overview(window, cx);
-        Activity::global(cx).update(cx, |a, cx| a.say("No missions ready to review", false, cx));
+    show_review(
+        ready.first().map(|card| card.session_id.clone()),
+        window,
+        cx,
+    );
+}
+
+fn show_review(id: Option<String>, window: &mut Window, cx: &mut App) {
+    sessions::provision::dismiss_new(cx);
+    if let Some(shell) = shell(window, cx) {
+        shell.update(cx, |s, cx| {
+            s.view = ShellView::Review;
+            s.review.update(cx, |r, cx| r.select(id, cx));
+            window.focus(&s.focus, cx);
+            cx.notify();
+        });
+    }
+}
+
+fn review_action(
+    window: &mut Window,
+    cx: &mut App,
+    action: impl FnOnce(&mut review::Review, &mut Context<review::Review>),
+) {
+    if let Some(s) = shell(window, cx).map(|s| s.read(cx))
+        && s.view == ShellView::Review
+        && s.overlay_layer.read(cx).active().is_none()
+    {
+        s.review.clone().update(cx, action);
     }
 }
 
@@ -453,6 +531,7 @@ pub struct Shell {
     overlays: Vec<AnyView>,
     overlay_layer: Entity<ui::Overlay>,
     overview_state: Entity<overview::OverviewState>,
+    review: Entity<review::Review>,
     plugins: (Option<String>, Interest<Vec<Plugin>>),
     plugin_tabs: Vec<Registration>,
     plugin_keys: Vec<(String, String)>,
@@ -481,7 +560,21 @@ impl Shell {
         let mut subscriptions = vec![
             // The app's chords need focus inside the shell's key context.
             cx.on_focus_lost(window, |this, window, cx| window.focus(&this.focus, cx)),
-            cx.observe(&workspace, |_, _, cx| cx.notify()),
+            cx.observe_self(|this, cx| {
+                let visible = match this.view {
+                    ShellView::Overview | ShellView::Review => dock::ChatVisibility::Hidden,
+                    ShellView::Session => dock::ChatVisibility::Dock,
+                    ShellView::ChatOnly => this.chat_only.as_ref().map_or(
+                        dock::ChatVisibility::Hidden,
+                        |(key, _)| dock::ChatVisibility::Single(key.clone()),
+                    ),
+                };
+                dock::set_chat_visibility(visible, cx);
+            }),
+            cx.observe_in(&workspace, window, |_, _, window, cx| {
+                dock::ensure_overview(window, cx);
+                cx.notify();
+            }),
             cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
             cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
             cx.observe(&overview_state, |_, _, cx| cx.notify()),
@@ -519,12 +612,17 @@ impl Shell {
             cx.observe_window_activation(window, |_, window, cx| {
                 if window.is_window_active() {
                     invalidate::activated(cx);
+                    cx.defer(|cx| {
+                        popups::waiting_hud::dismiss(cx);
+                        dock::sync_chat_visibility(cx);
+                    });
                 } else {
                     invalidate::deactivated(cx);
                 }
             }),
             cx.observe_window_visibility(window, |_, v, _, cx| {
-                invalidate::set_visible(cx, v.is_visible())
+                invalidate::set_visible(cx, v.is_visible());
+                dock::set_visible(v.is_visible(), cx);
             }),
         ];
         subscriptions.extend(
@@ -555,6 +653,7 @@ impl Shell {
             overlays: overlays.iter().map(|view| view(window, cx)).collect(),
             overlay_layer,
             overview_state,
+            review: cx.new(review::Review::new),
             plugins: (ws_id, plugins_interest),
             plugin_tabs: vec![],
             plugin_keys: vec![],
@@ -686,18 +785,21 @@ impl Shell {
         let width = window.viewport_size().width;
         let creating = sessions::provision::page(cx).is_some();
         let overview = self.view == ShellView::Overview;
+        let review = self.view == ShellView::Review;
         let chat_only = self.view == ShellView::ChatOnly;
         let wide = width >= rail::NARROW;
 
         let prefers_left = !chat_only
             && ui_state::get(Side::Sessions.key_for(width, self.view, creating), cx)
-                .unwrap_or((overview || creating) && wide);
+                .unwrap_or((overview || review || creating) && wide);
         let prefers_explorer = !overview
+            && !review
             && !creating
             && ui_state::get(Side::Explorer.key_for(width, self.view, creating), cx)
                 .unwrap_or(!chat_only && wide);
         let prefers_right = !creating
             && !chat_only
+            && !review
             && ui_state::get(Side::Right.key_for(width, self.view, creating), cx)
                 .unwrap_or(overview && wide);
 
@@ -865,7 +967,7 @@ impl Shell {
             .on_click(|_, w, cx| actions::dispatch(w, cx, "session.chatOnly"))
         });
 
-        let new_chord = keymap::chord_for("session.new", cx);
+        let new_chord = keymap::chord_for("mission.new", cx);
         let new_mission = ui::primary_button("title.newMission", "New mission", cx)
             .test_support()
             .role(Role::Button)
@@ -873,7 +975,7 @@ impl Shell {
             .h(segment::HEIGHT)
             .px(space::LG)
             .gap(space::SM)
-            .on_click(|_, w, cx| actions::dispatch(w, cx, "session.new"))
+            .on_click(|_, w, cx| actions::dispatch(w, cx, "mission.new"))
             .when(!new_chord.is_empty(), |b| {
                 b.child(kbd_primary(new_chord, cx))
             });
@@ -945,6 +1047,10 @@ fn kbd_primary(chord: impl Into<SharedString>, cx: &App) -> gpui_kit::Div {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_watchers(cx);
+        let review = self.view == ShellView::Review;
+        if !review && self.review.read(cx).active() {
+            self.review.update(cx, |r, cx| r.select(None, cx));
+        }
         let creating = sessions::provision::page(cx).is_some();
         let [list, files, right_col] = self.columns(window, cx, dock::minimum_width(cx));
         let [list_size, files_size, right_size] = &self.side_sizes;
@@ -980,7 +1086,7 @@ impl Render for Shell {
                     self.view,
                     waiting_count,
                     ready_count,
-                    !creating && files.is_none(),
+                    !creating && !review && files.is_none(),
                     cx,
                 ))
         });
@@ -1011,7 +1117,7 @@ impl Render for Shell {
                 })
         });
 
-        let explorer = (!creating && self.view != ShellView::Overview).then(|| {
+        let explorer = (!creating && !review && self.view != ShellView::Overview).then(|| {
             Side::Explorer
                 .pane(files_size, files)
                 .when(files.is_some(), |pane| {
@@ -1031,6 +1137,7 @@ impl Render for Shell {
         });
 
         let center_body: gpui_kit::AnyElement = match self.view {
+            ShellView::Review => self.review.clone().into_any_element(),
             ShellView::Overview => {
                 let center_w = window.viewport_size().width
                     - list.unwrap_or(rail::WIDTH)
@@ -1090,7 +1197,11 @@ impl Render for Shell {
         });
 
         div()
-            .key_context(keymap::CONTEXT)
+            .key_context(if review {
+                keymap::REVIEW
+            } else {
+                keymap::CONTEXT
+            })
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::overview_key))
             .capture_any_mouse_down(|_, _, cx| keymap::DoubleShift::reset(cx))

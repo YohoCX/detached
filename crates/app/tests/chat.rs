@@ -871,6 +871,103 @@ fn a_crash_says_why_and_the_next_message_resumes(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn restart_reopens_an_exited_agent_without_sending_a_prompt(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    say(cx, "hello");
+    wait_for_item(cx, "said hello");
+    idle(cx);
+    let conversation = id(cx, 0);
+    say(cx, "die");
+    wait_until(cx, |cx| cx.find("chat.restart").is_some());
+    let log = cx.sb.path("claude/fake.log");
+    let prompts = || {
+        std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .filter(|&line| line == "user")
+            .count()
+    };
+    let before = prompts();
+    cx.click("chat.restart");
+    let cwd = cx.sb.solo().display().to_string();
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            let chat = chat::find(&cwd, 0, cx).unwrap();
+            let s = chat.read(cx).current().unwrap().read(cx);
+            s.state == Run::Idle && s.id.as_deref() == Some(conversation.as_str())
+        })
+    });
+    assert!(cx.find("chat.restart").is_none());
+    assert_eq!(prompts(), before);
+    say(cx, "session; after");
+    wait_for_item(cx, &format!("resumed {conversation}"));
+    wait_for_item(cx, "said after");
+}
+
+#[gpui_kit::test]
+fn the_hidden_idle_chat_hibernates_and_resumes_when_its_tab_is_shown(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    say(cx, "hello");
+    wait_for_item(cx, "said hello");
+    idle(cx);
+    let conversation = id(cx, 0);
+    let cwd = cx.sb.solo().display().to_string();
+    cx.click("doc.session-overview");
+    assert!(cx.find("chat").is_none());
+    cx.executor().advance_clock(Duration::from_secs(30 * 60));
+    let state = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| {
+            let chat = chat::find(&cwd, 0, cx).unwrap();
+            chat.read(cx).current().unwrap().read(cx).state.clone()
+        })
+    };
+    assert_eq!(state(cx), Run::Ended(kernel::session::End::Hibernated));
+    cx.click("doc.chat");
+    wait_until(cx, |cx| state(cx) == Run::Idle);
+    say(cx, "session; again");
+    wait_for_item(cx, &format!("resumed {conversation}"));
+    wait_for_item(cx, "said again");
+}
+
+#[gpui_kit::test]
+fn continuing_in_a_terminal_uses_the_chat_folder_and_imports_new_turns(cx: &mut TestAppContext) {
+    use std::io::Write;
+
+    use detached_app::terminal::Terminals;
+
+    let conversation = "8b4f99d2-e4dc-4632-be03-2368d7643272";
+    let cx = &mut open_seeded(cx, |sb| {
+        past(sb, &sb.solo(), conversation, "In the terminal", 0);
+    });
+    let cwd = cx.sb.solo();
+    cx.update(|_, cx| chat::resume(cwd.display().to_string(), &CLAUDE, conversation.into(), cx));
+    wait_for_item(cx, "fixed");
+    pick(cx, "chat.more", "Continue in terminal");
+    wait_until(cx, |cx| cx.find("terminal").is_some());
+    cx.update(|_, cx| {
+        let terminals = Terminals::global(cx);
+        assert_eq!(terminals.read(cx).docked[0].read(cx).cwd, cwd);
+    });
+    let path = project(&cx.sb, &cwd).join(format!("{conversation}.jsonl"));
+    let mut transcript = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    let row = json!({
+        "type": "user", "uuid": format!("{conversation}-3"),
+        "parentUuid": format!("{conversation}-2"), "sessionId": conversation,
+        "message": {"role": "user", "content": "Typed in the terminal"}
+    });
+    writeln!(transcript, "{row}").unwrap();
+    drop(transcript);
+    cx.update(|window, cx| {
+        let terminals = Terminals::global(cx);
+        let terminal = terminals.read(cx).docked[0].clone();
+        terminals.update(cx, |t, cx| t.close(&terminal, window, cx));
+    });
+    cx.click("doc.chat");
+    wait_for_item(cx, "Typed in the terminal");
+    assert_eq!(items(cx).iter().filter(|i| i.contains("fix it")).count(), 1);
+}
+
+#[gpui_kit::test]
 fn a_model_without_auto_is_marked_and_the_mode_drop_reported(cx: &mut TestAppContext) {
     let cx = &mut open_seeded(cx, |sb| {
         sb.state
@@ -2589,6 +2686,35 @@ fn the_chats_app_lists_open_chats_and_past_ones_in_the_workspace(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
+fn a_session_chat_reads_its_checkout_s_playbook(cx: &mut TestAppContext) {
+    use detached_core::store::{Kind, RepoStore};
+
+    let mut session = String::new();
+    let mut repo = String::new();
+    let cx = &mut open_seeded(cx, |sb| {
+        let checkout = sb.root().join("mission-playbook");
+        let path = checkout.display().to_string();
+        sb.git(&sb.solo(), &["worktree", "add", "-b", "topic", &path]);
+        let workspace = &sb.state.get_settings().workspaces[0].id;
+        let adopted = detached_core::sessions::adopt(&sb.state, workspace, "Topic", &[path])
+            .unwrap();
+        session = adopted.id;
+        repo = adopted.members[0].path.clone();
+        let store = RepoStore::open(&sb.state, Path::new(&repo)).unwrap();
+        let files = [(Default::default(), b"Check the API contract first.".to_vec())].into();
+        store
+            .write(&sb.state, Kind::Playbooks, "work.md", &files)
+            .unwrap();
+    });
+    cx.click(SharedString::from(format!("sessions.row.{session}")));
+    new_chat(cx);
+    let q = format!(r#"query {{ playbook(name: "work", repo: {repo:?}) }}"#);
+    say(cx, &q);
+    wait_for_item(cx, "Check the API contract first.");
+    wait_for_item(cx, "Never estimate time");
+}
+
+#[gpui_kit::test]
 fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut TestAppContext) {
     let mut session = String::new();
     let cx = &mut open_seeded(cx, |sb| {
@@ -2609,14 +2735,12 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
         .unwrap()
         .display()
         .to_string();
-    assert_eq!(
-        cx.workspace(|w, _| w.shown().cloned()),
-        Some(Doc::Chat {
-            repo: repo.clone(),
-            n: 0
-        })
-    );
-    assert_eq!(label(cx, "chat.checkout").as_deref(), Some("solo"));
+    let Some(Doc::Chat { repo: cwd, n }) = cx.workspace(|w, _| w.shown().cloned()) else {
+        panic!("Expected a session chat");
+    };
+    let owner = detached_core::sessions::chat_owner(&cx.sb.state, &cwd).unwrap();
+    assert_eq!(owner.1, session);
+    assert_eq!(label(cx, "chat.checkout").as_deref(), Some("Topic"));
     show_chats(cx);
     wait_until(cx, |cx| {
         label(cx, ("chats.past", 0usize)).as_deref() == Some("Adopted worktree history")
@@ -2626,12 +2750,17 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     let places: Vec<_> = (0..8usize)
         .filter_map(|n| label(cx, ("menu.item", n)))
         .collect();
-    assert_eq!(places, ["solo"]);
+    assert_eq!(places, ["This session", "solo"]);
     cx.press("escape");
 
     back_to_chat(cx);
-    say(cx, "hello");
+    say(cx, "write brief.md Scratch; hello");
     wait_for_item(cx, "said hello");
+    assert_eq!(
+        std::fs::read_to_string(Path::new(&cwd).join("brief.md")).unwrap(),
+        "Scratch"
+    );
+    assert!(!Path::new(&repo).join("brief.md").exists());
     idle(cx);
     say(cx, "die");
     wait_for_item(cx, "exited with code 3");
@@ -2639,7 +2768,7 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     cx.press("secondary-2");
     cx.click("sessions.row.main");
     cx.update(|_, cx| {
-        let chat = chat::find(&repo, 0, cx).unwrap();
+        let chat = chat::find(&cwd, n, cx).unwrap();
         chat.update(cx, |chat, cx| {
             chat.send("query { workspace { repos { path } } }", cx)
         });
@@ -2647,6 +2776,19 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     cx.click(row);
     let answer = json!({"data": {"workspace": {"repos": [{"path": repo}]}}});
     wait_for_item(cx, &answer.to_string());
+    idle(cx);
+    new_chat(cx);
+    say(cx, "write second.md Other scratch; hi");
+    wait_for_item(cx, "said hi");
+    let Some(Doc::Chat { repo: next, .. }) = cx.workspace(|w, _| w.shown().cloned()) else {
+        panic!("Expected another session chat");
+    };
+    assert_ne!(next, cwd);
+    assert!(!Path::new(&next).join("brief.md").exists());
+    assert_eq!(
+        std::fs::read_to_string(Path::new(&cwd).join("brief.md")).unwrap(),
+        "Scratch"
+    );
 }
 
 #[gpui_kit::test]
@@ -3209,6 +3351,7 @@ fn codex(sb: &Sandbox) {
         ]
         .into(),
         codex: true,
+        codex_acp: true,
         ..Config::default()
     };
     sb.state.set_block(BLOCK, config).unwrap();
@@ -3216,6 +3359,29 @@ fn codex(sb: &Sandbox) {
     std::fs::create_dir_all(&home).unwrap();
     let home = ("CODEX_HOME".into(), home.display().to_string());
     sb.state.env.write().unwrap().vars.push(home);
+}
+
+fn direct_codex(sb: &Sandbox) {
+    let fake = detached_core::testutil::codex::fake();
+    let claude = detached_core::testutil::claude::fake();
+    let config = Config {
+        cli: [
+            (CLAUDE.id.into(), claude.display().to_string()),
+            ("codex".into(), fake.display().to_string()),
+        ]
+        .into(),
+        codex: true,
+        ..Config::default()
+    };
+    sb.state.set_block(BLOCK, config).unwrap();
+    let home = sb.path("codex-home");
+    std::fs::create_dir_all(&home).unwrap();
+    sb.state
+        .env
+        .write()
+        .unwrap()
+        .vars
+        .push(("CODEX_HOME".into(), home.display().to_string()));
 }
 
 fn hold_codex_start(sb: &Sandbox) -> std::fs::File {
@@ -3227,17 +3393,15 @@ fn hold_codex_start(sb: &Sandbox) -> std::fs::File {
 #[gpui_kit::test]
 fn a_codex_start_that_crashes_returns_its_message(cx: &mut TestAppContext) {
     let cx = &mut open_seeded(cx, |sb| {
-        codex(sb);
+        direct_codex(sb);
+        std::fs::write(sb.path("codex-home/crash-start"), "").unwrap();
         sb.state
-            .set_block(
-                chat_settings::BLOCK,
-                json!({"provider": "codex", "providers": {"codex": {"model": "die"}}}),
-            )
+            .set_block(chat_settings::BLOCK, json!({"provider": "codex"}))
             .unwrap();
     });
     say(cx, "hello");
     wait_until(cx, |cx| composer(cx).value() == Some("hello"));
-    wait_for_item(cx, "died at its model");
+    wait_for_item(cx, "died opening its thread");
     assert_eq!(label(cx, "doc.chat").as_deref(), Some("New chat"));
     assert!(!items(cx).iter().any(|i| i.starts_with("You:")));
 }
@@ -3485,12 +3649,9 @@ fn an_empty_chat_switch_uses_the_new_provider_s_preset(cx: &mut TestAppContext) 
     wait_for_item(cx, "GPT-5.5 mini · High · Done in ");
 }
 
-#[cfg(unix)]
 #[gpui_kit::test]
-fn codex_is_picked_in_a_new_chat_shows_a_command_s_output_and_stop_ends_its_background_command(
-    cx: &mut TestAppContext,
-) {
-    let cx = &mut open_seeded(cx, codex);
+fn direct_codex_shows_command_output_and_stop_keeps_the_chat_open(cx: &mut TestAppContext) {
+    let cx = &mut open_seeded(cx, direct_codex);
     cx.click("chat.provider.pick");
     wait_until(cx, |cx| {
         description(cx, ("chat.agent", 1usize)).as_deref() == Some("Logged in")
@@ -3500,70 +3661,40 @@ fn codex_is_picked_in_a_new_chat_shows_a_command_s_output_and_stop_ends_its_back
     cx.press("down");
     cx.press("enter");
     wait_until(cx, |cx| label(cx, "chat.name").as_deref() == Some("Codex"));
-    let mode = cx
-        .find("chat.mode")
-        .and_then(|e| e.description().map(String::from));
-    assert_eq!(mode.as_deref(), Some("Auto"));
     say(cx, "run hi");
+    wait_for_item(cx, "Run Run echo hi ok");
     let run = index_of(cx, "Run Run echo hi ok");
     cx.click(("chat.item", run));
     assert_eq!(label(cx, ("chat.output", run)).as_deref(), Some("hi\nhi\n"));
     idle(cx);
+
     let first = id(cx, 0);
     let solo = cx.sb.solo().display().to_string();
-    // Sent through the chat: the click on the output took the box's focus.
     let send = |text: &str, cx: &mut VisualTestContext| {
-        let solo = solo.clone();
         cx.update(|_, cx| {
             let chat = chat::find(&solo, 0, cx).unwrap();
             chat.update(cx, |c, cx| c.send(text, cx));
         })
     };
     send("bg", cx);
-    let pid = |cx: &mut VisualTestContext| {
+    wait_until(cx, |cx| {
         cx.update(|_, cx| {
-            let chat = chat::find(&solo, 0, cx)?;
-            let s = chat.read(cx).current()?.read(cx);
-            s.items.iter().find_map(|i| match i {
-                kernel::session::Item::Tool(t) => t.input.as_ref()?["pid"].as_u64(),
-                _ => None,
+            chat::find(&solo, 0, cx).is_some_and(|chat| {
+                chat.read(cx)
+                    .current()
+                    .is_some_and(|s| !s.read(cx).tasks.is_empty())
             })
         })
-    };
-    wait_until(cx, |cx| pid(cx).is_some());
-    let pid1 = pid(cx).unwrap();
+    });
     cx.click("chat.stop");
     idle(cx);
-    wait_until(cx, |_| !detached_core::testutil::alive(pid1 as u32));
     send("say again", cx);
     wait_for_item(cx, "again");
-    assert_eq!(
-        id(cx, 0),
-        first,
-        "the next message resumed the conversation"
-    );
+    assert_eq!(id(cx, 0), first);
     idle(cx);
-    pick(cx, "chat.effort", "High");
-    wait_until(cx, |cx| {
-        cx.find("chat.effort")
-            .and_then(|e| e.description().map(String::from))
-            == Some("High".into())
-    });
-    // A switch the agent refuses is said, and the bar keeps what the session runs in.
-    pick(cx, "chat.mode", "Edits");
-    wait_for_item(cx, "The agent kept its setting");
-    let mode = cx
-        .find("chat.mode")
-        .and_then(|e| e.description().map(String::from));
-    assert_eq!(mode.as_deref(), Some("Auto"));
-    // The next session, after a Stop, opens with what the agent kept, not the refused pick.
-    send("bg", cx);
-    wait_until(cx, |cx| pid(cx).is_some_and(|p| p != pid1));
-    cx.click("chat.stop");
-    idle(cx);
-    send("model", cx);
-    // The model is the one the load kept, the mode the one the agent refused to leave.
-    wait_for_item(cx, "gpt-5.5-mini agent");
+    let log = std::fs::read_to_string(cx.sb.path("codex-home/frames.jsonl")).unwrap();
+    assert!(log.contains(r#""thread/backgroundTerminals/clean""#));
+    assert!(!log.contains(r#""thread/resume""#));
 }
 
 #[gpui_kit::test]
@@ -3862,6 +3993,243 @@ fn councils_per(council: CouncilStart) -> impl FnOnce(&Sandbox) {
         let set = |c: &mut Config| c.council = council;
         sb.state.change_block(BLOCK, set).unwrap();
     }
+}
+
+#[gpui_kit::test]
+fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut TestAppContext) {
+    let cx = &mut open_seeded(cx, councils_per(CouncilStart::Free));
+    cx.press("secondary-n");
+    wait_until(cx, |cx| {
+        cx.workspace(|w, _| w.session_tab_only()) && cx.find("chat.composer").is_some()
+    });
+    let session = cx.workspace(|w, _| {
+        assert!(w.session_tab_only());
+        w.session_id().to_owned()
+    });
+    let repo = cx.workspace(|w, _| {
+        w.repos()
+            .iter()
+            .find(|r| r.name == "app" && r.worktree_of.is_none())
+            .unwrap()
+            .path
+            .clone()
+    });
+    let act = json!({"action": "assemble", "args": {
+        "branch": "mission", "repos": [{"repo": repo, "branch": "mission-api", "base": "HEAD"}],
+        "scope": {"items": 3, "files": 11, "repos": 1, "owner_decisions": 1, "fits_context": false}
+    }});
+    let prompt = format!("act {act}");
+    let uncreated = |cx: &TestApp| {
+        cx.sb
+            .git(Path::new(&repo), &["branch", "--list", "mission-api"])
+            .is_empty()
+    };
+    say(cx, &prompt);
+    let i = index_of(cx, "asks to assemble this session");
+    let card = &items(cx)[i];
+    assert!(card.contains(&repo) && card.contains("mission-api") && card.contains("HEAD"));
+    assert!(card.contains("3 items · ~11 files · 1 repo · 1 owner decision · needs multiple contexts"));
+    assert!(cx.find(("chat.always", i)).is_none());
+    assert!(uncreated(cx));
+    cx.click(("chat.assemble.decline", i));
+    wait_for_item(cx, "Declined by the user.");
+    idle(cx);
+    assert!(uncreated(cx));
+
+    say(cx, &format!("{prompt}; query {{ workspace {{ repos {{ path }} }} }}"));
+    let i = index_of(cx, "waiting");
+    cx.click(("chat.assemble", i));
+    wait_for_item(cx, "1 of 1 worktrees ready.");
+    wait_until(cx, |cx| cx.find("doc.session-overview").is_some());
+    assert!(cx.find("tabs.noRepos").is_none());
+    let added = cx.workspace(|w, _| {
+        assert_eq!(w.session_id(), session);
+        assert!(!w.session_tab_only());
+        assert!(matches!(w.shown(), Some(Doc::Chat { .. })));
+        w.session_repos()
+            .iter()
+            .find(|r| r.worktree_of.as_deref() == Some(repo.as_str()))
+            .unwrap()
+            .path
+            .clone()
+    });
+    assert_eq!(
+        cx.sb.git(Path::new(&added), &["branch", "--show-current"]),
+        "mission-api"
+    );
+    let path = serde_json::to_string(&added).unwrap();
+    wait_for_item(cx, &format!(r#""path":{path}"#));
+    idle(cx);
+    say(cx, "argv");
+    wait_for_item(cx, &format!(r#""--add-dir",{path}"#));
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    cx.click("rail.overview");
+    assert!(
+        cx.find(SharedString::from(format!("sessions.row.{session}")))
+            .is_some()
+    );
+}
+
+#[gpui_kit::test]
+fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut TestAppContext) {
+    use detached_core::backend::StopReason;
+    use detached_core::council::marks;
+    use detached_core::run_record::{LimitShare, Metrics, Scope, Store, TurnOutcome, TurnRecord};
+
+    let cx = &mut open_seeded(cx, |sb| {
+        councils_per(CouncilStart::Ask)(sb);
+        marks::mark_repo(&sb.state, sb.repo("app").to_str().unwrap()).unwrap();
+    });
+    cx.press("secondary-n");
+    wait_until(cx, |cx| {
+        cx.workspace(|w, _| w.session_tab_only()) && cx.find("chat.composer").is_some()
+    });
+    let repo = cx.sb.repo("app").display().to_string();
+    let assemble = json!({"action": "assemble", "args": {"branch": "worker-test", "repos": [
+        {"repo": repo, "base": "HEAD"}
+    ]}});
+    say(cx, &format!("act {assemble}"));
+    let i = index_of(cx, "asks to assemble this session");
+    cx.click(("chat.assemble", i));
+    wait_until(cx, |cx| cx.find("doc.session-overview").is_some());
+    idle(cx);
+    let checkout = cx.workspace(|w, _| w.session_repos()[0].path.clone());
+    let conductor = cx.workspace(|w, _| w.shown().unwrap().clone());
+    let scope = Scope {
+        items: 1,
+        files: 2,
+        repos: 1,
+        owner_decisions: 1,
+        fits_context: true,
+    };
+    let (model, effort) = cx.update(|_, cx| {
+        let chat = kernel::session::all(cx)
+            .find(|s| s.read(cx).spec.session_chat)
+            .unwrap();
+        let chat = chat.read(cx);
+        let turn = chat.last_run().unwrap();
+        (turn.metrics.model.clone(), turn.effort.clone())
+    });
+    let runs = Store::open(&cx.sb.state, Path::new(&repo)).unwrap();
+    let seed = |n| {
+        runs.save_turn(&TurnRecord {
+            id: format!("earlier-{n}"),
+            session: format!("worker-{n}"),
+            provider: CLAUDE.id.into(),
+            finished_at_ms: 0,
+            metrics: Metrics {
+                model: model.clone(),
+                duration_ms: 120_000,
+                limit_share: vec![LimitShare {
+                    window: "5h".into(),
+                    percent: 2.5,
+                    resets_at_ms: n,
+                }],
+                ..Metrics::default()
+            },
+            outcome: TurnOutcome::Stopped(StopReason::EndTurn),
+            cost: None,
+            scope: Some(scope),
+            effort: effort.clone(),
+        })
+        .unwrap();
+    };
+    for n in 0..4 {
+        seed(n);
+    }
+    let brief = "fake: question multi; say Worker report is ready\nConfirm the full brief is shown.";
+    let work = json!({"action": "work", "args": {
+        "repo": checkout, "brief": brief, "scope": scope
+    }});
+    let prompt = format!("act {}", work.to_string().replace(';', r"\u003b"));
+    say(cx, &prompt);
+    let i = index_of(cx, "asks to start a worker");
+    let input = cx.find(("chat.ask.input", i)).unwrap();
+    let shown = input.label().unwrap();
+    assert!(shown.contains(&checkout) && shown.contains(brief));
+    assert!(shown.contains("1 item · ~2 files · 1 repo · 1 owner decision · fits one context"));
+    assert!(shown.contains("4 of 5 comparable runs for an estimate"));
+    cx.click(("chat.work.decline", i));
+    wait_for_item(cx, "Declined by the user.");
+    idle(cx);
+
+    seed(4);
+    say(cx, &prompt);
+    let i = index_of(cx, "waiting");
+    let input = cx.find(("chat.ask.input", i)).unwrap();
+    let shown = input.label().unwrap();
+    assert!(shown.contains("Estimated agent time · 2 min · 5 comparable runs"));
+    assert!(shown.contains("About 2.50% of the 5h limit"));
+    cx.click(("chat.work.start", i));
+    wait_for_item(cx, "Started a worker in");
+    idle(cx);
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            kernel::waiting::Waiting::get(cx).entries().any(|entry| {
+                entry.repo == checkout
+                    && matches!(entry.kind, kernel::waiting::Kind::Ask { question: true, .. })
+            })
+        })
+    });
+    cx.press("secondary-j");
+    cx.click("ask.sheet.allow");
+    wait_until(cx, |cx| {
+        cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Chat { repo, .. }) if *repo == checkout))
+    });
+    let i = index_of(cx, &format!("{} asks", CLAUDE.name));
+    cx.click(SharedString::from(format!("chat.option.{i}.0.1")));
+    cx.click(("chat.allow", i));
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            kernel::inbox::Messages::get(cx)
+                .saved
+                .inboxes
+                .values()
+                .any(|inbox| inbox.messages.iter().any(|m| m.report))
+        })
+    });
+    cx.workspace(|w, cx| w.show(conductor, cx));
+    say(cx, "query { inbox { text report } group }");
+    wait_until(cx, |cx| {
+        items(cx)
+            .iter()
+            .any(|text| text.contains(r#""report":true"#) && text.contains("Worker report is ready"))
+    });
+}
+
+#[gpui_kit::test]
+fn a_chat_shows_its_completed_check_and_failure_summary(cx: &mut TestAppContext) {
+    use detached_core::council::marks;
+    use detached_core::processes::{self, Agents, Definition, gate};
+
+    let cx = &mut open_seeded(cx, |sb| {
+        let solo = sb.solo();
+        marks::mark_repo(&sb.state, solo.to_str().unwrap()).unwrap();
+        let command = if cfg!(windows) {
+            "echo ordinary output\r\necho error: smoke check\r\nexit /b 5"
+        } else {
+            "echo ordinary output; echo 'error: smoke check'; exit 5"
+        };
+        processes::save(
+            &sb.state,
+            &solo,
+            &Definition {
+                name: gate::NAME.into(),
+                command: command.into(),
+                agents: Agents::Start,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    });
+    let repo = cx.sb.solo().display().to_string();
+    let args = json!({"action": "gate", "args": {"repo": repo}});
+    say(cx, &format!("act {args}"));
+    wait_for_item(cx, &format!("Checked {repo}"));
+    let i = index_of(cx, "error: smoke check");
+    let result = &items(cx)[i];
+    assert!(result.contains("logQuery"));
+    assert!(!result.contains("ordinary output"));
 }
 
 #[gpui_kit::test]

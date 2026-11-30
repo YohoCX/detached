@@ -10,9 +10,10 @@ use gpui_kit::{
 use kernel::activity::Activity;
 use kernel::blocking;
 
-use super::page::{button, card, item, labeled, layout};
+use super::page::{button, card, item, labeled, layout, toggle};
 use super::theme::{Mode, Theme, space};
 use super::{Icon, radius, segmented, text, theme};
+use crate::shell::popups::waiting_hud;
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
@@ -106,7 +107,7 @@ impl Appearance {
 }
 
 impl Render for Appearance {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dir = kernel::core(cx).config_dir.join("themes");
         let error = theme::error(cx).map(|e| {
             labeled("settings.themeError", e)
@@ -174,7 +175,20 @@ impl Render for Appearance {
                 .detach();
             },
         ));
-        let rows = [mode, folder]
+        let alerts = waiting_hud::enabled(cx);
+        let needs_you = item(
+            "Background Needs you alerts",
+            Some("Show waiting items while Detached is in the background.".into()),
+            cx,
+        )
+        .child(
+            toggle("settings.waitingAlerts", alerts, "Background Needs you alerts", window, cx)
+                .on_click(move |_, w, cx| {
+                    waiting_hud::set_enabled(!alerts, cx);
+                    w.refresh();
+                }),
+        );
+        let rows = [mode, folder, needs_you]
             .into_iter()
             .chain(error.map(|e| item(e, None, cx)));
         layout(

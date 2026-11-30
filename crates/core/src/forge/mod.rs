@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value;
 
 use crate::error::{Error, Result};
-use crate::git::runner::{Kind, out};
+use crate::git::runner::{self, Kind, out};
 use crate::sessions::Workset;
 use crate::state::{AppState, Cancel};
 use crate::types::*;
@@ -318,6 +318,47 @@ pub fn new_mr(state: &AppState, repo: &Path) -> Result<NewMr> {
 pub fn create_mr(state: &AppState, repo: &Path, input: &CreateMr) -> Result<MergeRequest> {
     let (f, p, src, branch) = new_from(state, repo)?;
     f.create(&p, &src, &branch, input)
+}
+
+pub(crate) fn push_source(
+    state: &AppState,
+    repo: &Path,
+    branch: &str,
+    target: &str,
+) -> Result<(String, String, bool)> {
+    let remote = project::mr(state, repo)?;
+    let (_, project) = open(state, &remote)?;
+    let env = state.env();
+    let (src, name, track) = match project::source(&env, repo)? {
+        Some(s) => {
+            let source = project::remotes(state, repo)?
+                .into_iter()
+                .find(|r| r.name == s.remote)
+                .ok_or_else(|| Error::Other("The push remote is not on a forge.".into()))?;
+            (source, s.branch, false)
+        }
+        None => {
+            let upstream = runner::run(
+                &env,
+                repo,
+                &["config", "--get", &format!("branch.{branch}.remote")],
+                Kind::Read,
+                runner::Opts::default(),
+            )?;
+            if upstream.code != 1 {
+                upstream.ok()?;
+                return Err(Error::Other("The branch has no forge push ref.".into()));
+            }
+            (remote, branch.to_string(), true)
+        }
+    };
+    let p = src.project()?;
+    if p.host != project.host || name == target {
+        return Err(Error::Other(
+            "Choose a source branch on the MR forge, distinct from its target.".into(),
+        ));
+    }
+    Ok((src.name, name, track))
 }
 
 /// The source project's pipelines of the current branch, or of every branch. Without an

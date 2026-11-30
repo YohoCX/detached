@@ -21,7 +21,8 @@ use sha2::{Digest, Sha256};
 use crate::backend;
 use crate::env::{Env, which};
 use crate::error::{Error, Result};
-use crate::state::Cancel;
+use crate::proc::{self, pty::CommandBuilder};
+use crate::state::{AppState, Cancel};
 use crate::update::{self, Progress};
 
 #[cfg(any(test, feature = "testutil"))]
@@ -46,8 +47,9 @@ pub struct Config {
     pub cli: BTreeMap<String, String>,
     pub claude: bool,
     pub codex: bool,
+    pub codex_acp: bool,
     pub antigravity: bool,
-    /// Whether a chat's agent may start a Council.
+    /// Whether a chat's agent may start a Council or worker.
     pub council: CouncilStart,
     #[serde(flatten)]
     pub other: BTreeMap<String, serde_json::Value>,
@@ -68,6 +70,7 @@ impl Default for Config {
             cli: BTreeMap::new(),
             claude: true,
             codex: false,
+            codex_acp: false,
             antigravity: false,
             council: CouncilStart::default(),
             other: BTreeMap::new(),
@@ -82,6 +85,22 @@ impl Config {
             "codex" => self.codex,
             "antigravity" => self.antigravity,
             _ => true,
+        }
+    }
+
+    pub fn backend(&self, provider: &Provider) -> backend::Name {
+        if provider.id == CODEX.id && !self.codex_acp {
+            backend::Name::Codex
+        } else {
+            provider.backend()
+        }
+    }
+
+    pub fn adapter(&self, provider: &Provider) -> Option<&'static str> {
+        if self.backend(provider) == backend::Name::Acp {
+            provider.adapter()
+        } else {
+            None
         }
     }
 
@@ -750,6 +769,33 @@ pub fn find_cli(provider: &Provider, setting: Option<&str>, env: &Env) -> Option
     })
 }
 
+pub fn resume_arg(provider: &Provider) -> Option<&'static str> {
+    match provider.id {
+        "claude" => Some("--resume"),
+        "codex" => Some("resume"),
+        _ => None,
+    }
+}
+
+pub fn resume_command(core: &AppState, provider: &Provider, id: &str) -> Result<CommandBuilder> {
+    let arg = resume_arg(provider)
+        .ok_or_else(|| Error::Other(format!("{} cannot resume in a terminal.", provider.name)))?;
+    if id.is_empty() || id.starts_with('-') {
+        return Err(Error::Other("Invalid conversation id.".into()));
+    }
+    let config: Config = core.get_settings().block(BLOCK).unwrap_or_default();
+    let env = core.env();
+    let setting = config.cli.get(provider.id).map(String::as_str);
+    let cli = find_cli(provider, setting, &env)
+        .ok_or_else(|| Error::Other(format!("{} has no CLI: see the Agents page.", provider.name)))?;
+    let mut command = CommandBuilder::new(cli);
+    command.args([arg, id]);
+    for (key, value) in proc::env(provider.env, proc::parent(&env)) {
+        command.env(key, value);
+    }
+    Ok(command)
+}
+
 /// The version `exe --version` prints.
 pub fn cli_version(provider: &Provider, exe: &Path, env: &Env) -> Result<Version> {
     cli_version_until(provider, exe, env, None)
@@ -1301,6 +1347,27 @@ mod tests {
             false => assert_eq!(line, r"'/a b/it'\''s/claude' /login"),
         }
         assert!(login(&CODEX, Path::new("codex")).ends_with("'codex' login"));
+    }
+
+    #[test]
+    fn terminal_resume_passes_the_id_as_one_argument_to_the_configured_cli() {
+        let sb = crate::git::testutil::Sandbox::new();
+        let cli = std::env::current_exe().unwrap();
+        let config = Config {
+            cli: [&CLAUDE, &CODEX]
+                .map(|p| (p.id.into(), cli.display().to_string()))
+                .into(),
+            ..Config::default()
+        };
+        sb.state.set_block(BLOCK, config).unwrap();
+        for (provider, arg) in [(&CLAUDE, "--resume"), (&CODEX, "resume")] {
+            let command = resume_command(&sb.state, provider, "session-42").unwrap();
+            let args = command.get_argv();
+            assert_eq!(Path::new(&args[0]), cli.as_path());
+            assert_eq!(args[1..], [arg, "session-42"]);
+        }
+        assert!(resume_command(&sb.state, &CLAUDE, "--help").is_err());
+        assert!(resume_command(&sb.state, &ANTIGRAVITY, "session-42").is_err());
     }
 
     #[test]

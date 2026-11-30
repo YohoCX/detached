@@ -41,17 +41,18 @@ pub struct Doc {
     /// Its text after the front matter.
     pub body: String,
     pub sections: Vec<Section>,
+    intro: Option<Section>,
     /// The covered files' commits newer than the doc's own, newest first: it may be stale.
     pub newer: Vec<CommitSummary>,
     /// Why it could not be read.
     pub error: Option<String>,
 }
 
-/// A `## ` heading and its text up to the next one.
+/// A named part of a doc and its text.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Section {
     pub heading: String,
-    /// The heading's line, from 1.
+    /// Its starting line, from 1.
     pub line: usize,
     pub text: String,
     /// The `path:line` places its text cites.
@@ -66,7 +67,7 @@ pub struct Docs {
     pub all: Vec<Doc>,
 }
 
-/// A doc a query routed to: one of its sections, or all of it (None) when it is short.
+/// A matching doc and its best section. An absent section returns the whole doc.
 pub struct Hit<'a> {
     pub doc: &'a Doc,
     pub section: Option<&'a Section>,
@@ -137,33 +138,45 @@ impl Docs {
         }
     }
 
-    /// The docs whose index line's "read when" fits `query` best, at most two, each with the
-    /// section that fits it best or whole when short.
+    /// At most two docs, matching module index entries or the text of plans and decisions.
     pub fn find(&self, query: &str) -> Vec<Hit<'_>> {
         let q = words(query);
+        if q.is_empty() {
+            return vec![];
+        }
         let has = |text: &str| words(text).iter().filter(|w| q.contains(w)).count();
-        let mut scored: Vec<_> = (self.all.iter())
-            .filter(|d| d.kind == Kind::Module && d.error.is_none())
+        let mut scored: Vec<_> = self
+            .all
+            .iter()
+            .filter(|d| d.error.is_none())
             .map(|d| {
-                let when = has(d.when.as_deref().unwrap_or_default());
-                (2 * when + has(&d.path) + has(&d.covers.join(" ")), d)
+                let score = match d.kind {
+                    Kind::Module => {
+                        let when = has(d.when.as_deref().unwrap_or_default());
+                        2 * when + has(&d.path) + has(&d.covers.join(" "))
+                    }
+                    Kind::Plan | Kind::Decision => has(&d.body),
+                    Kind::Contract => 0,
+                };
+                (score, d)
             })
             .filter(|(score, _)| *score > 0)
             .collect();
         scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-        let section = |doc: &Doc| {
-            let mut best: Option<(usize, usize)> = None;
-            for (i, s) in doc.sections.iter().enumerate() {
-                let score = 2 * has(&s.heading) + has(&s.text);
-                if best.is_none_or(|(b, _)| score > b) {
-                    best = Some((score, i));
+        let hits = scored.into_iter().take(HITS).map(|(_, doc)| {
+            let mut best = None;
+            if doc.lines >= WHOLE {
+                for s in doc.sections.iter().chain(doc.intro.iter()) {
+                    let score = 2 * has(&s.heading) + has(&s.text);
+                    if best.is_none_or(|(b, _)| score > b) {
+                        best = Some((score, s));
+                    }
                 }
             }
-            best.map(|(_, i)| i).filter(|_| doc.lines >= WHOLE)
-        };
-        let hits = scored.into_iter().take(HITS).map(|(_, doc)| Hit {
-            doc,
-            section: section(doc).map(|i| &doc.sections[i]),
+            Hit {
+                doc,
+                section: best.map(|(_, s)| s),
+            }
         });
         hits.collect()
     }
@@ -219,6 +232,7 @@ fn doc(path: String, kind: Kind, text: Result<String, String>) -> Doc {
         lines: 0,
         body: String::new(),
         sections: vec![],
+        intro: None,
         newer: vec![],
         error: None,
     };
@@ -267,6 +281,20 @@ fn doc(path: String, kind: Kind, text: Result<String, String>) -> Doc {
     for s in &mut d.sections {
         s.text = s.text.trim().into();
         s.cites = cites(&s.text);
+    }
+    if matches!(kind, Kind::Plan | Kind::Decision)
+        && d.lines >= WHOLE
+        && let Some(first) = d.sections.first()
+    {
+        let text = lines[start..first.line - 1].join("\n");
+        if !text.trim().is_empty() {
+            d.intro = Some(Section {
+                heading: d.title.clone(),
+                line: start + 1,
+                cites: cites(&text),
+                text,
+            });
+        }
     }
     d
 }
@@ -490,6 +518,46 @@ mod tests {
         .unwrap();
         let short = Docs::read(&sb.path("repo"));
         assert!(short.find("watcher").iter().all(|h| h.section.is_none()));
+    }
+
+    #[test]
+    fn finds_plans_and_decisions_by_text() {
+        let sb = Sandbox::new();
+        let r = repo(&sb, true);
+        let write = |p: &str, text: &str| fs::write(r.join(p), text).unwrap();
+        write(
+            "PLAN-X.md",
+            &format!(
+                "---\ncovers: src\n---\n# Delivery\n\nWait for quiescence.\n\n## Rollout\n\
+                 Promote the immutable snapshot.\n\n## History\n{}",
+                "filler\n".repeat(100)
+            ),
+        );
+        let decision = "docs/decisions/2026-01-02-b.md";
+        write(decision, "# B\nKeep the snapshot for rollback.\n");
+        write("docs/decisions/2026-01-01-a.md", "# A\nKeep a snapshot.\n");
+        write(
+            "docs/decisions/2026-01-03-invalid.md",
+            "---\ncovers: ../outside\n---\n# Invalid\nDiscard the immutable snapshot.\n",
+        );
+        write("docs/KEYMAP.md", "# Keys\nDiscard the immutable snapshot.\n");
+
+        let docs = Docs::read(&r);
+        let hits = docs.find("IMMUTABLE SNAPSHOTS");
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].doc.path, "PLAN-X.md");
+        let rollout = hits[0].section.unwrap();
+        assert_eq!((rollout.heading.as_str(), rollout.line), ("Rollout", 8));
+        assert_eq!(rollout.text, "Promote the immutable snapshot.");
+        assert_eq!(hits[1].doc.path, decision);
+        assert!(hits[1].section.is_none());
+        assert!(hits[1].doc.body.contains("Keep the snapshot for rollback."));
+
+        let hits = docs.find("quiescence");
+        assert_eq!(hits.len(), 1);
+        let intro = hits[0].section.unwrap();
+        assert_eq!((intro.heading.as_str(), intro.line), ("Delivery", 4));
+        assert!(intro.text.contains("Wait for quiescence."));
     }
 
     #[test]

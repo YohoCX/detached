@@ -35,8 +35,8 @@ fn read(core: &AppState) -> Result<BTreeMap<String, Entry>> {
 pub fn index(core: &AppState) -> BTreeMap<String, Entry> {
     let pending = core.pending_chat_owners.lock().unwrap();
     let mut all = read(core).unwrap_or_default();
-    for (id, provider) in pending.iter() {
-        set_owner(&mut all, id, provider);
+    for (id, owner) in pending.iter() {
+        set_owner(&mut all, id, owner);
     }
     all
 }
@@ -63,20 +63,24 @@ pub fn created_in(core: &AppState, id: &str, provider: &str, cwd: Option<&str>) 
     core.pending_chat_owners
         .lock()
         .unwrap()
-        .insert(id.into(), provider.into());
-    let cwd = cwd.map(String::from);
-    edit(core, |all| {
-        if let Some(cwd) = cwd {
-            all.entry(id.into()).or_default().cwd = Some(cwd);
-        }
-    })
-    .map(drop)
+        .insert(
+            id.into(),
+            Entry {
+                owner: Some(provider.into()),
+                cwd: cwd.map(String::from),
+                ..Entry::default()
+            },
+        );
+    edit(core, |_| {}).map(drop)
 }
 
-fn set_owner(all: &mut BTreeMap<String, Entry>, id: &str, provider: &str) {
+fn set_owner(all: &mut BTreeMap<String, Entry>, id: &str, owner: &Entry) {
     let entry = all.entry(id.into()).or_default();
-    entry.owner = Some(provider.into());
-    entry.deleted_by.retain(|p| p != provider);
+    entry.owner.clone_from(&owner.owner);
+    entry.deleted_by.retain(|p| owner.owner.as_ref() != Some(p));
+    if owner.cwd.is_some() {
+        entry.cwd.clone_from(&owner.cwd);
+    }
 }
 
 pub fn owned(core: &AppState, id: &str, provider: &str) -> bool {
@@ -112,8 +116,8 @@ fn edit(
     held.lock()?;
     let mut pending = core.pending_chat_owners.lock().unwrap();
     let mut all = read(core)?;
-    for (id, provider) in pending.iter() {
-        set_owner(&mut all, id, provider);
+    for (id, owner) in pending.iter() {
+        set_owner(&mut all, id, owner);
     }
     f(&mut all);
     crate::store::atomic(&core.data_dir.join(FILE), &serde_json::to_vec(&all)?)?;
@@ -146,11 +150,12 @@ mod tests {
         let sb = Sandbox::new();
         let file = sb.state.data_dir.join(super::FILE);
         std::fs::create_dir_all(&file).unwrap();
-        assert!(super::created(&sb.state, "a", "codex").is_err());
+        assert!(super::created_in(&sb.state, "a", "codex", Some("/scratch")).is_err());
         assert!(super::owned(&sb.state, "a", "codex"));
         std::fs::remove_dir(&file).unwrap();
         assert!(super::owned(&sb.state, "a", "codex"));
         assert!(sb.state.pending_chat_owners.lock().unwrap().is_empty());
         assert!(file.is_file());
+        assert_eq!(super::index(&sb.state)["a"].cwd.as_deref(), Some("/scratch"));
     }
 }

@@ -15,6 +15,10 @@ pub fn fake() -> PathBuf {
 /// `fake_acp` as Codex's adapter at `version`, the current one; the one before is kept.
 pub fn install(core: &AppState, version: &str) {
     install_as(core, CODEX.adapter().unwrap(), &fake(), version);
+    core.change_block(adapters::BLOCK, |c: &mut adapters::Config| {
+        c.codex_acp = true
+    })
+    .unwrap();
 }
 
 /// `program` as the adapter `name` at `version`, the current one; the one before is kept.

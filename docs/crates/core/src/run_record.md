@@ -15,7 +15,8 @@ its existing event log.
 - `Metrics` holds the model, input and output tokens, wall duration in milliseconds and observed
   plan limit shares. `Metrics::total_tokens()` sums the reported counts for budgets.
 - `LimitShare::between(before, after)` measures percentage-point changes in matching quota windows.
-- `TurnRecord` identifies the turn, session and provider and stores its metrics, outcome and cost.
+- `TurnRecord` identifies the turn, session and provider and stores its metrics, outcome, cost,
+  effort setting and the brief's scope when the turn runs a scoped worker.
 - `TurnOutcome` captures the provider's stop reason, failure or interruption.
 - `StepRecord` identifies a step and stores its metrics and optional `GateResult` (passed or failed).
 - `Store::open(core, cwd)` locates the records. With a checkout it uses
@@ -23,6 +24,8 @@ its existing event log.
 - `Store::save_turn` and `Store::save_step` atomically write one entry by id. Saving the same id
   replaces that entry. Ids use ASCII letters, digits and hyphens.
 - `Store::turns()` and `Store::steps()` read entries in completion order, using ids to break ties.
+- `Store::estimate(scope, provider, model, effort)` returns the number of comparable worker
+  turns and median measurements once enough samples exist.
 - Kernel `Session::turn_metrics()` reads the active turn. The session's `last_run()` and the
   feed's `Item::End.record` expose the completed records for the shell.
 
@@ -37,6 +40,9 @@ its existing event log.
 4. Mission cards and the room show measured models and durations from the session records.
    Mission Peek also shows reported tokens and limit shares and the latest recorded Council gate.
 5. Step records live in `steps/`. The caller supplies the step metrics and gate result.
+6. Worker estimates read completed briefs from the same repository's turn store. The scope
+   counts, context fit, provider, actual model and effort must match. Five comparable turns
+   unlock the median duration. Each quota window needs five observed shares for its own median.
 
 ## Gotchas
 
@@ -45,11 +51,14 @@ its existing event log.
   nondecreasing utilization. Missing samples and resets leave the share unknown.
 - Tokens, model and cost can be absent if the provider supplied no value. An interrupted turn
   can still have a model and duration.
+- Old records without a scope still load. Only successful scoped worker turns contribute
+  estimates. A missing quota measurement contributes no sample. Measured zero counts.
 
 ## Tests
 
 - `crates/core/src/run_record.rs` covers limit window matching and round-tripping records across
-  linked worktrees, including an updated step gate result.
+  linked worktrees, including an updated step gate result. It also covers estimate eligibility,
+  the five-run threshold and missing or duplicate quota observations.
 - `crates/kernel/src/session/tests.rs` covers saved records from both backend paths and the
   measurements retained on failure and interruption. It checks that the feed and disk contain
   the same records.

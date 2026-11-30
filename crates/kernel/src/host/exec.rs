@@ -1,13 +1,15 @@
 //! The read tool's executor: a query of the subset, checked against the SDL and run over a snapshot.
 
 use std::cell::{Cell, RefCell};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use detached_core::council::tree;
-use detached_core::docs::{Doc, Docs, Section};
+use detached_core::docs::{Doc, Docs, Kind as DocKind, Section};
 use detached_core::env::Env;
-use detached_core::processes::Agents;
+use detached_core::playbooks;
+use detached_core::processes::{Agents, gate};
 use detached_core::skills::{Skill, Source};
+use detached_core::state::AppState;
 use detached_core::types::{FileChange, MergeRequest, MrState, RepoInfo, RepoStatus};
 use graphql_parser::query::{
     Definition, Document, OperationDefinition, Selection, SelectionSet, Value as Gql, parse_query,
@@ -26,7 +28,7 @@ const LOG_LINES: usize = 100;
 static SCHEMA: LazyLock<schema::Document<'static, &'static str>> =
     LazyLock::new(|| parse_schema(SDL).expect("the SDL parses"));
 
-/// What a query reads, the scope already applied; `env` runs git for the reviewers' reads.
+/// A scoped snapshot with the backend handles for git and repo store reads.
 #[derive(Default)]
 pub struct Snap {
     pub repos: Vec<RepoSnap>,
@@ -34,6 +36,8 @@ pub struct Snap {
     pub sessions: Vec<SessionSnap>,
     pub councils: Vec<CouncilSnap>,
     pub env: Option<Env>,
+    pub core: Option<Arc<AppState>>,
+    pub gate_logs: bool,
     /// The asking session's messages, and the ids of the others in its group.
     pub inbox: Vec<Message>,
     pub group: Vec<String>,
@@ -163,6 +167,7 @@ enum Out<'a> {
     Value(Value),
     Node(Node<'a>),
     List(Vec<Node<'a>>),
+    Row(Value),
     /// Values a resolver built, each with its fields.
     Rows(Vec<Value>),
 }
@@ -179,6 +184,23 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     ("Query", "repo", |c, _, a| {
         Ok(c.repo(text(a, "path"))
             .map_or(Out::Value(Value::Null), Out::Node))
+    }),
+    ("Query", "playbook", |c, _, a| {
+        let repo = if let Some(path) = text(a, "repo") {
+            let repo = c
+                .repo(Some(path))
+                .ok_or_else(|| format!("{path} is outside this session's repository scope"))?;
+            let core = c
+                .snap
+                .core
+                .as_deref()
+                .ok_or("The repo's store is unavailable")?;
+            Some((core, c.path(repo)))
+        } else {
+            None
+        };
+        let name = text(a, "name").unwrap_or_default();
+        val(playbooks::load(name, repo).map_err(|e| e.to_string())?)
     }),
     ("Query", "sessions", |c, _, a| {
         let of = |s: &&SessionSnap| text(a, "repo").is_none_or(|r| s.repo == r);
@@ -310,6 +332,19 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     ("Repo", "skills", |c, n, _| c.skills(n.repo())),
     ("Repo", "docs", |c, n, a| c.docs(n.repo(), text(a, "query"))),
     ("Repo", "processes", |c, n, _| c.processes(n.repo())),
+    ("Repo", "gateLog", |c, n, a| {
+        if !c.snap.gate_logs {
+            return Err("This session cannot read check logs.".into());
+        }
+        let core = c.snap.core.as_deref().ok_or("The repo's store is unavailable")?;
+        let id = text(a, "id").unwrap_or_default();
+        let offset = u64::try_from(int(a, "offset").unwrap_or_default())
+            .map_err(|_| "The log offset must be nonnegative.")?;
+        let page = gate::log(core, c.path(n), id, offset).map_err(|e| e.to_string())?;
+        Ok(Out::Row(json!({"text": page.text, "nextOffset": page.next_offset})))
+    }),
+    ("GateLog", "text", |_, n, _| Ok(Out::Value(n.row()["text"].clone()))),
+    ("GateLog", "nextOffset", |_, n, _| Ok(Out::Value(n.row()["nextOffset"].clone()))),
     ("Status", "changed", |_, n, _| val(n.status().changes.len())),
     ("Status", "staged", |_, n, _| {
         val(n
@@ -549,7 +584,11 @@ impl<'a> Ctx<'a> {
                 return Err(format!("{}'s docs did not load in time", r.info.name));
             }
         };
-        if !docs.index {
+        if !docs.index
+            && !docs.all.iter().any(|d| {
+                d.error.is_none() && matches!(d.kind, DocKind::Plan | DocKind::Decision)
+            })
+        {
             return Err(format!("{} has no docs/INDEX.md", r.info.name));
         }
         let hits = docs.find(query.unwrap_or_default()).into_iter();
@@ -665,6 +704,13 @@ fn object<'a, 'q>(
                 v
             }
             Ok(Out::Node(n)) => object(c, named(&field.field_type), n, &f.selection_set, path),
+            Ok(Out::Row(r)) => object(
+                c,
+                named(&field.field_type),
+                Node::Row(&r),
+                &f.selection_set,
+                path,
+            ),
             Ok(Out::List(nodes)) => {
                 c.charge("[]".len());
                 let items = nodes.into_iter().enumerate().map(|(i, n)| {

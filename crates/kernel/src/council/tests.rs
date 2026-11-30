@@ -147,6 +147,7 @@ fn codex(f: &Fixture) {
         ]
         .into(),
         codex: true,
+        codex_acp: true,
         ..Config::default()
     };
     f.core.set_block(BLOCK, config).unwrap();

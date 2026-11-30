@@ -8,6 +8,7 @@ pub mod autofetch;
 pub mod blocking;
 pub mod council;
 pub mod crash;
+pub mod diff_notes;
 pub mod doc;
 pub mod docs;
 pub mod forge;

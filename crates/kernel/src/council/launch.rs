@@ -118,7 +118,7 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
             let reply = backend::Reply::new(move |a| _ = said.send(a));
             let always = (!blocked)
                 .then(|| "agents to start a Council without asking (Settings › Agents)".into());
-            cx.update(|cx| me.update(cx, |m, cx| m.ask_council(tool, always, reply, cx)));
+            cx.update(|cx| me.update(cx, |m, cx| m.ask_action(tool, always, reply, cx)));
             match answer.await {
                 Ok(backend::Answer::Allow) if blocked => return Err(UNACCEPTED.into()),
                 Ok(backend::Answer::Allow) => {}

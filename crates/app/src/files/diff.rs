@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use detached_core::api;
 use detached_core::git::patch::FilePatch;
-use detached_core::types::{Content, FileDiff};
+use detached_core::types::{Content, DiffSide as PatchSide, FileDiff};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::diff::{
     Diff, DiffAnnotation, DiffEvent, DiffFile, DiffGutterMarker, DiffHunkSeparator,
@@ -56,6 +56,7 @@ pub struct DiffView {
     doc: DiffDoc,
     side_by_side: Option<bool>,
     annotations: Vec<Annotation>,
+    review_annotations: Vec<(Annotation, String)>,
     on_add: Option<OnAdd>,
     commentable: Option<Rc<dyn Fn(DiffSide, u32) -> bool>>,
     state: Entity<DiffState>,
@@ -132,6 +133,7 @@ impl DiffView {
             doc,
             side_by_side: options.side_by_side,
             annotations: options.annotations,
+            review_annotations: vec![],
             on_add: options.on_add,
             commentable: options.commentable,
             state,
@@ -159,6 +161,23 @@ impl DiffView {
     pub fn set_annotations(&mut self, annotations: Vec<Annotation>, cx: &mut Context<Self>) {
         self.annotations = annotations;
         cx.notify();
+    }
+
+    pub(crate) fn set_review_annotations(
+        &mut self,
+        annotations: Vec<(Annotation, String)>,
+        cx: &mut Context<Self>,
+    ) {
+        self.review_annotations = annotations;
+        cx.notify();
+    }
+
+    pub(crate) fn note_line(&self, side: DiffSide, line: u32) -> Option<&str> {
+        let side = match side {
+            DiffSide::Original => PatchSide::Old,
+            DiffSide::Modified => PatchSide::New,
+        };
+        self.last.as_ref()?.as_ref().ok()?.line(side, line)
     }
 
     /// A fresh show: loads `doc` and puts the cursor on its first change.
@@ -429,11 +448,17 @@ impl DiffView {
     fn diff(&self, cx: &mut Context<Self>) -> Diff {
         let t = theme(cx);
         let path = self.path(cx).unwrap_or_default();
-        let notes = self.annotations.iter().map(|a| {
+        let annotations = self.annotations.iter().chain(
+            self.review_annotations
+                .iter()
+                .filter(|(a, source)| self.note_line(a.side, a.line) == Some(source.as_str()))
+                .map(|(a, _)| a),
+        );
+        let notes = annotations.clone().map(|a| {
             let at = DiffLinePosition::new(path.clone(), a.side, a.line as usize);
             DiffAnnotation::line(ElementId::View(a.view.entity_id()), at)
         });
-        let views: Vec<_> = self.annotations.iter().map(|a| a.view.clone()).collect();
+        let views: Vec<_> = annotations.map(|a| a.view.clone()).collect();
         let diff = Diff::new(&self.state)
             .header_visible(false)
             // Split columns scroll as one strip, so a long line pushes the right one off screen (kit #3819).

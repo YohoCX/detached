@@ -84,16 +84,18 @@ pub enum Kind {
     Skills,
     Roles,
     Modes,
+    Playbooks,
     Profiles,
     Recipes,
     Processes,
 }
 
 impl Kind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Skills,
         Self::Roles,
         Self::Modes,
+        Self::Playbooks,
         Self::Profiles,
         Self::Recipes,
         Self::Processes,
@@ -104,6 +106,7 @@ impl Kind {
             Self::Skills => "skills",
             Self::Roles => "roles",
             Self::Modes => "modes",
+            Self::Playbooks => "playbooks",
             Self::Profiles => "profiles",
             Self::Recipes => "recipes",
             Self::Processes => "processes",
@@ -115,6 +118,7 @@ impl Kind {
             Self::Skills => "Skills",
             Self::Roles => "Council roles",
             Self::Modes => "Council modes",
+            Self::Playbooks => "Playbooks",
             Self::Profiles => "Project profiles",
             Self::Recipes => "Worktree recipes",
             Self::Processes => "Process definitions",

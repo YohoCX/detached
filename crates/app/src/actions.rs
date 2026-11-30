@@ -112,6 +112,11 @@ pub const ACTIONS: &[Action] = &[
     a("panel.rightRail", "Show or Hide Right Rail", Group::View),
     a("session.chatOnly", "Chat Only", Group::View),
     a("peek.toggle", "Quick Look / Peek", Group::View),
+    a("mission.new", "New mission", Group::View),
+    a("review.merge", "Accept & Merge", Group::Vcs),
+    a("review.confirm", "Confirm Acceptance", Group::Vcs),
+    a("review.next", "Next in Review", Group::Navigate),
+    a("review.prev", "Previous in Review", Group::Navigate),
 ];
 
 pub fn find(id: &str) -> Option<&'static Action> {
@@ -258,8 +263,7 @@ pub fn dispatch(window: &mut Window, cx: &mut App, id: &str) {
 pub fn init(cx: &mut App) {
     cx.on_action(|a: &Run, cx| {
         let id = a.0;
-        // No window is active in headless tests; the app has one window.
-        if let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) {
+        if let Some(window) = crate::shell::main_window(cx) {
             // The window is still dispatching the key: run once it is free.
             cx.defer(move |cx| {
                 window
