@@ -132,7 +132,10 @@ fn a_result_without_an_assistant_message_reports_the_init_model_and_failed_turn_
     let (_, events) = turn(&s, "fail before an answer");
     assert!(events.iter().any(|e| matches!(
         e,
-        Event::Update(Update::TurnUsage { tokens: Some((100, 10)), .. })
+        Event::Update(Update::TurnUsage {
+            tokens: Some((100, 10)),
+            ..
+        })
     )));
     assert!(matches!(events.last(), Some(Event::Ended(Err(_), config))
         if config.model.as_deref() == Some("claude-opus-routed")));
@@ -883,7 +886,10 @@ fn the_cli_gets_a_prompt_s_parts_as_content_blocks() {
 fn always_rule_names_what_it_allows_for_each_tool() {
     let (key, always) = always_rule("Bash", &json!({"command": "echo a\nb", "timeout": 1000}));
     assert_eq!(key, Some(json!(["Bash", "echo a\nb"]).to_string()));
-    assert_eq!(always.as_deref(), Some("this exact command in this session"));
+    assert_eq!(
+        always.as_deref(),
+        Some("this exact command in this session")
+    );
 
     let (key, always) = always_rule("Bash", &json!({"timeout": 1000}));
     assert_eq!(key, Some(r#"["Bash",{"timeout":1000}]"#.into()));

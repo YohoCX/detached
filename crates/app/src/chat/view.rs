@@ -1049,7 +1049,9 @@ impl ChatView {
                     this.send(window, cx);
                     this.focus(window, cx);
                 }));
-            ui::disabled(send, empty || terminal).test_support().into_any_element()
+            ui::disabled(send, empty || terminal)
+                .test_support()
+                .into_any_element()
         };
         let more_button = ui::titled(
             ui::icon_button("chat.more", Icon::More.size(px(14.)), cx),
@@ -1270,7 +1272,12 @@ impl ChatView {
             }
         };
         let mut menu = menu.section("Messages between agents");
-        for g in m.saved.groups.iter().filter(|g| Some(&g.name) != mine.as_ref()) {
+        for g in m
+            .saved
+            .groups
+            .iter()
+            .filter(|g| Some(&g.name) != mine.as_ref())
+        {
             let label = format!("Join {} ({})", g.name, g.members.len());
             menu = menu.item_if(on, label, join(Some(g.name.clone())));
         }
@@ -1747,9 +1754,9 @@ impl ChatView {
                     .children(out)
                     .into_any_element()
             }
-            Item::End { stop, ms, config, .. } => {
-                self.end(i, at, super::done(*stop), Some(*ms), config, cx)
-            }
+            Item::End {
+                stop, ms, config, ..
+            } => self.end(i, at, super::done(*stop), Some(*ms), config, cx),
             Item::PastTurn(config) => self.end(i, at, true, None, config, cx),
             Item::Ask {
                 id,
@@ -1923,7 +1930,9 @@ impl ChatView {
         let blocked = tool.input.as_ref().and_then(|i| i["blocked"].as_bool()) == Some(true);
         let state = match (council, assembly, answer) {
             (true, _, Answer::Once) => "started",
-            (true, _, Answer::Always) => "started; agents start a Council without asking from now on",
+            (true, _, Answer::Always) => {
+                "started; agents start a Council without asking from now on"
+            }
             (true, _, Answer::Rejected) | (_, true, Answer::Rejected) => "declined",
             _ => state,
         };
@@ -1957,7 +1966,9 @@ impl ChatView {
             .into_iter()
             .map(|l| div().text_size(text::SMALL).text_color(t.muted).child(l));
         let detail = title_of(tool, asking);
-        let body = (asking && !council && !assembly).then(|| ask_input(tool)).flatten();
+        let body = (asking && !council && !assembly)
+            .then(|| ask_input(tool))
+            .flatten();
         let header_detail = (!tool_title.is_empty()
             && Some(tool_title.as_str()) != body.as_ref().map(|(s, _)| s.as_str()))
         .then(|| {
@@ -2089,8 +2100,10 @@ impl ChatView {
                     .hover(|s| s.bg(t.hover))
                     .child("Other…")
                     .on_click(move |_, window, cx| {
-                        me.update(cx, |this, cx| this.edit_other(&ask_id, q, multi, window, cx))
-                            .ok();
+                        me.update(cx, |this, cx| {
+                            this.edit_other(&ask_id, q, multi, window, cx)
+                        })
+                        .ok();
                     })
             });
             let field = input.filter(|_| open).map(|input| {
@@ -2136,8 +2149,18 @@ impl ChatView {
             let b = div().flex().gap(space::MD);
             match asking {
                 true if work => b
-                    .child(button("chat.work.start", "Start worker", true, Answer::Once))
-                    .child(button("chat.work.decline", "Decline", false, Answer::Rejected)),
+                    .child(button(
+                        "chat.work.start",
+                        "Start worker",
+                        true,
+                        Answer::Once,
+                    ))
+                    .child(button(
+                        "chat.work.decline",
+                        "Decline",
+                        false,
+                        Answer::Rejected,
+                    )),
                 true if assembly => b
                     .child(button("chat.assemble", "Add worktrees", true, Answer::Once))
                     .child(button(
@@ -2363,7 +2386,9 @@ impl ChatView {
             })
         };
         if let Some(answers) = answers {
-            let _ = self.session.update(cx, |s, cx| s.answer_questions(id, answers, cx));
+            let _ = self
+                .session
+                .update(cx, |s, cx| s.answer_questions(id, answers, cx));
             self.focus(window, cx);
         }
     }
@@ -2962,32 +2987,31 @@ fn estimate_lines(input: &Value) -> Vec<String> {
         count(scope.owner_decisions, "owner decision"),
     )];
     if let Some(estimate) = input.get("estimate") {
-        let history = match serde_json::from_value::<Estimate>(estimate.clone()) {
-            Ok(Estimate {
-                duration_ms: Some(ms),
-                samples,
-                limit_share,
-            }) => {
-                let duration = span((ms / 1000) as i64);
-                let mut parts = vec![format!(
-                    "Estimated agent time · {duration} · {samples} comparable runs"
-                )];
-                if limit_share.is_empty() {
-                    parts.push("Limit share unavailable".into());
+        let history =
+            match serde_json::from_value::<Estimate>(estimate.clone()) {
+                Ok(Estimate {
+                    duration_ms: Some(ms),
+                    samples,
+                    limit_share,
+                }) => {
+                    let duration = span((ms / 1000) as i64);
+                    let mut parts = vec![format!(
+                        "Estimated agent time · {duration} · {samples} comparable runs"
+                    )];
+                    if limit_share.is_empty() {
+                        parts.push("Limit share unavailable".into());
+                    }
+                    parts.extend(limit_share.into_iter().map(|(window, percent)| {
+                        format!("About {percent:.2}% of the {window} limit")
+                    }));
+                    parts.join(" · ")
                 }
-                parts.extend(
-                    limit_share
-                        .into_iter()
-                        .map(|(window, percent)| format!("About {percent:.2}% of the {window} limit")),
-                );
-                parts.join(" · ")
-            }
-            Ok(estimate) => format!(
-                "{} of {MIN_ESTIMATE_RUNS} comparable runs for an estimate",
-                estimate.samples
-            ),
-            Err(_) => "Run estimate unavailable".into(),
-        };
+                Ok(estimate) => format!(
+                    "{} of {MIN_ESTIMATE_RUNS} comparable runs for an estimate",
+                    estimate.samples
+                ),
+                Err(_) => "Run estimate unavailable".into(),
+            };
         lines.push(history);
     }
     lines
@@ -3384,7 +3408,9 @@ fn limit(l: &Limit, track: bool, cx: &App) -> impl IntoElement + use<> {
         .child(name.to_string())
         .child(number(format!("{left:.0}%"), low, cx))
         .child("left")
-        .when(track, |d| d.child(meter(left as f32, low, cx).ml(space::XXS)))
+        .when(track, |d| {
+            d.child(meter(left as f32, low, cx).ml(space::XXS))
+        })
 }
 
 /// A meter's number: `fg`, or `warning` when it runs low.

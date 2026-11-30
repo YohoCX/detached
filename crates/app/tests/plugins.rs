@@ -13,16 +13,21 @@ fn fixture(sb: &Sandbox) {
     fs::copy(
         detached_core::testutil::fake_pg(),
         bin.join(format!("pg-dev{}", std::env::consts::EXE_SUFFIX)),
-    ).unwrap();
+    )
+    .unwrap();
     fs::write(
         bin.join("dbs.json"),
         r#"[{"name":"first","owner":"first","size":"1 MB"},{"name":"second","owner":"second"}]"#,
-    ).unwrap();
+    )
+    .unwrap();
     let old = sb.state.env().path.clone();
     let mut env = sb.state.env.write().unwrap();
     env.path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&old)))
-        .unwrap().into_string().unwrap();
-    env.vars.push(("DETACHED_SOCKET".into(), "test-owner-socket".into()));
+        .unwrap()
+        .into_string()
+        .unwrap();
+    env.vars
+        .push(("DETACHED_SOCKET".into(), "test-owner-socket".into()));
     drop(env);
     let plugin = sb.path("local-postgres");
     fs::create_dir(&plugin).unwrap();
@@ -54,7 +59,8 @@ id = "console"
 title = "Console"
 tui = ["pg-dev", "tui"]
 "#,
-    ).unwrap();
+    )
+    .unwrap();
 }
 
 fn open(cx: &mut TestAppContext) -> TestApp {
@@ -67,8 +73,10 @@ fn open(cx: &mut TestAppContext) -> TestApp {
     cx.simulate_path_prompt_response(move |_| Some(vec![plugin]));
     wait_until(&mut app, |_| cx.has_pending_prompt());
     app.simulate_prompt_answer("Allow");
-    wait_until(&mut app, |cx| cx.find("plugins.disable.local-postgres").is_some()
-        && cx.find("plugins.review.local-postgres").is_none());
+    wait_until(&mut app, |cx| {
+        cx.find("plugins.disable.local-postgres").is_some()
+            && cx.find("plugins.review.local-postgres").is_none()
+    });
     app.update(|_, cx| detached_app::settings::close(cx));
     app
 }
@@ -76,7 +84,9 @@ fn open(cx: &mut TestAppContext) -> TestApp {
 #[gpui_kit::test]
 fn a_folder_table_confirms_before_dropping_and_reloads_rows(cx: &mut TestAppContext) {
     let app = &mut open(cx);
-    wait_until(app, |cx| cx.find("rail.plugin.local-postgres.databases").is_some());
+    wait_until(app, |cx| {
+        cx.find("rail.plugin.local-postgres.databases").is_some()
+    });
     app.click("rail.plugin.local-postgres.databases");
     wait_until(app, |cx| cx.find("plugin.row.1").is_some());
     app.click("plugin.row.0");
@@ -87,12 +97,18 @@ fn a_folder_table_confirms_before_dropping_and_reloads_rows(cx: &mut TestAppCont
     let dbs = app.sb.path("bin/dbs.json");
     assert!(fs::read_to_string(&dbs).unwrap().contains("first"));
 
-    wait_until(app, |cx| cx.find("plugin.action.drop").is_some_and(|e| e.disabled().is_none()));
+    wait_until(app, |cx| {
+        cx.find("plugin.action.drop")
+            .is_some_and(|e| e.disabled().is_none())
+    });
     app.click("plugin.action.drop");
     wait_until(app, |_| cx.has_pending_prompt());
     app.simulate_prompt_answer("Drop");
     wait_until(app, |cx| {
-        cx.find("plugin.row.0").and_then(|row| row.label().map(str::to_owned)).as_deref() == Some("second · second")
+        cx.find("plugin.row.0")
+            .and_then(|row| row.label().map(str::to_owned))
+            .as_deref()
+            == Some("second · second")
             && cx.find("plugin.row.1").is_none()
     });
     assert!(!fs::read_to_string(dbs).unwrap().contains("first"));
@@ -101,24 +117,33 @@ fn a_folder_table_confirms_before_dropping_and_reloads_rows(cx: &mut TestAppCont
 #[gpui_kit::test]
 fn a_plugin_tui_takes_keys_and_ends_on_disable(cx: &mut TestAppContext) {
     let app = &mut open(cx);
-    wait_until(app, |cx| cx.find("rail.plugin.local-postgres.console").is_some());
+    wait_until(app, |cx| {
+        cx.find("rail.plugin.local-postgres.console").is_some()
+    });
     app.click("rail.plugin.local-postgres.console");
-    wait_until(app, |cx| terminal_has(cx, "Database console ready") && terminal_has(cx, "Owner socket absent"));
+    wait_until(app, |cx| {
+        terminal_has(cx, "Database console ready") && terminal_has(cx, "Owner socket absent")
+    });
     app.input("hello");
     app.press("enter");
     wait_until(app, |cx| terminal_has(cx, "received hello"));
     app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
-    wait_until(app, |cx| cx.find("plugins.disable.local-postgres").is_some());
+    wait_until(app, |cx| {
+        cx.find("plugins.disable.local-postgres").is_some()
+    });
     app.click("plugins.disable.local-postgres");
     wait_until(app, |cx| cx.find("plugins.enable.local-postgres").is_some());
     app.update(|_, cx| detached_app::settings::close(cx));
-    wait_until(app, |cx| cx.find("plugin.manage").is_some() && cx.find("terminal").is_none());
+    wait_until(app, |cx| {
+        cx.find("plugin.manage").is_some() && cx.find("terminal").is_none()
+    });
 }
 
 fn terminal_has(cx: &mut gpui_kit::VisualTestContext, text: &str) -> bool {
     cx.update(|w, cx| {
         w.render_frame(cx);
-        (0usize..).map_while(|i| w.try_find(("terminal.row", i)))
+        (0usize..)
+            .map_while(|i| w.try_find(("terminal.row", i)))
             .any(|e| e.label().unwrap_or_default().trim() == text)
     })
 }
@@ -136,20 +161,26 @@ fn a_new_worktree_chat_opens_after_its_database_is_provisioned(cx: &mut TestAppC
         plugins::accept(&sb.state, &p).unwrap();
         plugins::set_on(&sb.state, &p, true).unwrap();
     });
-    wait_until(app, |cx| cx.find("rail.plugin.local-postgres.databases").is_some());
+    wait_until(app, |cx| {
+        cx.find("rail.plugin.local-postgres.databases").is_some()
+    });
     if app.find("pane.new").is_none() {
         app.click("sessions.row.main");
     }
     app.click("pane.new");
     let i = (0..32usize)
-        .find(|&i| app.find(("menu.item", i)).is_some_and(|e| {
-            e.label() == Some("New chat in a worktree…")
-        }))
+        .find(|&i| {
+            app.find(("menu.item", i))
+                .is_some_and(|e| e.label() == Some("New chat in a worktree…"))
+        })
         .expect("worktree chat menu item");
     app.click(("menu.item", i));
     app.update(|w, cx| w.within("sessions.new.name").click("input-state", cx));
     app.input("Database checkout");
-    wait_until(app, |cx| cx.find("sessions.create.submit").is_some_and(|e| e.disabled().is_none()));
+    wait_until(app, |cx| {
+        cx.find("sessions.create.submit")
+            .is_some_and(|e| e.disabled().is_none())
+    });
     app.click("sessions.create.submit");
     let ready = |cx: &mut gpui_kit::VisualTestContext| {
         cx.workspace(|w, _| {
@@ -158,5 +189,9 @@ fn a_new_worktree_chat_opens_after_its_database_is_provisioned(cx: &mut TestAppC
         })
     };
     wait_until(app, ready);
-    assert!(fs::read_to_string(app.sb.path("bin/dbs.json")).unwrap().contains("database-checkout"));
+    assert!(
+        fs::read_to_string(app.sb.path("bin/dbs.json"))
+            .unwrap()
+            .contains("database-checkout")
+    );
 }

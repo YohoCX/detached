@@ -166,7 +166,9 @@ impl Layer {
 
     pub fn watch<T: 'static>(mut self, entity: &Entity<T>) -> Self {
         let entity = entity.clone();
-        self.watch = Some(Rc::new(move |cx| cx.observe(&entity, |_, _, cx| cx.notify())));
+        self.watch = Some(Rc::new(move |cx| {
+            cx.observe(&entity, |_, _, cx| cx.notify())
+        }));
         self
     }
 }
@@ -313,9 +315,11 @@ impl Render for Overlay {
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close(window, cx)));
         let backdrop = if scrim {
             backdrop
-                .with_animation(("overlay.scrim", self.generation), Animation::new(duration), |s, f| {
-                    s.opacity(f)
-                })
+                .with_animation(
+                    ("overlay.scrim", self.generation),
+                    Animation::new(duration),
+                    |s, f| s.opacity(f),
+                )
                 .into_any_element()
         } else {
             backdrop.into_any_element()
@@ -361,11 +365,12 @@ impl Render for Overlay {
         let popover_pos = match kind {
             Kind::Popover { width, at } => {
                 let w = width.min(max_w);
-                let x = at.x.min((vp.width - w - space::MD).max(space::MD)).max(space::MD);
-                let y = at
-                    .y
-                    .min((vp.height - space::PAGE * 6.).max(space::MD))
-                    .max(space::MD);
+                let x =
+                    at.x.min((vp.width - w - space::MD).max(space::MD))
+                        .max(space::MD);
+                let y =
+                    at.y.min((vp.height - space::PAGE * 6.).max(space::MD))
+                        .max(space::MD);
                 let h = (vp.height - y - space::XL).max(space::PAGE * 4.);
                 Some((w, x, y, h))
             }
@@ -593,9 +598,8 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (mut cx, host, overlay) = setup(cx);
-        let focused = |cx: &mut VisualTestContext| {
-            cx.update(|w, cx| host.read(cx).trigger.is_focused(w))
-        };
+        let focused =
+            |cx: &mut VisualTestContext| cx.update(|w, cx| host.read(cx).trigger.is_focused(w));
         let open = |cx: &mut VisualTestContext, layer: Layer| {
             cx.update(|w, cx| {
                 overlay.update(cx, |o, cx| o.open(layer, w, cx));
@@ -608,7 +612,10 @@ mod tests {
         open(&mut cx, sheet("a", "Sheet A", "space"));
         cx.update(|w, cx| w.press("escape", cx));
         cx.run_until_parked();
-        assert_eq!(cx.update(|_, cx| overlay.read(cx).active().map(str::to_string)), None);
+        assert_eq!(
+            cx.update(|_, cx| overlay.read(cx).active().map(str::to_string)),
+            None
+        );
         assert!(focused(&mut cx), "Esc restores focus to trigger");
 
         // 2. Click inside does not close; click outside on backdrop closes and restores focus.
@@ -621,28 +628,43 @@ mod tests {
         );
         cx.update(|w, cx| w.click_at("overlay.backdrop", point(px(8.), px(8.)), cx));
         cx.run_until_parked();
-        assert_eq!(cx.update(|_, cx| overlay.read(cx).active().map(str::to_string)), None);
+        assert_eq!(
+            cx.update(|_, cx| overlay.read(cx).active().map(str::to_string)),
+            None
+        );
         assert!(focused(&mut cx), "outside click restores focus to trigger");
 
         // 3. Close (×) button closes and restores focus.
         open(&mut cx, sheet("a", "Sheet A", "space"));
         cx.update(|w, cx| w.click("overlay.close", cx));
         cx.run_until_parked();
-        assert_eq!(cx.update(|_, cx| overlay.read(cx).active().map(str::to_string)), None);
+        assert_eq!(
+            cx.update(|_, cx| overlay.read(cx).active().map(str::to_string)),
+            None
+        );
         assert!(focused(&mut cx), "× button restores focus to trigger");
 
         // 4. Trigger key again closes and restores focus (plain key and modifier chord).
         open(&mut cx, sheet("a", "Sheet A", "space"));
         cx.update(|w, cx| w.press("space", cx));
         cx.run_until_parked();
-        assert_eq!(cx.update(|_, cx| overlay.read(cx).active().map(str::to_string)), None);
+        assert_eq!(
+            cx.update(|_, cx| overlay.read(cx).active().map(str::to_string)),
+            None
+        );
         assert!(focused(&mut cx), "trigger key restores focus to trigger");
 
         open(&mut cx, sheet("ask", "Ask", "secondary-j"));
         cx.update(|w, cx| w.press("secondary-j", cx));
         cx.run_until_parked();
-        assert_eq!(cx.update(|_, cx| overlay.read(cx).active().map(str::to_string)), None);
-        assert!(focused(&mut cx), "chord trigger key restores focus to trigger");
+        assert_eq!(
+            cx.update(|_, cx| overlay.read(cx).active().map(str::to_string)),
+            None
+        );
+        assert!(
+            focused(&mut cx),
+            "chord trigger key restores focus to trigger"
+        );
 
         // Toggle closes when the same layer id is triggered again.
         open(&mut cx, sheet("a", "Sheet A", "space"));
@@ -650,7 +672,10 @@ mod tests {
             overlay.update(cx, |o, cx| o.toggle(sheet("a", "Sheet A", "space"), w, cx));
             w.render_frame(cx);
         });
-        assert_eq!(cx.update(|_, cx| overlay.read(cx).active().map(str::to_string)), None);
+        assert_eq!(
+            cx.update(|_, cx| overlay.read(cx).active().map(str::to_string)),
+            None
+        );
         assert!(focused(&mut cx), "toggle closes and restores focus");
     }
 
@@ -666,10 +691,15 @@ mod tests {
             w.render_frame(cx);
             assert!(w.try_find("body.a").is_some());
             assert!(w.try_find("overlay.back").is_none());
-            assert!(w.try_find("host.toast").is_some(), "toast coexists with sheet");
+            assert!(
+                w.try_find("host.toast").is_some(),
+                "toast coexists with sheet"
+            );
             let scrim = theme(cx).scrim;
             assert!(
-                w.painted_quads().iter().any(|q| q.background == scrim.into()),
+                w.painted_quads()
+                    .iter()
+                    .any(|q| q.background == scrim.into()),
                 "sheet draws a scrim"
             );
         });
@@ -705,7 +735,9 @@ mod tests {
             w.render_frame(cx);
             let scrim = theme(cx).scrim;
             assert!(
-                !w.painted_quads().iter().any(|q| q.background == scrim.into()),
+                !w.painted_quads()
+                    .iter()
+                    .any(|q| q.background == scrim.into()),
                 "peek draws no scrim"
             );
         });

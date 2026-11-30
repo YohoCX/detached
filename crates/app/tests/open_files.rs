@@ -96,7 +96,9 @@ fn loose_markdown_previews_edits_and_reloads_from_disk(cx: &mut TestAppContext) 
             texts(w).iter().any(|t| t.visible() && t.text() == title)
         })
     };
-    wait_until(cx, |cx| cx.find("markdown").is_some() && heading(cx, "Original"));
+    wait_until(cx, |cx| {
+        cx.find("markdown").is_some() && heading(cx, "Original")
+    });
 
     cx.update(|w, cx| w.within("viewer.md").click(0usize, cx));
     wait_until(cx, |cx| editor_text(cx).as_deref() == Some("# Original"));
@@ -337,7 +339,9 @@ fn closing_the_window_asks_and_saves_or_discards(outer: &mut TestAppContext) {
     second.quit();
 
     let mut reopened = boot_app(outer, &sb);
-    wait_until(&mut reopened, |cx| editor_text(cx).as_deref() == Some("orig"));
+    wait_until(&mut reopened, |cx| {
+        editor_text(cx).as_deref() == Some("orig")
+    });
     assert!(!changed(&mut reopened, &file));
 }
 

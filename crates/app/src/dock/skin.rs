@@ -346,9 +346,7 @@ impl TabGroupRenderer for Group {
                         drag_fit.drop.set(None);
                         cx.new(|_| Preview(drag_title.clone()))
                     })
-                    .drag_over::<panes::Drag>(move |d, _, _, _| {
-                        d.border_l_1().border_color(ring)
-                    })
+                    .drag_over::<panes::Drag>(move |d, _, _, _| d.border_l_1().border_color(ring))
                     .on_drop(move |drag: &panes::Drag, w, cx| {
                         panes::drop_tab(drag, node, Some(ix), None, w, cx)
                     })

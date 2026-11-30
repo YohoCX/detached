@@ -211,7 +211,11 @@ pub(crate) fn live_in(paths: &[&str], cx: &App) -> Option<String> {
 }
 
 pub(crate) fn cwd(id: u64, cx: &App) -> Option<PathBuf> {
-    cx.try_global::<Global_>()?.0.read(cx).docked.iter()
+    cx.try_global::<Global_>()?
+        .0
+        .read(cx)
+        .docked
+        .iter()
         .find(|s| s.entity_id().as_u64() == id)
         .map(|s| s.read(cx).cwd.clone())
 }
@@ -341,7 +345,10 @@ fn intercept(cx: &mut App) {
             return;
         };
         let t = g.0.read(cx);
-        let focused = t.docked.iter().cloned()
+        let focused = t
+            .docked
+            .iter()
+            .cloned()
             .chain(t.plugins.iter().filter_map(WeakEntity::upgrade))
             .find(|s| s.read(cx).focus.is_focused(window));
         let Some(session) = focused else {

@@ -161,7 +161,11 @@ fn the_appimage_cli_link_runs_the_bundled_cli() {
         .env_remove(SOCKET_VAR)
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(
         String::from_utf8(out.stdout).unwrap().trim(),
         format!("detached-cli {}", env!("CARGO_PKG_VERSION"))

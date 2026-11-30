@@ -564,10 +564,12 @@ impl Shell {
                 let visible = match this.view {
                     ShellView::Overview | ShellView::Review => dock::ChatVisibility::Hidden,
                     ShellView::Session => dock::ChatVisibility::Dock,
-                    ShellView::ChatOnly => this.chat_only.as_ref().map_or(
-                        dock::ChatVisibility::Hidden,
-                        |(key, _)| dock::ChatVisibility::Single(key.clone()),
-                    ),
+                    ShellView::ChatOnly => this
+                        .chat_only
+                        .as_ref()
+                        .map_or(dock::ChatVisibility::Hidden, |(key, _)| {
+                            dock::ChatVisibility::Single(key.clone())
+                        }),
                 };
                 dock::set_chat_visibility(visible, cx);
             }),
@@ -676,7 +678,8 @@ impl Shell {
             );
         }
         let plugins = self.plugins.1.read(cx).value.as_deref().unwrap_or_default();
-        let keys: Vec<_> = plugins.iter()
+        let keys: Vec<_> = plugins
+            .iter()
             .filter(|p| p.state == detached_core::plugins::State::On && !p.shadowed)
             .map(|p| (p.manifest.id.clone(), p.hash.clone()))
             .collect();

@@ -43,11 +43,14 @@ fn main() {
         }
         Some("tui") => {
             println!("Database console ready");
-            println!("Owner socket {}", if std::env::var_os("DETACHED_SOCKET").is_some() {
-                "present"
-            } else {
-                "absent"
-            });
+            println!(
+                "Owner socket {}",
+                if std::env::var_os("DETACHED_SOCKET").is_some() {
+                    "present"
+                } else {
+                    "absent"
+                }
+            );
             for line in std::io::stdin().lines().map_while(Result::ok) {
                 println!("received {line}");
             }

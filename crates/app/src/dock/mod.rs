@@ -940,8 +940,10 @@ fn visit(tab: &mut DocTab, cx: &mut Context<DocTab>) {
 }
 
 fn recent(tab: &DocTab) -> Option<u64> {
-    (tab.visited > 0 && !tab.archived() && matches!(tab.doc, Doc::Chat { .. } | Doc::Terminal { .. }))
-        .then_some(tab.visited)
+    (tab.visited > 0
+        && !tab.archived()
+        && matches!(tab.doc, Doc::Chat { .. } | Doc::Terminal { .. }))
+    .then_some(tab.visited)
 }
 
 pub(crate) fn recent_tabs(cx: &App) -> Vec<RecentTab> {

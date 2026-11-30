@@ -178,7 +178,11 @@ pub fn layout(
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(title.to_string()),
                 )
-                .child(div().mt(space::XXS).child(prose(&about, theme(cx).muted, cx))),
+                .child(
+                    div()
+                        .mt(space::XXS)
+                        .child(prose(&about, theme(cx).muted, cx)),
+                ),
         )
         .children(action);
     div()

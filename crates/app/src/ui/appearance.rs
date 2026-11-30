@@ -182,11 +182,17 @@ impl Render for Appearance {
             cx,
         )
         .child(
-            toggle("settings.waitingAlerts", alerts, "Background Needs you alerts", window, cx)
-                .on_click(move |_, w, cx| {
-                    waiting_hud::set_enabled(!alerts, cx);
-                    w.refresh();
-                }),
+            toggle(
+                "settings.waitingAlerts",
+                alerts,
+                "Background Needs you alerts",
+                window,
+                cx,
+            )
+            .on_click(move |_, w, cx| {
+                waiting_hud::set_enabled(!alerts, cx);
+                w.refresh();
+            }),
         );
         let rows = [mode, folder, needs_you]
             .into_iter()

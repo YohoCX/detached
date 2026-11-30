@@ -223,7 +223,10 @@ pub fn bindings(overrides: &BTreeMap<String, String>, mac: bool) -> Vec<(&'stati
     let mut out: Vec<(&'static str, Option<Chord>)> =
         defaults(mac).map(|(id, s)| (id, parse(s, mac))).collect();
     for (id, s) in overrides {
-        let Some(id) = actions::find(id).map(|a| a.id).or_else(|| actions::plugin_id(id)) else {
+        let Some(id) = actions::find(id)
+            .map(|a| a.id)
+            .or_else(|| actions::plugin_id(id))
+        else {
             continue;
         };
         let c = parse(s, mac);
@@ -335,7 +338,9 @@ pub fn bind(overrides: &BTreeMap<String, String>, cx: &mut App) {
             );
         }
     }
-    let switcher = KeyBindingContextPredicate::parse(SWITCHER).ok().map(Rc::new);
+    let switcher = KeyBindingContextPredicate::parse(SWITCHER)
+        .ok()
+        .map(Rc::new);
     for i in 0..6 {
         keys.extend(
             KeyBinding::load(
@@ -391,30 +396,34 @@ impl Render for Page {
         .child(path("settings.keymapFile", file.display().to_string(), cx));
         let all = actions::all(cx);
         let groups = [Search, Navigate, Vcs, Diff, View, Plugins].map(|g| {
-            let rows = all.iter().map(|(a, _)| a).filter(|a| a.group == g).map(|a| {
-                let chord = chord_for(a.id, cx);
-                item(a.title, None, cx)
-                    .min_h(px(34.))
-                    .py(space::XS)
-                    .id(SharedString::from(format!("keymap.{}", a.id)))
-                    .test_support()
-                    .aria_label(a.title)
-                    .aria_description(SharedString::from(chord.clone()))
-                    .child(
-                        div()
-                            .text_color(t.muted)
-                            .font_family(mono(cx))
-                            .text_size(text::SMALL)
-                            .child(a.id),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .w(px(90.))
-                            .when(!chord.is_empty(), |d| d.child(ui::kbd(chord, cx))),
-                    )
-            });
+            let rows = all
+                .iter()
+                .map(|(a, _)| a)
+                .filter(|a| a.group == g)
+                .map(|a| {
+                    let chord = chord_for(a.id, cx);
+                    item(a.title, None, cx)
+                        .min_h(px(34.))
+                        .py(space::XS)
+                        .id(SharedString::from(format!("keymap.{}", a.id)))
+                        .test_support()
+                        .aria_label(a.title)
+                        .aria_description(SharedString::from(chord.clone()))
+                        .child(
+                            div()
+                                .text_color(t.muted)
+                                .font_family(mono(cx))
+                                .text_size(text::SMALL)
+                                .child(a.id),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .w(px(90.))
+                                .when(!chord.is_empty(), |d| d.child(ui::kbd(chord, cx))),
+                        )
+                });
             let title = match g {
                 Vcs => "Version control".to_string(),
                 g => format!("{g:?}"),

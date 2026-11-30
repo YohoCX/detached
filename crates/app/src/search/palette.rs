@@ -44,7 +44,10 @@ enum Item {
     Recent(RecentTab),
     Chat(String, String, u32),
     Waiting(String, Entry),
-    NewSession { title: String, name: String },
+    NewSession {
+        title: String,
+        name: String,
+    },
     Checkout {
         name: String,
         path: String,
@@ -522,17 +525,18 @@ impl Palette {
                         .map(|(id, title)| Item::Tab(title, id)),
                 );
                 if let Some(ws) = w.id() {
-                    for set in w.sessions().iter().filter(|s| {
-                        s.visible() && s.tab_only() && s.id != w.session_id()
-                    }) {
+                    for set in w
+                        .sessions()
+                        .iter()
+                        .filter(|s| s.visible() && s.tab_only() && s.id != w.session_id())
+                    {
                         for (repo, n) in crate::dock::session_chats(ws, &set.id, cx) {
                             if query.is_empty()
-                                && (has_ask(&repo, n)
-                                    || recent.iter().any(|tab| {
-                                        tab.session == set.id
-                                            && matches!(&tab.doc, Doc::Chat { repo: path, n: handle }
+                                && (has_ask(&repo, n) || recent.iter().any(|tab| {
+                                    tab.session == set.id
+                                        && matches!(&tab.doc, Doc::Chat { repo: path, n: handle }
                                                 if path == &repo && *handle == n)
-                                    }))
+                                }))
                             {
                                 continue;
                             }
@@ -706,10 +710,14 @@ impl Palette {
         let jump = (i < 6
             && matches!(row.item, Item::Waiting(..) | Item::Recent(_))
             && self.input.read(cx).value().trim().is_empty())
-            .then(|| {
-                let prefix = if cx.platform_info().is_mac() { "⌘" } else { "Ctrl+" };
-                ui::kbd(format!("{prefix}{}", i + 1), cx).text_color(t.muted)
-            });
+        .then(|| {
+            let prefix = if cx.platform_info().is_mac() {
+                "⌘"
+            } else {
+                "Ctrl+"
+            };
+            ui::kbd(format!("{prefix}{}", i + 1), cx).text_color(t.muted)
+        });
         let item = row.item.clone();
         let base = div()
             .id(("palette.row", i))

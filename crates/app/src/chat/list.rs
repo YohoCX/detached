@@ -252,7 +252,9 @@ fn new_chat_menu(cx: &App) -> DrawnMenu {
         && super::worktree_repo(path, cx).is_some()
     {
         let path = path.to_owned();
-        menu.item("In a new worktree…", move |w, cx| super::new_worktree_chat(path.clone(), w, cx))
+        menu.item("In a new worktree…", move |w, cx| {
+            super::new_worktree_chat(path.clone(), w, cx)
+        })
     } else {
         menu
     }
@@ -366,9 +368,11 @@ impl ChatList {
         let key = (cwd.to_string(), p.id);
         let room = detached_core::sessions::chat_owner(kernel::core(cx), cwd)
             .and_then(|(ws, id)| detached_core::sessions::chat_root(kernel::core(cx), ws, id));
-        if let Some((_, p)) = self.past.iter().find(|(k, _)| {
-            *k == key || k.1 == p.id && room.as_deref() == Some(Path::new(&k.0))
-        }) {
+        if let Some((_, p)) = self
+            .past
+            .iter()
+            .find(|(k, _)| *k == key || k.1 == p.id && room.as_deref() == Some(Path::new(&k.0)))
+        {
             p.resource().update(cx, |r, cx| r.edit(f, cx));
         }
     }
@@ -993,7 +997,11 @@ impl ChatList {
         let provider = conversation.as_ref().map(|(.., p)| *p);
         let cleanup = conversation.as_ref().and_then(|(cwd, ..)| {
             let w = Workspace::get(cx);
-            w.sessions().iter().find(|s| s.id == w.session_id())?.members.iter()
+            w.sessions()
+                .iter()
+                .find(|s| s.id == w.session_id())?
+                .members
+                .iter()
                 .find(|m| &m.path == cwd && m.has_provider() && m.state.usable())
                 .map(|m| m.repo.clone())
         });
@@ -1029,12 +1037,13 @@ impl ChatList {
                     .on_click(cx.listener(move |l, _, window, cx| l.delete(&key, window, cx))),
             );
         let buttons = buttons.children(cleanup.map(|repo| {
-            small(ui::button(("chats.cleanup", ix), "Worktree cleanup…", cx))
-                .on_click(cx.listener(move |l, _, _, cx| {
+            small(ui::button(("chats.cleanup", ix), "Worktree cleanup…", cx)).on_click(cx.listener(
+                move |l, _, _, cx| {
                     l.deleting = None;
                     crate::sessions::provision::remove_member(repo.clone(), cx);
                     cx.notify();
-                }))
+                },
+            ))
         }));
         let row = div()
             .id((row, ix))

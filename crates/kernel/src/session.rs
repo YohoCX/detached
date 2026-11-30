@@ -368,13 +368,9 @@ fn host_tools(
                         _ = said.send(Err("The session is gone.".into()));
                         return;
                     };
-                    if who.subject.is_some()
-                        || !who.repos(cx).iter().any(|r| r.path == check.repo)
+                    if who.subject.is_some() || !who.repos(cx).iter().any(|r| r.path == check.repo)
                     {
-                        _ = said.send(Err(format!(
-                            "This session has no checkout {}.",
-                            check.repo
-                        )));
+                        _ = said.send(Err(format!("This session has no checkout {}.", check.repo)));
                         return;
                     }
                     let s = session.read(cx);
@@ -527,9 +523,7 @@ fn deliver(cx: &mut App, me: &WeakEntity<Session>, id: Option<String>, e: Event)
         };
     }
     me.update(cx, |s, cx| s.on(e, cx)).ok();
-    if open == Some(true)
-        && me.upgrade().is_some_and(|s| s.read(cx).spec.session_chat)
-    {
+    if open == Some(true) && me.upgrade().is_some_and(|s| s.read(cx).spec.session_chat) {
         resource::input(cx, resource::Input::On(resource::On::ChatHistory));
     }
     if open == Some(false) {
@@ -621,7 +615,8 @@ impl Session {
         owner: (String, String),
         cx: &mut App,
     ) -> Entity<Session> {
-        let workset = (spec.kind == backend::Kind::Chat && owner.1 != detached_core::sessions::MAIN)
+        let workset = (spec.kind == backend::Kind::Chat
+            && owner.1 != detached_core::sessions::MAIN)
             .then_some(owner);
         spec.session_chat = workset.as_ref().is_some_and(|(ws, id)| {
             sessions::chat_owner(crate::core(cx), &spec.repo) == Some((ws.as_str(), id.as_str()))
@@ -720,7 +715,9 @@ impl Session {
                 who = Identity::fix();
             } else if workset.is_some() {
                 who.can = if spec.session_chat {
-                    &["proc", "gate", "send", "watch", "council", "assemble", "work"]
+                    &[
+                        "proc", "gate", "send", "watch", "council", "assemble", "work",
+                    ]
                 } else {
                     &["proc", "gate", "send", "watch", "council", "assemble"]
                 };
@@ -922,7 +919,9 @@ impl Session {
                 let Ok(found) = this.update(cx, |s, cx| {
                     let (core, spec) = (crate::core(cx).clone(), s.spec.clone());
                     let (accept, room) = (s.accept(), s.room());
-                    blocking::run(cx, move || access(&core, &spec, accept.as_deref(), room.as_ref()))
+                    blocking::run(cx, move || {
+                        access(&core, &spec, accept.as_deref(), room.as_ref())
+                    })
                 }) else {
                     return;
                 };
@@ -1396,11 +1395,18 @@ impl Session {
         if !self.replies.contains_key(id) {
             return Err(Error::Other("The ask is no longer waiting.".into()));
         }
-        let Some(Item::Ask { answer: a, questions, .. }) = ask_mut(&mut self.items, id) else {
+        let Some(Item::Ask {
+            answer: a,
+            questions,
+            ..
+        }) = ask_mut(&mut self.items, id)
+        else {
             return Err(Error::Other("The ask is no longer waiting.".into()));
         };
         if !questions.is_empty() && matches!(answer, Answer::Once | Answer::Always) {
-            return Err(Error::Other("This ask takes answers to its questions.".into()));
+            return Err(Error::Other(
+                "This ask takes answers to its questions.".into(),
+            ));
         }
         let Some((reply, key)) = self.replies.remove(id) else {
             return Err(Error::Other("The ask is no longer waiting.".into()));
@@ -1475,7 +1481,10 @@ impl Session {
         if !self.replies.contains_key(id) {
             return Err(Error::Other("The ask is no longer waiting.".into()));
         }
-        let Some(Item::Ask { answer, questions, .. }) = ask_mut(&mut self.items, id) else {
+        let Some(Item::Ask {
+            answer, questions, ..
+        }) = ask_mut(&mut self.items, id)
+        else {
             return Err(Error::Other("The ask is no longer waiting.".into()));
         };
         if questions.is_empty() {
@@ -2167,7 +2176,11 @@ fn access(
 ) -> Result<Access> {
     let mut access = Access::default();
     let env = core.env();
-    if let Some(Room { owner: (ws, id), worker: true }) = room {
+    if let Some(Room {
+        owner: (ws, id),
+        worker: true,
+    }) = room
+    {
         sessions::worker_checkout(core, ws, id, &spec.repo)?;
     }
     if let Some(accept) = accept {
@@ -2181,7 +2194,11 @@ fn access(
         access.trusted = trust::trusted(&core.config_dir, accept, &project);
         access.trees.push((spec.repo.clone(), project.fingerprint));
     }
-    if let Some(Room { owner: (ws, id), worker: false }) = room {
+    if let Some(Room {
+        owner: (ws, id),
+        worker: false,
+    }) = room
+    {
         let repos = sessions::chat_repos(core, ws, id)?;
         for repo in &repos {
             if let Ok(project) = trust::project(&env, Path::new(&repo.path)) {
@@ -2259,7 +2276,10 @@ fn apply_index(core: &AppState, provider: &Provider, all: &mut Vec<backend::Past
         if let Some(e) = index.get(&p.id) {
             p.owned = e.owner.as_deref() == Some(provider.id);
             if p.owned
-                && let Some(cwd) = e.cwd.as_ref().filter(|p| sessions::chat_owner(core, p).is_some())
+                && let Some(cwd) = e
+                    .cwd
+                    .as_ref()
+                    .filter(|p| sessions::chat_owner(core, p).is_some())
             {
                 p.cwd = Some(cwd.clone());
             }
@@ -2314,19 +2334,24 @@ pub fn past_in_workset(
     cx: &mut App,
 ) -> Entity<Resource<Vec<backend::Past>>> {
     let (workspace, session) = (workspace.to_string(), session.to_string());
-    resource::get(cx, format!("past:{}:{workspace}:{session}", provider.id), || {
-        Resource::new(history_policy(), move |cx| {
-            let core = crate::core(cx).clone();
-            let (workspace, session) = (workspace.clone(), session.clone());
-            move || {
-                let folders = chat_folders(&core, &workspace, Some(&session));
-                let mut history = backend_for(&core, provider).archive_past(&core, provider, &folders);
-                apply_index(&core, provider, &mut history.chats);
-                Ok(history.chats)
-            }
-        })
-        .on(resource::On::ChatHistory)
-    })
+    resource::get(
+        cx,
+        format!("past:{}:{workspace}:{session}", provider.id),
+        || {
+            Resource::new(history_policy(), move |cx| {
+                let core = crate::core(cx).clone();
+                let (workspace, session) = (workspace.clone(), session.clone());
+                move || {
+                    let folders = chat_folders(&core, &workspace, Some(&session));
+                    let mut history =
+                        backend_for(&core, provider).archive_past(&core, provider, &folders);
+                    apply_index(&core, provider, &mut history.chats);
+                    Ok(history.chats)
+                }
+            })
+            .on(resource::On::ChatHistory)
+        },
+    )
 }
 
 pub fn archive_past(
@@ -2335,23 +2360,27 @@ pub fn archive_past(
     folders: Vec<String>,
     cx: &mut App,
 ) -> Entity<Resource<backend::History>> {
-    resource::get(cx, format!("archive:{}:{workspace}:{folders:?}", provider.id), || {
-        Resource::new(history_policy(), move |cx| {
-            let core = crate::core(cx).clone();
-            let (workspace, mut folders) = (workspace.clone(), folders.clone());
-            move || {
-                folders.extend(chat_folders(&core, &workspace, None));
-                folders.sort();
-                folders.dedup();
-                let mut history =
-                    backend_for(&core, provider).archive_past(&core, provider, &folders);
-                apply_index(&core, provider, &mut history.chats);
-                history.chats.retain(|p| !p.owned || p.archived());
-                Ok(history)
-            }
-        })
-        .on(resource::On::ChatHistory)
-    })
+    resource::get(
+        cx,
+        format!("archive:{}:{workspace}:{folders:?}", provider.id),
+        || {
+            Resource::new(history_policy(), move |cx| {
+                let core = crate::core(cx).clone();
+                let (workspace, mut folders) = (workspace.clone(), folders.clone());
+                move || {
+                    folders.extend(chat_folders(&core, &workspace, None));
+                    folders.sort();
+                    folders.dedup();
+                    let mut history =
+                        backend_for(&core, provider).archive_past(&core, provider, &folders);
+                    apply_index(&core, provider, &mut history.chats);
+                    history.chats.retain(|p| !p.owned || p.archived());
+                    Ok(history)
+                }
+            })
+            .on(resource::On::ChatHistory)
+        },
+    )
 }
 
 pub fn transcript<T: Send + 'static>(

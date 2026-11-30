@@ -821,7 +821,10 @@ impl Sheet {
                 if !s.stop
                     && matches!(action, Change::Provision(_))
                     && let Some(repo) = &s.chat_repo
-                    && let Some(member) = set.members.iter().find(|m| &m.repo == repo && m.stage == Stage::Ready)
+                    && let Some(member) = set
+                        .members
+                        .iter()
+                        .find(|m| &m.repo == repo && m.stage == Stage::Ready)
                     && Workspace::get(cx).id() == Some(ws.as_str())
                 {
                     let path = member.path.clone();

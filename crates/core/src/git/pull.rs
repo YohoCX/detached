@@ -226,7 +226,9 @@ mod tests {
     fn auto_fetch_settings_default_to_300_and_keep_other_git_settings() {
         let sb = Sandbox::new();
         assert_eq!(auto_fetch_seconds(&sb.state.get_settings()), 300);
-        sb.state.set_block(BLOCK, serde_json::json!({"future": true})).unwrap();
+        sb.state
+            .set_block(BLOCK, serde_json::json!({"future": true}))
+            .unwrap();
         set_auto_fetch_seconds(&sb.state, 0).unwrap();
         let settings = Settings::load(&sb.state.config_dir);
         assert_eq!(auto_fetch_seconds(&settings), 0);
@@ -239,7 +241,10 @@ mod tests {
         let work = sb.clone_pair("work");
         let other = sb.clone_pair("other");
         let linked = sb.path("linked");
-        sb.git(&work, &["worktree", "add", "-b", "topic", linked.to_str().unwrap()]);
+        sb.git(
+            &work,
+            &["worktree", "add", "-b", "topic", linked.to_str().unwrap()],
+        );
         let head = sb.git(&work, &["rev-parse", "HEAD"]);
         let next = sb.commit(&other, "f", "new", "remote");
         sb.git(&other, &["push", "-q"]);
@@ -255,7 +260,10 @@ mod tests {
         assert!(fetch());
         assert_eq!(sb.git(&work, &["rev-parse", "origin/main"]), next);
         assert_eq!(sb.git(&work, &["rev-parse", "HEAD"]), head);
-        assert_eq!(std::fs::read_to_string(fetch_head).unwrap(), "previous fetch\n");
+        assert_eq!(
+            std::fs::read_to_string(fetch_head).unwrap(),
+            "previous fetch\n"
+        );
     }
 
     #[test]

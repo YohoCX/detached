@@ -290,10 +290,7 @@ impl DocKind for ViewerDocs {
                 Some(Shown::File(file)) => Some(file.clone()),
                 _ => None,
             });
-        file.map_or_else(
-            || Task::ready(()),
-            |f| f.update(cx, |f, cx| f.discard(cx)),
-        )
+        file.map_or_else(|| Task::ready(()), |f| f.update(cx, |f, cx| f.discard(cx)))
     }
 
     fn save(&self, view: &AnyView, _: &mut Window, cx: &mut App) -> Task<bool> {

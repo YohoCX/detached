@@ -6,8 +6,8 @@ use gpui_kit::base::{SelectableText, TestSupportExt};
 use gpui_kit::component::input::{Enter, InputEvent, InputState};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, div, prelude::FluentBuilder,
+    IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
 };
 use kernel::activity::Activity;
 use kernel::session::Answer;
@@ -120,7 +120,9 @@ impl AskSheet {
             .children(questions.iter().enumerate().map(|(i, q)| {
                 let picked = self.picked.get(id).and_then(|answers| answers.get(&i));
                 let multi = q.multi;
-                let input = picked.and_then(|r| r.other.as_ref()).map(|(input, _)| input);
+                let input = picked
+                    .and_then(|r| r.other.as_ref())
+                    .map(|(input, _)| input);
                 let question_id = id.to_owned();
                 div()
                     .flex()
@@ -130,33 +132,41 @@ impl AskSheet {
                     .children(q.options.iter().enumerate().map(|(o, option)| {
                         let on = picked.map_or(!multi && o == 0, |r| r.options.contains(&o));
                         let id = question_id.clone();
-                        ui::row(SharedString::from(format!("ask.sheet.option.{i}.{o}")), on, cx)
-                            .test_support()
-                            .aria_label(option.label.clone())
-                            .aria_selected(on)
-                            .flex_col()
-                            .items_start()
-                            .child(option.label.clone())
-                            .when(!option.description.is_empty(), |row| {
-                                row.child(
-                                    div()
-                                        .text_size(text::SMALL)
-                                        .text_color(t.muted)
-                                        .child(option.description.clone()),
-                                )
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let picked = this.picked.entry(id.clone()).or_default()
-                                    .entry(i).or_default();
-                                if !multi {
-                                    picked.options.clear();
-                                    picked.other = None;
-                                }
-                                if !picked.options.remove(&o) {
-                                    picked.options.insert(o);
-                                }
-                                cx.notify();
-                            }))
+                        ui::row(
+                            SharedString::from(format!("ask.sheet.option.{i}.{o}")),
+                            on,
+                            cx,
+                        )
+                        .test_support()
+                        .aria_label(option.label.clone())
+                        .aria_selected(on)
+                        .flex_col()
+                        .items_start()
+                        .child(option.label.clone())
+                        .when(!option.description.is_empty(), |row| {
+                            row.child(
+                                div()
+                                    .text_size(text::SMALL)
+                                    .text_color(t.muted)
+                                    .child(option.description.clone()),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let picked = this
+                                .picked
+                                .entry(id.clone())
+                                .or_default()
+                                .entry(i)
+                                .or_default();
+                            if !multi {
+                                picked.options.clear();
+                                picked.other = None;
+                            }
+                            if !picked.options.remove(&o) {
+                                picked.options.insert(o);
+                            }
+                            cx.notify();
+                        }))
                     }))
                     .when(!self.native && input.is_none(), |row| {
                         let id = question_id.clone();
@@ -164,16 +174,20 @@ impl AskSheet {
                             ui::quiet_button(("ask.sheet.other", i), "Other…", cx)
                                 .test_support()
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    let picked = this.picked.entry(id.clone()).or_default()
-                                        .entry(i).or_default();
+                                    let picked = this
+                                        .picked
+                                        .entry(id.clone())
+                                        .or_default()
+                                        .entry(i)
+                                        .or_default();
                                     if !multi {
                                         picked.options.clear();
                                     }
                                     let input = cx.new(|cx| {
                                         InputState::new(window, cx).placeholder("Type your answer…")
                                     });
-                                    let sub =
-                                        cx.subscribe(&input, |_, _, _: &InputEvent, cx| cx.notify());
+                                    let sub = cx
+                                        .subscribe(&input, |_, _, _: &InputEvent, cx| cx.notify());
                                     input.update(cx, |input, cx| input.focus(window, cx));
                                     picked.other = Some((input, sub));
                                     cx.notify();
@@ -320,11 +334,15 @@ impl AskSheet {
         if m.control
             || m.alt
             || m.platform
-            || self.picked.values().flat_map(|answers| answers.values()).any(|r| {
-                r.other.as_ref().is_some_and(|(input, _)| {
-                    input.read(cx).focus_handle(cx).is_focused(window)
+            || self
+                .picked
+                .values()
+                .flat_map(|answers| answers.values())
+                .any(|r| {
+                    r.other.as_ref().is_some_and(|(input, _)| {
+                        input.read(cx).focus_handle(cx).is_focused(window)
+                    })
                 })
-            })
         {
             return false;
         }
@@ -621,13 +639,15 @@ impl Render for AskSheet {
                 } else {
                     "Open"
                 };
-                d.child(ui::quiet_button("ask.sheet.open", label, cx)
-                    .test_support()
-                    .h(segment::HEIGHT)
-                    .on_click(move |_, w, cx| {
-                        shell::close_overlay(w, cx);
-                        waiting::open(&open, cx);
-                    }))
+                d.child(
+                    ui::quiet_button("ask.sheet.open", label, cx)
+                        .test_support()
+                        .h(segment::HEIGHT)
+                        .on_click(move |_, w, cx| {
+                            shell::close_overlay(w, cx);
+                            waiting::open(&open, cx);
+                        }),
+                )
             })
             .child(
                 ui::quiet_button("ask.sheet.deny", secondary, cx)

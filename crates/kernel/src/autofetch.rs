@@ -136,7 +136,11 @@ fn finish(repo: &str, result: detached_core::error::Result<bool>, cx: &mut App) 
     });
     let w = Workspace::get(cx);
     let family = w.repos().iter().find(|r| r.path == repo);
-    let key = w.path_key(family.and_then(|r| r.worktree_of.as_deref()).unwrap_or(repo));
+    let key = w.path_key(
+        family
+            .and_then(|r| r.worktree_of.as_deref())
+            .unwrap_or(repo),
+    );
     let paths: Vec<_> = w
         .listed_repos()
         .filter(|r| w.path_key(r.worktree_of.as_deref().unwrap_or(&r.path)) == key)
@@ -173,14 +177,18 @@ mod tests {
         let path = work.display().to_string();
         sb.state.add_folder(None, path.clone()).unwrap();
         let id = sb.state.save_workspace("Other".into(), None).unwrap();
-        sb.state.add_folder(Some(id), other.display().to_string()).unwrap();
+        sb.state
+            .add_folder(Some(id), other.display().to_string())
+            .unwrap();
         sb.commit(&editor, "f", "remote", "remote");
         sb.git(&editor, &["push", "-q"]);
 
         let Sandbox { dir: _dir, state } = sb;
         let state = Arc::new(state);
         cx.update(|cx| crate::init(state.clone(), cx));
-        wait_until(cx, |cx| !crate::invalidate::rescanning(cx) && crate::settings::loaded(cx));
+        wait_until(cx, |cx| {
+            !crate::invalidate::rescanning(cx) && crate::settings::loaded(cx)
+        });
         let behind = |cx: &App| Repo::get(cx, &path)?.status().map(|s| s.behind);
         assert_eq!(cx.read(behind), Some(0));
         cx.update(|cx| set_manual_batch(true, cx));
@@ -193,7 +201,9 @@ mod tests {
         advance(cx, 1);
         wait_until(cx, |cx| behind(cx) == Some(1));
         assert_eq!(
-            api::repo_status(&state, other.to_str().unwrap()).unwrap().behind,
+            api::repo_status(&state, other.to_str().unwrap())
+                .unwrap()
+                .behind,
             0
         );
         cx.read(|cx| {
@@ -210,11 +220,16 @@ mod tests {
         sb.state.add_folder(None, path.clone()).unwrap();
         set_auto_fetch_seconds(&sb.state, 0).unwrap();
         let missing = sb.path("missing.git");
-        sb.git(&work, &["remote", "set-url", "origin", missing.to_str().unwrap()]);
+        sb.git(
+            &work,
+            &["remote", "set-url", "origin", missing.to_str().unwrap()],
+        );
         let Sandbox { dir, state } = sb;
         let state = Arc::new(state);
         cx.update(|cx| crate::init(state.clone(), cx));
-        wait_until(cx, |cx| !crate::invalidate::rescanning(cx) && crate::settings::loaded(cx));
+        wait_until(cx, |cx| {
+            !crate::invalidate::rescanning(cx) && crate::settings::loaded(cx)
+        });
         let failed = |cx: &App| Repo::get(cx, &path).unwrap().auto_fetch_error.is_some();
         advance(cx, 600);
         assert!(!cx.read(failed));
@@ -227,7 +242,10 @@ mod tests {
         let remote = dir.path().join("origin.git");
         let args = ["remote", "set-url", "origin", remote.to_str().unwrap()];
         detached_core::git::runner::out(
-            &core.env(), &work, &args, detached_core::git::runner::Kind::Write,
+            &core.env(),
+            &work,
+            &args,
+            detached_core::git::runner::Kind::Write,
         )
         .unwrap();
         advance(cx, 2);

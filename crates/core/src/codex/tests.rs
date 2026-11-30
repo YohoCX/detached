@@ -328,7 +328,9 @@ fn a_session_chat_passes_writable_roots_when_starting_resuming_and_prompting() {
     let (sb, home, mut spec) = setup();
     spec.session_chat = true;
     spec.mode = Mode::Edits.as_str().into();
-    spec.extra_dirs = ["api", "web"].map(|p| sb.path(p).display().to_string()).into();
+    spec.extra_dirs = ["api", "web"]
+        .map(|p| sb.path(p).display().to_string())
+        .into();
     let (session, rx, opened) = open(&sb, &spec, None);
     session.prompt(&"say first".into()).unwrap();
     assert_eq!(turn(&rx).0, "first");
@@ -366,7 +368,10 @@ fn a_session_chat_passes_writable_roots_when_starting_resuming_and_prompting() {
         .collect();
     assert_eq!(
         roots,
-        [&json!([sb.path("api"), sb.path("web")]), &json!(spec.extra_dirs)]
+        [
+            &json!([sb.path("api"), sb.path("web")]),
+            &json!(spec.extra_dirs)
+        ]
     );
 }
 

@@ -336,15 +336,25 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
         if !c.snap.gate_logs {
             return Err("This session cannot read check logs.".into());
         }
-        let core = c.snap.core.as_deref().ok_or("The repo's store is unavailable")?;
+        let core = c
+            .snap
+            .core
+            .as_deref()
+            .ok_or("The repo's store is unavailable")?;
         let id = text(a, "id").unwrap_or_default();
         let offset = u64::try_from(int(a, "offset").unwrap_or_default())
             .map_err(|_| "The log offset must be nonnegative.")?;
         let page = gate::log(core, c.path(n), id, offset).map_err(|e| e.to_string())?;
-        Ok(Out::Row(json!({"text": page.text, "nextOffset": page.next_offset})))
+        Ok(Out::Row(
+            json!({"text": page.text, "nextOffset": page.next_offset}),
+        ))
     }),
-    ("GateLog", "text", |_, n, _| Ok(Out::Value(n.row()["text"].clone()))),
-    ("GateLog", "nextOffset", |_, n, _| Ok(Out::Value(n.row()["nextOffset"].clone()))),
+    ("GateLog", "text", |_, n, _| {
+        Ok(Out::Value(n.row()["text"].clone()))
+    }),
+    ("GateLog", "nextOffset", |_, n, _| {
+        Ok(Out::Value(n.row()["nextOffset"].clone()))
+    }),
     ("Status", "changed", |_, n, _| val(n.status().changes.len())),
     ("Status", "staged", |_, n, _| {
         val(n
@@ -585,9 +595,10 @@ impl<'a> Ctx<'a> {
             }
         };
         if !docs.index
-            && !docs.all.iter().any(|d| {
-                d.error.is_none() && matches!(d.kind, DocKind::Plan | DocKind::Decision)
-            })
+            && !docs
+                .all
+                .iter()
+                .any(|d| d.error.is_none() && matches!(d.kind, DocKind::Plan | DocKind::Decision))
         {
             return Err(format!("{} has no docs/INDEX.md", r.info.name));
         }

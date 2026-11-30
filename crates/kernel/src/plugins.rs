@@ -27,7 +27,12 @@ fn key(workspace: Option<&str>) -> String {
 
 pub fn refresh(cx: &mut App) {
     let keys: Vec<_> = std::iter::once(key(None))
-        .chain(crate::settings::Settings::get(cx).workspaces.iter().map(|w| key(Some(&w.id))))
+        .chain(
+            crate::settings::Settings::get(cx)
+                .workspaces
+                .iter()
+                .map(|w| key(Some(&w.id))),
+        )
         .collect();
     for key in keys {
         if let Some(r) = resource::find::<Vec<Plugin>>(cx, &key) {
@@ -37,7 +42,10 @@ pub fn refresh(cx: &mut App) {
 }
 
 pub fn loaded<'a>(cx: &'a App, ws: Option<&str>) -> Option<&'a [Plugin]> {
-    resource::find::<Vec<Plugin>>(cx, &key(ws))?.read(cx).value.as_deref()
+    resource::find::<Vec<Plugin>>(cx, &key(ws))?
+        .read(cx)
+        .value
+        .as_deref()
 }
 
 pub fn rows(
@@ -48,17 +56,32 @@ pub fn rows(
     cwd: &str,
 ) -> Entity<Resource<Vec<plugins::Row>>> {
     let key = format!("plugin-rows:{ws}/{plugin}/{tab}/{cwd}");
-    let (ws, plugin, tab, cwd) = (ws.to_owned(), plugin.to_owned(), tab.to_owned(), cwd.to_owned());
+    let (ws, plugin, tab, cwd) = (
+        ws.to_owned(),
+        plugin.to_owned(),
+        tab.to_owned(),
+        cwd.to_owned(),
+    );
     resource::get(cx, key, || {
         Resource::new(
-            Policy { fresh_for: None, poll: None },
+            Policy {
+                fresh_for: None,
+                poll: None,
+            },
             move |cx| {
                 let core = crate::core(cx).clone();
                 let query = crate::blocking::QueryId::new(cx);
                 let (ws, plugin, tab, cwd) = (ws.clone(), plugin.clone(), tab.clone(), cwd.clone());
                 move || {
                     core.op(query.id, |cancel| {
-                        plugins::rows(&core, &ws, &plugin, &tab, std::path::Path::new(&cwd), cancel)
+                        plugins::rows(
+                            &core,
+                            &ws,
+                            &plugin,
+                            &tab,
+                            std::path::Path::new(&cwd),
+                            cancel,
+                        )
                     })
                 }
             },
@@ -82,7 +105,11 @@ mod tests {
         let ws = state.save_workspace("Test".into(), None).unwrap();
         let from = dir.path().join("source");
         fs::create_dir(&from).unwrap();
-        fs::write(from.join("plugin.toml"), "detached = 1\nid = \"sample\"\nname = \"Sample\"\n").unwrap();
+        fs::write(
+            from.join("plugin.toml"),
+            "detached = 1\nid = \"sample\"\nname = \"Sample\"\n",
+        )
+        .unwrap();
         let global = plugins::Scope::Global;
         let own = plugins::Scope::Workspace(ws.clone());
         plugins::install(&state, &from, &global).unwrap();

@@ -778,7 +778,11 @@ impl Model {
             cx,
             |this, window, cx| {
                 let Ok(seconds) = this.auto_fetch.read(cx).value().trim().parse::<u32>() else {
-                    say("Enter a whole number of seconds (0 or more).".into(), true, cx);
+                    say(
+                        "Enter a whole number of seconds (0 or more).".into(),
+                        true,
+                        cx,
+                    );
                     return;
                 };
                 this.call(

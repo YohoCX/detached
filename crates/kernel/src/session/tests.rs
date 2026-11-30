@@ -119,9 +119,11 @@ fn a_turn_keeps_the_model_and_effort_that_ran(fake: Fake, cx: &mut TestAppContex
 #[gpui::test]
 fn failed_and_interrupted_turns_keep_the_metrics_the_backend_reported(cx: &mut TestAppContext) {
     let f = boot_fake(cx, Fake::Claude);
-    let limit = |percent| json!({
-        "five_hour": {"utilization": percent, "resets_at": "2099-01-01T00:00:00Z"}
-    });
+    let limit = |percent| {
+        json!({
+            "five_hour": {"utilization": percent, "resets_at": "2099-01-01T00:00:00Z"}
+        })
+    };
     std::fs::write(
         f.dir.path().join("claude-config/fake.json"),
         json!({
@@ -404,8 +406,7 @@ fn a_session_chat_rechecks_added_checkout_trust_and_reads_only_its_session(
         Git::Write,
     )
     .unwrap();
-    let set =
-        sessions::adopt(&f.core, &ws, "Topic", &[checkout.to_str().unwrap().into()]).unwrap();
+    let set = sessions::adopt(&f.core, &ws, "Topic", &[checkout.to_str().unwrap().into()]).unwrap();
     let member = &set.members[0].path;
     let cwd = sessions::chat_root(&f.core, &ws, &set.id)
         .unwrap()
@@ -413,13 +414,7 @@ fn a_session_chat_rechecks_added_checkout_trust_and_reads_only_its_session(
     let spec = Spec::new(f.provider, cwd.to_str().unwrap(), Kind::Chat);
     let open = |past, cx: &mut TestAppContext| {
         let s = cx.update(|cx| {
-            Session::open_in_workset(
-                spec.clone(),
-                past,
-                vec![],
-                (ws.clone(), set.id.clone()),
-                cx,
-            )
+            Session::open_in_workset(spec.clone(), past, vec![], (ws.clone(), set.id.clone()), cx)
         });
         wait_until(cx, |cx| s.read(cx).state == State::Idle);
         s
@@ -450,7 +445,11 @@ fn a_session_chat_rechecks_added_checkout_trust_and_reads_only_its_session(
         "Remember this"
     );
     s.read_with(cx, |s, _| {
-        assert!(!s.items.iter().any(|i| matches!(i, Item::Changes { .. } | Item::Error(_))));
+        assert!(
+            !s.items
+                .iter()
+                .any(|i| matches!(i, Item::Changes { .. } | Item::Error(_)))
+        );
     });
     let settings = checkout.join(".claude/settings.json");
     std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
@@ -487,7 +486,9 @@ fn a_named_chat_keeps_its_workspace_and_stop_clears_its_assembly_ask(cx: &mut Te
         std::slice::from_ref(&request),
     )
     .unwrap();
-    let cwd = sessions::chat_root(&f.core, &ws, &set.id).unwrap().join("chat");
+    let cwd = sessions::chat_root(&f.core, &ws, &set.id)
+        .unwrap()
+        .join("chat");
     let spec = Spec::new(f.provider, cwd.to_str().unwrap(), Kind::Chat);
     let chat = cx.update(|cx| Session::open_in_workset(spec, None, vec![], (ws, set.id), cx));
     wait_until(cx, |cx| chat.read(cx).state == State::Idle);
@@ -516,11 +517,17 @@ fn a_named_chat_keeps_its_workspace_and_stop_clears_its_assembly_ask(cx: &mut Te
     wait_until(cx, |cx| {
         matches!(
             chat.read(cx).items.last(),
-            Some(Item::Ask { answer: Answer::Waiting, .. })
+            Some(Item::Ask {
+                answer: Answer::Waiting,
+                ..
+            })
         )
     });
     chat.update(cx, |s, cx| {
-        let Some(Item::Ask { id, always: None, .. }) = s.items.last() else {
+        let Some(Item::Ask {
+            id, always: None, ..
+        }) = s.items.last()
+        else {
             panic!("Expected a one-time ask")
         };
         let id = id.clone();
@@ -546,22 +553,25 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
     out(
         &f.core.env(),
         Path::new(&f.repo),
-        &["worktree", "add", "-b", "worker-tree", checkout.to_str().unwrap()],
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "worker-tree",
+            checkout.to_str().unwrap(),
+        ],
         Git::Write,
     )
     .unwrap();
-    let set = sessions::adopt(
-        &f.core,
-        &ws,
-        "Work",
-        &[checkout.to_str().unwrap().into()],
-    )
-    .unwrap();
+    let set = sessions::adopt(&f.core, &ws, "Work", &[checkout.to_str().unwrap().into()]).unwrap();
     let member = &set.members[0];
     marks::mark_repo(&f.core, &member.repo).unwrap();
-    let root = sessions::chat_root(&f.core, &ws, &set.id).unwrap().join("chat");
+    let root = sessions::chat_root(&f.core, &ws, &set.id)
+        .unwrap()
+        .join("chat");
     let spec = Spec::new(f.provider, root.to_str().unwrap(), Kind::Chat);
-    let chat = cx.update(|cx| Session::open_in_workset(spec, None, vec![], (ws, set.id.clone()), cx));
+    let chat =
+        cx.update(|cx| Session::open_in_workset(spec, None, vec![], (ws, set.id.clone()), cx));
     wait_until(cx, |cx| chat.read(cx).state == State::Idle);
     let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
     cx.update(|cx| inbox::join(cx, &conductor, Some("Team".into())));
@@ -569,10 +579,7 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
         let set = cx.update(|cx| crate::agents::set_council(cx, policy));
         assert!(cx.foreground_executor().block_test(set));
         wait_until(cx, |cx| {
-            Settings::get(cx)
-                .block::<Config>(BLOCK)
-                .unwrap()
-                .council == policy
+            Settings::get(cx).block::<Config>(BLOCK).unwrap().council == policy
         });
     };
     let scope = run_record::Scope {
@@ -602,11 +609,14 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
     assert!(result["estimate"]["duration_ms"].is_null());
     wait_until(cx, |cx| {
         all(cx).any(|s| {
-            s.read(cx).id.as_deref() == Some(id)
-                && waiting::Waiting::get(cx).has_ask(s.entity_id())
+            s.read(cx).id.as_deref() == Some(id) && waiting::Waiting::get(cx).has_ask(s.entity_id())
         })
     });
-    let worker = cx.update(|cx| all(cx).find(|s| s.read(cx).id.as_deref() == Some(id)).unwrap());
+    let worker = cx.update(|cx| {
+        all(cx)
+            .find(|s| s.read(cx).id.as_deref() == Some(id))
+            .unwrap()
+    });
     let store = Store::open(&f.core).unwrap();
     let saved = store.load().unwrap();
     assert_eq!(saved.groups[0].name, "Team");
@@ -629,11 +639,18 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0].from, id);
     assert!(reports[0].report && reports[0].text.ends_with("Worker finished."));
-    assert_eq!(std::fs::read_to_string(checkout.join("result.txt")).unwrap(), "updated");
+    assert_eq!(
+        std::fs::read_to_string(checkout.join("result.txt")).unwrap(),
+        "updated"
+    );
     assert!(!Path::new(&f.repo).join("result.txt").exists());
     worker.read_with(cx, |s, _| {
         assert_eq!(s.last_run().unwrap().scope, Some(scope));
-        assert!(s.items.iter().any(|i| matches!(i, Item::Changes { repo, .. } if *repo == member.path)));
+        assert!(
+            s.items
+                .iter()
+                .any(|i| matches!(i, Item::Changes { repo, .. } if *repo == member.path))
+        );
     });
     let runs = run_record::Store::open(&f.core, Path::new(&member.repo)).unwrap();
     wait_until(cx, |_| {
@@ -967,17 +984,21 @@ fn hibernation_requires_thirty_quiet_minutes_off_screen(cx: &mut TestAppContext)
     assert_eq!(state(&s, cx), State::Idle);
 
     s.update(cx, |s, cx| {
-        s.replies.insert("ask".into(), (backend::Reply::new(|_| {}), None));
+        s.replies
+            .insert("ask".into(), (backend::Reply::new(|_| {}), None));
         s.set_visible(false, cx);
     });
     cx.executor().advance_clock(delay);
     assert_eq!(state(&s, cx), State::Idle);
     s.update(cx, |s, cx| {
         s.drop_replies(cx);
-        s.on(Event::Update(Update::Tasks(vec![backend::Task {
-            id: "worker".into(),
-            description: "Working".into(),
-        }])), cx);
+        s.on(
+            Event::Update(Update::Tasks(vec![backend::Task {
+                id: "worker".into(),
+                description: "Working".into(),
+            }])),
+            cx,
+        );
     });
     cx.executor().advance_clock(delay);
     assert_eq!(state(&s, cx), State::Idle);
@@ -1055,7 +1076,9 @@ fn chunks_go_on_with_their_message_and_a_break_starts_the_next(cx: &mut TestAppC
         },
         text("done"),
     ];
-    s.update(cx, |s, cx| updates.into_iter().for_each(|u| s.update(u, cx)));
+    s.update(cx, |s, cx| {
+        updates.into_iter().for_each(|u| s.update(u, cx))
+    });
     let items = [
         Item::User("A".into()),
         Item::User("B".into()),
@@ -1404,8 +1427,14 @@ fn two_asks_in_one_acp_session_have_own_ids_and_stale_or_duplicate_answers_are_r
     wait_until(cx, |cx| waiting::Waiting::get(cx).entries().count() == 3);
     let (fresh, _) = cx.read(|cx| asked(&next, 0, cx)).unwrap();
     assert_ne!(fresh, first);
-    assert!(next.update(cx, |s, cx| s.answer(&first, Answer::Once, cx)).is_err());
-    assert!(s.update(cx, |s, cx| s.answer(&second, Answer::Rejected, cx)).is_ok());
+    assert!(
+        next.update(cx, |s, cx| s.answer(&first, Answer::Once, cx))
+            .is_err()
+    );
+    assert!(
+        s.update(cx, |s, cx| s.answer(&second, Answer::Rejected, cx))
+            .is_ok()
+    );
     cx.read(|cx| {
         let index = waiting::Waiting::get(cx);
         assert!(index.ask(&first).is_some());
@@ -1419,24 +1448,44 @@ fn two_asks_in_one_acp_session_have_own_ids_and_stale_or_duplicate_answers_are_r
             (second.clone(), Answer::Rejected),
         ]
     );
-    assert!(s.update(cx, |s, cx| s.answer(&second, Answer::Once, cx)).is_err());
-    assert!(s.update(cx, |s, cx| s.answer_questions(&first, BTreeMap::new(), cx)).is_err());
-    assert!(s.update(cx, |s, cx| s.answer(&first, Answer::Waiting, cx)).is_err());
+    assert!(
+        s.update(cx, |s, cx| s.answer(&second, Answer::Once, cx))
+            .is_err()
+    );
+    assert!(
+        s.update(cx, |s, cx| s.answer_questions(&first, BTreeMap::new(), cx))
+            .is_err()
+    );
+    assert!(
+        s.update(cx, |s, cx| s.answer(&first, Answer::Waiting, cx))
+            .is_err()
+    );
     assert_eq!(cx.read(|cx| asks(&s, cx))[0].1, Answer::Waiting);
 
-    assert!(s.update(cx, |s, cx| s.answer(&first, Answer::Once, cx)).is_ok());
+    assert!(
+        s.update(cx, |s, cx| s.answer(&first, Answer::Once, cx))
+            .is_ok()
+    );
     wait_until(cx, |cx| s.read(cx).state == State::Idle);
     assert_eq!(said(&s, 0, cx), "picked allow_once reject_once");
     s.update(cx, |s, cx| s.end(cx));
 
-    assert_eq!(cx.read(|cx| asked(&next, 0, cx)).unwrap().1, Answer::Waiting);
-    assert!(next.update(cx, |s, cx| s.answer(&fresh, Answer::Once, cx)).is_ok());
+    assert_eq!(
+        cx.read(|cx| asked(&next, 0, cx)).unwrap().1,
+        Answer::Waiting
+    );
+    assert!(
+        next.update(cx, |s, cx| s.answer(&fresh, Answer::Once, cx))
+            .is_ok()
+    );
     wait_until(cx, |cx| next.read(cx).state == State::Idle);
     assert_eq!(said(&next, 0, cx), "picked allow_once");
     next.update(cx, |s, cx| s.prompt("ask".into(), cx));
     wait_until(cx, |cx| waiting::Waiting::get(cx).has_ask(next.entity_id()));
     cx.update(|_| drop(next));
-    wait_until(cx, |cx| waiting::Waiting::get(cx).entries().next().is_none());
+    wait_until(cx, |cx| {
+        waiting::Waiting::get(cx).entries().next().is_none()
+    });
 }
 
 /// A skill with one SKILL.md in `dir`.

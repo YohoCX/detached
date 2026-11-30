@@ -51,7 +51,10 @@ fn an_edited_theme_shows_and_a_broken_one_keeps_the_last(cx: &mut TestAppContext
     std::fs::write(&file, mine("#00ff00")).unwrap();
     let green: Hsla = rgb(0x00ff00).into();
     wait_until(cx, |cx| accent(cx) == green);
-    assert!(before.upgrade().is_none(), "reloaded theme drops old tokens");
+    assert!(
+        before.upgrade().is_none(),
+        "reloaded theme drops old tokens"
+    );
     assert_ne!(user_bg(cx), red_user, "derived from the edited accent");
 
     std::fs::write(&file, "{ not json").unwrap();

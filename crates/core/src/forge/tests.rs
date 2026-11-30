@@ -513,21 +513,38 @@ fn session_mr_search_matches_the_upstream_branch_and_fork() {
         json!({"id": 8, "path_with_namespace": "me/app"}),
     ));
     let t = forked(false, routes);
-    t.sb.git(&t.repo, &["update-ref", "refs/remotes/origin/feature", "HEAD"]);
-    t.sb.state.add_folder(None, t.repo.display().to_string()).unwrap();
+    t.sb.git(
+        &t.repo,
+        &["update-ref", "refs/remotes/origin/feature", "HEAD"],
+    );
+    t.sb.state
+        .add_folder(None, t.repo.display().to_string())
+        .unwrap();
     let ws = &t.sb.state.get_settings().workspaces[0].id;
     let adopt = |name: &str, upstream: &str| {
         let path = t.sb.path(name);
         let path = path.display().to_string();
-        t.sb.git(&t.repo, &["worktree", "add", "--track", "-b", name, &path, upstream]);
+        t.sb.git(
+            &t.repo,
+            &["worktree", "add", "--track", "-b", name, &path, upstream],
+        );
         crate::sessions::adopt(&t.sb.state, ws, name, &[path]).unwrap()
     };
     let fork = adopt("fork-topic", "fork/feature");
     let origin = adopt("origin-topic", "origin/feature");
-    let matches = sessions_for_mr(&t.sb.state, &[origin, fork.clone()], 123, &Cancel::default());
+    let matches = sessions_for_mr(
+        &t.sb.state,
+        &[origin, fork.clone()],
+        123,
+        &Cancel::default(),
+    );
     assert_eq!(matches, [fork.id]);
     assert_eq!(
-        t.fake.reqs().iter().filter(|r| r.path == format!("{GL}/merge_requests/123")).count(),
+        t.fake
+            .reqs()
+            .iter()
+            .filter(|r| r.path == format!("{GL}/merge_requests/123"))
+            .count(),
         1
     );
 }

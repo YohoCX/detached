@@ -24,7 +24,9 @@ use crate::ui::{
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
     let checkout = crate::dock::bound_repo(cx);
     cx.new(|cx| Page {
-        layers: checkout.as_ref().map(|p| Interest::view(kernel::secrets::overrides(cx, p), cx)),
+        layers: checkout
+            .as_ref()
+            .map(|p| Interest::view(kernel::secrets::overrides(cx, p), cx)),
         checkout,
         scope: None,
         form: None,
@@ -56,7 +58,10 @@ impl Page {
     fn profiles(&self, cx: &App) -> Profiles {
         match self.scope {
             None => Settings::get(cx).block(secrets::BLOCK).unwrap_or_default(),
-            Some(scope) => self.layers.as_ref().and_then(|r| r.read(cx).value.as_ref())
+            Some(scope) => self
+                .layers
+                .as_ref()
+                .and_then(|r| r.read(cx).value.as_ref())
                 .map(|layers| layers[usize::from(scope == Scope::Worktree)].clone())
                 .unwrap_or_default(),
         }
@@ -69,7 +74,6 @@ impl Page {
         }
         cx.notify();
     }
-
 
     fn edit(&mut self, profile: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let names = (profile.as_ref())
@@ -121,7 +125,9 @@ impl Page {
         let core = kernel::core(cx).clone();
         let scope = self.scope.zip(self.checkout.clone());
         self.run(cx, move || match scope {
-            Some((scope, path)) => secrets::save_override(&core, Path::new(&path), scope, &profile, &vars),
+            Some((scope, path)) => {
+                secrets::save_override(&core, Path::new(&path), scope, &profile, &vars)
+            }
             None => secrets::save(&core, &profile, &vars),
         });
     }
@@ -130,7 +136,9 @@ impl Page {
         let core = kernel::core(cx).clone();
         let scope = self.scope.zip(self.checkout.clone());
         self.run(cx, move || match scope {
-            Some((scope, path)) => secrets::save_override(&core, Path::new(&path), scope, &profile, &[]),
+            Some((scope, path)) => {
+                secrets::save_override(&core, Path::new(&path), scope, &profile, &[])
+            }
             None => secrets::remove(&core, &profile),
         });
     }
@@ -146,7 +154,9 @@ impl Page {
             let done = done.await;
             this.update(cx, |this, cx| {
                 this.busy = false;
-                if let Some(layers) = &this.layers { layers.refresh(cx); }
+                if let Some(layers) = &this.layers {
+                    layers.refresh(cx);
+                }
                 match done {
                     Ok(()) => (this.form, this.error) = (None, None),
                     Err(e) => this.error = Some(e.to_string()),
@@ -230,12 +240,24 @@ impl Render for Page {
             let scopes = div().flex().gap(ui::space::SM);
             let scopes = [
                 ("env.scope.global", "Global", None),
-                ("env.scope.repository", "Repository", Some(Scope::Repository)),
+                (
+                    "env.scope.repository",
+                    "Repository",
+                    Some(Scope::Repository),
+                ),
                 ("env.scope.worktree", "Checkout", Some(Scope::Worktree)),
-            ].into_iter().fold(scopes, |row, (id, label, scope)| {
-                row.child(button(id, label, !self.busy && scope != self.scope, cx, move |p, _, cx| {
-                    p.switch(scope, cx);
-                }))
+            ]
+            .into_iter()
+            .fold(scopes, |row, (id, label, scope)| {
+                row.child(button(
+                    id,
+                    label,
+                    !self.busy && scope != self.scope,
+                    cx,
+                    move |p, _, cx| {
+                        p.switch(scope, cx);
+                    },
+                ))
             });
             page = page.child(item(scopes, Some(path.clone().into()), cx));
         }

@@ -135,7 +135,8 @@ fn a_refused_watch_is_visible_in_the_window(cx: &mut TestAppContext) {
     cx.update(|_, cx| kernel::invalidate::watch(cx));
     wait_until(cx, |cx| {
         let id = cx.activity(|a, _| {
-            a.notices.iter()
+            a.notices
+                .iter()
                 .find(|n| n.title == "File watching is incomplete")
                 .map(|n| n.id as usize)
         });
@@ -1337,7 +1338,9 @@ fn git_settings_turn_auto_fetch_off(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
     app.update(|_, cx| settings::open(cx, "git"));
     let field = "settings.autoFetchSeconds";
-    wait_until(app, |app| app.find(field).is_some_and(|e| e.value() == Some("300")));
+    wait_until(app, |app| {
+        app.find(field).is_some_and(|e| e.value() == Some("300"))
+    });
     app.click(field);
     app.press("secondary-a");
     app.input("0");
@@ -1349,7 +1352,9 @@ fn git_settings_turn_auto_fetch_off(cx: &mut TestAppContext) {
     });
     app.click("settings.close");
     app.update(|_, cx| settings::open(cx, "git"));
-    wait_until(app, |app| app.find(field).is_some_and(|e| e.value() == Some("0")));
+    wait_until(app, |app| {
+        app.find(field).is_some_and(|e| e.value() == Some("0"))
+    });
 }
 
 #[gpui_kit::test]

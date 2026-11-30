@@ -1674,7 +1674,10 @@ fn a_clean_overview_starts_a_session_chat(cx: &mut TestAppContext) {
     let Some(Doc::Chat { repo, .. }) = app.workspace(|w, _| w.shown().cloned()) else {
         panic!("Expected a session chat");
     };
-    assert_eq!(sessions::chat_owner(&app.sb.state, &repo).unwrap().1, set.id);
+    assert_eq!(
+        sessions::chat_owner(&app.sb.state, &repo).unwrap().1,
+        set.id
+    );
 }
 
 #[gpui_kit::test]
@@ -1699,13 +1702,19 @@ fn the_switcher_finds_a_session_by_mr_and_prefills_an_unmatched_name(cx: &mut Te
         let url = format!("{}/group/app.git", server.gitlab());
         sb.git(&repo, &["remote", "add", "origin", &url]);
         sb.git(&repo, &["update-ref", "refs/remotes/origin/topic", "HEAD"]);
-        sb.git(&repo, &["branch", "--set-upstream-to=origin/topic", "topic"]);
-        set = Some(sessions::adopt(
-            &sb.state,
-            &workspace(sb),
-            "Search updates",
-            &[repo.display().to_string()],
-        ).unwrap());
+        sb.git(
+            &repo,
+            &["branch", "--set-upstream-to=origin/topic", "topic"],
+        );
+        set = Some(
+            sessions::adopt(
+                &sb.state,
+                &workspace(sb),
+                "Search updates",
+                &[repo.display().to_string()],
+            )
+            .unwrap(),
+        );
         fake = Some(server);
     });
     let set = set.unwrap();
@@ -1713,16 +1722,22 @@ fn the_switcher_finds_a_session_by_mr_and_prefills_an_unmatched_name(cx: &mut Te
     for query in ["!123", "#123"] {
         app.update(|w, cx| detached_app::actions::dispatch(w, cx, "session.switch"));
         app.input(query);
-        wait_until(app, |app| label(app, row).as_deref() == Some("Search updates"));
+        wait_until(app, |app| {
+            label(app, row).as_deref() == Some("Search updates")
+        });
         app.press("enter");
         wait_until(app, |app| in_list(app, &set.id));
     }
     app.update(|w, cx| detached_app::actions::dispatch(w, cx, "session.switch"));
     app.input("Unmatched draft");
-    assert_eq!(label(app, row).as_deref(), Some("New Session “Unmatched draft”"));
+    assert_eq!(
+        label(app, row).as_deref(),
+        Some("New Session “Unmatched draft”")
+    );
     app.press("enter");
     wait_until(app, |app| {
-        app.find("sessions.name").is_some_and(|e| e.value() == Some("Unmatched draft"))
+        app.find("sessions.name")
+            .is_some_and(|e| e.value() == Some("Unmatched draft"))
     });
 }
 
@@ -1791,15 +1806,25 @@ fn a_waiting_chat_appears_in_its_overview_and_the_global_queue(cx: &mut TestAppC
     wait_until(app, |app| {
         label(app, ("palette.row", 0usize)).is_some_and(|s| s.starts_with("Permission requested"))
     });
-    assert!(app.find(("palette.row", 1usize)).is_some_and(|e| e.description() == Some("Chat")));
+    assert!(
+        app.find(("palette.row", 1usize))
+            .is_some_and(|e| e.description() == Some("Chat"))
+    );
     app.press("secondary-1");
-    wait_until(app, |app| in_list(app, &api.id) && app.find("doc.chat").is_some());
-    app.click(SharedString::from(format!("sessions.row.{}", sessions::MAIN)));
+    wait_until(app, |app| {
+        in_list(app, &api.id) && app.find("doc.chat").is_some()
+    });
+    app.click(SharedString::from(format!(
+        "sessions.row.{}",
+        sessions::MAIN
+    )));
     wait_until(app, |app| app.find(activity.clone()).is_some());
     app.press("secondary-j");
     wait_until(app, |app| app.find("ask.sheet.command").is_some());
     app.click("ask.sheet.open");
-    wait_until(app, |app| in_list(app, &api.id) && app.find("doc.chat").is_some());
+    wait_until(app, |app| {
+        in_list(app, &api.id) && app.find("doc.chat").is_some()
+    });
     assert_eq!(
         app.workspace(|w, _| w.shown().cloned()),
         Some(Doc::Chat { repo, n: 0 })
@@ -1819,7 +1844,11 @@ fn a_waiting_chat_appears_in_its_overview_and_the_global_queue(cx: &mut TestAppC
     wait_until(app, |app| app.find("overview.start").is_some());
     assert!(app.find("overview.needsYou").is_none());
     app.press("secondary-j");
-    wait_until(app, |app| app.activity(|a, _| {
-        a.message.as_ref().is_some_and(|m| m.text == "Nothing waiting for you")
-    }));
+    wait_until(app, |app| {
+        app.activity(|a, _| {
+            a.message
+                .as_ref()
+                .is_some_and(|m| m.text == "Nothing waiting for you")
+        })
+    });
 }

@@ -145,7 +145,9 @@ fn run(s: &Entity<Session>, prompt: &str, cx: &mut TestAppContext) {
             waiting(s, cx).is_some() || s.read(cx).state != State::Running
         });
         match cx.read(|cx| waiting(s, cx)) {
-            Some(id) => s.update(cx, |s, cx| s.answer(&id, Answer::Once, cx)).unwrap(),
+            Some(id) => s
+                .update(cx, |s, cx| s.answer(&id, Answer::Once, cx))
+                .unwrap(),
             None => return,
         }
     }
@@ -211,7 +213,8 @@ fn mid_command(name: &str, cx: &mut TestAppContext) -> (Fixture, Api, String, En
     s.update(cx, |s, cx| s.prompt("go".into(), cx));
     wait_for(cx, START, |cx| waiting(&s, cx).is_some());
     let id = cx.read(|cx| waiting(&s, cx)).unwrap();
-    s.update(cx, |s, cx| s.answer(&id, Answer::Once, cx)).unwrap();
+    s.update(cx, |s, cx| s.answer(&id, Answer::Once, cx))
+        .unwrap();
     wait_for(cx, START, |_| running(&marker));
     (f, api, marker, s)
 }
@@ -229,7 +232,8 @@ fn the_first_tool_call_asks_in_ask_mode(cx: &mut TestAppContext) {
     wait_for(cx, START, |cx| waiting(&s, cx).is_some());
     assert!(!Path::new(&f.repo).join("made.txt").exists());
     let id = cx.read(|cx| waiting(&s, cx)).unwrap();
-    s.update(cx, |s, cx| s.answer(&id, Answer::Once, cx)).unwrap();
+    s.update(cx, |s, cx| s.answer(&id, Answer::Once, cx))
+        .unwrap();
     wait_for(cx, START, |cx| s.read(cx).state == State::Idle);
     assert!(Path::new(&f.repo).join("made.txt").exists());
 }
@@ -375,7 +379,8 @@ fn a_three_minute_command_reports_in_progress_before_it_ends(cx: &mut TestAppCon
     s.update(cx, |s, cx| s.prompt("go".into(), cx));
     wait_for(cx, START, |cx| waiting(&s, cx).is_some());
     let id = cx.read(|cx| waiting(&s, cx)).unwrap();
-    s.update(cx, |s, cx| s.answer(&id, Answer::Once, cx)).unwrap();
+    s.update(cx, |s, cx| s.answer(&id, Answer::Once, cx))
+        .unwrap();
     let began = std::time::Instant::now();
     let in_progress = |cx: &App| {
         let t = tool(&s, "toolu_0_0", cx);
@@ -484,7 +489,8 @@ fn a_real_claude_reads_a_repo_s_status_through_the_host_tools(cx: &mut TestAppCo
     s.update(cx, |s, cx| s.prompt("go".into(), cx));
     wait_for(cx, START, |cx| waiting(&s, cx).is_some());
     let id = cx.read(|cx| waiting(&s, cx)).unwrap();
-    s.update(cx, |s, cx| s.answer(&id, Answer::Once, cx)).unwrap();
+    s.update(cx, |s, cx| s.answer(&id, Answer::Once, cx))
+        .unwrap();
     wait_for(cx, START, |cx| s.read(cx).state != State::Running);
     assert!(asked(&s, cx));
     answered(from);

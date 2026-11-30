@@ -459,9 +459,8 @@ fn tools(mission: bool) -> Value {
             "base": s("Starting ref for a new branch; defaults to the worktree recipe or HEAD")}),
         &["repo"],
     );
-    let count = |description: &str| {
-        json!({"type": "integer", "minimum": 0, "description": description})
-    };
+    let count =
+        |description: &str| json!({"type": "integer", "minimum": 0, "description": description});
     let scope = object(
         json!({"items": count("Work items"), "files": count("Files likely to change"),
             "repos": count("Repositories likely to change"), "owner_decisions": count("Decisions for the owner"),
@@ -479,7 +478,10 @@ fn tools(mission: bool) -> Value {
         json!({"query": s("A GraphQL query, such as { schema }")}),
         &["query"],
     );
-    let gate = object(json!({"repo": s("The scoped checkout's absolute path")}), &["repo"]);
+    let gate = object(
+        json!({"repo": s("The scoped checkout's absolute path")}),
+        &["repo"],
+    );
     let mut actions = vec![
         "report_finding",
         "report_verdict",

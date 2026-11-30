@@ -184,7 +184,9 @@ impl Processes {
             .or_else(|| Workspace::get(cx).current().map(String::from));
         if self.repo != repo {
             self.defs = (repo.as_ref()).map(|r| Interest::view(procs::definitions(cx, r), cx));
-            self.env_overrides = repo.as_ref().map(|r| Interest::shared_view(kernel::secrets::overrides(cx, r), cx));
+            self.env_overrides = repo
+                .as_ref()
+                .map(|r| Interest::shared_view(kernel::secrets::overrides(cx, r), cx));
             (self.repo, self.selected, self.form, self.error) = (repo, None, None, None);
         }
         cx.notify();
@@ -274,7 +276,10 @@ impl Processes {
 
     fn profiles(&self, cx: &App) -> Profiles {
         let mut profiles: Profiles = Settings::get(cx).block(secrets::BLOCK).unwrap_or_default();
-        let layers = self.env_overrides.as_ref().and_then(|r| r.read(cx).value.as_ref());
+        let layers = self
+            .env_overrides
+            .as_ref()
+            .and_then(|r| r.read(cx).value.as_ref());
         for (profile, added) in layers.into_iter().flatten().flatten() {
             let names = profiles.entry(profile.clone()).or_default();
             names.extend(added.iter().cloned());

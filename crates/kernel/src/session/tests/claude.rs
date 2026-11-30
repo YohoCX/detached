@@ -219,7 +219,8 @@ fn always_sends_no_rule_and_covers_the_whole_call_alone(cx: &mut TestAppContext)
         wait_until(cx, |cx| asked(&s, from, cx).is_some());
         let (id, answer) = cx.read(|cx| asked(&s, from, cx)).unwrap();
         if answer == Answer::Waiting {
-            s.update(cx, |s, cx| s.answer(&id, Answer::Always, cx)).unwrap();
+            s.update(cx, |s, cx| s.answer(&id, Answer::Always, cx))
+                .unwrap();
         }
         wait_until(cx, |cx| s.read(cx).state == State::Idle);
         let Item::Ask { tool, always, .. } = s.read_with(cx, |s, _| {
@@ -291,13 +292,26 @@ fn a_question_is_answered_with_its_picks(cx: &mut TestAppContext) {
         (questions[0].question.as_str(), labels),
         ("Which one?", vec!["Left", "Right"])
     );
-    assert!(s.update(cx, |s, cx| s.answer(&id, Answer::Once, cx)).is_err());
-    assert!(s.update(cx, |s, cx| s.answer(&id, Answer::Always, cx)).is_err());
+    assert!(
+        s.update(cx, |s, cx| s.answer(&id, Answer::Once, cx))
+            .is_err()
+    );
+    assert!(
+        s.update(cx, |s, cx| s.answer(&id, Answer::Always, cx))
+            .is_err()
+    );
     assert_eq!(cx.read(|cx| asked(&s, 0, cx)).unwrap().1, Answer::Waiting);
     let picked = [("Which one?".to_string(), "Right".to_string())].into();
-    s.update(cx, |s, cx| s.answer_questions(&id, picked, cx)).unwrap();
-    assert!(s.update(cx, |s, cx| s.answer_questions(&id, BTreeMap::new(), cx)).is_err());
-    assert!(s.update(cx, |s, cx| s.answer(&id, Answer::Rejected, cx)).is_err());
+    s.update(cx, |s, cx| s.answer_questions(&id, picked, cx))
+        .unwrap();
+    assert!(
+        s.update(cx, |s, cx| s.answer_questions(&id, BTreeMap::new(), cx))
+            .is_err()
+    );
+    assert!(
+        s.update(cx, |s, cx| s.answer(&id, Answer::Rejected, cx))
+            .is_err()
+    );
     wait_until(cx, |cx| s.read(cx).state == State::Idle);
     assert_eq!(said(&s, 0, cx), r#"answered {"Which one?":"Right"}"#);
 }
@@ -414,7 +428,8 @@ fn a_resumed_session_shows_its_past_as_its_turns_did(cx: &mut TestAppContext) {
     });
     wait_until(cx, |cx| asked(&s, 0, cx).is_some());
     let (id, _) = cx.read(|cx| asked(&s, 0, cx)).unwrap();
-    s.update(cx, |s, cx| s.answer(&id, Answer::Once, cx)).unwrap();
+    s.update(cx, |s, cx| s.answer(&id, Answer::Once, cx))
+        .unwrap();
     wait_until(cx, |cx| s.read(cx).state == State::Idle);
     let (id, live) = s.read_with(cx, |s, _| {
         let past: Vec<_> = s

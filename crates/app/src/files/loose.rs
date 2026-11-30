@@ -124,7 +124,9 @@ impl Loose {
             _ if self.code.read(cx).unsaved() => return,
             Ok(Loaded::File(Content::Missing)) | Err(_) if draft.is_some() => None,
             Ok(Loaded::Image(image)) => return self.show_body(Body::Image(image), cx),
-            Ok(Loaded::File(c)) => return self.show_body(Body::Placeholder(describe(&c).into()), cx),
+            Ok(Loaded::File(c)) => {
+                return self.show_body(Body::Placeholder(describe(&c).into()), cx);
+            }
             Err(e) => return self.show_body(Body::Placeholder(e.into()), cx),
         };
         let previous = self.preview.as_ref().map(|_| self.code.read(cx).text(cx));

@@ -20,7 +20,11 @@ use crate::settings::Settings;
 pub const KIND: &str = "work";
 const CANCELLED: &str = "The turn ended or was stopped before the worker started.";
 
-pub(super) fn start(cx: &mut App, me: Entity<Session>, act: WorkAct) -> Task<Result<Value, String>> {
+pub(super) fn start(
+    cx: &mut App,
+    me: Entity<Session>,
+    act: WorkAct,
+) -> Task<Result<Value, String>> {
     let s = me.read(cx);
     let (Some(at), Some(conductor), Some(owner)) =
         (s.turn_at(), s.id.clone(), s.who.workset.clone())
@@ -211,15 +215,11 @@ fn report(s: &Session) -> String {
             _ => None,
         })
         .unwrap_or(false);
-    let reply = s
-        .items
-        .iter()
-        .rev()
-        .find_map(|item| match item {
-            Item::Text(text) if complete && !text.trim().is_empty() => Some(text.clone()),
-            Item::Error(why) if !complete => Some(why.clone()),
-            _ => None,
-        });
+    let reply = s.items.iter().rev().find_map(|item| match item {
+        Item::Text(text) if complete && !text.trim().is_empty() => Some(text.clone()),
+        Item::Error(why) if !complete => Some(why.clone()),
+        _ => None,
+    });
     match (complete, &s.state) {
         (false, State::Ended(End::Trust)) => {
             "The worker closed when its checkout or trust changed.".into()

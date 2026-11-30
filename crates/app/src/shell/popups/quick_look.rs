@@ -11,20 +11,20 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, Image, InteractiveElement,
-    IntoElement, KeyDownEvent, ParentElement, Render, Role,
-    StatefulInteractiveElement, Styled, Task, Window, div, img, prelude::FluentBuilder, relative,
+    IntoElement, KeyDownEvent, ParentElement, Render, Role, StatefulInteractiveElement, Styled,
+    Task, Window, div, img, prelude::FluentBuilder, relative,
 };
 use kernel::blocking;
 use kernel::doc::{DiffDoc, Doc, Location};
 
 use super::mission_peek::kbd_on_primary;
+use crate::dock;
 use crate::files::{Links, Markdown, data_image, is_markdown, language_for};
 use crate::shell::rails::section_label;
 use crate::ui::overlay::{Kind, Layer};
 use crate::ui::theme::{mono, segment};
 use crate::ui::{self, radius, space, text, theme};
 use crate::util::{self, Status, status_of};
-use crate::dock;
 
 pub(crate) const ID: &str = "popup.quickLook";
 
@@ -191,7 +191,12 @@ impl QuickLook {
         dock::open_doc(doc, true, window, cx);
     }
 
-    fn handle_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn handle_key(
+        &mut self,
+        e: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let m = &e.keystroke.modifiers;
         if m.control || m.alt || m.platform {
             return false;
@@ -306,7 +311,9 @@ impl QuickLook {
                     .child(short_sha(sha).to_string())
                     .into_any_element(),
             ),
-            _ => item.status().map(|st| ui::status(st, cx).into_any_element()),
+            _ => item
+                .status()
+                .map(|st| ui::status(st, cx).into_any_element()),
         };
         let prev_me = me.clone();
         let next_me = me;
@@ -415,12 +422,7 @@ impl Render for QuickLook {
                 .min_h_0()
                 .size_full()
                 .bg(t.code)
-                .child(
-                    Editor::new(editor)
-                        .readonly(true)
-                        .bordered(false)
-                        .h_full(),
-                )
+                .child(Editor::new(editor).readonly(true).bordered(false).h_full())
                 .into_any_element(),
             Loaded::Markdown { view, .. } => div()
                 .id("ql.markdown")
@@ -469,7 +471,12 @@ impl Render for QuickLook {
                 files,
                 patch,
             } => {
-                let first_line = details.message.lines().next().unwrap_or_default().to_string();
+                let first_line = details
+                    .message
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .to_string();
                 let when = util::when(details.author_time);
                 let repo = match self.current() {
                     Some(QuickLookItem::Commit { repo, .. }) => repo.clone(),
@@ -768,9 +775,10 @@ fn load_file(
             text,
         },
         Ok(Content::Binary) => RawLoaded::Placeholder("Binary file — cannot preview.".into()),
-        Ok(Content::TooLarge { size }) => {
-            RawLoaded::Placeholder(format!("File too large to preview ({}).", human_bytes(size as usize)))
-        }
+        Ok(Content::TooLarge { size }) => RawLoaded::Placeholder(format!(
+            "File too large to preview ({}).",
+            human_bytes(size as usize)
+        )),
         Ok(Content::Missing) => RawLoaded::Placeholder("File is no longer present.".into()),
         Ok(Content::Submodule { commit }) => {
             RawLoaded::Placeholder(format!("Submodule at {}", short_sha(&commit)))

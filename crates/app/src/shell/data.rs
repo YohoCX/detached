@@ -172,8 +172,8 @@ pub(crate) fn answer(entry: &Entry, answer: Answer, cx: &mut App) -> bool {
     if answer == Answer::Always && rule.or_else(|| run.ask_rule(id)).is_none() {
         return false;
     }
-    let save_council = answer == Answer::Always
-        && tool.kind.as_deref() == Some(kernel::council::launch::KIND);
+    let save_council =
+        answer == Answer::Always && tool.kind.as_deref() == Some(kernel::council::launch::KIND);
     let result = session.update(cx, |s, cx| s.answer(id, answer, cx));
     let answered = report_result(result, None, cx);
     if answered && save_council {

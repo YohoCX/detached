@@ -23,10 +23,10 @@ use gpui_kit::{AnyView, App, AppContext, Window};
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, AppSpec};
 use changes::Changes;
-use loose::LooseDocs;
-use tree::Tree;
 pub(crate) use code::language_for;
+use loose::LooseDocs;
 pub(crate) use markdown::{data_image, is_markdown};
+use tree::Tree;
 pub(crate) use tree::{DragFile, ExplorerMode, choose_explorer, explorer_mode};
 use viewer::ViewerDocs;
 

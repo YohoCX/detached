@@ -218,7 +218,10 @@ impl Plugin {
         match &self.state {
             State::On => Ok(()),
             State::Off => Err(other(format!("{} is off", self.manifest.name))),
-            State::Consent => Err(other(format!("{} changed: review it first", self.manifest.name))),
+            State::Consent => Err(other(format!(
+                "{} changed: review it first",
+                self.manifest.name
+            ))),
             State::Broken(e) => Err(other(format!("{}: {e}", self.manifest.id))),
         }
     }
@@ -245,10 +248,21 @@ impl Action {
     }
 }
 
-pub fn rows(state: &AppState, ws: &str, id: &str, tab: &str, cwd: &Path, cancel: &Cancel) -> Result<Vec<Row>> {
+pub fn rows(
+    state: &AppState,
+    ws: &str,
+    id: &str,
+    tab: &str,
+    cwd: &Path,
+    cancel: &Cancel,
+) -> Result<Vec<Row>> {
     let p = active(state, Some(ws), id)?;
     let out = execute(state, &p, Cmd::Source(tab), cwd, None, cancel)?.success()?;
-    serde_json::from_slice(&out).map_err(|e| other(format!("Plugin source must print a JSON array of objects: {e}")))
+    serde_json::from_slice(&out).map_err(|e| {
+        other(format!(
+            "Plugin source must print a JSON array of objects: {e}"
+        ))
+    })
 }
 
 impl Output {
@@ -256,8 +270,13 @@ impl Output {
         if self.code == Some(0) {
             return Ok(self.stdout);
         }
-        let status = self.code.map_or("was stopped".into(), |code| format!("exited with {code}"));
-        Err(other(format!("Plugin command {status}. {}", self.stderr.trim())))
+        let status = self
+            .code
+            .map_or("was stopped".into(), |code| format!("exited with {code}"));
+        Err(other(format!(
+            "Plugin command {status}. {}",
+            self.stderr.trim()
+        )))
     }
 }
 
@@ -298,8 +317,12 @@ pub fn update(state: &AppState, p: &Plugin, from: &Path) -> Result<()> {
     }
     let lock = state.locks.get(&dir);
     let _guard = lock.lock().unwrap();
-    let parent = dir.parent().ok_or_else(|| other("Plugin folder has no parent"))?;
-    let staged = tempfile::Builder::new().prefix(".update-").tempdir_in(parent)?;
+    let parent = dir
+        .parent()
+        .ok_or_else(|| other("Plugin folder has no parent"))?;
+    let staged = tempfile::Builder::new()
+        .prefix(".update-")
+        .tempdir_in(parent)?;
     let (new, old) = (staged.path().join("new"), staged.path().join("old"));
     store::copy(&from, &new, &files, &links)?;
     fs::rename(&dir, &old)?;
@@ -388,7 +411,9 @@ pub fn with_spec<T>(
         Cmd::Source(t) => tab(t)?.source.clone(),
         Cmd::Tui(t) => tab(t)?.tui.clone(),
         Cmd::Action(t, a, row) => tab(t)?
-            .actions.iter().find(|x| x.id == a)
+            .actions
+            .iter()
+            .find(|x| x.id == a)
             .map(|a| fill(&a.run, row))
             .transpose()?,
         Cmd::Install => m.worktree.map(|w| w.install),
@@ -903,7 +928,10 @@ mod tests {
         assert!(accept(&sb.state, &installed).is_err());
         assert!(go(&sb, &p, Cmd::Source("databases")).is_err());
         accept(&sb.state, &p).unwrap();
-        assert_eq!(find(&sb, None, &Scope::Global, "local-postgres").state, State::On);
+        assert_eq!(
+            find(&sb, None, &Scope::Global, "local-postgres").state,
+            State::On
+        );
     }
 
     #[test]

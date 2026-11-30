@@ -344,9 +344,8 @@ fn a_gate_on_a_clean_branch_says_ship_and_one_with_a_verified_major_does_not(
     let (task, run) = p.read_with(cx, |p, _| (p.task.clone(), p.run.clone()));
     let dir = record_dir(&f, &task, &run);
     wait_for(cx, LONG, |_| {
-        record::read(&dir).is_ok_and(|events| {
-            matches!(events.last(), Some((_, record::Event::RunEnded(_))))
-        })
+        record::read(&dir)
+            .is_ok_and(|events| matches!(events.last(), Some((_, record::Event::RunEnded(_)))))
     });
     let events = record::read(&dir).unwrap();
     let clean = events.iter().find_map(|(_, e)| match e {

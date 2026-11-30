@@ -27,10 +27,22 @@ fn handwritten_layouts_match_the_linked_ghostty_headers() {
         layout!(ScrollViewport, tag, value),
         layout!(ModeConfig, mode, value),
         layout!(Style, colors, flags, reserved),
-        layout!(Cursor, size, has_value, x, y, wide_tail, visible, blinking, password, style),
+        layout!(
+            Cursor, size, has_value, x, y, wide_tail, visible, blinking, password, style
+        ),
         layout!(RowSelection, size, start, end),
         layout!(Content, mime, data),
-        layout!(ClipboardWrite, location, contents, len, name, granted, can_remember, ctx, reply),
+        layout!(
+            ClipboardWrite,
+            location,
+            contents,
+            len,
+            name,
+            granted,
+            can_remember,
+            ctx,
+            reply
+        ),
         layout!(ClipboardReply, size, result, remember),
         layout!(Position, x, y),
         layout!(Geometry, columns, cell_width, padding_left, screen_height),

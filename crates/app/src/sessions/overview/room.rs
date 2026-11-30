@@ -245,10 +245,7 @@ pub(super) fn session_group(cx: &App) -> SessionGroup {
             member_ids.push(id.clone());
         }
     }
-    let members = member_ids
-        .iter()
-        .map(|id| chat::name_of(id, cx))
-        .collect();
+    let members = member_ids.iter().map(|id| chat::name_of(id, cx)).collect();
 
     let mut messages = Vec::new();
     for to_id in &member_ids {
@@ -454,7 +451,9 @@ fn proc_status(p: &procs::Proc) -> (bool, Signal, String) {
         ProcState::Running => (true, Signal::Pulse, "running".into()),
         ProcState::Starting => (true, Signal::Pulse, "starting".into()),
         ProcState::Failed(e) => (false, Signal::Fail, format!("failed: {e}")),
-        ProcState::Exited(Some(0)) | ProcState::Stopped => (false, Signal::Neutral, "stopped".into()),
+        ProcState::Exited(Some(0)) | ProcState::Stopped => {
+            (false, Signal::Neutral, "stopped".into())
+        }
         ProcState::Exited(Some(c)) => (false, Signal::Fail, format!("exited {c}")),
         ProcState::Exited(None) => (false, Signal::Neutral, "stopped".into()),
     }
@@ -546,9 +545,12 @@ pub(super) fn turns_section(
                         .text_color(t.muted)
                         .child(turn.summary.clone()),
                 )
-                .children(turn.snapshots.iter().enumerate().map(|(si, snap)| {
-                    snapshot_bar(ix * 16 + si, turn, snap, expanded, cx)
-                }))
+                .children(
+                    turn.snapshots
+                        .iter()
+                        .enumerate()
+                        .map(|(si, snap)| snapshot_bar(ix * 16 + si, turn, snap, expanded, cx)),
+                )
         }))
         .into_any_element()
 }
@@ -567,7 +569,10 @@ fn snapshot_bar(
     } else {
         format!("{n} files")
     };
-    let title = format!("Snapshot #{} · {} · {files_label}", turn.number, snap.repo_name);
+    let title = format!(
+        "Snapshot #{} · {} · {files_label}",
+        turn.number, snap.repo_name
+    );
     let expand_key = (turn.chat.entity_id(), snap.at);
     let is_open = expanded.contains(&expand_key);
 
@@ -613,16 +618,8 @@ fn snapshot_bar(
 
     let (status_badge, action_el, detail_el) = match &snap.back {
         Back::Idle => (None, restore_action("Restore…"), None),
-        Back::Working => (
-            None,
-            Some(ui::spinner(t.muted).into_any_element()),
-            None,
-        ),
-        Back::Done { .. } => (
-            Some("Restored"),
-            restore_action("Undo restore…"),
-            None,
-        ),
+        Back::Working => (None, Some(ui::spinner(t.muted).into_any_element()), None),
+        Back::Done { .. } => (Some("Restored"), restore_action("Undo restore…"), None),
         Back::Failed(err) => (
             None,
             restore_action("Restore…"),
@@ -876,28 +873,24 @@ pub(super) fn group_section(group: &SessionGroup, cx: &App) -> AnyElement {
                 )
         }))
         .when(!group.watches.is_empty(), |d| {
-            d.child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(space::XS)
-                    .children(group.watches.iter().enumerate().map(|(i, w)| {
-                        ui::card(div(), cx)
-                            .id(("room.watch", i))
-                            .test_support()
-                            .aria_label(format!("watch: {}", w.target))
-                            .flex()
-                            .items_center()
-                            .gap(space::XS)
-                            .h(room::CHIP)
-                            .px(space::MD)
-                            .rounded(radius::ITEM)
-                            .text_size(text::LABEL)
-                            .text_color(t.muted)
-                            .child(ui::signal_dot(Signal::Neutral, cx))
-                            .child(format!("watch: {}", w.target))
-                    })),
-            )
+            d.child(div().flex().flex_wrap().gap(space::XS).children(
+                group.watches.iter().enumerate().map(|(i, w)| {
+                    ui::card(div(), cx)
+                        .id(("room.watch", i))
+                        .test_support()
+                        .aria_label(format!("watch: {}", w.target))
+                        .flex()
+                        .items_center()
+                        .gap(space::XS)
+                        .h(room::CHIP)
+                        .px(space::MD)
+                        .rounded(radius::ITEM)
+                        .text_size(text::LABEL)
+                        .text_color(t.muted)
+                        .child(ui::signal_dot(Signal::Neutral, cx))
+                        .child(format!("watch: {}", w.target))
+                }),
+            ))
         })
         .into_any_element()
 }
@@ -982,13 +975,7 @@ pub(super) fn commits_section(commits: &[SessionCommit], cx: &App) -> AnyElement
                         .test_support()
                         .h(room::CHIP)
                         .on_click(move |_, w, cx| {
-                            crate::shell::popups::open_quick_look(
-                                ql_items.clone(),
-                                i,
-                                None,
-                                w,
-                                cx,
-                            );
+                            crate::shell::popups::open_quick_look(ql_items.clone(), i, None, w, cx);
                         }),
                 )
         }))
@@ -1014,11 +1001,11 @@ impl PreviewPane {
                 .or_insert_with(|| Interest::view(kernel::docs::get(cx, &r.path), cx));
         }
         let candidates = self.candidates(repos, cx);
-        if self
-            .selected
-            .as_ref()
-            .is_none_or(|sel| !candidates.iter().any(|(r, p, _)| (r, p) == (&sel.0, &sel.1)))
-        {
+        if self.selected.as_ref().is_none_or(|sel| {
+            !candidates
+                .iter()
+                .any(|(r, p, _)| (r, p) == (&sel.0, &sel.1))
+        }) {
             self.selected = candidates.first().map(|(r, p, _)| (r.clone(), p.clone()));
         }
         if let Some(key) = self.selected.clone() {
@@ -1142,23 +1129,19 @@ impl PreviewPane {
                 )
                 .into_any_element();
         }
-        let picker = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(space::XS)
-            .px(space::LG)
-            .py(space::SM)
-            .border_b_1()
-            .border_color(t.line)
-            .children(
-                candidates
-                    .iter()
-                    .take(8)
-                    .enumerate()
-                    .map(|(i, (repo, path, repo_name))| {
-                        let on = self.selected.as_ref()
-                            == Some(&(repo.clone(), path.clone()));
+        let picker =
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(space::XS)
+                .px(space::LG)
+                .py(space::SM)
+                .border_b_1()
+                .border_color(t.line)
+                .children(candidates.iter().take(8).enumerate().map(
+                    |(i, (repo, path, repo_name))| {
+                        let on = self.selected.as_ref() == Some(&(repo.clone(), path.clone()));
                         let key = (repo.clone(), path.clone());
                         let label = if repos.len() > 1 {
                             format!("{repo_name}/{}", util::base_name(path))
@@ -1185,8 +1168,8 @@ impl PreviewPane {
                                 }
                             }))
                             .child(label)
-                    }),
-            );
+                    },
+                ));
         let body: AnyElement = match &self.loaded {
             Some((_, Ok(md))) => div()
                 .id("room.preview.markdown")
@@ -1281,8 +1264,12 @@ pub(super) fn council_ci_lens(
                 )
         }))
         .children(findings.iter().enumerate().map(|(i, f)| {
-            let (repo, task, round, id) =
-                (f.repo.clone(), f.task.clone(), f.round.clone(), f.id.clone());
+            let (repo, task, round, id) = (
+                f.repo.clone(),
+                f.task.clone(),
+                f.round.clone(),
+                f.id.clone(),
+            );
             ui::card(div(), cx)
                 .id(("room.council.finding", i))
                 .test_support()
@@ -1413,7 +1400,11 @@ pub(super) fn processes_files_lens(
                 .items_center()
                 .justify_between()
                 .gap(space::MD)
-                .child(section_label("room.processes.head", "Defined processes", cx))
+                .child(section_label(
+                    "room.processes.head",
+                    "Defined processes",
+                    cx,
+                ))
                 .child(
                     div()
                         .flex()

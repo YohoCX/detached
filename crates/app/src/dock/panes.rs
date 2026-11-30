@@ -1183,7 +1183,9 @@ type OpenCheckout = fn(String, &mut Window, &mut App);
 pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
     let mut menu = DrawnMenu::default();
     let repos = Workspace::get(cx).session_repos();
-    let provider = repos.iter().any(|repo| crate::chat::worktree_repo(&repo.path, cx).is_some());
+    let provider = repos
+        .iter()
+        .any(|repo| crate::chat::worktree_repo(&repo.path, cx).is_some());
     let worktree: (_, _, OpenCheckout) = (
         "New chat in a worktree…",
         "Choose repository for worktree chat",

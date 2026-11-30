@@ -203,13 +203,13 @@ fn pass(cx: &mut App, all: bool) {
                                 .map_or_else(Vec::new, |id| api::list_repos(&core, id)),
                         );
                         let sessions = id.as_deref().map(|id| {
-                            detached_core::sessions::list_for(&core, id, &list.repos).map_err(|error| {
-                                FileProblem {
+                            detached_core::sessions::list_for(&core, id, &list.repos).map_err(
+                                |error| FileProblem {
                                     file: core.data_dir.join("workspaces"),
                                     error: error.to_string(),
                                     backup: None,
-                                }
-                            })
+                                },
+                            )
                         });
                         let mut checkouts = Vec::new();
                         for w in &settings.workspaces {
@@ -494,7 +494,10 @@ mod tests {
             assert_eq!(notices.len(), 1);
             assert_eq!(notices[0].level, Level::Warn);
             assert_eq!(notices[0].title, "File watching is incomplete");
-            assert_eq!(notices[0].body.as_deref(), Some("watch refused for settings"));
+            assert_eq!(
+                notices[0].body.as_deref(),
+                Some("watch refused for settings")
+            );
         });
     }
 

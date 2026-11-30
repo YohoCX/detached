@@ -87,8 +87,12 @@ fn clean_head(state: &AppState, repo: &Path) -> Option<(String, String)> {
 }
 
 fn log_dir(state: &AppState, repo: &Path) -> Result<PathBuf> {
-    let key = hex::encode(Sha256::digest(repo.canonicalize()?.as_os_str().as_encoded_bytes()));
-    let dir = store::real_root(&state.data_dir)?.join("gate-logs").join(key);
+    let key = hex::encode(Sha256::digest(
+        repo.canonicalize()?.as_os_str().as_encoded_bytes(),
+    ));
+    let dir = store::real_root(&state.data_dir)?
+        .join("gate-logs")
+        .join(key);
     store::no_links(&dir)?;
     Ok(dir)
 }
@@ -324,26 +328,47 @@ mod tests {
         save(&sb.state, &main, &def).unwrap();
         let check = || run(&sb.state, &checkout, sb.state.ops.id());
         let marker = checkout.join("gate-ran");
-        assert!(check().unwrap_err().to_string().contains("trusted checkout"));
+        assert!(
+            check()
+                .unwrap_err()
+                .to_string()
+                .contains("trusted checkout")
+        );
         assert!(start(&sb.state, &checkout, &def, |_| {}).is_err());
         marks::mark_repo(&sb.state, main.to_str().unwrap()).unwrap();
         sb.git(&checkout, &["config", "branch.topic.remote", "origin"]);
-        sb.git(&checkout, &["config", "branch.topic.merge", "refs/pull/5/head"]);
-        assert!(check().unwrap_err().to_string().contains("refs/pull/5/head"));
+        sb.git(
+            &checkout,
+            &["config", "branch.topic.merge", "refs/pull/5/head"],
+        );
+        assert!(
+            check()
+                .unwrap_err()
+                .to_string()
+                .contains("refs/pull/5/head")
+        );
         sb.git(&checkout, &["config", "--unset", "branch.topic.merge"]);
         sb.git(&checkout, &["checkout", "--detach", "HEAD"]);
         assert!(check().unwrap_err().to_string().contains("detached HEAD"));
         sb.git(&checkout, &["checkout", "topic"]);
         def.agents = Agents::Read;
         save(&sb.state, &checkout, &def).unwrap();
-        assert!(check().unwrap_err().to_string().contains("let agents start"));
+        assert!(
+            check()
+                .unwrap_err()
+                .to_string()
+                .contains("let agents start")
+        );
         assert!(!marker.exists());
 
         def.agents = Agents::Start;
         save(&sb.state, &checkout, &def).unwrap();
         let op = sb.state.ops.id();
         sb.state.ops.cancel(op);
-        assert!(matches!(run(&sb.state, &checkout, op), Err(Error::Cancelled)));
+        assert!(matches!(
+            run(&sb.state, &checkout, op),
+            Err(Error::Cancelled)
+        ));
         assert!(!marker.exists());
         assert_eq!(check().unwrap().exit_code, Some(0));
         assert!(marker.exists());
@@ -384,7 +409,11 @@ mod tests {
         save(&sb.state, &repo, &def).unwrap();
         let check = run(&sb.state, &repo, sb.state.ops.id()).unwrap();
         assert_eq!(check.exit_code, Some(7));
-        assert!(check.summary.contains("error: [redacted]"), "{}", check.summary);
+        assert!(
+            check.summary.contains("error: [redacted]"),
+            "{}",
+            check.summary
+        );
         assert!(check.summary.contains("at test.rs:3"));
         assert!(!check.summary.contains("ordinary") && !check.summary.contains("routine"));
         let full = fs::read_to_string(&check.log_path).unwrap();

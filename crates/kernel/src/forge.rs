@@ -265,8 +265,14 @@ mod tests {
         sb.commit(&repo, "f", "x\n", "initial");
         let origin = format!("{}/group/app.git", forge.gitlab());
         sb.git(&repo, &["remote", "add", "origin", &origin]);
-        sb.git(&repo, &["update-ref", "refs/remotes/origin/feature", "HEAD"]);
-        sb.git(&repo, &["switch", "-c", "feature", "--track", "origin/feature"]);
+        sb.git(
+            &repo,
+            &["update-ref", "refs/remotes/origin/feature", "HEAD"],
+        );
+        sb.git(
+            &repo,
+            &["switch", "-c", "feature", "--track", "origin/feature"],
+        );
         let sha = sb.git(&repo, &["rev-parse", "HEAD"]);
         let mr = Mr {
             number: 1,

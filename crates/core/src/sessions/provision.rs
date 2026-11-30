@@ -37,7 +37,12 @@ pub fn assembly_repositories(core: &AppState, ws: &str) -> Result<Vec<RepoInfo>>
         .collect())
 }
 
-pub fn preview_assembly(core: &AppState, ws: &str, id: &str, act: &AssembleAct) -> Result<Assembly> {
+pub fn preview_assembly(
+    core: &AppState,
+    ws: &str,
+    id: &str,
+    act: &AssembleAct,
+) -> Result<Assembly> {
     let (_, plan) = plan_assembly(core, ws, load(&path(core, ws, id)?)?, act)?;
     Ok(plan)
 }
@@ -242,10 +247,15 @@ pub fn chat_repos(core: &AppState, workspace: &str, session: &str) -> Result<Vec
     }
     let attached = core.repos_of(&require_workspace(core, workspace)?);
     let listing = list_worksets(core, workspace, &attached, false)?;
-    let Some(set) = listing.sets.into_iter().find(|s| s.id == session && s.visible()) else {
+    let Some(set) = listing
+        .sets
+        .into_iter()
+        .find(|s| s.id == session && s.visible())
+    else {
         return Ok(vec![]);
     };
-    Ok(set.members
+    Ok(set
+        .members
         .into_iter()
         .filter(|m| m.state.usable())
         .filter_map(|m| {
@@ -283,8 +293,8 @@ pub fn worker_checkout(
 }
 
 pub fn prepare_chat(core: &AppState, cwd: &str) -> Result<()> {
-    let (workspace, session) = chat_owner(core, cwd)
-        .ok_or_else(|| Error::Other("Invalid session chat folder".into()))?;
+    let (workspace, session) =
+        chat_owner(core, cwd).ok_or_else(|| Error::Other("Invalid session chat folder".into()))?;
     let manifest = path(core, workspace, session)?;
     active(&load(&manifest)?)?;
     let folder = Path::new(cwd);
@@ -304,8 +314,8 @@ pub fn prepare_chat(core: &AppState, cwd: &str) -> Result<()> {
 }
 
 pub fn remove_chat_dir(core: &AppState, cwd: &str) -> Result<()> {
-    let (ws, id) = chat_owner(core, cwd)
-        .ok_or_else(|| Error::Other("Invalid session chat folder".into()))?;
+    let (ws, id) =
+        chat_owner(core, cwd).ok_or_else(|| Error::Other("Invalid session chat folder".into()))?;
     let root = chat_root(core, ws, id).ok_or_else(|| Error::Other("Invalid chat path".into()))?;
     match chat_ancestors(core, &root).and_then(|()| fs::remove_dir_all(cwd).map_err(Error::from)) {
         Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound => Ok(()),
@@ -317,7 +327,10 @@ fn chat_ancestors(core: &AppState, path: &Path) -> Result<()> {
     let root = root(core);
     for dir in path.ancestors().take_while(|d| d.starts_with(&root)) {
         if !dir.symlink_metadata()?.is_dir() {
-            return Err(Error::Other(format!("Invalid chat directory {}", dir.display())));
+            return Err(Error::Other(format!(
+                "Invalid chat directory {}",
+                dir.display()
+            )));
         }
     }
     Ok(())
@@ -431,14 +444,16 @@ fn pending_member(
     recipe: &worktree::Recipe,
     previous: Option<&Member>,
 ) -> Member {
-    let base = previous.and_then(|m| m.comparison_base.clone()).unwrap_or_else(|| {
-        comparison_base(
-            core,
-            Path::new(&repo.path),
-            request.base.as_deref(),
-            Ok(recipe.base.clone()),
-        )
-    });
+    let base = previous
+        .and_then(|m| m.comparison_base.clone())
+        .unwrap_or_else(|| {
+            comparison_base(
+                core,
+                Path::new(&repo.path),
+                request.base.as_deref(),
+                Ok(recipe.base.clone()),
+            )
+        });
     Member {
         repo: repo.path.clone(),
         path: path.to_string_lossy().into_owned(),
@@ -452,7 +467,10 @@ fn pending_member(
         steps: vec![],
         registration: None,
         generation: None,
-        provider: recipe.provider.as_ref().map(crate::plugins::Plugin::provider),
+        provider: recipe
+            .provider
+            .as_ref()
+            .map(crate::plugins::Plugin::provider),
     }
 }
 
@@ -533,7 +551,11 @@ pub fn provision(core: &AppState, job: Job<'_>, override_branch: Option<&str>) -
     provision_locked(core, job, override_branch)
 }
 
-fn provision_locked(core: &AppState, job: Job<'_>, override_branch: Option<&str>) -> Result<Workset> {
+fn provision_locked(
+    core: &AppState,
+    job: Job<'_>,
+    override_branch: Option<&str>,
+) -> Result<Workset> {
     let path = path(core, job.ws, job.id)?;
     let mut set = load(&path)?;
     let i = position(&set, job.repo)?;
@@ -568,7 +590,9 @@ fn provision_locked(core: &AppState, job: Job<'_>, override_branch: Option<&str>
             ));
         }
         let repo = repository(core, job.ws, &member.repo)?;
-        member.path = managed_path(core, &repo, branch)?.to_string_lossy().into_owned();
+        member.path = managed_path(core, &repo, branch)?
+            .to_string_lossy()
+            .into_owned();
         member.branch = Some(branch.into());
         member.base_sha.clear();
         member.registration = None;
@@ -771,7 +795,12 @@ fn cleanup_member(
 ) -> Result<(worktree::Linked, PathBuf, worktree::Cleanup)> {
     let (tree, registration) = checkout(core, m)
         .ok_or_else(|| Error::Other("The worktree is missing or has moved".into()))?;
-    let preview = worktree::cleanup_with_provider(core, Path::new(&m.repo), Path::new(&m.path), m.provider.as_ref())?;
+    let preview = worktree::cleanup_with_provider(
+        core,
+        Path::new(&m.repo),
+        Path::new(&m.path),
+        m.provider.as_ref(),
+    )?;
     Ok((tree, registration, preview))
 }
 

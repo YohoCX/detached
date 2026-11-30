@@ -419,7 +419,9 @@ pub fn get_mr(s: &AppState, repo: &str, number: u64) -> Result<MergeRequest> {
 }
 
 pub fn sessions_for_mr(s: &AppState, sets: &[Workset], number: u64, op_id: u64) -> Vec<String> {
-    s.op(op_id, |cancel| forge::sessions_for_mr(s, sets, number, cancel))
+    s.op(op_id, |cancel| {
+        forge::sessions_for_mr(s, sets, number, cancel)
+    })
 }
 
 pub fn mr_threads(s: &AppState, repo: &str, number: u64) -> Result<Vec<Thread>> {

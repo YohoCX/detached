@@ -208,7 +208,10 @@ pub(super) fn transcript(core: &AppState, id: &str) -> Result<Vec<Update>> {
                         .and_then(|result| result.checked_sub(*step))
                         .and_then(|offset| offset.checked_sub(1))
                         .and_then(|offset| usize::try_from(offset).ok())
-                    && let Some(at) = calls.start.checked_add(offset).filter(|at| calls.contains(at))
+                    && let Some(at) = calls
+                        .start
+                        .checked_add(offset)
+                        .filter(|at| calls.contains(at))
                     && let Update::Tool(tool) = &mut out[at]
                 {
                     tool.output = row

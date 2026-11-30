@@ -80,9 +80,10 @@ fn the_room_sends_its_first_prompt_in_a_session_chat(cx: &mut TestAppContext) {
             chat::find(&repo, n, cx)
                 .and_then(|chat| chat.read(cx).current().cloned())
                 .is_some_and(|s| {
-                    s.read(cx).items.iter().any(|item| {
-                        matches!(item, Item::Text(text) if text == "dispatched")
-                    })
+                    s.read(cx)
+                        .items
+                        .iter()
+                        .any(|item| matches!(item, Item::Text(text) if text == "dispatched"))
                 })
         })
     });
@@ -102,7 +103,9 @@ fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut T
             .map(|p| p.to_string_lossy().into_owned())
             .to_vec();
         claude(sb, &detached_core::testutil::claude::fake());
-        session_id = sessions::adopt(&sb.state, &ws, "Review", &paths).unwrap().id;
+        session_id = sessions::adopt(&sb.state, &ws, "Review", &paths)
+            .unwrap()
+            .id;
     });
     app.simulate_resize(size(px(1400.), px(900.)));
     app.click(SharedString::from(format!("sessions.row.{session_id}")));
@@ -174,7 +177,10 @@ fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut T
     };
     wait_until(app, |cx| prompts(cx).len() == 1);
     let first = &prompts(app)[0];
-    assert!(first.contains(&paths[0]) && first.contains(&paths[1]), "{first}");
+    assert!(
+        first.contains(&paths[0]) && first.contains(&paths[1]),
+        "{first}"
+    );
     assert!(first.contains("\"README.md\":1 (HEAD)"), "{first}");
     assert!(first.contains("\"web.txt\":1 (working tree)"), "{first}");
     assert!(first.contains("Reviewed line: \"web added\""), "{first}");
@@ -184,7 +190,8 @@ fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut T
     app.click("room.notes.toggle");
     wait_until(app, |cx| cx.find(("room.notes.row", 0usize)).is_some());
     app.update(|w, cx| {
-        w.within(("room.notes.row", 0usize)).click("room.note.resolve", cx);
+        w.within(("room.notes.row", 0usize))
+            .click("room.note.resolve", cx);
     });
     assert_eq!(
         label(app, "room.notes.toggle").as_deref(),
@@ -483,9 +490,9 @@ fn chat_only_centers_conversation_hides_rails_keeps_file_tree_toggle_and_returns
             session::all(cx).any(|s| {
                 let s = s.read(cx);
                 s.state == State::Idle
-                    && s.items.iter().any(|item| {
-                        matches!(item, Item::Text(text) if text == "visible in chat only")
-                    })
+                    && s.items.iter().any(
+                        |item| matches!(item, Item::Text(text) if text == "visible in chat only"),
+                    )
             })
         })
     };

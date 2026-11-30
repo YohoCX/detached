@@ -229,7 +229,12 @@ impl Candidate {
             .registration
             .ok_or_else(|| Error::Other("Missing worktree registration".into()))?;
         let repo = Path::new(&self.repo);
-        let comparison_base = comparison_base(core, repo, None, worktree::recipe(core, repo).map(|r| r.base));
+        let comparison_base = comparison_base(
+            core,
+            repo,
+            None,
+            worktree::recipe(core, repo).map(|r| r.base),
+        );
         let mut member = Member {
             repo: self.repo,
             path: self.path,

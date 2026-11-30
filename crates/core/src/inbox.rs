@@ -43,7 +43,9 @@ pub struct Store(PathBuf);
 
 impl Store {
     pub fn open(core: &AppState) -> Result<Self> {
-        Ok(Self(store::real_root(&core.data_dir)?.join("messages.json")))
+        Ok(Self(
+            store::real_root(&core.data_dir)?.join("messages.json"),
+        ))
     }
 
     pub fn load(&self) -> Result<Saved> {

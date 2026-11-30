@@ -17,10 +17,10 @@ use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::runner::{DRAIN, Kind, Opts, out, run};
 use crate::git::{arg, locked, pull};
-use crate::{os, plugins, secrets};
 use crate::state::{AppState, Cancel};
 use crate::store::{self, RepoStore};
 use crate::types::RepoInfo;
+use crate::{os, plugins, secrets};
 
 /// The recipe's item name in the store's recipes.
 pub const RECIPE: &str = "worktree.toml";
@@ -174,15 +174,19 @@ pub(crate) fn select_recipe(state: &AppState, repo: &Path, ws: &str) -> Result<R
     if let Some(recipe) = repo_recipe(state, repo)? {
         return Ok(recipe);
     }
-    plugins::provider(state, ws)?.map(provider_recipe).transpose()
+    plugins::provider(state, ws)?
+        .map(provider_recipe)
+        .transpose()
         .map(Option::unwrap_or_default)
 }
 
 fn provider_recipe(p: plugins::Plugin) -> Result<Recipe> {
     p.require_on()?;
-    let w = p.manifest.worktree.as_ref().ok_or_else(|| {
-        Error::Other(format!("{} has no worktree recipe", p.manifest.name))
-    })?;
+    let w = p
+        .manifest
+        .worktree
+        .as_ref()
+        .ok_or_else(|| Error::Other(format!("{} has no worktree recipe", p.manifest.name)))?;
     Ok(Recipe {
         base: w.base.clone(),
         copies: w.copies.clone(),
@@ -318,7 +322,11 @@ pub(crate) fn prepare(
     Ok((path, checked_recipe(state, repo)?))
 }
 
-pub(crate) fn check_managed_destination(state: &AppState, folder: &Path, path: &Path) -> Result<()> {
+pub(crate) fn check_managed_destination(
+    state: &AppState,
+    folder: &Path,
+    path: &Path,
+) -> Result<()> {
     check_destination(path)?;
     let boundary = if path.starts_with(&state.data_dir) {
         &state.data_dir
@@ -586,15 +594,34 @@ pub(crate) fn finish(
         if let Some(p) = &recipe.provider {
             let output =
                 plugins::execute(state, p, plugins::Cmd::Install, path, None, steps.cancel)?;
-            if let Some(profile) = p.manifest.worktree.as_ref().and_then(|w| w.profile.as_deref()) {
+            if let Some(profile) = p
+                .manifest
+                .worktree
+                .as_ref()
+                .and_then(|w| w.profile.as_deref())
+            {
                 if output.code != Some(0) {
-                    let status = output.code.map_or_else(|| "was stopped".into(), |c| format!("exited with {c}"));
-                    return Err(Error::Other(format!("{} install {status}", p.manifest.name)));
+                    let status = output
+                        .code
+                        .map_or_else(|| "was stopped".into(), |c| format!("exited with {c}"));
+                    return Err(Error::Other(format!(
+                        "{} install {status}",
+                        p.manifest.name
+                    )));
                 }
                 let values: std::collections::BTreeMap<String, String> =
-                    serde_json::from_slice(&output.stdout)
-                        .map_err(|_| Error::Other("Provider install must print an object of environment variables".into()))?;
-                secrets::save_override(state, path, secrets::Scope::Worktree, profile, &values.into_iter().collect::<Vec<_>>())?;
+                    serde_json::from_slice(&output.stdout).map_err(|_| {
+                        Error::Other(
+                            "Provider install must print an object of environment variables".into(),
+                        )
+                    })?;
+                secrets::save_override(
+                    state,
+                    path,
+                    secrets::Scope::Worktree,
+                    profile,
+                    &values.into_iter().collect::<Vec<_>>(),
+                )?;
             } else {
                 output.success()?;
             }
@@ -686,7 +713,9 @@ pub(crate) fn remove_with_provider(
     });
     match teardown {
         Err(Error::Cancelled) => return Err(Error::Cancelled),
-        Err(e) if !force || provider.is_some() => return Err(Error::Other(format!("Teardown: {e}"))),
+        Err(e) if !force || provider.is_some() => {
+            return Err(Error::Other(format!("Teardown: {e}")));
+        }
         Err(e) => progress(&format!("Teardown: {e}")),
         Ok(()) => {}
     }

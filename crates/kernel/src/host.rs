@@ -19,8 +19,8 @@ use crate::forge::{self, Listed};
 use crate::repo::Repo;
 use crate::resource::Interest;
 use crate::session::{self, Item, State};
-use crate::waiting::Waiting;
 use crate::skills;
+use crate::waiting::Waiting;
 use crate::workspace::Workspace;
 use exec::{CouncilSnap, FindingSnap, Need, ProcSnap, RepoSnap, SessionSnap, Snap};
 

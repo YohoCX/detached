@@ -41,7 +41,10 @@ fn a_chat_folder_stays_with_its_session_and_is_kept_on_reopen() {
     let first = root.join("first");
     let second = root.join("second");
     let cwd = first.to_str().unwrap();
-    assert_eq!(chat_owner(&sb.state, cwd), Some((ws.as_str(), set.id.as_str())));
+    assert_eq!(
+        chat_owner(&sb.state, cwd),
+        Some((ws.as_str(), set.id.as_str()))
+    );
     assert!(chat_owner(&sb.state, root.to_str().unwrap()).is_none());
     assert!(chat_root(&sb.state, &ws, "..").is_none());
     assert!(prepare_chat(&sb.state, root.join("..").to_str().unwrap()).is_err());
@@ -49,7 +52,10 @@ fn a_chat_folder_stays_with_its_session_and_is_kept_on_reopen() {
     fs::write(first.join("brief.md"), "Remember this").unwrap();
     prepare_chat(&sb.state, second.to_str().unwrap()).unwrap();
     prepare_chat(&sb.state, cwd).unwrap();
-    assert_eq!(fs::read_to_string(first.join("brief.md")).unwrap(), "Remember this");
+    assert_eq!(
+        fs::read_to_string(first.join("brief.md")).unwrap(),
+        "Remember this"
+    );
     assert!(fs::read_dir(&second).unwrap().next().is_none());
     let repos = chat_repos(&sb.state, &ws, &set.id).unwrap();
     assert_eq!(repos.len(), 1);
@@ -248,7 +254,14 @@ fn a_pending_member_keeps_its_override_when_the_remote_ref_and_branch_change() {
         &["update-ref", "refs/remotes/origin/release", &initial],
     );
     let req = request(&repo, "planned", Some("origin/release"));
-    let set = begin(&sb.state, &ws, "Planned", "planned", std::slice::from_ref(&req)).unwrap();
+    let set = begin(
+        &sb.state,
+        &ws,
+        "Planned",
+        "planned",
+        std::slice::from_ref(&req),
+    )
+    .unwrap();
     assert_eq!(
         set.members[0].base_ref(),
         ComparisonBase::Selected {
@@ -1188,9 +1201,11 @@ fn mission_assembly_uses_the_approved_provider_and_keeps_it_for_removal() {
     let program = bin.join(format!("pg{}", std::env::consts::EXE_SUFFIX));
     fs::copy(crate::testutil::fake_pg(), &program).unwrap();
     let old = sb.state.env().path.clone();
-    sb.state.env.write().unwrap().path = std::env::join_paths(
-        std::iter::once(bin.clone()).chain(std::env::split_paths(&old)),
-    ).unwrap().into_string().unwrap();
+    sb.state.env.write().unwrap().path =
+        std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&old)))
+            .unwrap()
+            .into_string()
+            .unwrap();
     let exe = program.file_name().unwrap().to_str().unwrap();
     fs::write(
         from.join("plugin.toml"),
@@ -1200,47 +1215,105 @@ fn mission_assembly_uses_the_approved_provider_and_keeps_it_for_removal() {
     ).unwrap();
     let plugin = plugins::install(&sb.state, &from, &Scope::Workspace(ws.clone())).unwrap();
     let req = request(&repo, "topic-db", None);
-    assert!(preview(&sb.state, &ws, &req).unwrap_err().to_string().contains("Test DB is off"));
+    assert!(
+        preview(&sb.state, &ws, &req)
+            .unwrap_err()
+            .to_string()
+            .contains("Test DB is off")
+    );
     plugins::set_on(&sb.state, &plugin, true).unwrap();
-    assert!(preview(&sb.state, &ws, &req).unwrap_err().to_string().contains("review it first"));
+    assert!(
+        preview(&sb.state, &ws, &req)
+            .unwrap_err()
+            .to_string()
+            .contains("review it first")
+    );
     plugins::accept(&sb.state, &plugin).unwrap();
 
     let (_, set) = new_mission(&sb.state, Some(&ws)).unwrap();
     let act = AssembleAct {
         branch: Some(req.branch.clone()),
         repos: vec![AssembleRepo {
-            repo: assembly_repositories(&sb.state, &ws).unwrap()[0].path.clone(),
+            repo: assembly_repositories(&sb.state, &ws).unwrap()[0]
+                .path
+                .clone(),
             branch: None,
             base: None,
         }],
         scope: None,
     };
     let plan = preview_assembly(&sb.state, &ws, &set.id, &act).unwrap();
-    assert!(plan.worktrees[0].install.as_deref().unwrap().contains("create-checkout"));
+    assert!(
+        plan.worktrees[0]
+            .install
+            .as_deref()
+            .unwrap()
+            .contains("create-checkout")
+    );
     let cancel = Cancel::default();
     let apply = || assemble(&sb.state, &ws, &set.id, &act, &plan, &cancel, &|_| {});
 
     let store = RepoStore::open(&sb.state, &repo).unwrap();
     let files: Files = [(PathBuf::new(), b"".to_vec())].into();
-    store.write(&sb.state, Kind::Recipes, worktree::RECIPE, &files).unwrap();
+    store
+        .write(&sb.state, Kind::Recipes, worktree::RECIPE, &files)
+        .unwrap();
     let recipe = store.list(&sb.state, Kind::Recipes).unwrap().remove(0).path;
-    assert!(preview(&sb.state, &ws, &req).unwrap().recipe.install.is_none());
+    assert!(
+        preview(&sb.state, &ws, &req)
+            .unwrap()
+            .recipe
+            .install
+            .is_none()
+    );
     assert!(apply().unwrap_err().to_string().contains("plan changed"));
     fs::remove_file(recipe).unwrap();
 
     let result = apply().unwrap();
-    assert_eq!(result.members[0].stage, Stage::Ready, "{:?}", result.members[0].error);
+    assert_eq!(
+        result.members[0].stage,
+        Stage::Ready,
+        "{:?}",
+        result.members[0].error
+    );
     assert!(result.members[0].has_provider());
     let path = Path::new(&result.members[0].path);
-    assert_eq!(secrets::values_for(&sb.state, "dev", path).unwrap(), [("DATABASE_NAME".into(), "topic-db".into())]);
+    assert_eq!(
+        secrets::values_for(&sb.state, "dev", path).unwrap(),
+        [("DATABASE_NAME".into(), "topic-db".into())]
+    );
     let dbs = bin.join("dbs.json");
     assert!(fs::read_to_string(&dbs).unwrap().contains("topic-db"));
 
-    store.write(&sb.state, Kind::Recipes, worktree::RECIPE, &files).unwrap();
+    store
+        .write(&sb.state, Kind::Recipes, worktree::RECIPE, &files)
+        .unwrap();
     let rows = cleanup_preview(&sb.state, &ws, &set.id).unwrap();
-    assert!(rows[0].1.as_ref().unwrap().teardown.as_ref().unwrap().as_ref().unwrap().contains("drop-checkout"));
-    let removed = remove(&sb.state, job(&ws, &set.id, &req.repo, &cancel), false, false).unwrap();
-    assert_eq!(removed.members[0].stage, Stage::Removed, "{:?}", removed.members[0].error);
+    assert!(
+        rows[0]
+            .1
+            .as_ref()
+            .unwrap()
+            .teardown
+            .as_ref()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .contains("drop-checkout")
+    );
+    let removed = remove(
+        &sb.state,
+        job(&ws, &set.id, &req.repo, &cancel),
+        false,
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        removed.members[0].stage,
+        Stage::Removed,
+        "{:?}",
+        removed.members[0].error
+    );
     assert!(!path.exists());
     assert_eq!(fs::read_to_string(dbs).unwrap(), "[]");
     assert_eq!(sb.git(&repo, &["branch", "--list", "topic-db"]), "topic-db");

@@ -423,9 +423,20 @@ mod tests {
         assert_eq!(get("XDG_RUNTIME_DIR").unwrap(), "/run/user/1000");
         assert_eq!(get("DISPLAY"), None);
         let built = super::env(&[], get);
-        let find = |k: &str| built.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_os_str());
-        assert_eq!(find("WAYLAND_DISPLAY"), Some(std::ffi::OsStr::new("wayland-1")));
-        assert_eq!(find("XDG_RUNTIME_DIR"), Some(std::ffi::OsStr::new("/run/user/1000")));
+        let find = |k: &str| {
+            built
+                .iter()
+                .find(|(n, _)| n == k)
+                .map(|(_, v)| v.as_os_str())
+        };
+        assert_eq!(
+            find("WAYLAND_DISPLAY"),
+            Some(std::ffi::OsStr::new("wayland-1"))
+        );
+        assert_eq!(
+            find("XDG_RUNTIME_DIR"),
+            Some(std::ffi::OsStr::new("/run/user/1000"))
+        );
         assert_eq!(find("DISPLAY"), None);
     }
 

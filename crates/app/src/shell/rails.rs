@@ -855,9 +855,16 @@ fn explorer_fold_button(cx: &App) -> AnyElement {
 fn plugin_row(plugin: &Plugin, cx: &App) -> AnyElement {
     let t = theme(cx);
     let m = &plugin.manifest;
-    div().flex().flex_col().gap(space::XXS)
+    div()
+        .flex()
+        .flex_col()
+        .gap(space::XXS)
         .child(
-            div().flex().items_center().gap(space::SM).px(space::MD)
+            div()
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .px(space::MD)
                 .text_color(t.muted)
                 .child(Icon::Plugin.size(control::ICON))
                 .child(m.name.clone()),
@@ -865,9 +872,15 @@ fn plugin_row(plugin: &Plugin, cx: &App) -> AnyElement {
         .children(m.tabs.iter().map(|tab| {
             let id = format!("plugin.{}.{}", m.id, tab.id);
             ui::pressable(SharedString::from(format!("rail.{id}")))
-                .test_support().role(Role::Button).aria_label(tab.title.clone())
-                .h(rail::ROW).px(space::LG).rounded(radius::ITEM).text_size(text::BODY)
-                .text_color(t.muted).hover(|s| s.bg(t.hover).text_color(t.fg))
+                .test_support()
+                .role(Role::Button)
+                .aria_label(tab.title.clone())
+                .h(rail::ROW)
+                .px(space::LG)
+                .rounded(radius::ITEM)
+                .text_size(text::BODY)
+                .text_color(t.muted)
+                .hover(|s| s.bg(t.hover).text_color(t.fg))
                 .on_click(move |_, w, cx| actions::dispatch(w, cx, &id))
                 .child(tab.title.clone())
         }))

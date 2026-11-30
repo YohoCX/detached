@@ -60,17 +60,14 @@ pub fn created(core: &AppState, id: &str, provider: &str) -> Result<()> {
 }
 
 pub fn created_in(core: &AppState, id: &str, provider: &str, cwd: Option<&str>) -> Result<()> {
-    core.pending_chat_owners
-        .lock()
-        .unwrap()
-        .insert(
-            id.into(),
-            Entry {
-                owner: Some(provider.into()),
-                cwd: cwd.map(String::from),
-                ..Entry::default()
-            },
-        );
+    core.pending_chat_owners.lock().unwrap().insert(
+        id.into(),
+        Entry {
+            owner: Some(provider.into()),
+            cwd: cwd.map(String::from),
+            ..Entry::default()
+        },
+    );
     edit(core, |_| {}).map(drop)
 }
 
@@ -156,6 +153,9 @@ mod tests {
         assert!(super::owned(&sb.state, "a", "codex"));
         assert!(sb.state.pending_chat_owners.lock().unwrap().is_empty());
         assert!(file.is_file());
-        assert_eq!(super::index(&sb.state)["a"].cwd.as_deref(), Some("/scratch"));
+        assert_eq!(
+            super::index(&sb.state)["a"].cwd.as_deref(),
+            Some("/scratch")
+        );
     }
 }

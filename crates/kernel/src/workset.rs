@@ -16,36 +16,36 @@ pub mod assembly;
 const OVERLAP_POLL: Duration = Duration::from_secs(5);
 
 pub fn overlaps(cx: &mut App, workspace: &str, session: &str) -> Entity<Resource<Vec<Overlap>>> {
-    resource::get(cx, format!("session-overlaps:{workspace}:{session}"), || {
-        let (workspace, session) = (workspace.to_owned(), session.to_owned());
-        Resource::new(
-            Policy {
-                fresh_for: Some(Duration::ZERO),
-                poll: Some((OVERLAP_POLL, |_| true)),
-            },
-            move |cx| {
-                let w = Workspace::get(cx);
-                let active = w.id() == Some(workspace.as_str()) && w.session_id() == session;
-                let repos: Vec<_> = if active {
-                    w.session_repos()
-                        .iter()
-                        .filter_map(|r| r.worktree_of.clone())
-                        .collect()
-                } else {
-                    vec![]
-                };
-                let (core, session) = (crate::core(cx).clone(), session.clone());
-                move || sessions::overlaps(&core, &session, &repos)
-            },
-        )
-    })
+    resource::get(
+        cx,
+        format!("session-overlaps:{workspace}:{session}"),
+        || {
+            let (workspace, session) = (workspace.to_owned(), session.to_owned());
+            Resource::new(
+                Policy {
+                    fresh_for: Some(Duration::ZERO),
+                    poll: Some((OVERLAP_POLL, |_| true)),
+                },
+                move |cx| {
+                    let w = Workspace::get(cx);
+                    let active = w.id() == Some(workspace.as_str()) && w.session_id() == session;
+                    let repos: Vec<_> = if active {
+                        w.session_repos()
+                            .iter()
+                            .filter_map(|r| r.worktree_of.clone())
+                            .collect()
+                    } else {
+                        vec![]
+                    };
+                    let (core, session) = (crate::core(cx).clone(), session.clone());
+                    move || sessions::overlaps(&core, &session, &repos)
+                },
+            )
+        },
+    )
 }
 
-pub fn commits_ahead(
-    cx: &mut App,
-    repo: &str,
-    base: &str,
-) -> Entity<Resource<Vec<CommitSummary>>> {
+pub fn commits_ahead(cx: &mut App, repo: &str, base: &str) -> Entity<Resource<Vec<CommitSummary>>> {
     let key = format!("session-commits\0{repo}\0{base}");
     resource::get(cx, key, || {
         let (repo, base) = (repo.to_string(), base.to_string());

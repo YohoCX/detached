@@ -52,7 +52,14 @@ fn a_status_load_begun_before_invalidate_cannot_overwrite_a_newer_one(cx: &mut T
         loaded && !invalidate::rescanning(cx) && !Settings::get(cx).workspaces.is_empty()
     });
     let path = cx.read(|cx| Workspace::get(cx).repos()[0].path.clone());
-    let branch = |cx: &App| Repo::get(cx, &path).unwrap().status().unwrap().branch.clone();
+    let branch = |cx: &App| {
+        Repo::get(cx, &path)
+            .unwrap()
+            .status()
+            .unwrap()
+            .branch
+            .clone()
+    };
     assert_eq!(cx.read(branch).as_deref(), Some("main"));
 
     // Hold every pool thread so the stale load cannot finish before its marker is queued.

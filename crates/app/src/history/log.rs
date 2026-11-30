@@ -894,16 +894,17 @@ impl Render for Log {
                             })
                             .collect();
                         let weak = cx.weak_entity();
-                        let on_select = std::rc::Rc::new(move |next: usize, _: &mut Window, cx: &mut App| {
-                            let row = start + next;
-                            weak.update(cx, |log, cx| {
-                                if row < log.rows.len() {
-                                    log.choose(row, Pick::One, false, cx);
-                                    log.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
-                                }
-                            })
-                            .ok();
-                        });
+                        let on_select =
+                            std::rc::Rc::new(move |next: usize, _: &mut Window, cx: &mut App| {
+                                let row = start + next;
+                                weak.update(cx, |log, cx| {
+                                    if row < log.rows.len() {
+                                        log.choose(row, Pick::One, false, cx);
+                                        log.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+                                    }
+                                })
+                                .ok();
+                            });
                         crate::shell::popups::open_quick_look(
                             items,
                             idx - start,

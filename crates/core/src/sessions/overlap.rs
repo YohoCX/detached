@@ -34,7 +34,11 @@ pub fn overlaps(core: &AppState, session: &str, repos: &[String]) -> Result<Vec<
         .collect();
     let env = core.env();
     let mut warnings = vec![];
-    for other in listing.sets.iter().filter(|s| s.id != session && s.visible()) {
+    for other in listing
+        .sets
+        .iter()
+        .filter(|s| s.id != session && s.visible())
+    {
         for member in other
             .members
             .iter()
@@ -132,7 +136,10 @@ mod tests {
             fs::write(path.join("scratch.txt"), "untracked").unwrap();
         }
         let upstream = sb.commit(&repo, "upstream.txt", "upstream\n", "upstream");
-        sb.git(&repo, &["update-ref", "refs/remotes/origin/main", &upstream]);
+        sb.git(
+            &repo,
+            &["update-ref", "refs/remotes/origin/main", &upstream],
+        );
 
         let adopt = |ws: &str, name: &str, path: &Path| {
             adopt(&sb.state, ws, name, &[path.display().to_string()]).unwrap()
@@ -140,7 +147,10 @@ mod tests {
         let left = adopt(&ws, "Left", &left);
         let right = adopt(&other_ws, "Right", &right);
         let left_head = sb.git(Path::new(&left.members[0].path), &["rev-parse", "HEAD"]);
-        sb.git(&repo, &["update-ref", "refs/remotes/origin/main", &left_head]);
+        sb.git(
+            &repo,
+            &["update-ref", "refs/remotes/origin/main", &left_head],
+        );
         assert_eq!(
             overlaps(&sb.state, &left.id, &repos).unwrap(),
             [Overlap {

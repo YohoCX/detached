@@ -348,9 +348,15 @@ fn bundled() -> BTreeMap<String, Value> {
 }
 
 fn plugin_themes(plugins: &[Plugin]) -> impl Iterator<Item = (&str, PathBuf)> {
-    plugins.iter()
+    plugins
+        .iter()
         .filter(|p| p.state == PluginState::On)
-        .flat_map(|p| p.manifest.themes.iter().map(|file| (p.hash.as_str(), p.dir.join(file))))
+        .flat_map(|p| {
+            p.manifest
+                .themes
+                .iter()
+                .map(|file| (p.hash.as_str(), p.dir.join(file)))
+        })
 }
 
 /// When each user theme file last changed.
@@ -397,7 +403,10 @@ fn find(dir: &Path, name: &str, last: Option<&Path>, plugins: &[PathBuf]) -> (Ve
     let mut found = bases.get(name).map(|v| (name.to_string(), v.clone(), None));
     let mut broken = None;
     let user = stamp(dir);
-    let paths = plugins.iter().map(|p| (p, false)).chain(user.iter().map(|(p, ..)| (p, true)));
+    let paths = plugins
+        .iter()
+        .map(|p| (p, false))
+        .chain(user.iter().map(|(p, ..)| (p, true)));
     for (path, own_file) in paths {
         let stem = path
             .file_stem()
@@ -405,7 +414,10 @@ fn find(dir: &Path, name: &str, last: Option<&Path>, plugins: &[PathBuf]) -> (Ve
             .unwrap_or_default()
             .to_string();
         let file = if own_file {
-            format!("themes/{}", path.file_name().unwrap_or_default().to_string_lossy())
+            format!(
+                "themes/{}",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            )
         } else {
             path.display().to_string()
         };
@@ -512,7 +524,9 @@ pub fn init(config_dir: &Path, cx: &mut App) {
             let d = dir.clone();
             let (name, now, themes) = cx.update(|cx| {
                 let list = plugins.read(cx).value.as_deref().unwrap_or_default();
-                let themes: Vec<_> = plugin_themes(list).map(|(hash, path)| (hash.to_owned(), path)).collect();
+                let themes: Vec<_> = plugin_themes(list)
+                    .map(|(hash, path)| (hash.to_owned(), path))
+                    .collect();
                 (chosen(cx), blocking::run(cx, move || stamp(&d)), themes)
             });
             let now = (name.clone(), now.await, themes);
@@ -624,7 +638,12 @@ pub fn previews(core: &detached_core::state::AppState) -> Vec<(String, Theme, Th
     let plugins = detached_core::plugins::list(core, None).unwrap_or_default();
     let paths: Vec<_> = plugin_themes(&plugins).map(|(_, path)| path).collect();
     let (names, _) = find(&dir, DEFAULT, None, &paths);
-    let load = |n: String| find(&dir, &n, None, &paths).1.ok().map(|l| (n, l.light, l.dark));
+    let load = |n: String| {
+        find(&dir, &n, None, &paths)
+            .1
+            .ok()
+            .map(|l| (n, l.light, l.dark))
+    };
     names.into_iter().filter_map(load).collect()
 }
 

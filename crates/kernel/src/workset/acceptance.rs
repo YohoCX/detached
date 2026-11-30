@@ -123,7 +123,8 @@ pub fn start(cx: &mut App, workspace: String, id: String, rows: Vec<Selection>, 
                 invalidate::status(cx, &row.checkout).detach();
                 if *action == Action::Merge {
                     invalidate::status(cx, &row.repo).detach();
-                    if let Some(target) = row.target_checkout().filter(|p| *p != row.repo.as_str()) {
+                    if let Some(target) = row.target_checkout().filter(|p| *p != row.repo.as_str())
+                    {
                         invalidate::status(cx, target).detach();
                     }
                 }

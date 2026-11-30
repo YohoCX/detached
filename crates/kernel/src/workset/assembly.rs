@@ -40,7 +40,9 @@ pub(crate) fn start(
     }
     let preview = {
         let (ws, id, act) = (ws.clone(), id.clone(), act.clone());
-        blocking::run(cx, move || sessions::preview_assembly(&core, &ws, &id, &act))
+        blocking::run(cx, move || {
+            sessions::preview_assembly(&core, &ws, &id, &act)
+        })
     };
     let gate = move |s: &Session| {
         if !s.same_turn(Some(at)) {
@@ -125,8 +127,10 @@ pub(crate) fn start(
         let set = result.as_ref().map_err(|e| e.to_string())?;
         let worktrees: Vec<_> = worktrees
             .iter()
-            .map(|m| json!({"repo": m.repo, "path": m.path, "branch": m.branch,
-                "state": m.state, "error": m.error}))
+            .map(|m| {
+                json!({"repo": m.repo, "path": m.path, "branch": m.branch,
+                "state": m.state, "error": m.error})
+            })
             .collect();
         Ok(json!({"session": set.id, "worktrees": worktrees}))
     })

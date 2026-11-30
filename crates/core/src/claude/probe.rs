@@ -46,7 +46,9 @@ pub(super) fn run(core: &AppState, wsl: Option<&str>, refresh: bool) -> Result<P
     let key = crate::os::boot_id().map(|boot| key(core, &cli, &boot));
     if !refresh
         && let Some(key) = &key
-        && fs::read_to_string(&file).as_ref().is_ok_and(|saved| saved == key)
+        && fs::read_to_string(&file)
+            .as_ref()
+            .is_ok_and(|saved| saved == key)
     {
         return Ok(Probe::Passed);
     }

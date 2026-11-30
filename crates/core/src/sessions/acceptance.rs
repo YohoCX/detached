@@ -261,7 +261,9 @@ pub struct Selection {
 impl Selection {
     pub fn target_checkout(&self) -> Option<&str> {
         match &self.merge {
-            Some(Merge::FastForward { tree: Some(tree), .. }) => tree.to_str(),
+            Some(Merge::FastForward {
+                tree: Some(tree), ..
+            }) => tree.to_str(),
             _ => None,
         }
     }
@@ -513,9 +515,9 @@ mod tests {
     use super::*;
     use crate::git::testutil::Sandbox;
     use crate::processes::{self, Definition};
+    use crate::sessions;
     use crate::sessions::Job;
     use crate::state::Cancel;
-    use crate::sessions;
 
     fn fixture() -> (Sandbox, String, Workset, PathBuf, PathBuf) {
         let sb = Sandbox::new();

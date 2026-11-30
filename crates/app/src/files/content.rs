@@ -5,8 +5,8 @@ use detached_core::error::Result as CoreResult;
 use detached_core::types::Content;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, Image, ImageFormat, InteractiveElement, IntoElement, ObjectFit, ParentElement, RenderImage,
-    StatefulInteractiveElement, Styled, StyledImage, SvgRenderer, div, img,
+    App, Image, ImageFormat, InteractiveElement, IntoElement, ObjectFit, ParentElement,
+    RenderImage, StatefulInteractiveElement, Styled, StyledImage, SvgRenderer, div, img,
 };
 
 use crate::ui::{space, theme};
@@ -36,18 +36,20 @@ impl Loaded {
 }
 
 fn format(path: &Path) -> Option<ImageFormat> {
-    Some(match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-        "png" => ImageFormat::Png,
-        "jpg" | "jpeg" => ImageFormat::Jpeg,
-        "webp" => ImageFormat::Webp,
-        "gif" => ImageFormat::Gif,
-        "svg" => ImageFormat::Svg,
-        "bmp" => ImageFormat::Bmp,
-        "tif" | "tiff" => ImageFormat::Tiff,
-        "ico" => ImageFormat::Ico,
-        "pbm" | "ppm" | "pgm" | "pam" => ImageFormat::Pnm,
-        _ => return None,
-    })
+    Some(
+        match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+            "png" => ImageFormat::Png,
+            "jpg" | "jpeg" => ImageFormat::Jpeg,
+            "webp" => ImageFormat::Webp,
+            "gif" => ImageFormat::Gif,
+            "svg" => ImageFormat::Svg,
+            "bmp" => ImageFormat::Bmp,
+            "tif" | "tiff" => ImageFormat::Tiff,
+            "ico" => ImageFormat::Ico,
+            "pbm" | "ppm" | "pgm" | "pam" => ImageFormat::Pnm,
+            _ => return None,
+        },
+    )
 }
 
 pub(super) fn image(data: &Arc<RenderImage>, label: &str, cx: &App) -> impl IntoElement {
