@@ -1,6 +1,7 @@
 //! A read-only snapshot of core's settings for the main thread. A `blocking::run` that returns
 //! after core's revision moved reloads it on a worker.
 
+use std::collections::HashMap;
 use std::ops::Deref;
 
 use detached_core::{api, settings};
@@ -8,7 +9,9 @@ use gpui::{App, AppContext, Entity, Global};
 
 use crate::activity::{Activity, Level, Notice};
 use crate::blocking;
+use crate::calls::{Machine, ScopeId};
 use crate::resource::{self, Input, On};
+use crate::workspace::Workspace;
 
 pub struct Settings {
     value: settings::Settings,
@@ -21,6 +24,11 @@ struct Snapshot(Entity<Settings>);
 
 impl Global for Snapshot {}
 
+#[derive(Default)]
+struct HostSettings(HashMap<String, Entity<Settings>>);
+
+impl Global for HostSettings {}
+
 impl Deref for Settings {
     type Target = settings::Settings;
 
@@ -32,6 +40,53 @@ impl Deref for Settings {
 impl Settings {
     pub fn global(cx: &App) -> Entity<Settings> {
         cx.global::<Snapshot>().0.clone()
+    }
+
+    pub fn entity_in(cx: &App, scope: &ScopeId) -> Option<Entity<Settings>> {
+        match &scope.machine {
+            Machine::Local => Some(Self::global(cx)),
+            Machine::Host(host) => cx.try_global::<HostSettings>()?.0.get(host).cloned(),
+        }
+    }
+
+    pub fn in_scope<'a>(cx: &'a App, scope: &ScopeId) -> Option<&'a settings::Settings> {
+        match &scope.machine {
+            Machine::Local => Some(Self::get(cx)),
+            Machine::Host(host) => Some(cx.try_global::<HostSettings>()?.0.get(host)?.read(cx)),
+        }
+    }
+
+    /// Applies a host snapshot in the order established by its subscription.
+    pub fn project(cx: &mut App, machine: &Machine, revision: u64, value: settings::Settings) {
+        let Machine::Host(host) = machine else {
+            return;
+        };
+        let snapshot = cx.default_global::<HostSettings>().0.get(host).cloned();
+        let next = Settings {
+            value,
+            revision: Some(revision),
+            loading: false,
+        };
+        if let Some(snapshot) = snapshot {
+            snapshot.update(cx, |s, cx| {
+                *s = next;
+                cx.notify();
+            });
+        } else {
+            let snapshot = cx.new(|_| next);
+            cx.global_mut::<HostSettings>().0.insert(host.clone(), snapshot);
+        }
+        let machine = machine.clone();
+        cx.defer(move |cx| {
+            let workspace = Workspace::global(cx);
+            if workspace.read(cx).scope().id().machine == machine {
+                workspace.update(cx, |_, cx| cx.notify());
+            }
+        });
+    }
+
+    pub fn revision(&self) -> Option<u64> {
+        self.revision
     }
 
     pub fn ready(cx: &App) -> bool {
@@ -187,6 +242,58 @@ mod tests {
         cx.read(|cx| {
             let s = Settings::get(cx);
             assert!(s.repo_accounts.is_empty() && s.forge_accounts.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn equal_settings_revisions_are_independent_on_each_machine(cx: &mut TestAppContext) {
+        let _dir = crate::boot(cx);
+        let [home, office] = ["home", "office"].map(|host| ScopeId {
+            machine: Machine::Host(host.into()),
+            workspace: "same".into(),
+        });
+        let (first, other) = cx.update(|cx| {
+            for (scope, path) in [(&home, "/home/git"), (&office, "/office/git")] {
+                Settings::project(
+                    cx,
+                    &scope.machine,
+                    1,
+                    settings::Settings {
+                        git_path: Some(path.into()),
+                        ..Default::default()
+                    },
+                );
+            }
+            (
+                Settings::entity_in(cx, &home).unwrap(),
+                Settings::entity_in(cx, &office).unwrap(),
+            )
+        });
+        write(cx, |state| {
+            api::set_git_path(state, Some("/local/git".into())).unwrap();
+        });
+        cx.update(|cx| {
+            Settings::project(
+                cx,
+                &home.machine,
+                2,
+                settings::Settings {
+                    git_path: Some("/home/new-git".into()),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(Settings::entity_in(cx, &home), Some(first.clone()));
+            assert_eq!(first.read(cx).revision(), Some(2));
+            assert_eq!(other.read(cx).revision(), Some(1));
+            assert_eq!(
+                Settings::in_scope(cx, &home).unwrap().git_path.as_deref(),
+                Some("/home/new-git")
+            );
+            assert_eq!(
+                Settings::in_scope(cx, &office).unwrap().git_path.as_deref(),
+                Some("/office/git")
+            );
+            assert_eq!(Settings::get(cx).git_path.as_deref(), Some("/local/git"));
         });
     }
 

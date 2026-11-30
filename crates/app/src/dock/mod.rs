@@ -290,7 +290,7 @@ impl Global for Layouts {}
 
 fn layout_key(cx: &App) -> String {
     let w = Workspace::get(cx);
-    session_key(w.id().unwrap_or_default(), w.session_id())
+    w.scope().id().ui_key("session", &[w.session_id(), "layout"])
 }
 
 fn session_key(workspace: &str, session: &str) -> String {
@@ -424,8 +424,8 @@ pub(crate) fn session_chats(workspace: &str, session: &str, cx: &App) -> Vec<(St
 }
 
 fn build_area(key: String, window: &mut Window, cx: &mut App) -> Entity<DockArea> {
-    let w = Workspace::get(cx);
-    let saved = session_layout(w.id().unwrap_or_default(), w.session_id(), cx);
+    let saved = ui_state::get::<SavedLayout>(&key, cx)
+        .filter(|layout| layout.dock.version == Some(VERSION));
     let area = cx.new(|cx| {
         let mut area =
             DockArea::new("dock", Some(VERSION), window, cx).with_renderer(skin::Skin::new(cx));
@@ -755,7 +755,10 @@ pub fn close_docs(gone: impl Fn(&Doc) -> bool, window: &mut Window, cx: &mut App
     let tabs: Vec<_> = areas(cx)
         .iter()
         .flat_map(|a| docs(a.read(cx)))
-        .filter(|(_, t)| !t.read(cx).archived() && gone(&t.read(cx).doc))
+        .filter(|(_, t)| {
+            let tab = t.read(cx);
+            tab.machine.is_local() && !tab.archived() && gone(&tab.doc)
+        })
         .map(|(_, t)| t)
         .collect();
     for tab in tabs {
@@ -827,7 +830,11 @@ pub(crate) fn open_doc(doc: Doc, keep: bool, window: &mut Window, cx: &mut App) 
 }
 
 pub(crate) fn archived_tabs(cx: &App) -> Vec<Doc> {
-    let workspace = Workspace::get(cx).id();
+    let w = Workspace::get(cx);
+    if !w.scope().id().is_local() {
+        return vec![];
+    }
+    let workspace = w.id();
     ui_state::archived_tabs(cx)
         .into_iter()
         .filter(|tab| {
@@ -954,7 +961,8 @@ pub(crate) fn recent_tabs(cx: &App) -> Vec<RecentTab> {
         .filter_map(|(panel, tab)| {
             let tab = tab.read(cx);
             let session = tab.session.as_deref()?;
-            if tab.workspace.as_deref() != w.id()
+            if tab.machine != w.scope().id().machine
+                || tab.workspace.as_deref() != w.id()
                 || (session != detached_core::sessions::MAIN
                     && !w.sessions().iter().any(|s| s.id == session && s.visible()))
             {
@@ -991,7 +999,10 @@ pub(crate) fn restore(w: &mut Window, cx: &mut App) {
     }
     let area = area(w, cx);
     cx.global_mut::<Layouts>().current = key;
-    ui_state::assign_archived_tabs(Workspace::get(cx).id().map(String::from), cx);
+    let work = Workspace::get(cx);
+    if work.scope().id().is_local() {
+        ui_state::assign_archived_tabs(work.id().map(String::from), cx);
+    }
     panes::changed(&area, cx);
 }
 

@@ -19,8 +19,8 @@ The kernel's `invalidate` turns batches of changes into status loads and watch e
 
 ## Flow
 1. The kernel starts one watcher at launch. `follow` applies one set at a time and checks the
-   latest workspace and session after each update. Git directory watches include the checkouts
-   held by the waiting index. Worktree file watches follow the active session's checkouts
+   local backing workspace and session after each update. Git directory watches include the
+   checkouts held by the waiting index. Worktree file watches follow the local session's checkouts
    (`crates/kernel/src/invalidate.rs`).
 2. `set` resolves each repo's `Dirs` (`crates/core/src/watch.rs:349`): the git directory, the
    common directory (through `.git` file `gitdir:` and `commondir`) and `refs`. It watches the git

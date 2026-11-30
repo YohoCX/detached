@@ -8,6 +8,7 @@ use gpui::{App, Context, Entity};
 
 use crate::activity::Activity;
 use crate::blocking;
+use crate::calls::ScopeId;
 use crate::resource::{self, On, Policy, Resource};
 use crate::workspace::Workspace;
 
@@ -15,19 +16,32 @@ use crate::workspace::Workspace;
 const FADE: Duration = Duration::from_secs(6);
 
 pub fn working_line_counts(cx: &mut App, repo: &str) -> Entity<Resource<WorkingLineCounts>> {
+    let scope = Workspace::get(cx).scope().id().clone();
     let path = repo.to_owned();
-    resource::get(cx, format!("working-line-counts\0{repo}"), || {
-        Resource::new(
+    let key = format!("working-line-counts\0{}", serde_json::json!([scope, repo]));
+    resource::get(cx, key, || {
+        let local = scope.is_local();
+        let resource = Resource::new(
             Policy {
                 fresh_for: None,
                 poll: None,
             },
             move |cx| {
-                let (core, path) = (crate::core(cx).clone(), path.clone());
-                move || api::working_line_counts(&core, &path)
+                let core = local.then(|| crate::core(cx).clone());
+                let path = path.clone();
+                move || {
+                    let core = core.ok_or_else(|| {
+                        detached_core::error::Error::Other("Host line counts unavailable".into())
+                    })?;
+                    api::working_line_counts(&core, &path)
+                }
             },
-        )
-        .on(On::Status(repo.into()))
+        );
+        if local {
+            resource.on(On::Status(repo.into()))
+        } else {
+            resource
+        }
     })
 }
 
@@ -39,6 +53,7 @@ pub struct Outcome {
 }
 
 pub struct Repo {
+    scope: ScopeId,
     pub path: String,
     /// None while loading; the error's text when it failed.
     pub status: Option<Result<RepoStatus, String>>,
@@ -55,8 +70,9 @@ pub struct Repo {
 }
 
 impl Repo {
-    pub(crate) fn new(path: String) -> Repo {
+    pub(crate) fn new(scope: ScopeId, path: String) -> Repo {
         Repo {
+            scope,
             path,
             status: None,
             branch_names: None,
@@ -66,6 +82,14 @@ impl Repo {
             auto_fetch_error: None,
             outcomes: 0,
         }
+    }
+
+    pub fn scope(&self) -> &ScopeId {
+        &self.scope
+    }
+
+    pub fn get_in<'a>(cx: &'a App, scope: &ScopeId, path: &str) -> Option<&'a Repo> {
+        Some(Workspace::get(cx).repo_in(scope, path)?.read(cx))
     }
 
     /// The listed repo at `path`.
@@ -84,7 +108,17 @@ impl Repo {
         path: &str,
         f: impl FnOnce(&mut Repo, &mut Context<Repo>) -> R,
     ) -> Option<R> {
-        let repo = Workspace::get(cx).repo(path)?.clone();
+        let scope = Workspace::get(cx).scope().id().clone();
+        Self::update_in(cx, &scope, path, f)
+    }
+
+    pub fn update_in<R>(
+        cx: &mut App,
+        scope: &ScopeId,
+        path: &str,
+        f: impl FnOnce(&mut Repo, &mut Context<Repo>) -> R,
+    ) -> Option<R> {
+        let repo = Workspace::get(cx).repo_in(scope, path)?.clone();
         Some(repo.update(cx, f))
     }
 
@@ -115,6 +149,9 @@ impl Repo {
     }
 
     pub fn load_branch_names(&mut self, cx: &mut Context<Self>) {
+        if !self.scope.is_local() {
+            return;
+        }
         let (core, repo) = (crate::core(cx).clone(), self.path.clone());
         let branches = blocking::run(cx, move || api::list_branches(&core, &repo));
         cx.spawn(async move |this, cx| {

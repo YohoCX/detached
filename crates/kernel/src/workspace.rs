@@ -1,18 +1,16 @@
-//! The current workspace: its id, its repos with one `Repo` each, the current repo and the
-//! document shown. A switch swaps them all; what a live session holds stays.
+//! The window's workspace facade and its local and host sources.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use detached_core::api;
 use detached_core::sessions::{Listing, MAIN, Workset};
 use detached_core::settings;
 use detached_core::types::{RepoInfo, RepoStatus};
 use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, Subscription, Task};
 
 use crate::activity::Activity;
-use crate::blocking;
+use crate::calls::{Scope, ScopeId};
 use crate::doc::Doc;
 use crate::invalidate::RepoList;
 use crate::repo::Repo;
@@ -38,11 +36,15 @@ pub enum Event {
 type Held = (Entity<Repo>, Subscription);
 
 pub struct Workspace {
-    id: Option<String>,
-    /// The workspace a `switch` asked for, until its repos are listed.
+    active: ScopeId,
+    local: ScopeId,
     to: Option<String>,
-    /// Document to reveal once a user-requested workspace switch finishes.
-    reveal: Option<(String, String, Doc, bool)>,
+    reveal: Option<(ScopeId, String, Doc, bool)>,
+    sources: HashMap<ScopeId, Source>,
+}
+
+struct Source {
+    scope: Scope,
     repos: Vec<RepoInfo>,
     entities: HashMap<String, Held>,
     aliases: HashMap<String, String>,
@@ -52,7 +54,6 @@ pub struct Workspace {
     session_repos: Vec<RepoInfo>,
     current: Option<String>,
     shown: Option<Doc>,
-    /// How many live sessions hold each repo, and the entities of held repos not listed.
     held: HashMap<String, usize>,
     loaded: bool,
 }
@@ -66,21 +67,14 @@ impl EventEmitter<Event> for Workspace {}
 /// Makes the workspace global and lists the repos of the one current at the last quit.
 pub(crate) fn init(cx: &mut App) {
     let to = ui_state::get(CURRENT, cx);
+    let local = Scope::local(String::new());
+    let id = local.id().clone();
     let workspace = cx.new(|_| Workspace {
-        id: None,
+        active: id.clone(),
+        local: id.clone(),
         to,
         reveal: None,
-        repos: vec![],
-        entities: HashMap::new(),
-        aliases: HashMap::new(),
-        sessions: vec![],
-        session_problems: HashSet::new(),
-        session: MAIN.into(),
-        session_repos: vec![],
-        current: None,
-        shown: None,
-        held: HashMap::new(),
-        loaded: false,
+        sources: [(id, Source::new(local))].into(),
     });
     cx.set_global(GlobalWorkspace(workspace));
     crate::invalidate::rescan(cx);
@@ -119,71 +113,152 @@ impl Workspace {
         cx.global::<GlobalWorkspace>().0.read(cx)
     }
 
-    /// The current workspace's id; None while there is none.
+    fn source(&self) -> &Source {
+        &self.sources[&self.active]
+    }
+
+    pub fn scope(&self) -> &Scope {
+        &self.source().scope
+    }
+
+    pub fn scope_in(&self, id: &ScopeId) -> Option<&Scope> {
+        self.sources.get(id).map(|source| &source.scope)
+    }
+
+    pub fn local_id(&self) -> &ScopeId {
+        &self.local
+    }
+
     pub fn id(&self) -> Option<&str> {
-        self.id.as_deref()
+        (!self.active.workspace.is_empty()).then_some(self.active.workspace.as_str())
     }
 
     pub fn name<'a>(&self, cx: &'a App) -> Option<&'a str> {
-        let all = &Settings::get(cx).workspaces;
-        let w = all.iter().find(|w| Some(w.id.as_str()) == self.id());
-        w.map(|w| w.name.as_str())
+        Settings::in_scope(cx, &self.active)?
+            .workspaces
+            .iter()
+            .find(|w| Some(w.id.as_str()) == self.id())
+            .map(|w| w.name.as_str())
     }
 
-    /// The workspace to list: the one a switch asked for, else the current one.
     pub(crate) fn wanted(&self) -> Option<String> {
-        self.to.clone().or(self.id.clone())
+        self.to.clone().or_else(|| {
+            (!self.local.workspace.is_empty()).then(|| self.local.workspace.clone())
+        })
     }
 
     pub fn switching(&self) -> bool {
         self.to.is_some()
     }
 
-    /// Makes workspace `id` current once its repos are listed; that listing emits `Switched`.
     pub fn switch(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.wanted().as_deref() != Some(&id) {
+        if id == self.local.workspace && self.sources[&self.local].loaded {
+            if self.to.take().is_some() {
+                self.reveal = None;
+                crate::invalidate::relist(cx);
+            }
+            self.activate(self.local.clone(), cx);
+        } else if self.wanted().as_ref() != Some(&id) {
             self.reveal = None;
             self.to = Some(id);
             crate::invalidate::relist(cx);
         }
     }
 
-    /// Whether the first listing of the folders has landed.
+    /// Installs a host's listing and route. Paths and aliases come from the host.
+    pub fn project(
+        &mut self,
+        scope: Scope,
+        repos: Vec<RepoInfo>,
+        aliases: HashMap<String, String>,
+        sessions: Vec<Workset>,
+        cx: &mut Context<Self>,
+    ) {
+        let id = scope.id().clone();
+        if id.is_local() {
+            return;
+        }
+        let source = self
+            .sources
+            .entry(id.clone())
+            .or_insert_with(|| Source::new(scope.clone()));
+        source.scope = scope;
+        let session = source.session.clone();
+        source.apply_listing(RepoList { repos, aliases }, Some(sessions), true, cx);
+        if self.active == id {
+            if source.session != session {
+                cx.emit(Event::SessionChanged);
+            }
+            cx.notify();
+        }
+    }
+
+    /// Selects a local workspace or an installed host projection.
+    pub fn switch_scope(&mut self, id: &ScopeId, cx: &mut Context<Self>) {
+        if id.is_local() {
+            self.switch(id.workspace.clone(), cx);
+        } else if self.sources.contains_key(id) {
+            self.to = None;
+            self.reveal = None;
+            self.activate(id.clone(), cx);
+        }
+    }
+
+    #[cfg(test)]
+    fn set_repos(&mut self, repos: Vec<RepoInfo>, cx: &mut Context<Self>) {
+        let source = self.sources.get_mut(&self.active).unwrap();
+        source.repos = repos;
+        source.apply_repos(cx);
+        cx.notify();
+    }
+
+    fn activate(&mut self, id: ScopeId, cx: &mut Context<Self>) {
+        if self.active != id {
+            self.active = id;
+            cx.emit(Event::Switched);
+            cx.notify();
+        }
+    }
+
     pub fn loaded(&self) -> bool {
-        self.loaded
+        self.source().loaded
     }
 
     pub fn repos(&self) -> &[RepoInfo] {
-        &self.repos
+        &self.source().repos
     }
 
     pub fn repo(&self, path: &str) -> Option<&Entity<Repo>> {
-        self.entities.get(self.path_key(path)).map(|e| &e.0)
+        self.source().repo(path)
+    }
+
+    pub fn repo_in(&self, id: &ScopeId, path: &str) -> Option<&Entity<Repo>> {
+        self.sources.get(id)?.repo(path)
     }
 
     pub fn sessions(&self) -> &[Workset] {
-        &self.sessions
+        &self.source().sessions
     }
 
     pub fn session_id(&self) -> &str {
-        &self.session
+        &self.source().session
     }
 
     pub fn session_tab_only(&self) -> bool {
-        self.sessions
+        self.sessions()
             .iter()
-            .any(|s| s.id == self.session && s.tab_only())
+            .any(|s| s.id == self.session_id() && s.tab_only())
     }
 
     pub fn session_name(&self) -> &str {
-        self.sessions
+        self.sessions()
             .iter()
-            .find(|s| s.id == self.session)
+            .find(|s| s.id == self.session_id())
             .map_or("Main checkouts", |s| &s.name)
     }
 
     pub fn session_repos(&self) -> &[RepoInfo] {
-        &self.session_repos
+        &self.source().session_repos
     }
 
     pub fn session_current(&self) -> Option<&str> {
@@ -193,33 +268,40 @@ impl Workspace {
     }
 
     pub fn switch_session(&mut self, id: &str, cx: &mut Context<Self>) {
-        if id != MAIN && !self.sessions.iter().any(|s| s.id == id && s.visible()) {
+        self.switch_session_in(&self.active.clone(), id, cx);
+    }
+
+    fn switch_session_in(&mut self, scope: &ScopeId, id: &str, cx: &mut Context<Self>) {
+        let Some(source) = self.sources.get_mut(scope) else {
+            return;
+        };
+        if id != MAIN && !source.sessions.iter().any(|s| s.id == id && s.visible()) {
             return;
         }
-        if let Some(ws) = &self.id {
-            let key = format!("session.current.{ws}");
-            if ui_state::get::<String>(&key, cx).as_deref() != Some(id) {
-                ui_state::set(&key, id, cx);
-            }
+        let key = scope.ui_key("session.current", &[]);
+        if ui_state::get::<String>(&key, cx).as_deref() != Some(id) {
+            ui_state::set(&key, id, cx);
         }
-        if self.session == id {
+        if source.session == id {
             return;
         }
-        self.session = id.into();
-        self.restore_repo(cx);
-        self.apply_repos(cx);
-        for repo in &self.session_repos {
-            if Some(repo.path.as_str()) == self.current()
-                || self
+        source.session = id.into();
+        source.restore_selection(cx);
+        source.apply_repos(cx);
+        for repo in &source.session_repos {
+            if Some(&repo.path) == source.current.as_ref()
+                || source
                     .repo(&repo.path)
                     .is_some_and(|r| r.read(cx).status.is_none())
             {
-                let path = repo.path.clone();
-                cx.defer(move |cx| crate::invalidate::status(cx, &path).detach());
+                let (path, scope) = (repo.path.clone(), scope.clone());
+                cx.defer(move |cx| crate::invalidate::status_in(cx, &scope, &path).detach());
             }
         }
-        cx.emit(Event::SessionChanged);
-        cx.notify();
+        if self.active == *scope {
+            cx.emit(Event::SessionChanged);
+            cx.notify();
+        }
     }
 
     pub fn session_adopted(&mut self, ws: &str, session: Workset, cx: &mut Context<Self>) {
@@ -233,109 +315,104 @@ impl Workspace {
         select: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.id() != Some(ws) || self.wanted().as_deref() != Some(ws) {
+        let scope = ScopeId::local(ws.into());
+        let Some(source) = self.sources.get_mut(&scope) else {
             return;
-        }
+        };
         let id = session.id.clone();
         let visible = session.visible();
-        if let Some(old) = self.sessions.iter_mut().find(|s| s.id == id) {
+        if let Some(old) = source.sessions.iter_mut().find(|s| s.id == id) {
             *old = session;
         } else {
-            self.sessions.push(session);
+            source.sessions.push(session);
         }
+        source.apply_repos(cx);
         if select && visible {
-            self.switch_session(&id, cx);
-        } else if self.session == id && !visible {
-            self.switch_session(MAIN, cx);
+            self.switch_session_in(&scope, &id, cx);
+        } else if source.session == id && !visible {
+            self.switch_session_in(&scope, MAIN, cx);
         }
-        self.apply_repos(cx);
-        cx.notify();
-        if crate::invalidate::rescanning(cx) {
+        if self.active == scope {
+            cx.notify();
+        }
+        if self.local == scope && crate::invalidate::rescanning(cx) {
             crate::invalidate::relist(cx);
         }
     }
 
-    fn restore_repo(&mut self, cx: &App) {
-        self.current = self
-            .id
-            .as_ref()
-            .and_then(|id| ui_state::get(&self.repo_key(id), cx));
-    }
-
-    fn repo_key(&self, ws: &str) -> String {
-        if self.session == MAIN {
-            format!("workspace.repo.{ws}")
-        } else {
-            format!("session.repo.{ws}.{}", self.session)
-        }
-    }
-
-    pub(crate) fn listed_repos(&self) -> impl Iterator<Item = &RepoInfo> {
-        let mut seen = HashSet::new();
-        self.repos
-            .iter()
-            .chain(&self.session_repos)
-            .find(|r| Some(r.path.as_str()) == self.current())
+    pub(crate) fn listed_repos_in(&self, scope: &ScopeId) -> impl Iterator<Item = &RepoInfo> {
+        self.sources
+            .get(scope)
             .into_iter()
-            .chain(&self.session_repos)
-            .chain(&self.repos)
-            .filter(move |r| seen.insert(self.path_key(&r.path)))
+            .flat_map(Source::listed_repos)
+    }
+
+    pub(crate) fn current_in(&self, scope: &ScopeId) -> Option<&str> {
+        self.sources.get(scope)?.current.as_deref()
+    }
+
+    pub(crate) fn repos_in(&self, scope: &ScopeId) -> &[RepoInfo] {
+        self.sources.get(scope).map_or(&[], |source| &source.repos)
+    }
+
+    pub(crate) fn local_repos(&self) -> &[RepoInfo] {
+        self.repos_in(&self.local)
+    }
+
+    pub(crate) fn local_session_repos(&self) -> &[RepoInfo] {
+        &self.sources[&self.local].session_repos
     }
 
     pub(crate) fn path_key<'a>(&'a self, path: &'a str) -> &'a str {
-        self.aliases.get(path).map_or(path, String::as_str)
+        self.source().path_key(path)
     }
 
-    /// Keeps `repo`'s entity while a live session works in it, listed or not.
-    pub fn hold(&mut self, repo: &str, cx: &mut Context<Self>) {
-        *self.held.entry(repo.into()).or_default() += 1;
-        let key = self.path_key(repo).to_string();
-        if !self.entities.contains_key(&key) {
-            self.ensure_repo(key, repo.into(), cx);
+    pub(crate) fn path_key_in<'a>(&'a self, scope: &ScopeId, path: &'a str) -> &'a str {
+        self.sources.get(scope).map_or(path, |s| s.path_key(path))
+    }
+
+    /// Keeps a checkout available to a running local session across switches.
+    pub(crate) fn hold_in(&mut self, scope: &ScopeId, repo: &str, cx: &mut Context<Self>) {
+        let source = self
+            .sources
+            .entry(scope.clone())
+            .or_insert_with(|| Source::new(Scope::local(scope.workspace.clone())));
+        *source.held.entry(repo.into()).or_default() += 1;
+        let key = source.path_key(repo).to_string();
+        if !source.entities.contains_key(&key) {
+            source.ensure_repo(key, repo.into(), cx);
         }
     }
 
-    pub fn release(&mut self, repo: &str) {
-        let Some(n) = self.held.get_mut(repo) else {
-            return;
-        };
-        *n -= 1;
-        if *n == 0 {
-            self.held.remove(repo);
-            let key = self.path_key(repo);
-            if !self.listed_repos().any(|r| self.path_key(&r.path) == key)
-                && !self.held.keys().any(|r| self.path_key(r) == key)
-            {
-                let key = key.to_string();
-                self.entities.remove(&key);
-            }
+    pub(crate) fn release_in(&mut self, scope: &ScopeId, repo: &str) {
+        if let Some(source) = self.sources.get_mut(scope) {
+            source.release(repo);
         }
     }
 
     pub fn name_of<'a>(&'a self, repo: &'a str) -> &'a str {
-        self.session_repos
+        self.session_repos()
             .iter()
-            .chain(&self.repos)
+            .chain(self.repos())
             .find(|r| r.path == repo)
             .map_or(repo, |r| &r.name)
     }
 
     pub fn current(&self) -> Option<&str> {
-        self.current.as_deref()
+        self.source().current.as_deref()
     }
 
-    /// Remembered per workspace, so a switch back restores it.
     pub fn set_current(&mut self, repo: Option<String>, cx: &mut Context<Self>) {
-        if let (Some(id), Some(r)) = (&self.id, &repo) {
-            ui_state::set(&self.repo_key(id), r, cx);
+        let source = self.sources.get_mut(&self.active).expect("active workspace");
+        if let Some(repo) = &repo {
+            ui_state::set(&source.repo_key(), repo, cx);
         }
-        self.current = repo;
+        source.current = repo;
         cx.notify();
     }
 
-    /// The document of the tab last on screen.
     pub fn shown(&self) -> Option<&Doc> {
-        self.shown.as_ref()
+        self.source().shown.as_ref()
     }
 
     /// Brings a document forward in its original workspace and live session.
@@ -358,91 +435,132 @@ impl Workspace {
         keep: bool,
         cx: &mut Context<Self>,
     ) {
-        self.switch(workspace.clone(), cx);
-        if self.id() != Some(&workspace) {
-            self.reveal = Some((workspace, session, doc, keep));
+        self.show_in_scope(ScopeId::local(workspace), session, doc, keep, cx);
+    }
+
+    pub fn show_in_scope(
+        &mut self,
+        scope: ScopeId,
+        session: String,
+        doc: Doc,
+        keep: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.switch_scope(&scope, cx);
+        if self.active != scope {
+            if scope.is_local() && self.wanted().as_ref() == Some(&scope.workspace) {
+                self.reveal = Some((scope, session, doc, keep));
+            }
             return;
         }
-        if self.session == session {
+        if self.session_id() == session {
             self.show_tab(doc, keep, cx);
             return;
         }
         self.switch_session(&session, cx);
-        // Restore the layout before showing its tab. A later switch supersedes the request.
         cx.defer(move |cx| {
             Self::global(cx).update(cx, |w, cx| {
-                if w.wanted().as_deref() == Some(&workspace) && w.session == session {
+                if w.active == scope && !w.switching() && w.session_id() == session {
                     w.show_tab(doc, keep, cx);
                 }
             })
         });
     }
 
-    /// Opens `doc` in a tab, or brings forward the tab that has it.
     pub fn show(&mut self, doc: Doc, cx: &mut Context<Self>) {
         self.show_tab(doc, false, cx);
     }
 
     pub fn show_tab(&mut self, doc: Doc, keep: bool, cx: &mut Context<Self>) {
-        self.shown = Some(doc);
+        self.set_shown(Some(doc), cx);
         cx.emit(Event::Shown { keep });
         cx.notify();
     }
 
-    /// A tab came on screen or went: no tab opens.
     pub fn set_shown(&mut self, doc: Option<Doc>, cx: &mut Context<Self>) {
-        if self.shown != doc {
-            self.shown = doc;
+        let source = self.sources.get_mut(&self.active).expect("active workspace");
+        if source.shown != doc {
+            ui_state::set(&source.doc_key(), &doc, cx);
+            source.shown = doc;
             cx.notify();
         }
     }
 
-    /// Loads `repo`'s status into its `Repo`, then emits `Status`. Returns false when a newer
-    /// invalidation or load superseded it.
-    pub(crate) fn refresh(&mut self, repo: String, cx: &mut Context<Self>) -> Task<bool> {
-        let key = self.path_key(&repo).to_string();
-        let seq = crate::invalidate::bump_status(cx, &key);
-        let core = crate::core(cx).clone();
-        let r = repo.clone();
-        let status = blocking::run(cx, move || {
-            api::repo_status(&core, &r).map_err(|e| e.to_string())
-        });
+    pub(crate) fn refresh(
+        &mut self,
+        scope: &ScopeId,
+        repo: String,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        let Some(source) = self.sources.get(scope) else {
+            return Task::ready(false);
+        };
+        let seq = crate::invalidate::bump_status(cx, scope, source.path_key(&repo));
+        let status = source.scope.status(cx, repo.clone());
+        let scope = scope.clone();
         cx.spawn(async move |this, cx| {
-            let status = status.await;
+            let status = status.await.map_err(|e| e.to_string());
             this.update(cx, |w, cx| {
-                let key = w.path_key(&repo).to_string();
-                if !crate::invalidate::accept_status(cx, &key, seq) {
-                    return false;
-                }
-                let head = |s: Option<&RepoStatus>| {
-                    s.map(|s| (s.head.clone(), s.branch.clone(), s.upstream.clone()))
-                };
-                let new = head(status.as_ref().ok());
-                let moved = w.repo(&repo).cloned().is_some_and(|r| {
-                    r.update(cx, |r, cx| {
-                        let moved = head(r.status()) != new;
-                        r.status = Some(status);
-                        cx.notify();
-                        moved
-                    })
-                });
-                let mut seen = HashSet::new();
-                let paths = w
-                    .repos
-                    .iter()
-                    .chain(&w.session_repos)
-                    .map(|r| r.path.as_str());
-                for path in std::iter::once(repo.as_str())
-                    .chain(paths)
-                    .filter(|p| w.path_key(p) == key.as_str() && seen.insert(*p))
-                {
-                    cx.emit(Event::Status(path.into()));
-                    crate::invalidate::status_loaded(cx, path, moved);
-                }
-                true
+                let key = w.path_key_in(&scope, &repo).to_string();
+                crate::invalidate::accept_status(cx, &scope, &key, seq)
+                    && w.apply_status(&scope, &repo, status, cx)
             })
             .unwrap_or(false)
         })
+    }
+
+    pub fn project_status(
+        &mut self,
+        scope: &ScopeId,
+        repo: &str,
+        status: Result<RepoStatus, String>,
+        cx: &mut Context<Self>,
+    ) {
+        crate::invalidate::bump_status(cx, scope, self.path_key_in(scope, repo));
+        self.apply_status(scope, repo, status, cx);
+    }
+
+    fn apply_status(
+        &self,
+        scope: &ScopeId,
+        repo: &str,
+        status: Result<RepoStatus, String>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(source) = self.sources.get(scope) else {
+            return false;
+        };
+        let key = source.path_key(repo);
+        let head = |s: Option<&RepoStatus>| {
+            s.map(|s| (s.head.clone(), s.branch.clone(), s.upstream.clone()))
+        };
+        let new = head(status.as_ref().ok());
+        let moved = source.repo(repo).is_some_and(|r| {
+            r.update(cx, |r, cx| {
+                let moved = head(r.status()) != new;
+                r.status = Some(status);
+                cx.notify();
+                moved
+            })
+        });
+        let mut seen = HashSet::new();
+        let paths = source
+            .repos
+            .iter()
+            .chain(&source.session_repos)
+            .map(|r| r.path.as_str());
+        for path in std::iter::once(repo)
+            .chain(paths)
+            .filter(|p| source.path_key(p) == key && seen.insert(*p))
+        {
+            if self.active == *scope {
+                cx.emit(Event::Status(path.into()));
+            }
+            if scope.is_local() {
+                crate::invalidate::status_loaded(cx, path, moved);
+            }
+        }
+        true
     }
 
     pub(crate) fn listed(
@@ -456,17 +574,111 @@ impl Workspace {
         if asked != self.wanted() {
             return;
         }
-        self.to = None;
-        self.aliases.retain(|path, _| self.held.contains_key(path));
-        self.aliases.extend(list.aliases);
-        let switched = self.id != id;
-        if switched {
-            self.id = id;
-            if let Some(id) = &self.id {
-                ui_state::set(CURRENT, id, cx);
-            }
+        let select = self.to.take().is_some() || self.active.is_local();
+        let scope = Scope::local(id.unwrap_or_default());
+        let id = scope.id().clone();
+        let first = !self.sources[&self.local].loaded;
+        if first && !id.workspace.is_empty() {
+            crate::nav::migrate(&id, cx);
         }
-        if let Some(problems) = sessions.as_ref().map(|result| match result {
+        if self.local != id {
+            if !id.workspace.is_empty() {
+                ui_state::set(CURRENT, &id.workspace, cx);
+            }
+            self.local = id.clone();
+        }
+        let source = self.sources.entry(id.clone()).or_insert_with(|| Source::new(scope));
+        source.report_problems(sessions.as_ref(), cx);
+        let (sessions, complete) = match sessions {
+            Some(Ok(Listing { sets, problems })) => (Some(sets), problems.is_empty()),
+            _ => (None, false),
+        };
+        let session = source.session.clone();
+        source.apply_listing(list, sessions, complete, cx);
+        if select && self.active != id {
+            self.activate(id, cx);
+        } else if self.active == id {
+            if session != source.session {
+                cx.emit(Event::SessionChanged);
+            }
+            cx.notify();
+        }
+        if let Some((scope, session, doc, keep)) = self.reveal.take()
+            && self.active == scope
+        {
+            cx.defer(move |cx| {
+                Self::global(cx).update(cx, |w, cx| {
+                    if w.active == scope && !w.switching() {
+                        w.show_in_scope(scope, session, doc, keep, cx);
+                    }
+                })
+            });
+        }
+    }
+}
+
+impl Source {
+    fn new(scope: Scope) -> Self {
+        Self {
+            scope,
+            repos: vec![],
+            entities: HashMap::new(),
+            aliases: HashMap::new(),
+            sessions: vec![],
+            session_problems: HashSet::new(),
+            session: MAIN.into(),
+            session_repos: vec![],
+            current: None,
+            shown: None,
+            held: HashMap::new(),
+            loaded: false,
+        }
+    }
+
+    fn repo(&self, path: &str) -> Option<&Entity<Repo>> {
+        self.entities.get(self.path_key(path)).map(|e| &e.0)
+    }
+
+    fn path_key<'a>(&'a self, path: &'a str) -> &'a str {
+        self.aliases.get(path).map_or(path, String::as_str)
+    }
+
+    fn listed_repos(&self) -> impl Iterator<Item = &RepoInfo> {
+        let mut seen = HashSet::new();
+        self.repos
+            .iter()
+            .chain(&self.session_repos)
+            .find(|r| Some(&r.path) == self.current.as_ref())
+            .into_iter()
+            .chain(&self.session_repos)
+            .chain(&self.repos)
+            .filter(move |r| seen.insert(self.path_key(&r.path)))
+    }
+
+    fn repo_key(&self) -> String {
+        let id = self.scope.id();
+        if self.session == MAIN {
+            id.ui_key("workspace.repo", &[])
+        } else {
+            id.ui_key("session.repo", &[&self.session])
+        }
+    }
+
+    fn doc_key(&self) -> String {
+        self.scope.id().ui_key("session.doc", &[&self.session])
+    }
+
+    fn restore_selection(&mut self, cx: &App) {
+        self.current = ui_state::get(&self.repo_key(), cx);
+        self.shown = ui_state::get(&self.doc_key(), cx);
+    }
+
+    fn report_problems(
+        &mut self,
+        sessions: Option<&Result<Listing, settings::FileProblem>>,
+        cx: &mut App,
+    ) {
+        if let Some(problems) = sessions.map(|result| match result {
             Ok(listing) => listing.problems.as_slice(),
             Err(problem) => std::slice::from_ref(problem),
         }) {
@@ -478,66 +690,58 @@ impl Workspace {
                 Activity::config_problem(problem, cx);
             }
         }
-        let (listed, complete) = match sessions {
-            Some(Ok(Listing { sets, problems })) => {
-                self.sessions = sets;
-                (true, problems.is_empty())
-            }
-            _ => {
-                if switched {
-                    self.sessions.clear();
-                }
-                (false, false)
-            }
-        };
-        let mut changed = false;
-        if switched || listed {
-            let key = self.id.as_ref().map(|id| format!("session.current.{id}"));
-            let saved: Option<String> = key.as_ref().and_then(|key| ui_state::get(key, cx));
+    }
+
+    fn apply_listing(
+        &mut self,
+        list: RepoList,
+        sessions: Option<Vec<Workset>>,
+        complete: bool,
+        cx: &mut Context<Workspace>,
+    ) {
+        self.aliases.retain(|path, _| self.held.contains_key(path));
+        self.aliases.extend(list.aliases);
+        let previous = self.session.clone();
+        if let Some(sessions) = sessions {
+            self.sessions = sessions;
+            let key = self.scope.id().ui_key("session.current", &[]);
+            let saved: Option<String> = ui_state::get(&key, cx);
             let want = saved.as_deref().unwrap_or(MAIN);
             let next = if self.sessions.iter().any(|s| s.id == want && s.visible()) {
                 want
             } else {
                 MAIN
             };
-            changed = self.session != next;
             self.session = next.into();
-            if complete
-                && next != want
-                && let Some(key) = key
-            {
+            if complete && next != want {
                 ui_state::set(&key, next, cx);
             }
         }
-        if switched || changed {
-            self.restore_repo(cx);
+        if !self.loaded || self.session != previous {
+            self.restore_selection(cx);
         }
-        self.set_repos(list.repos, cx);
-        if switched {
-            cx.emit(Event::Switched);
-        } else if changed {
-            cx.emit(Event::SessionChanged);
-        }
-        if let Some((workspace, session, doc, keep)) = self.reveal.take()
-            && self.id() == Some(&workspace)
-        {
-            cx.defer(move |cx| {
-                Self::global(cx).update(cx, |w, cx| {
-                    if w.wanted().as_deref() == Some(&workspace) {
-                        w.show_in_session_tab(workspace, session, doc, keep, cx);
-                    }
-                })
-            });
-        }
-    }
-
-    pub(crate) fn set_repos(&mut self, list: Vec<RepoInfo>, cx: &mut Context<Self>) {
-        self.repos = list;
+        self.repos = list.repos;
         self.loaded = true;
         self.apply_repos(cx);
     }
 
-    fn apply_repos(&mut self, cx: &mut Context<Self>) {
+    fn release(&mut self, repo: &str) {
+        let Some(n) = self.held.get_mut(repo) else {
+            return;
+        };
+        *n -= 1;
+        if *n == 0 {
+            self.held.remove(repo);
+            let key = self.path_key(repo);
+            if !self.listed_repos().any(|r| self.path_key(&r.path) == key)
+                && !self.held.keys().any(|r| self.path_key(r) == key)
+            {
+                self.entities.remove(&key.to_string());
+            }
+        }
+    }
+
+    fn apply_repos(&mut self, cx: &mut Context<Workspace>) {
         self.session_repos = match self.sessions.iter().find(|s| s.id == self.session) {
             Some(set) => set
                 .members
@@ -585,14 +789,17 @@ impl Workspace {
         {
             self.current = self.session_repos.first().map(|r| r.path.clone());
         }
-        cx.notify();
     }
 
-    fn ensure_repo(&mut self, key: String, path: String, cx: &mut Context<Self>) {
+    fn ensure_repo(&mut self, key: String, path: String, cx: &mut Context<Workspace>) {
         let (repo, _) = self.entities.entry(key).or_insert_with(|| {
-            let repo = cx.new(|_| Repo::new(path.clone()));
-            let sub = cx.observe(&repo, |_, repo, cx| {
-                cx.emit(Event::Changed(repo.read(cx).path.clone()));
+            let id = self.scope.id().clone();
+            let repo = cx.new(|_| Repo::new(id.clone(), path.clone()));
+            let sub = cx.observe(&repo, move |w, repo, cx| {
+                let path = &repo.read(cx).path;
+                if w.active == id && w.repo(path) == Some(&repo) {
+                    cx.emit(Event::Changed(path.clone()));
+                }
             });
             (repo, sub)
         });
@@ -640,7 +847,7 @@ mod tests {
         cx.update(|cx| crate::init(Arc::new(state), cx));
         wait_until(cx, |cx| {
             let w = Workspace::get(cx);
-            let loaded = w.repos.len() == 2 && w.repos.iter().all(|r| status(cx, &r.path));
+            let loaded = w.repos().len() == 2 && w.repos().iter().all(|r| status(cx, &r.path));
             loaded && !crate::invalidate::rescanning(cx) && !Settings::get(cx).workspaces.is_empty()
         });
         let path = |name| cx.read(|cx| path_of(cx, name));
@@ -674,6 +881,109 @@ mod tests {
     fn rescan(cx: &mut TestAppContext) {
         cx.update(crate::invalidate::rescan);
         wait_until(cx, |cx| !crate::invalidate::rescanning(cx));
+    }
+
+    #[gpui::test]
+    fn a_host_with_equal_ids_has_its_own_selection_and_late_status(cx: &mut TestAppContext) {
+        let (_client, a, b) = boot(cx);
+        let mut host_cx = cx.new_app();
+        let mut host = Sandbox::new();
+        let repo = host.path("host");
+        host.git(host.dir.path(), &["init", "-q", "host"]);
+        let head = host.commit(&repo, "host.txt", "host", "host");
+        host.state.env.get_mut().unwrap().vars.extend([
+            ("GIT_DIR".into(), repo.join(".git").display().to_string()),
+            ("GIT_WORK_TREE".into(), repo.display().to_string()),
+        ]);
+        host_cx.update(|cx| crate::init(Arc::new(host.state), cx));
+        wait_until(&mut host_cx, |cx| !crate::invalidate::rescanning(cx));
+
+        let (workspace, local, repos) = cx.read(|cx| {
+            let w = Workspace::get(cx);
+            (Workspace::global(cx), w.local_id().clone(), w.repos().to_vec())
+        });
+        let scope =
+            host_cx.update(|cx| Scope::loopback("home".into(), local.workspace.clone(), cx));
+        let remote = scope.id().clone();
+        let local_repo = entity(cx, &a);
+        let local_head = cx.read(|cx| local_repo.read(cx).status().unwrap().head.clone());
+        let core = cx.read(|cx| crate::core(cx).clone());
+        let (_, local_set) =
+            detached_core::sessions::new_mission(&core, Some(&local.workspace)).unwrap();
+        let mut remote_set = local_set.clone();
+        remote_set.name = "Host session".into();
+        let events = Rc::new(Cell::new((0, 0)));
+        let seen = events.clone();
+        let _subscription = cx.update(|cx| {
+            cx.subscribe(&workspace, move |_, e: &Event, _| {
+                let (switches, statuses) = seen.get();
+                match e {
+                    Event::Switched => seen.set((switches + 1, statuses)),
+                    Event::Status(_) => seen.set((switches, statuses + 1)),
+                    _ => {}
+                }
+            })
+        });
+        workspace.update(cx, |w, cx| {
+            w.session_saved(&local.workspace, local_set.clone(), false, cx);
+            w.set_current(Some(b.clone()), cx);
+            w.set_shown(Some(Doc::Log { repo: b.clone() }), cx);
+            w.project(scope, repos, HashMap::new(), vec![remote_set], cx);
+            w.switch_scope(&remote, cx);
+            assert_eq!(w.id(), Some(local.workspace.as_str()));
+            assert_eq!(w.current(), Some(a.as_str()));
+            assert_eq!(w.shown(), None);
+            w.switch_session(&local_set.id, cx);
+            assert_eq!(w.session_name(), "Host session");
+            w.set_shown(Some(Doc::NewTab), cx);
+        });
+        let load = cx.update(|cx| crate::invalidate::status_in(cx, &remote, &a));
+        workspace.update(cx, |w, cx| w.switch_scope(&local, cx));
+        cx.foreground_executor().block_test(load);
+        cx.read(|cx| {
+            let w = Workspace::get(cx);
+            assert_eq!(w.session_id(), MAIN);
+            assert_eq!(w.current(), Some(b.as_str()));
+            assert_eq!(w.shown(), Some(&Doc::Log { repo: b.clone() }));
+            assert_eq!(
+                ui_state::get::<String>(CURRENT, cx),
+                Some(local.workspace.clone())
+            );
+            assert_eq!(w.repo(&a), Some(&local_repo));
+            assert_eq!(local_repo.read(cx).status().unwrap().head, local_head);
+            let host_repo = w.repo_in(&remote, &a).unwrap();
+            assert_ne!(*host_repo, local_repo);
+            assert_eq!(host_repo.read(cx).scope(), &remote);
+            assert_eq!(
+                host_repo.read(cx).status().unwrap().head.as_ref(),
+                Some(&head)
+            );
+        });
+        workspace.update(cx, |w, cx| {
+            w.switch_scope(&remote, cx);
+            assert_eq!(w.session_id(), local_set.id);
+            assert_eq!(w.shown(), Some(&Doc::NewTab));
+        });
+        assert_eq!(events.get(), (3, 0));
+    }
+
+    #[gpui::test]
+    fn a_new_projection_supersedes_an_in_flight_status(cx: &mut TestAppContext) {
+        let (_dir, a, _) = boot(cx);
+        let workspace = cx.read(Workspace::global);
+        let task = workspace.update(cx, |w, cx| {
+            let id = w.local_id().clone();
+            let load = w.refresh(&id, a.clone(), cx);
+            w.project_status(&id, &a, Err("newer".into()), cx);
+            load
+        });
+        assert!(!cx.foreground_executor().block_test(task));
+        cx.read(|cx| {
+            assert!(matches!(
+                &Repo::get(cx, &a).unwrap().status,
+                Some(Err(e)) if e == "newer"
+            ));
+        });
     }
 
     #[gpui::test]
@@ -743,7 +1053,7 @@ mod tests {
             assert_eq!(w.repos().len(), 3);
             assert!(w.repos().iter().any(|r| r.path == alias));
             assert_eq!(w.session_repos()[0].path, *member);
-            assert_eq!(w.listed_repos().count(), 3);
+            assert_eq!(w.source().listed_repos().count(), 3);
             assert_eq!(w.repo(&alias), w.repo(member));
             assert!(status(cx, member));
             let workspace = Workspace::global(cx);
@@ -819,7 +1129,7 @@ mod tests {
         cx.read(|cx| {
             let w = Workspace::get(cx);
             assert!(w.loaded());
-            assert_eq!(w.repos[0].name, "a");
+            assert_eq!(w.repos()[0].name, "a");
             assert_eq!(w.current(), Some(a.as_str()));
             let branch = Repo::get(cx, &a).unwrap().status().unwrap().branch.clone();
             assert_eq!(branch.as_deref(), Some("main"));
@@ -847,7 +1157,7 @@ mod tests {
             })
         });
         std::fs::write(Path::new(&a).join("f"), "y\n").unwrap();
-        let task = workspace.update(cx, |w, cx| w.refresh(a.clone(), cx));
+        let task = workspace.update(cx, |w, cx| w.refresh(&w.active.clone(), a.clone(), cx));
         assert!(cx.foreground_executor().block_test(task));
         cx.run_until_parked();
         let changes = cx.read(|cx| Repo::get(cx, &a).unwrap().status().unwrap().changes.len());
@@ -976,7 +1286,7 @@ mod tests {
         workspace.update(cx, |w, cx| w.set_current(Some(b.clone()), cx));
         cx.run_until_parked();
         assert_eq!((of_w.get(), of_a.get()), (1, 0));
-        assert_eq!(cx.read(|cx| Workspace::get(cx).current.clone()), Some(b));
+        assert_eq!(cx.read(|cx| Workspace::get(cx).current().map(str::to_owned)), Some(b));
     }
 
     #[gpui::test]
@@ -1033,12 +1343,12 @@ mod tests {
         let workspace = cx.read(Workspace::global);
         let kept = entity(cx, &a);
         workspace.update(cx, |w, cx| {
-            w.hold(&a, cx);
-            let rb = w.repos[1].clone();
+            w.hold_in(&w.active.clone(), &a, cx);
+            let rb = w.repos()[1].clone();
             w.set_repos(vec![rb.clone()], cx);
             assert!(w.repo(&a).is_some_and(|e| *e == kept));
             assert!(w.repos().iter().all(|r| r.path != a));
-            w.release(&a);
+            w.release_in(&w.active.clone(), &a);
             assert!(w.repo(&a).is_none());
             assert_eq!(w.current(), Some(b.as_str()));
         });
@@ -1049,7 +1359,7 @@ mod tests {
         let (_dir, a, b) = boot(cx);
         let workspace = cx.read(Workspace::global);
         workspace.update(cx, |w, cx| {
-            let (ra, rb) = (w.repos[0].clone(), w.repos[1].clone());
+            let (ra, rb) = (w.repos()[0].clone(), w.repos()[1].clone());
             w.set_current(Some(b.clone()), cx);
             w.set_repos(vec![ra.clone()], cx);
             assert_eq!(w.current(), Some(a.as_str()));
@@ -1057,7 +1367,7 @@ mod tests {
             assert_eq!(w.current(), Some(a.as_str()), "a listed current stays");
             w.set_repos(vec![], cx);
             assert_eq!(w.current(), None);
-            assert!(w.entities.is_empty());
+            assert!(w.source().entities.is_empty());
         });
     }
 

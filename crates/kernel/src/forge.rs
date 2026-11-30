@@ -333,7 +333,10 @@ mod tests {
         );
         seed.projects[0].mrs.clear();
         forge.reset(seed);
-        cx.update(|cx| invalidate::fetched(cx, path));
+        cx.update(|cx| {
+            let scope = Workspace::get(cx).local_id().clone();
+            invalidate::fetched(cx, &scope, path);
+        });
         settle(cx, &chip);
         assert!(cx.read(|cx| matches!(chip.read(cx).value, Some(None))));
     }

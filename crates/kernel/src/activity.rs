@@ -9,7 +9,9 @@ use detached_core::state::AppState;
 use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, Task};
 
 use crate::blocking;
+use crate::calls::ScopeId;
 use crate::doc::Doc;
+use crate::workspace::Workspace;
 
 const TOAST_TICK_MS: u64 = 250;
 
@@ -84,6 +86,7 @@ pub struct Message {
 
 /// An op on `repo` ended.
 pub struct OpEnded {
+    pub scope: ScopeId,
     pub repo: String,
 }
 
@@ -329,11 +332,12 @@ impl Activity {
             },
         );
         let repo = repo.to_string();
+        let scope = Workspace::get(cx).local_id().clone();
         cx.spawn(async move |this, cx| {
             let r = done.await;
             this.update(cx, |a, cx| {
                 a.ops.retain(|o| o.id != id);
-                cx.emit(OpEnded { repo });
+                cx.emit(OpEnded { scope, repo });
                 cx.notify();
             })
             .ok();

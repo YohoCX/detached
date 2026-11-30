@@ -35,6 +35,7 @@ use gpui::{App, AppContext, Context, Entity, Global, Task, WeakEntity};
 
 use crate::activity::Activity;
 use crate::blocking::{self, FRAME};
+use crate::calls::ScopeId;
 use crate::host::Identity;
 use crate::inbox::{self, Wake};
 use crate::resource::{self, Policy, Resource};
@@ -182,6 +183,7 @@ struct ActiveTurn {
 }
 
 pub struct Session {
+    workspace: ScopeId,
     pub spec: Spec,
     /// Whom its host tools answer as.
     pub who: Identity,
@@ -344,11 +346,18 @@ fn host_tools(
         let caller = me.clone();
         let job: Job = match call {
             Call::Read(q) => Box::new(move |cx| {
+                let session = me.upgrade();
                 let who = Identity {
-                    session: me.upgrade().and_then(|s| s.read(cx).id.clone()),
+                    session: session.as_ref().and_then(|s| s.read(cx).id.clone()),
                     ..who
                 };
-                let read = crate::host::query(cx, &who, &q);
+                let read = match session {
+                    Some(session) => {
+                        let scope = session.read(cx).workspace.clone();
+                        crate::host::query_in(cx, scope, &who, &q)
+                    }
+                    None => crate::host::query(cx, &who, &q),
+                };
                 cx.spawn(async move |_| _ = said.send(read.await.map_err(|e| e.to_string())))
                     .detach();
             }),
@@ -707,7 +716,8 @@ impl Session {
         );
         cx.new(|cx| {
             let who = Identity::of(spec.kind, &spec.repo);
-            let mut s = Self::new(spec, Some(id), who, None);
+            let workspace = Workspace::get(cx).local_id().clone();
+            let mut s = Self::new(spec, Some(id), who, None, workspace);
             s.state = State::Ended(End::Closed);
             s.task(cx, async move |this, cx| {
                 let read = read.await;
@@ -795,20 +805,32 @@ impl Session {
             } else {
                 repos.unwrap_or_else(|| who.repos(cx).to_vec())
             };
-            workspace.update(cx, |w, cx| repos.iter().for_each(|r| w.hold(&r.path, cx)));
+            let scope = workset.as_ref().map_or_else(
+                || workspace.read(cx).local_id().clone(),
+                |(ws, _)| ScopeId::local(ws.clone()),
+            );
+            workspace.update(cx, |w, cx| {
+                for repo in &repos {
+                    w.hold_in(&scope, &repo.path, cx);
+                }
+            });
             let held = cx.on_release(move |s: &mut Session, cx| {
                 s.interrupt_run(cx);
                 if !s.replies.is_empty() {
                     waiting::asks_removed(cx, s.replies.keys().map(String::as_str));
                 }
                 let repos = s.who.repos.take().unwrap_or_default();
-                workspace.update(cx, |w, _| repos.iter().for_each(|r| w.release(&r.path)));
+                workspace.update(cx, |w, _| {
+                    for repo in &repos {
+                        w.release_in(&s.workspace, &repo.path);
+                    }
+                });
             });
             who.repos = Some(repos);
             who.workset = workset;
             let tx = cx.global::<Sessions>().tx.clone();
             spec.tools = Some(host_tools(who.clone(), cx.weak_entity(), tx, core));
-            let mut s = Self::new(spec, past, who, seat);
+            let mut s = Self::new(spec, past, who, seat, scope);
             s.worker = worker;
             if matches!(s.worker, Some(Worker::Step(_))) {
                 cx.observe(&crate::settings::Settings::global(cx), |s, _, _| {
@@ -826,12 +848,19 @@ impl Session {
         s
     }
 
-    fn new(spec: Spec, id: Option<String>, who: Identity, seat: Option<Seat>) -> Self {
+    fn new(
+        spec: Spec,
+        id: Option<String>,
+        who: Identity,
+        seat: Option<Seat>,
+        workspace: ScopeId,
+    ) -> Self {
         let (changed, changes) = mpsc::unbounded();
         let backend = backend(adapters::Config::default().backend(spec.provider));
         Self {
             blocks: backend.caps().blocks,
             backend,
+            workspace,
             spec,
             who,
             seat,
@@ -1031,19 +1060,21 @@ impl Session {
         Workspace::global(cx).update(cx, |w, cx| {
             for r in &old {
                 if !new.iter().any(|n| n.path == r.path) {
-                    w.release(&r.path);
+                    w.release_in(&self.workspace, &r.path);
                 }
             }
             for r in new {
                 if !old.iter().any(|n| n.path == r.path) {
-                    w.hold(&r.path, cx);
+                    w.hold_in(&self.workspace, &r.path, cx);
                     added.push(r.path.clone());
                 }
             }
         });
         for path in added {
-            if crate::repo::Repo::get(cx, &path).is_some_and(|r| r.status.is_none()) {
-                crate::invalidate::status(cx, &path).detach();
+            if crate::repo::Repo::get_in(cx, &self.workspace, &path)
+                .is_some_and(|r| r.status.is_none())
+            {
+                crate::invalidate::status_in(cx, &self.workspace, &path).detach();
             }
         }
     }
@@ -1983,7 +2014,7 @@ impl Session {
             let (all, trust_moved) = found.await;
             this.update(cx, |s, cx| {
                 for (changes, repo) in all {
-                    crate::invalidate::status(cx, &repo).detach();
+                    crate::invalidate::status_in(cx, &s.workspace, &repo).detach();
                     if s.who.can.contains(&"report_step") && repo == s.spec.repo {
                         s.step_tree = changes.as_ref().ok().map(|(_, end, _, _)| end.clone());
                     }
@@ -2161,7 +2192,7 @@ impl Session {
                 }
                 if let Some(Item::Changes { back, repo, .. }) = s.items.get_mut(item) {
                     *back = done.unwrap_or_else(|e| Back::Failed(e.to_string()));
-                    crate::invalidate::status(cx, repo).detach();
+                    crate::invalidate::status_in(cx, &s.workspace, repo).detach();
                 }
                 cx.notify();
             })

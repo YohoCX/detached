@@ -15,6 +15,7 @@ use gpui::{App, BorrowAppContext, Context, Global, Subscription, Task};
 
 use crate::activity::{Activity, Level, Notice, OpEnded};
 use crate::blocking;
+use crate::calls::ScopeId;
 use crate::repo::Repo;
 use crate::resource::{self, Input, On};
 use crate::waiting;
@@ -24,30 +25,33 @@ struct Visible(bool);
 
 impl Global for Visible {}
 
+type StatusKey = (ScopeId, String);
+
 /// The repos whose status loads, their queued waiters and monotonic order per repo key.
 #[derive(Default)]
 struct Loading {
-    waiters: HashMap<String, Vec<oneshot::Sender<()>>>,
+    waiters: HashMap<StatusKey, Vec<oneshot::Sender<()>>>,
     seq: u64,
-    latest: HashMap<String, u64>,
+    latest: HashMap<StatusKey, u64>,
 }
 
 impl Global for Loading {}
 
-pub(crate) fn bump_status(cx: &mut App, key: &str) -> u64 {
+pub(crate) fn bump_status(cx: &mut App, scope: &ScopeId, path: &str) -> u64 {
     let loading = cx.default_global::<Loading>();
     loading.seq += 1;
     let seq = loading.seq;
-    loading.latest.insert(key.to_string(), seq);
+    loading.latest.insert((scope.clone(), path.into()), seq);
     seq
 }
 
-pub(crate) fn accept_status(cx: &mut App, key: &str, seq: u64) -> bool {
+pub(crate) fn accept_status(cx: &mut App, scope: &ScopeId, path: &str, seq: u64) -> bool {
     let latest = &mut cx.default_global::<Loading>().latest;
-    if latest.get(key).is_some_and(|&cur| cur > seq) {
+    let key = (scope.clone(), path.into());
+    if latest.get(&key).is_some_and(|&cur| cur > seq) {
         return false;
     }
-    latest.insert(key.to_string(), seq);
+    latest.insert(key, seq);
     true
 }
 
@@ -59,7 +63,7 @@ impl Global for Away {}
 
 /// Each repo's `Away` count when its last status load began with the window active.
 #[derive(Default)]
-struct Loaded(HashMap<String, u64>);
+struct Loaded(HashMap<StatusKey, u64>);
 
 impl Global for Loaded {}
 
@@ -77,18 +81,23 @@ impl Global for Rescan {}
 
 pub(crate) fn init(cx: &mut App) {
     cx.subscribe(&Activity::global(cx), |_, e: &OpEnded, cx| {
-        status(cx, &e.repo).detach()
+        status_in(cx, &e.scope, &e.repo).detach()
     })
     .detach();
 }
 
-/// `repo`'s status is stale. It loads once at a time, and once more after a load that calls came
-/// in during; a load begun before a later call is dropped, and the task ends with the load that
-/// saw this call.
+/// Invalidates a local checkout after a local write.
 pub fn status(cx: &mut App, repo: &str) -> Task<()> {
+    let scope = Workspace::get(cx).local_id().clone();
+    status_in(cx, &scope, repo)
+}
+
+/// Invalidates a checkout in the captured scope. Calls during a load queue one more.
+pub fn status_in(cx: &mut App, scope: &ScopeId, repo: &str) -> Task<()> {
     let (tx, rx) = oneshot::channel();
-    let key = Workspace::get(cx).path_key(repo).to_string();
-    bump_status(cx, &key);
+    let path = Workspace::get(cx).path_key_in(scope, repo).to_string();
+    let key = (scope.clone(), path);
+    bump_status(cx, scope, &key.1);
     let waiters = &mut cx.default_global::<Loading>().waiters;
     if let Some(waiting) = waiters.get_mut(&key) {
         waiting.push(tx);
@@ -110,7 +119,7 @@ pub fn status(cx: &mut App, repo: &str) -> Task<()> {
                     if let Some(waiting) = cx.global_mut::<Loading>().waiters.get_mut(&key) {
                         pending.append(waiting);
                     }
-                    Workspace::global(cx).update(cx, |w, cx| w.refresh(repo.clone(), cx))
+                    Workspace::global(cx).update(cx, |w, cx| w.refresh(&key.0, repo.clone(), cx))
                 });
                 let applied = load.await;
                 let done = cx.update(|cx| {
@@ -142,8 +151,8 @@ pub(crate) fn status_loaded(cx: &mut App, repo: &str, moved: bool) {
     }
 }
 
-pub(crate) fn fetched(cx: &mut App, repo: &str) {
-    status(cx, repo).detach();
+pub(crate) fn fetched(cx: &mut App, scope: &ScopeId, repo: &str) {
+    status_in(cx, scope, repo).detach();
     resource::input(cx, Input::On(On::Fetched(repo.into())));
 }
 
@@ -235,7 +244,7 @@ fn pass(cx: &mut App, all: bool) {
                     })
                 })
                 .await;
-            let repos = cx.update(|cx| {
+            let (scope, repos) = cx.update(|cx| {
                 let workspace = Workspace::global(cx);
                 if cx.global::<Rescan>().listed == listed {
                     waiting::set_checkouts(cx, checkouts);
@@ -246,13 +255,17 @@ fn pass(cx: &mut App, all: bool) {
                 }
                 let away = cx.try_global::<Away>().map_or(0, |a| a.0);
                 let loaded = cx.try_global::<Loaded>().map(|l| &l.0);
-                let old = |r: &str| loaded.and_then(|l| l.get(r)).is_none_or(|n| *n < away);
                 let w = workspace.read(cx);
-                let stale = w.listed_repos().filter(|r| all || old(w.path_key(&r.path)));
-                stale.map(|r| r.path.clone()).collect::<Vec<_>>()
+                let scope = w.local_id();
+                let stale = w.listed_repos_in(scope).filter(|r| {
+                    all || loaded
+                        .and_then(|l| l.get(&(scope.clone(), w.path_key_in(scope, &r.path).into())))
+                        .is_none_or(|n| *n < away)
+                });
+                (scope.clone(), stale.map(|r| r.path.clone()).collect::<Vec<_>>())
             });
             futures::stream::iter(repos)
-                .map(|repo| cx.update(|cx| status(cx, &repo)))
+                .map(|repo| cx.update(|cx| status_in(cx, &scope, &repo)))
                 .buffer_unordered(8)
                 .collect::<Vec<()>>()
                 .await;
@@ -387,7 +400,7 @@ pub fn watching(cx: &App) -> bool {
 }
 
 fn worktrees(work: &Workspace) -> Vec<String> {
-    work.session_repos()
+    work.local_session_repos()
         .iter()
         .map(|r| r.path.clone())
         .collect()
@@ -395,8 +408,8 @@ fn worktrees(work: &Workspace) -> Vec<String> {
 
 fn watch_repos(cx: &App) -> impl Iterator<Item = &RepoInfo> {
     let mut seen = HashSet::new();
-    Workspace::get(cx)
-        .listed_repos()
+    let w = Workspace::get(cx);
+    w.listed_repos_in(w.local_id())
         .chain(waiting::repos(cx))
         .filter(move |&r| seen.insert(r.path.as_str()))
 }
@@ -451,7 +464,8 @@ fn changed(cx: &mut App, b: Batch) {
     }
     for repo in &b.refs {
         resource::input(cx, Input::On(On::Refs(repo.clone())));
-        Repo::update(cx, repo, |r, cx| {
+        let scope = Workspace::get(cx).local_id().clone();
+        Repo::update_in(cx, &scope, repo, |r, cx| {
             if r.branch_names.is_some() {
                 r.load_branch_names(cx);
             }
@@ -558,16 +572,17 @@ mod tests {
     #[gpui::test]
     fn older_status_loads_are_rejected_and_other_repos_stay_independent(cx: &mut TestAppContext) {
         cx.update(|cx| {
-            let a1 = bump_status(cx, "/a");
-            let b1 = bump_status(cx, "/b");
-            let a2 = bump_status(cx, "/a");
-            assert!(!accept_status(cx, "/a", a1));
-            assert!(accept_status(cx, "/a", a2));
-            assert!(accept_status(cx, "/b", b1));
+            let scope = ScopeId::local("workspace".into());
+            let a1 = bump_status(cx, &scope, "/a");
+            let b1 = bump_status(cx, &scope, "/b");
+            let a2 = bump_status(cx, &scope, "/a");
+            assert!(!accept_status(cx, &scope, "/a", a1));
+            assert!(accept_status(cx, &scope, "/a", a2));
+            assert!(accept_status(cx, &scope, "/b", b1));
             // An alias resolving to the canonical key supersedes older loads on it.
-            let alias = bump_status(cx, "/alias");
-            assert!(accept_status(cx, "/b", alias));
-            assert!(!accept_status(cx, "/b", b1));
+            let alias = bump_status(cx, &scope, "/alias");
+            assert!(accept_status(cx, &scope, "/b", alias));
+            assert!(!accept_status(cx, &scope, "/b", b1));
         });
     }
 }

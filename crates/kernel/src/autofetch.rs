@@ -6,6 +6,7 @@ use gpui::{App, Global, Task};
 
 use crate::activity::Activity;
 use crate::blocking::{self, QueryId};
+use crate::calls::ScopeId;
 use crate::repo::Repo;
 use crate::settings::Settings;
 use crate::workspace::Workspace;
@@ -66,22 +67,24 @@ fn manual_busy(cx: &App) -> bool {
 
 fn tick(cx: &mut App) {
     let w = Workspace::get(cx);
-    let Some(workspace) = w.id() else {
-        return;
-    };
-    if w.wanted().as_deref() != Some(workspace)
+    let scope = w.local_id();
+    if scope.workspace.is_empty()
+        || w.wanted().as_ref() != Some(&scope.workspace)
         || manual_busy(cx)
         || cx.global::<AutoFetch>().batch.is_some()
     {
         return;
     }
-    let workspace = workspace.to_owned();
-    let (mains, linked): (Vec<_>, Vec<_>) = w.repos().iter().partition(|r| r.worktree_of.is_none());
+    let scope = scope.clone();
+    let (mains, linked): (Vec<_>, Vec<_>) = w
+        .local_repos()
+        .iter()
+        .partition(|r| r.worktree_of.is_none());
     let mut seen = HashSet::new();
     let repos: Vec<_> = mains
         .into_iter()
         .chain(linked)
-        .filter(|r| seen.insert(w.path_key(r.worktree_of.as_deref().unwrap_or(&r.path))))
+        .filter(|r| seen.insert(w.path_key_in(&scope, r.worktree_of.as_deref().unwrap_or(&r.path))))
         .map(|r| r.path.clone())
         .collect();
     if repos.is_empty() {
@@ -90,13 +93,14 @@ fn tick(cx: &mut App) {
     let batch = cx.spawn(async move |cx| {
         stream::iter(repos)
             .map(|repo| {
-                let workspace = &workspace;
+                let scope = &scope;
                 let cx = &*cx;
                 async move {
                     let job = cx.update(|cx| {
                         let w = Workspace::get(cx);
-                        if w.wanted().as_deref() != Some(workspace)
-                            || !w.repos().iter().any(|r| r.path == repo)
+                        if w.local_id() != scope
+                            || w.wanted().as_ref() != Some(&scope.workspace)
+                            || !w.local_repos().iter().any(|r| r.path == repo)
                             || manual_busy(cx)
                             || cx.global::<AutoFetch>().seconds == 0
                         {
@@ -111,7 +115,7 @@ fn tick(cx: &mut App) {
                     });
                     if let Some((_query, job)) = job {
                         let result = job.await;
-                        cx.update(|cx| finish(&repo, result, cx));
+                        cx.update(|cx| finish(scope, &repo, result, cx));
                     }
                 }
             })
@@ -123,31 +127,35 @@ fn tick(cx: &mut App) {
     cx.global_mut::<AutoFetch>().batch = Some(batch);
 }
 
-fn finish(repo: &str, result: detached_core::error::Result<bool>, cx: &mut App) {
+fn finish(
+    scope: &ScopeId,
+    repo: &str,
+    result: detached_core::error::Result<bool>,
+    cx: &mut App,
+) {
     if matches!(result, Ok(false)) {
         return;
     }
     let error = result.err().map(|e| format!("Auto-fetch: {e}"));
-    Repo::update(cx, repo, |r, cx| {
+    Repo::update_in(cx, scope, repo, |r, cx| {
         if r.auto_fetch_error != error {
             r.auto_fetch_error = error;
             cx.notify();
         }
     });
     let w = Workspace::get(cx);
-    let family = w.repos().iter().find(|r| r.path == repo);
-    let key = w.path_key(
-        family
-            .and_then(|r| r.worktree_of.as_deref())
-            .unwrap_or(repo),
+    let family = w.listed_repos_in(scope).find(|r| r.path == repo);
+    let key = w.path_key_in(
+        scope,
+        family.and_then(|r| r.worktree_of.as_deref()).unwrap_or(repo),
     );
     let paths: Vec<_> = w
-        .listed_repos()
-        .filter(|r| w.path_key(r.worktree_of.as_deref().unwrap_or(&r.path)) == key)
+        .listed_repos_in(scope)
+        .filter(|r| w.path_key_in(scope, r.worktree_of.as_deref().unwrap_or(&r.path)) == key)
         .map(|r| r.path.clone())
         .collect();
     for path in paths {
-        crate::invalidate::fetched(cx, &path);
+        crate::invalidate::fetched(cx, scope, &path);
     }
 }
 

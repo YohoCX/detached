@@ -14,6 +14,7 @@ use gpui_kit::{
 };
 use serde::{Deserialize, Serialize};
 
+use kernel::calls::Machine;
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
@@ -109,6 +110,7 @@ pub fn doc_kind(kind: &str, cx: &App) -> Option<Rc<dyn DocKind>> {
 
 pub struct DocTab {
     pub doc: Doc,
+    pub(super) machine: Machine,
     pub workspace: Option<String>,
     pub session: Option<String>,
     archived: bool,
@@ -128,6 +130,8 @@ pub(super) struct Saved {
     keep: bool,
     #[serde(default)]
     pub(super) workspace: Option<String>,
+    #[serde(default, skip_serializing_if = "Machine::is_local")]
+    machine: Machine,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) session: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -145,11 +149,13 @@ impl DocTab {
     ) -> Entity<DocTab> {
         let w = Workspace::get(cx);
         let workspace = w.id().map(String::from);
+        let machine = w.scope().id().machine.clone();
         let session = Some(w.session_id().into());
         let archived = open == super::panes::Open::Archived;
         let keep = open != super::panes::Open::Preview || !kind.preview();
         cx.new(|cx| DocTab {
             doc,
+            machine,
             workspace,
             session,
             archived,
@@ -273,6 +279,7 @@ pub fn load(state: &PanelState, cx: &mut App) -> Option<Arc<dyn PanelView>> {
     let tab = DocTab::new(s.doc, kind, open, cx);
     tab.update(cx, |t, _| {
         t.workspace = s.workspace;
+        t.machine = s.machine;
         t.session = s.session;
         t.position = s.position;
     });
@@ -364,7 +371,8 @@ impl Panel for DocTab {
         }
         let doc = self.doc.clone();
         Workspace::global(cx).update(cx, |w, cx| {
-            if self.workspace.as_deref() == w.id()
+            if self.machine == w.scope().id().machine
+                && self.workspace.as_deref() == w.id()
                 && self.session.as_deref() == Some(w.session_id())
                 && w.shown() == Some(&doc)
             {
@@ -384,6 +392,7 @@ impl Panel for DocTab {
             },
             keep: self.keep,
             workspace: self.workspace.clone(),
+            machine: self.machine.clone(),
             session: self.session.clone(),
             archived: self.archived,
             position: self

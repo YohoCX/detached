@@ -600,7 +600,14 @@ impl Shell {
                     } else {
                         this.view = ShellView::Session;
                         let keep = *keep;
-                        window.defer(cx, move |w, cx| dock::open_doc(doc, keep, w, cx));
+                        let scope = w.read(cx).scope().id().clone();
+                        let session = w.read(cx).session_id().to_owned();
+                        window.defer(cx, move |window, cx| {
+                            let w = Workspace::get(cx);
+                            if *w.scope().id() == scope && w.session_id() == session {
+                                dock::open_doc(doc, keep, window, cx);
+                            }
+                        });
                     }
                 } else if matches!(e, Event::SessionChanged) {
                     this.view = ShellView::Session;

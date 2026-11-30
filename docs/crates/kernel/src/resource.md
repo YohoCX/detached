@@ -46,10 +46,10 @@ last error and load time. An `Interest<T>` holds it; while at least one is alive
 2. `refresh` starts the job, or while one runs asks for one more after it; when it ends, `value`
    and `error` are set, `at` and the load count move, the follow-up starts if one was asked for,
    the poll starts if its condition holds, and observers are notified.
-3. A repo's status loads in `Workspace::refresh`, which calls `invalidate::status_loaded`
-   (`crates/kernel/src/workspace.rs:138`). That sends `Input::On(On::Status(repo))`, and also
-   `Input::On(On::Head(repo))` when head or branch moved (`crates/kernel/src/invalidate.rs:109`).
-   Status loads come from the watcher, job ends, rescans and activation (see `core::watch`).
+3. A local status load in `Workspace::refresh` calls `invalidate::status_loaded`. That sends
+   `Input::On(On::Status(repo))` and resets `On::Head(repo)` when head or branch moved
+   (`crates/kernel/src/invalidate.rs:147`). Status loads come from the watcher, job ends,
+   rescans and activation (see `core::watch`).
 4. The shell's window activation observer (`crates/app/src/shell.rs:119`) calls
    `invalidate::activated`, which sends `Input::Activated`
    (`crates/kernel/src/invalidate.rs:190`).

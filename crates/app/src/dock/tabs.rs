@@ -9,7 +9,9 @@ pub(crate) const CATEGORIES: [(&str, &str); 3] =
 
 pub(super) fn mine(tab: &DocTab, cx: &App) -> bool {
     let w = Workspace::get(cx);
-    tab.workspace.as_deref() == w.id() && tab.session.as_deref() == Some(w.session_id())
+    tab.machine == w.scope().id().machine
+        && tab.workspace.as_deref() == w.id()
+        && tab.session.as_deref() == Some(w.session_id())
 }
 
 /// Actions for navigating the tabs.
@@ -33,8 +35,11 @@ pub fn tabs_of(id: &str, cx: &App) -> Vec<Entity<DocTab>> {
         .into_iter()
         .flat_map(|area| super::docs(area.read(cx)))
         .map(|(_, t)| t);
-    all.filter(|t| t.read(cx).workspace.as_deref() == Some(id))
-        .collect()
+    all.filter(|t| {
+        let tab = t.read(cx);
+        tab.machine.is_local() && tab.workspace.as_deref() == Some(id)
+    })
+    .collect()
 }
 
 /// Closes workspace `id`'s tabs.

@@ -17,7 +17,7 @@ The session's host tools and `detached-cli q` use this execution path. `core::ho
   allowed actions, run, conversation id, named session and repository scope
   (`crates/kernel/src/host.rs:35`). The conversation id selects the inbox and group.
 - `Subject { repo, mr }` — a review's repo path and its MR number, if any.
-- `Identity::owner()` — the workspace, no action.
+- `Identity::owner()` — the local backing workspace, no action.
 - `Identity::subject(repo, mr)` — that repo alone, that MR alone, no sessions; may
   `report_finding`, `report_verdict`, `done`.
 - `Identity::of(kind, repo)` — the default chat actions include `proc`, `gate`, `send`, `watch`
@@ -121,7 +121,7 @@ are refused before the resolver opens the log. See [gate](../../core/src/process
 - `inbox` saves the returned messages as read once the answer is final. Its `report` field identifies
   worker reports. `inbox` and `group` are empty for an identity without `send` or without a session.
 - `exec::run` returns the ids of the messages it returned beside the answer and its needs.
-- Assembly uses the calling chat's workspace even after a workspace switch. The worktree flow
+- Status reads and assembly use the calling chat's workspace across switches. The worktree flow
   fetches before creating each checkout, so refs may be newer than in the preview.
 - Stop clears a pending approval and cancels an active assembly. Completed worktrees stay in
   the session, and a later proposal can retry pending members.

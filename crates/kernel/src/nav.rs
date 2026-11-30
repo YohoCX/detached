@@ -1,5 +1,8 @@
-use gpui::{App, Global};
+use std::collections::HashMap;
 
+use gpui::{App, Global, Task};
+
+use crate::calls::ScopeId;
 use crate::doc::{Doc, Location};
 use crate::ui_state;
 use crate::workspace::Workspace;
@@ -15,7 +18,10 @@ pub struct Nav {
     index: usize,
 }
 
-impl Global for Nav {}
+#[derive(Default)]
+struct Histories(HashMap<ScopeId, Nav>);
+
+impl Global for Histories {}
 
 impl Nav {
     /// Recent files (50, deduped) and history (100, forward entries dropped); the current entry is not pushed twice.
@@ -55,20 +61,37 @@ impl Nav {
     }
 }
 
-fn nav(cx: &mut App) -> &mut Nav {
-    if !cx.has_global::<Nav>() {
-        let recent = ui_state::get(RECENT, cx).unwrap_or_default();
-        cx.set_global(Nav {
-            recent,
-            ..Nav::default()
-        });
+pub(crate) fn migrate(scope: &ScopeId, cx: &mut App) {
+    if let Some(recent) = ui_state::get::<Vec<Location>>(RECENT, cx) {
+        let key = scope.ui_key(RECENT, &[]);
+        if ui_state::value(&key, cx).is_none() {
+            ui_state::set(&key, recent, cx);
+        }
+        ui_state::set(RECENT, None::<()>, cx);
     }
-    cx.global_mut::<Nav>()
+}
+
+fn nav<'a>(cx: &'a mut App, scope: &ScopeId) -> &'a mut Nav {
+    if !cx.default_global::<Histories>().0.contains_key(scope) {
+        let recent = ui_state::get(&scope.ui_key(RECENT, &[]), cx).unwrap_or_default();
+        cx.global_mut::<Histories>().0.insert(
+            scope.clone(),
+            Nav {
+                recent,
+                ..Nav::default()
+            },
+        );
+    }
+    cx.global_mut::<Histories>()
+        .0
+        .get_mut(scope)
+        .expect("history installed")
 }
 
 /// Recent files in the current session, using its checkout paths.
-pub fn recent(cx: &mut App) -> gpui::Task<Vec<Location>> {
-    let recent = nav(cx).recent.clone();
+pub fn recent(cx: &mut App) -> Task<Vec<Location>> {
+    let scope = Workspace::get(cx).scope().id().clone();
+    let recent = nav(cx, &scope).recent.clone();
     let w = Workspace::get(cx);
     let mut recent: Vec<_> = recent
         .into_iter()
@@ -82,6 +105,9 @@ pub fn recent(cx: &mut App) -> gpui::Task<Vec<Location>> {
             Some(loc)
         })
         .collect();
+    if !scope.is_local() {
+        return Task::ready(recent);
+    }
     crate::blocking::run(cx, move || {
         recent.retain(file_available);
         recent
@@ -96,11 +122,12 @@ pub fn file_available(loc: &Location) -> bool {
 
 /// Records `loc`.
 pub fn visit(cx: &mut App, loc: &Location) {
-    let n = nav(cx);
+    let scope = Workspace::get(cx).scope().id().clone();
+    let n = nav(cx, &scope);
     n.visit(loc);
     if loc.doc.is_none() {
         let recent = n.recent.clone();
-        ui_state::set(RECENT, recent, cx);
+        ui_state::set(&scope.ui_key(RECENT, &[]), recent, cx);
     }
 }
 
@@ -123,10 +150,12 @@ pub fn forward(cx: &mut App) {
 }
 
 pub fn step(cx: &mut App, forward: bool) -> Option<Location> {
+    let scope = Workspace::get(cx).scope().id().clone();
+    let nav = nav(cx, &scope);
     if forward {
-        nav(cx).forward()
+        nav.forward()
     } else {
-        nav(cx).back()
+        nav.back()
     }
 }
 
@@ -221,6 +250,56 @@ mod tests {
     }
 
     #[gpui::test]
+    fn switches_keep_each_machines_history_and_recent_files(cx: &mut TestAppContext) {
+        let _dir = crate::boot(cx);
+        cx.update(|cx| {
+            use crate::calls::{Pipe, Scope};
+            use detached_core::types::RepoInfo;
+
+            let workspace = Workspace::global(cx);
+            let local = workspace.read(cx).local_id().clone();
+            let host = Scope::remote("home".into(), local.workspace.clone(), || async {
+                Ok(Pipe::pair().0)
+            });
+            let remote = host.id().clone();
+            visit(cx, &loc("local-first", None));
+            visit(cx, &loc("local-last", None));
+            workspace.update(cx, |w, cx| {
+                w.project(
+                    host,
+                    vec![RepoInfo {
+                        path: "/r".into(),
+                        name: "repo".into(),
+                        folder: "/".into(),
+                        worktree_of: None,
+                    }],
+                    Default::default(),
+                    vec![],
+                    cx,
+                );
+                w.switch_scope(&remote, cx);
+            });
+            assert!(step(cx, false).is_none());
+            let first = loc("remote-first", None);
+            let last = loc("remote-last", None);
+            visit(cx, &first);
+            visit(cx, &last);
+            let saved: Vec<Location> = ui_state::get(&remote.ui_key(RECENT, &[]), cx).unwrap();
+            assert_eq!(saved, [last, first.clone()]);
+            assert_eq!(step(cx, false), Some(first));
+            workspace.update(cx, |w, cx| w.switch_scope(&local, cx));
+            assert_eq!(step(cx, false), Some(loc("local-first", None)));
+            workspace.update(cx, |w, cx| w.switch_scope(&remote, cx));
+            assert_eq!(step(cx, true), Some(loc("remote-last", None)));
+        });
+        let recent = cx.update(recent);
+        assert_eq!(
+            cx.foreground_executor().block_test(recent),
+            [loc("remote-last", None), loc("remote-first", None)]
+        );
+    }
+
+    #[gpui::test]
     fn records_on_open_and_replays_on_back_and_forward(cx: &mut TestAppContext) {
         let _dir = crate::boot(cx);
         let shown = Rc::new(RefCell::new(vec![]));
@@ -239,6 +318,9 @@ mod tests {
         cx.update(forward);
         cx.update(forward);
         assert_eq!(*shown.borrow(), ["x", "y", "x", "y"]);
-        cx.read(|cx| assert_eq!(cx.global::<Nav>().recent[0].path, "y"));
+        cx.read(|cx| {
+            let scope = Workspace::get(cx).scope().id();
+            assert_eq!(cx.global::<Histories>().0[scope].recent[0].path, "y");
+        });
     }
 }

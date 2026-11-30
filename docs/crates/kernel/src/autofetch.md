@@ -8,8 +8,8 @@ covers:
 
 ## Purpose
 
-The kernel fetches the current workspace's repositories in the background. Git Settings controls
-the interval, and the repository row shows fetch errors.
+The kernel fetches the selected local workspace's repositories in the background. Git Settings
+controls the interval, and the repository row shows fetch errors.
 
 ## Public API
 
@@ -21,11 +21,11 @@ the interval, and the repository row shows fetch errors.
 ## Flow
 
 1. The kernel restarts the timer when the interval changes. A tick skips while a manual fetch,
-   pull or automatic round is in progress (`crates/kernel/src/autofetch.rs:67`).
-2. The round takes up to four repositories at a time from the current workspace, sharing one fetch
-   across linked worktrees. Git fetches all remotes with the configured credentials.
-3. The kernel refreshes status and any held branch MR resource for the affected checkouts.
-   Failures appear on the repo row and a later successful fetch clears them.
+   pull or automatic round is in progress (`crates/kernel/src/autofetch.rs:68`).
+2. The round takes up to four repositories at a time from the local backing workspace, sharing one
+   fetch across linked worktrees. Git fetches all remotes with the configured credentials.
+3. The completion refreshes the captured workspace's affected checkouts and held branch MR
+   resources. Failures appear on the repo row and a later successful fetch clears them.
 
 ## Gotchas
 

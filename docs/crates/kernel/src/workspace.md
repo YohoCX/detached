@@ -1,0 +1,56 @@
+# crates/kernel/src/workspace.rs
+
+## Purpose
+
+`Workspace` is the stable GPUI entity for the window's current workspace. Each local or host
+workspace has its own repo entities, session listing and client selection. The dock and navigation
+use the same scope to keep their state with the workspace that owns it.
+
+## Public API
+
+- `Workspace::global(cx)`, `Workspace::get(cx)` and `Workspace::observe(cx, f)` access or
+  observe the facade.
+- `Workspace::scope()` returns the active call route. `scope_in(id)` looks up a captured scope,
+  and `local_id()` returns the local backing selection for local jobs.
+- `Workspace::project(scope, repos, aliases, sessions, cx)` installs a host listing and route.
+- `Workspace::switch_scope(id, cx)` selects a known host projection or starts a local relist.
+  `switch(id, cx)` selects a local workspace by ID.
+- `Workspace::repo(path)` and `repo_in(id, path)` find a repo entity in the active or named scope.
+  `Repo::scope()`, `Repo::get_in` and `Repo::update_in` carry that scope across callbacks.
+- `invalidate::status_in(cx, id, path)` schedules a status read in its scope.
+  `Workspace::project_status(id, path, status, cx)` applies a pushed status.
+- `Workspace::show_in_scope(id, session, doc, keep, cx)` selects the document's workspace and
+  session before emitting `Shown`.
+- `Settings::entity_in(cx, id)` and `Settings::in_scope(cx, id)` look up the machine's
+  settings entity or snapshot. `Settings::project(cx, machine, revision, value)` updates a host.
+- `nav::visit`, `nav::step` and `nav::recent` use the active workspace's history.
+
+## Flow
+
+1. The local rescan builds its listing on the worker. A host projection supplies repo paths,
+   aliases and sessions together. Each listing updates its own source.
+2. A switch changes the source and emits `Event::Switched` on the existing facade. The client
+   keeps the selected session, repo and document in scope-specific `ui_state` keys.
+3. Status reads dispatch through the source's named status call and land in that same source.
+   A newer invalidation or projection supersedes an older read. Path-based facade events
+   describe the active source.
+4. The dock restores the scoped layout. Navigation uses a workspace-local history and persists
+   recent files in that scope. It checks working-file availability on disk for local paths.
+
+## Gotchas
+
+- Repo identity includes machine, workspace and checkout path or alias. Status invalidations
+  and live session holds use that identity even when another workspace is visible.
+- The local workspace selection, watcher, settings snapshot and automatic fetch stay on the
+  local backing source during a host switch.
+- Host settings revisions are per machine. The subscription controls the order of host settings
+  and listing projections.
+- Existing local workspace, session and dock keys retain their format. The first local listing
+  imports the old shared recent-file list into that workspace.
+
+## Tests
+
+`crates/kernel/src/workspace.rs` covers equal paths and IDs across machines, late status results,
+projection ordering and subscriptions across switches. `crates/kernel/src/settings.rs` covers
+independent settings revisions. `crates/kernel/src/nav.rs` covers history and recent files.
+`crates/app/tests/dock.rs` covers separate layouts for equal workspace IDs.

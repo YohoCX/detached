@@ -15,6 +15,7 @@ use gpui::{App, Task};
 use serde_json::Value;
 
 use crate::blocking::{self, FRAME};
+use crate::calls::ScopeId;
 use crate::forge::{self, Listed};
 use crate::repo::Repo;
 use crate::resource::Interest;
@@ -120,7 +121,7 @@ impl Identity {
     pub fn repos<'a>(&'a self, cx: &'a App) -> &'a [RepoInfo] {
         self.repos
             .as_deref()
-            .unwrap_or_else(|| Workspace::get(cx).repos())
+            .unwrap_or_else(|| Workspace::get(cx).local_repos())
     }
 
     pub fn may(&self, act: &Act) -> std::result::Result<(), String> {
@@ -145,6 +146,19 @@ impl Identity {
 
 /// Answers `query` as `who` sees the app: `{data, errors?}`, or why it was refused.
 pub fn query(cx: &mut App, who: &Identity, query: &str) -> Task<Result<Value>> {
+    let scope = who.workset.as_ref().map_or_else(
+        || Workspace::get(cx).local_id().clone(),
+        |(workspace, _)| ScopeId::local(workspace.clone()),
+    );
+    query_in(cx, scope, who, query)
+}
+
+pub(crate) fn query_in(
+    cx: &mut App,
+    scope: ScopeId,
+    who: &Identity,
+    query: &str,
+) -> Task<Result<Value>> {
     let (who, query) = (who.clone(), query.to_string());
     let loaded = who.session.is_some().then(|| crate::inbox::ready(cx));
     cx.spawn(async move |cx| {
@@ -153,19 +167,19 @@ pub fn query(cx: &mut App, who: &Identity, query: &str) -> Task<Result<Value>> {
         }
         let q = query.clone();
         let first = cx.update(|cx| {
-            let snap = snapshot(cx, &who, &Held::default());
+            let snap = snapshot(cx, &scope, &who, &Held::default());
             blocking::run(cx, move || exec::run(&snap, &q))
         });
         let (mut value, needs, mut read) = first.await.map_err(Error::Other)?;
         if !needs.is_empty() {
             let held = cx.update(|cx| hold(cx, &needs));
             let until = cx.background_executor().now() + WAIT;
-            while !cx.update(|cx| ready(cx, &held, &needs))
+            while !cx.update(|cx| ready(cx, &scope, &held, &needs))
                 && cx.background_executor().now() < until
             {
                 cx.background_executor().timer(FRAME).await;
             }
-            let snap = cx.update(|cx| snapshot(cx, &who, &held));
+            let snap = cx.update(|cx| snapshot(cx, &scope, &who, &held));
             let done = cx.update(|cx| blocking::run(cx, move || exec::run(&snap, &query)));
             (value, _, read) = done.await.map_err(Error::Other)?;
         }
@@ -215,9 +229,9 @@ fn hold(cx: &mut App, needs: &[Need]) -> Held {
 }
 
 /// Whether what the query waits for is in: the held resources and the statuses it found loading.
-fn ready(cx: &App, held: &Held, needs: &[Need]) -> bool {
+fn ready(cx: &App, scope: &ScopeId, held: &Held, needs: &[Need]) -> bool {
     let status = |n: &Need| match n {
-        Need::Status(r) => Repo::get(cx, r).is_none_or(|r| r.status.is_some()),
+        Need::Status(r) => Repo::get_in(cx, scope, r).is_none_or(|r| r.status.is_some()),
         _ => true,
     };
     held.mrs.iter().all(|(_, _, i)| i.loaded(cx).is_some())
@@ -228,7 +242,7 @@ fn ready(cx: &App, held: &Held, needs: &[Need]) -> bool {
 }
 
 /// What `who` reads now, with the held MRs as they loaded.
-fn snapshot(cx: &App, who: &Identity, held: &Held) -> Snap {
+fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
     let sees = |path: &str| who.subject.as_ref().is_none_or(|s| s.repo == path);
     let mrs = |path: &str| {
         let held = held.mrs.iter().filter(|(r, ..)| r == path);
@@ -262,13 +276,17 @@ fn snapshot(cx: &App, who: &Identity, held: &Held) -> Snap {
             (None, None) => Err("not loaded".into()),
         })
     };
-    let repos = who
-        .repos(cx)
+    let workspace = Workspace::get(cx);
+    let visible_repos = who
+        .repos
+        .as_deref()
+        .unwrap_or_else(|| workspace.repos_in(scope));
+    let repos = visible_repos
         .iter()
         .filter(|r| sees(&r.path))
         .map(|info| RepoSnap {
             info: info.clone(),
-            status: Repo::get(cx, &info.path).and_then(|r| r.status.clone()),
+            status: Repo::get_in(cx, scope, &info.path).and_then(|r| r.status.clone()),
             mrs: mrs(&info.path),
             skills: skills(&info.path),
             docs: docs(&info.path),
@@ -305,9 +323,9 @@ fn snapshot(cx: &App, who: &Identity, held: &Held) -> Snap {
     let group = me.and_then(|id| m.group(id).map(|g| (id, g)));
     Snap {
         repos: repos.collect(),
-        current: Workspace::get(cx)
-            .current()
-            .filter(|c| sees(c) && who.repos(cx).iter().any(|r| r.path == *c))
+        current: workspace
+            .current_in(scope)
+            .filter(|c| sees(c) && visible_repos.iter().any(|r| r.path == *c))
             .map(String::from),
         sessions: sessions.collect(),
         inbox: me.map_or(vec![], |id| m.inbox(id).to_vec()),

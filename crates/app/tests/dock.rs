@@ -18,6 +18,7 @@ use detached_app::actions;
 use detached_core::api;
 use gpui_kit::SharedString;
 use gpui_kit::base::dock::{DockPlacement, PaneRef};
+use kernel::calls::{Pipe, Scope};
 use kernel::doc::{Doc, Location};
 use kernel::workspace::Workspace;
 
@@ -651,6 +652,37 @@ fn a_workspace_switch_hides_its_tabs_shows_the_other_s_and_a_restart_keeps_both(
     assert!(in_window(cx, again, |w, _| w
         .try_find("doc.file.README.md")
         .is_some()));
+}
+
+#[gpui_kit::test]
+fn a_host_with_the_same_workspace_id_has_its_own_tabs(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, layout);
+    let local_doc = file(&cx.sb.repo("app"), "README.md");
+    show(cx, local_doc.clone());
+    let local_area = app(cx, |cx| dock::current_area(cx).unwrap());
+    let (local, remote) = cx.workspace(|w, cx| {
+        let local = w.local_id().clone();
+        let scope = Scope::remote("home".into(), local.workspace.clone(), || async {
+            Ok(Pipe::pair().0)
+        });
+        let remote = scope.id().clone();
+        w.project(scope, vec![], Default::default(), vec![], cx);
+        w.switch_scope(&remote, cx);
+        (local, remote)
+    });
+    settle(cx);
+    assert!(cx.find("doc.file.README.md").is_none());
+    let host_area = app(cx, |cx| dock::current_area(cx).unwrap());
+    assert_ne!(host_area, local_area);
+    show(cx, Doc::NewTab);
+    cx.workspace(|w, cx| w.switch_scope(&local, cx));
+    settle(cx);
+    assert_eq!(cx.workspace(|w, _| w.shown().cloned()), Some(local_doc));
+    assert_eq!(app(cx, |cx| dock::current_area(cx)), Some(local_area));
+    cx.workspace(|w, cx| w.switch_scope(&remote, cx));
+    settle(cx);
+    assert_eq!(cx.workspace(|w, _| w.shown().cloned()), Some(Doc::NewTab));
+    assert_eq!(app(cx, |cx| dock::current_area(cx)), Some(host_area));
 }
 
 #[gpui_kit::test]

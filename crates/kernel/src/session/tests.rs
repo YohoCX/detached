@@ -1245,6 +1245,7 @@ fn a_chat_after_a_switch_snapshots_its_own_repos_and_its_proc_and_watch_find_the
     let path = other.display().to_string();
     f.core.add_folder(Some(id.clone()), path).unwrap();
     let s = open(&f, Kind::Chat, cx);
+    let scope = s.read_with(cx, |s, _| s.workspace.clone());
     let passive = cx.update(|cx| Session::past(f.spec(Kind::Chat), "missing".into(), cx));
     let workspace = cx.read(Workspace::global);
     workspace.update(cx, |w, cx| w.switch(id.clone(), cx));
@@ -1257,7 +1258,8 @@ fn a_chat_after_a_switch_snapshots_its_own_repos_and_its_proc_and_watch_find_the
     cx.read(|cx| {
         let w = Workspace::get(cx);
         assert!(w.repos().iter().all(|r| r.path != f.repo));
-        assert!(w.repo(&f.repo).is_some(), "the chat holds its repo");
+        assert!(w.repo(&f.repo).is_none());
+        assert!(w.repo_in(&scope, &f.repo).is_some(), "the chat holds its repo");
     });
     s.update(cx, |s, cx| s.wake(Wake::Message, cx));
     wait_until(cx, |cx| s.read(cx).state == State::Idle);
@@ -1293,7 +1295,6 @@ fn a_chat_after_a_switch_snapshots_its_own_repos_and_its_proc_and_watch_find_the
     drop(s);
     // Its release, and so the workspace's, runs on the next flush of effects.
     cx.update(|_| {});
-    assert!(cx.read(|cx| Workspace::get(cx).repo(&f.repo).is_none()));
 }
 
 #[test]
@@ -1341,7 +1342,15 @@ fn a_start_that_ends_during_replay_keeps_only_its_diagnostics(cx: &mut TestAppCo
     cx.update(|cx| {
         let spec = Spec::new(&CLAUDE, ".", Kind::Chat);
         let who = Identity::of(spec.kind, &spec.repo);
-        let s = cx.new(|_| Session::new(spec, Some("past".into()), who, None));
+        let s = cx.new(|_| {
+            Session::new(
+                spec,
+                Some("past".into()),
+                who,
+                None,
+                ScopeId::local(String::new()),
+            )
+        });
         s.update(cx, |s, cx| {
             s.prompt("retry me".into(), cx);
             s.version = Some("test".into());
@@ -1363,7 +1372,13 @@ fn hibernation_requires_thirty_quiet_minutes_off_screen(cx: &mut TestAppContext)
         let spec = Spec::new(&CLAUDE, ".", Kind::Chat);
         let who = Identity::of(spec.kind, &spec.repo);
         cx.new(|_| {
-            let mut s = Session::new(spec, Some("past".into()), who, None);
+            let mut s = Session::new(
+                spec,
+                Some("past".into()),
+                who,
+                None,
+                ScopeId::local(String::new()),
+            );
             s.state = State::Idle;
             s
         })
@@ -1427,7 +1442,15 @@ fn a_queued_prompt_comes_back_with_its_attachments(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let spec = Spec::new(&CLAUDE, ".", Kind::Chat);
         let who = Identity::of(spec.kind, &spec.repo);
-        let s = cx.new(|_| Session::new(spec, Some("past".into()), who, None));
+        let s = cx.new(|_| {
+            Session::new(
+                spec,
+                Some("past".into()),
+                who,
+                None,
+                ScopeId::local(String::new()),
+            )
+        });
         s.update(cx, |s, cx| {
             let file = Part::File {
                 path: "a.txt".into(),

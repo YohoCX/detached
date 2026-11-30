@@ -32,31 +32,79 @@ enum Link {
     Remote(Rc<Open>),
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Machine {
+    #[default]
+    Local,
+    Host(String),
+}
+
+impl Machine {
+    pub fn is_local(&self) -> bool {
+        *self == Self::Local
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ScopeId {
+    pub machine: Machine,
+    pub workspace: String,
+}
+
+impl ScopeId {
+    pub fn local(workspace: String) -> Self {
+        Self {
+            machine: Machine::Local,
+            workspace,
+        }
+    }
+
+    pub fn is_local(&self) -> bool {
+        self.machine.is_local()
+    }
+
+    pub fn ui_key(&self, prefix: &str, tail: &[&str]) -> String {
+        match &self.machine {
+            Machine::Local => [prefix, &self.workspace]
+                .into_iter()
+                .chain(tail.iter().copied())
+                .collect::<Vec<_>>()
+                .join("."),
+            Machine::Host(host) => {
+                format!("remote.{prefix}.{}", serde_json::json!([host, self.workspace, tail]))
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Scope {
-    workspace: String,
+    id: ScopeId,
     link: Link,
 }
 
 impl Scope {
     pub fn local(workspace: String) -> Self {
         Self {
-            workspace,
+            id: ScopeId::local(workspace),
             link: Link::Local,
         }
     }
 
-    pub fn remote<F>(workspace: String, open: impl Fn() -> F + 'static) -> Self
+    pub fn remote<F>(host: String, workspace: String, open: impl Fn() -> F + 'static) -> Self
     where
         F: Future<Output = Result<Pipe>> + 'static,
     {
         Self {
-            workspace,
+            id: ScopeId {
+                machine: Machine::Host(host),
+                workspace,
+            },
             link: Link::Remote(Rc::new(move || open().boxed_local())),
         }
     }
 
-    pub fn loopback(workspace: String, host: &App) -> Self {
+    pub fn loopback(machine: String, workspace: String, host: &App) -> Self {
         let (tx, mut rx) = mpsc::channel(BUFFER);
         host.spawn(async move |cx| {
             while let Some(pipe) = rx.next().await {
@@ -64,7 +112,7 @@ impl Scope {
             }
         })
         .detach();
-        Self::remote(workspace, move || {
+        Self::remote(machine, workspace, move || {
             let mut tx = tx.clone();
             async move {
                 let (client, host) = Pipe::pair();
@@ -72,6 +120,10 @@ impl Scope {
                 Ok(client)
             }
         })
+    }
+
+    pub fn id(&self) -> &ScopeId {
+        &self.id
     }
 
     pub fn status(&self, cx: &App, repo: String) -> Task<Result<RepoStatus>> {
@@ -114,7 +166,7 @@ impl Scope {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let (query, mut cancel) = QueryId::remote(id);
-        let (open, workspace) = (open.clone(), self.workspace.clone());
+        let (open, workspace) = (open.clone(), self.id.workspace.clone());
         let task = cx.spawn(async move |cx| {
             let Pipe { mut tx, rx } = open().await?;
             let cancelled = matches!(cancel.try_recv(), Ok(Some(())));
@@ -447,7 +499,7 @@ mod tests {
         std::fs::write(repo.join("host.txt"), "host").unwrap();
         let mut host_cx = cx.new_app();
         let host_dir = boot(&mut host_cx, host);
-        let scope = host_cx.update(|cx| Scope::loopback("host".into(), cx));
+        let scope = host_cx.update(|cx| Scope::loopback("host".into(), "workspace".into(), cx));
 
         let mut client = Sandbox::new();
         client.git(client.dir.path(), &["init", "-q", "repo"]);
@@ -514,7 +566,7 @@ mod tests {
     fn dropping_a_started_query_sends_its_request_id(cx: &mut TestAppContext) {
         let (client, mut host) = Pipe::pair();
         let pipe = RefCell::new(Some(client));
-        let scope = Scope::remote("host".into(), move || {
+        let scope = Scope::remote("host".into(), "workspace".into(), move || {
             std::future::ready(Ok(pipe.borrow_mut().take().unwrap()))
         });
         let (query, task) = cx.update(|cx| scope.log(cx, "repo".into(), head(), |_, _| {}));
