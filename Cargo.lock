@@ -2076,8 +2076,27 @@ dependencies = [
 name = "detached-server"
 version = "0.7.2"
 dependencies = [
+ "anyhow",
+ "blake3",
+ "clap",
+ "futures-util",
+ "hex",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "iroh-base",
+ "iroh-dns",
  "iroh-relay",
+ "reqwest",
+ "rustls",
+ "serde",
+ "serde_json",
+ "socket2",
+ "subtle",
+ "tempfile",
  "tokio",
+ "tokio-rustls",
+ "tokio-rustls-acme",
 ]
 
 [[package]]

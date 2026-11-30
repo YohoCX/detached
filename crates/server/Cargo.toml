@@ -7,5 +7,27 @@ license.workspace = true
 publish = false
 
 [dependencies]
+anyhow = "1"
+blake3 = "1"
+clap = { version = "4", features = ["derive"] }
+futures-util = "0.3"
+hex = "0.4"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+iroh-base = "=1.5.0"
 iroh-relay = { version = "=1.5.0", features = ["server"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+serde.workspace = true
+serde_json.workspace = true
+socket2 = "0.6"
+subtle = "2"
+tempfile.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tokio-rustls-acme = "0.10"
+
+[dev-dependencies]
+iroh-dns = "=1.5.0"
+iroh-relay = { version = "=1.5.0", features = ["test-utils"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
+tokio-rustls = { version = "0.26", default-features = false }
