@@ -67,11 +67,16 @@ impl Row {
     }
 
     /// What the CLI's version allows, once one is found.
-    pub fn verdict(&self, catalog: Option<&Catalog>) -> Option<Cli> {
+    pub fn verdict(&self, config: &Config, catalog: Option<&Catalog>) -> Option<Cli> {
         let version = self.cli.as_ref()?.version.as_ref()?;
-        Some(match self.provider.has_adapter() {
-            false => adapters::check_own_cli(self.provider, catalog, version),
-            true => adapters::check_cli(self.provider, self.entry(catalog), version),
+        Some(match config.backend(self.provider) {
+            detached_core::backend::Name::Codex => {
+                adapters::check_own_cli(self.provider, None, version)
+            }
+            _ if self.provider.has_adapter() => {
+                adapters::check_cli(self.provider, self.entry(catalog), version)
+            }
+            _ => adapters::check_own_cli(self.provider, catalog, version),
         })
     }
 }
@@ -244,7 +249,7 @@ impl Agents {
                     .filter(|r| !r.busy())
                     .filter(|r| config.shows(r.provider))
                     .filter_map(|r| {
-                        let adapter = r.provider.adapter()?;
+                        let adapter = config.adapter(r.provider)?;
                         let catalog = a.catalog.as_ref()?;
                         let e = catalog.auto(adapter, &a.app, &r.installed, today)?;
                         Some((r.provider.id, e.clone()))
@@ -361,6 +366,10 @@ impl Agents {
         });
     }
 
+    pub fn set_codex_acp(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        self.save(cx, move |config| config.codex_acp = enabled);
+    }
+
     pub fn set_enabled(
         &mut self,
         provider: &'static Provider,
@@ -447,6 +456,7 @@ mod tests {
             let config = Config {
                 cli: [(CODEX.id.into(), cli.to_string_lossy().into())].into(),
                 codex,
+                codex_acp: true,
                 ..Config::default()
             };
             cx.read(|cx| crate::core(cx).set_block(BLOCK, config))

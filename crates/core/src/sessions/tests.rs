@@ -15,6 +15,77 @@ fn setup() -> (Sandbox, String, PathBuf, String) {
 }
 
 #[test]
+fn a_mission_starts_live_with_a_chat_and_no_repositories() {
+    let sb = Sandbox::new();
+    assert!(new_mission(&sb.state, Some("unknown")).is_err());
+    let (ws, first) = new_mission(&sb.state, None).unwrap();
+    let (same_ws, second) = new_mission(&sb.state, None).unwrap();
+    assert_eq!(ws, same_ws);
+    assert_ne!(first.id, second.id);
+    let saved = list(&sb.state, &ws).unwrap().sets;
+    assert!(saved.contains(&first) && saved.contains(&second));
+    assert!(saved.iter().all(|s| s.visible() && !s.listed()));
+    for set in &saved {
+        assert!(chat_repos(&sb.state, &ws, &set.id).unwrap().is_empty());
+        let cwd = chat_root(&sb.state, &ws, &set.id).unwrap().join("chat");
+        prepare_chat(&sb.state, cwd.to_str().unwrap()).unwrap();
+        assert!(cwd.is_dir());
+    }
+}
+
+#[test]
+fn a_chat_folder_stays_with_its_session_and_is_kept_on_reopen() {
+    let (sb, ws, _, path) = setup();
+    let set = adopt(&sb.state, &ws, "Renewal", &[path]).unwrap();
+    let root = chat_root(&sb.state, &ws, &set.id).unwrap();
+    let first = root.join("first");
+    let second = root.join("second");
+    let cwd = first.to_str().unwrap();
+    assert_eq!(chat_owner(&sb.state, cwd), Some((ws.as_str(), set.id.as_str())));
+    assert!(chat_owner(&sb.state, root.to_str().unwrap()).is_none());
+    assert!(chat_root(&sb.state, &ws, "..").is_none());
+    assert!(prepare_chat(&sb.state, root.join("..").to_str().unwrap()).is_err());
+    prepare_chat(&sb.state, cwd).unwrap();
+    fs::write(first.join("brief.md"), "Remember this").unwrap();
+    prepare_chat(&sb.state, second.to_str().unwrap()).unwrap();
+    prepare_chat(&sb.state, cwd).unwrap();
+    assert_eq!(fs::read_to_string(first.join("brief.md")).unwrap(), "Remember this");
+    assert!(fs::read_dir(&second).unwrap().next().is_none());
+    let repos = chat_repos(&sb.state, &ws, &set.id).unwrap();
+    assert_eq!(repos.len(), 1);
+    assert_eq!(repos[0].path, set.members[0].path);
+    remove_chat_dir(&sb.state, cwd).unwrap();
+    assert!(!first.exists());
+    assert!(second.exists());
+}
+
+#[test]
+fn work_requires_an_active_member_with_a_trusted_branch() {
+    use crate::council::marks;
+
+    let (sb, ws, _, path) = setup();
+    let set = adopt(&sb.state, &ws, "Renewal", &[path]).unwrap();
+    let member = &set.members[0];
+    let check = |repo| worker_checkout(&sb.state, &ws, &set.id, repo);
+    assert!(
+        check(&member.path)
+            .unwrap_err()
+            .to_string()
+            .contains("trusted checkout")
+    );
+    marks::mark_repo(&sb.state, &member.repo).unwrap();
+    assert_eq!(check(&member.path).unwrap().path, member.path);
+    assert!(
+        check(&member.repo)
+            .unwrap_err()
+            .to_string()
+            .contains("worktree of this session")
+    );
+    archive(&sb.state, &ws, &set.id).unwrap();
+    assert!(check(&member.path).is_err());
+}
+
+#[test]
 fn adopts_without_touching_the_checkout_and_renames_by_id() {
     let (sb, ws, repo, path) = setup();
     let before = sb.git(&repo, &["worktree", "list", "--porcelain"]);
@@ -31,6 +102,101 @@ fn adopts_without_touching_the_checkout_and_renames_by_id() {
     assert_eq!(reloaded.name, "New label");
     assert_eq!(reloaded.members, set.members);
     assert!(rename(&sb.state, &ws, MAIN, "Other").is_err());
+}
+
+#[test]
+fn assembly_previews_without_writes_and_keeps_ready_worktrees_on_cancel() {
+    use crate::host::{AssembleAct, AssembleRepo};
+    use crate::state::Cancel;
+    use std::sync::atomic::Ordering;
+
+    let (sb, ws, repo, _) = setup();
+    let web = sb.clone_pair("web");
+    sb.state
+        .add_folder(Some(ws.clone()), web.display().to_string())
+        .unwrap();
+    let repos = assembly_repositories(&sb.state, &ws).unwrap();
+    assert_eq!(repos.len(), 2);
+    let row = |path: &Path, branch: Option<&str>| AssembleRepo {
+        repo: repos
+            .iter()
+            .find(|r| real(Path::new(&r.path)) == real(path))
+            .unwrap()
+            .path
+            .clone(),
+        branch: branch.map(str::to_string),
+        base: Some("HEAD".into()),
+    };
+    let (_, set) = new_mission(&sb.state, Some(&ws)).unwrap();
+    let file = root(&sb.state)
+        .join(&ws)
+        .join("sessions")
+        .join(&set.id)
+        .join(MANIFEST);
+    let mut act = AssembleAct {
+        branch: Some("mission/topic".into()),
+        repos: vec![row(&repo, None), row(&web, Some("mission/web"))],
+        scope: None,
+    };
+    let preview = |act: &AssembleAct| preview_assembly(&sb.state, &ws, &set.id, act);
+    let plan = preview(&act).unwrap();
+    assert_eq!(manifest(&file).unwrap(), Some(set.clone()));
+    assert!(plan.worktrees.iter().all(|w| !Path::new(&w.path).exists()));
+    let mut invalid = act.clone();
+    invalid.repos[1].repo = sb.path("seed").display().to_string();
+    assert!(
+        preview(&invalid)
+            .unwrap_err()
+            .to_string()
+            .contains("outside")
+    );
+    invalid.repos[1] = invalid.repos[0].clone();
+    assert!(preview(&invalid).unwrap_err().to_string().contains("once"));
+
+    let cancel = Cancel::default();
+    let apply = |act: &AssembleAct, plan: &Assembly, progress: &(dyn Fn(&str) + Sync)| {
+        assemble(&sb.state, &ws, &set.id, act, plan, &cancel, progress)
+    };
+    sb.git(&repo, &["branch", "mission/topic"]);
+    assert!(
+        apply(&act, &plan, &|_| {})
+            .unwrap_err()
+            .to_string()
+            .contains("plan changed")
+    );
+    assert_eq!(manifest(&file).unwrap(), Some(set.clone()));
+    sb.git(&repo, &["branch", "-D", "mission/topic"]);
+
+    let partial = apply(&act, &plan, &|line| {
+        if line == "Ready" {
+            cancel.store(true, Ordering::SeqCst);
+        }
+    })
+    .unwrap();
+    assert!(partial.listed());
+    assert_eq!(partial.members[0].stage, Stage::Ready);
+    assert_eq!(partial.members[1].stage, Stage::Pending);
+    assert!(Path::new(&partial.members[0].path).is_dir());
+    assert!(!Path::new(&partial.members[1].path).exists());
+    assert_eq!(
+        partial.members[1].base_ref(),
+        ComparisonBase::Selected {
+            reference: "HEAD".into(),
+            sha: Ok(sb.git(&web, &["rev-parse", "HEAD"])),
+        }
+    );
+
+    cancel.store(false, Ordering::SeqCst);
+    sb.commit(&web, "upstream", "new base\n", "Advance main");
+    act.branch = None;
+    act.repos.remove(0);
+    let plan = preview(&act).unwrap();
+    let done = apply(&act, &plan, &|_| {}).unwrap();
+    assert_eq!(done.default_branch(), Some("mission/topic"));
+    assert_eq!(done.members[0], partial.members[0]);
+    assert_eq!(done.members[1].stage, Stage::Ready);
+    assert_eq!(done.members[1].branch.as_deref(), Some("mission/web"));
+    assert_eq!(done.members[1].base_ref(), partial.members[1].base_ref());
 }
 
 #[test]
@@ -62,7 +228,8 @@ fn an_adopted_member_keeps_its_base_after_origin_moves() {
     assert_eq!(cmp.merge_base, original);
     assert_eq!((cmp.ahead, cmp.behind), (1, 0));
 
-    drop_member(&sb.state, &ws, &set.id, &set.members[0].repo).unwrap();
+    let empty = drop_member(&sb.state, &ws, &set.id, &set.members[0].repo).unwrap();
+    assert!(empty.listed());
     let added = add_existing(&sb.state, &ws, &set.id, &path).unwrap();
     let base = crate::api::compare_session_base(&sb.state, &added.members[0]).unwrap();
     assert_eq!(base.reference, "origin/HEAD");

@@ -500,6 +500,11 @@ pub fn open_tab(cx: &mut VisualTestContext, id: &str) {
     settle(cx);
 }
 
+pub fn new_session_form(cx: &mut VisualTestContext) {
+    cx.update(|w, cx| actions::dispatch(w, cx, "session.new"));
+    settle(cx);
+}
+
 fn app_name(cx: &mut VisualTestContext, id: &str) -> &'static str {
     let apps = cx.update(|_, cx| detached_app::dock::apps(cx));
     apps.into_iter()

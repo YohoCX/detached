@@ -10,13 +10,9 @@ use detached_core::testutil::alive;
 
 use super::*;
 
-mod codex_live;
-
 fn wait() -> Duration {
     detached_core::testutil::scaled(Duration::from_secs(30))
 }
-/// A real adapter may take this long to start or answer.
-const START: Duration = Duration::from_secs(60);
 
 /// `fake_acp`; a host child takes its parent's rather than running cargo again.
 fn fake() -> PathBuf {
@@ -286,111 +282,6 @@ fn said(rx: &Receiver<backend::Event>) -> String {
 
 fn closed(rx: &Receiver<backend::Event>) {
     until(rx, |e| matches!(e, backend::Event::Closed).then_some(()));
-}
-
-fn history_home() -> (Sandbox, PathBuf) {
-    let sb = Sandbox::new();
-    let home = sb.path("codex");
-    sb.state
-        .env
-        .write()
-        .unwrap()
-        .vars
-        .push(("CODEX_HOME".into(), home.display().to_string()));
-    (sb, home)
-}
-
-#[test]
-fn archive_reads_rollouts_without_an_adapter_or_a_final_newline() {
-    let (sb, home) = history_home();
-    let dir = home.join("sessions/2026/11/23");
-    std::fs::create_dir_all(&dir).unwrap();
-    let repo = sb.dir.path().display().to_string();
-    let id = "38d60b10-15d8-4def-a954-2ffb285421d1";
-    let file = dir.join(format!("rollout-2026-11-23T12-00-00-{id}.jsonl"));
-    let text = [
-        json!({"type":"session_meta", "payload":{"id":id, "cwd":repo}}),
-        json!({"type":"event_msg", "payload":{"type":"user_message", "message":"Earlier"}}),
-        json!({"type":"response_item", "payload":{"type":"function_call", "name":"lookup", "call_id":"call"}}),
-        json!({"type":"response_item", "payload":{"type":"function_call_output", "call_id":"call", "output":"recorded output"}}),
-        json!({"type":"response_item", "payload":{"type":"message", "role":"assistant",
-            "content":[{"type":"output_text", "text":"Replayed"}]}}),
-    ].map(|line| line.to_string()).join("\n");
-    std::fs::write(&file, &text).unwrap();
-    let spec = Spec::new(&CODEX, &repo, Kind::Chat);
-    let acp = Acp::default();
-    let check = || {
-        let history = acp.archive_past(&sb.state, &CODEX, std::slice::from_ref(&repo));
-        assert!(history.errors.is_empty());
-        let past = history.chats;
-        assert_eq!((&*past[0].id, &*past[0].title), (id, "Earlier"));
-        let shown = acp.transcript(&sb.state, &spec, id).unwrap();
-        assert!(
-            matches!(&shown[..], [Update::User(a), Update::Break, Update::Tool(call), Update::Tool(result), Update::Text(b), Update::Break]
-            if a == "Earlier" && call.id == result.id && result.output == Some(json!("recorded output")) && b == "Replayed")
-        );
-        assert!(acp.adapters.lock().unwrap().is_empty());
-    };
-    check();
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
-    let compressed = zstd::encode_all(text.as_bytes(), 1).unwrap();
-    std::fs::remove_file(&file).unwrap();
-    let packed = file.with_extension("jsonl.zst");
-    std::fs::write(&packed, &compressed).unwrap();
-    check();
-    assert_eq!(std::fs::read(packed).unwrap(), compressed);
-    assert!(!file.exists());
-    assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
-}
-
-#[test]
-fn archive_scans_both_folders_and_reports_bad_rollouts_once() {
-    let (sb, home) = history_home();
-    let dir = home.join("archived_sessions");
-    std::fs::create_dir_all(&dir).unwrap();
-    let folders = ["one", "two"].map(|p| sb.path(p).display().to_string());
-    let rollout = |n, ext| {
-        dir.join(format!(
-            "rollout-2026-11-23T12-00-00-00000000-0000-0000-0000-{n:012}.{ext}"
-        ))
-    };
-    let meta =
-        |cwd: &str| json!({"type": "session_meta", "payload": {"cwd": cwd}}).to_string() + "\n";
-
-    std::fs::write(rollout(1, "jsonl"), meta(&folders[0])).unwrap();
-    let second = zstd::encode_all(meta(&folders[1]).as_bytes(), 1).unwrap();
-    std::fs::write(rollout(2, "jsonl.zst"), second).unwrap();
-    let corrupt = rollout(3, "jsonl.zst");
-    std::fs::write(&corrupt, "bad frame").unwrap();
-    let oversize = rollout(4, "jsonl.zst");
-    let oversized_record = meta(&folders[0]) + &"x".repeat(9 * 1024 * 1024);
-    std::fs::write(
-        &oversize,
-        zstd::encode_all(oversized_record.as_bytes(), 1).unwrap(),
-    )
-    .unwrap();
-
-    let acp = Acp::default();
-    let history = acp.archive_past(&sb.state, &CODEX, &folders);
-    assert_eq!(history.chats.len(), 2);
-    for folder in &folders {
-        assert!(
-            history
-                .chats
-                .iter()
-                .any(|chat| chat.cwd.as_ref() == Some(folder))
-        );
-    }
-    assert_eq!(history.errors.len(), 2);
-    assert!(
-        history
-            .errors
-            .iter()
-            .any(|err| err.contains(corrupt.file_name().unwrap().to_str().unwrap()))
-    );
-    assert!(history.errors.iter().any(|err| {
-        err.contains(oversize.file_name().unwrap().to_str().unwrap()) && err.contains("8 MiB")
-    }));
 }
 
 #[test]
@@ -957,127 +848,6 @@ fn a_codex_command_s_output_comes_in_pieces_and_shows_whole() {
 }
 
 #[test]
-fn codex_past_lists_rollouts_without_an_adapter() {
-    let (sb, home) = history_home();
-    let repo = sb.dir.path().display().to_string();
-    let other = sb.path("other").display().to_string();
-    let id = |n| format!("00000000-0000-0000-0000-{n:012}");
-    for (n, folder, cwd, known) in [
-        (1, "sessions/2026/11/23", &repo, true),
-        (2, "sessions/2026/11/23", &repo, true),
-        (3, "sessions/2026/11/23", &repo, false),
-        (4, "sessions/2026/11/23", &other, true),
-        (5, "archived_sessions", &repo, true),
-    ] {
-        let sid = id(n);
-        let dir = home.join(folder);
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut file =
-            std::fs::File::create(dir.join(format!("rollout-2026-11-23T12-00-00-{sid}.jsonl")))
-                .unwrap();
-        let meta = json!({"type":"session_meta", "payload":{"id":sid, "cwd":cwd}});
-        let event =
-            json!({"type":"event_msg", "payload":{"type":"user_message", "message":"Earlier"}});
-        writeln!(file, "{meta}\n{event}").unwrap();
-        file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + n))
-            .unwrap();
-        if known {
-            chat_index::created(&sb.state, &sid, CODEX.id).unwrap();
-        }
-    }
-
-    let spec = Spec::new(&CODEX, &repo, Kind::Chat);
-    let acp = Acp::default();
-    assert!(
-        adapters::installed(&sb.state.data_dir, CODEX.adapter().unwrap())
-            .current
-            .is_none()
-    );
-    let past = acp.past(&sb.state, &spec).unwrap();
-    let ids: Vec<_> = past.iter().map(|chat| chat.id.clone()).collect();
-    assert_eq!(ids, [id(2), id(1)]);
-    assert_eq!(past[0].title, "Earlier");
-    assert_eq!(past[0].cwd.as_deref(), Some(repo.as_str()));
-    assert!(past[0].modified > past[1].modified);
-    let archived = acp.transcript(&sb.state, &spec, &id(5)).unwrap();
-    assert!(matches!(&archived[..], [Update::User(text), Update::Break] if text == "Earlier"));
-    assert!(acp.adapters.lock().unwrap().is_empty());
-}
-
-#[test]
-fn codex_past_reports_failed_scans_and_keeps_partial_results() {
-    let (sb, home) = history_home();
-    let repo = sb.dir.path().display().to_string();
-    let spec = Spec::new(&CODEX, &repo, Kind::Chat);
-    let acp = Acp::default();
-    let good = "00000000-0000-0000-0000-000000000001";
-    let bad = "00000000-0000-0000-0000-000000000002";
-    let sessions = home.join("sessions");
-    let rollout = |id| sessions.join(format!("rollout-2026-11-23T12-00-00-{id}.jsonl"));
-    let past = || acp.past(&sb.state, &spec);
-    chat_index::created(&sb.state, good, CODEX.id).unwrap();
-
-    assert!(past().unwrap().is_empty());
-    std::fs::write(&home, "").unwrap();
-    assert!(past().unwrap_err().to_string().contains("not a directory"));
-    std::fs::remove_file(&home).unwrap();
-    std::fs::create_dir(&home).unwrap();
-    std::fs::write(&sessions, "").unwrap();
-    assert!(past().unwrap_err().to_string().contains("sessions"));
-    std::fs::remove_file(&sessions).unwrap();
-    std::fs::create_dir(&sessions).unwrap();
-
-    std::fs::write(rollout(bad).with_extension("jsonl.zst"), "bad frame").unwrap();
-    assert!(past().unwrap().is_empty());
-    let archived = acp.archive_past(&sb.state, &CODEX, std::slice::from_ref(&repo));
-    assert!(archived.errors[0].contains(bad));
-    chat_index::created(&sb.state, bad, CODEX.id).unwrap();
-    assert!(past().unwrap_err().to_string().contains(bad));
-    let meta = json!({"type": "session_meta", "payload": {"cwd": repo}});
-    std::fs::write(rollout(good), format!("{meta}\n")).unwrap();
-    let chats = past().unwrap();
-    assert_eq!(chats.len(), 1);
-    assert_eq!(chats[0].id, good);
-}
-
-#[test]
-fn codex_past_keeps_a_chat_when_title_lookup_hits_the_record_limit() {
-    let (sb, home) = history_home();
-    let repo = sb.dir.path().display().to_string();
-    let spec = Spec::new(&CODEX, &repo, Kind::Chat);
-    let acp = Acp::default();
-    let id = "00000000-0000-0000-0000-000000000001";
-    chat_index::created(&sb.state, id, CODEX.id).unwrap();
-    let dir = home.join("sessions");
-    std::fs::create_dir_all(&dir).unwrap();
-    let meta = json!({"type": "session_meta", "payload": {"cwd": repo}});
-    let event = json!({"type": "event_msg", "payload": {"type": "user_message",
-        "message": "x".repeat(8 * 1024 * 1024)}});
-    std::fs::write(
-        dir.join(format!("rollout-2026-11-23T12-00-00-{id}.jsonl")),
-        format!("{meta}\n{event}\n"),
-    )
-    .unwrap();
-
-    let chats = acp.past(&sb.state, &spec).unwrap();
-    assert_eq!(chats.len(), 1);
-    assert_eq!(
-        (chats[0].id.as_str(), chats[0].title.as_str()),
-        (id, "Untitled")
-    );
-    let archived = acp.archive_past(&sb.state, &CODEX, &[repo]);
-    assert!(archived.chats.is_empty());
-    assert_eq!(archived.errors.len(), 1);
-    assert!(archived.errors[0].contains("8 MiB"));
-    assert!(
-        acp.transcript(&sb.state, &spec, id)
-            .unwrap_err()
-            .to_string()
-            .contains("8 MiB")
-    );
-}
-
-#[test]
 fn codex_delete_archives_its_session() {
     let (acp, sb) = (Acp::default(), codex());
     let (open, rx, opened) = codex_chat(&acp, &sb);
@@ -1518,8 +1288,29 @@ fn antigravity_past_and_transcript_read_passively_from_disk_and_delete_is_local(
         }),
         json!({
             "type": "PLANNER_RESPONSE",
+            "step_index": 7,
             "thinking": "Checking files",
-            "tool_calls": [{"name": "read_file", "args": {"Path": "src/lib.rs"}}],
+            "tool_calls": [
+                {"name": "read_file", "args": {"Path": "src/lib.rs"}},
+                {"name": "find", "args": {"query": "test"}},
+                {"name": "run", "args": {"command": "check"}}
+            ],
+        }),
+        json!({
+            "type": "GENERIC", "source": "MODEL", "step_index": 8,
+            "status": "DONE", "content": "fn main() {}"
+        }),
+        json!({
+            "type": "GENERIC", "source": "MODEL", "step_index": 10,
+            "status": "ERROR", "error": "check failed"
+        }),
+        json!({"type": "SYSTEM_MESSAGE", "step_index": 11}),
+        json!({
+            "type": "GENERIC", "source": "MODEL", "step_index": 9,
+            "status": "DONE", "content": "unmatched"
+        }),
+        json!({
+            "type": "PLANNER_RESPONSE", "step_index": 13,
             "content": "All fixed."
         }),
     ];
@@ -1546,11 +1337,19 @@ fn antigravity_past_and_transcript_read_passively_from_disk_and_delete_is_local(
             .iter()
             .any(|u| matches!(u, Update::Thought(s) if s == "Checking files"))
     );
-    assert!(
-        updates
-            .iter()
-            .any(|u| matches!(u, Update::Tool(t) if t.title.as_deref() == Some("read_file")))
-    );
+    let tools: Vec<_> = updates
+        .iter()
+        .filter_map(|u| match u {
+            Update::Tool(t) => Some(t.as_ref()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tools.len(), 3);
+    assert_eq!(tools[0].title.as_deref(), Some("read_file"));
+    assert_eq!(tools[0].output_text(), "fn main() {}");
+    assert!(tools[1].output.is_none());
+    assert_eq!(tools[2].output_text(), "check failed");
+    assert_eq!(tools[2].status.as_deref(), Some("failed"));
     assert!(
         updates
             .iter()

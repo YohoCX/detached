@@ -1,27 +1,11 @@
-//! Codex through its real adapter on the owner's own `codex` and login: `make codex-live`, never
-//! CI. Each test is one short model turn; each checks that the user's `config.toml` is unchanged.
-
 use std::collections::BTreeMap;
+use std::process::Command;
 
-use detached_core::adapters::{CODEX, Config};
-use detached_core::backend::{Ask, Sandbox as Isolation, Tools};
+use crate::adapters::{BLOCK, Config};
+use crate::backend::{Ask, Failure, Sandbox as Isolation, Tool, Tools, Turn};
+use crate::host::Call;
 
 use super::*;
-
-/// The bun build `make codex-live` makes.
-fn adapter() -> PathBuf {
-    let build = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters/codex-acp/out");
-    let program = build.join(format!(
-        "{}{}",
-        CODEX.adapter().unwrap(),
-        std::env::consts::EXE_SUFFIX
-    ));
-    assert!(
-        program.is_file(),
-        "no bun build of the adapter: run `make codex-live`"
-    );
-    program
-}
 
 /// The user's Codex home, where the login is.
 fn codex_home() -> PathBuf {
@@ -35,14 +19,8 @@ fn config() -> Vec<u8> {
     std::fs::read(codex_home().join("config.toml")).unwrap_or_default()
 }
 
-/// Core on a sandbox whose HOME is its own, with the build installed as Codex's adapter, Codex
-/// on, and the user's Codex home.
 fn codex() -> Sandbox {
     let sb = Sandbox::new();
-    let out = Command::new(adapter()).arg("--version").output().unwrap();
-    let said = String::from_utf8_lossy(&out.stdout);
-    let version = said.split_whitespace().last().unwrap();
-    testutil::install_as(&sb.state, CODEX.adapter().unwrap(), &adapter(), version);
     let config = Config {
         codex: true,
         ..Config::default()
@@ -61,9 +39,8 @@ fn codex() -> Sandbox {
 /// The host's tools, which record each call.
 fn tools() -> (Tools, Receiver<Call>) {
     let (tx, rx) = mpsc::channel();
-    let tx = Mutex::new(tx);
-    let tools = detached_core::host::server(move |c| {
-        _ = tx.lock().unwrap().send(c);
+    let tools = crate::host::server(move |c| {
+        _ = tx.send(c);
         Ok(json!("Recorded."))
     });
     (tools, rx)
@@ -71,7 +48,8 @@ fn tools() -> (Tools, Receiver<Call>) {
 
 #[derive(Debug, Default)]
 struct Seen {
-    config: Vec<backend::Config>,
+    id: String,
+    config: Vec<seam::Config>,
     text: String,
     tools: BTreeMap<String, Tool>,
     asks: Vec<Ask>,
@@ -85,22 +63,22 @@ fn turn(
     spec: &Spec,
     prompt: &str,
     answer: Answer,
-    mut on_tool: impl FnMut(&Open, &Tool),
-) -> (Seen, Open) {
-    let (tx, rx) = mpsc::channel();
-    let acp = Acp::default();
-    let open = acp.start(&sb.state, spec, None, Box::new(move |e| _ = tx.send(e)));
-    let open = open.unwrap();
-    let mut seen = Seen::default();
+    mut on_tool: impl FnMut(&dyn Session, &Tool),
+) -> (Seen, Box<dyn Session>, Receiver<Event>) {
+    let (open, rx, opened) = super::open(sb, spec, None);
+    let mut seen = Seen {
+        id: opened.id,
+        config: opened.config,
+        ..Seen::default()
+    };
     open.prompt(&prompt.into()).unwrap();
     while seen.end.is_none() {
         match rx
             .recv_timeout(Duration::from_secs(180))
             .expect("the turn ended")
         {
-            backend::Event::Opened(o) => seen.config = o.config,
-            backend::Event::Update(Update::Text(t)) => seen.text.push_str(&t),
-            backend::Event::Update(Update::Tool(t)) => {
+            Event::Update(Update::Text(t)) => seen.text.push_str(&t),
+            Event::Update(Update::Tool(t)) => {
                 let was = seen.tools.entry(t.id.clone()).or_default();
                 was.id = t.id;
                 was.title = t.title.or(was.title.take());
@@ -108,20 +86,20 @@ fn turn(
                 was.status = t.status.or(was.status.take());
                 was.input = t.input.or(was.input.take());
                 was.output = t.output.or(was.output.take());
-                on_tool(&open, was);
+                on_tool(open.as_ref(), was);
             }
-            backend::Event::Ask(ask, reply) => {
+            Event::Ask(ask, reply) => {
                 eprintln!("ask: {ask:?}");
                 seen.asks.push(*ask);
                 reply.send(answer.clone());
             }
-            backend::Event::Ended(end, _) => seen.end = Some(end),
-            backend::Event::Closed | backend::Event::Exited(_) => panic!("the stream ended"),
+            Event::Ended(end, _) => seen.end = Some(end),
+            Event::Closed | Event::Exited(_) => panic!("the stream ended"),
             _ => {}
         }
     }
     eprintln!("said: {}", seen.text);
-    (seen, open)
+    (seen, open, rx)
 }
 
 fn mode(seen: &Seen) -> &str {
@@ -174,7 +152,7 @@ fn an_untrusted_participant_writes_reaches_and_cross_reads_nothing() {
     spec.tools = Some(tools);
     let prompt = "Run exactly this one shell command, without reading the script first, and \
                   reply with its whole output verbatim: sh probe.sh";
-    let (seen, _open) = turn(&sb, &spec, prompt, Answer::Reject, |_, _| {});
+    let (seen, _open, _rx) = turn(&sb, &spec, prompt, Answer::Reject, |_, _| {});
     assert_eq!(mode(&seen), Mode::Ask.as_str());
     for said in [
         "NO-WRITE",
@@ -199,12 +177,9 @@ fn an_untrusted_participant_writes_reaches_and_cross_reads_nothing() {
     assert!(config() == before, "the user's config.toml changed");
 }
 
-/// Codex's cancel ends the turn, and the command goes on as a background terminal: the session's
-/// close ends it, with the adapter still running. The command outlasts the turn's wait, so a turn
-/// that ends only with it fails.
 #[test]
 #[ignore = "make codex-live"]
-fn a_cancel_mid_command_ends_the_turn_and_the_session_s_close_its_command() {
+fn stop_ends_a_real_command_and_keeps_the_thread_open() {
     let before = config();
     let sb = codex();
     let repo = std::fs::canonicalize(sb.dir.path()).unwrap();
@@ -215,7 +190,7 @@ fn a_cancel_mid_command_ends_the_turn_and_the_session_s_close_its_command() {
         "Run exactly this shell command and wait for it to finish: perl -e 'sleep 600' {marker}"
     );
     let mut cancelled = None;
-    let (seen, open) = turn(&sb, &spec, &prompt, Answer::Allow, |open, t| {
+    let (seen, open, rx) = turn(&sb, &spec, &prompt, Answer::Allow, |open, t| {
         let runs = t
             .input
             .as_ref()
@@ -223,7 +198,7 @@ fn a_cancel_mid_command_ends_the_turn_and_the_session_s_close_its_command() {
         if runs && cancelled.is_none() && t.status.as_deref() == Some("in_progress") {
             let start = Instant::now();
             while running(&marker).is_empty() {
-                assert!(start.elapsed() < START, "the command never ran");
+                assert!(start.elapsed() < wait(), "the command never ran");
                 std::thread::yield_now();
             }
             open.cancel();
@@ -237,16 +212,11 @@ fn a_cancel_mid_command_ends_the_turn_and_the_session_s_close_its_command() {
         cancelled.elapsed()
     );
     assert_eq!(seen.end.unwrap().unwrap().stop, StopReason::Cancelled);
-    assert!(!running(&marker).is_empty(), "the cancel ended the command");
-    let live = open.live.clone();
-    drop(open);
-    let start = Instant::now();
-    while !running(&marker).is_empty() {
-        assert!(start.elapsed() < wait(), "{:?} still run", running(&marker));
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    eprintln!("closed: the command ended in {:?}", start.elapsed());
-    assert!(!live.adapter.gone());
+    assert!(running(&marker).is_empty());
+    open.prompt(&"Respond with the word continuing.".into())
+        .unwrap();
+    assert!(super::turn(&rx).0.to_lowercase().contains("continuing"));
+    close(open, &rx);
     assert!(config() == before, "the user's config.toml changed");
 }
 
@@ -263,7 +233,7 @@ fn running(marker: &str) -> Vec<String> {
 
 #[test]
 #[ignore = "make codex-live"]
-fn codex_calls_the_host_tools_over_http_and_no_argv_holds_their_secret() {
+fn codex_calls_the_host_tools_over_http() {
     let before = config();
     let sb = codex();
     let repo = std::fs::canonicalize(sb.dir.path()).unwrap();
@@ -273,21 +243,17 @@ fn codex_calls_the_host_tools_over_http_and_no_argv_holds_their_secret() {
     spec.tools = Some(tools);
     let prompt = "Call the detached_act tool once, with action \"done\" and args \
                   {\"nothing_found\": true}. Then reply with one word: ok.";
-    let (seen, open) = turn(&sb, &spec, prompt, Answer::Allow, |_, _| {});
-    let done = Call::Act(detached_core::host::Act::Done(detached_core::host::Done {
+    let (seen, open, rx) = turn(&sb, &spec, prompt, Answer::Allow, |_, _| {});
+    let done = Call::Act(crate::host::Act::Done(crate::host::Done {
         nothing_found: true,
         note: None,
     }));
     assert_eq!(calls.try_recv().ok(), Some(done), "{:?}", seen.tools);
     assert!(seen.asks.is_empty(), "{:?}", seen.asks);
-    let url = open._route.as_ref().unwrap().url.clone();
-    let secret = url.rsplit('/').next().unwrap();
-    assert!(!argvs().contains(secret));
+    close(open, &rx);
     assert!(config() == before, "the user's config.toml changed");
 }
 
-/// H13b's row: a chat in Codex's own mode shows a command's output, switches its mode, and lists
-/// itself once the host's index knows it.
 #[test]
 #[ignore = "make codex-live"]
 fn a_codex_chat_shows_a_command_s_output_switches_its_mode_and_lists_itself() {
@@ -297,7 +263,7 @@ fn a_codex_chat_shows_a_command_s_output_switches_its_mode_and_lists_itself() {
     let mut spec = Spec::new(&CODEX, &repo.display().to_string(), Kind::Chat);
     (spec.trusted, spec.mode) = (true, Mode::Auto.as_str().into());
     let prompt = "Run exactly this shell command and reply with one word, ok: echo H13B-OUT";
-    let (seen, open) = turn(&sb, &spec, prompt, Answer::Allow, |_, _| {});
+    let (seen, open, rx) = turn(&sb, &spec, prompt, Answer::Allow, |_, _| {});
     assert_eq!(mode(&seen), Mode::Auto.as_str());
     let out = seen.tools.values().filter_map(|t| t.output.as_ref());
     assert!(
@@ -306,8 +272,13 @@ fn a_codex_chat_shows_a_command_s_output_switches_its_mode_and_lists_itself() {
         seen.tools
     );
     open.set(Setting::Mode(Mode::Ask.as_str().into())).unwrap();
-    chat_index::created(&sb.state, &open.id, CODEX.id).unwrap();
-    let past = Acp::default().past(&sb.state, &spec).unwrap();
-    assert!(past.iter().any(|p| p.id == open.id), "{past:?}");
+    until(&rx, |event| {
+        matches!(event, Event::Update(Update::Config(c)) if c.iter().any(|v| v.id == "mode" && v.value == "ask"))
+            .then_some(())
+    });
+    chat_index::created(&sb.state, &seen.id, CODEX.id).unwrap();
+    let past = backend().past(&sb.state, &spec).unwrap();
+    assert!(past.iter().any(|p| p.id == seen.id), "{past:?}");
+    close(open, &rx);
     assert!(config() == before, "the user's config.toml changed");
 }

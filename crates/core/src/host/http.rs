@@ -8,8 +8,8 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 
-use detached_core::backend::{Tools, random};
-use detached_core::error::{Error, Result};
+use crate::backend::{Tools, random};
+use crate::error::{Error, Result};
 use serde_json::Value;
 
 const MAX_BODY: usize = 8 << 20;
@@ -44,7 +44,7 @@ static SERVER: LazyLock<std::io::Result<Server>> = LazyLock::new(|| {
 });
 
 /// A session's path; dropped, it is refused.
-pub(crate) struct Route {
+pub struct Route {
     pub url: String,
     secret: String,
 }

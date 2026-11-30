@@ -95,9 +95,7 @@ impl OverviewActivity {
         let in_session = |repo: &str| repos.iter().find(|r| r.path == repo);
         let chats = chat::open(cx)
             .into_iter()
-            .filter(|(r, _, chat)| {
-                in_session(r).is_some() && chat.read(cx).owned_by(workspace, session)
-            })
+            .filter(|(.., chat)| chat.read(cx).owned_by(workspace, session))
             .collect::<Vec<_>>();
         let councils = live::all(cx);
         let fixes = fixes::all(cx).collect::<Vec<_>>();

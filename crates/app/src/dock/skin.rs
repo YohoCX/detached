@@ -18,6 +18,7 @@ use gpui_kit::{
     Render, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window,
     div, prelude::FluentBuilder, px,
 };
+use kernel::workspace::Workspace;
 
 use super::{DocTab, DragDoc, Missing, missing, panes};
 use crate::ui::{self, DrawnMenu, Icon, TAB_TITLE, radius, space, text, theme};
@@ -407,6 +408,7 @@ impl TabGroupRenderer for Group {
             menu.button(("tabs.more", node.as_u64() as usize), trigger, window, cx)
         });
         let fit = self.1.clone();
+        let tab_only = Workspace::get(cx).session_tab_only();
         let area = div()
             .flex()
             .flex_1()
@@ -456,7 +458,20 @@ impl TabGroupRenderer for Group {
                 self.0
                     .upgrade()
                     .is_some_and(|a| panes::is_first(a.read(cx), node)),
-                |d| d.child(crate::sessions::more(window, cx)),
+                |d| {
+                    d.when(tab_only, |d| {
+                        d.child(
+                            div()
+                                .id("tabs.noRepos")
+                                .test_support()
+                                .aria_label("No repos attached")
+                                .text_size(text::SMALL)
+                                .text_color(t.muted)
+                                .child("No repos attached"),
+                        )
+                    })
+                    .child(crate::sessions::more(window, cx))
+                },
             )
             .into_any_element()
     }

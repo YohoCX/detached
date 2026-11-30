@@ -103,11 +103,17 @@ fn main() {
         let keys = keymap::load(core, cx);
         kernel::invalidate::watch(cx);
         detached_app::register(cx);
+        if !smoke {
+            shell::start_waiting_alerts(cx);
+        }
         #[cfg(target_os = "macos")]
         mac::init(keys, cx);
         #[cfg(not(target_os = "macos"))]
         keys.detach();
         cx.on_window_closed(move |cx, _| {
+            if shell::main_window(cx).is_none() {
+                shell::dismiss_waiting_hud(cx);
+            }
             if cx.windows().is_empty() {
                 if headless {
                     owner::go_headless(cx);
@@ -202,12 +208,6 @@ mod mac {
     gpui_kit::actions!(detached, [Quit, Hide, HideOthers, ShowAll, Minimize, Zoom]);
 
     pub fn init(keys: Task<()>, cx: &mut App) {
-        use kernel::waiting::Waiting;
-
-        cx.observe(&Waiting::global(cx), |index, cx| {
-            badge(index.read(cx).entries().count())
-        })
-        .detach();
         cx.on_action(|_: &Quit, cx| detached_app::dock::quit(cx));
         cx.on_action(|_: &Hide, cx| cx.hide());
         cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
@@ -228,21 +228,8 @@ mod mac {
         .detach();
     }
 
-    fn badge(count: usize) {
-        use objc2::MainThreadMarker;
-        use objc2_app_kit::NSApplication;
-        use objc2_foundation::NSString;
-
-        if let Some(thread) = MainThreadMarker::new() {
-            let label = (count > 0).then(|| NSString::from_str(&count.to_string()));
-            NSApplication::sharedApplication(thread)
-                .dockTile()
-                .setBadgeLabel(label.as_deref());
-        }
-    }
-
     fn with_window(cx: &mut App, f: impl FnOnce(&mut gpui_kit::Window)) {
-        if let Some(window) = cx.active_window() {
+        if let Some(window) = detached_app::shell::main_window(cx) {
             window.update(cx, |_, window, _| f(window)).ok();
         }
     }

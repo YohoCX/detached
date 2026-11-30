@@ -1,14 +1,14 @@
 //! One shell on a PTY: the emulator, the threads around the PTY, and their events on the UI thread.
 
 use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc as channel};
 use std::time::Duration;
 
 use detached_core::os;
 use detached_core::proc::pty::{self, ChildKiller, CommandBuilder, Pty, PtySize};
 use futures::StreamExt;
-use futures::channel::mpsc;
+use futures::channel::{mpsc, oneshot};
 use gpui_kit::{Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Pixels, Task};
 use parking_lot::Mutex;
 
@@ -60,6 +60,7 @@ pub struct Session {
     listener: Listener,
     killer: Box<dyn ChildKiller + Send + Sync>,
     shell: String,
+    command: bool,
     #[cfg(unix)]
     pid: u32,
     processes: Arc<os::Session>,
@@ -89,6 +90,7 @@ pub struct Started {
     pid: u32,
     cwd: PathBuf,
     rx: mpsc::UnboundedReceiver<Event>,
+    command: Option<String>,
 }
 
 /// The shell in `cwd`, a thread reading its output into the emulator, one writing its input and
@@ -97,13 +99,22 @@ pub fn start(
     cwd: PathBuf,
     socket: Option<PathBuf>,
     graphical: Option<gpui_kit::GraphicalEnvironment>,
+    command: Option<(CommandBuilder, oneshot::Sender<()>)>,
 ) -> io::Result<Started> {
     let grid = Grid { cols: 80, rows: 24 };
-    let mut cmd = if cfg!(windows) {
-        CommandBuilder::new("powershell")
-    } else {
-        CommandBuilder::new_default_prog()
+    let (mut cmd, done) = match command {
+        Some((cmd, done)) => (cmd, Some(done)),
+        None if cfg!(windows) => (CommandBuilder::new("powershell"), None),
+        None => (CommandBuilder::new_default_prog(), None),
     };
+    let command = done.is_some().then(|| {
+        let program = &cmd.get_argv()[0];
+        Path::new(program)
+            .file_name()
+            .unwrap_or(program)
+            .to_string_lossy()
+            .into_owned()
+    });
     cmd.cwd(&cwd);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
@@ -155,6 +166,9 @@ pub fn start(
     let events = listener.events.clone();
     thread("PTY wait", move || {
         let _ = child.wait();
+        if let Some(done) = done {
+            _ = done.send(());
+        }
         let _ = events.unbounded_send(Event::Exit);
     })?;
     Ok(Started {
@@ -165,6 +179,7 @@ pub fn start(
         pid,
         cwd,
         rx,
+        command,
     })
 }
 
@@ -202,7 +217,8 @@ impl Session {
             pty: s.pty,
             listener: s.listener,
             killer: s.killer,
-            shell: shell_name(),
+            command: s.command.is_some(),
+            shell: s.command.unwrap_or_else(shell_name),
             #[cfg(unix)]
             pid: s.pid,
             processes: shell,
@@ -219,6 +235,9 @@ impl Session {
     }
 
     pub fn running(&self) -> bool {
+        if self.command {
+            return true;
+        }
         #[cfg(unix)]
         return self.pty.foreground_job(self.pid);
         #[cfg(windows)]

@@ -19,8 +19,9 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
 - `new_group(cx, id)` creates a group with the first available name and puts `id` in it.
 - `set_wake(cx, id, on)`.
 - `send(cx, from, &SendAct) -> Task<Result<String>>` saves a message for another member of the sender's group.
-- `report(cx, from, to, text) -> Task<Result<()>>` saves a worker's final report for its conductor in the same group.
-  The host calls this with the worker and conductor it assigned. Repeating the same report is idempotent.
+- `join_worker(cx, conductor, worker)` saves both IDs in the conductor's existing group or creates one.
+- `report(cx, from, to, text) -> Task<Result<()>>` saves a worker's final report for its assigned conductor.
+  It follows that assignment across group changes. Repeating the same report is idempotent.
 - `watch(cx, watcher, &WatchAct) -> Result<String>` — one message once a running process is ready
   (or exits or fails first), or once a pipeline ends.
 - `stop(cx, &session)` — cancels the running turns of the session's group and holds its wakes.
@@ -28,8 +29,9 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
 
 ## Flow
 1. `deliver` queues an inbox append. The writer saves to `messages.json` in the data directory before
-   publishing the updated inbox, posting a report notice, or waking the receiver. A failed save leaves
-   the live state intact. The read tool also saves read status before returning the messages.
+   publishing the updated inbox, posting a report notice, or waking the receiver. A hibernated chat
+   resumes and carries the wake reason into its reopened session. A failed save leaves the live state
+   intact. The read tool also saves read status before returning the messages.
 2. `Session::wake`: busy or starting, it sets `wake_due` and is woken when its turn ends; idle,
    `spend` counts ordinary wakes against the group's cap (a lone session counts alone). Reports
    skip the count and take priority when wake requests arrive during a turn. The backend must
@@ -63,7 +65,8 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
 - The same tests cover a reload, a report save failure and retry, a report waking at the cap, and a
   resumed receiver waking for an unread report.
 - Codex and Antigravity tests cover confirmed wakes in asking mode and previous mode restoration.
-  The Codex test also covers a missing acknowledgement and the returned queued prompt.
+  The direct Codex test covers a refused switch. The adapter test covers a missing acknowledgement
+  and the returned queued prompt. A hibernation test checks that an ordinary wake survives the reopen.
 - `crates/app/tests/chat.rs` checks the message menu after reopening a chat and the inbox after a
   delayed wake acknowledgement.
 - `crates/app/tests/session_room.rs` covers a group message visible in the room and saved on disk,

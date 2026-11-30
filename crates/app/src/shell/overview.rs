@@ -10,7 +10,7 @@ use gpui_kit::{
     AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
     SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
-use kernel::session::Answer;
+use kernel::session::{Answer, Item};
 use kernel::waiting::{Entry, Kind};
 
 use super::data::{self, MissionCard};
@@ -172,8 +172,27 @@ pub(super) fn render(
             ))
     });
 
-    let empty_missions =
-        (waiting.is_empty() && ready.is_empty() && working.is_empty()).then(|| {
+    let chats = chat::open(cx);
+    let working_chats = chat_rows(
+        "Working chats",
+        "overview.workingChats",
+        chat::State::Working,
+        &chats,
+        cx,
+    );
+    let done_chats = chat_rows(
+        "Done chats",
+        "overview.doneChats",
+        chat::State::Done,
+        &chats,
+        cx,
+    );
+    let empty_missions = (waiting.is_empty()
+        && ready.is_empty()
+        && working.is_empty()
+        && working_chats.is_none()
+        && done_chats.is_none())
+        .then(|| {
             ui::card(div(), cx)
                 .id("overview.empty")
                 .test_support()
@@ -219,7 +238,7 @@ pub(super) fn render(
                             ui::primary_button("overview.newMission", "New mission", cx)
                                 .test_support()
                                 .h(segment::HEIGHT)
-                                .on_click(|_, w, cx| actions::dispatch(w, cx, "session.new")),
+                                .on_click(|_, w, cx| actions::dispatch(w, cx, "mission.new")),
                         ),
                 )
         });
@@ -294,23 +313,88 @@ pub(super) fn render(
                 .children(needs_section)
                 .children(ready_section)
                 .children(working_section)
+                .children(working_chats)
+                .children(done_chats)
                 .children(empty_missions),
         )
         .child(dispatch)
         .into_any_element()
 }
 
+fn chat_rows(
+    title: &'static str,
+    id: &'static str,
+    state: chat::State,
+    chats: &[(String, u32, Entity<chat::Chat>)],
+    cx: &App,
+) -> Option<AnyElement> {
+    let t = theme(cx);
+    let rows = chats
+        .iter()
+        .filter(|(.., chat)| chat.read(cx).state(cx) == state)
+        .enumerate()
+        .map(|(i, (repo, n, chat_entity))| {
+            let chat = chat_entity.read(cx);
+            let title = chat::tab_title(repo, *n, cx);
+            let workspace = data::workspace_label(chat.owner().map(|(ws, _)| ws), cx);
+            let place = chat::chat_place(chat, cx);
+            let last = chat.feed(cx).rev().find_map(|(_, item)| match item {
+                Item::User(text) | Item::Text(text) => Some(util::clip(text, 240)),
+                _ => None,
+            });
+            let (repo, n) = (repo.clone(), *n);
+            ui::card_button((id, i), cx)
+                .test_support()
+                .aria_label(format!("{title} · {workspace} · {place}"))
+                .flex_col()
+                .items_start()
+                .gap(space::XS)
+                .p(space::LG)
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                .children(last.map(|message| {
+                    div()
+                        .id("overview.chatMessage")
+                        .test_support()
+                        .aria_label(message.clone())
+                        .child(message)
+                }))
+                .child(
+                    div()
+                        .text_size(text::LABEL)
+                        .text_color(t.muted)
+                        .child(format!("{workspace} · {place}")),
+                )
+                .on_click(move |_, _, cx| chat::foreground(repo.clone(), n, cx))
+        })
+        .collect::<Vec<_>>();
+    (!rows.is_empty()).then(|| {
+        div()
+            .id(id)
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap(space::SM)
+            .child(section_label(format!("{title} · {}", rows.len()), cx))
+            .children(rows)
+            .into_any_element()
+    })
+}
+
 fn waiting_card(i: usize, entry: &Entry, state: &Entity<OverviewState>, cx: &App) -> AnyElement {
     let t = theme(cx);
     let key = waiting::key(entry);
     let (label, detail, signal) = waiting::label(entry, cx);
-    let ask = if let Kind::Ask { id, session, .. } = &entry.kind {
-        session
-            .upgrade()
-            .and_then(|s| data::ask_item(s.read(cx), id))
+    let (ask, always) = if let Kind::Ask { id, session, .. } = &entry.kind
+        && let Some(session) = session.upgrade()
+    {
+        let run = session.read(cx);
+        let ask = data::ask_item(run, id);
+        let always = ask.is_some_and(|(_, rule, _)| rule.or_else(|| run.ask_rule(id)).is_some());
+        (ask, always)
     } else {
-        None
+        (None, false)
     };
+    let blocked = ask.is_some_and(|(tool, _, _)| data::council_blocked(tool));
     let choice = match (&entry.kind, ask) {
         (Kind::Ask { id, .. }, Some((_, _, questions))) => {
             data::single_choice(questions).map(|q| (id, q))
@@ -384,6 +468,11 @@ fn waiting_card(i: usize, entry: &Entry, state: &Entity<OverviewState>, cx: &App
                         ("needs.allow", "Allow once", Answer::Once),
                     ]
                     .into_iter()
+                    .filter(|(_, _, answer)| match answer {
+                        Answer::Always => always,
+                        Answer::Once => !blocked,
+                        _ => true,
+                    })
                     .map(|(id, label, answer)| {
                         let entry = entry.clone();
                         let button = if answer == Answer::Once {

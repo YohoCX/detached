@@ -286,7 +286,7 @@ fn the_status_path_goes_when_the_new_session_page_opens(cx: &mut TestAppContext)
     let doc = readme(cx);
     show(cx, doc, false);
     wait_until(cx, |cx| cx.find("status.path").is_some());
-    cx.press("secondary-n");
+    new_session_form(cx);
     assert!(cx.find("sessions.provisional").is_some());
     assert!(cx.find("status.path").is_none());
 }

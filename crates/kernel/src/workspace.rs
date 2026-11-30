@@ -135,6 +135,10 @@ impl Workspace {
         self.to.clone().or(self.id.clone())
     }
 
+    pub fn switching(&self) -> bool {
+        self.to.is_some()
+    }
+
     /// Makes workspace `id` current once its repos are listed; that listing emits `Switched`.
     pub fn switch(&mut self, id: String, cx: &mut Context<Self>) {
         if self.wanted().as_deref() != Some(&id) {
@@ -163,6 +167,12 @@ impl Workspace {
 
     pub fn session_id(&self) -> &str {
         &self.session
+    }
+
+    pub fn session_tab_only(&self) -> bool {
+        self.sessions
+            .iter()
+            .any(|s| s.id == self.session && s.tab_only())
     }
 
     pub fn session_name(&self) -> &str {
@@ -277,8 +287,12 @@ impl Workspace {
     }
 
     /// Keeps `repo`'s entity while a live session works in it, listed or not.
-    pub fn hold(&mut self, repo: &str) {
+    pub fn hold(&mut self, repo: &str, cx: &mut Context<Self>) {
         *self.held.entry(repo.into()).or_default() += 1;
+        let key = self.path_key(repo).to_string();
+        if !self.entities.contains_key(&key) {
+            self.ensure_repo(key, repo.into(), cx);
+        }
     }
 
     pub fn release(&mut self, repo: &str) {
@@ -562,19 +576,7 @@ impl Workspace {
         self.entities
             .retain(|p, _| paths.contains_key(p) || held.contains(p));
         for (key, path) in paths {
-            let (repo, _) = self.entities.entry(key).or_insert_with(|| {
-                let repo = cx.new(|_| Repo::new(path.clone()));
-                let sub = cx.observe(&repo, |_, repo, cx| {
-                    cx.emit(Event::Changed(repo.read(cx).path.clone()));
-                });
-                (repo, sub)
-            });
-            if repo.read(cx).path != path {
-                repo.update(cx, |r, cx| {
-                    r.path = path;
-                    cx.notify();
-                });
-            }
+            self.ensure_repo(key, path, cx);
         }
         if !self
             .current
@@ -584,6 +586,22 @@ impl Workspace {
             self.current = self.session_repos.first().map(|r| r.path.clone());
         }
         cx.notify();
+    }
+
+    fn ensure_repo(&mut self, key: String, path: String, cx: &mut Context<Self>) {
+        let (repo, _) = self.entities.entry(key).or_insert_with(|| {
+            let repo = cx.new(|_| Repo::new(path.clone()));
+            let sub = cx.observe(&repo, |_, repo, cx| {
+                cx.emit(Event::Changed(repo.read(cx).path.clone()));
+            });
+            (repo, sub)
+        });
+        if repo.read(cx).path != path {
+            repo.update(cx, |r, cx| {
+                r.path = path;
+                cx.notify();
+            });
+        }
     }
 }
 
@@ -656,6 +674,40 @@ mod tests {
     fn rescan(cx: &mut TestAppContext) {
         cx.update(crate::invalidate::rescan);
         wait_until(cx, |cx| !crate::invalidate::rescanning(cx));
+    }
+
+    #[gpui::test]
+    fn an_empty_mission_is_selectable_and_survives_a_rescan(cx: &mut TestAppContext) {
+        use detached_core::sessions;
+
+        let (_dir, a, _) = boot(cx);
+        let (core, ws) = cx.read(|cx| {
+            let w = Workspace::get(cx);
+            assert_eq!(w.session_current(), Some(a.as_str()));
+            (crate::core(cx).clone(), w.id().unwrap().to_owned())
+        });
+        let (_, set) = sessions::new_mission(&core, Some(&ws)).unwrap();
+        let id = set.id.clone();
+        let cwd = sessions::chat_root(&core, &ws, &id).unwrap().join("chat");
+        let doc = Doc::Chat {
+            repo: cwd.to_string_lossy().into_owned(),
+            n: 0,
+        };
+        cx.update(|cx| {
+            Workspace::global(cx).update(cx, |w, cx| {
+                w.session_saved(&ws, set, false, cx);
+                w.show_in_session(ws, id.clone(), doc.clone(), cx);
+            });
+        });
+        rescan(cx);
+        cx.read(|cx| {
+            let w = Workspace::get(cx);
+            assert_eq!(w.session_id(), id);
+            assert!(w.session_tab_only());
+            assert!(w.session_repos().is_empty());
+            assert_eq!(w.session_current(), None);
+            assert_eq!(w.shown(), Some(&doc));
+        });
     }
 
     #[gpui::test]
@@ -981,7 +1033,7 @@ mod tests {
         let workspace = cx.read(Workspace::global);
         let kept = entity(cx, &a);
         workspace.update(cx, |w, cx| {
-            w.hold(&a);
+            w.hold(&a, cx);
             let rb = w.repos[1].clone();
             w.set_repos(vec![rb.clone()], cx);
             assert!(w.repo(&a).is_some_and(|e| *e == kept));

@@ -34,12 +34,13 @@ fn refresh(core: &AppState, provider: &'static Provider) -> Result<()> {
     let Some(cli) = adapters::find_cli(provider, path, &env) else {
         return Ok(());
     };
+    let name = config.backend(provider);
     let adapter = || {
-        provider
-            .adapter()
+        config
+            .adapter(provider)
             .and_then(|name| adapters::installed(&core.data_dir, name).current)
     };
-    let installed = match provider.adapter() {
+    let installed = match config.adapter(provider) {
         None => None,
         Some(_) => match adapter() {
             Some(version) => Some(version),
@@ -70,7 +71,7 @@ fn refresh(core: &AppState, provider: &'static Provider) -> Result<()> {
     spec.open_deadline = Some(deadline);
     spec.temporary_dir = Some(Arc::new(dir));
     let (tx, rx) = mpsc::channel();
-    let session = super::backend(provider).open(
+    let session = super::backend(name).open(
         core,
         &spec,
         Box::new(move |e| {
@@ -90,7 +91,7 @@ fn refresh(core: &AppState, provider: &'static Provider) -> Result<()> {
     else {
         return Ok(());
     };
-    if provider.backend() == Name::Acp && opened.commands.is_none() {
+    if name == Name::Acp && opened.commands.is_none() {
         let until = deadline.min(Instant::now() + Duration::from_secs(3));
         if let Ok(Event::Update(Update::Commands(commands))) =
             rx.recv_timeout(until.saturating_duration_since(Instant::now()))
@@ -102,8 +103,12 @@ fn refresh(core: &AppState, provider: &'static Provider) -> Result<()> {
     if Instant::now() >= deadline {
         return Ok(());
     }
+    let now: Config = core
+        .get_settings()
+        .block(adapters::BLOCK)
+        .unwrap_or_default();
     Preset::save_cache(core, |preset| {
-        if installed.is_some() && adapter() != installed {
+        if now.backend(provider) != name || (installed.is_some() && adapter() != installed) {
             return;
         }
         let choices = preset.choices(provider.id);
@@ -184,7 +189,24 @@ mod tests {
     }
 
     #[gpui::test]
-    fn probes_codex_for_session_efforts_and_commands_without_a_prompt(cx: &mut TestAppContext) {
+    fn probes_direct_codex_without_a_prompt_or_adapter(cx: &mut TestAppContext) {
+        let f = crate::session::tests::boot_codex(cx);
+        let preset = run(cx);
+        let choices = &preset.providers[CODEX.id];
+        assert_eq!(choices.cli.as_deref(), Some("0.166.0"));
+        assert_eq!(choices.models.len(), 2);
+        assert_eq!(choices.models[0].efforts, ["low", "medium", "high"]);
+        assert_eq!(choices.account.as_ref().unwrap().plan, "Pro");
+        assert!(choices.commands.as_ref().is_some_and(Vec::is_empty));
+        let log = f.core.data_dir.join("codex-home/frames.jsonl");
+        let first = std::fs::read_to_string(&log).unwrap();
+        assert!(!first.contains(r#""turn/start""#));
+        assert_eq!(run(cx), preset);
+        assert_eq!(std::fs::read_to_string(log).unwrap(), first);
+    }
+
+    #[gpui::test]
+    fn probes_the_codex_adapter_for_efforts_and_commands_without_a_prompt(cx: &mut TestAppContext) {
         let cli = detached_acp::testutil::fake();
         let home = tempfile::tempdir().unwrap();
         let log = home.path().join("fake.log");

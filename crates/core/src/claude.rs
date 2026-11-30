@@ -199,10 +199,15 @@ fn env(core: &AppState, spec: &Spec) -> Vec<(String, OsString)> {
     }
     // The account's claude.ai connectors are MCP servers too.
     vars.push((CONNECTORS.into(), "false".into()));
+    const ADDITIONAL_INSTRUCTIONS: &str = "CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD";
+    if !spec.extra_dirs.is_empty() {
+        vars.retain(|(k, _)| k != ADDITIONAL_INSTRUCTIONS);
+        vars.push((ADDITIONAL_INSTRUCTIONS.into(), "1".into()));
+    }
     if spec.wsl.is_some() {
-        let names = vars
-            .iter()
-            .filter(|(k, _)| p.env.contains(&k.as_str()) || k == CONNECTORS);
+        let names = vars.iter().filter(|(k, _)| {
+            p.env.contains(&k.as_str()) || k == CONNECTORS || k == ADDITIONAL_INSTRUCTIONS
+        });
         let flag = |k: &str| if PATHS.contains(&k) { "up" } else { "u" };
         let names: Vec<String> = names.map(|(k, _)| format!("{k}/{}", flag(k))).collect();
         vars.push(("WSLENV".into(), names.join(":").into()));
@@ -564,6 +569,7 @@ fn mounted(spec: &Spec, path: &Path) -> String {
 /// The CLI's setting sources under the kind and the repo's trust.
 fn sources(spec: &Spec) -> &'static str {
     match spec.kind {
+        Kind::Chat if spec.trusted && spec.session_chat => "user,project",
         Kind::Chat if spec.trusted => "user,project,local",
         Kind::Chat | Kind::Verifier => "user",
         Kind::Untrusted => "",
@@ -596,6 +602,17 @@ fn flags(spec: &Spec, id: &str, resume: bool, off: BTreeSet<String>) -> Result<V
         ]
         .map(String::from),
     );
+    if spec.session_chat {
+        a.extend([
+            "--append-system-prompt".into(),
+            backend::SESSION_CHAT_INSTRUCTIONS.into(),
+        ]);
+    }
+    if spec.trusted {
+        for dir in &spec.extra_dirs {
+            a.extend(["--add-dir".into(), mounted(spec, Path::new(dir))]);
+        }
+    }
     let mut denied: Vec<String> = DENIED.iter().map(|d| d.to_string()).collect();
     let mut settings = serde_json::Map::new();
     if !off.is_empty() {

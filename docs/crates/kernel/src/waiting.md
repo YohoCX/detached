@@ -4,13 +4,14 @@ covers:
   - crates/app/src/waiting.rs
   - crates/app/src/shell/data.rs
   - crates/app/src/shell/popups/ask_sheet.rs
+  - crates/app/src/shell/popups/waiting_hud.rs
 ---
 # kernel::waiting
 
 ## Purpose
 
 The host keeps one observable queue of pending asks, ready Council fixes and stale docs.
-Needs you, Overview, the session switcher, and the macOS Dock badge read it.
+The Needs you sheet and HUD, Overview, the session switcher, and the macOS Dock badge read it.
 
 ## Public API
 
@@ -33,19 +34,31 @@ Needs you, Overview, the session switcher, and the macOS Dock badge read it.
    workspaces. The index holds their docs and Council rounds resources even with no window.
 3. A docs reload contributes each path whose covered files have newer commits. A Council reload
    contributes tracked fixes with a passing re-check that are awaiting disposition.
-4. The shell Overview, Cmd+J ask sheet, Cmd+K switcher and Dock badge read the global queue.
-   The session room filters it by workspace and session. The sheet can answer an ask in place
-   or open an entry in its own workspace and session.
+4. The shell Overview, Cmd+J ask sheet, Cmd+K switcher, HUD and Dock badge read the global queue.
+   The session room filters it by workspace and session. The sheet can answer permissions and
+   questions in place, merge or dismiss a ready fix, update or ignore a stale doc, or open an entry
+   in its own workspace and session.
 5. The sheet keeps its selected entry by key when the queue changes. It reads the whole input and
    Always scope from that ask's feed item. Fix and stale-doc actions read the current checkout
    details for the selected entry.
+6. A new waiting item while Detached is in the background opens a non-activating
+   `WindowKind::PopUp`. The HUD uses the same card and actions, with arrows to move through the
+   queue. Open Detached hands the selected item to the sheet for tasks such as typing a custom
+   answer. Wayland posts a system notification with an action that opens the sheet.
+   Settings › Appearance controls background Needs you alerts.
+7. The macOS Dock badge totals waiting items and unseen chat completions. A finished chat is seen
+   when its tab is visible in the active main window. Overview lists working and done chats across
+   workspaces, with their last message and a link back to the tab.
 
 ## Gotchas
 
 - An ask holds a weak reference to its session. Its full input and questions live in the feed.
-- Docs staleness is based on commits. Ignore hides a stale doc in the window's shell views.
-  The global index still tracks it until the doc is current. Advisory suggestions stay in the feed.
+- Docs staleness is based on commits. Ignore hides a stale doc in the window's shell views and
+  desktop alerts. The global index tracks it until the doc is current. Advisory suggestions stay
+  in the feed.
 - Several workspaces can share a checkout. The index loads it once per path and keeps its places.
+- The HUD closes when the queue clears or the main window takes focus. On macOS, a click in
+  another app also dismisses it.
 
 ## Tests
 
@@ -54,5 +67,8 @@ Needs you, Overview, the session switcher, and the macOS Dock badge read it.
   and removal on discard.
 - `crates/app/tests/sessions.rs` covers Overview, the switcher and Cmd+J across sessions.
   `crates/app/tests/docs.rs` covers cross-workspace stale doc navigation and clearing after a
-  doc update. `crates/app/tests/popups.rs` covers the full input and scope and selection when a
-  different ask is answered. `crates/app/tests/council.rs` covers removal on merge.
+  doc update. `crates/app/tests/popups.rs` covers the full permission input, stable selection,
+  multi-choice and custom answers, and HUD dismissal after the queue clears.
+  `crates/app/tests/council.rs` covers removal on merge. `crates/app/tests/shell_overview.rs`
+  covers working and done chats from another workspace. `crates/app/tests/settings.rs` covers
+  saving the background-alert preference.

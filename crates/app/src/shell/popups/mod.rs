@@ -4,6 +4,7 @@ pub(crate) mod ask_sheet;
 pub(crate) mod event_popover;
 pub(crate) mod mission_peek;
 pub(crate) mod quick_look;
+pub(crate) mod waiting_hud;
 
 use std::rc::Rc;
 

@@ -8,9 +8,11 @@ mod view;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use detached_core::proc::pty::CommandBuilder;
+use futures::channel::oneshot;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, EntityId, FocusHandle, Global, IntoElement,
-    ParentElement, Render, SharedString, Styled, Subscription, Window, div,
+    AnyView, AnyWindowHandle, App, AppContext, AsyncApp, Context, Entity, EntityId, FocusHandle,
+    Global, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, Window, div,
 };
 
 pub use ghostty::Rgb;
@@ -68,21 +70,11 @@ impl Terminals {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Entity<Session>> {
-        let session = self.start(cwd, window, cx)?;
-        self.docked.push(session.clone());
-        Some(session)
-    }
-
-    fn start(
-        &mut self,
-        cwd: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Entity<Session>> {
         let session = match session::start(
             cwd,
             crate::owner::socket(cx),
             cx.graphical_environment(),
+            None,
         ) {
             Ok(started) => cx.new(|cx| Session::new(started, cx)),
             Err(e) => {
@@ -91,13 +83,18 @@ impl Terminals {
                 return None;
             }
         };
+        self.track(&session, window, cx);
+        Some(session)
+    }
+
+    fn track(&mut self, session: &Entity<Session>, window: &mut Window, cx: &mut Context<Self>) {
         let sub = cx.subscribe_in(
-            &session,
+            session,
             window,
             |this, s, _: &session::Exited, window, cx| this.close(s, window, cx),
         );
         self.subscriptions.insert(session.entity_id(), sub);
-        Some(session)
+        self.docked.push(session.clone());
     }
 
     pub fn close(
@@ -131,6 +128,39 @@ pub fn run(line: &str, window: &mut Window, cx: &mut App) {
 pub(crate) fn open_tab(cwd: String, window: &mut Window, cx: &mut App) -> Option<Entity<Session>> {
     let terminals = Terminals::global(cx);
     let session = terminals.update(cx, |t, cx| t.open_docked(PathBuf::from(&cwd), window, cx))?;
+    show_tab(&session, cwd, window, cx);
+    Some(session)
+}
+
+pub(crate) async fn run_command(
+    command: CommandBuilder,
+    cwd: String,
+    window: AnyWindowHandle,
+    cx: &mut AsyncApp,
+) -> Result<(), String> {
+    let (done, exited) = oneshot::channel();
+    let folder = PathBuf::from(&cwd);
+    let start = window
+        .update(cx, |_, _, cx| {
+            let socket = crate::owner::socket(cx);
+            let graphical = cx.graphical_environment();
+            kernel::blocking::run(cx, move || {
+                session::start(folder, socket, graphical, Some((command, done)))
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let started = start.await.map_err(|e| e.to_string())?;
+    let session = cx.update(|cx| cx.new(|cx| Session::new(started, cx)));
+    let shown = window.update(cx, |_, window, cx| {
+        Terminals::global(cx).update(cx, |t, cx| t.track(&session, window, cx));
+        show_tab(&session, cwd, window, cx);
+    });
+    drop(session);
+    let _ = exited.await;
+    shown.map_err(|e| e.to_string())
+}
+
+fn show_tab(session: &Entity<Session>, cwd: String, window: &mut Window, cx: &mut App) {
     dock::open_doc(
         Doc::Terminal {
             id: session.entity_id().as_u64(),
@@ -140,7 +170,6 @@ pub(crate) fn open_tab(cwd: String, window: &mut Window, cx: &mut App) -> Option
         window,
         cx,
     );
-    Some(session)
 }
 
 /// The titles of the open shells.

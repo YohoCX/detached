@@ -34,14 +34,15 @@ const REPORTS: &[&str] = &["report_finding", "report_verdict", "done"];
 /// Who asks: what it reads and which actions it may take.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Identity {
-    /// None reads the workspace.
+    /// A review's subject.
     pub subject: Option<Subject>,
     pub can: &'static [&'static str],
     /// A council participant's own corner of its run.
     pub council: Option<Scope>,
     /// The session asking, whose `inbox` and `group` it reads.
     pub session: Option<String>,
-    /// The repos it works in, kept from its open; None reads the current workspace's.
+    pub workset: Option<(String, String)>,
+    /// The repos it works in. None reads the current workspace's.
     pub repos: Option<Vec<RepoInfo>>,
 }
 
@@ -68,6 +69,7 @@ impl Identity {
             can: &[],
             council: None,
             session: None,
+            workset: None,
             repos: None,
         }
     }
@@ -80,6 +82,7 @@ impl Identity {
             can: REPORTS,
             council: None,
             session: None,
+            workset: None,
             repos: None,
         }
     }
@@ -98,7 +101,7 @@ impl Identity {
     pub fn of(kind: Kind, repo: &str) -> Identity {
         match kind {
             Kind::Chat => Identity {
-                can: &["proc", "send", "watch", "council"],
+                can: &["proc", "gate", "send", "watch", "council"],
                 ..Identity::owner()
             },
             Kind::Verifier | Kind::Untrusted => Identity::subject(repo, None),
@@ -108,7 +111,7 @@ impl Identity {
     /// A Fix's agent: a chat's, without a Council of its own.
     pub fn fix() -> Identity {
         Identity {
-            can: &["proc", "send", "watch"],
+            can: &["proc", "gate", "send", "watch"],
             ..Identity::owner()
         }
     }
@@ -276,6 +279,9 @@ fn snapshot(cx: &App, who: &Identity, held: &Held) -> Snap {
         .filter_map(|s| {
             let waiting = Waiting::get(cx).has_ask(s.entity_id());
             let s = s.read(cx);
+            if who.workset.is_some() && who.workset != s.who.workset {
+                return None;
+            }
             let title = s.items.iter().find_map(|i| match i {
                 Item::User(t) => t.lines().next().map(|l| l.chars().take(80).collect()),
                 _ => None,
@@ -299,8 +305,9 @@ fn snapshot(cx: &App, who: &Identity, held: &Held) -> Snap {
     let group = me.and_then(|id| m.group(id).map(|g| (id, g)));
     Snap {
         repos: repos.collect(),
-        current: (Workspace::get(cx).current())
-            .filter(|c| sees(c))
+        current: Workspace::get(cx)
+            .current()
+            .filter(|c| sees(c) && who.repos(cx).iter().any(|r| r.path == *c))
             .map(String::from),
         sessions: sessions.collect(),
         inbox: me.map_or(vec![], |id| m.inbox(id).to_vec()),
@@ -309,6 +316,8 @@ fn snapshot(cx: &App, who: &Identity, held: &Held) -> Snap {
         }),
         councils: councils(cx, who),
         env: Some(crate::core(cx).env()),
+        core: Some(crate::core(cx).clone()),
+        gate_logs: who.subject.is_none(),
     }
 }
 
@@ -322,6 +331,9 @@ fn councils(cx: &App, who: &Identity) -> Vec<CouncilSnap> {
     let mut all = vec![];
     for p in crate::council::live::all(cx) {
         let p = p.read(cx);
+        if who.workset.is_some() && !who.repos(cx).iter().any(|r| r.path == p.repo) {
+            continue;
+        }
         if scope.is_some_and(|s| s.run != p.run) {
             continue;
         }

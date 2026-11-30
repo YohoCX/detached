@@ -25,11 +25,9 @@ agent-test:
 	cargo test -p detached-kernel --lib session::tests::real -- --ignored
 	cargo test -p detached-kernel --lib council::tests::real -- --ignored
 
-# The owner's, never CI's: Codex's live rows through the bun build of its adapter, on his own `codex`
-# and login. Three short model turns; each checks his config.toml unchanged.
+# The owner's, never CI's: direct Codex on his own CLI and login, with a few short model turns.
 codex-live:
-	./scripts/adapter-build.sh codex-acp
-	cargo test -p detached-acp --lib codex_live -- --ignored --nocapture --test-threads=1
+	cargo test -p detached-core --lib codex::tests::live -- --ignored --nocapture --test-threads=1
 
 # The owner's, never CI's or an agent's: `detached --session` on his own `claude` and login, in a
 # temp repo and config directory kept between runs; prompt=<text> (else stdin), args=--past,

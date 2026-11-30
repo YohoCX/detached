@@ -99,11 +99,22 @@ impl QueryId {
             core,
         }
     }
+
+    pub(crate) fn registered(id: u64, cx: &App) -> Self {
+        Self {
+            id,
+            core: crate::core(cx).clone(),
+        }
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.core.ops.cancel(self.id);
+    }
 }
 
 impl Drop for QueryId {
     fn drop(&mut self) {
-        self.core.ops.cancel(self.id);
+        self.cancel();
     }
 }
 

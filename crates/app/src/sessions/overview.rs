@@ -8,18 +8,19 @@ mod status;
 use std::collections::{HashMap, HashSet};
 
 use detached_core::processes::Entry as ProcEntry;
-use detached_core::sessions::{MAIN, MemberState, Workset};
+use detached_core::sessions::{MAIN, MemberState, Overlap, Workset};
 use detached_core::types::{FileChange, RepoStatus};
 use gpui_kit::base::{ElementExt, TestSupportExt};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, FontWeight,
+    AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, FontWeight, Global,
     InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
-use kernel::resource::Interest;
-use kernel::waiting::Waiting;
-use kernel::{activity::Activity, doc::Doc, doc::Location, proc as procs, repo::Repo, workspace::Workspace};
+use kernel::{
+    activity::Activity, doc::Doc, doc::Location, proc as procs, repo::Repo, resource::Interest,
+    waiting::Waiting, workspace::Workspace, workset,
+};
 
 use crate::dock::{self, DocKind};
 use crate::files::{DiffDoc, Side, show_diff};
@@ -32,6 +33,22 @@ use changes::WorkingChanges;
 use room::PreviewPane;
 
 pub(super) struct OverviewDoc;
+
+struct OpenReview(String, String);
+
+impl Global for OpenReview {}
+
+pub(crate) fn open_review(session: &str, window: &mut Window, cx: &mut App) {
+    super::select(session, window, cx);
+    let w = Workspace::get(cx);
+    if let Some(workspace) = w.id()
+        && w.session_id() == session
+    {
+        cx.set_global(OpenReview(workspace.into(), session.into()));
+        dock::open_doc(Doc::SessionOverview, true, window, cx);
+        cx.refresh_windows();
+    }
+}
 
 impl DocKind for OverviewDoc {
     fn view(&self, _: &mut Doc, _: bool, _: &mut Window, cx: &mut App) -> AnyView {
@@ -100,6 +117,7 @@ struct NamedOverview {
     _prompt_sub: Subscription,
     changes: Entity<WorkingChanges>,
     activity: OverviewActivity,
+    overlaps: Option<Interest<Vec<Overlap>>>,
     preview: PreviewPane,
     pipelines: Option<(String, Entity<forge::Pipelines>)>,
     proc_defs: HashMap<String, Interest<Vec<ProcEntry>>>,
@@ -129,6 +147,7 @@ impl NamedOverview {
             pipelines: None,
             proc_defs: HashMap::new(),
             proc_embed: None,
+            overlaps: None,
         }
     }
 }
@@ -217,25 +236,24 @@ impl Overview {
         named
             .prompt
             .update(cx, |input, cx| input.set_value("", window, cx));
-        if let Some((repo, n, chat_entity)) = chat::session_primary(cx) {
+        if let Some((repo, n, chat_entity)) = chat::ensure_session_chat(cx) {
             chat_entity.update(cx, |c, cx| c.send(text, cx));
             chat::foreground(repo, n, cx);
-        } else if let Some(repo) = Workspace::get(cx)
-            .session_repos()
-            .first()
-            .map(|r| r.path.clone())
-        {
-            chat::ask(repo, text, cx);
-        } else {
-            Activity::global(cx).update(cx, |a, cx| {
-                a.say("Add a repository to start chatting", false, cx)
-            });
         }
     }
 
     fn session(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.named.is_none() {
             self.named = Some(NamedOverview::new(window, cx));
+        }
+        if let Some(named) = self.named.as_mut()
+            && cx.try_global::<OpenReview>().is_some_and(|request| {
+                named.workspace.as_deref() == Some(request.0.as_str()) && named.session == request.1
+            })
+        {
+            cx.remove_global::<OpenReview>();
+            named.lens = Lens::Changes;
+            named.changes.update(cx, |changes, cx| changes.open_inline(cx));
         }
         let repos = Workspace::get(cx).session_repos().to_vec();
         let has_repos = !repos.is_empty();
@@ -247,6 +265,13 @@ impl Overview {
 
         let (mut waiting, running, statuses, lens, narrow) = {
             let named = self.named.as_mut().expect("named overview");
+            if let Some(workspace) = named.workspace.as_deref().filter(|_| has_repos) {
+                named.overlaps.get_or_insert_with(|| {
+                    Interest::view(workset::overlaps(cx, workspace, &named.session), cx)
+                });
+            } else {
+                named.overlaps = None;
+            }
             let (waiting, running, statuses) = named.activity.rows(cx);
             if named.lens == Lens::Preview {
                 named.preview.sync(&repos, cx);
@@ -317,6 +342,7 @@ impl Overview {
 
         let t = theme(cx);
         let named = self.named.as_ref().expect("named overview");
+        let overlaps = named.overlaps.as_ref().and_then(|i| i.loaded(cx));
         let turns_count = turns.len();
         let chats_count = chat::session_tabs(cx).len();
         let left_meta = format!(
@@ -383,6 +409,28 @@ impl Overview {
                         .children(waiting),
                 )
             })
+            .when_some(overlaps, |d, overlaps| {
+                if let Some(error) = &overlaps.error {
+                    return d.child(
+                        div()
+                            .text_color(theme(cx).warning)
+                            .child(format!("Could not check worktree overlap · {error}")),
+                    );
+                }
+                let rows = overlaps.value.iter().flatten();
+                d.children(rows.enumerate().map(|(i, overlap)| {
+                    ui::page::labeled(
+                        ("overview.overlap", i),
+                        format!(
+                            "{} · Overlapping changes with {} · {}",
+                            w.name_of(&overlap.repo),
+                            overlap.session,
+                            overlap.paths.join(", ")
+                        ),
+                    )
+                    .text_color(theme(cx).warning)
+                }))
+            })
             .when(!running.is_empty(), |d| {
                 d.child(
                     div()
@@ -413,7 +461,7 @@ impl Overview {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(ui::input(&named.prompt, cx)),
+                    .child(ui::input(&named.prompt, cx).id("room.prompt.input")),
             )
             .child(
                 ui::primary_button("room.prompt.send", "Send", cx)
@@ -532,19 +580,17 @@ impl Overview {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .p(space::LG)
-                    .gap(space::LG)
                     .when(!has_repos, |d| {
                         d.child(
                             div()
+                                .p(space::LG)
                                 .text_size(text::BODY)
                                 .text_color(t.muted)
                                 .child("No active worktrees"),
                         )
                     })
                     .when(has_repos, |d| d.child(changes))
-                    .when(start, |d| d.child(start_actions(cx)))
+                    .when(start, |d| d.child(div().p(space::LG).child(start_actions(cx))))
                     .into_any_element()
             }
             Lens::Preview => named.preview.render(&repos, cx),
@@ -686,14 +732,7 @@ fn start_actions(cx: &App) -> impl IntoElement + use<> {
         .child(
             ui::primary_button("overview.chat", "New chat", cx)
                 .test_support()
-                .on_click(|_, w, cx| {
-                    search::choose_checkout(
-                        "Choose checkout for new chat",
-                        |repo, _, cx| crate::chat::new_chat(repo, cx),
-                        w,
-                        cx,
-                    )
-                }),
+                .on_click(|_, w, cx| crate::chat::choose_chat(w, cx)),
         )
         .child(
             ui::button("overview.openFile", "Open a file…", cx)

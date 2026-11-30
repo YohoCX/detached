@@ -81,7 +81,7 @@ impl MissionPeek {
             super::open_ask_sheet_for_session(&sid, window, cx);
         } else {
             crate::shell::close_overlay(window, cx);
-            data::accept_mission(&sid, window, cx);
+            crate::shell::show_review(Some(sid), window, cx);
         }
     }
 

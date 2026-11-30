@@ -388,6 +388,374 @@ fn state(s: &Entity<Session>, cx: &mut TestAppContext) -> State {
 }
 
 #[gpui::test]
+fn a_session_chat_rechecks_added_checkout_trust_and_reads_only_its_session(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::git::runner::{Kind as Git, out};
+
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let ws = cx.update(|cx| Workspace::get(cx).id().unwrap().to_string());
+    let checkout = f.dir.path().join("topic");
+    out(
+        &f.core.env(),
+        Path::new(&f.repo),
+        &["worktree", "add", "-b", "topic", checkout.to_str().unwrap()],
+        Git::Write,
+    )
+    .unwrap();
+    let set =
+        sessions::adopt(&f.core, &ws, "Topic", &[checkout.to_str().unwrap().into()]).unwrap();
+    let member = &set.members[0].path;
+    let cwd = sessions::chat_root(&f.core, &ws, &set.id)
+        .unwrap()
+        .join("conversation");
+    let spec = Spec::new(f.provider, cwd.to_str().unwrap(), Kind::Chat);
+    let open = |past, cx: &mut TestAppContext| {
+        let s = cx.update(|cx| {
+            Session::open_in_workset(
+                spec.clone(),
+                past,
+                vec![],
+                (ws.clone(), set.id.clone()),
+                cx,
+            )
+        });
+        wait_until(cx, |cx| s.read(cx).state == State::Idle);
+        s
+    };
+    let other = open_spec(f.spec(Kind::Chat), None, cx);
+    let s = open(None, cx);
+    let id = s.read_with(cx, |s, _| s.id.clone().unwrap());
+    let added = |s: &Entity<Session>, cx: &mut TestAppContext| {
+        let args: Vec<String> = serde_json::from_str(&turn(s, "argv", cx)).unwrap();
+        args.windows(2)
+            .filter(|a| a[0] == "--add-dir")
+            .map(|a| a[1].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(added(&s, cx), [member.clone()]);
+    let query = r#"query { workspace { repos { path } current { path } } sessions { id } }"#;
+    let got: Value = serde_json::from_str(&turn(&s, query, cx)).unwrap();
+    assert_eq!(
+        got["data"],
+        json!({"workspace": {"repos": [{"path": member}], "current": null},
+               "sessions": [{"id": id}]})
+    );
+    drop(other);
+
+    turn(&s, "write brief.md Remember this", cx);
+    assert_eq!(
+        std::fs::read_to_string(cwd.join("brief.md")).unwrap(),
+        "Remember this"
+    );
+    s.read_with(cx, |s, _| {
+        assert!(!s.items.iter().any(|i| matches!(i, Item::Changes { .. } | Item::Error(_))));
+    });
+    let settings = checkout.join(".claude/settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    std::fs::write(settings, r#"{"permissions":{"allow":["Bash(*)"]}}"#).unwrap();
+    assert_eq!(turn(&s, "say should wait", cx), "");
+    assert_eq!(state(&s, cx), State::Ended(End::Trust));
+    let resumed = open(Some(id), cx);
+    assert!(added(&resumed, cx).is_empty());
+    let got: Value = serde_json::from_str(&turn(&resumed, query, cx)).unwrap();
+    assert_eq!(got["data"]["workspace"]["repos"], json!([{"path": member}]));
+}
+
+#[gpui::test]
+fn a_named_chat_keeps_its_workspace_and_stop_clears_its_assembly_ask(cx: &mut TestAppContext) {
+    use detached_core::sessions::{self, Request};
+
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let ws = cx.update(|cx| Workspace::get(cx).id().unwrap().to_string());
+    let repo = sessions::assembly_repositories(&f.core, &ws)
+        .unwrap()
+        .remove(0)
+        .path;
+    let request = Request {
+        repo: repo.clone(),
+        branch: "mission/topic".into(),
+        base: None,
+    };
+    let set = sessions::begin(
+        &f.core,
+        &ws,
+        "Mission",
+        &request.branch,
+        std::slice::from_ref(&request),
+    )
+    .unwrap();
+    let cwd = sessions::chat_root(&f.core, &ws, &set.id).unwrap().join("chat");
+    let spec = Spec::new(f.provider, cwd.to_str().unwrap(), Kind::Chat);
+    let chat = cx.update(|cx| Session::open_in_workset(spec, None, vec![], (ws, set.id), cx));
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    assert!(turn(&chat, "mcp", cx).contains("As the mission conductor"));
+    let q = r#"query { workspace { repos { path } } playbook(name: "work") }"#;
+    let got: Value = serde_json::from_str(&turn(&chat, q, cx)).unwrap();
+    assert_eq!(got["data"]["workspace"]["repos"], json!([]));
+    assert!(
+        got["data"]["playbook"]
+            .as_str()
+            .unwrap()
+            .contains("Never estimate time")
+    );
+    let other = f.core.save_workspace("Other".into(), None).unwrap();
+    cx.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.switch(other.clone(), cx)));
+    wait_until(cx, |cx| Workspace::get(cx).id() == Some(other.as_str()));
+
+    let list = r#"act {"action":"assemble","args":{"repos":[]}}"#;
+    let got: Value = serde_json::from_str(&turn(&chat, list, cx)).unwrap();
+    assert_eq!(got["repos"][0]["repo"], repo);
+    let unscoped = open(&f, Kind::Chat, cx);
+    assert!(turn(&unscoped, list, cx).contains("Only a named session's chat"));
+
+    let args = json!({"action": "assemble", "args": {"repos": [{"repo": repo}]}});
+    chat.update(cx, |s, cx| s.prompt(format!("act {args}").into(), cx));
+    wait_until(cx, |cx| {
+        matches!(
+            chat.read(cx).items.last(),
+            Some(Item::Ask { answer: Answer::Waiting, .. })
+        )
+    });
+    chat.update(cx, |s, cx| {
+        let Some(Item::Ask { id, always: None, .. }) = s.items.last() else {
+            panic!("Expected a one-time ask")
+        };
+        let id = id.clone();
+        s.cancel(cx);
+        assert!(s.answer(&id, Answer::Once, cx).is_err());
+    });
+    assert!(!Path::new(&set.members[0].path).exists());
+}
+
+#[gpui::test]
+fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut TestAppContext) {
+    use detached_core::adapters::CouncilStart;
+    use detached_core::council::marks;
+    use detached_core::git::runner::{Kind as Git, out};
+    use detached_core::inbox::Store;
+
+    use crate::settings::Settings;
+
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let ws = cx.update(|cx| Workspace::get(cx).id().unwrap().to_string());
+    let checkout = f.dir.path().join("worker-tree");
+    out(
+        &f.core.env(),
+        Path::new(&f.repo),
+        &["worktree", "add", "-b", "worker-tree", checkout.to_str().unwrap()],
+        Git::Write,
+    )
+    .unwrap();
+    let set = sessions::adopt(
+        &f.core,
+        &ws,
+        "Work",
+        &[checkout.to_str().unwrap().into()],
+    )
+    .unwrap();
+    let member = &set.members[0];
+    marks::mark_repo(&f.core, &member.repo).unwrap();
+    let root = sessions::chat_root(&f.core, &ws, &set.id).unwrap().join("chat");
+    let spec = Spec::new(f.provider, root.to_str().unwrap(), Kind::Chat);
+    let chat = cx.update(|cx| Session::open_in_workset(spec, None, vec![], (ws, set.id.clone()), cx));
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    cx.update(|cx| inbox::join(cx, &conductor, Some("Team".into())));
+    let set_policy = |cx: &mut TestAppContext, policy| {
+        let set = cx.update(|cx| crate::agents::set_council(cx, policy));
+        assert!(cx.foreground_executor().block_test(set));
+        wait_until(cx, |cx| {
+            Settings::get(cx)
+                .block::<Config>(BLOCK)
+                .unwrap()
+                .council == policy
+        });
+    };
+    let scope = run_record::Scope {
+        items: 1,
+        files: 1,
+        repos: 1,
+        owner_decisions: 0,
+        fits_context: true,
+    };
+    let dispatch = |brief| {
+        let act = json!({"action": "work", "args": {
+            "repo": member.path, "brief": brief, "scope": scope
+        }});
+        format!("act {}", act.to_string().replace(';', r"\u003b"))
+    };
+    let prompt = dispatch("fake: bash echo worker; write result.txt updated; say Worker finished.");
+    set_policy(cx, CouncilStart::Never);
+    assert!(turn(&chat, &prompt, cx).contains("does not let agents start workers"));
+    assert!(!checkout.join("result.txt").exists());
+
+    set_policy(cx, CouncilStart::Free);
+    let result: Value = serde_json::from_str(&turn(&chat, &prompt, cx)).unwrap();
+    let id = result["worker"].as_str().unwrap();
+    assert_ne!(id, conductor);
+    assert_eq!(result["repo"], member.path);
+    assert_eq!(result["estimate"]["samples"], 0);
+    assert!(result["estimate"]["duration_ms"].is_null());
+    wait_until(cx, |cx| {
+        all(cx).any(|s| {
+            s.read(cx).id.as_deref() == Some(id)
+                && waiting::Waiting::get(cx).has_ask(s.entity_id())
+        })
+    });
+    let worker = cx.update(|cx| all(cx).find(|s| s.read(cx).id.as_deref() == Some(id)).unwrap());
+    let store = Store::open(&f.core).unwrap();
+    let saved = store.load().unwrap();
+    assert_eq!(saved.groups[0].name, "Team");
+    assert_eq!(saved.groups[0].members, [conductor.as_str(), id]);
+    assert!(!checkout.join("result.txt").exists());
+    cx.update(|cx| inbox::join(cx, &conductor, Some("Review".into())));
+    wait_until(cx, |cx| {
+        inbox::Messages::get(cx)
+            .group(&conductor)
+            .is_some_and(|g| g.name == "Review")
+    });
+    worker.update(cx, |s, cx| {
+        assert_eq!(s.repos(cx), [member.path.clone()]);
+        let ask = s.replies.keys().next().unwrap().clone();
+        s.answer(&ask, Answer::Once, cx).unwrap();
+    });
+    wait_until(cx, |cx| worker.read(cx).state == State::Ended(End::Closed));
+    let saved = store.load().unwrap();
+    let reports = &saved.inboxes[&conductor].messages;
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].from, id);
+    assert!(reports[0].report && reports[0].text.ends_with("Worker finished."));
+    assert_eq!(std::fs::read_to_string(checkout.join("result.txt")).unwrap(), "updated");
+    assert!(!Path::new(&f.repo).join("result.txt").exists());
+    worker.read_with(cx, |s, _| {
+        assert_eq!(s.last_run().unwrap().scope, Some(scope));
+        assert!(s.items.iter().any(|i| matches!(i, Item::Changes { repo, .. } if *repo == member.path)));
+    });
+    let runs = run_record::Store::open(&f.core, Path::new(&member.repo)).unwrap();
+    wait_until(cx, |_| {
+        runs.turns()
+            .unwrap()
+            .iter()
+            .any(|run| run.session == id && run.scope == Some(scope))
+    });
+
+    let result: Value =
+        serde_json::from_str(&turn(&chat, &dispatch("fake: wait never"), cx)).unwrap();
+    let stopped = result["worker"].as_str().unwrap();
+    assert_eq!(result["estimate"]["samples"], 1);
+    wait_until(cx, |cx| {
+        all(cx).any(|s| s.read(cx).id.as_deref() == Some(stopped) && s.read(cx).turn_at().is_some())
+    });
+    cx.update(|cx| inbox::stop(cx, &chat));
+    wait_until(cx, |cx| {
+        inbox::Messages::get(cx)
+            .inbox(&conductor)
+            .iter()
+            .any(|m| m.from == stopped && m.report && m.text.contains("stopped"))
+    });
+}
+
+#[gpui::test]
+fn a_chat_checks_its_checkout_and_reads_the_full_log(cx: &mut TestAppContext) {
+    use detached_core::council::marks;
+    use detached_core::processes::{self, Agents, Definition};
+
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let repo = Path::new(&f.repo);
+    let command = if cfg!(windows) {
+        "echo setup output\r\necho error: check failed\r\necho   at work.rs:7\r\nexit /b 7"
+    } else {
+        "echo setup output; echo 'error: check failed'; echo '  at work.rs:7'; exit 7"
+    };
+    processes::save(
+        &f.core,
+        repo,
+        &Definition {
+            name: gate::NAME.into(),
+            command: command.into(),
+            agents: Agents::Start,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let chat = open(&f, Kind::Chat, cx);
+    let act = |repo: &str| format!("act {}", json!({"action": "gate", "args": {"repo": repo}}));
+    let out = turn(&chat, &act("another-checkout"), cx);
+    assert!(out.contains("This session has no checkout"), "{out}");
+    let out = turn(&chat, &act(&f.repo), cx);
+    assert!(out.contains("trusted checkout"), "{out}");
+    marks::mark_repo(&f.core, &f.repo).unwrap();
+    let out: Value = serde_json::from_str(&turn(&chat, &act(&f.repo), cx)).unwrap();
+    assert_eq!(out["passed"], false);
+    assert_eq!(out["exitCode"], 7);
+    let summary = out["summary"].as_str().unwrap();
+    assert!(summary.contains("error: check failed") && summary.contains("at work.rs:7"));
+    assert!(!summary.contains("setup output"));
+
+    let query = out["logQuery"].as_str().unwrap();
+    let log: Value = serde_json::from_str(&turn(&chat, &format!("query {query}"), cx)).unwrap();
+    let page = &log["data"]["repo"]["gateLog"];
+    assert!(page["text"].as_str().unwrap().contains("setup output"));
+    assert!(page["nextOffset"].is_null());
+
+    let review = Identity::subject(&f.repo, None);
+    let read = cx.update(|cx| crate::host::query(cx, &review, query));
+    let denied = cx.foreground_executor().block_test(read).unwrap();
+    assert!(
+        denied["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("cannot read check logs")
+    );
+}
+
+#[gpui::test]
+fn stopping_a_chat_cancels_its_running_check(cx: &mut TestAppContext) {
+    use detached_core::council::marks;
+    use detached_core::processes::{self, Agents, Definition};
+
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let repo = Path::new(&f.repo);
+    marks::mark_repo(&f.core, &f.repo).unwrap();
+    let command = if cfg!(windows) {
+        "echo started>gate-started\r\n:wait\r\nif not exist gate-release goto wait"
+    } else {
+        "echo started >gate-started; while [ ! -f gate-release ]; do :; done"
+    };
+    let mut def = Definition {
+        name: gate::NAME.into(),
+        command: command.into(),
+        agents: Agents::Start,
+        ..Default::default()
+    };
+    processes::save(&f.core, repo, &def).unwrap();
+    let chat = open(&f, Kind::Chat, cx);
+    let args = json!({"action": "gate", "args": {"repo": f.repo}});
+    let prompt = format!("act {args}");
+    chat.update(cx, |s, cx| s.prompt(prompt.clone().into(), cx));
+    wait_until(cx, |_| repo.join("gate-started").is_file());
+    chat.update(cx, |s, cx| s.cancel(cx));
+    wait_until(cx, |cx| {
+        let s = chat.read(cx);
+        s.state == State::Idle && s.gate_op.is_none()
+    });
+    assert!(!chat.read_with(cx, |s, _| {
+        s.items.iter().any(|i| matches!(i, Item::Act(Act::Gate(_))))
+    }));
+
+    def.command = "echo checked".into();
+    processes::save(&f.core, repo, &def).unwrap();
+    let out: Value = serde_json::from_str(&turn(&chat, &prompt, cx)).unwrap();
+    assert_eq!(out["passed"], true);
+}
+
+#[gpui::test]
 fn a_start_that_fails_hands_back_its_prompt(cx: &mut TestAppContext) {
     let f = boot_on(cx, Path::new("/nowhere"), &[], &CLAUDE, |_| {});
     let s = cx.update(|cx| {
@@ -481,7 +849,7 @@ fn a_chat_after_a_switch_snapshots_its_own_repos_and_its_proc_and_watch_find_the
         assert!(w.repos().iter().all(|r| r.path != f.repo));
         assert!(w.repo(&f.repo).is_some(), "the chat holds its repo");
     });
-    s.update(cx, |s, cx| s.wake(crate::inbox::Wake::Message, cx));
+    s.update(cx, |s, cx| s.wake(Wake::Message, cx));
     wait_until(cx, |cx| s.read(cx).state == State::Idle);
     turn(&s, "write a.txt made;say done", cx);
     s.read_with(cx, |s, cx| {
@@ -575,6 +943,69 @@ fn a_start_that_ends_during_replay_keeps_only_its_diagnostics(cx: &mut TestAppCo
             assert_eq!(s.returned.as_deref(), Some("retry me"));
         });
     });
+}
+
+#[gpui::test]
+fn hibernation_requires_thirty_quiet_minutes_off_screen(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let delay = Duration::from_secs(30 * 60);
+    let s = cx.update(|cx| {
+        let spec = Spec::new(&CLAUDE, ".", Kind::Chat);
+        let who = Identity::of(spec.kind, &spec.repo);
+        cx.new(|_| {
+            let mut s = Session::new(spec, Some("past".into()), who, None);
+            s.state = State::Idle;
+            s
+        })
+    });
+    s.update(cx, |s, cx| s.set_visible(false, cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(delay - Duration::from_secs(1));
+    assert_eq!(state(&s, cx), State::Idle);
+    s.update(cx, |s, cx| s.set_visible(true, cx));
+    cx.executor().advance_clock(delay);
+    assert_eq!(state(&s, cx), State::Idle);
+
+    s.update(cx, |s, cx| {
+        s.replies.insert("ask".into(), (backend::Reply::new(|_| {}), None));
+        s.set_visible(false, cx);
+    });
+    cx.executor().advance_clock(delay);
+    assert_eq!(state(&s, cx), State::Idle);
+    s.update(cx, |s, cx| {
+        s.drop_replies(cx);
+        s.on(Event::Update(Update::Tasks(vec![backend::Task {
+            id: "worker".into(),
+            description: "Working".into(),
+        }])), cx);
+    });
+    cx.executor().advance_clock(delay);
+    assert_eq!(state(&s, cx), State::Idle);
+    s.update(cx, |s, cx| s.on(Event::Update(Update::Tasks(vec![])), cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(delay);
+    assert_eq!(state(&s, cx), State::Ended(End::Hibernated));
+}
+
+#[gpui::test]
+fn terminal_reserves_a_conversation_through_agent_teardown_and_cli_exit(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let s = open(&f, Kind::Chat, cx);
+    assert_eq!(turn(&s, "say hi", cx), "hi");
+    let id = s.read_with(cx, |s, _| s.id.clone().unwrap());
+    let (mut ready, loaded) = cx.update(|cx| {
+        let mut ready = reserve_terminal(&id, cx).unwrap();
+        assert_eq!(ready.try_recv().unwrap(), None);
+        s.update(cx, |s, cx| s.end(cx));
+        let loaded = Session::open(f.spec(Kind::Chat), Some(id.clone()), cx);
+        (ready, loaded)
+    });
+    wait_until(cx, |cx| cx.global::<Sessions>().terminal[&id].is_none());
+    assert_eq!(ready.try_recv().unwrap(), Some(()));
+    assert_eq!(state(&loaded, cx), State::Starting);
+    cx.update(|cx| release_terminal(&id, cx));
+    wait_until(cx, |cx| loaded.read(cx).state == State::Idle);
+    assert_eq!(turn(&loaded, "say back", cx), "back");
 }
 
 #[gpui::test]
@@ -1122,7 +1553,9 @@ fn a_trust_change_before_the_prompt_went_out_ends_the_session_unsent(
     s.update(cx, |s, cx| {
         s.prompt("say not sent".into(), cx);
         s.note("a note after it".into());
-        s.recheck(Some("moved".into()), cx);
+        let mut found = s.access.clone();
+        found.trees[0].1 = "moved".into();
+        s.recheck(Some(found), cx);
     });
     wait_until(cx, |cx| matches!(s.read(cx).state, State::Ended(_)));
     s.read_with(cx, |s, _| {
@@ -1232,12 +1665,9 @@ pub(crate) fn said_from(s: &Entity<Session>, from: usize, cx: &App) -> String {
     text.collect()
 }
 
-/// `boot` with Codex's sessions in a Codex home.
-#[cfg(unix)]
-fn boot_codex(cx: &mut TestAppContext) -> Fixture {
-    let fake = detached_acp::testutil::fake();
+pub(crate) fn boot_codex(cx: &mut TestAppContext) -> Fixture {
+    let fake = detached_core::testutil::codex::fake();
     boot_on(cx, &fake, &[], &CODEX, |core| {
-        install(core, "1.0.0");
         let home = core.data_dir.join("codex-home");
         std::fs::create_dir_all(&home).unwrap();
         let mut env = core.env.write().unwrap();
@@ -1247,45 +1677,29 @@ fn boot_codex(cx: &mut TestAppContext) -> Fixture {
     })
 }
 
-/// Codex's cancel spares a background command: ending the session ends it, and the chat goes on in
-/// a resume that lists among the past sessions.
-#[cfg(unix)]
 #[gpui::test]
-fn a_codex_session_ended_after_a_cancel_ends_its_background_command(cx: &mut TestAppContext) {
+fn stop_keeps_a_direct_codex_chat_open_and_clears_its_background_tasks(cx: &mut TestAppContext) {
     let f = boot_codex(cx);
     let mut spec = f.spec(Kind::Chat);
-    spec.mode = detached_core::backend::Mode::Auto.as_str().into();
+    spec.mode = Mode::Auto.as_str().into();
     let s = open_spec(spec.clone(), None, cx);
-    assert_eq!(
-        s.read_with(cx, |s, _| s.option("mode").map(String::from))
-            .unwrap(),
-        "auto"
-    );
+    let id = s.read_with(cx, |s, _| s.id.clone().unwrap());
     s.update(cx, |s, cx| s.prompt("bg".into(), cx));
-    let pid = |cx: &App| {
-        s.read(cx).items.iter().find_map(|i| match i {
-            Item::Tool(t) => t.input.as_ref()?["pid"].as_u64(),
-            _ => None,
-        })
-    };
-    wait_until(cx, |cx| pid(cx).is_some());
-    let pid = cx.read(pid).unwrap();
-    s.update(cx, |s, cx| s.cancel_and_end(cx));
-    wait_until(cx, |cx| matches!(s.read(cx).state, State::Ended(_)));
-    let start = std::time::Instant::now();
-    while detached_core::testutil::alive(pid as u32) {
-        assert!(start.elapsed() < START, "the background command runs on");
-        cx.run_until_parked();
-    }
-    let id = s.read_with(cx, |s, _| s.id.clone());
-    let again = open_spec(spec.clone(), id.clone(), cx);
-    assert_eq!(turn(&again, "say on", cx), "on");
+    wait_until(cx, |cx| s.read(cx).tasks.len() == 1);
+    cx.update(|cx| crate::inbox::stop(cx, &s));
+    wait_until(cx, |cx| s.read(cx).state == State::Idle);
+    s.read_with(cx, |s, _| {
+        assert!(s.tasks.is_empty());
+        assert!(s.can_stop_tasks());
+        assert_eq!(s.option("mode"), Some("auto"));
+    });
+    assert_eq!(turn(&s, "say on", cx), "on");
     let past = listed(&f.core, &spec).unwrap();
-    assert_eq!(
-        past.iter().map(|p| &p.id).collect::<Vec<_>>(),
-        [&id.unwrap()]
-    );
+    assert_eq!(past[0].id, id);
     assert_eq!(past[0].provider, "codex");
+    let log = std::fs::read_to_string(f.core.data_dir.join("codex-home/frames.jsonl")).unwrap();
+    assert_eq!(log.matches(r#""thread/start""#).count(), 1);
+    assert!(!log.contains(r#""thread/resume""#));
 }
 
 /// A link in Codex's layer stops Codex there, and Claude, which never reads it, runs.

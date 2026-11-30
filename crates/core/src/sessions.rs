@@ -34,6 +34,8 @@ pub struct Workset {
     pub archived: Option<i64>,
     #[serde(default)]
     pub draft: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    awaiting_repos: bool,
     created: i64,
 }
 
@@ -145,6 +147,19 @@ impl Workset {
         self.archived.is_none() && !self.draft
     }
 
+    pub fn listed(&self) -> bool {
+        self.visible() && !self.tab_only()
+    }
+
+    pub fn tab_only(&self) -> bool {
+        self.awaiting_repos
+    }
+
+    fn add_member(&mut self, member: Member) {
+        self.members.push(member);
+        self.awaiting_repos = false;
+    }
+
     pub fn default_branch(&self) -> Option<&str> {
         self.branch
             .as_deref()
@@ -226,6 +241,35 @@ fn root(core: &AppState) -> PathBuf {
     core.data_dir.join("workspaces")
 }
 
+pub fn chat_root(core: &AppState, workspace: &str, session: &str) -> Option<PathBuf> {
+    (segment(workspace) && segment(session) && session != MAIN).then(|| {
+        root(core)
+            .join(workspace)
+            .join("sessions")
+            .join(session)
+            .join("chats")
+    })
+}
+
+pub fn chat_owner<'a>(core: &AppState, cwd: &'a str) -> Option<(&'a str, &'a str)> {
+    let mut parts = Path::new(cwd).strip_prefix(root(core)).ok()?.iter();
+    let workspace = parts.next()?.to_str()?;
+    let "sessions" = parts.next()?.to_str()? else {
+        return None;
+    };
+    let session = parts.next()?.to_str()?;
+    let "chats" = parts.next()?.to_str()? else {
+        return None;
+    };
+    let chat = parts.next()?.to_str()?;
+    (segment(workspace)
+        && segment(session)
+        && session != MAIN
+        && segment(chat)
+        && parts.next().is_none())
+    .then_some((workspace, session))
+}
+
 fn manifest(path: &Path) -> Result<Option<Workset>> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
@@ -274,10 +318,35 @@ pub fn list(core: &AppState, workspace: &str) -> Result<Listing> {
 }
 
 pub fn list_for(core: &AppState, workspace: &str, attached: &[RepoInfo]) -> Result<Listing> {
+    list_worksets(core, workspace, attached, true)
+}
+
+fn list_worksets(
+    core: &AppState,
+    workspace: &str,
+    attached: &[RepoInfo],
+    migrate: bool,
+) -> Result<Listing> {
     if !segment(workspace) {
         return Err(Error::Other("Invalid workspace id".into()));
     }
-    let migration_lock = lock_file(core).ok().filter(|file| file.try_lock().is_ok());
+    let attached = attached
+        .iter()
+        .filter(|r| r.worktree_of.is_none())
+        .map(|r| real(Path::new(&r.path)))
+        .collect();
+    read_worksets(core, Some(workspace), attached, migrate)
+}
+
+fn read_worksets(
+    core: &AppState,
+    workspace: Option<&str>,
+    attached: HashSet<PathBuf>,
+    migrate: bool,
+) -> Result<Listing> {
+    let migration_lock = migrate
+        .then(|| lock_file(core).ok().filter(|file| file.try_lock().is_ok()))
+        .flatten();
     let mut manifests = vec![];
     let mut problems = vec![];
     let mut problem = |file, error: Error| {
@@ -304,16 +373,11 @@ pub fn list_for(core: &AppState, workspace: &str, attached: &[RepoInfo]) -> Resu
     }
     manifests.sort_by(|(x, a), (y, b)| (a.created, &a.id, x).cmp(&(b.created, &b.id, y)));
     let env = core.env();
-    let attached: HashSet<_> = attached
-        .iter()
-        .filter(|r| r.worktree_of.is_none())
-        .map(|r| real(Path::new(&r.path)))
-        .collect();
     let mut repos = HashMap::new();
     let mut claimed = HashSet::new();
     let mut sets = vec![];
     for (dir, mut set) in manifests {
-        let here = dir.file_name().is_some_and(|n| n == workspace);
+        let here = workspace.is_none_or(|id| dir.file_name().is_some_and(|n| n == id));
         let mut migrations = vec![];
         for (i, member) in set.members.iter_mut().enumerate() {
             let path = real(Path::new(&member.path));
@@ -668,6 +732,7 @@ pub fn adopt(core: &AppState, workspace: &str, label: &str, paths: &[String]) ->
         branch: None,
         archived: None,
         draft: false,
+        awaiting_repos: false,
         created: crate::council::record::now(),
     };
     let parent = root(core).join(workspace).join("sessions");
@@ -698,7 +763,10 @@ pub fn rename(core: &AppState, workspace: &str, id: &str, label: &str) -> Result
     crate::store::atomic(&path, &serde_json::to_vec_pretty(&value)?)
 }
 
+pub mod acceptance;
+mod overlap;
 mod provision;
+pub use overlap::{Overlap, overlaps};
 pub use provision::*;
 
 #[cfg(test)]

@@ -15,6 +15,8 @@ manifests through the kernel and calls core to adopt, provision, archive, and re
 - `MAIN` identifies the built-in Main checkouts view.
 - `Listing` holds the discovered sessions and any manifest problems.
 - `Workset` is the session manifest. `visible()` checks whether the session is live.
+  `tab_only()` identifies a new mission waiting for its first repository.
+  `listed()` checks whether the live session appears in session lists.
   `default_branch()` returns the shared branch name or the first member's branch.
 - `Member` describes one repository's checkout and its provisioning record. `base_ref()`
   returns its saved `ComparisonBase` or the legacy fallback.
@@ -29,11 +31,17 @@ manifests through the kernel and calls core to adopt, provision, archive, and re
 - `candidates(core, workspace)` lists linked worktrees and their adoption eligibility.
 - `adopt(core, workspace, label, paths)` creates a session from existing linked worktrees.
 - `rename(core, workspace, id, label)` updates the session name in its manifest.
+- `new_mission(core, workspace)` saves a live empty session and returns its workspace and
+  manifest. With no selected workspace it uses the active or first workspace, or creates Default.
 - `Request` carries a repository, branch, and optional base for a new member.
 - `Job` identifies a member and supplies cancellation and progress callbacks.
 - `preview(core, ws, request)` previews provisioning from local refs and the worktree recipe.
 - `begin(core, ws, label, branch, requests)` creates a draft with pending members.
 - `begin_add(core, ws, id, request)` records a pending member in an open session.
+- `preview_assembly` previews a mission's worktrees. `assemble` revalidates the approved plan
+  under the sessions lock, records pending members and provisions them.
+- `worker_checkout(core, ws, id, repo)` gets the specified usable worktree of a live session
+  if its checked-out branch satisfies the Council trust marks (`crates/core/src/sessions/provision.rs:240`).
 - `add_existing(core, ws, id, worktree)` adopts a linked worktree into an open session.
 - `discard_draft(core, ws, id)` removes a draft if it still owns no worktrees.
 - `provision(core, job, override_branch)` creates, recreates, or finishes one member's checkout.
@@ -45,14 +53,18 @@ manifests through the kernel and calls core to adopt, provision, archive, and re
 
 ## Flow
 
+A mission starts with an empty manifest (`crates/core/src/sessions/provision.rs:285`).
+Its chat uses the named session's scratch path and can assemble the first repository into the
+same manifest. Recording the first member ends the tab-only stage.
+
 1. Creation and addition resolve each member's comparison base from its override, the repository's
    accepted worktree recipe, or `refs/remotes/origin/HEAD`
    (`crates/core/src/sessions.rs:111`). The manifest saves the resulting label and commit or error.
 2. Provisioning journals worktree creation, copying, and installation in the manifest. Retries,
-   branch overrides, and recreation keep the saved comparison base
-   (`crates/core/src/sessions/provision.rs:210`).
+   branch overrides, and recreation keep the saved comparison base. Assembly retries keep it
+   when the requested base is unchanged (`crates/core/src/sessions/provision.rs:104`).
 3. The kernel refreshes the Overview comparison on worktree and repository status loads
-   (`crates/kernel/src/workset.rs:9`). Core compares the worktree's current `HEAD` to the saved
+   (`crates/kernel/src/workset.rs:66`). Core compares the worktree's current `HEAD` to the saved
    commit (`crates/core/src/api.rs:233`).
 
 ## Gotchas
@@ -68,8 +80,9 @@ manifests through the kernel and calls core to adopt, provision, archive, and re
 
 ## Tests
 
-Core tests in `crates/core/src/sessions/tests.rs` cover moved refs, overrides, provisioning retries,
-and recreation from older manifests. The kernel test in `crates/kernel/src/workset.rs` checks a
-held comparison through recipe acceptance and worktree updates. The headless UI tests in
-`crates/app/tests/session_status.rs` check the Overview counts and error label. The workspace
-`make check` gate runs all three.
+Core tests in `crates/core/src/sessions/tests.rs` cover empty mission creation, moved refs,
+overrides, assembly retries, recreation from older manifests and worker checkout eligibility.
+`crates/kernel/src/workspace.rs` checks that an empty mission stays selected across a rescan.
+`crates/kernel/src/workset.rs` checks a held comparison through recipe acceptance and worktree
+updates. The headless UI tests in `crates/app/tests/session_status.rs` check the Overview counts
+and error label.

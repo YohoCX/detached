@@ -292,6 +292,44 @@ fn a_message_reaches_the_receiver_as_a_tool_result_never_as_prompt_text(cx: &mut
 }
 
 #[gpui::test]
+fn a_message_wakes_a_hibernated_receiver_when_it_resumes(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    let (s, id) = open(
+        &f,
+        "default",
+        "fake: say ready\nfake-wake: query { inbox { text } }",
+        cx,
+    );
+    s.update(cx, |s, cx| s.set_visible(false, cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(30 * 60));
+    assert!(s.read_with(cx, |s, _| s.state == State::Ended(session::End::Hibernated)));
+
+    group(&["sender", &id], &[&id], cx);
+    let sent = cx.update(|cx| {
+        super::send(
+            cx,
+            "sender",
+            &SendAct {
+                to: id.clone(),
+                text: "Ready while away".into(),
+                reply_to: None,
+            },
+        )
+    });
+    finish(cx, sent).unwrap();
+    assert!(s.read_with(cx, |s, _| s.wake_requested()));
+    let resumed = cx.update(|cx| {
+        let resumed = Session::open(Spec::new(&CLAUDE, &f.repo, Kind::Chat), Some(id.clone()), cx);
+        resumed.update(cx, |resumed, cx| resumed.resume_wake(&s, cx));
+        resumed
+    });
+    wait_until(cx, |cx| woken(&resumed, cx) == 1);
+    settled(&[&resumed], cx);
+    assert!(said_since_woken(&resumed, cx).contains("Ready while away"));
+}
+
+#[gpui::test]
 fn wake_sends_the_fixed_line_only_with_wake_on_and_to_a_busy_one_after_its_turn(
     cx: &mut TestAppContext,
 ) {
@@ -693,16 +731,21 @@ fn a_woken_turn_that_reports_another_mode_than_asking_is_stopped(cx: &mut TestAp
     });
 }
 
-/// A Codex session is woken in Codex's asking mode, switched through its config option, and its
-/// own mode is back after the turn.
 #[gpui::test]
 fn a_codex_receiver_is_woken_read_only_and_its_mode_is_back_after_the_turn(
     cx: &mut TestAppContext,
 ) {
     use detached_core::adapters::{BLOCK, CODEX, Config};
     let f = boot(cx);
-    let fake = detached_acp::testutil::fake();
-    detached_acp::testutil::install_as(&f.core, CODEX.adapter().unwrap(), &fake, "2.6.0");
+    let fake = detached_core::testutil::codex::fake();
+    let home = f.core.data_dir.join("codex-home");
+    std::fs::create_dir_all(&home).unwrap();
+    {
+        let mut env = f.core.env.write().unwrap();
+        env.vars.retain(|(name, _)| name != "CODEX_HOME");
+        env.vars
+            .push(("CODEX_HOME".into(), home.display().to_string()));
+    }
     let config = Config {
         cli: [
             (CLAUDE.id.into(), claude::fake().display().to_string()),
@@ -720,14 +763,14 @@ fn a_codex_receiver_is_woken_read_only_and_its_mode_is_back_after_the_turn(
     wait_for(cx, Duration::from_secs(60), |cx| {
         b.read(cx).state == State::Idle
     });
-    turn(&b, "acp: say ready\nacp-wake: model", cx);
+    turn(&b, "say ready", cx);
     let y = b.read_with(cx, |s, _| s.id.clone().unwrap());
     group(&[&x, &y], &[&y], cx);
     let report = cx.update(|cx| report(cx, &x, &y, "the result".into()));
     finish(cx, report).unwrap();
     wait_until(cx, |cx| woken(&b, cx) == 1);
     settled(&[&a, &b], cx);
-    assert_eq!(said_since_woken(&b, cx), "gpt-5.5 read-only");
+    assert_eq!(said_since_woken(&b, cx), "gpt-5.5-mini medium readOnly");
     let mode = |cx: &App| b.read(cx).option("mode").map(String::from);
     wait_until(cx, |cx| mode(cx).as_deref() == Some("auto"));
     b.read_with(cx, |s, _| {
@@ -738,19 +781,50 @@ fn a_codex_receiver_is_woken_read_only_and_its_mode_is_back_after_the_turn(
         assert_eq!(notes.count(), 0, "{:?}", s.items);
     });
 
+    std::fs::write(home.join("refuse-setting"), "").unwrap();
+    turn(&a, &send(&y, "again"), cx);
+    wait_until(cx, |cx| {
+        b.read(cx).items.iter().any(|i| {
+            matches!(i, Item::Error(e) if e.contains("could not switch to asking"))
+        })
+    });
+    assert_eq!(cx.read(|cx| woken(&b, cx)), 1);
+    assert_eq!(cx.read(mode).as_deref(), Some("auto"));
+}
+
+#[gpui::test]
+fn a_missing_wake_ack_closes_the_session_and_returns_its_queued_prompt(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::adapters::{BLOCK, CODEX, Config};
+    let f = boot(cx);
+    let fake = detached_acp::testutil::fake();
+    detached_acp::testutil::install_as(&f.core, CODEX.adapter().unwrap(), &fake, "2.6.0");
+    let mut config: Config = f.core.get_settings().block(BLOCK).unwrap_or_default();
+    config.cli.insert(CODEX.id.into(), fake.display().to_string());
+    config.codex = true;
+    config.codex_acp = true;
+    f.core.set_block(BLOCK, config).unwrap();
+    let mut spec = Spec::new(&CODEX, &f.repo, Kind::Chat);
+    spec.mode = detached_core::backend::Mode::Auto.as_str().into();
+    let b = cx.update(|cx| Session::open(spec, None, cx));
+    wait_for(cx, Duration::from_secs(60), |cx| b.read(cx).state == State::Idle);
+    let y = b.read_with(cx, |s, _| s.id.clone().unwrap());
+    group(&["sender", &y], &[&y], cx);
     let hold = Path::new(&f.repo).join("hold-config");
     std::fs::write(&hold, "").unwrap();
-    turn(&a, &send(&y, "again"), cx);
+    let report = cx.update(|cx| report(cx, "sender", &y, "the result".into()));
+    finish(cx, report).unwrap();
     wait_until(cx, |_| !hold.exists());
     b.update(cx, |s, cx| s.prompt("my next prompt".into(), cx));
-    assert_eq!(cx.read(|cx| woken(&b, cx)), 1);
+    assert_eq!(cx.read(|cx| woken(&b, cx)), 0);
     cx.executor().advance_clock(Duration::from_secs(11));
     wait_until(cx, |cx| {
         matches!(b.read(cx).state, State::Ended(crate::session::End::Failed(_)))
     });
-    assert_eq!(cx.read(|cx| woken(&b, cx)), 1);
+    assert_eq!(cx.read(|cx| woken(&b, cx)), 0);
     assert!(b.read_with(cx, |s, _| s.returned.as_deref() == Some("my next prompt")));
-    assert!(inbox_of(&y, cx).iter().any(|m| m.text == "again"));
+    assert!(inbox_of(&y, cx).iter().any(|m| m.text == "the result"));
 }
 
 #[gpui::test]

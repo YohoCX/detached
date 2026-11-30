@@ -1,6 +1,7 @@
 ---
 covers:
   - crates/core/src/host.rs
+  - crates/core/src/host/http.rs
 ---
 # core::host
 
@@ -9,15 +10,16 @@ The host's tools as an MCP server: `detached_read` and `detached_act`. It turns 
 message into its response and hands each tool call, parsed, to a callback; transport, scope and
 the answers themselves belong to the caller. The kernel builds one per session
 (`crates/kernel/src/session.rs:264`). `core::claude` serves it to the CLI as an SDK MCP server
-(`crates/core/src/claude.rs:315`); `crates/acp`'s `mcp` serves it to ACP agents (Codex) over
-Streamable HTTP on 127.0.0.1, a path with a secret per session (`crates/acp/src/mcp.rs`).
+(`crates/core/src/claude.rs:315`). Direct Codex and ACP use `host::http` to serve it over
+Streamable HTTP on 127.0.0.1 with a secret path per session.
 
 ## Public API
 - `READ`, `ACT` — the tool names, `"detached_read"` and `"detached_act"`.
 - `Call` — a parsed tool call: `Read(query)` or `Act(Act)`.
 - `Act` — `ReportFinding(Finding)`, `ReportVerdict(Verdict)`, `ReportGroup(Group)`,
   `ReportOutcome(Outcome)`, `ReportSynthesis(Synthesis)`, `ReportIdea(Idea)`, `ReportRank(Rank)`,
-  `Done(Done)`, `Proc(ProcAct)`, `Send(SendAct)`, `Watch(WatchAct)`;
+  `Done(Done)`, `Proc(ProcAct)`, `Gate(GateAct)`, `Send(SendAct)`, `Watch(WatchAct)`,
+  `Council(CouncilAct)`, `Assemble(AssembleAct)`, `Work(WorkAct)`;
   serde-tagged as `{"action": "<snake_case>", "args": {...}}` (`crates/core/src/host.rs:23`).
 - `Act::name()` — the action's snake_case name, such as `"report_rank"`; what `Identity::may`
   checks, with `Outcome::check`, `Synthesis::check` and `Rank::check` refusing blank arguments.
@@ -33,12 +35,25 @@ Streamable HTTP on 127.0.0.1, a path with a secret per session (`crates/acp/src/
 - `Done` — `nothing_found`, optional note.
 - `ProcAct` — `op` (`Op`: `start`, `stop`, `restart`), the repo's path and the process's name; the
   kernel runs it only where the definition's `agents` is `start` (`crates/core/src/host.rs:223`).
+- `GateAct` — `repo` takes the checkout's path. The kernel returns the exit result, diagnostic
+  summary and log references.
 - `SendAct` — `to` (a session's id), `text`, optional `reply_to` (a message's id); the kernel
   delivers it only within the sender's group (`kernel::inbox::send`).
 - `WatchAct` — the repo's path and `process` (a running one's name) or `pipeline` (an id; the
   branch's newest when neither is given); one message comes back through the inbox.
+- `AssembleAct` — `repos` entries carry the main checkout's `repo` path and optional `branch`
+  and `base` overrides. The shared `branch` defaults to the named session's branch once set.
+  An optional `scope` appears in the confirmation. With `repos: []`, the tool lists the owning
+  workspace's repository names and paths.
+- `WorkAct` — `repo` takes the absolute path of a session worktree and `brief` holds the
+  worker's instructions. An optional `scope` carries `items`, `files`, `repos`,
+  `owner_decisions` and `fits_context`. Dispatch returns the conversation ID in `worker`
+  and the historical `estimate` when scope is supplied. See [worker dispatch](../../kernel/src/session/work.md).
 - `server(answer) -> backend::Tools` — the server; `answer(Call)` returns the result or an error
-  string the agent sees (`crates/core/src/host.rs:255`).
+  string the agent sees (`crates/core/src/host.rs:300`).
+- `server_with_mission(mission, answer)` — advertises `work` and adds conductor and playbook
+  instructions to the `detached_read` tool description when `mission` is true.
+- `http::Route::new(tools, breach)` opens a private loopback path. Dropping the route revokes it.
 
 ## Flow
 1. `initialize` echoes the client's `protocolVersion`, declares `tools`, names `detached-host`.
@@ -54,21 +69,27 @@ Streamable HTTP on 127.0.0.1, a path with a secret per session (`crates/acp/src/
 ## Gotchas
 - Tool errors are never JSON-RPC errors: they come back as a normal result with `isError: true`,
   so the agent reads them.
-- `answer` is called on the backend's thread (an HTTP connection's, on ACP) and blocks it; the
+- `answer` is called on the backend's thread (the HTTP connection's for direct Codex and ACP) and blocks it; the
   kernel's callback ships the call to the main thread and waits on a channel.
 - The tool descriptions and `inputSchema` in `tools()` are written by hand: keep them in line with
   `Act`'s serde shape and the kernel's SDL (`crates/kernel/src/host/schema.graphql`).
-- The `args` schema is an `anyOf` of the seven shapes; serde, not the schema, ties `args` to
-  `action`, so a mismatch fails at deserialize with serde's message.
+- The `args` schema is an `anyOf`. Serde ties `args` to `action` during deserialization.
 - Notifications are answered with a result object anyway; the transport decides whether to send it.
-- The server checks no permissions: `Identity::may` in the kernel refuses an act the session may
-  not take.
+- The kernel dispatch checks permissions. `assemble` takes its workspace and session ids from
+  the chat's host tools.
 
 ## Tests
 - `crates/core/src/host.rs` unit test
   `answers_the_handshake_lists_two_tools_and_dispatches_their_calls`: initialize, a notification,
   `tools/list` names, read success and refusal, an act's text, a malformed `done`, an unknown
   method's `-32601`, and that `report_finding` parses.
+- `assemble_lists_its_schema_and_passes_the_requested_branch_overrides` checks tool discovery
+  and the typed round trip for shared branch, worktree branch and base.
+- `a_mission_s_read_tool_advertises_the_playbooks` checks that discovery advertises playbooks to
+  a conductor.
+- `the_gate_action_takes_only_the_checkout_path` checks discovery and rejects command overrides.
+- `work_is_advertised_to_conductors_and_requires_a_checkout_and_brief` covers discovery, dispatch
+  shape, typed scope and malformed arguments (`crates/core/src/host.rs`).
 - Run: `cargo test -p detached-core host::`. How `Tools` reach the CLI is tested with a stub, not
   this server: `the_host_tools_answer_on_the_session_s_own_pipes_with_nothing_in_argv`
   (`crates/core/src/claude/tests.rs:168`); over HTTP by `crates/acp`'s

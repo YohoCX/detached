@@ -28,6 +28,8 @@ pub mod size {
     pub const PEEK_H: Pixels = px(570.);
     pub const POPOVER: Pixels = px(416.);
     pub const TOAST: Pixels = px(382.);
+    pub const HUD_W: Pixels = px(392.);
+    pub const HUD_H: Pixels = px(460.);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

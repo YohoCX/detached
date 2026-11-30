@@ -35,7 +35,7 @@ fn the_palette_opens_chats_without_an_agent_provider(cx: &mut TestAppContext) {
             .unwrap();
     });
     assert!(cx.update(|_, cx| chat::providers(cx).is_empty()));
-    cx.press("secondary-n");
+    new_session_form(cx);
     assert!(cx.find("sessions.provisional").unwrap().visible());
     assert!(cx.find("tab.chats").is_none());
     cx.press("secondary-shift-a");
@@ -146,9 +146,11 @@ fn explorer_lists_and_opens_only_the_current_sessions_chats(cx: &mut TestAppCont
     assert!(cx.find(row).is_none());
     assert!(cx.find("tree.rows").is_none());
     cx.click("tree.chats.new");
-    let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
-    let doc = Doc::Chat { repo, n: 0 };
-    assert_eq!(cx.workspace(|w, _| w.shown().cloned()), Some(doc.clone()));
+    let doc = cx.workspace(|w, _| w.shown().cloned()).unwrap();
+    let Doc::Chat { repo, n: 0 } = &doc else {
+        panic!("Expected a session chat");
+    };
+    assert_eq!(sessions::chat_owner(&cx.sb.state, repo).unwrap().1, session);
     assert_eq!(cx.find(row).unwrap().label(), Some("New chat"));
     cx.input("wait finish-explorer; hi");
     cx.press("enter");
@@ -157,11 +159,11 @@ fn explorer_lists_and_opens_only_the_current_sessions_chats(cx: &mut TestAppCont
         cx.find(row).unwrap().label(),
         Some("wait finish-explorer; hi")
     );
-    assert_eq!(cx.find(row).unwrap().description(), Some("Working · solo"));
+    assert_eq!(cx.find(row).unwrap().description(), Some("Working · Topic"));
     std::fs::write(cx.sb.path("claude/finish-explorer"), "").unwrap();
     wait_until(cx, |cx| {
         cx.find(row)
-            .is_some_and(|row| row.description() == Some("Done · solo"))
+            .is_some_and(|row| row.description() == Some("Done · Topic"))
     });
     cx.click(row);
     assert_eq!(cx.workspace(|w, _| w.shown().cloned()), Some(doc.clone()));
@@ -496,7 +498,7 @@ fn session_rows_show_open_chats_and_their_highest_priority_state(cx: &mut TestAp
 
     cx.click(row(1));
     assert_eq!(cx.find(row(1)).unwrap().selected(), Some(true));
-    cx.press("secondary-n");
+    new_session_form(cx);
     assert!(cx.find("sessions.provisional").unwrap().visible());
     assert_eq!(cx.find(row(1)).unwrap().selected(), Some(false));
     cx.click(row(0));
@@ -529,7 +531,7 @@ fn chats_dismiss_the_finished_new_session_page(cx: &mut TestAppContext) {
     cx.update(|_, cx| chat::new_chat(repo, cx));
     cx.press("secondary-2");
     for name in ["From Chats action", "From sidebar"] {
-        cx.press("secondary-n");
+        new_session_form(cx);
         cx.input(name);
         cx.click(("sessions.repository", 0usize));
         wait_until(cx, |cx| {

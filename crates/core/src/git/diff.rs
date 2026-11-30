@@ -70,8 +70,7 @@ pub fn working_line_counts(env: &Env, repo: &Path) -> Result<WorkingLineCounts> 
     Ok(counts)
 }
 
-/// `base`, or the remote's default branch, with its merge base against HEAD.
-pub fn compare_base(env: &Env, repo: &Path, base: Option<&str>) -> Result<CompareBase> {
+pub(crate) fn default_base(env: &Env, repo: &Path) -> Result<String> {
     let exists = |r: &str| {
         let o = run(
             env,
@@ -82,30 +81,31 @@ pub fn compare_base(env: &Env, repo: &Path, base: Option<&str>) -> Result<Compar
         );
         o.is_ok_and(|o| o.code == 0)
     };
+    let head = ["symbolic-ref", "-q", "refs/remotes/origin/HEAD"];
+    let origin = run(env, repo, &head, Kind::Read, Opts::default())?;
+    Some(origin.text().trim().to_string())
+        .filter(|b| !b.is_empty())
+        .or_else(|| {
+            [
+                "refs/remotes/origin/dev",
+                "refs/remotes/origin/main",
+                "refs/remotes/origin/master",
+                "refs/heads/dev",
+                "refs/heads/main",
+                "refs/heads/master",
+            ]
+            .into_iter()
+            .find(|b| exists(b))
+            .map(String::from)
+        })
+        .ok_or_else(|| Error::Other("no default branch found; type one to compare with".into()))
+}
+
+/// `base`, or the remote's default branch, with its merge base against HEAD.
+pub fn compare_base(env: &Env, repo: &Path, base: Option<&str>) -> Result<CompareBase> {
     let reference = match base {
         Some(b) => arg(b)?.to_string(),
-        None => {
-            let head = ["symbolic-ref", "-q", "refs/remotes/origin/HEAD"];
-            let origin = run(env, repo, &head, Kind::Read, Opts::default())?;
-            Some(origin.text().trim().to_string())
-                .filter(|b| !b.is_empty())
-                .or_else(|| {
-                    [
-                        "refs/remotes/origin/dev",
-                        "refs/remotes/origin/main",
-                        "refs/remotes/origin/master",
-                        "refs/heads/dev",
-                        "refs/heads/main",
-                        "refs/heads/master",
-                    ]
-                    .into_iter()
-                    .find(|b| exists(b))
-                    .map(String::from)
-                })
-                .ok_or_else(|| {
-                    Error::Other("no default branch found; type one to compare with".into())
-                })?
-        }
+        None => default_base(env, repo)?,
     };
     let merge_base = out(env, repo, &["merge-base", &reference, "HEAD"], Kind::Read)?
         .trim()

@@ -220,7 +220,13 @@ fn places(cx: &App) -> Vec<String> {
 /// The `+`'s menu: a new chat in the current repo or a folder above it.
 fn new_chat_menu(cx: &App) -> DrawnMenu {
     let places = places(cx);
-    let menu = DrawnMenu::default().section("New chat in");
+    let mut menu = DrawnMenu::default().section("New chat in");
+    if Workspace::get(cx).session_id() != MAIN {
+        menu = menu.item("This session", |_, cx| super::new_session_chat(cx));
+        if places.is_empty() {
+            return menu;
+        }
+    }
     if places.is_empty() {
         return menu.item_if(false, "No repository selected", |_, _| {});
     }
@@ -301,7 +307,14 @@ impl ChatList {
     /// Holds the past conversations of the checkouts in scope.
     fn watch(&mut self, cx: &mut Context<Self>) {
         let w = Workspace::get(cx);
+        let (workspace, session) = (w.id().map(String::from), w.session_id().to_string());
+        let room = workspace
+            .as_deref()
+            .filter(|_| !w.session_tab_only())
+            .and_then(|ws| detached_core::sessions::chat_root(kernel::core(cx), ws, &session))
+            .map(|p| p.to_string_lossy().into_owned());
         let mut places: Vec<_> = w.session_repos().iter().map(|r| r.path.clone()).collect();
+        places.extend(room.clone());
         if w.session_id() == MAIN {
             for f in folders(cx) {
                 if !places.contains(&f) {
@@ -316,7 +329,12 @@ impl ChatList {
             for &x in &providers {
                 let key = (p.clone(), x.id);
                 if !self.past.iter().any(|(k, _)| *k == key) {
-                    let past = kernel::session::past_of(x, &p, cx);
+                    let past = match &workspace {
+                        Some(ws) if room.as_ref() == Some(&p) => {
+                            kernel::session::past_in_workset(x, ws, &session, cx)
+                        }
+                        _ => kernel::session::past_of(x, &p, cx),
+                    };
                     self.past.push((key, Interest::view(past, cx)));
                 }
             }
@@ -338,7 +356,11 @@ impl ChatList {
     /// Changes `cwd`'s list at once, before its reload says the same.
     fn edit(&self, cwd: &str, p: &Provider, f: impl FnOnce(&mut Vec<Past>), cx: &mut App) {
         let key = (cwd.to_string(), p.id);
-        if let Some((_, p)) = self.past.iter().find(|(k, _)| *k == key) {
+        let room = detached_core::sessions::chat_owner(kernel::core(cx), cwd)
+            .and_then(|(ws, id)| detached_core::sessions::chat_root(kernel::core(cx), ws, id));
+        if let Some((_, p)) = self.past.iter().find(|(k, _)| {
+            *k == key || k.1 == p.id && room.as_deref() == Some(Path::new(&k.0))
+        }) {
             p.resource().update(cx, |r, cx| r.edit(f, cx));
         }
     }
@@ -491,8 +513,9 @@ impl ChatList {
         let mut seen: HashMap<String, Past> = HashMap::new();
         let mut groups: BTreeMap<String, Group> = BTreeMap::new();
         for ((place, provider), past) in &self.past {
-            let name = label(place, cx);
             for p in past.read(cx).value.iter().flatten().filter(|p| p.owned) {
+                let place = p.cwd.as_ref().unwrap_or(place);
+                let name = label(place, cx);
                 if ids.iter().any(|(x, id)| x == provider && *id == p.id) {
                     seen.insert(p.id.clone(), p.clone());
                 } else if p.archived() == archived

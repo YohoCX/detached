@@ -590,6 +590,8 @@ Done when the owner's `align-2-0` chat and `biome.json` no longer share a strip.
 
 ### Step W5. Chats in workspaces
 
+Superseded in 0.8.0 by the [session chat](docs/crates/kernel/src/host.md#session-chats) (M3).
+
 Needs W0, W2 and W3. Work: §4.1–§4.3, both kinds of chat, `agent.chatWorkspace`; §7 for chats,
 with `data/archive.json`.
 

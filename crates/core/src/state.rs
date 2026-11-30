@@ -15,7 +15,7 @@ pub struct AppState {
     pub cache_dir: PathBuf,
     pub(crate) settings: Mutex<Settings>,
     pub(crate) revision: AtomicU64,
-    pub(crate) pending_chat_owners: Mutex<BTreeMap<String, String>>,
+    pub(crate) pending_chat_owners: Mutex<BTreeMap<String, crate::chat_index::Entry>>,
     pub env: RwLock<Env>,
     pub ops: Ops,
     pub locks: RepoLocks,

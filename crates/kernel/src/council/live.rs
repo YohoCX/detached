@@ -654,7 +654,7 @@ impl Council {
                         }
                         e
                     }
-                    session::End::Closed => "Its session closed.".into(),
+                    session::End::Closed | session::End::Hibernated => "Its session closed.".into(),
                 };
                 self.fail(name, cause, cx);
             }
@@ -842,8 +842,13 @@ impl Council {
                 },
                 cx,
             ),
-            // A participant may not: `Identity::may` refuses it first.
-            Act::Proc(_) | Act::Send(_) | Act::Watch(_) | Act::Council(_) => {}
+            Act::Proc(_)
+            | Act::Gate(_)
+            | Act::Send(_)
+            | Act::Watch(_)
+            | Act::Council(_)
+            | Act::Assemble(_)
+            | Act::Work(_) => {}
         }
     }
 
