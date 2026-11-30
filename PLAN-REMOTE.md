@@ -1,336 +1,282 @@
 # Detached — remote development plan
 
-Detached stays on at home on a Linux machine, one process without a window; the owner drives it from a Mac at the
-office, later from a phone. The agents, the repos and the logins never leave the home machine; every other device
-is a client to it.
+**Status (2026-11-30): full desktop access ships in 0.8.0. Implementation pending. Loopback can start now. Spikes A and B gate the real network path.**
 
-**Status (2026-11-30): full access and equal clients decided, relay choice and `detached-server` decided; the
-rulings below predate them and get rewritten once the R1 scope is settled; nothing implemented; spikes A and B
-pending.**
-
-Decisions: [2026-11-23-remote](docs/decisions/2026-11-23-remote.md) (equal owner, whole chats first, access changes
-at home only), [2026-11-27-remote-transport](docs/decisions/2026-11-27-remote-transport.md) (one process, iroh,
-pairing), [2026-11-27-release-0.8.0](docs/decisions/2026-11-27-release-0.8.0.md) (R1 ships in 0.8.0),
-[2026-11-27-missions](docs/decisions/2026-11-27-missions.md) (the session chat). Superseding in part: [2026-11-30-remote-full-access](docs/decisions/2026-11-30-remote-full-access.md)
-(everything remote, the host's terminal over the link, every client equal, one layer),
-[2026-11-30-remote-relay](docs/decisions/2026-11-30-remote-relay.md) (no central service, relay of the user's
-choosing, `detached-server`). Release plan:
-[PLAN-0.8.0.md](PLAN-0.8.0.md), phase 5.
+Decisions: [scope](docs/decisions/2026-11-30-remote-scope.md), [relay](docs/decisions/2026-11-30-remote-relay.md),
+[full access](docs/decisions/2026-11-30-remote-full-access.md), [transport](docs/decisions/2026-11-27-remote-transport.md),
+[whole chats](docs/decisions/2026-11-23-remote.md), [design questions](docs/decisions/2026-11-30-remote-ui.md).
+Design: `remote.html`, use cases 1–11 (https://claude.ai/artifact/ShM5MHRDP7nzhPdhXNXk64). Release: [phase 5](PLAN-0.8.0.md#phase-5-remote-080remote).
 
 ## Rulings
 
-- **The cut: everything long-lived runs on the host, everything else stays local.** Two other cuts were rejected:
-  - core behind remote calls: 111 `blocking::run/stream` closures and 14 `run_op`, and the turn would run on the
-    laptop;
-  - a copy of the whole kernel: 310 `kernel::` uses from app, 131 of `Workspace`, 45 process globals.
-- **The yardstick is a remote desktop, or `ssh + tmux + claude`.** R1 has to beat them for "saw a question, answered
-  it, carried on".
-- **Host (Linux, one Detached process per data dir, windowless under `systemd --user`):**
-  - the data and config dirs;
-  - `Chats` and their `Session` chains, with turns, `Reply`, Always rules, snapshots and trust checks;
-  - Council, Fix, the plan loop, processes, the watcher;
-  - git, forge and its tokens, the env store, agent logins, the keyring;
-  - `Activity`;
-  - its iroh endpoint and the paired-devices file.
-- **Client (the Mac: a full Detached with its own core):**
-  - the window, theme, layout, `ui_state`, its own update, system notifications, opening links;
-  - `crates/remote`: the iroh endpoint, dial and reconnect;
-  - `kernel::remote`: link state, the host's chat summaries;
-  - mirrors of the open chats;
-  - the device's endpoint secret key in the keyring;
-  - the composer draft.
-- **Each piece of state has one owner.** Whatever changes a turn or the disk belongs to the host process. A client
-  holds only read-only copies with one way to refresh them (PLAN-FOUNDATION.md "one owner").
+- **One host.** One Linux Detached process per data dir, headless under `systemd --user`. Its kernel owns the repos,
+  chats, sessions, Activity, Waiting, Council, loop, processes, watcher and PTYs. F2's owner socket claims before boot,
+  handles `Ask::Show` and returns the same process to headless when the window closes. The home window is an equal
+  client on the local path. Each desktop can also run its own local workspaces.
+- **One call layer.** Add `kernel::calls` with named serde `Call` variants and typed task results. A captured
+  `Scope` selects the local dispatcher or a host link behind a byte transport. Both use the same kernel actions.
+  The dispatcher runs core on `blocking` workers and live actions on the owning GPUI context. Existing closures stay
+  below that boundary or do client-only work. Put composite jobs in one named handler when they share a lock or sequence.
+- **Calls and streams.** Send the scope, request ID, ordered chunks and one result/refusal. Batch chunks on the
+  client with `blocking::FRAME`. Give the host its own `AppState::ops` IDs. Map query handles to requests so
+  `QueryId` drop can send cancel before the host op ID arrives. Cancel a visible write by its host op ID through
+  `Activity`. Bound subscriber buffers, coalesce state, and resync a lagging subscriber. Keep command results and
+  ordered log, search and PTY data out of the coalescer.
+- **Mirrors.** Send a subscription snapshot followed by ordered updates keyed by host, workspace and stable object
+  IDs. Use a host boot ID and subscription sequence to reject stale frames and resnapshot on gaps. Apply upserts
+  and removals in batches on the client GPUI context. Preserve view accessors and subscriptions through the
+  existing entities and events. Inert mirrors hold no process handles, timers, replies or watchers. Reuse F3
+  ask IDs, F4 full cards and F10's Waiting index.
+- **Workspace selection.** Keep the observed `Workspace` facade stable. Switch its source at the existing
+  switcher, keep each client's current session, repo and document in `ui_state`, and key tabs, resources and drafts
+  by machine and workspace. Jobs capture the target from the tab, entity or action when started. Host handlers
+  and background work use backing registries by explicit workspace/session ID. The home window keeps its own
+  selection through remote switches and calls in flight.
+- **Full access.** Host workspace calls cover chat and missions, git and worktrees, files, Council, the loop,
+  processes, forge and Settings. Host paths resolve on the host. The client opens browser links and owns presentation,
+  its local settings and update, and native notifications. Hide Reveal in Finder and Open folder on host paths.
+- **Terminal.** The host kernel owns a PTY per tab. Send input, resize and output over the same link. The client
+  draws with `libghostty-vt`. A link drop keeps the PTY alive; reattach restores the screen and scrollback before
+  accepting input. Mac tabs keep local PTYs. Host restart ends its PTYs.
+- **Link.** iroh inside Detached prefers direct UDP. Choose n0 public relays (default), the user's `detached-server`
+  (WSS on TCP 443) or none (LAN/public IP). Invitations carry host endpoint ID and relay/direct dialing info.
+  The project runs no central service. `detached-server` packages `iroh-relay` and pairs with the host for allowlist
+  updates. The host's device file is authoritative. Send new dial info to connected devices before changing relay.
+  An offline device that loses its route can use a fresh invitation.
+- **Pairing and recovery.** Any paired client or the host TTY can invite, approve, revoke and change access.
+  Confirm both endpoint fingerprints on an expiring, one-use invite bound to the requesting endpoint ID.
+  Broadcast pair/revoke and close revoked links immediately. Show the revoked state and clear cached host views
+  and PTY mirrors. Confirm self-revoke, remote off, host update and restart before the cut.
+  The host TTY uses the owner socket for `detached-cli devices`, `pair`, `revoke` and
+  `remote on`, even with zero paired clients. Keep recovery separate from the socket's tab-scoped `q` and `env`.
+- **Reconnect.** Check protocol/build versions, then take a fresh snapshot on every connect. On mismatch show
+  both versions and refuse workspace calls. Keep cached reads and drafts while disconnected.
+  Cancel abandoned queries and keep accepted writes and turns running. Pause new writes, answers and PTY input.
+  Never queue or retry writes or keystrokes. If an ack is lost, show the outcome as unknown
+  and reconcile from host state. A prompt stays in the composer until the feed confirms it. First valid ask answer wins.
+- **Host resilience.** A dead link becomes “Host down” after a deadline, with last seen and last known live work.
+  Linger starts the host at boot. Use `Restart=on-failure` and a service restart for guarded restart/update.
+  Reopen persisted chats and recover loop steps from their records. Old asks expire with their process. An exited agent restarts in its
+  saved session when its backend can resume; show interruption and Restart when it cannot.
+- **Keyring.** Keep credentials and agent logins at home. Until B, use linger and a host endpoint key and env store
+  key available before graphical login. Verify forge tokens too. Surface a locked Secret Service when a credential
+  is unavailable. Store client endpoint keys in the device keyring.
+- **Security.** Pairing grants the host user's full authority, including credentials and env through Settings or the
+  terminal. Protect endpoint private keys and store keys locally. Keep invitations, feed, logs and PTY bytes out of
+  diagnostics. The relay sees ciphertext plus routing metadata; its allowlist protects bandwidth. Check the authenticated
+  endpoint and current authorization on the host. Keep transport identity separate from agent `host::Identity`
+  and its tool trust checks. Same-UID code with a host shell already has the user's access.
 
-### One process at home
+## Surface
 
-- **No server binary, no second kernel.** gpui-kit 0.9.0 links X11 and Wayland into every binary of `crates/app`;
-  `App::request_windowing(Headless | Windowed(GraphicalEnvironment))` (gpui-pre 0.3.11 `app.rs:1347-1366`) lets the
-  same process run without a display.
-- **The unit:** `systemd --user` with `Restart=on-failure` and `loginctl enable-linger`, so it starts at boot without
-  a login. It starts headless.
-- **Ownership first.** The owner socket is taken atomically before `AppState::boot` (`main.rs:43`), whose migrations
-  write; today `owner::start` comes later (`main.rs:82`).
-- **The hand-off.** A launch of `detached` that finds a live owner sends a new `Ask::Show` with its
-  `GraphicalEnvironment` (display, runtime dir, activation token) and exits; only `Ask::Open` with paths exists today
-  (`main.rs:35-41`, `owner.rs:18-25`). The running process calls `request_windowing(Windowed(env))`, then opens the
-  window. While a window is open a second `Show` only activates it, since the switch fails with a window open.
-- **Closing the last window** goes back to `Headless` instead of quitting (`QuitMode::Explicit`; today
-  `on_window_closed` quits, `main.rs:72`). An explicit quit asks if chats are live.
-- **PTYs inherit the process's environment**, which under systemd names no display: a tab or agent started after the
-  hand-off gets `graphical_environment().apply_to`; one started headless keeps none.
+Production `crates/{app,kernel}/src`, excluding test files and `cfg(test)` items. Columns count direct
+`blocking::run` / `stream` / `Activity::run_op` call sites, `Resource::new` loaders, and qualified
+`detached_core::api` function references (including function values). Helpers can hide several calls behind one
+site. The last column also names calls outside `api.rs`.
 
-### The line
+| Where | Run / stream / op | Loaders | API refs | Core work |
+| --- | ---: | ---: | ---: | --- |
+| app `repos/`, `history/` | 11 / 1 / 3 | 0 | 40 | Workspace/account changes, checkout, branch, fetch/pull/prune, log/detail |
+| app `files/`, `search/` | 17 / 1 / 0 | 3 | 15 | `git_files`, diff, text/image/loose reads, save and drafts, find/quick open |
+| app `forge/` | 14 / 0 / 1 | 0 | 24 | MR, threads, fetch/compare, pipeline actions and job logs |
+| app `chat/`, `sessions/` | 19 / 0 / 0 | 0 | 3 | `sessions` provisioning/archive, trust, presets, attachments, resume command |
+| app `processes.rs`, `plugins/`, `settings/` | 11 / 0 / 2 | 0 | 3 | `processes`, `plugins`, `secrets`, sharing, worktrees, skills, CLI install |
+| app `owner.rs`, `terminal/`, `shell/`, `notices.rs`, `keymap.rs`, `ui/` | 13 / 0 / 0 | 0 | 9 | Socket, env, PTY, Quick Look, event logs, OS open/reveal, theme/keymap |
+| kernel `workspace`, `repo`, `invalidate`, `autofetch`, `workset` | 7 / 0 / 3 | 5 | 10 | Repo list/status/branches, watcher, compare, assembly and acceptance |
+| kernel `forge` | 0 / 0 / 0 | 3 | 5 | MR and pipeline resources |
+| kernel `session`, `inbox`, `waiting` | 27 / 0 / 0 | 3 | 6 | Backend lifecycle, gate/snapshot/restore, chat index/history, messages, loop store |
+| kernel `council` | 21 / 0 / 4 | 1 | 0 | Runs, worktree pin/merge/teardown, Fix, marks and records |
+| kernel `proc`, `plugins`, `host` | 5 / 0 / 0 | 3 | 0 | Process definitions/start/stop, plugin rows, owner/agent query |
+| kernel `settings`, `agents`, `secrets`, `sharing`, `skills`, `update` | 8 / 2 / 0 | 3 | 1 | Settings revision, adapters, env, remotes, skills, update |
+| kernel `docs`, `nav`, `activity`, `resource`, `crash` | 3 / 1 / 0 | 1 | 0 | Docs, path availability, op and loader wrappers, crash report |
+| **Total** | **156 / 5 / 13** | **22** | **116** | App 85 / 2 / 6, kernel 71 / 3 / 7 |
 
-- **Transport: iroh, in `crates/remote`**, tokio inside and a blocking API, as `crates/acp`. The frames know only a
-  byte stream, so the tests run over a pipe and the transport stays behind that seam.
-  - The relay is `iroh-relay` on the owner's VPS, TCP 443, with a domain and a certificate. Host and clients use it
-    alone, not n0's presets. It carries ciphertext; QUIC rides inside its WebSocket, and a direct path is used when it
-    gets through. UDP 7842 (QAD) is optional.
-  - A proxy that blocks WebSocket upgrades breaks it. The fallback, ssh to the VPS on 443 with a reverse tunnel, is
-    written down, not built.
-  - The owner socket stays local and keeps its refusal outside a tab (`owner::REFUSED`).
-- **ssh is for the terminal on the host only** (`ssh -t <home> tmux new -A -s <session>`), never for chats.
-- **Hello.** It carries one `proto` number and both builds' versions.
-  - On a `proto` mismatch the client sends no command and shows both versions.
-  - An unknown command is refused with "host 0.x can't do this, update it at home".
-  - There is no capability list.
-- **Frames.** JSON lines, three kinds:
-  - **command** with a request number, answered `ok` or `refused`;
-  - **state:** chat summaries, and for an open chat its session chain, `review` and `topic`. It is sent whole first,
-    then the tail from the first difference, merged per frame;
-  - **read:** an `api.rs` call and its answer.
-- **Back-pressure.** A slow client gets fewer intermediate frames. The host keeps no queue, and its main thread never
-  waits on a write to the link.
-- **Never crosses:** env values, forge tokens, agent logins, the store key, endpoint secret keys. Feed and log
-  contents stay out of the link's diagnostics.
-- **Versions.** The feed types are append-only, a test reads the last release's JSON snapshot, and an unknown `Item`
-  variant reads as a note. `.deb` updates only through the package manager, so a client newer than its host is
-  normal.
+- **Read surface.** `GlobalWorkspace` holds `Workspace` and its `Repo` entities. Views read `Doc`,
+  `GlobalActivity` (`Activity`), settings `Snapshot`, `Resources` via `Resource<T>`/`Interest`, `Sessions`
+  (`Session`), Waiting's `Index`, `GlobalAgents`, `GlobalMessages`, `Procs`, `Councils`, `Fixes`, acceptance
+  `Runs` and `GlobalUpdate`. Loop state comes through sessions and records. `Chat`/`Chats` and
+  `terminal::Session`/`Terminals` are still in app. Views also reach `Core` through `kernel::core`, plus local
+  `Nav` and `UiState` and the watcher/invalidation entry points. Keep local and host backing registries apart.
+- **Selection today.** `app/src/repos/workspaces.rs::switch` calls `Workspace::switch`, which sets `to` and
+  calls `invalidate::relist`. The listing applies via `kernel/src/workspace.rs` and emits `Event::Switched`;
+  `workspace.current` is restored at boot. `shell.rs` subscribes to the stable entity. Keep that path for
+  both sources. `Workspace::switch_session` and `nav.rs` keep the client selection in the captured scope.
+- **Hard parts.** Closures in `repos::{core_then,run_core}`, `Resource::new` and forge job polling hide context;
+  replace them at their callers. Audit synchronous `kernel::core`, path probes, file pickers and callbacks as well.
+  Equal path strings on both machines must stay distinct. `Waiting::Kind::Ask` holds an entity and `Session`
+  has backend replies; send IDs and plain view data, then resolve them in each kernel. The pinned VT wrapper has
+  no checkpoint API exposed. Relay admission for a new key and privileged Debian updates need proofs with fakes.
 
-### Who the client is
+## Work
 
-- **A paired device is an equal owner, and its iroh endpoint id is its key.** iroh authenticates the id in its
-  handshake, so there is no separate key pair or challenge. The client keeps its secret key in its keyring and dials
-  the host by the host's endpoint id, which authenticates the host as well.
-- **Pairing happens at home only.** Settings › Remote or `detached-cli pair` on the host's TTY makes a one-time
-  invitation (host id, relay URL, a secret); it binds to the endpoint id that first uses it. The device's id and
-  name are then confirmed in the home window or on that TTY, and the host writes the devices file.
-  - Every paired device gets a notice naming the new one, so a pairing nobody made shows at once.
-- **Devices and the remote switch live in their own file** in the config dir, read on every connect, as `trust.rs`
-  does. They are not in `settings.json`, whose second writer would bring a revoked device back.
-- **Revocation** from the window or the host's TTY closes that device's live links at once.
-- **Commands are a closed list in app next to `Chats`.** They call what the window's buttons call. This is not
-  `kernel::host`'s `Identity` and not a terminal tab.
-  - Missing from the list, so impossible from a device: pairing, the remote switch, env values out, editing
-    credentials, updating or quitting the host.
-- **The home window and every device are equal:** the first answer to an ask wins.
-- **The limit, named:** an agent with Bash under the same uid can add its own id to the devices file. This is
-  PLAN-AGENT-HOST.md's same-uid limit; the notice to every device makes it visible, it does not prevent it.
+Paths below are crate-relative unless rooted at the repo. Use temp data dirs, `Sandbox`, `fake_claude`,
+`fake_codex`/`fake_acp` where applicable, and `forge-fake`. Kernel tests use GPUI's test context and clock.
+App tests use the headless harness. Use loopback first and local fakes for any automated network test.
 
-### Reconnect
+- **RM1 Call seam.** Kernel `calls.rs`, `blocking.rs`, `lib.rs`. Add the dispatcher, byte framing over a
+  loopback pipe, a status call and a streamed log. Done when two headless kernels in one test process return the
+  host's data with distinct temp repos, ordered batches, early cancel and a final result. Needs phase 1.
+- **RM2 Workspace scope.** Kernel `workspace.rs`, `repo.rs`, `settings.rs`, `nav.rs`. Add machine/workspace
+  scope, stable facade and scoped status/settings projections. Done when equal paths/IDs stay separate, switches
+  keep subscriptions and late jobs retain their target. Needs RM1.
+- **RM3 Mirrors and reconnect.** Kernel `remote.rs`, `activity.rs`, `calls.rs`. Add snapshot/update apply,
+  link states, deadlines and host op cancellation. Done when loopback covers stale/gapped frames, a slow reader,
+  sleep/drop, lost ack, retained write, and fresh reconnect with no duplicate action. Needs RM2.
+- **RM4 Resources and watcher.** Kernel `resource.rs`, `invalidate.rs`, `autofetch.rs`. Add a named loader
+  that returns a scoped task and keeps `Interest` and refresh policy. Host watches cover the union of repo/file
+  interests, emit invalidations and preserve F6 status order. Done when a host edit reloads interested mirrors
+  and closing one client preserves the other's watch. Needs RM3.
+- **RM5 Repos and branches.** App `repos/{mod,api,sidebar,branches}.rs` and named calls. Route workspace/folder
+  changes, host folder browsing, branch actions and checkout. Done when two sandboxes show only the host changed
+  and checkout notices still arrive. Needs RM4.
+- **RM6 Git operations.** App `repos/sync.rs`, `settings/worktrees.rs`; kernel `activity.rs`. Name fetch,
+  pull/confirm, prune and worktree changes. Done when progress and cancel target the host op, confirmation is
+  checked there, and locks, stash behavior and invalidation match local. Needs RM5.
+- **RM7 History and search.** App `history/{api,log}.rs`, `search/{find,palette}.rs`. Route detail, history,
+  find and quick open through named queries. Done when streaming, cancel, result links and branch creation work
+  against host fixtures with a matching client path. Needs RM4.
+- **RM8 File views.** App `files/{open,tree,file,loose,diff,changes,markdown}.rs`. Route trees, text/images,
+  diffs and Markdown link reads. Done when parity covers loose and repo files, symlinks/path validation,
+  watched reloads and host-path navigation. Needs RM4.
+- **RM9 File saves.** App `files/{code,settings}.rs`, `dock/doc.rs`. Route saves and file settings. Key
+  client drafts by scope and keep them through a drop. Done when fake-host tests cover save conflicts, ack loss,
+  retry by the user, and reopening the draft. Needs RM8.
+- **RM10 Worksets.** Kernel `workset.rs`, `workset/assembly.rs`; app `sessions/{provision,sheet,archive}.rs`.
+  Name preview/provision/assembly/archive calls and keep sessions on the host. Done when a remote client can
+  create, switch, edit and archive a workset while the other stays in its session. Needs RM5, RM6.
+- **RM11 Forge reads.** Kernel `forge.rs`; app `forge/{mr_page,pipelines,job_log}.rs`. Scope list/detail
+  resources and poll jobs/log chunks by host cursor. Done when the forge fake gives the same MR, threads,
+  pipeline and log in both workspaces. Needs RM4.
+- **RM12 Forge actions.** App `forge/{mr_page,chip,pipelines}.rs`, `shell/popups/event_popover.rs`. Name MR
+  creation, reviews, fetch, job and pipeline actions. Done when forge-fake records the host requests and
+  client notices, event log and browser links work. Needs RM6, RM11.
+- **RM13 Accounts and settings.** App `repos/pages.rs`, `settings/{mod,api}.rs`; kernel `settings.rs`.
+  Route host settings revisions and account/Git options. Keep theme/keymap and OS actions client-scoped.
+  Done when saving from either window updates the host snapshot and host fake credential store only. Needs RM4.
+- **RM14 Env and sharing.** App `settings/{env,sharing}.rs`; kernel `secrets.rs`, `sharing.rs`. Name
+  env/profile/override and share edits. Done when fake stores cover read/save, host worktree resolution and locked
+  credentials, and sensitive values stay out of logs. Needs RM13.
+- **RM15 Processes.** Kernel `proc.rs`; app `processes.rs`. Mirror definitions, running state, readiness and
+  log tail; route definition edits and start/stop/restart. Done when a scripted process survives a drop and the
+  mirror agrees after reconnect. Needs RM4.
+- **RM16 Chat ownership.** Kernel `chat.rs`, `session.rs`; app `chat/{mod,session}.rs`. Move live Chat
+  ownership out of app and keep a thin app wrapper for composer and window actions. Give chats and the session
+  chain stable IDs and use passive Session mirrors. Done when a headless host with `fake_claude` and a mirror
+  show equal feeds across two sessions, including F4's full card. Needs RM3, RM10.
+- **RM17 Chat commands.** Kernel `chat.rs`, `session.rs`, `waiting.rs`; app `chat/{view,list}.rs`. Route
+  missions, history, prompt with attachments, Stop, ask/Always, trust, model/mode, Restart and restore. Apply F10
+  entries by ID. Done when two clients race one F3 answer, reconnect mid-turn, and reject a stale ask or restore.
+  Needs RM7, RM9, RM16.
+- **RM18 Council runs.** Kernel `council/{launch,live}.rs`, `council.rs`. Name start/stop and run actions;
+  mirror live state, ordered record events and history. Done when a fake run keeps ticking without clients and
+  the mirror applies the same run and record after reconnect. Needs RM3, RM10.
+- **RM19 Fix and review.** Kernel `council/fixes.rs`, `workset/acceptance.rs`; app `shell/review.rs`.
+  Route preview, Fix, Merge, Discard and acceptance commit/push. Done when fake repos cover concurrent actions, stale preview
+  refusal and matching Waiting and Activity updates. Needs RM6, RM12, RM18.
+- **RM20 Loop and messages.** Kernel `session/{plan_loop,work}.rs`, `inbox.rs`. Route controls through the host
+  session and mirror step state, reports and groups. Done when a fake worker completes during a drop and the
+  record recovers once after a host restart. Needs RM17, RM18.
+- **RM21 Host PTYs.** Kernel `pty.rs`; app `terminal/{mod,session}.rs`. Give terminal and plugin PTYs host
+  IDs and a lifetime independent of tabs on clients. Reuse core's PTY spawn and F2's socket registration.
+  Done when a scripted shell takes input/resize and keeps running after the subscriber closes. Needs RM3.
+- **RM22 PTY reattach.** App `terminal/{ghostty,session,view}.rs`; kernel `pty.rs`. Prove a restorable VT
+  checkpoint or complete resize-aware replay, then stream from the next offset. Keep VT replies on the host
+  and suppress replay side effects. Done when a headless comparison covers cursor, modes, alternate screen,
+  resize and scrollback before and after a drop, with a bounded retention strategy. Needs RM21.
+- **RM23 Agents and extensions.** Kernel `agents.rs`, `skills.rs`, `plugins.rs`; app `settings/{agents,skills}.rs`
+  and `plugins/{settings,tab}.rs`. Route host settings, install progress, plugin rows and actions. Use RM21's
+  PTY for plugin TUI. Done when fixtures prove install, rows, action and TUI target the host. Needs RM13, RM21.
+- **RM24 Device authority.** Kernel `remote/devices.rs`, `remote.rs`. Add durable atomic device state,
+  expiring invite/knock/approve, endpoint checks and broadcasts. Done when loopback refuses unknown, expired,
+  reused and revoked keys and disconnects on off/revoke even if a relay is stale. Needs RM3.
+- **RM25 TTY recovery.** App `owner.rs`, `bin/detached-cli.rs`; core `owner.rs`. Add explicit
+  owner-UID recovery variants to `Ask` and route them to RM24. Done when a local TTY fixture recovers with zero
+  clients, and F2 handoff and tab checks still pass. Needs RM24.
+- **RM26 Host service.** App `main.rs`, `owner.rs`, `packaging/detached.service`. Add a headless `systemd --user`
+  unit with restart, linger setup and display handoff. Done when fake windowing and unit checks cover single
+  ownership, close-to-headless, restart and locked-keyring status. Needs RM25.
+- **RM27 Host updates.** Kernel `update.rs`, core `update.rs`, app `settings/updates.rs`. Route confirmed
+  update/restart through the host. For Debian, use an admin-enabled package-manager action that verifies the
+  signed Detached .deb and takes no caller path or command. Done when a fake installer covers version checks,
+  cancel, failed install and restart after success. Needs RM24, RM26.
+- **RM28 Relay service.** New `crates/server/src/{main,allowlist}.rs` (`detached-server`). Wrap pinned
+  `iroh-relay` with one-command TLS/Let's Encrypt setup, host enrollment by the one-time code it prints at
+  install (the four-word fingerprint shown to compare; never first knock wins) and an authenticated,
+  revisioned allowlist. Own-relay invites reserve a one-use, short-lived admission for the joining key through a rate-limited
+  HTTPS endpoint, then still require host approval. Done when local fakes cover closed default, invite, interrupted
+  sync, retry, expiry and revoke of an active relay user. Needs RM24.
+- **RM29 iroh transport.** New `crates/remote/src/{lib,link}.rs`. App `main.rs` wires it to the byte transport.
+  Keep the runtime here. Dial by endpoint ID, prefer direct UDP, honor public/own/none, report path and latency,
+  sync the own relay's allowlist on changes and after a drop. Done with two local endpoints and local relay
+  fixtures covering direct, relay-only, direct-only, bootstrap, relay change and rejoin. A/B qualify the real
+  route. Needs RM24, RM28.
+- **RM30 Packages.** `crates/server/{Dockerfile,packaging/}`, `scripts/package.sh`, `.github/workflows/release.yml`.
+  Build a versioned Docker image and relay .deb. Install the host unit and update action in the host .deb.
+  Keep relay artifacts separate from the desktop update feed. Done when package checks and local TLS smoke cover both relay
+  installs and the release job publishes matching versions. Needs RM27, RM28.
+- **RM31 Switcher and states (1, 5, 8, 10).** App `repos/workspaces.rs`, `shell.rs`, `actions.rs`,
+  `keymap.rs`. Group Local/Remote hosts, add Connect and a quiet host chip linking to Remote settings. Show
+  connecting/reconnecting strip, cached-read view, down with last seen/work, and revoked with fingerprint,
+  Switch/Remove/Pair again. Use Stillness tokens, color for state and in-window overlays. Done when
+  headless UI covers every state, banner-free direct and relay, and a chip only in host workspaces. Needs RM3, RM24.
+- **RM32 Pairing sheets (2, 3).** App `remote/pair.rs`, `ui/overlay.rs`. Paste/decode invite, name device,
+  compare four-word fingerprints with expiry, then open the synced host. Invite with copyable code and a real
+  quad-rendered QR; replace the invite sheet with Approve/Deny and full-equal-access copy on knock. Done when
+  headless UI covers both sides, expiry, deny, approval and Escape with one sheet. Needs RM24, RM31.
+- **RM33 Remote settings and setup (4, 8, 10, 11).** App `settings/remote.rs`, `remote/setup.rs`.
+  Scope settings to the host. Show identity/key, path/latency, this-device marker, device fingerprints,
+  last seen and TTY recovery. Add guarded revoke/off/update/restart and guided enable, relay choice,
+  own-server pairing and invitation. Done
+  when loopback UI covers first setup, all relay choices, confirmations and return from a restart. Needs RM25–RM29, RM32.
+- **RM34 Notifications (7).** App `waiting.rs`, `shell/popups/waiting_hud.rs`, `chat/mod.rs`. Mix local
+  and subscribed hosts' F10 entries with machine pills/filter. When Detached is inactive, deep-link OS alerts
+  by `(host_id, chat_id)`. Broadcast pair/revoke with a Revoke action on the pair toast. Done when harness tests click through from another
+  workspace and reconnect emits no backlog of old alerts. Needs RM17, RM24, RM31.
+- **RM35 Terminal tabs (6, 10).** App `terminal/{mod,view}.rs`, `dock/tabs.rs`, `actions.rs`, `keymap.rs`.
+  Mark host PTY number vs local tab, offer both targets in `+`, show link/latency and pause input in the
+  reconnect overlay. Done when the harness opens both scopes, switches to an existing tab and resumes the
+  host tab without input replay. Needs RM22, RM31.
+- **RM36 Docs and parity.** `README.md`, `docs/KEYMAP.md` if chords change, app `tests/remote.rs`.
+  Document Linux setup, relay choice/install, full access, update and TTY recovery. Check workspace parity
+  against the home window, including popup reads, plugin and Settings actions, and no client disk access by host
+  path. Done when the two-kernel/headless suite covers the desktop journey and the owner verifies Linux ↔ Mac
+  on the qualified route. Needs RM5–RM23, RM29–RM35 and A/B for the owner check.
 
-- **Every connect is a fresh start:** the `proto` check, then a whole snapshot. Nothing is replayed, and there is no
-  pile of stale notifications.
-- **A dropped link or a night's sleep:** the host drops the subscriber, the turn runs on or the ask waits.
-  `crates/remote` redials; `kernel::remote` shows "reconnecting", then "host down" after a deadline.
-- **Acks.** Every command gets an `ok` or `refused` with its request number.
-  - The client never retries a write on its own.
-  - A dropped link cancels the client's reads, but not an accepted write or a turn.
-  - After a host crash in the middle of a write the outcome is unknown, and the client rereads git.
-  - Where today's methods are silent (`prompt` outside `Idle`, `answer` without a `Reply`, `plan_back`,
-    `confirm_back`), the host's handler checks the precondition and refuses.
-  - The prompt text stays in the composer until the feed shows it.
-  - Ids from before a host restart are refused. Nothing keeps a table of accepted intents or epochs: the random ask
-    and chat ids do that job, and from R4 the host's `Activity` journals git writes.
+## Network
 
-### Host resilience
+- The owner's relay is a VPS in Germany; home has no public IP (likely CGNAT).
+- Direct comes from UDP hole punching or IPv6 on both sides. iroh's port mapping (UPnP/NAT-PMP/PCP) stays on, but
+  behind CGNAT it reaches only the home router.
+- Relayed through Germany a keystroke costs about 150–250 ms round trip. If A shows the office path is mostly relayed,
+  a second `detached-server` on a VPS in Tashkent (about 5–15 ms): a setting, no code.
+- A relay at home (direct over TCP 443) needs a public IP; possible later, not planned.
 
-- **systemd restarts the process**; systemd-coredump keeps C crashes. While it is away clients show "host down".
-- **After a restart** turns and asks are lost and old ids refused; chats resume from their sessions.
-- **An agent that exits mid-turn is restarted** and its session resumed, in R1.
-- **A worker's result is on disk before its conductor is woken.** Inbox and groups live in memory today
-  (docs/crates/kernel/src/inbox.md), with a wake cap of 5, and ACP sessions are not woken; the missions' message
-  group on disk closes this.
+## Owner spikes
 
-### The keyring at home
-
-- The Linux store is Secret Service over zbus (`accounts/store.rs:79-111`). After a reboot it stays locked until a
-  graphical login, and auto-login does not unlock a password-protected one: forge tokens and the env store's key
-  fail, while Claude's and Codex's logins are files and work.
-- **Default, until spike B says otherwise:** linger, and a store key and host endpoint key that do not need an
-  unlocked Secret Service. Otherwise clients show "host keyring locked"; unlocking from a device would send a
-  secret over the line, so it is not built.
-
-### The open chat on a client
-
-- **The kernel cannot simply be filled from the line.** `Chat` lives in crates/app (`chat/session.rs:37`,
-  `chat/mod.rs:36`), asks are answered by feed index (`kernel/src/session.rs:203`, `:934`), and the view checks trust,
-  runs file search (`chat/view.rs:605`) and calls `stop_task` itself. Turns, replies, trust and writes stay on the
-  host; the feed data is mirrored; commands go by stable ids.
-- **A mirror is the same `Entity<Chat>` with a link, over inert `Session`s**, so the feed's drawing in
-  `chat/view.rs` stays as it is. It has three conditions:
-  1. A separate constructor builds the mirror, not `open_as`: no repo holds, host tools or backend, and no entry in
-     `Sessions.all`. Every `Session` mutator does nothing on a mirror because of a flag, not because `open` is
-     empty.
-  2. A linked `Chat` does not resend `unsent`, run `check_trust` or `alert`.
-  3. The host's chat list with states, and its notifications, live in one client kernel entity, `kernel::remote`.
-     Mirrors exist only for open tabs.
-- **About ten places in the view need a branch**, among them `past_of`, `quick_open`, `Agents`, `Messages` and
-  `inbox`, `nav::open`, `Doc::Diff` and `Workspace`. `ensure` and `check_trust` from the constructor go too, and
-  `stop_task` goes through `Chat`.
-- **A host path on a client is a name, not a path.** `Notice.open`, `reveal` and `open_folder` are hidden for the
-  host.
-  - An agent's browser login is done at home or in the ssh+tmux tab.
-  - Forge links open in the client's browser, and the MR card comes through the host.
-- **Ids come from the host.**
-  - Opaque chat and session ids go over the line; the missions' session chat changes what stands behind them
-    without a protocol change.
-  - `Chat` gets its own random id at creation.
-  - The host's handler creates a chat without a tab and calls `ensure` and `check_trust` itself, so the home window
-    never switches because of a client. A new mission from a client is a new, empty host session with its chat.
-- **Several hosts are not built.** The owner has one. A repo or chat address carries the host's endpoint id, so a
-  second host needs no protocol change. A workspace belongs to one machine, and a mixed workspace is not allowed.
-
-### Host git, from R2
-
-- **Routing is inside `api.rs`.** It goes by the string in the `repo` slot, `host + path`, which is never a local
-  path, so none of `api::`'s 116 call sites change.
-- **What the host checks.** `repo` must be on its own list: workspace repos, their worktrees, the chat's folder.
-  `path` must be `Component::Normal` only.
-  - It runs the owner's `api::*`, and `detached_read`'s schema does not grow.
-  - Today `git/diff.rs` does `repo.join(path)`, so `../../.claude/.credentials.json` would hand out a login.
-- **Each routed call has a deadline**, and is refused at once on a dead link. Otherwise the client's local statuses
-  queue behind the link.
-- **Never routed:** `restore` (its plan comes from the caller), `open_folder`, and writes.
-- **Restore goes only through the chat's commands.**
-  - The confirm names `Changes` by its host id and carries the `undo` of the plan the client saw. The host refuses
-    if the plan is no longer the same.
-  - Restore takes the repo lock (TECHDEBT "restore and snapshot run without the repo lock").
-- **From R4, git writes are host commands through `Activity`,** not an `api.rs` route. Otherwise the repo locks,
-  invalidation and the journal stay on the client.
-
-### Council and the plan loop, from R3
-
-- The same `record::Event`s go over the line, in `emit` order with their times, and the client replays them with
-  the same `state.apply`.
-- On connect the run's in-memory state comes first.
-- The record file is read only for runs the host no longer holds in memory, since memory runs ahead of the file and
-  holds the write error.
-
-## Step 0: the one-process host
-
-1. **The Linux host, proven in use** (spike B). Whatever fails is fixed before spike A's second leg and everything
-   else. TECHDEBT "Native Linux packages never started on a desktop".
-2. **One instance per data dir**, ownership taken before `AppState::boot`.
-3. **The hand-off:** `Ask::Show` with the launcher's `GraphicalEnvironment`, `request_windowing`, `apply_to` for
-   PTYs started after it.
-4. **Closing the last window** goes headless; an explicit quit asks if chats are live.
-5. **The systemd unit** with `Restart=` and linger, shipped in the `.deb`.
-
-Sleep inhibition is not a gate: keeping the machine awake is a system setting.
-
-## Pre-work, useful without remote
-
-1. **An id on `Item::Ask`.** The kernel makes it random when it creates the ask, and it keys `replies` and is
-   `answer`'s argument.
-   - Today the key is the feed index (`replies: HashMap<usize, …>`), and after `Chat::end` a stale `(k, i)` lands
-     on someone else's ask.
-   - `Tool.id` won't do: `fake_acp` sends `t-ask` for every ask, so a second ask would evict the first `Reply`.
-   - `answer_questions` refuses empty `questions`, and `answer` with `Once`/`Always` refuses non-empty ones.
-   - Test: two asks in one `fake_acp` session, where answering the second leaves the first alone; an answer with a
-     past session's id is refused.
-2. **The ask card shows the whole input**, a security fix once an ask is answered from another device. Today the
-   title is the first line up to 200 characters (`claude.rs:1411-1417`), while Always builds its rule from the whole
-   Bash command. It should show Bash in full, other tools folded after a few lines, and the title as a line above.
-3. **Refuse a mode outside `provider.modes` before the backend.** `claude.rs` checks `Setting::Model` against the
-   models but sends `Setting::Mode` through `wire_mode(..).unwrap_or(&m)`.
-4. **Before R2:** the repo lock around `snapshot::apply` and `plan`, and an id on `Item::Changes`.
-
-## Spikes
-
-- **A, the transport, from the office.**
-  1. `dumbpipe listen` at home, `dumbpipe connect <ticket>` from the office, over n0's relays (dumbpipe has no
-     custom-relay option).
-  2. A small iroh client against `iroh-relay` on the VPS.
-
-  Each records direct vs relayed, round trip, and a long idle link. It passes when:
-  - the relayed path gets through on 443 from the office network;
-  - a round trip fits in 150 ms on the path it gets;
-  - an idle link lives an hour without being throttled or cut;
-  - after the Mac sleeps, the host sees the link's end within a minute, and reconnecting with a snapshot takes up to
-    5 s.
-
-  If it fails, the fallback is ssh to the VPS on 443 with a reverse tunnel, and the owner decides it.
-- **B, the Linux host, on an installed `.deb` at home.** It gates everything else. It passes when:
-  - the package starts, the window opens on the owner's display server, a Claude turn with an ask gets an answer,
-    and a terminal tab and `detached-cli q` work;
-  - after a night windowless under `systemd --user`, the machine answers and the turn has ended or the ask waits;
-  - after a reboot without a graphical login, the store key and forge token read (or the default changes);
-  - launching `detached` hands the window to the running process, closing it goes headless, and a tab opened after
-    the hand-off reaches the display.
-- **C, the linked `Chat`, in one process, before the plan's R1 tasks.** A scripted `fake_claude` conversation covers
-  every `Item` variant and a chain of two sessions. It passes when the view gives the same element tree over the
-  host's `Chat` and over a mirror filled from in-memory JSON, with view changes only in the named places. If it
-  fails, the view reads a trait over the feed data, and R1 costs about twice as much.
-- **D, size and tolerance, on the owner's longest real session as JSON.** It passes when:
-  - the full snapshot is at most 2 MB and takes at most a second on his link;
-  - the per-frame feed diff is invisible on the host's main thread;
-  - an unknown `Item` variant reads as a note.
-
-  If it fails, the snapshot is sent as a tail and history is fetched on demand.
-
-## Releases
-
-- **R1, whole chats, in 0.8.0.**
-  - At home: Settings › Remote (the switch, an invitation, the device list, revocation), `detached-cli pair` on the
-    TTY, the windowless process under systemd, restarting an exited agent.
-  - On the Mac:
-    - the host's chats, waiting ones first;
-    - the feed;
-    - answering an ask;
-    - prompt, Stop, model, effort and mode;
-    - a new chat in a host session;
-    - the trust banner with the fingerprint;
-    - "reconnecting" and "host down";
-    - a notification carrying the host's and the chat's ids.
-  - Hidden on a host chat: `@` suggestions, past conversations, the agent-messages menu, file links, the diff from
-    Changes, Restore.
-  - Tests:
-    - kernel: a session on `fake_claude`, a mirror, a drop in the middle of a turn, equal feeds;
-    - `crates/remote`: two endpoints and a local relay in one process;
-    - `tests/remote.rs` with two apps in the harness over a pipe: a connect from an unknown id, a revoked id and a
-      second use of an invitation are refused; `q` and `env` are out of reach; two clients answering one ask leave
-      one answer; a lost ack leaves one answer and one end of turn.
-
-    The owner checks the real relay with a Makefile target of his own.
-- **The phone, after R1.** An equal owner. Which client kind is an open question below.
-- **R2, the host's git for a chat.**
-  - Six routed reads: `repo_status`, `list_changes`, `file_patch`, `read_file`, `read_image` and `quick_open`.
-  - With them come the diff from Changes, file links, `@` and Restore. A host test covers `..` and absolute paths.
-  - A "terminal on the host" tab: a local tab running `ssh -t <home> tmux new -A -s <session>`.
-- **R3, Council, the plan loop and processes.**
-  - First, to read: a run's stages and results, and the processes' state, readiness and log tail.
-  - Then the actions: start, Fix, Merge, Discard, process start and stop.
-- **R4, the host's workspace.**
-  - The rest of `api.rs`'s reads, with streams and cancel.
-  - Watcher nudges over the union of the subscribers' interests.
-  - Git writes as host commands through `Activity`.
-  - Forge.
-
-R1 and the session chat (missions) are not worked on in parallel: both touch `crates/app/src/chat`, so the second
-rebases on the first.
+- **A, office link.** Run `dumbpipe` via n0, then an iroh client with the owner's VPS relay. Record direct/relay,
+  RTT, long-feed throughput, an hour idle, sleep and reconnect; whether UDP leaves the office, IPv6 on both
+  sides, CGNAT at home, and the share of time direct. Target 443 through the office, ≤150 ms RTT,
+  disconnect seen within a minute and fresh state within 5 s. Gates the real route and relay defaults if the
+  measured path fails.
+- **B, installed Linux host.** Verify the .deb on the owner's display, Claude ask, terminal and `detached-cli q`;
+  leave it headless overnight. Reboot without login and verify keys and forge access. Prove F2 Show, close-to-headless
+  and display env for new children. Gates the home-host leg of real network acceptance and the keyring default.
+- Both spikes run alongside the loopback work. Automated tests use only loopback or local fakes.
 
 ## Not built
 
-- core behind remote calls as the general cut;
-- a copy of the whole kernel, a `detached-server` binary, `Chat` moved into the kernel;
-- a relaying `Backend`;
-- `detached_read`'s schema widened for the UI;
-- permission tiers and a control token;
-- an intent table and epochs;
-- a capability list;
-- a relay protocol of our own (WSS with Noise), n0's public relays in a release;
-- ssh as the chats' transport;
-- our own terminal protocol and port forwarding;
-- a dev server's preview on a client (its localhost is at home);
-- unlocking the host's keyring from a device;
-- web;
-- auto-sending a prompt typed offline;
-- updating the host from a device;
-- handing a chat between machines;
-- macOS or Windows as a host;
-- a UI for several hosts;
-- webhooks before R4.
+- The phone (use case 9), web client, macOS/Windows hosts, cross-host workspaces or moving a live chat between machines.
+- Central accounts/device directory, permission tiers, custom relay protocol, ssh/tmux transport, port forwarding
+  and dev-server preview.
+- Remote keyring unlock and offline write replay.
 
 ## Open questions for the owner
 
-1. **How ssh reaches home for the terminal:** a forwarded port, a reverse tunnel through the VPS, or dumbpipe as
-   `ProxyCommand`.
-2. **Where the host's chats show on the Mac in R1:** a host workspace in the switcher (recommended, it matches the
-   workspaces decision), or a section in any workspace's chat list.
-3. **What comes first:** R1 or the session chat.
-4. **The phone's client:** GPUI on iOS (gpui-pre-ios), which reuses the mirror, or another kind, which draws the
-   feed from its JSON. To settle before R1 fixes the frames.
-5. **The home machine's sleep:** a system setting (recommended), or sleep inhibition in Detached.
-6. **The notification text on a device:** with the chat's topic, as today, or without it on the lock screen.
+The design's questions are settled ([remote-ui](docs/decisions/2026-11-30-remote-ui.md)).
+
+- **Debian update.** The host runs as the user, a `.deb` install needs root. Recommend an admin-enabled,
+  fixed-purpose package-manager action (a polkit rule) that installs only a verified Detached release. Keep the host
+  service at user privileges.
+- **Home sleep and keyring.** Recommend OS sleep settings and linger with a boot-readable key store if B passes.
+  If B finds locked forge credentials, choose the headless credential backend before shipping.
+- **Office link if A fails.** Recommend a nearer relay (Tashkent), then rerunning A.

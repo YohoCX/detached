@@ -1,10 +1,10 @@
 # Detached — 0.8.0 plan
 
-The new design, missions (the chat as conductor, the plan loop) and remote R1, on a fixed foundation; every
+The new design, missions (the chat as conductor, the plan loop) and remote (full access), on a fixed foundation; every
 tech debt and backlog row done or dropped.
 
 **Status (2026-11-30): phases 1–4 and phase 6 P1–P3 done and merged to main, `cargo check` and `cargo fmt`
-clean; phase 5 waits for spikes A and B (the owner's machines); left: P4 (the owner's), P5 docs, the gate with L6.**
+clean; phase 5 remote starts on loopback. Spikes A and B gate the real network path. Left: P4 (the owner's), P5 docs, the gate with L6.**
 
 Decisions: [release](docs/decisions/2026-11-27-release-0.8.0.md), [missions](docs/decisions/2026-11-27-missions.md),
 [remote transport](docs/decisions/2026-11-27-remote-transport.md), [Codex app-server](docs/decisions/2026-11-27-codex-app-server.md), [design](docs/decisions/2026-11-27-design-stillness.md), [Windows paused](docs/decisions/2026-11-30-windows-paused.md). Remote details: [PLAN-REMOTE.md](PLAN-REMOTE.md).
@@ -110,11 +110,17 @@ Decisions: [release](docs/decisions/2026-11-27-release-0.8.0.md), [missions](doc
    outside the stage branch moves; a trust change is a checkpoint. Done.
 6. **L6 First run:** 5–10 core/kernel items with crate tests as the gate, one interrupted after its commit.
 
-## Phase 5: remote R1 (`080/remote`)
+## Phase 5: remote (`080/remote`)
 
-Per PLAN-REMOTE.md: the windowless host and the window hand-off; the iroh crate and the relay; pairing, notices,
-revocation; mirrors of whole chats (waiting first, feed, answer, prompt, Stop, new chat, notification); the
-reconnect contract; host resilience (`Restart=`, restarted agents, "host down").
+[PLAN-REMOTE.md](PLAN-REMOTE.md) covers full desktop access in 0.8.0.
+
+Items: RM1 call seam, RM2 workspace scope, RM3 mirrors and reconnect, RM4 resources and watcher, RM5 repos and
+branches, RM6 git operations, RM7 history and search, RM8 file views, RM9 file saves, RM10 worksets, RM11 forge reads,
+RM12 forge actions, RM13 accounts and settings, RM14 env and sharing, RM15 processes, RM16 chat ownership, RM17 chat
+commands, RM18 Council runs, RM19 Fix and review, RM20 loop and messages, RM21 host PTYs, RM22 PTY reattach, RM23
+agents and extensions, RM24 device authority, RM25 TTY recovery, RM26 host service, RM27 host updates, RM28 relay
+service, RM29 iroh transport, RM30 packages, RM31 switcher and states, RM32 pairing sheets, RM33 remote settings and
+setup, RM34 notifications, RM35 terminal tabs, RM36 docs and parity.
 
 ## Phase 6: the rest and the release
 
