@@ -1238,7 +1238,7 @@ impl ChatView {
         let mine = (id.as_deref())
             .and_then(|id| m.group(id))
             .map(|g| g.name.clone());
-        let wake = id.as_deref().is_some_and(|id| m.wake.contains(id));
+        let wake = id.as_deref().is_some_and(|id| m.saved.wake.contains(id));
         let on = id.is_some();
         let id = id.unwrap_or_default();
         let join = |name: Option<String>| {
@@ -1249,12 +1249,16 @@ impl ChatView {
             }
         };
         let mut menu = menu.section("Messages between agents");
-        for g in m.groups.iter().filter(|g| Some(&g.name) != mine.as_ref()) {
+        for g in m.saved.groups.iter().filter(|g| Some(&g.name) != mine.as_ref()) {
             let label = format!("Join {} ({})", g.name, g.members.len());
             menu = menu.item_if(on, label, join(Some(g.name.clone())));
         }
         let fresh = m.fresh_name();
-        menu = menu.item_if(on, format!("New group: {fresh}"), join(Some(fresh.clone())));
+        let (member, me) = (id.clone(), self.me.clone());
+        menu = menu.item_if(on, format!("New group: {fresh}"), move |window, cx| {
+            inbox::new_group(cx, &member);
+            me.update(cx, |this, cx| this.focus(window, cx)).ok();
+        });
         if let Some(g) = &mine {
             menu = menu.item(format!("Leave {g}"), join(None));
         }

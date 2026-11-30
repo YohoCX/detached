@@ -33,6 +33,7 @@ use gpui::{App, AppContext, Context, Entity, Global, Task, WeakEntity};
 use crate::activity::Activity;
 use crate::blocking::{self, FRAME};
 use crate::host::Identity;
+use crate::inbox::{self, Wake};
 use crate::resource::{self, Policy, Resource};
 use crate::waiting;
 use crate::workspace::Workspace;
@@ -242,7 +243,7 @@ pub struct Session {
     woken: bool,
     wake_pending: bool,
     /// New messages came while it was busy: it is woken once idle.
-    pub(crate) wake_due: bool,
+    pub(crate) wake_due: Option<Wake>,
     /// Asks for a trust recheck, from the watcher or the agent's own report.
     changed: mpsc::UnboundedSender<()>,
     /// Taken by the recheck loop once the session started.
@@ -346,20 +347,26 @@ fn host_tools(
             Call::Act(act @ (Act::Send(_) | Act::Watch(_))) => {
                 who.may(&act)?;
                 Box::new(move |cx| {
-                    let id = me.upgrade().and_then(|s| s.read(cx).id.clone());
-                    let id = id.unwrap_or_default();
+                    let Some(id) = me.upgrade().and_then(|s| s.read(cx).id.clone()) else {
+                        _ = said.send(Err("The session is gone.".into()));
+                        return;
+                    };
                     let done = match &act {
-                        Act::Send(m) => crate::inbox::send(cx, &id, m),
-                        Act::Watch(w) => crate::inbox::watch(cx, &id, &who, w),
+                        Act::Send(m) => inbox::send(cx, &id, m),
+                        Act::Watch(w) => Task::ready(inbox::watch(cx, &id, &who, w)),
                         _ => unreachable!("matched above"),
                     };
-                    if done.is_ok() {
-                        me.update(cx, |s, cx| s.acted(act, cx)).ok();
-                    }
-                    _ = said.send(
-                        done.map(serde_json::Value::String)
-                            .map_err(|e| e.to_string()),
-                    );
+                    cx.spawn(async move |cx| {
+                        let done = done.await;
+                        if done.is_ok() {
+                            me.update(cx, |s, cx| s.acted(act, cx)).ok();
+                        }
+                        _ = said.send(
+                            done.map(serde_json::Value::String)
+                                .map_err(|e| e.to_string()),
+                        );
+                    })
+                    .detach();
                 })
             }
             Call::Act(act) => {
@@ -578,7 +585,7 @@ impl Session {
             done: false,
             woken: false,
             wake_pending: false,
-            wake_due: false,
+            wake_due: None,
             changed,
             changes: Some(changes),
             _watch: None,
@@ -724,8 +731,15 @@ impl Session {
         if let Some(p) = self.queue.pop_front() {
             self.prompt_parts(p, cx);
         }
-        if self.wake_due {
-            self.wake(cx);
+        if self
+            .id
+            .as_deref()
+            .is_some_and(|id| inbox::pending_report(cx, id))
+        {
+            self.wake_due = Some(Wake::Report);
+        }
+        if let Some(why) = self.wake_due.take() {
+            self.wake(why, cx);
         }
     }
 
@@ -767,7 +781,7 @@ impl Session {
             return;
         }
         if let Some(id) = &self.id {
-            crate::inbox::user_turn(cx, id);
+            inbox::user_turn(cx, id);
         }
         if !prompt.text.is_empty() {
             self.items.push(Item::User(prompt.text.clone()));
@@ -779,17 +793,19 @@ impl Session {
     }
 
     /// New messages: an idle session takes a woken turn in the asking mode, a busy one once idle.
-    pub(crate) fn wake(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn wake(&mut self, why: Wake, cx: &mut Context<Self>) {
         if self.state != State::Idle || !self.queue.is_empty() {
-            self.wake_due = !matches!(self.state, State::Ended(_));
+            if !matches!(self.state, State::Ended(_)) {
+                self.wake_due = self.wake_due.max(Some(why));
+            }
             return;
         }
-        self.wake_due = false;
+        let why = self.wake_due.take().map_or(why, |due| due.max(why));
         let (Some(id), Some(o)) = (self.id.clone(), self.open.as_ref()) else {
             return;
         };
-        if !crate::inbox::spend(cx, &id) {
-            self.note(crate::inbox::HELD.into());
+        if !inbox::spend(cx, &id, why) {
+            self.note(inbox::HELD.into());
             self.unwake();
             return cx.notify();
         }
@@ -836,7 +852,7 @@ impl Session {
             }
             Some(Ok(())) if !self.cancelled && self.option("mode") == Some(Mode::Ask.as_str()) => {
                 self.items.push(Item::Woken);
-                self.begin(crate::inbox::WAKE.into(), cx);
+                self.begin(inbox::WAKE.into(), cx);
             }
             Some(result) => {
                 if let Err(why) = result {
@@ -910,7 +926,7 @@ impl Session {
 
     fn wake_cancelled(&mut self, cx: &mut Context<Self>) {
         self.state = State::Idle;
-        self.wake_due = false;
+        self.wake_due = None;
         self.return_queue();
         self.unwake();
         cx.notify();
@@ -1008,7 +1024,7 @@ impl Session {
 
     /// Cancels the running turn and returns the queued prompts.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
-        self.wake_due = false;
+        self.wake_due = None;
         self.return_queue();
         cx.notify();
         let (Some(o), State::Running) = (&self.open, &self.state) else {
@@ -1510,8 +1526,10 @@ impl Session {
                                 s.unwake();
                                 s.prompt_parts(p, cx);
                             }
-                            None if s.wake_due => s.wake(cx),
-                            None => s.unwake(),
+                            None => match s.wake_due.take() {
+                                Some(why) => s.wake(why, cx),
+                                None => s.unwake(),
+                            },
                         }
                     }
                     None => {}
@@ -1887,6 +1905,7 @@ pub fn archive(id: String, archived: bool, cx: &App) -> Task<Result<()>> {
 pub fn delete(spec: Spec, id: String, cx: &App) -> Task<Result<()>> {
     let core = crate::core(cx).clone();
     let provider = spec.provider.id;
+    let gone = id.clone();
     let delete = blocking::run(cx, move || {
         if !chat_index::owned(&core, &id, spec.provider.id) {
             return Err(Error::Other(
@@ -1898,8 +1917,11 @@ pub fn delete(spec: Spec, id: String, cx: &App) -> Task<Result<()>> {
     });
     cx.spawn(async move |cx| {
         delete.await?;
-        cx.update(|cx| resource::input(cx, resource::Input::On(resource::On::ChatHistory)));
-        Ok(())
+        cx.update(|cx| {
+            resource::input(cx, resource::Input::On(resource::On::ChatHistory));
+            inbox::forget(cx, gone)
+        })
+        .await
     })
 }
 

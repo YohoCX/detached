@@ -214,6 +214,7 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     ("Message", "replyTo", |_, n, _| val(&n.message().reply_to)),
     ("Message", "text", |_, n, _| val(&n.message().text)),
     ("Message", "read", |_, n, _| val(n.message().read)),
+    ("Message", "report", |_, n, _| val(n.message().report)),
     ("Query", "councils", |c, _, _| {
         Ok(Out::List(
             c.snap.councils.iter().map(Node::Council).collect(),

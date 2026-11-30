@@ -143,10 +143,16 @@ impl Identity {
 /// Answers `query` as `who` sees the app: `{data, errors?}`, or why it was refused.
 pub fn query(cx: &mut App, who: &Identity, query: &str) -> Task<Result<Value>> {
     let (who, query) = (who.clone(), query.to_string());
-    let snap = snapshot(cx, &who, &Held::default());
-    let q = query.clone();
-    let first = blocking::run(cx, move || exec::run(&snap, &q));
+    let ready = who.session.is_some().then(|| crate::inbox::ready(cx));
     cx.spawn(async move |cx| {
+        if let Some(ready) = ready {
+            ready.await;
+        }
+        let q = query.clone();
+        let first = cx.update(|cx| {
+            let snap = snapshot(cx, &who, &Held::default());
+            blocking::run(cx, move || exec::run(&snap, &q))
+        });
         let (mut value, needs, mut read) = first.await.map_err(Error::Other)?;
         if !needs.is_empty() {
             let held = cx.update(|cx| hold(cx, &needs));
@@ -161,7 +167,8 @@ pub fn query(cx: &mut App, who: &Identity, query: &str) -> Task<Result<Value>> {
             (value, _, read) = done.await.map_err(Error::Other)?;
         }
         if let Some(id) = who.session.as_ref().filter(|_| !read.is_empty()) {
-            cx.update(|cx| crate::inbox::mark_read(cx, id, &read));
+            cx.update(|cx| crate::inbox::mark_read(cx, id.clone(), read))
+                .await?;
         }
         Ok(value)
     })

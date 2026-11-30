@@ -655,14 +655,9 @@ impl Chat {
         })
     }
 
-    /// Ends its sessions for good, out of any group: the chat is going away, or shows another
-    /// conversation.
+    /// Ends the live sessions when the chat closes or changes conversations.
     pub fn end(&mut self, cx: &mut Context<Self>) {
         for s in self.sessions.drain(..) {
-            if let Some(id) = s.read(cx).id.clone() {
-                kernel::inbox::join(cx, &id, None);
-                kernel::inbox::set_wake(cx, &id, false);
-            }
             s.update(cx, |s, cx| s.end(cx));
         }
         self._watch.clear();

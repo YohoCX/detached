@@ -1654,19 +1654,23 @@ fn a_missing_transcript_shows_an_error_without_starting_the_agent(cx: &mut TestA
 }
 
 #[gpui_kit::test]
-fn a_past_chat_can_join_a_group_but_can_only_enable_wake_once_live(cx: &mut TestAppContext) {
+fn message_group_and_wake_survive_closing_and_reopening_a_chat(cx: &mut TestAppContext) {
     let cx = &mut open_seeded(cx, |sb| {
         past(sb, &sb.solo(), "old1", "Fix the build", 60);
     });
     let repo = cx.sb.solo().display().to_string();
-    cx.update(|_, cx| chat::resume(repo, &CLAUDE, "old1".into(), cx));
+    cx.update(|_, cx| chat::resume(repo.clone(), &CLAUDE, "old1".into(), cx));
     wait_for_item(cx, "fixed");
     pick(cx, "chat.more", "New group: Group 1");
     pick(cx, "chat.more", "Wake on messages");
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            let messages = kernel::inbox::Messages::get(cx);
+            messages.group("old1").is_some_and(|g| g.name == "Group 1")
+        })
+    });
     cx.update(|_, cx| {
-        let messages = kernel::inbox::Messages::get(cx);
-        assert_eq!(messages.group("old1").unwrap().name, "Group 1");
-        assert!(!messages.wake.contains("old1"));
+        assert!(!kernel::inbox::Messages::get(cx).saved.wake.contains("old1"));
     });
     cx.press("escape");
     cx.click("chat.input");
@@ -1674,11 +1678,26 @@ fn a_past_chat_can_join_a_group_but_can_only_enable_wake_once_live(cx: &mut Test
     wait_for_item(cx, "said hello");
     idle(cx);
     pick(cx, "chat.more", "Wake on messages");
-    cx.update(|_, cx| {
-        let messages = kernel::inbox::Messages::get(cx);
-        assert_eq!(messages.group("old1").unwrap().name, "Group 1");
-        assert!(messages.wake.contains("old1"));
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| kernel::inbox::Messages::get(cx).saved.wake.contains("old1"))
     });
+    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "tab.close"));
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            chat::open(cx)
+                .iter()
+                .all(|(.., chat)| !chat.read(cx).shows("old1", cx))
+        })
+    });
+    cx.update(|_, cx| chat::resume(repo, &CLAUDE, "old1".into(), cx));
+    wait_for_item(cx, "said hello");
+    cx.click("chat.more");
+    assert!(menu_item(cx, "Leave Group 1").is_some());
+    let wake = menu_item(cx, "Wake on messages").unwrap();
+    assert_eq!(
+        cx.find(("menu.item", wake)).and_then(|e| e.checked()),
+        Some(true)
+    );
 }
 
 #[gpui_kit::test]
@@ -3129,8 +3148,11 @@ fn chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_o
     cx.press("escape");
     pick(cx, "chat.more", "New group: Group 1");
     pick(cx, "chat.more", "Wake on messages");
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| kernel::inbox::Messages::get(cx).saved.wake.contains(&second))
+    });
     cx.click("chat.more");
-    wait_until(cx, |cx| checked(cx, "Wake on messages") == Some(true));
+    assert_eq!(checked(cx, "Wake on messages"), Some(true));
     assert!(menu_item(cx, "Leave Group 1").is_some());
     cx.press("escape");
 
