@@ -1827,3 +1827,45 @@ fn the_who_step_follows_the_mode_and_a_budget_is_checked_without_a_recheck(
     settle(&app);
     assert_eq!(who(&mut app), "Claude takes part");
 }
+
+#[gpui_kit::test]
+fn council_lists_and_opens_a_host_round(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+
+    use kernel::remote::{LinkState, Remote};
+
+    let host = cx.new_app();
+    let sb = Sandbox::new();
+    let reviewed = repo(&sb, "reviewed");
+    copy_round(&reviewed, "foundation-8-watcher/02-after-fix");
+    let path = reviewed.display().to_string();
+    sb.state.add_folder(None, path.clone()).unwrap();
+    let home = sb.state.get_settings().workspaces[0].id.clone();
+    let Sandbox { dir: _host, state } = sb;
+    host.update(|cx| kernel::init(Arc::new(state), cx));
+
+    let mut app = open_app_with(cx, |sb| {
+        repo(sb, "reviewed");
+    });
+    let remote = host.read(|server| {
+        app.update(|_, cx| Remote::loopback("home".into(), home, server, cx))
+    });
+    wait_until(&mut app, |app| {
+        app.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+    let scope = app.update(|_, cx| remote.read(cx).scope().id().clone());
+    app.workspace(|w, cx| {
+        w.switch_scope(&scope, cx);
+        w.set_current(Some(path), cx);
+    });
+    open_tab(&mut app, "tab.council");
+    wait_until(&mut app, |app| {
+        app.find("council.task.foundation-8-watcher").is_some()
+    });
+    app.click("council.task.foundation-8-watcher");
+    wait_until(&mut app, |app| app.find("council.task.round.02-after-fix").is_some());
+    app.click("council.task.open.02-after-fix");
+    wait_until(&mut app, |app| {
+        app.find(("council.participant", 3usize)).is_some()
+    });
+}

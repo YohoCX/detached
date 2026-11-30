@@ -119,7 +119,7 @@ pub fn beside<'a>(priors: &'a [Prior], f: &host::Finding) -> Vec<&'a Prior> {
 }
 
 /// How a thread shows in a round, with the round's finding where it raised it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Mark {
     New(String),
     StillOpen(String),
@@ -149,7 +149,7 @@ impl Mark {
 }
 
 /// Where a thread stands.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Fate {
     Open,
     /// Its Fix passed its re-check; `fixed` waits for the subject's lines to change.
@@ -172,7 +172,7 @@ impl Fate {
 }
 
 /// One issue across the task's rounds.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Thread {
     pub file: String,
     pub title: String,
@@ -190,7 +190,7 @@ pub struct Thread {
 }
 
 /// A task's rounds, in the order they started, and their threads.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Track {
     pub rounds: Vec<String>,
     pub threads: Vec<Thread>,

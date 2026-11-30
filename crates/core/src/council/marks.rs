@@ -100,7 +100,7 @@ pub fn covers(core: &AppState, repo: &str) -> bool {
 }
 
 /// What decides a subject's run.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Trust {
     pub trusted: bool,
     /// "trusted by workspace Work", "its upstream is refs/pull/7/head".

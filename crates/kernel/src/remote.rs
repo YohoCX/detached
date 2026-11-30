@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::activity::{Activity, Op};
 use crate::calls::{Pipe, Request, Scope, ScopeId, closed};
 use crate::chat::{self, Chats};
+use crate::council::live::{self as council, Councils};
 use crate::invalidate::{self, Interests, WatchSet};
 use crate::resource::{self, Input, On};
 use crate::session::HistoryRevision;
@@ -38,7 +39,7 @@ pub struct Version {
 impl Version {
     pub fn current() -> Self {
         Self {
-            protocol: 6,
+            protocol: 7,
             build: env!("CARGO_PKG_VERSION").into(),
         }
     }
@@ -251,17 +252,18 @@ async fn follow(this: WeakEntity<Remote>, scope: Scope, cx: &mut AsyncApp) {
                 return;
             }
         };
-        if this
-            .update(cx, |remote, cx| {
-                apply(&scope, &ticket, snapshot, true, cx);
-                *remote.gate.borrow_mut() = Some(Connection::new(ticket.clone()));
-                resource::input(cx, Input::Reconnected(&scope));
-                remote.last_seen = Some(cx.background_executor().now());
-                remote.set_state(LinkState::Online, cx);
-            })
-            .is_err()
-        {
-            return;
+        let applied = this.update(cx, |remote, cx| {
+            apply(&scope, &ticket, snapshot, true, cx)?;
+            *remote.gate.borrow_mut() = Some(Connection::new(ticket.clone()));
+            resource::input(cx, Input::Reconnected(&scope));
+            remote.last_seen = Some(cx.background_executor().now());
+            remote.set_state(LinkState::Online, cx);
+            Ok::<_, Error>(())
+        });
+        match applied {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => continue,
+            Err(_) => return,
         }
         let _ = receive(&mut pipe, &this, &scope, &ticket, cx).await;
     }
@@ -313,7 +315,7 @@ async fn receive(
         .await?;
         seq += 1;
         this.update(cx, |remote, cx| {
-            apply(scope, ticket, body, false, cx);
+            apply(scope, ticket, body, false, cx)?;
             for input in &invalidations {
                 if let On::Status(repo) = input {
                     let key = Workspace::get(cx).path_key_in(scope.id(), repo).to_owned();
@@ -327,8 +329,9 @@ async fn receive(
                 resource::input(cx, Input::Scoped(scope.id(), &invalidations));
             }
             remote.last_seen = Some(cx.background_executor().now());
+            Ok::<_, Error>(())
         })
-        .map_err(|_| closed())?;
+        .map_err(|_| closed())??;
     }
 }
 
@@ -363,6 +366,7 @@ struct Snapshot {
     settings: SettingsView,
     ops: Vec<Op>,
     chats: BTreeMap<String, chat::Snapshot>,
+    councils: council::Projection,
     waiting: waiting::Snapshot,
     history: u64,
 }
@@ -374,6 +378,7 @@ struct Patch {
     settings: Option<SettingsView>,
     ops: Option<Vec<Op>>,
     chats: BTreeMap<String, Option<chat::Snapshot>>,
+    councils: council::Patch,
     waiting: Option<waiting::Snapshot>,
     history_changed: bool,
 }
@@ -385,6 +390,7 @@ impl Patch {
             && self.settings.is_none()
             && self.ops.is_none()
             && self.chats.is_empty()
+            && self.councils.is_empty()
             && self.waiting.is_none()
             && !self.history_changed
     }
@@ -400,6 +406,7 @@ impl Snapshot {
             settings: (settings.revision()?, (**settings).clone()),
             ops: Activity::global(cx).read(cx).ops_in(scope).cloned().collect(),
             chats: chat::capture(scope, cx),
+            councils: council::Projection::capture(scope, cx),
             waiting: waiting::capture(scope, cx),
             history: cx.try_global::<HistoryRevision>().map_or(0, |h| h.0),
         })
@@ -434,6 +441,7 @@ impl Snapshot {
         );
         Patch {
             chats,
+            councils: self.councils.patch(&before.councils),
             waiting: (before.waiting != self.waiting).then(|| self.waiting.clone()),
             history_changed: before.history != self.history,
             listing: (before.listing != self.listing).then(|| self.listing.clone()),
@@ -444,7 +452,7 @@ impl Snapshot {
     }
 }
 
-fn apply(scope: &Scope, ticket: &Ticket, body: Body, opening: bool, cx: &mut App) {
+fn apply(scope: &Scope, ticket: &Ticket, body: Body, opening: bool, cx: &mut App) -> Result<()> {
     let id = scope.id();
     let (mut patch, fresh) = match body {
         Body::Snapshot(snapshot) => (
@@ -458,6 +466,7 @@ fn apply(scope: &Scope, ticket: &Ticket, body: Body, opening: bool, cx: &mut App
                 settings: Some(snapshot.settings),
                 ops: Some(snapshot.ops),
                 waiting: Some(snapshot.waiting),
+                councils: snapshot.councils.full(),
                 history_changed: false,
                 chats: snapshot
                     .chats
@@ -468,7 +477,7 @@ fn apply(scope: &Scope, ticket: &Ticket, body: Body, opening: bool, cx: &mut App
             true,
         ),
         Body::Update(patch) => (patch, false),
-        Body::Pulse => return,
+        Body::Pulse => return Ok(()),
     };
     if let Some((revision, value)) = patch.settings {
         Settings::project_remote(cx, &id.machine, &ticket.boot, revision, value, opening);
@@ -512,11 +521,15 @@ fn apply(scope: &Scope, ticket: &Ticket, body: Body, opening: bool, cx: &mut App
     if patch.history_changed {
         resource::input(cx, Input::Scoped(id, &BTreeSet::from([On::ChatHistory])));
     }
+    if !patch.councils.apply(id, fresh, cx) {
+        return Err(protocol());
+    }
     if let Some(ops) = patch.ops {
         Activity::global(cx).update(cx, |activity, cx| {
             activity.project_ops(id.clone(), ticket.boot.clone(), ops, cx);
         });
     }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -655,6 +668,10 @@ pub(crate) async fn subscribe(
             let _ = signal.borrow_mut().try_send(());
         });
         let signal = tx.clone();
+        let councils = cx.observe_global::<Councils>(move |_| {
+            let _ = signal.borrow_mut().try_send(());
+        });
+        let signal = tx.clone();
         let waiting = cx.observe(&Waiting::global(cx), move |_, _| {
             let _ = signal.borrow_mut().try_send(());
         });
@@ -676,7 +693,7 @@ pub(crate) async fn subscribe(
             Subscription::new(scope.clone(), cx),
             dirty,
             watch_client,
-            (changed, settings, ops, chats, waiting, history),
+            (changed, settings, ops, chats, councils, waiting, history),
         )
     });
     let capture = || cx.update(|cx| Snapshot::capture(&scope, cx)).ok_or_else(protocol);
@@ -845,6 +862,7 @@ mod tests {
             ),
             ops: Vec::new(),
             chats: BTreeMap::new(),
+            councils: council::Projection::default(),
             waiting: waiting::Snapshot::default(),
             history: 0,
         }

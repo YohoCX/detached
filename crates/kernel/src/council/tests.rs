@@ -1372,3 +1372,112 @@ fn the_next_round_keeps_the_owner_s_trust_choice_budget_and_codex() {
     };
     assert_eq!(over(mr), Some(detached_core::council::run::Over::Mr(7)));
 }
+
+#[gpui::test]
+fn a_host_council_ticks_without_clients_and_replays_its_record_on_reconnect(
+    cx: &mut TestAppContext,
+) {
+    use crate::calls::CouncilAction;
+    use crate::remote::{LinkState, Remote};
+    use crate::workspace::Workspace;
+
+    let _client = crate::boot(cx);
+    let mut host = cx.new_app();
+    let f = boot(&mut host);
+    f.list(&mut host);
+    trust(&f);
+    mode(&f, "review", &["find"], &["f1"]);
+    role(
+        &f,
+        "f1",
+        &format!("fake: say stuck;first stuck hang\nfake-resume: {}", done()),
+    );
+    let home = host.read(|cx| Workspace::get(cx).local_id().clone());
+    let connect = |host: &TestAppContext, cx: &mut TestAppContext| {
+        let remote = host.read(|server| {
+            cx.update(|cx| Remote::loopback("home".into(), home.workspace.clone(), server, cx))
+        });
+        wait_for(cx, LONG, |cx| remote.read(cx).state() == &LinkState::Online);
+        let scope = cx.read(|cx| remote.read(cx).scope().clone());
+        (remote, scope)
+    };
+    let (remote, scope) = connect(&host, cx);
+    let executor = cx.foreground_executor().clone();
+    let start = Start {
+        repo: f.repo.clone(),
+        branch: "feat".into(),
+        base: "main".into(),
+        mode: "review".into(),
+        ..Default::default()
+    };
+    let preview = executor
+        .block_test(cx.read(|cx| scope.preview_council(cx, start.clone())))
+        .unwrap();
+    let start = Start {
+        head: Some(preview.subject.head_sha),
+        ..start
+    };
+    let id = executor
+        .block_test(cx.read(|cx| scope.start_council(cx, start.clone())))
+        .unwrap();
+    let owner = host.read(|cx| live::find_in(&home, cx, &id.repo, &id.task, &id.run).unwrap());
+    let mirror = |cx: &gpui::App| live::find_in(scope.id(), cx, &id.repo, &id.task, &id.run);
+    wait_for(cx, LONG, |cx| {
+        mirror(cx).is_some_and(|p| p.read(cx).live.iter().any(|l| {
+            l.status == live::Status::Running && l.session.is_none()
+        }))
+    });
+    let first = cx.read(|cx| mirror(cx).unwrap());
+    wait_for(&mut host, LONG, |cx| {
+        owner.read(cx).live.first().and_then(|l| l.session.as_ref()).is_some_and(|s| {
+            s.read(cx).state == crate::session::State::Running
+                && s.read(cx).items.iter().any(|i| matches!(i, crate::session::Item::Text(_)))
+        })
+    });
+    drop(remote);
+    wait_for(&mut host, LONG, |cx| crate::remote::subscribed(cx).is_empty());
+    let before = cx.read(|cx| first.read(cx).events().len());
+    host.executor().advance_clock(Duration::from_secs(200));
+    let final_state = ended(&owner, &mut host);
+    assert_eq!(final_state.participants[0].attempt, 2);
+    assert_eq!(cx.read(|cx| first.read(cx).events().len()), before);
+
+    let (_remote, scope) = connect(&host, cx);
+    let disk = record_dir(&f, &id.task, &id.run);
+    let expected = host.read(|cx| owner.read(cx).events().to_vec());
+    wait_for(&mut host, LONG, |_| record::read(&disk).is_ok_and(|events| events == expected));
+    cx.read(|cx| {
+        let again = mirror(cx).unwrap();
+        assert_eq!(again.entity_id(), first.entity_id());
+        let run = again.read(cx);
+        assert_eq!(run.phase, Phase::Ended);
+        assert_eq!(run.events(), expected);
+        assert_eq!(run.tokens(cx), final_state.tokens());
+        assert!(live::all(cx).is_empty());
+    });
+    let history = executor
+        .block_test(cx.read(|cx| scope.council_history(cx, id.repo.clone(), false)))
+        .unwrap();
+    let state = &history.records[&(id.task, id.run)];
+    assert_eq!(
+        serde_json::to_value(state).unwrap(),
+        serde_json::to_value(State::replay(&expected)).unwrap(),
+    );
+
+    role(&f, "f1", "fake: say waiting;hang");
+    let second = executor
+        .block_test(cx.read(|cx| scope.start_council(cx, start)))
+        .unwrap();
+    let stopped = |cx: &gpui::App| {
+        live::find_in(scope.id(), cx, &second.repo, &second.task, &second.run)
+    };
+    wait_for(cx, LONG, |cx| {
+        stopped(cx).is_some_and(|p| p.read(cx).phase == Phase::Running)
+    });
+    executor
+        .block_test(cx.read(|cx| scope.council_action(cx, second.clone(), CouncilAction::Stop)))
+        .unwrap();
+    wait_for(cx, LONG, |cx| {
+        stopped(cx).is_some_and(|p| p.read(cx).state.ended == Some(End::Cancelled))
+    });
+}

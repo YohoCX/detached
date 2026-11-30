@@ -17,6 +17,7 @@ use gpui_kit::{
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div, prelude::FluentBuilder, px,
 };
+use kernel::calls::ScopeId;
 use kernel::council::Rounds;
 use kernel::doc::{DiffDoc, Doc};
 use kernel::resource::Interest;
@@ -47,6 +48,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
 }
 
 struct List {
+    scope: Option<ScopeId>,
     repo: Option<String>,
     rounds: Option<Interest<Rounds>>,
     form: Option<(Entity<live::Form>, Subscription)>,
@@ -56,6 +58,7 @@ struct List {
 impl List {
     fn new(cx: &mut Context<Self>) -> Self {
         let mut list = Self {
+            scope: None,
             repo: None,
             rounds: None,
             form: None,
@@ -69,13 +72,16 @@ impl List {
     }
 
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let repo = Workspace::get(cx).current().map(String::from);
-        if self.repo == repo {
+        let workspace = Workspace::get(cx);
+        let repo = workspace.current().map(String::from);
+        let scope = workspace.scope().id().clone();
+        if self.scope.as_ref() == Some(&scope) && self.repo == repo {
             return;
         }
         self.rounds = repo
             .as_ref()
             .map(|r| Interest::view(kernel::council::rounds(cx, r), cx));
+        self.scope = Some(scope);
         self.repo = repo;
         self.form = None;
     }

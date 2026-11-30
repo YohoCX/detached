@@ -47,7 +47,7 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
     if config(cx).council == CouncilStart::Never {
         return Task::ready(Err(NEVER.into()));
     }
-    let (repo, name, at) = {
+    let (scope, repo, name, at) = {
         let s = me.read(cx);
         let all = s.who.repos(cx);
         let repo = act.repo.clone().or_else(|| s.repos(cx).into_iter().next());
@@ -60,7 +60,7 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
             );
             return Task::ready(Err(said));
         };
-        (repo, r.name.clone(), s.turn_at())
+        (s.workspace().clone(), repo, r.name.clone(), s.turn_at())
     };
     let core = crate::core(cx).clone();
     let codex = {
@@ -69,7 +69,8 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
     };
     let at_repo = repo.clone();
     let made = blocking::run(cx, move || run::start_of(&core, &act, &at_repo));
-    let rounds = Interest::new(super::rounds(cx, &repo), cx);
+    let rounds = super::rounds_in(cx, crate::calls::Scope::local(scope.workspace.clone()), &repo, false);
+    let rounds = Interest::new(rounds, cx);
     let gate = {
         let me = me.clone();
         move |cx: &mut AsyncApp| {
@@ -83,7 +84,7 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
     cx.spawn(async move |cx| {
         let mut s = made.await.map_err(|e| e.to_string())?;
         s.codex = codex;
-        let pv = cx.update(|cx| live::preview(s.clone(), cx));
+        let pv = cx.update(|cx| live::preview_in(scope.clone(), s.clone(), cx));
         let pv = pv.await.map_err(|e| e.to_string())?;
         s.head = Some(pv.subject.head_sha.clone());
         let unaccepted = !pv.accepted && !pv.items.is_empty();
@@ -129,7 +130,7 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
             gate(cx)?;
         }
         Ok(cx.update(|cx| {
-            let p = live::start(s, cx);
+            let p = live::start_in(scope.clone(), s, cx);
             let (repo, task, run) = {
                 let p = p.read(cx);
                 (p.repo.clone(), p.task.clone(), p.run.clone())
@@ -137,7 +138,9 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
             let title = p.read(cx).title();
             let asker = me.read(cx).spec.repo.clone();
             let w = Workspace::global(cx);
-            if matches!(w.read(cx).shown(), Some(Doc::Chat { repo, .. }) if *repo == asker) {
+            if w.read(cx).scope().id() == &scope
+                && matches!(w.read(cx).shown(), Some(Doc::Chat { repo, .. }) if *repo == asker)
+            {
                 let doc = Doc::Council {
                     repo: repo.clone(),
                     task: task.clone(),

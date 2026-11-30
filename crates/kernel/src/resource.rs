@@ -30,6 +30,7 @@ pub type When<T> = fn(Option<&T>) -> bool;
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum On {
     ChatHistory,
+    CouncilHistory(String),
     Fetched(String),
     MrRemote(String),
     /// The repo's status loaded: its worktree may have changed.
@@ -53,7 +54,7 @@ impl On {
             | Self::MrRemote(path)
             | Self::RepoWatched(path) => Some(WatchPath::Repo(path.clone())),
             Self::File(path) => Some(WatchPath::File(path.clone())),
-            Self::ChatHistory => None,
+            Self::ChatHistory | Self::CouncilHistory(_) => None,
         }
     }
 }

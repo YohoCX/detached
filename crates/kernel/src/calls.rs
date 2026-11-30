@@ -22,6 +22,7 @@ use crate::remote::{self, Connection, Gate, Ticket, Version, within};
 use crate::workspace::Workspace;
 
 mod chat;
+mod council;
 mod files;
 mod git;
 mod history;
@@ -29,6 +30,7 @@ mod repos;
 mod worksets;
 
 pub use chat::{AskAnswer, Attachment, ChatAction, ChatQuery, ChatRef, HistoryEdit, IMAGE_MAX, OpenChat};
+pub use council::{CouncilAction, CouncilRef};
 pub use detached_core::git::diff::TextWrite;
 pub use detached_core::types::Folders;
 pub use files::{FileData, FileRead, FileSettingsEdit, FileSource, OpenedFile};
@@ -116,6 +118,12 @@ pub enum Call {
     ChatAction { chat: String, action: ChatAction },
     AnswerAsk { entry: String, id: String, answer: AskAnswer },
     EditChatHistory(HistoryEdit),
+    CouncilHistory { repo: String, read_only: bool },
+    PreviewCouncil(detached_core::council::run::Start),
+    StartCouncil(detached_core::council::run::Start),
+    AcceptCouncil(Box<detached_core::council::run::Preview>),
+    MarkCouncilBranch(detached_core::council::marks::Branch),
+    CouncilAction { run: CouncilRef, action: CouncilAction },
     CancelOp { op: u64 },
     #[cfg(test)]
     TestWrite,
@@ -151,7 +159,8 @@ impl Call {
             | Self::Branches { .. }
             | Self::WorktreeRecipe { .. }
             | Self::WorksetQuery(_)
-            | Self::ChatQuery(_) => false,
+            | Self::ChatQuery(_)
+            | Self::CouncilHistory { .. } => false,
             Self::SaveFile { .. }
             | Self::EditFileSettings(_)
             | Self::EditWorkspace(_)
@@ -164,6 +173,11 @@ impl Call {
             | Self::ChatAction { .. }
             | Self::AnswerAsk { .. }
             | Self::EditChatHistory(_)
+            | Self::StartCouncil(_)
+            | Self::PreviewCouncil(_)
+            | Self::AcceptCouncil(_)
+            | Self::MarkCouncilBranch(_)
+            | Self::CouncilAction { .. }
             | Self::CancelOp { .. } => true,
             #[cfg(test)]
             Self::TestWrite => true,
@@ -622,6 +636,9 @@ enum Reply {
     ChatArchive(detached_core::backend::History),
     ChatTranscript(Vec<detached_core::backend::Update>),
     ChatAttachments(Vec<std::result::Result<Attachment, String>>),
+    CouncilHistory(Box<crate::council::Rounds>),
+    CouncilPreview(detached_core::council::run::Preview),
+    CouncilStarted(CouncilRef),
     Accepted,
     Written,
     Cancelled,
@@ -705,6 +722,10 @@ pub fn serve(cx: &App, mut pipe: Pipe) -> Task<Result<()>> {
             Some("host protocol or build version differs")
         } else if (ticket.is_some() || call.is_write()) && connection.is_none() {
             Some("host workspace subscription expired")
+        } else if let Call::CouncilHistory { repo, .. } = &call
+            && !cx.update(|cx| council::repo_in(&scope, repo, cx))
+        {
+            Some("Repository is outside this workspace")
         } else {
             None
         };
@@ -801,6 +822,10 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
         Call::ChatAction { chat, action } => chat::action(chat, action, scope, cx),
         Call::AnswerAsk { entry, id, answer } => chat::answer(entry, id, answer, scope, cx),
         Call::EditChatHistory(edit) => chat::history_edit(edit, scope, cx),
+        call @ (Call::StartCouncil(_) | Call::PreviewCouncil(_) | Call::AcceptCouncil(_)
+        | Call::MarkCouncilBranch(_) | Call::CouncilAction { .. }) => {
+            council::edit(call, scope, remote, cx)
+        }
         Call::CancelOp { op } => {
             if Activity::global(cx)
                 .read(cx)
@@ -912,6 +937,10 @@ fn dispatch(
                 Call::WorktreeRecipe { repo } => git::worktree_recipe(&core, &repo),
                 Call::WorksetQuery(query) => worksets::query(&core, &workspace, query),
                 Call::ChatQuery(query) => chat::query(&core, &workspace, query),
+                Call::CouncilHistory { repo, read_only } => {
+                    crate::council::history(&core, &repo, read_only)
+                        .map(|rounds| Reply::CouncilHistory(Box::new(rounds)))
+                }
                 _ => unreachable!("a query call was checked before dispatch"),
             }
         };

@@ -277,7 +277,8 @@ pub(crate) fn set_checkouts(cx: &mut App, all: Checkouts) {
                 continue;
             }
             let docs = crate::docs::get(cx, &repo);
-            let rounds = council::rounds(cx, &repo);
+            let scope = crate::calls::Scope::local(places[0].0.clone());
+            let rounds = council::rounds_in(cx, scope, &repo, false);
             let updates = [
                 cx.observe(&docs, {
                     let repo = repo.clone();

@@ -2,6 +2,7 @@
 //! sessions with chat turns first, attempts, stalls, sleep, offline and back-off, and its record,
 //! whose replay is the run's state.
 
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,11 +20,17 @@ use detached_core::error::{Error, Result};
 use detached_core::host::Act;
 use detached_core::run_record::TurnRecord;
 use detached_core::state::AppState;
+use futures::channel::oneshot;
 use gpui::{App, AppContext, Context, Entity, Global, Subscription, Task, WeakEntity};
 
 use crate::blocking;
+use crate::calls::{CouncilRef, ScopeId};
 use crate::host::{Identity, Scope};
 use crate::session::{self, Answer, Item, Seat, Session};
+use crate::workspace::Workspace;
+
+mod mirror;
+pub(crate) use mirror::{Patch, Projection};
 
 const TICK: Duration = Duration::from_secs(5);
 const REPROBE: Duration = Duration::from_secs(30);
@@ -33,9 +40,11 @@ const BACKOFF: [u64; 3] = [5 * 60, 15 * 60, 30 * 60];
 const CONTINUE: &str = "You were interrupted. Go on where you left off: report what you have not \
     reported yet through the tools, then call `done`.";
 
-struct Councils {
+pub(crate) struct Councils {
     /// Held here, so a run goes on with no tab open.
     all: Vec<Entity<Council>>,
+    mirrors: HashMap<ScopeId, BTreeMap<String, Entity<Council>>>,
+    history: HashMap<ScopeId, BTreeMap<String, u64>>,
     reach: Arc<dyn Fn() -> bool + Send + Sync>,
     wall: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
@@ -45,6 +54,8 @@ impl Global for Councils {}
 pub(crate) fn init(cx: &mut App) {
     cx.set_global(Councils {
         all: vec![],
+        mirrors: HashMap::new(),
+        history: HashMap::new(),
         reach: Arc::new(reachable),
         wall: Arc::new(record::now),
     });
@@ -75,9 +86,30 @@ pub(crate) fn set_wall(cx: &mut App, wall: impl Fn() -> i64 + Send + Sync + 'sta
     cx.global_mut::<Councils>().wall = Arc::new(wall);
 }
 
-/// The live councils.
+pub(crate) fn owners(cx: &App) -> &[Entity<Council>] {
+    &cx.global::<Councils>().all
+}
+
 pub fn all(cx: &App) -> Vec<Entity<Council>> {
-    cx.global::<Councils>().all.clone()
+    all_in(Workspace::get(cx).scope().id(), cx)
+}
+
+pub fn all_in(scope: &ScopeId, cx: &App) -> Vec<Entity<Council>> {
+    let councils = cx.global::<Councils>();
+    if scope.is_local() {
+        return councils
+            .all
+            .iter()
+            .filter(|run| run.read(cx).scope() == scope)
+            .cloned()
+            .collect();
+    }
+    councils
+        .mirrors
+        .get(scope)
+        .into_iter()
+        .flat_map(|runs| runs.values().cloned())
+        .collect()
 }
 
 pub fn observe_runs<V: 'static>(cx: &mut Context<V>) -> Subscription {
@@ -85,14 +117,32 @@ pub fn observe_runs<V: 'static>(cx: &mut Context<V>) -> Subscription {
 }
 
 pub fn find(cx: &App, repo: &str, task: &str, run: &str) -> Option<Entity<Council>> {
-    let one = |p: &Entity<Council>| {
-        let p = p.read(cx);
-        p.repo == repo && p.task == task && p.run == run
-    };
-    all(cx).into_iter().find(one)
+    find_in(Workspace::get(cx).scope().id(), cx, repo, task, run)
 }
 
-#[derive(Clone, Debug, PartialEq)]
+pub fn find_in(
+    scope: &ScopeId,
+    cx: &App,
+    repo: &str,
+    task: &str,
+    run: &str,
+) -> Option<Entity<Council>> {
+    all_in(scope, cx).into_iter().find(|p| {
+        let p = p.read(cx);
+        p.repo == repo && p.task == task && p.run == run
+    })
+}
+
+pub(super) fn history_changed(cx: &mut App, scope: &ScopeId, repo: &str) {
+    *cx.global_mut::<Councils>()
+        .history
+        .entry(scope.clone())
+        .or_default()
+        .entry(repo.to_owned())
+        .or_default() += 1;
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Phase {
     Preparing,
     Running,
@@ -102,7 +152,7 @@ pub enum Phase {
     Failed(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Status {
     Queued,
     Running,
@@ -144,7 +194,19 @@ pub struct Live {
     _watch: Option<Subscription>,
 }
 
+type Recorded = (i64, Event);
+
+struct WriteEvent {
+    record: Recorded,
+    ack: Option<oneshot::Sender<Result<()>>>,
+}
+
 pub struct Council {
+    scope: ScopeId,
+    events: Vec<Recorded>,
+    record: Option<record::Record>,
+    mirror_tokens: u64,
+    _observe: Option<Subscription>,
     pub repo: String,
     pub task: String,
     pub run: String,
@@ -172,7 +234,7 @@ pub struct Council {
     /// The wall clock at the last tick.
     walled: i64,
     probed: Instant,
-    queue: Vec<(i64, Event)>,
+    queue: Vec<WriteEvent>,
     flushing: bool,
     /// Set by a cancel while it prepares, which also ends a wait for the untrusted root.
     cancelled: Arc<AtomicBool>,
@@ -200,40 +262,17 @@ pub fn title(s: &Start) -> String {
     format!("{mode} {what}")
 }
 
-/// Starts a run: its trees and record are made off the main thread, then its finders queue.
 pub fn start(s: Start, cx: &mut App) -> Entity<Council> {
+    start_in(Workspace::get(cx).local_id().clone(), s, cx)
+}
+
+pub(crate) fn start_in(scope: ScopeId, s: Start, cx: &mut App) -> Entity<Council> {
     let run = run::id(&s.mode);
     let task = run::task_of(&s);
-    let now = cx.background_executor().now();
     let p = cx.new(|cx| {
-        let mut p = Council {
-            repo: s.repo.clone(),
-            task: task.clone(),
-            run: run.clone(),
-            budget: s.budget,
-            start: s.clone(),
-            phase: Phase::Preparing,
-            graph: vec![],
-            state: State::default(),
-            live: vec![],
-            offline: None,
-            prepared: None,
-            sandboxed: false,
-            at: 0,
-            before: None,
-            drops: 0,
-            checking: 0,
-            backoffs: 0,
-            until: None,
-            walled: (cx.global::<Councils>().wall)(),
-            probed: now,
-            queue: vec![],
-            flushing: false,
-            cancelled: Arc::default(),
-            exits: vec![],
-            tasks: vec![],
-        };
+        let mut p = Council::new(scope, s.clone(), task.clone(), run.clone(), cx);
         let core = crate::core(cx).clone();
+        p.walled = (cx.global::<Councils>().wall)();
         let cancel = p.cancelled.clone();
         let prepared = blocking::run(cx, move || {
             let c = core.clone();
@@ -254,11 +293,66 @@ pub fn start(s: Start, cx: &mut App) -> Entity<Council> {
         });
         p
     });
+    let watch = cx.observe(&p, |_, cx| {
+        cx.global_mut::<Councils>();
+    });
+    p.update(cx, |p, _| p._observe = Some(watch));
     cx.global_mut::<Councils>().all.push(p.clone());
     p
 }
 
 impl Council {
+    fn new(scope: ScopeId, start: Start, task: String, run: String, cx: &App) -> Self {
+        Self {
+            scope,
+            repo: start.repo.clone(),
+            task,
+            run,
+            budget: start.budget,
+            start,
+            phase: Phase::Preparing,
+            graph: vec![],
+            state: State::default(),
+            live: vec![],
+            events: vec![],
+            record: None,
+            mirror_tokens: 0,
+            _observe: None,
+            offline: None,
+            prepared: None,
+            sandboxed: false,
+            at: 0,
+            before: None,
+            drops: 0,
+            checking: 0,
+            backoffs: 0,
+            until: None,
+            walled: 0,
+            probed: Self::now(cx),
+            queue: vec![],
+            flushing: false,
+            cancelled: Arc::default(),
+            exits: vec![],
+            tasks: vec![],
+        }
+    }
+
+    pub fn id(&self) -> CouncilRef {
+        CouncilRef {
+            repo: self.repo.clone(),
+            task: self.task.clone(),
+            run: self.run.clone(),
+        }
+    }
+
+    pub fn events(&self) -> &[(i64, Event)] {
+        &self.events
+    }
+
+    pub fn scope(&self) -> &ScopeId {
+        &self.scope
+    }
+
     fn task(
         &mut self,
         cx: &mut Context<Self>,
@@ -290,45 +384,94 @@ impl Council {
             };
             crate::activity::Activity::global(cx).update(cx, |a, cx| a.record(level, text, cx));
         }
+        self.record_event(e, None, cx);
+    }
+
+    fn record_event(
+        &mut self,
+        e: Event,
+        ack: Option<oneshot::Sender<Result<()>>>,
+        cx: &mut Context<Self>,
+    ) {
         let at = record::now();
         self.state.apply(at, &e);
-        self.queue.push((at, e));
+        self.events.push((at, e.clone()));
+        self.queue.push(WriteEvent {
+            record: (at, e),
+            ack,
+        });
         self.flush(cx);
         cx.notify();
     }
 
-    /// Appends what is queued, one batch at a time, in order.
     fn flush(&mut self, cx: &mut Context<Self>) {
-        let Some(p) = self
-            .prepared
+        let Some(record) = self
+            .record
             .clone()
             .filter(|_| !self.flushing && !self.queue.is_empty())
         else {
             return;
         };
         let batch = std::mem::take(&mut self.queue);
-        let listed = (batch.iter()).any(|(_, e)| {
-            matches!(
-                e,
-                Event::RunStarted(_) | Event::Stage { .. } | Event::RunEnded(_)
-            )
-        });
+        let offset = self.events.len() - batch.len();
         self.flushing = true;
-        let r = p.record.clone();
         let done = blocking::run(cx, move || {
-            batch.iter().try_for_each(|(at, e)| r.append(*at, e))
+            let mut listed = false;
+            let mut notes = Vec::new();
+            let mut receipts = Vec::new();
+            for (
+                i,
+                WriteEvent {
+                    record: (at, event),
+                    ack,
+                },
+            ) in batch.into_iter().enumerate()
+            {
+                let written = record.append(at, &event);
+                match ack {
+                    Some(ack) => {
+                        listed |= written.is_ok();
+                        receipts.push((offset + i, ack, written));
+                    }
+                    None => {
+                        listed |= matches!(
+                            event,
+                            Event::RunStarted(_) | Event::Stage { .. } | Event::RunEnded(_)
+                        );
+                        if let Err(e) = written {
+                            notes.push(format!("The record could not be written: {e}"));
+                        }
+                    }
+                }
+            }
+            (listed, notes, receipts)
         });
         self.task(cx, async move |this, cx| {
-            let done = done.await;
+            let (listed, notes, receipts) = done.await;
             this.update(cx, |p, cx| {
                 p.flushing = false;
-                if let Err(e) = done {
-                    p.state
-                        .notes
-                        .push(format!("The record could not be written: {e}"));
+                let mut rollback = false;
+                for (i, _, result) in receipts.iter().rev() {
+                    if result.is_err() {
+                        p.events.remove(*i);
+                        rollback = true;
+                    }
+                }
+                if rollback {
+                    let notes = std::mem::take(&mut p.state.notes);
+                    p.state = State::replay(&p.events);
+                    p.state.notes = notes;
+                    cx.notify();
+                }
+                if !notes.is_empty() {
+                    p.state.notes.extend(notes);
+                    cx.notify();
                 }
                 if listed {
-                    super::refresh(cx, &p.repo);
+                    super::refresh_in(cx, &p.scope, &p.repo);
+                }
+                for (_, ack, result) in receipts {
+                    let _ = ack.send(result);
                 }
                 p.flush(cx);
             })
@@ -372,6 +515,7 @@ impl Council {
             budget: self.start.budget,
             codex: self.start.codex,
         };
+        self.record = Some(p.record.clone());
         self.emit(Event::RunStarted(started), cx);
         // Cancelled while it prepared: its trees go at once.
         if cancelled {
@@ -521,7 +665,7 @@ impl Council {
         let (guard, exit) = futures::channel::oneshot::channel();
         spec.exit_guard = Some(Arc::new(guard));
         self.exits.push(exit);
-        let s = Session::open_as(spec, past, Some(seat), cx);
+        let s = Session::open_council(spec, past, seat, &self.scope, cx);
         let watched = name.to_string();
         let watch = cx.observe(&s, move |p, s, cx| p.watch(&watched, s, cx));
         let now = Self::now(cx);
@@ -560,6 +704,7 @@ impl Council {
                 text,
             )
         };
+        cx.notify();
         let now = Self::now(cx);
         let l = &mut self.live[i];
         l.read += items.len();
@@ -902,6 +1047,7 @@ impl Council {
         }
         self.close(i, cx);
         self.live[i].status = Status::Retrying;
+        cx.notify();
         if self.sandboxed && cause.contains("sandbox") {
             self.reprobe(cx);
         }
@@ -918,6 +1064,7 @@ impl Council {
         let Some(i) = self.find(name) else { return };
         if !up {
             self.live[i].status = Status::Queued;
+            cx.notify();
             if self.offline.is_none() {
                 self.offline = Some(record::now());
                 self.probed = Self::now(cx);
@@ -970,6 +1117,7 @@ impl Council {
                         "The sandbox failed: verifiers go on without it, under the state check"
                             .into(),
                     );
+                    cx.notify();
                 }
                 _ => p.end(
                     End::Failed {
@@ -990,7 +1138,7 @@ impl Council {
 
     /// Goes on after a pause: idle participants get their prompt again.
     pub fn resume(&mut self, cx: &mut Context<Self>) {
-        if self.state.paused.is_none() || self.offline.is_some() {
+        if !self.scope.is_local() || self.state.paused.is_none() || self.offline.is_some() {
             return;
         }
         self.until = None;
@@ -1036,6 +1184,9 @@ impl Council {
 
     /// Retries a degraded participant while its stage runs.
     pub fn retry(&mut self, name: &str, cx: &mut Context<Self>) {
+        if !self.scope.is_local() {
+            return;
+        }
         let stage = self.stage();
         if let Some(l) = self
             .live
@@ -1043,6 +1194,7 @@ impl Council {
             .find(|l| l.name == name && l.status == Status::Degraded && l.stage == stage)
         {
             (l.status, l.attempt) = (Status::Queued, 1);
+            cx.notify();
             self.schedule(cx);
         }
     }
@@ -1059,6 +1211,7 @@ impl Council {
         let gap = i64::try_from(stall.saturating_add(TICK).as_millis()).unwrap_or(i64::MAX);
         if wall.saturating_sub(self.walled) > gap {
             self.live.iter_mut().for_each(|l| l.last = now);
+            cx.notify();
         }
         self.walled = wall;
         if self.offline.is_some() && now.saturating_duration_since(self.probed) >= REPROBE {
@@ -1103,6 +1256,9 @@ impl Council {
 
     /// Tokens so far, the running sessions' included.
     pub fn tokens(&self, cx: &App) -> u64 {
+        if !self.scope.is_local() {
+            return self.mirror_tokens;
+        }
         let live = self.live.iter().filter_map(|l| {
             Some(
                 l.session
@@ -1387,6 +1543,9 @@ impl Council {
 
     /// Cancels each participant, closes its session and ends the run with what it had.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        if !self.scope.is_local() {
+            return;
+        }
         if self.phase == Phase::Preparing {
             self.cancelled.store(true, Ordering::SeqCst);
             return cx.notify();
@@ -1399,6 +1558,7 @@ impl Council {
             return;
         }
         self.phase = Phase::Ending;
+        cx.notify();
         for i in 0..self.live.len() {
             self.close(i, cx);
         }
@@ -1494,7 +1654,7 @@ pub fn limits(cx: &App) -> marks::Council {
 /// chat and Fix turns count.
 fn room(cx: &App, me: gpui::EntityId, mine: usize) -> usize {
     let cap = limits(cx).cap;
-    let others = all(cx).into_iter().filter(|p| p.entity_id() != me);
+    let others = owners(cx).iter().filter(|p| p.entity_id() != me);
     let councils: usize = mine
         + others
             .map(|p| {
@@ -1515,7 +1675,7 @@ fn room(cx: &App, me: gpui::EntityId, mine: usize) -> usize {
 
 /// Lets every other council take the room a finished participant left.
 fn poke(cx: &mut App, me: gpui::EntityId) {
-    for p in all(cx).into_iter().filter(|p| p.entity_id() != me) {
+    for p in owners(cx).to_vec().into_iter().filter(|p| p.entity_id() != me) {
         p.update(cx, |p, cx| p.schedule(cx));
     }
 }
@@ -1643,36 +1803,73 @@ pub(super) fn append(
     cx: &mut App,
     op: impl FnOnce(&AppState, &Path) -> Result<Event> + Send + 'static,
 ) -> Task<Result<()>> {
+    let scope = Workspace::get(cx).local_id().clone();
+    append_in(&scope, [repo, task, run], cx, op)
+}
+
+pub(crate) fn append_in(
+    scope: &ScopeId,
+    [repo, task, run]: [&str; 3],
+    cx: &mut App,
+    op: impl FnOnce(&AppState, &Path) -> Result<Event> + Send + 'static,
+) -> Task<Result<()>> {
+    let local = owners(cx)
+        .iter()
+        .find(|p| {
+            let p = p.read(cx);
+            p.repo == repo && p.task == task && p.run == run
+        })
+        .cloned();
+    if local.as_ref().is_some_and(|p| p.read(cx).record.is_none()) {
+        return Task::ready(Err(Error::Other("Council record is unavailable".into())));
+    }
     let core = crate::core(cx).clone();
-    let live = find(cx, repo, task, run);
     let (repo, task, run) = (repo.to_string(), task.to_string(), run.to_string());
+    let scope = scope.clone();
+    let standalone = local.is_none();
     let done = blocking::run(cx, {
         let repo = repo.clone();
         move || {
             let path = Path::new(&repo);
             let e = op(&core, path)?;
-            let dir = run::dir(&core, path, &task, &run)?;
-            record::Record { dir }.append(record::now(), &e)?;
+            if standalone {
+                let dir = run::dir(&core, path, &task, &run)?;
+                let lock = core.locks.get(&dir);
+                let _guard = lock.lock().unwrap();
+                record::Record { dir }.append(record::now(), &e)?;
+            }
             Ok::<_, Error>(e)
         }
     });
     cx.spawn(async move |cx| {
         let e = done.await?;
-        cx.update(|cx| {
-            if let Some(p) = live {
-                p.update(cx, |p, cx| {
-                    p.state.apply(record::now(), &e);
-                    cx.notify();
-                });
-            }
-            super::refresh(cx, &repo);
-        });
+        if let Some(p) = local {
+            let (ack, result) = oneshot::channel();
+            p.update(cx, |p, cx| p.record_event(e, Some(ack), cx));
+            result.await.map_err(|e| Error::Other(e.to_string()))??;
+        } else {
+            cx.update(|cx| super::refresh_in(cx, &scope, &repo));
+        }
         Ok(())
     })
 }
 
 /// Closes a run its app left mid-way: its trusted trees go, and the record ends as interrupted.
 pub fn close_interrupted(repo: &str, task: &str, run: &str, cx: &mut App) -> Task<Result<()>> {
+    let scope = Workspace::get(cx).local_id().clone();
+    close_in(scope, repo, task, run, cx)
+}
+
+pub(crate) fn close_in(
+    scope: ScopeId,
+    repo: &str,
+    task: &str,
+    run: &str,
+    cx: &mut App,
+) -> Task<Result<()>> {
+    if owners(cx).iter().any(|p| p.read(cx).run == run) {
+        return Task::ready(Err(Error::Other("Council has a live owner".into())));
+    }
     let core = crate::core(cx).clone();
     let (repo, task, run) = (repo.to_string(), task.to_string(), run.to_string());
     let done = blocking::run(cx, {
@@ -1680,8 +1877,13 @@ pub fn close_interrupted(repo: &str, task: &str, run: &str, cx: &mut App) -> Tas
         move || {
             let path = Path::new(&repo);
             let dir = run::dir(&core, path, &task, &run)?;
+            let lock = core.locks.get(&dir);
+            let _guard = lock.lock().unwrap();
             let r = record::Record { dir: dir.clone() };
             let state = State::replay(&record::read(&dir)?);
+            if state.started.is_none() || state.ended.is_some() {
+                return Err(Error::Other("Council is no longer interrupted".into()));
+            }
             let root = tree::trusted_root(&core, &run);
             for f in std::fs::read_dir(root.join("finders"))
                 .into_iter()
@@ -1716,13 +1918,18 @@ pub fn close_interrupted(repo: &str, task: &str, run: &str, cx: &mut App) -> Tas
     });
     cx.spawn(async move |cx| {
         done.await?;
-        cx.update(|cx| super::refresh(cx, &repo));
+        cx.update(|cx| super::refresh_in(cx, &scope, &repo));
         Ok(())
     })
 }
 
 /// What the start dialog shows for `s`; an MR's, whose fetch can take a while, as an op.
 pub fn preview(s: Start, cx: &mut App) -> Task<Result<run::Preview>> {
+    let scope = Workspace::get(cx).local_id().clone();
+    preview_in(scope, s, cx)
+}
+
+pub(crate) fn preview_in(scope: ScopeId, s: Start, cx: &mut App) -> Task<Result<run::Preview>> {
     let Over::Mr(n) = s.over else {
         let core = crate::core(cx).clone();
         return blocking::run(cx, move || run::preview(&core, &s, &Default::default()));
@@ -1732,7 +1939,7 @@ pub fn preview(s: Start, cx: &mut App) -> Task<Result<run::Preview>> {
         core.op(id, |c| run::preview(core, &s, c))
     };
     let a = crate::activity::Activity::global(cx);
-    a.update(cx, |a, cx| a.run_op(&repo, &label, op, cx))
+    a.update(cx, |a, cx| a.run_op_in(scope, &repo, &label, op, cx))
 }
 
 /// Accepts the trust files the preview showed.

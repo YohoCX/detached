@@ -738,6 +738,17 @@ impl Session {
         Self::open_with(spec, past, seat, None, None, None, cx)
     }
 
+    pub(crate) fn open_council(
+        spec: Spec,
+        past: Option<String>,
+        seat: Seat,
+        scope: &ScopeId,
+        cx: &mut App,
+    ) -> Entity<Session> {
+        let owner = (scope.workspace.clone(), sessions::MAIN.to_owned());
+        Self::open_with(spec, past, Some(seat), None, Some(owner), None, cx)
+    }
+
     /// Stays closed and notifies when its transcript or read error is ready.
     pub fn past(mut spec: Spec, id: String, cx: &mut App) -> Entity<Session> {
         spec.tools = None;

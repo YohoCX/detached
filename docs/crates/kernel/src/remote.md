@@ -3,7 +3,8 @@
 ## Purpose
 
 `Remote` subscribes to the host kernel from a client workspace. It applies repository listings,
-worksets, chats, waiting entries, repository status, settings and running operations to the existing kernel entities.
+worksets, chats, waiting entries, Council runs, repository status, settings and running operations
+to the existing kernel entities.
 
 ## Public API
 
@@ -26,7 +27,8 @@ worksets, chats, waiting entries, repository status, settings and running operat
    Snapshots install the scoped route and preserve existing repo entities for retained paths.
    Chat upserts and removals are keyed by scoped host IDs. Each chat reuses retained session
    entries by their IDs and keeps the feed order. Waiting rows resolve their session IDs after
-   chat projection. History revisions invalidate chat history resources in the subscribed scope.
+   chat projection. Council upserts preserve run identity and replay ordered record events.
+   History revisions invalidate chat and Council history resources in the subscribed scope.
 3. The host batches changes per frame and waits for each state frame's acknowledgment. Dirtiness
    accumulates as one signal. A reader that falls behind receives a fresh snapshot after it acks.
    The same feed sends coalesced resource invalidations even if projected values stay equal.
