@@ -53,6 +53,15 @@ pub struct Group {
     pub members: Vec<String>,
 }
 
+/// An active `watch` registered by an agent session.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Watch {
+    pub id: u64,
+    pub watcher: String,
+    pub repo: String,
+    pub target: String,
+}
+
 #[derive(Default)]
 pub struct Messages {
     /// By session id, so a resumed session has the inbox it had.
@@ -63,7 +72,7 @@ pub struct Messages {
     /// Woken turns since the last user turn, by group or by a lone session's id; a Stop sets CAP.
     woken: HashMap<String, u32>,
     next: u64,
-    watches: Vec<(u64, Box<dyn Any>)>,
+    watches: Vec<(Watch, Box<dyn Any>)>,
 }
 
 struct GlobalMessages(Entity<Messages>);
@@ -99,6 +108,10 @@ impl Messages {
 
     pub fn inbox(&self, id: &str) -> &[Message] {
         self.inboxes.get(id).map_or(&[], |i| &i.messages)
+    }
+
+    pub fn watches(&self) -> impl Iterator<Item = &Watch> {
+        self.watches.iter().map(|(w, _)| w)
     }
 
     /// Where `id`'s woken turns count.
@@ -257,7 +270,8 @@ pub fn watch(cx: &mut App, watcher: &str, who: &Identity, w: &WatchAct) -> Resul
         let p = p.ok_or_else(|| Error::Other(format!("{name} does not run in {repo}.")))?;
         let said = format!("The process {name} in {repo}");
         let run = p.clone();
-        on_change(cx, watcher, &p, (), move |cx: &App| {
+        let target = format!("process: {name}");
+        on_change(cx, watcher, &w.repo, target, &p, (), move |cx: &App| {
             match &run.read(cx).state {
                 _ if run.read(cx).ready => Some(format!("{said} is ready.")),
                 proc::State::Exited(code) => {
@@ -281,6 +295,7 @@ pub fn watch(cx: &mut App, watcher: &str, who: &Identity, w: &WatchAct) -> Resul
     let which = given.map_or("its next pipeline to end".into(), |p| {
         format!("pipeline {p}")
     });
+    let target = given.map_or_else(|| "pipeline".into(), |p| format!("pipeline #{p}"));
     let said = format!("Watching {which} in {repo}: one message once it ends.");
     let r = forge::pipelines(cx, &w.repo, None, false);
     let held = Rc::new(Interest::new(r.clone(), cx));
@@ -313,7 +328,7 @@ pub fn watch(cx: &mut App, watcher: &str, who: &Identity, w: &WatchAct) -> Resul
         let (id, on) = (p.id, &p.ref_);
         Some(format!("Pipeline {id} on {on} in {repo}: {status}."))
     };
-    on_change(cx, watcher, &r, poll, check);
+    on_change(cx, watcher, &w.repo, target, &r, poll, check);
     Ok(said)
 }
 
@@ -321,12 +336,20 @@ pub fn watch(cx: &mut App, watcher: &str, who: &Identity, w: &WatchAct) -> Resul
 fn on_change<T: 'static>(
     cx: &mut App,
     watcher: &str,
+    repo: &str,
+    target: String,
     e: &Entity<T>,
     keep: impl Any,
     check: impl Fn(&App) -> Option<String> + 'static,
 ) {
     let (watcher, fired) = (watcher.to_string(), Rc::new(Cell::new(false)));
     let n = Messages::global(cx).update(cx, |m, _| m.next());
+    let watch = Watch {
+        id: n,
+        watcher: watcher.clone(),
+        repo: repo.into(),
+        target,
+    };
     let fire = Rc::new(move |cx: &mut App| {
         let Some(text) = check(cx).filter(|_| !fired.get()) else {
             return;
@@ -334,12 +357,18 @@ fn on_change<T: 'static>(
         fired.set(true);
         deliver(cx, &watcher, DETACHED, text, None);
         cx.defer(move |cx| {
-            Messages::global(cx).update(cx, |m, _| m.watches.retain(|(id, _)| *id != n))
+            Messages::global(cx).update(cx, |m, cx| {
+                m.watches.retain(|(w, _)| w.id != n);
+                cx.notify();
+            })
         });
     });
     let on = fire.clone();
     let sub = cx.observe(e, move |_, cx| on(cx));
-    Messages::global(cx).update(cx, |m, _| m.watches.push((n, Box::new((sub, keep)))));
+    Messages::global(cx).update(cx, |m, cx| {
+        m.watches.push((watch, Box::new((sub, keep))));
+        cx.notify();
+    });
     fire(cx);
 }
 

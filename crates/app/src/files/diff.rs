@@ -162,7 +162,7 @@ impl DiffView {
     }
 
     /// A fresh show: loads `doc` and puts the cursor on its first change.
-    pub(super) fn show(&mut self, doc: DiffDoc, cx: &mut Context<Self>) {
+    pub(crate) fn show(&mut self, doc: DiffDoc, cx: &mut Context<Self>) {
         if doc != self.doc {
             self.doc = doc;
             self.last = None;

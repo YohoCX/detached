@@ -68,7 +68,9 @@ pub(crate) fn explorer_mode(cx: &App) -> ExplorerMode {
 
 pub(crate) fn choose_explorer(mode: ExplorerMode, window: &mut Window, cx: &mut App) {
     ui_state::set(MODE, mode, cx);
-    shell::enter_session(window, cx);
+    if !shell::is_chat_only(window, cx) {
+        shell::enter_session(window, cx);
+    }
     shell::set_side(Column::Explorer, true, window, cx);
     cx.refresh_windows();
 }

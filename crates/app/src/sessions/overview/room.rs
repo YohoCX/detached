@@ -1,0 +1,1596 @@
+//! Data feeds and views for the Stillness Session Room: Turns (snapshots + restore),
+//! Group (inbox + watches), Commits ahead of base, and the Preview / Council & CI / Processes & Files lenses.
+
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
+use detached_core::api;
+use detached_core::council::track::Fate;
+use detached_core::docs::Docs;
+use detached_core::git::snapshot::Skip;
+use detached_core::processes::{Agents, Entry as ProcEntry};
+use detached_core::types::{Content, FileChange, RepoInfo, Side};
+use gpui_kit::base::TestSupportExt;
+use gpui_kit::{
+    AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Task,
+    div, prelude::FluentBuilder,
+};
+use kernel::blocking;
+use kernel::council::live;
+use kernel::doc::{DiffDoc, Doc, Location};
+use kernel::inbox::{DETACHED, Messages, Watch};
+use kernel::proc::{self as procs, State as ProcState};
+use kernel::repo::Repo;
+use kernel::resource::Interest;
+use kernel::session::{Back, Item, Session, State as RunState};
+use kernel::workspace::Workspace;
+
+use super::activity::MonitoredRepo;
+use super::{Overview, section_label};
+use crate::files::{Links, Markdown, is_markdown, show_diff};
+use crate::ui::theme::{mono, room, segment};
+use crate::ui::{self, Signal, radius, space, text, theme};
+use crate::{actions, chat, council, dock, forge, processes, util};
+
+pub(super) struct TurnSnapshot {
+    pub at: (usize, usize),
+    pub repo: String,
+    pub repo_name: String,
+    pub start: String,
+    pub end: String,
+    pub files: Vec<FileChange>,
+    pub back: Back,
+}
+
+pub(super) struct SessionTurn {
+    pub number: usize,
+    pub chat: Entity<chat::Chat>,
+    pub chat_repo: String,
+    pub chat_n: u32,
+    pub actor: String,
+    pub model: String,
+    pub duration: Option<String>,
+    pub running: bool,
+    pub busy: bool,
+    pub summary: String,
+    pub snapshots: Vec<TurnSnapshot>,
+}
+
+/// Replaceable seam for F11's run record: extracts turns and their snapshots across session chats.
+pub(super) fn session_turns(cx: &App) -> Vec<SessionTurn> {
+    let w = Workspace::get(cx);
+    let Some(ws) = w.id() else {
+        return vec![];
+    };
+    let sid = w.session_id();
+    let mut turns = Vec::new();
+    let mut seq = 0usize;
+
+    for (repo, n, chat_entity) in chat::open(cx) {
+        let c = chat_entity.read(cx);
+        if !c.owned_by(ws, sid) {
+            continue;
+        }
+        let actor = c
+            .topic(cx)
+            .map_or_else(|| chat::label(&repo, cx), util::first_line);
+        let default_model = c
+            .model
+            .as_deref()
+            .filter(|m| !m.is_empty() && *m != "default")
+            .unwrap_or(c.provider.name)
+            .to_string();
+        let busy = c.busy(cx);
+        let running_now = c
+            .current()
+            .is_some_and(|s| s.read(cx).state == RunState::Running);
+        let live_elapsed = c
+            .current()
+            .and_then(|s| s.read(cx).turn_at())
+            .map(|t| format_ms(t.elapsed().as_millis() as u64));
+
+        let mut cur: Option<SessionTurn> = None;
+        for (at, item) in c.feed(cx) {
+            match item {
+                Item::User(prompt) => {
+                    if let Some(prev) = cur.take() {
+                        turns.push(prev);
+                    }
+                    seq += 1;
+                    let summary = first_non_empty(prompt).unwrap_or_else(|| "Prompt".into());
+                    cur = Some(SessionTurn {
+                        number: seq,
+                        chat: chat_entity.clone(),
+                        chat_repo: repo.clone(),
+                        chat_n: n,
+                        actor: actor.clone(),
+                        model: default_model.clone(),
+                        duration: None,
+                        running: false,
+                        busy,
+                        summary,
+                        snapshots: Vec::new(),
+                    });
+                }
+                Item::Woken => {
+                    if let Some(prev) = cur.take() {
+                        turns.push(prev);
+                    }
+                    seq += 1;
+                    cur = Some(SessionTurn {
+                        number: seq,
+                        chat: chat_entity.clone(),
+                        chat_repo: repo.clone(),
+                        chat_n: n,
+                        actor: actor.clone(),
+                        model: default_model.clone(),
+                        duration: None,
+                        running: false,
+                        busy,
+                        summary: "Woken on new messages".into(),
+                        snapshots: Vec::new(),
+                    });
+                }
+                Item::Text(text) => {
+                    if let (Some(t), Some(line)) = (cur.as_mut(), first_non_empty(text)) {
+                        t.summary = line;
+                    }
+                }
+                Item::Changes {
+                    repo: snap_repo,
+                    start,
+                    end,
+                    files,
+                    back,
+                } => {
+                    if let Some(t) = cur.as_mut() {
+                        t.snapshots.push(TurnSnapshot {
+                            at,
+                            repo: snap_repo.clone(),
+                            repo_name: w.name_of(snap_repo).to_string(),
+                            start: start.clone(),
+                            end: end.clone(),
+                            files: files.clone(),
+                            back: back.clone(),
+                        });
+                    }
+                }
+                Item::End { ms, config, .. } => {
+                    if let Some(mut t) = cur.take() {
+                        if let Some(m) = config.model.as_deref().filter(|m| !m.is_empty()) {
+                            t.model = m.to_string();
+                        }
+                        if *ms > 0 {
+                            t.duration = Some(format_ms(*ms));
+                        }
+                        turns.push(t);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(mut t) = cur {
+            t.running = running_now;
+            if t.running {
+                t.duration = live_elapsed;
+            }
+            turns.push(t);
+        }
+    }
+
+    turns.reverse();
+    turns
+}
+
+pub(super) struct GroupMessage {
+    pub from: String,
+    pub to: String,
+    pub text: String,
+    pub unread: bool,
+}
+
+pub(super) struct SessionGroup {
+    pub name: Option<String>,
+    pub members: Vec<String>,
+    pub messages: Vec<GroupMessage>,
+    pub watches: Vec<Watch>,
+}
+
+/// Replaceable seam for F12's durable inbox and M5's conductor group.
+pub(super) fn session_group(cx: &App) -> SessionGroup {
+    let w = Workspace::get(cx);
+    let Some(ws) = w.id() else {
+        return SessionGroup {
+            name: None,
+            members: vec![],
+            messages: vec![],
+            watches: vec![],
+        };
+    };
+    let sid = w.session_id();
+    let repo_paths: HashSet<&str> = w.session_repos().iter().map(|r| r.path.as_str()).collect();
+    let conv_ids: Vec<String> = chat::open(cx)
+        .into_iter()
+        .filter(|(.., c)| c.read(cx).owned_by(ws, sid))
+        .filter_map(|(.., c)| c.read(cx).conversation(cx).map(String::from))
+        .collect();
+
+    let inbox = Messages::get(cx);
+    let group = conv_ids.iter().find_map(|id| inbox.group(id));
+    let mut member_ids: Vec<String> = match group {
+        Some(g) => g.members.clone(),
+        None => conv_ids.clone(),
+    };
+    for id in &conv_ids {
+        if !member_ids.contains(id) {
+            member_ids.push(id.clone());
+        }
+    }
+    let members = member_ids
+        .iter()
+        .map(|id| chat::name_of(id, cx))
+        .collect();
+
+    let mut messages = Vec::new();
+    for to_id in &member_ids {
+        let to_name = chat::name_of(to_id, cx);
+        for m in inbox.inbox(to_id) {
+            let from = if m.from == DETACHED {
+                "Detached".into()
+            } else {
+                chat::name_of(&m.from, cx)
+            };
+            messages.push(GroupMessage {
+                from,
+                to: to_name.clone(),
+                text: util::clip(m.text.trim(), 160),
+                unread: !m.read,
+            });
+        }
+    }
+    messages.reverse();
+    messages.truncate(8);
+
+    let id_set: HashSet<&str> = member_ids.iter().map(String::as_str).collect();
+    let watches = inbox
+        .watches()
+        .filter(|watch| {
+            id_set.contains(watch.watcher.as_str()) || repo_paths.contains(watch.repo.as_str())
+        })
+        .cloned()
+        .collect();
+
+    SessionGroup {
+        name: group.map(|g| g.name.clone()),
+        members,
+        messages,
+        watches,
+    }
+}
+
+pub(super) struct SessionCommit {
+    pub repo: String,
+    pub repo_name: String,
+    pub short_sha: String,
+    pub subject: String,
+    pub time: i64,
+}
+
+/// Replaceable seam for F8's fixed-base commits ahead across all repos in the session.
+pub(super) fn session_commits(
+    repos: &[RepoInfo],
+    monitors: &HashMap<String, MonitoredRepo>,
+    cx: &App,
+) -> Vec<SessionCommit> {
+    let mut out = Vec::new();
+    for repo in repos {
+        let Some(list) = monitors.get(&repo.path).and_then(|m| m.commits(cx)) else {
+            continue;
+        };
+        for c in list {
+            let short_sha = c.sha.get(..7).unwrap_or(&c.sha).to_string();
+            out.push(SessionCommit {
+                repo: repo.path.clone(),
+                repo_name: repo.name.clone(),
+                short_sha,
+                subject: c.subject.clone(),
+                time: c.time,
+            });
+        }
+    }
+    out.sort_by_key(|c| Reverse(c.time));
+    out
+}
+
+pub(super) struct RoomFinding {
+    pub repo: String,
+    pub repo_name: String,
+    pub task: String,
+    pub round: String,
+    pub id: String,
+    pub title: String,
+    pub ready: bool,
+}
+
+pub(super) fn session_council_findings(
+    repos: &[RepoInfo],
+    monitors: &HashMap<String, MonitoredRepo>,
+    cx: &App,
+) -> Vec<RoomFinding> {
+    let mut out = Vec::new();
+    for repo in repos {
+        let Some(rounds) = monitors.get(&repo.path).and_then(|m| m.rounds(cx)) else {
+            continue;
+        };
+        for (task, entry) in &rounds.tasks {
+            let Some(track) = entry.track.as_ref().filter(|t| !t.running) else {
+                continue;
+            };
+            for thread in track
+                .threads
+                .iter()
+                .filter(|t| matches!(t.fate, Fate::Open | Fate::FixReady))
+            {
+                let Some((round, id)) = track
+                    .rounds
+                    .iter()
+                    .zip(&thread.marks)
+                    .rev()
+                    .find_map(|(r, m)| Some((r, m.as_ref()?.finding()?)))
+                else {
+                    continue;
+                };
+                out.push(RoomFinding {
+                    repo: repo.path.clone(),
+                    repo_name: repo.name.clone(),
+                    task: task.clone(),
+                    round: round.clone(),
+                    id: id.to_string(),
+                    title: thread.title.clone(),
+                    ready: thread.fate == Fate::FixReady,
+                });
+            }
+        }
+    }
+    out
+}
+
+pub(super) struct RoomProcess {
+    pub repo: String,
+    pub repo_name: String,
+    pub name: String,
+    pub detail: String,
+    pub running: bool,
+    pub signal: Signal,
+    pub state_text: String,
+}
+
+pub(super) fn session_processes(
+    repos: &[RepoInfo],
+    defs: &HashMap<String, Interest<Vec<ProcEntry>>>,
+    cx: &App,
+) -> Vec<RoomProcess> {
+    let mut out = Vec::new();
+    for repo in repos {
+        let mut seen = HashSet::new();
+        if let Some(entries) = defs
+            .get(&repo.path)
+            .and_then(|i| i.loaded(cx))
+            .filter(|r| r.error.is_none())
+            .and_then(|r| r.value.as_ref())
+        {
+            for entry in entries {
+                seen.insert(entry.name.clone());
+                let run = procs::get(cx, &repo.path, &entry.name);
+                let (running, signal, state_text) = match run.as_ref().map(|p| p.read(cx)) {
+                    Some(p) => proc_status(p),
+                    None => (false, Signal::Neutral, "stopped".into()),
+                };
+                let detail = match &entry.def {
+                    Ok(def) => {
+                        let agents = match def.agents {
+                            Agents::Off => "agents: off",
+                            Agents::Read => "agents: read log",
+                            Agents::Start => "agents: start + read log",
+                        };
+                        format!("{agents} · {}", util::clip(&def.command, 48))
+                    }
+                    Err(e) => e.clone(),
+                };
+                out.push(RoomProcess {
+                    repo: repo.path.clone(),
+                    repo_name: repo.name.clone(),
+                    name: entry.name.clone(),
+                    detail,
+                    running,
+                    signal,
+                    state_text,
+                });
+            }
+        }
+        for p in procs::runs(cx, &repo.path) {
+            let p = p.read(cx);
+            if p.running() && seen.insert(p.name.clone()) {
+                let (running, signal, state_text) = proc_status(p);
+                out.push(RoomProcess {
+                    repo: repo.path.clone(),
+                    repo_name: repo.name.clone(),
+                    name: p.name.clone(),
+                    detail: "running".into(),
+                    running,
+                    signal,
+                    state_text,
+                });
+            }
+        }
+    }
+    out
+}
+
+fn proc_status(p: &procs::Proc) -> (bool, Signal, String) {
+    match &p.state {
+        ProcState::Running if p.ready => (true, Signal::Ready, "ready".into()),
+        ProcState::Running => (true, Signal::Pulse, "running".into()),
+        ProcState::Starting => (true, Signal::Pulse, "starting".into()),
+        ProcState::Failed(e) => (false, Signal::Fail, format!("failed: {e}")),
+        ProcState::Exited(Some(0)) | ProcState::Stopped => (false, Signal::Neutral, "stopped".into()),
+        ProcState::Exited(Some(c)) => (false, Signal::Fail, format!("exited {c}")),
+        ProcState::Exited(None) => (false, Signal::Neutral, "stopped".into()),
+    }
+}
+
+pub(super) fn turns_section(
+    turns: &[SessionTurn],
+    expanded: &HashSet<(EntityId, (usize, usize))>,
+    cx: &Context<Overview>,
+) -> AnyElement {
+    let t = theme(cx);
+    div()
+        .id("room.turns")
+        .test_support()
+        .flex()
+        .flex_col()
+        .gap(space::SM)
+        .child(section_label("room.turns.head", "Turns · snapshots", cx))
+        .when(turns.is_empty(), |d| {
+            d.child(
+                div()
+                    .id("room.turns.empty")
+                    .test_support()
+                    .text_size(text::SMALL)
+                    .text_color(t.muted)
+                    .child("No turns yet in this session."),
+            )
+        })
+        .children(turns.iter().enumerate().map(|(ix, turn)| {
+            let signal = if turn.running {
+                Signal::Pulse
+            } else {
+                Signal::Neutral
+            };
+            let meta = match &turn.duration {
+                Some(dur) => format!("{} · {dur}", turn.model),
+                None => turn.model.clone(),
+            };
+            let open_repo = turn.chat_repo.clone();
+            let open_n = turn.chat_n;
+            ui::card(div(), cx)
+                .id(("room.turn", ix))
+                .test_support()
+                .flex()
+                .flex_col()
+                .gap(space::SM)
+                .p(space::MD)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(space::SM)
+                        .child(
+                            ui::pressable(("room.turn.open", ix))
+                                .test_support()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(space::SM)
+                                .text_size(text::SMALL)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.fg)
+                                .on_click(move |_, _, cx| {
+                                    chat::foreground(open_repo.clone(), open_n, cx)
+                                })
+                                .child(ui::signal_dot(signal, cx))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(format!("Turn #{} · {}", turn.number, turn.actor)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_family(mono(cx))
+                                .text_size(text::LABEL)
+                                .text_color(t.muted)
+                                .child(meta),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(text::SMALL)
+                        .text_color(t.muted)
+                        .child(turn.summary.clone()),
+                )
+                .children(turn.snapshots.iter().enumerate().map(|(si, snap)| {
+                    snapshot_bar(ix * 16 + si, turn, snap, expanded, cx)
+                }))
+        }))
+        .into_any_element()
+}
+
+fn snapshot_bar(
+    key: usize,
+    turn: &SessionTurn,
+    snap: &TurnSnapshot,
+    expanded: &HashSet<(EntityId, (usize, usize))>,
+    cx: &Context<Overview>,
+) -> AnyElement {
+    let t = theme(cx);
+    let n = snap.files.len();
+    let files_label = if n == 1 {
+        "1 file".to_string()
+    } else {
+        format!("{n} files")
+    };
+    let title = format!("Snapshot #{} · {} · {files_label}", turn.number, snap.repo_name);
+    let expand_key = (turn.chat.entity_id(), snap.at);
+    let is_open = expanded.contains(&expand_key);
+
+    let first_diff = snap.files.first().map(|f| {
+        Doc::Diff(DiffDoc {
+            repo: snap.repo.clone(),
+            path: f.path.clone(),
+            orig_path: f.orig_path.clone(),
+            left: Side::Rev {
+                rev: snap.start.clone(),
+            },
+            right: Side::Rev {
+                rev: snap.end.clone(),
+            },
+        })
+    });
+    let diff_btn = ui::quiet_button(("room.turn.diff", key), "Turn diff", cx)
+        .test_support()
+        .h(room::CHIP)
+        .on_click(cx.listener(move |this, _, w, cx| {
+            if let Some(doc) = first_diff.clone() {
+                dock::open_beside(doc, false, false, w, cx);
+            }
+            if n > 1 {
+                this.toggle_turn_files(expand_key, cx);
+            }
+        }));
+
+    let chat_plan = turn.chat.clone();
+    let at = snap.at;
+    let restore_action = |label: &'static str| {
+        let chat_plan = chat_plan.clone();
+        (!turn.busy).then(|| {
+            ui::quiet_button(("room.turn.restore", key), label, cx)
+                .test_support()
+                .h(room::CHIP)
+                .on_click(move |_, _, cx| {
+                    chat_plan.update(cx, |c, cx| c.back(at, Session::plan_back, cx));
+                })
+                .into_any_element()
+        })
+    };
+
+    let (status_badge, action_el, detail_el) = match &snap.back {
+        Back::Idle => (None, restore_action("Restore…"), None),
+        Back::Working => (
+            None,
+            Some(ui::spinner(t.muted).into_any_element()),
+            None,
+        ),
+        Back::Done { .. } => (
+            Some("Restored"),
+            restore_action("Undo restore…"),
+            None,
+        ),
+        Back::Failed(err) => (
+            None,
+            restore_action("Restore…"),
+            Some(
+                div()
+                    .text_size(text::LABEL)
+                    .text_color(t.fail)
+                    .child(format!("Cannot restore: {err}"))
+                    .into_any_element(),
+            ),
+        ),
+        Back::Planned(plan) => {
+            let todo: Vec<&str> = plan
+                .changes
+                .iter()
+                .filter(|c| c.skip.is_none())
+                .map(|c| c.path.as_str())
+                .collect();
+            let mut revert_line = todo[..todo.len().min(3)].join(", ");
+            if todo.len() > 3 {
+                revert_line += &format!(" +{} more", todo.len() - 3);
+            }
+            let notes: Vec<String> = plan
+                .changes
+                .iter()
+                .filter_map(|c| {
+                    let why = match c.skip {
+                        Some(Skip::Edited) => "kept (edited since turn)",
+                        Some(Skip::Ignored) => "kept (ignored)",
+                        Some(Skip::Submodule) => "kept (submodule)",
+                        None if c.edited && !c.remove => "reverted over later edits",
+                        None => return None,
+                    };
+                    Some(format!("{}: {why}", c.path))
+                })
+                .collect();
+            let chat_cancel = turn.chat.clone();
+            let chat_confirm = turn.chat.clone();
+            let confirm = (!todo.is_empty() && !turn.busy).then(|| {
+                let label = if todo.len() == 1 {
+                    "Restore 1 file".to_string()
+                } else {
+                    format!("Restore {} files", todo.len())
+                };
+                ui::primary_button(("room.turn.confirm", key), label, cx)
+                    .test_support()
+                    .h(room::CHIP)
+                    .on_click(move |_, _, cx| {
+                        chat_confirm.update(cx, |c, cx| c.back(at, Session::confirm_back, cx));
+                    })
+            });
+            let cancel = ui::quiet_button(("room.turn.cancel", key), "Cancel", cx)
+                .test_support()
+                .h(room::CHIP)
+                .on_click(move |_, _, cx| {
+                    chat_cancel.update(cx, |c, cx| c.back(at, Session::cancel_back, cx));
+                });
+            let preview = ui::card_inset(div(), cx)
+                .id(("room.turn.plan", key))
+                .test_support()
+                .flex()
+                .flex_col()
+                .gap(space::XS)
+                .p(space::SM)
+                .text_size(text::LABEL)
+                .text_color(t.muted)
+                .when(!revert_line.is_empty(), |d| {
+                    d.child(format!("Reverts: {revert_line}"))
+                })
+                .children(notes.into_iter().map(|line| div().child(line)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(space::XS)
+                        .pt(space::XS)
+                        .child(cancel)
+                        .children(confirm),
+                )
+                .into_any_element();
+            (None, None, Some(preview))
+        }
+    };
+
+    let file_list = is_open.then(|| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(space::XXS)
+            .pt(space::XS)
+            .children(snap.files.iter().enumerate().map(|(fi, f)| {
+                let doc = Doc::Diff(DiffDoc {
+                    repo: snap.repo.clone(),
+                    path: f.path.clone(),
+                    orig_path: f.orig_path.clone(),
+                    left: Side::Rev {
+                        rev: snap.start.clone(),
+                    },
+                    right: Side::Rev {
+                        rev: snap.end.clone(),
+                    },
+                });
+                ui::row(("room.turn.file", key * 32 + fi), false, cx)
+                    .test_support()
+                    .h(segment::HEIGHT)
+                    .gap(space::SM)
+                    .on_click(move |_, w, cx| dock::open_beside(doc.clone(), false, false, w, cx))
+                    .child(ui::status(util::status_of(f), cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(mono(cx))
+                            .text_size(text::LABEL)
+                            .child(f.path.clone()),
+                    )
+            }))
+    });
+
+    ui::card_inset(div(), cx)
+        .id(("room.turn.snapshot", key))
+        .test_support()
+        .flex()
+        .flex_col()
+        .gap(space::XS)
+        .px(space::MD)
+        .py(space::SM)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(space::SM)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(mono(cx))
+                        .text_size(text::LABEL)
+                        .text_color(t.fg)
+                        .child(title),
+                )
+                .when_some(status_badge, |d, badge| {
+                    d.child(
+                        div()
+                            .text_size(text::LABEL)
+                            .text_color(t.ready)
+                            .child(badge),
+                    )
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(space::XXS)
+                        .child(diff_btn)
+                        .children(action_el),
+                ),
+        )
+        .children(file_list)
+        .children(detail_el)
+        .into_any_element()
+}
+
+pub(super) fn group_section(group: &SessionGroup, cx: &App) -> AnyElement {
+    let t = theme(cx);
+    let head_label = match &group.name {
+        Some(name) => format!("Group · {name}"),
+        None => "Group · inbox & watches".into(),
+    };
+    let watch_count = match group.watches.len() {
+        0 => None,
+        1 => Some("1 watch".to_string()),
+        n => Some(format!("{n} watches")),
+    };
+    let empty = group.messages.is_empty() && group.watches.is_empty();
+    div()
+        .id("room.group")
+        .test_support()
+        .flex()
+        .flex_col()
+        .gap(space::SM)
+        .pt(space::MD)
+        .border_t_1()
+        .border_color(t.line)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(space::SM)
+                .child(section_label("room.group.head", head_label, cx))
+                .when_some(watch_count, |d, count| {
+                    d.child(
+                        div()
+                            .font_family(mono(cx))
+                            .text_size(text::LABEL)
+                            .text_color(t.muted)
+                            .child(count),
+                    )
+                }),
+        )
+        .when(empty, |d| {
+            d.child(
+                div()
+                    .id("room.group.empty")
+                    .test_support()
+                    .text_size(text::SMALL)
+                    .text_color(t.muted)
+                    .child(if group.members.is_empty() {
+                        "No group messages or watches.".to_string()
+                    } else {
+                        format!("{} in group · no messages yet.", group.members.join(", "))
+                    }),
+            )
+        })
+        .children(group.messages.iter().enumerate().map(|(i, msg)| {
+            ui::card(div(), cx)
+                .id(("room.group.msg", i))
+                .test_support()
+                .flex()
+                .flex_col()
+                .gap(space::XXS)
+                .px(space::MD)
+                .py(space::SM)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::SM)
+                        .when(msg.unread, |d| d.child(ui::signal_dot(Signal::Wait, cx)))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(text::LABEL)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.fg)
+                                .child(format!("{} → {}", msg.from, msg.to)),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(text::LABEL)
+                        .text_color(t.muted)
+                        .child(msg.text.clone()),
+                )
+        }))
+        .when(!group.watches.is_empty(), |d| {
+            d.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(space::XS)
+                    .children(group.watches.iter().enumerate().map(|(i, w)| {
+                        ui::card(div(), cx)
+                            .id(("room.watch", i))
+                            .test_support()
+                            .aria_label(format!("watch: {}", w.target))
+                            .flex()
+                            .items_center()
+                            .gap(space::XS)
+                            .h(room::CHIP)
+                            .px(space::MD)
+                            .rounded(radius::ITEM)
+                            .text_size(text::LABEL)
+                            .text_color(t.muted)
+                            .child(ui::signal_dot(Signal::Neutral, cx))
+                            .child(format!("watch: {}", w.target))
+                    })),
+            )
+        })
+        .into_any_element()
+}
+
+pub(super) fn commits_section(commits: &[SessionCommit], cx: &App) -> AnyElement {
+    let t = theme(cx);
+    let heading = if commits.is_empty() {
+        "Commits".to_string()
+    } else {
+        format!("Commits · {} ahead of base", commits.len())
+    };
+    div()
+        .id("room.commits")
+        .test_support()
+        .flex()
+        .flex_col()
+        .gap(space::XS)
+        .pt(space::MD)
+        .border_t_1()
+        .border_color(t.line)
+        .child(section_label("room.commits.head", heading, cx))
+        .when(commits.is_empty(), |d| {
+            d.child(
+                div()
+                    .id("room.commits.empty")
+                    .test_support()
+                    .text_size(text::SMALL)
+                    .text_color(t.muted)
+                    .child("No commits ahead of base."),
+            )
+        })
+        .children(commits.iter().take(12).enumerate().map(|(i, c)| {
+            let repo = c.repo.clone();
+            let label = format!("{} {} ({})", c.short_sha, c.subject, c.repo_name);
+            ui::row(("room.commit", i), false, cx)
+                .test_support()
+                .role(Role::Button)
+                .aria_label(label)
+                .h(room::ROW)
+                .gap(space::SM)
+                .on_click(move |_, w, cx| {
+                    dock::open_doc(Doc::Log { repo: repo.clone() }, true, w, cx);
+                })
+                .child(
+                    div()
+                        .flex_none()
+                        .w(room::SHA)
+                        .font_family(mono(cx))
+                        .text_size(text::LABEL)
+                        .text_color(t.muted)
+                        .child(c.short_sha.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(text::SMALL)
+                        .text_color(t.fg)
+                        .child(c.subject.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .font_family(mono(cx))
+                        .text_size(text::LABEL)
+                        .text_color(t.muted)
+                        .child(c.repo_name.clone()),
+                )
+        }))
+        .into_any_element()
+}
+
+/// View-only markdown preview loader for Lens 2 (Preview).
+#[derive(Default)]
+pub(super) struct PreviewPane {
+    docs: HashMap<String, Interest<Docs>>,
+    selected: Option<(String, String)>,
+    loaded: Option<((String, String), Result<Entity<Markdown>, String>)>,
+    load: Option<Task<()>>,
+}
+
+impl PreviewPane {
+    pub(super) fn sync(&mut self, repos: &[RepoInfo], cx: &mut Context<Overview>) {
+        let active: HashSet<&str> = repos.iter().map(|r| r.path.as_str()).collect();
+        self.docs.retain(|p, _| active.contains(p.as_str()));
+        for r in repos {
+            self.docs
+                .entry(r.path.clone())
+                .or_insert_with(|| Interest::view(kernel::docs::get(cx, &r.path), cx));
+        }
+        let candidates = self.candidates(repos, cx);
+        if self
+            .selected
+            .as_ref()
+            .is_none_or(|sel| !candidates.iter().any(|(r, p, _)| (r, p) == (&sel.0, &sel.1)))
+        {
+            self.selected = candidates.first().map(|(r, p, _)| (r.clone(), p.clone()));
+        }
+        if let Some(key) = self.selected.clone() {
+            if self.loaded.as_ref().map(|(k, _)| k) != Some(&key) && self.load.is_none() {
+                self.start_load(key, cx);
+            }
+        } else {
+            self.loaded = None;
+            self.load = None;
+        }
+    }
+
+    pub(super) fn pick(&mut self, key: (String, String), cx: &mut Context<Overview>) {
+        self.selected = Some(key.clone());
+        self.loaded = None;
+        self.start_load(key, cx);
+        cx.notify();
+    }
+
+    pub(super) fn selected(&self) -> Option<&(String, String)> {
+        self.selected.as_ref()
+    }
+
+    fn candidates(&self, repos: &[RepoInfo], cx: &App) -> Vec<(String, String, String)> {
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        for repo in repos {
+            if let Some(status) = Repo::get(cx, &repo.path).and_then(Repo::status) {
+                for c in &status.changes {
+                    if is_markdown(&c.path) && seen.insert((repo.path.clone(), c.path.clone())) {
+                        out.push((repo.path.clone(), c.path.clone(), repo.name.clone()));
+                    }
+                }
+            }
+        }
+        for repo in repos {
+            if let Some(docs) = self
+                .docs
+                .get(&repo.path)
+                .and_then(|i| i.loaded(cx))
+                .filter(|r| r.error.is_none())
+                .and_then(|r| r.value.as_ref())
+            {
+                for d in &docs.all {
+                    if is_markdown(&d.path) && seen.insert((repo.path.clone(), d.path.clone())) {
+                        out.push((repo.path.clone(), d.path.clone(), repo.name.clone()));
+                    }
+                }
+            }
+        }
+        if out.is_empty() {
+            for repo in repos {
+                let readme = std::path::Path::new(&repo.path).join("README.md");
+                if readme.is_file() && seen.insert((repo.path.clone(), "README.md".into())) {
+                    out.push((repo.path.clone(), "README.md".into(), repo.name.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    fn start_load(&mut self, key: (String, String), cx: &mut Context<Overview>) {
+        let core = kernel::core(cx).clone();
+        let (repo, path) = key.clone();
+        let job = blocking::run(cx, move || {
+            api::read_file(&core, &repo, None, &path).map_err(|e| e.to_string())
+        });
+        self.load = Some(cx.spawn(async move |this, cx| {
+            let result = job.await;
+            this.update(cx, |this, cx| {
+                if let Some(named) = this.named.as_mut() {
+                    named.preview.load = None;
+                    if named.preview.selected.as_ref() == Some(&key) {
+                        let built = match result {
+                            Ok(Content::Text { text }) => {
+                                let links = Links::Repo {
+                                    repo: key.0.clone(),
+                                    rev: None,
+                                    path: key.1.clone(),
+                                };
+                                Ok(cx.new(|cx| Markdown::new(text, links, false, cx)))
+                            }
+                            Ok(_) => Err("This file cannot be previewed as markdown.".into()),
+                            Err(e) => Err(e),
+                        };
+                        named.preview.loaded = Some((key, built));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    pub(super) fn render(&self, repos: &[RepoInfo], cx: &Context<Overview>) -> AnyElement {
+        let t = theme(cx);
+        let candidates = self.candidates(repos, cx);
+        if candidates.is_empty() {
+            return div()
+                .id("room.pane.preview")
+                .test_support()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .p(space::XL)
+                .gap(space::MD)
+                .child(
+                    div()
+                        .id("room.preview.empty")
+                        .test_support()
+                        .text_size(text::BODY)
+                        .text_color(t.muted)
+                        .child("No markdown files found in this session."),
+                )
+                .child(
+                    ui::quiet_button("room.preview.openFile", "Open a file…", cx)
+                        .test_support()
+                        .h(segment::HEIGHT)
+                        .on_click(|_, w, cx| actions::dispatch(w, cx, "file.goto")),
+                )
+                .into_any_element();
+        }
+        let picker = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(space::XS)
+            .px(space::LG)
+            .py(space::SM)
+            .border_b_1()
+            .border_color(t.line)
+            .children(
+                candidates
+                    .iter()
+                    .take(8)
+                    .enumerate()
+                    .map(|(i, (repo, path, repo_name))| {
+                        let on = self.selected.as_ref()
+                            == Some(&(repo.clone(), path.clone()));
+                        let key = (repo.clone(), path.clone());
+                        let label = if repos.len() > 1 {
+                            format!("{repo_name}/{}", util::base_name(path))
+                        } else {
+                            path.clone()
+                        };
+                        ui::pressable(("room.preview.pick", i))
+                            .test_support()
+                            .role(Role::Button)
+                            .aria_label(path.clone())
+                            .aria_selected(on)
+                            .h(room::CHIP)
+                            .px(space::MD)
+                            .rounded(radius::ITEM)
+                            .font_family(mono(cx))
+                            .text_size(text::LABEL)
+                            .text_color(if on { t.fg } else { t.muted })
+                            .bg(if on { t.active_bg } else { t.card })
+                            .when(on, |d| d.shadow(vec![ui::marker(cx)]))
+                            .when(!on, |d| d.hover(|s| s.bg(t.card_hover).text_color(t.fg)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(named) = this.named.as_mut() {
+                                    named.preview.pick(key.clone(), cx);
+                                }
+                            }))
+                            .child(label)
+                    }),
+            );
+        let body: AnyElement = match &self.loaded {
+            Some((_, Ok(md))) => div()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(md.clone())
+                .into_any_element(),
+            Some((_, Err(e))) => div()
+                .p(space::XL)
+                .text_size(text::SMALL)
+                .text_color(t.fail)
+                .child(e.clone())
+                .into_any_element(),
+            None => ui::loading(cx).into_any_element(),
+        };
+        div()
+            .id("room.pane.preview")
+            .test_support()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(picker)
+            .child(body)
+            .into_any_element()
+    }
+}
+
+pub(super) fn council_ci_lens(
+    repos: &[RepoInfo],
+    findings: &[RoomFinding],
+    statuses: Vec<AnyElement>,
+    pipelines: Option<&(String, Entity<forge::Pipelines>)>,
+    cx: &Context<Overview>,
+) -> AnyElement {
+    let t = theme(cx);
+    let live_runs: Vec<_> = live::all(cx)
+        .into_iter()
+        .filter(|c| {
+            let c = c.read(cx);
+            repos.iter().any(|r| r.path == c.repo)
+                && matches!(c.phase, live::Phase::Preparing | live::Phase::Running)
+        })
+        .collect();
+
+    let has_live = !live_runs.is_empty();
+    let council_section = div()
+        .id("room.council")
+        .test_support()
+        .flex()
+        .flex_col()
+        .gap(space::SM)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(space::MD)
+                .child(section_label("room.council.head", "Council", cx))
+                .child(
+                    ui::primary_button("room.council.run", "Run Council", cx)
+                        .test_support()
+                        .h(segment::HEIGHT)
+                        .on_click(|_, w, cx| dock::open("council", w, cx)),
+                ),
+        )
+        .children(live_runs.into_iter().enumerate().map(|(i, run)| {
+            let c = run.read(cx);
+            let doc = Doc::Council {
+                repo: c.repo.clone(),
+                task: c.task.clone(),
+                round: c.run.clone(),
+            };
+            let title = format!("{} · {}", chat::label(&c.repo, cx), c.title());
+            ui::card_button(("room.council.live", i), cx)
+                .test_support()
+                .w_full()
+                .gap(space::SM)
+                .px(space::MD)
+                .py(space::SM)
+                .on_click(move |_, w, cx| dock::open_doc(doc.clone(), true, w, cx))
+                .child(ui::signal_dot(Signal::Pulse, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(text::SMALL)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                )
+        }))
+        .children(findings.iter().enumerate().map(|(i, f)| {
+            let (repo, task, round, id) =
+                (f.repo.clone(), f.task.clone(), f.round.clone(), f.id.clone());
+            ui::card(div(), cx)
+                .id(("room.council.finding", i))
+                .test_support()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(space::MD)
+                .px(space::MD)
+                .py(space::SM)
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap(space::SM)
+                        .child(ui::signal_dot(
+                            if f.ready { Signal::Ready } else { Signal::Wait },
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(text::SMALL)
+                                .child(format!("{} · {}", f.repo_name, f.title)),
+                        ),
+                )
+                .child(
+                    ui::quiet_button(("room.council.open", i), "Inspect", cx)
+                        .test_support()
+                        .h(room::CHIP)
+                        .on_click(move |_, _, cx| {
+                            council::show_finding(&repo, &task, &round, Some(&id), cx);
+                        }),
+                )
+        }))
+        .when(!has_live && findings.is_empty(), |d| {
+            d.child(
+                div()
+                    .text_size(text::SMALL)
+                    .text_color(t.muted)
+                    .child("No open Council findings."),
+            )
+        });
+
+    let ci_picker = (repos.len() > 1).then(|| {
+        let current = pipelines.map(|(r, _)| r.as_str());
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(space::XS)
+            .children(repos.iter().enumerate().map(|(i, r)| {
+                let on = current == Some(r.path.as_str());
+                let path = r.path.clone();
+                ui::pressable(("room.ci.repo", i))
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_selected(on)
+                    .h(room::CHIP)
+                    .px(space::MD)
+                    .rounded(radius::ITEM)
+                    .text_size(text::LABEL)
+                    .text_color(if on { t.fg } else { t.muted })
+                    .bg(if on { t.active_bg } else { t.card })
+                    .when(on, |d| d.shadow(vec![ui::marker(cx)]))
+                    .when(!on, |d| d.hover(|s| s.bg(t.card_hover).text_color(t.fg)))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.pick_ci_repo(path.clone(), w, cx);
+                    }))
+                    .child(r.name.clone())
+            }))
+    });
+
+    div()
+        .id("room.pane.council")
+        .test_support()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .p(space::LG)
+        .gap(space::XL)
+        .child(council_section)
+        .when(!statuses.is_empty(), |d| {
+            d.child(super::status::block(statuses, cx))
+        })
+        .when_some(pipelines, |d, (_, view)| {
+            d.child(
+                div()
+                    .id("room.ci.pipelines")
+                    .test_support()
+                    .flex()
+                    .flex_col()
+                    .gap(space::SM)
+                    .child(section_label("room.ci.head", "Pipelines", cx))
+                    .children(ci_picker)
+                    .child(
+                        ui::card(div(), cx)
+                            .min_h(room::PROC_MIN)
+                            .overflow_hidden()
+                            .child(view.clone()),
+                    ),
+            )
+        })
+        .into_any_element()
+}
+
+pub(super) fn processes_files_lens(
+    repos: &[RepoInfo],
+    procs_list: &[RoomProcess],
+    embedded_proc: Option<&AnyView>,
+    cx: &Context<Overview>,
+) -> AnyElement {
+    let t = theme(cx);
+    let manage_repo = repos.first().map(|r| r.path.clone());
+    let procs_section = div()
+        .id("room.processes")
+        .test_support()
+        .flex()
+        .flex_col()
+        .gap(space::SM)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(space::MD)
+                .child(section_label("room.processes.head", "Defined processes", cx))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::XS)
+                        .when(manage_repo.is_some(), |d| {
+                            let label = if embedded_proc.is_some() {
+                                "Hide manager"
+                            } else {
+                                "Manage inline"
+                            };
+                            d.child(
+                                ui::quiet_button("room.processes.embed", label, cx)
+                                    .test_support()
+                                    .h(segment::HEIGHT)
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        this.toggle_inline_processes(w, cx);
+                                    })),
+                            )
+                        })
+                        .when_some(manage_repo, |d, repo| {
+                            d.child(
+                                ui::quiet_button("room.processes.manage", "Open Processes…", cx)
+                                    .test_support()
+                                    .h(segment::HEIGHT)
+                                    .on_click(move |_, w, cx| {
+                                        dock::open_doc(
+                                            Doc::Process { repo: repo.clone() },
+                                            true,
+                                            w,
+                                            cx,
+                                        );
+                                    }),
+                            )
+                        }),
+                ),
+        )
+        .when(procs_list.is_empty(), |d| {
+            d.child(
+                div()
+                    .id("room.processes.empty")
+                    .test_support()
+                    .text_size(text::SMALL)
+                    .text_color(t.muted)
+                    .child("No processes defined in this session."),
+            )
+        })
+        .children(procs_list.iter().enumerate().map(|(i, p)| {
+            let (log_repo, log_name) = (p.repo.clone(), p.name.clone());
+            let (act_repo, act_name) = (p.repo.clone(), p.name.clone());
+            let running = p.running;
+            ui::card(div(), cx)
+                .id(("room.proc", i))
+                .test_support()
+                .flex()
+                .items_center()
+                .gap(space::MD)
+                .px(space::MD)
+                .py(space::SM)
+                .child(ui::signal_dot(p.signal, cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(text::SMALL)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(format!("{} · {}", p.name, p.repo_name)),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .font_family(mono(cx))
+                                .text_size(text::LABEL)
+                                .text_color(t.muted)
+                                .child(format!("{} · {}", p.state_text, p.detail)),
+                        ),
+                )
+                .child(
+                    ui::quiet_button(("room.proc.log", i), "Log", cx)
+                        .test_support()
+                        .h(room::CHIP)
+                        .on_click(move |_, w, cx| {
+                            processes::show_run(log_repo.clone(), log_name.clone(), w, cx);
+                        }),
+                )
+                .child(if running {
+                    ui::quiet_button(("room.proc.stop", i), "Stop", cx)
+                        .test_support()
+                        .h(room::CHIP)
+                        .on_click(move |_, _, cx| {
+                            procs::stop(cx, &act_repo, &act_name, false).detach();
+                        })
+                        .into_any_element()
+                } else {
+                    ui::primary_button(("room.proc.start", i), "Start", cx)
+                        .test_support()
+                        .h(room::CHIP)
+                        .on_click(move |_, _, cx| {
+                            procs::start(cx, &act_repo, &act_name, false).detach();
+                        })
+                        .into_any_element()
+                })
+        }))
+        .when_some(embedded_proc, |d, view| {
+            d.child(
+                ui::card(div(), cx)
+                    .id("room.processes.view")
+                    .test_support()
+                    .h(room::DIFF_MIN)
+                    .overflow_hidden()
+                    .child(view.clone()),
+            )
+        });
+
+    let mut touched = Vec::new();
+    for repo in repos {
+        if let Some(status) = Repo::get(cx, &repo.path).and_then(Repo::status) {
+            for c in &status.changes {
+                touched.push((repo.path.clone(), repo.name.clone(), c.clone()));
+            }
+        }
+    }
+    let files_section = div()
+        .id("room.files")
+        .test_support()
+        .flex()
+        .flex_col()
+        .gap(space::SM)
+        .child(section_label(
+            "room.files.head",
+            format!("Touched files · {}", touched.len()),
+            cx,
+        ))
+        .when(touched.is_empty(), |d| {
+            d.child(
+                div()
+                    .text_size(text::SMALL)
+                    .text_color(t.muted)
+                    .child("No modified files in this session."),
+            )
+        })
+        .children(touched.into_iter().enumerate().map(|(i, (repo, name, c))| {
+            let loc = Location {
+                repo: repo.clone(),
+                path: c.path.clone(),
+                rev: None,
+                line: None,
+                doc: None,
+            };
+            let diff = DiffDoc {
+                repo,
+                path: c.path.clone(),
+                orig_path: c.orig_path.clone(),
+                left: Side::Head,
+                right: Side::Worktree,
+            };
+            ui::card(div(), cx)
+                .id(("room.file", i))
+                .test_support()
+                .flex()
+                .items_center()
+                .gap(space::SM)
+                .px(space::MD)
+                .py(space::XS)
+                .child(ui::status(util::status_of(&c), cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(mono(cx))
+                        .text_size(text::SMALL)
+                        .child(format!("{name}/{}", c.path)),
+                )
+                .child(
+                    ui::quiet_button(("room.file.open", i), "Open file", cx)
+                        .test_support()
+                        .h(room::CHIP)
+                        .on_click(move |_, _, cx| crate::files::open(cx, loc.clone())),
+                )
+                .child(
+                    ui::quiet_button(("room.file.diff", i), "Diff", cx)
+                        .test_support()
+                        .h(room::CHIP)
+                        .on_click(move |e, w, cx| {
+                            if e.modifiers().alt {
+                                dock::open_beside(Doc::Diff(diff.clone()), true, true, w, cx);
+                            } else {
+                                show_diff(cx, diff.clone(), true);
+                            }
+                        }),
+                )
+        }));
+
+    div()
+        .id("room.pane.processes")
+        .test_support()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .overflow_y_scroll()
+        .p(space::LG)
+        .gap(space::XL)
+        .child(procs_section)
+        .child(files_section)
+        .into_any_element()
+}
+
+fn first_non_empty(text: &str) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    Some(util::clip(line, 140))
+}
+
+fn format_ms(ms: u64) -> String {
+    let secs = Duration::from_millis(ms).as_secs();
+    if secs < 60 {
+        format!("{secs}s")
+    } else {
+        format!("{}m {:02}s", secs / 60, secs % 60)
+    }
+}

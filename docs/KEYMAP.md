@@ -58,6 +58,7 @@ parse unbinds the action. M3 rows keep their chords free until their actions exi
 | `panel.overview` | Overview | — | 0.8.0 | F |
 | `panel.review` | Review | — | 0.8.0 | F |
 | `panel.rightRail` | Show or Hide Right Rail | — | 0.8.0 | F |
+| `session.chatOnly` | Chat Only | Cmd+Shift+M | 0.8.0 | F |
 | `session.switch` | Switch Session or Tab | Cmd+K / Ctrl+Shift+K on Windows and Linux | Sessions | F |
 | `session.next` | Next Session | Cmd+Alt+] | Sessions | F |
 | `session.prev` | Previous Session | Cmd+Alt+[ | Sessions | F |

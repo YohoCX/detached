@@ -2,13 +2,13 @@ use std::collections::{HashMap, HashSet};
 
 use detached_core::api;
 use detached_core::git::patch::FilePatch;
-use detached_core::types::{Content, FileChange, WorkingLineCounts};
+use detached_core::types::{Content, FileChange, InProgress, WorkingLineCounts};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Role,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
-    prelude::FluentBuilder,
+    App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
+    div, prelude::FluentBuilder,
 };
 use kernel::workspace::{Event, Workspace};
 use kernel::{
@@ -18,8 +18,9 @@ use kernel::{
     resource::Interest,
 };
 
-use crate::files::{DiffDoc, Side, show_diff};
-use crate::ui::{self, GAP, radius, text, theme};
+use crate::files::{DiffDoc, DiffOptions, DiffView, Side, show_diff};
+use crate::ui::theme::{mono, room, segment};
+use crate::ui::{self, radius, space, text, theme};
 use crate::{dock, util};
 
 use super::sync_line;
@@ -28,7 +29,10 @@ pub(super) struct WorkingChanges {
     workspace: Option<String>,
     session: String,
     active: bool,
+    repo_filter: Option<String>,
     selected: Option<DiffDoc>,
+    show_inline: bool,
+    inline_diff: Option<Entity<DiffView>>,
     preview: Option<Result<Preview, String>>,
     counts: HashMap<String, Interest<WorkingLineCounts>>,
     load: Option<Task<()>>,
@@ -62,7 +66,10 @@ impl WorkingChanges {
             workspace: workspace.id().map(str::to_owned),
             session: workspace.session_id().into(),
             active: false,
+            repo_filter: None,
             selected: None,
+            show_inline: false,
+            inline_diff: None,
             preview: None,
             counts: HashMap::new(),
             load: None,
@@ -81,6 +88,7 @@ impl WorkingChanges {
             if self.active {
                 self.active = false;
                 self.preview = None;
+                self.inline_diff = None;
                 self.counts.clear();
                 self.reload = false;
                 self.selection += 1;
@@ -88,6 +96,13 @@ impl WorkingChanges {
             return;
         }
         let members = work.session_repos();
+        if self
+            .repo_filter
+            .as_ref()
+            .is_some_and(|p| !members.iter().any(|r| r.path == *p))
+        {
+            self.repo_filter = None;
+        }
         if refreshed.is_some_and(|path| !members.iter().any(|r| r.path == path)) {
             return;
         }
@@ -105,10 +120,13 @@ impl WorkingChanges {
             })
             .map(|r| r.path.clone())
             .collect();
+        let filter = self.repo_filter.as_deref();
         let next = self
             .selected
             .as_ref()
-            .filter(|d| members.iter().any(|r| r.path == d.repo))
+            .filter(|d| {
+                filter.is_none_or(|f| f == d.repo) && members.iter().any(|r| r.path == d.repo)
+            })
             .and_then(|d| {
                 let change = changes(&d.repo).iter().find(|c| c.path == d.path)?;
                 Some(diff_doc(&d.repo, change))
@@ -116,11 +134,12 @@ impl WorkingChanges {
             .or_else(|| {
                 members
                     .iter()
+                    .filter(|r| filter.is_none_or(|f| f == r.path))
                     .find_map(|r| changes(&r.path).first().map(|c| diff_doc(&r.path, c)))
             });
         let changed = self.selected != next;
         if changed {
-            self.select(next);
+            self.select(next, cx);
         }
         self.counts.retain(|path, _| dirty.contains(path));
         for path in dirty {
@@ -141,11 +160,26 @@ impl WorkingChanges {
         cx.notify();
     }
 
-    fn select(&mut self, doc: Option<DiffDoc>) {
-        self.selected = doc;
+    fn select(&mut self, doc: Option<DiffDoc>, cx: &mut Context<Self>) {
+        self.selected = doc.clone();
         self.selection += 1;
         self.preview = None;
         self.reload = false;
+        if self.show_inline {
+            self.sync_inline(doc, cx);
+        }
+    }
+
+    fn sync_inline(&mut self, doc: Option<DiffDoc>, cx: &mut Context<Self>) {
+        match doc {
+            Some(doc) => match &self.inline_diff {
+                Some(view) => view.update(cx, |v, cx| v.show(doc, cx)),
+                None => {
+                    self.inline_diff = Some(cx.new(|cx| DiffView::new(doc, DiffOptions::default(), cx)));
+                }
+            },
+            None => self.inline_diff = None,
+        }
     }
 
     fn load_preview(&mut self, cx: &mut Context<Self>) {
@@ -224,14 +258,14 @@ impl WorkingChanges {
                 ))
                 .flex()
                 .flex_none()
-                .gap(GAP / 2.)
-                .font_family(theme::mono(cx))
-                .text_size(text::BODY)
+                .gap(space::XS)
+                .font_family(mono(cx))
+                .text_size(text::LABEL)
                 .child(div().text_color(t.added).child(format!("+{added}")))
                 .child(div().text_color(t.deleted).child(format!("−{deleted}")))
                 .into_any_element(),
             None => div()
-                .text_size(text::BODY)
+                .text_size(text::LABEL)
                 .text_color(t.muted)
                 .child("Binary")
                 .into_any_element(),
@@ -250,23 +284,24 @@ impl WorkingChanges {
         .aria_label(path.clone())
         .aria_selected(selected)
         .min_w_0()
-        .gap(GAP / 2.)
-        .px(GAP / 2.)
-        .py(GAP / 3.)
-        .rounded(radius::BADGE)
+        .gap(space::SM)
+        .px(space::MD)
+        .py(space::SM)
+        .rounded(radius::ITEM)
         .cursor_pointer()
         .when(tile, |d| {
             d.flex_1()
-                .flex_basis(GAP * 13.)
-                .max_w(GAP * 23.)
-                .min_h(GAP * 5.)
-                .border_1()
-                .border_color(if selected { t.selected_ring } else { t.line })
-                .bg(t.code_block_bg)
+                .min_w(space::PAGE * 4.)
+                .max_w(space::PAGE * 7.)
+                .bg(t.card)
         })
         .when(!tile, |d| d.w_full())
-        .when(selected, |d| d.bg(t.selected))
-        .when(!selected, |d| d.hover(|s| s.bg(t.hover)))
+        .when(selected, |d| {
+            d.bg(t.active_bg).shadow(vec![ui::marker(cx)])
+        })
+        .when(!selected, |d| {
+            d.hover(|s| s.bg(if tile { t.card_hover } else { t.hover }))
+        })
         .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
         .child(ui::status(util::status_of(change), cx))
         .child(
@@ -275,14 +310,15 @@ impl WorkingChanges {
                 .flex_1()
                 .min_w_0()
                 .when(tile, |d| d.flex_col())
-                .when(!tile, |d| d.gap(GAP))
+                .when(!tile, |d| d.items_center().gap(space::MD))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .font_family(theme::mono(cx))
-                        .text_size(text::HEADING)
+                        .font_family(mono(cx))
+                        .text_size(text::SMALL)
+                        .text_color(t.fg)
                         .child(name),
                 )
                 .children(stats),
@@ -291,58 +327,98 @@ impl WorkingChanges {
             if e.modifiers().alt {
                 dock::open_beside(Doc::Diff(doc.clone()), true, true, w, cx);
             } else if this.selected.as_ref() != Some(&doc) {
-                this.select(Some(doc.clone()));
+                this.select(Some(doc.clone()), cx);
                 this.load_preview(cx);
                 cx.notify();
             }
         }))
     }
 
-    fn preview(&self, doc: DiffDoc, cx: &App) -> impl IntoElement + use<> {
+    fn preview(&self, doc: DiffDoc, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
-        let body = div().min_w_0().text_size(text::BODY);
-        let body = match &self.preview {
-            Some(Ok(Preview::Hunk {
-                header,
-                lines,
-                more,
-                ..
-            })) => body
-                .font_family(theme::mono(cx))
-                .child(div().text_color(t.muted).child(header.clone()))
-                .children(lines.iter().enumerate().map(|(i, line)| {
-                    let color = match line.as_bytes().first() {
-                        Some(b'+') => t.added,
-                        Some(b'-') => t.deleted,
-                        Some(b'\\') => t.muted,
-                        _ => t.fg,
-                    };
-                    div()
-                        .id(("overview.preview.line", i))
-                        .test_support()
-                        .aria_label(line.clone())
-                        .text_color(color)
-                        .whitespace_nowrap()
-                        .truncate()
-                        .child(line.clone())
-                }))
-                .when(*more, |d| d.child(div().text_color(t.muted).child("…"))),
-            Some(Ok(Preview::Note(note))) => body.text_color(t.muted).child(
-                div()
-                    .id("overview.preview.note")
-                    .test_support()
-                    .aria_label(note.clone())
-                    .child(note.clone()),
-            ),
-            Some(Err(error)) => body.text_color(t.error).child(error.clone()),
-            None => body.text_color(t.muted).child("Loading preview…"),
+        let body = if self.show_inline
+            && let Some(view) = self.inline_diff.clone()
+        {
+            div()
+                .id("room.changes.diff")
+                .test_support()
+                .w_full()
+                .h(room::DIFF_MIN)
+                .rounded(radius::ITEM)
+                .overflow_hidden()
+                .child(view)
+                .into_any_element()
+        } else {
+            let body = div().min_w_0().text_size(text::SMALL);
+            match &self.preview {
+                Some(Ok(Preview::Hunk {
+                    header,
+                    lines,
+                    more,
+                    ..
+                })) => body
+                    .font_family(mono(cx))
+                    .child(div().text_color(t.muted).child(header.clone()))
+                    .children(lines.iter().enumerate().map(|(i, line)| {
+                        let color = match line.as_bytes().first() {
+                            Some(b'+') => t.added,
+                            Some(b'-') => t.deleted,
+                            Some(b'\\') => t.muted,
+                            _ => t.fg,
+                        };
+                        div()
+                            .id(("overview.preview.line", i))
+                            .test_support()
+                            .aria_label(line.clone())
+                            .text_color(color)
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(line.clone())
+                    }))
+                    .when(*more, |d| d.child(div().text_color(t.muted).child("…")))
+                    .into_any_element(),
+                Some(Ok(Preview::Note(note))) => body
+                    .text_color(t.muted)
+                    .child(
+                        div()
+                            .id("overview.preview.note")
+                            .test_support()
+                            .aria_label(note.clone())
+                            .child(note.clone()),
+                    )
+                    .into_any_element(),
+                Some(Err(error)) => body
+                    .text_color(t.fail)
+                    .child(error.clone())
+                    .into_any_element(),
+                None => body
+                    .text_color(t.muted)
+                    .child("Loading preview…")
+                    .into_any_element(),
+            }
         };
         let (path_id, path) = match &doc.orig_path {
             Some(old) => ("overview.rename", format!("{old} → {}", doc.path)),
             None => ("overview.preview.path", doc.path.clone()),
         };
+        let inline_label = if self.show_inline {
+            "Hunk preview"
+        } else {
+            "Inline diff"
+        };
+        let inline_doc = doc.clone();
+        let inline_toggle = ui::quiet_button("room.changes.inlineDiff", inline_label, cx)
+            .test_support()
+            .h(segment::HEIGHT)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.show_inline = !this.show_inline;
+                if this.show_inline {
+                    this.sync_inline(Some(inline_doc.clone()), cx);
+                }
+                cx.notify();
+            }));
         let full = ui::titled(
-            ui::quiet_button("overview.fullDiff", "Open full diff", cx),
+            ui::quiet_button("overview.fullDiff", "Open full diff", cx).h(segment::HEIGHT),
             "Alt-click to open beside",
         )
         .test_support()
@@ -355,29 +431,49 @@ impl WorkingChanges {
                 show_diff(cx, doc.clone(), true);
             }
         });
-        div()
+        ui::card(div(), cx)
             .id("overview.preview")
             .test_support()
+            .flex()
+            .flex_col()
+            .gap(space::SM)
             .min_w_0()
-            .my(GAP / 2.)
-            .px(GAP)
-            .py(GAP / 2.)
-            .rounded(radius::BADGE)
-            .bg(t.code_block_bg)
+            .mt(space::SM)
+            .p(space::LG)
             .child(
                 div()
-                    .id(path_id)
-                    .test_support()
-                    .aria_label(path.clone())
-                    .min_w_0()
-                    .truncate()
-                    .font_family(theme::mono(cx))
-                    .text_size(text::BODY)
-                    .text_color(t.muted)
-                    .child(path),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(space::MD)
+                    .child(
+                        div()
+                            .id(path_id)
+                            .test_support()
+                            .aria_label(path.clone())
+                            .min_w_0()
+                            .truncate()
+                            .font_family(mono(cx))
+                            .text_size(text::SMALL)
+                            .text_color(t.muted)
+                            .child(path),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(space::XS)
+                            .child(inline_toggle)
+                            .child(full),
+                    ),
             )
-            .child(body)
-            .child(div().flex().justify_end().child(full))
+            .child(
+                ui::card_inset(div(), cx)
+                    .min_w_0()
+                    .p(space::MD)
+                    .child(body),
+            )
     }
 }
 
@@ -429,6 +525,56 @@ impl Render for WorkingChanges {
                 None => pending = true,
             }
         }
+        let repo_chips = (groups.len() > 1).then(|| {
+            let all_on = self.repo_filter.is_none();
+            let chip = |id: SharedString, label: String, on: bool| {
+                ui::pressable(id)
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_selected(on)
+                    .h(room::CHIP)
+                    .px(space::MD)
+                    .rounded(radius::ITEM)
+                    .text_size(text::LABEL)
+                    .font_weight(if on {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(if on { t.fg } else { t.muted })
+                    .bg(if on { t.active_bg } else { t.card })
+                    .when(on, |d| d.shadow(vec![ui::marker(cx)]))
+                    .when(!on, |d| d.hover(|s| s.bg(t.card_hover).text_color(t.fg)))
+                    .child(label)
+            };
+            div()
+                .id("room.changes.repos")
+                .test_support()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(space::SM)
+                .child(
+                    chip("room.changes.repo.all".into(), format!("All repos · {total}"), all_on)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.repo_filter = None;
+                            this.sync(None, cx);
+                        })),
+                )
+                .children(groups.iter().enumerate().map(|(i, (repo, _, _, files))| {
+                    let on = self.repo_filter.as_deref() == Some(repo.path.as_str());
+                    let path = repo.path.clone();
+                    chip(
+                        SharedString::from(format!("room.changes.repo.{i}")),
+                        format!("{} · {}", repo.name, files.len()),
+                        on,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.repo_filter = Some(path.clone());
+                        this.sync(None, cx);
+                    }))
+                }))
+        });
         let notes = [
             (
                 pending,
@@ -452,32 +598,44 @@ impl Render for WorkingChanges {
             dirty,
             plural(dirty, "repository", "repositories")
         );
+        let filter = self.repo_filter.as_deref();
         div()
             .min_w_0()
             .w_full()
             .flex()
             .flex_col()
-            .gap(GAP / 2.)
+            .gap(space::MD)
             .child(
                 div()
-                    .id("overview.workingChanges")
-                    .test_support()
-                    .aria_label("Working changes")
-                    .text_size(text::PAGE)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Working changes"),
+                    .flex()
+                    .flex_wrap()
+                    .items_baseline()
+                    .justify_between()
+                    .gap(space::MD)
+                    .child(
+                        div()
+                            .id("overview.workingChanges")
+                            .test_support()
+                            .aria_label("Working changes")
+                            .text_size(text::TITLE)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.fg)
+                            .child("Working changes"),
+                    )
+                    .when(total > 0, |d| {
+                        d.child(
+                            div()
+                                .id("overview.changeCount")
+                                .test_support()
+                                .aria_label(summary.clone())
+                                .font_family(mono(cx))
+                                .text_size(text::LABEL)
+                                .text_color(t.muted)
+                                .child(summary),
+                        )
+                    }),
             )
-            .when(total > 0, |d| {
-                d.child(
-                    div()
-                        .id("overview.changeCount")
-                        .test_support()
-                        .aria_label(summary.clone())
-                        .text_size(text::BODY)
-                        .text_color(t.muted)
-                        .child(summary),
-                )
-            })
+            .children(repo_chips)
             .children(
                 notes
                     .into_iter()
@@ -487,7 +645,7 @@ impl Render for WorkingChanges {
                             .id(id)
                             .test_support()
                             .aria_label(note)
-                            .text_size(text::BODY)
+                            .text_size(text::SMALL)
                             .text_color(t.muted)
                             .child(note)
                     }),
@@ -496,6 +654,7 @@ impl Render for WorkingChanges {
                 groups
                     .into_iter()
                     .enumerate()
+                    .filter(|(_, (repo, ..))| filter.is_none_or(|f| f == repo.path))
                     .map(|(i, (repo, status, branch, files))| {
                         let tiles = total <= 8 && files.len() <= 4;
                         let selected = self.selected.as_ref().filter(|d| d.repo == repo.path);
@@ -513,14 +672,16 @@ impl Render for WorkingChanges {
                             }
                         });
                         div()
-                            .pt(GAP / 2.)
+                            .flex()
+                            .flex_col()
+                            .gap(space::XS)
+                            .pt(space::XS)
                             .child(
                                 div()
                                     .flex()
                                     .flex_wrap()
                                     .items_center()
-                                    .gap_x(GAP)
-                                    .pb(GAP / 2.)
+                                    .gap_x(space::MD)
                                     .child(
                                         div()
                                             .id(("overview.changeGroup", i))
@@ -531,7 +692,7 @@ impl Render for WorkingChanges {
                                             })
                                             .min_w_0()
                                             .truncate()
-                                            .text_size(text::HEADING)
+                                            .text_size(text::BODY)
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(repo.name.clone()),
                                     )
@@ -540,8 +701,8 @@ impl Render for WorkingChanges {
                                             div()
                                                 .min_w_0()
                                                 .truncate()
-                                                .font_family(theme::mono(cx))
-                                                .text_size(text::BODY)
+                                                .font_family(mono(cx))
+                                                .text_size(text::LABEL)
                                                 .text_color(t.muted)
                                                 .child(branch),
                                         )
@@ -552,7 +713,7 @@ impl Render for WorkingChanges {
                                                 .id(("overview.changeSync", i))
                                                 .test_support()
                                                 .aria_label(sync.clone())
-                                                .text_size(text::BODY)
+                                                .text_size(text::LABEL)
                                                 .text_color(t.muted)
                                                 .child(sync),
                                         )
@@ -560,15 +721,16 @@ impl Render for WorkingChanges {
                                     .when_some(status.in_progress.as_ref(), |d, op| {
                                         d.child(
                                             div()
-                                                .text_size(text::BODY)
-                                                .text_color(t.warning)
-                                                .child(super::super::operation(op)),
+                                                .text_size(text::LABEL)
+                                                .text_color(t.wait)
+                                                .child(operation(op)),
                                         )
                                     }),
                             )
                             .child(
                                 div()
-                                    .when(tiles, |d| d.flex().flex_wrap().gap(GAP / 2.))
+                                    .when(tiles, |d| d.flex().flex_wrap().gap(space::SM))
+                                    .when(!tiles, |d| d.flex().flex_col().gap(space::XXS))
                                     .children(rows),
                             )
                             .when_some(selected.filter(|_| tiles), |d, doc| {
@@ -576,6 +738,16 @@ impl Render for WorkingChanges {
                             })
                     }),
             )
+    }
+}
+
+fn operation(op: &InProgress) -> &'static str {
+    match op {
+        InProgress::Merge => "MERGING",
+        InProgress::Rebase => "REBASING",
+        InProgress::CherryPick => "CHERRY-PICKING",
+        InProgress::Revert => "REVERTING",
+        InProgress::Bisect => "BISECTING",
     }
 }
 

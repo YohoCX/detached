@@ -49,6 +49,7 @@ pub enum TopBar {
 pub enum ShellView {
     Overview,
     Session,
+    ChatOnly,
 }
 
 type View = fn(&mut Window, &mut App) -> AnyView;
@@ -74,6 +75,13 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             "Show or Hide Right Rail",
             Group::View,
             |w, cx| toggle_side(Side::Right, w, cx),
+        ),
+        actions::register(
+            cx,
+            "session.chatOnly",
+            "Chat Only",
+            Group::View,
+            toggle_chat_only,
         ),
     ]
 }
@@ -173,19 +181,26 @@ impl Side {
             .h_full()
     }
 
-    fn key_for(self, width: Pixels, overview: bool) -> &'static str {
+    fn key_for(self, width: Pixels, view: ShellView, creating: bool) -> &'static str {
         let narrow = width < rail::NARROW;
-        match (self, overview, narrow) {
-            (Self::Sessions, true, false) => "shell.left.overview",
-            (Self::Sessions, true, true) => "shell.left.overview.narrow",
-            (Self::Sessions, false, false) => "session.list.open",
-            (Self::Sessions, false, true) => "session.list.open.narrow",
-            (Self::Explorer, _, false) => "session.explorer.open",
-            (Self::Explorer, _, true) => "session.explorer.open.narrow",
-            (Self::Right, true, false) => "shell.right.open",
-            (Self::Right, true, true) => "shell.right.open.narrow",
-            (Self::Right, false, false) => "shell.right.session",
-            (Self::Right, false, true) => "shell.right.session.narrow",
+        let overview = match self {
+            Self::Sessions => view == ShellView::Overview || creating,
+            Self::Right => view == ShellView::Overview,
+            Self::Explorer => false,
+        };
+        match (self, view, overview, narrow) {
+            (Self::Sessions, _, true, false) => "shell.left.overview",
+            (Self::Sessions, _, true, true) => "shell.left.overview.narrow",
+            (Self::Sessions, _, false, false) => "session.list.open",
+            (Self::Sessions, _, false, true) => "session.list.open.narrow",
+            (Self::Explorer, ShellView::ChatOnly, _, false) => "shell.chatOnly.explorer",
+            (Self::Explorer, ShellView::ChatOnly, _, true) => "shell.chatOnly.explorer.narrow",
+            (Self::Explorer, _, _, false) => "session.explorer.open",
+            (Self::Explorer, _, _, true) => "session.explorer.open.narrow",
+            (Self::Right, _, true, false) => "shell.right.open",
+            (Self::Right, _, true, true) => "shell.right.open.narrow",
+            (Self::Right, _, false, false) => "shell.right.session",
+            (Self::Right, _, false, true) => "shell.right.session.narrow",
         }
     }
 }
@@ -216,6 +231,48 @@ pub(crate) fn enter_session(window: &mut Window, cx: &mut App) {
             s.view = ShellView::Session;
             cx.notify();
         });
+    }
+}
+
+pub(crate) fn is_chat_only(window: &Window, cx: &App) -> bool {
+    shell(window, cx).is_some_and(|s| s.read(cx).view == ShellView::ChatOnly)
+}
+
+pub(crate) fn enter_chat_only(window: &mut Window, cx: &mut App) {
+    sessions::provision::dismiss_new(cx);
+    let Some((repo, n, chat)) = chat::ensure_session_chat(cx) else {
+        Activity::global(cx).update(cx, |a, cx| {
+            a.say("Select a repository to chat about", false, cx)
+        });
+        return;
+    };
+    let Some(shell) = shell(window, cx) else {
+        return;
+    };
+    let view = shell.update(cx, |s, cx| {
+        s.view = ShellView::ChatOnly;
+        let key = (repo.clone(), n);
+        let view = match &s.chat_only {
+            Some((k, v)) if *k == key => v.clone(),
+            _ => {
+                let v = cx.new(|cx| chat::ChatView::new(chat, window, cx));
+                s.chat_only = Some((key, v.clone()));
+                v
+            }
+        };
+        cx.notify();
+        view
+    });
+    view.update(cx, |v, cx| v.focus(window, cx));
+    window.refresh();
+}
+
+pub(crate) fn toggle_chat_only(window: &mut Window, cx: &mut App) {
+    if is_chat_only(window, cx) {
+        enter_session(window, cx);
+        window.refresh();
+    } else {
+        enter_chat_only(window, cx);
     }
 }
 
@@ -273,16 +330,14 @@ pub(crate) fn side_open(side: Side, window: &Window, cx: &App) -> bool {
 }
 
 pub(crate) fn set_side(side: Side, open: bool, window: &mut Window, cx: &mut App) {
-    let overview = shell(window, cx).is_some_and(|s| {
-        let s = s.read(cx);
-        let creating = sessions::provision::page(cx).is_some();
-        match side {
-            Side::Sessions => s.view == ShellView::Overview || creating,
-            Side::Right => s.view == ShellView::Overview,
-            Side::Explorer => false,
-        }
+    let (view, creating) = shell(window, cx).map_or((ShellView::Session, false), |s| {
+        (s.read(cx).view, sessions::provision::page(cx).is_some())
     });
-    ui_state::set(side.key_for(window.viewport_size().width, overview), open, cx);
+    ui_state::set(
+        side.key_for(window.viewport_size().width, view, creating),
+        open,
+        cx,
+    );
     if let Some(shell) = shell(window, cx) {
         let size = shell.read(cx).side_sizes[side as usize].clone();
         size.update(cx, |size, _| size.fit_to_room = open);
@@ -296,6 +351,7 @@ pub(crate) fn toggle_side(side: Side, window: &mut Window, cx: &mut App) {
 
 pub struct Shell {
     view: ShellView,
+    chat_only: Option<((String, u32), Entity<chat::ChatView>)>,
     workspaces: Vec<AnyView>,
     branches: Vec<AnyView>,
     explorer: AnyView,
@@ -343,12 +399,26 @@ impl Shell {
             fixes::observe_runs(cx),
             cx.subscribe_in(&workspace, window, |this, w, e: &Event, window, cx| {
                 if let (Event::Shown { keep }, Some(doc)) = (e, w.read(cx).shown().cloned()) {
-                    this.view = ShellView::Session;
-                    dock::open_doc(doc, *keep, window, cx);
+                    if this.view == ShellView::ChatOnly
+                        && let Doc::Chat { ref repo, n } = doc
+                    {
+                        let chat = chat::session(repo, n, cx);
+                        let key = (repo.clone(), n);
+                        if this.chat_only.as_ref().is_none_or(|(k, _)| *k != key) {
+                            let v = cx.new(|cx| chat::ChatView::new(chat, window, cx));
+                            this.chat_only = Some((key, v));
+                        }
+                        cx.notify();
+                    } else {
+                        this.view = ShellView::Session;
+                        dock::open_doc(doc, *keep, window, cx);
+                    }
                 } else if matches!(e, Event::SessionChanged) {
                     this.view = ShellView::Session;
+                    this.chat_only = None;
                     dock::restore(window, cx);
                 } else if matches!(e, Event::Switched) {
+                    this.chat_only = None;
                     dock::restore(window, cx);
                 }
             }),
@@ -382,6 +452,7 @@ impl Shell {
         let (center, right) = (bar(TopBar::Center), bar(TopBar::Right));
         Shell {
             view: ShellView::Overview,
+            chat_only: None,
             workspaces: bar(TopBar::Workspace),
             branches: bar(TopBar::Branch),
             search: bar(TopBar::Search),
@@ -469,15 +540,19 @@ impl Shell {
         let width = window.viewport_size().width;
         let creating = sessions::provision::page(cx).is_some();
         let overview = self.view == ShellView::Overview;
+        let chat_only = self.view == ShellView::ChatOnly;
         let wide = width >= rail::NARROW;
 
-        let prefers_left = ui_state::get(Side::Sessions.key_for(width, overview || creating), cx)
-            .unwrap_or((overview || creating) && wide);
+        let prefers_left = !chat_only
+            && ui_state::get(Side::Sessions.key_for(width, self.view, creating), cx)
+                .unwrap_or((overview || creating) && wide);
         let prefers_explorer = !overview
             && !creating
-            && ui_state::get(Side::Explorer.key_for(width, false), cx).unwrap_or(wide);
+            && ui_state::get(Side::Explorer.key_for(width, self.view, creating), cx)
+                .unwrap_or(!chat_only && wide);
         let prefers_right = !creating
-            && ui_state::get(Side::Right.key_for(width, overview), cx)
+            && !chat_only
+            && ui_state::get(Side::Right.key_for(width, self.view, creating), cx)
                 .unwrap_or(overview && wide);
 
         // Reserve outer padding, left gap and the center panel's 1px left+right border.
@@ -485,9 +560,18 @@ impl Shell {
         let list = prefers_left
             .then_some(left_room)
             .and_then(|room| Side::Sessions.open_width(list_size.read(cx), room));
-        let left_used = list.unwrap_or(rail::WIDTH);
+        let left_used = if chat_only {
+            px(0.)
+        } else {
+            list.unwrap_or(rail::WIDTH)
+        };
+        let files_room = if chat_only {
+            left_room
+        } else {
+            left_room - left_used - space::MD
+        };
         let files = prefers_explorer
-            .then_some(left_room - left_used - space::MD)
+            .then_some(files_room)
             .and_then(|room| Side::Explorer.open_width(files_size.read(cx), room));
         let files_used = files.map_or(px(0.), |w| w + space::MD);
         let right = prefers_right
@@ -496,7 +580,12 @@ impl Shell {
         [list, files, right]
     }
 
-    fn title_bar(&self, waiting_count: usize, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn title_bar(
+        &self,
+        waiting_count: usize,
+        files_open: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let t = theme(cx);
         let host = data::remote_host(cx).map(|h| {
             let dot = if h.connected {
@@ -547,6 +636,83 @@ impl Shell {
             .child(needs_label)
             .when(!jump_chord.is_empty(), |b| b.child(ui::kbd(jump_chord, cx)));
 
+        if self.view == ShellView::ChatOnly {
+            let session_name = Workspace::get(cx).session_name().to_string();
+            let files_chord = keymap::chord_for("panel.project", cx);
+            let back = ui::quiet_button("title.sessionRoom", "← Session room", cx)
+                .test_support()
+                .h(segment::HEIGHT)
+                .on_click(|_, w, cx| {
+                    enter_session(w, cx);
+                    w.refresh();
+                });
+            let files_btn = ui::pressable("title.files")
+                .test_support()
+                .role(Role::Button)
+                .aria_label("Files")
+                .aria_toggled(files_open.into())
+                .h(segment::HEIGHT)
+                .px(space::MD)
+                .gap(space::SM)
+                .rounded(radius::ITEM)
+                .text_size(text::SMALL)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if files_open { t.fg } else { t.muted })
+                .when(files_open, |b| b.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
+                .when(!files_open, |b| b.hover(|s| s.bg(t.hover).text_color(t.fg)))
+                .on_click(|_, w, cx| actions::dispatch(w, cx, "panel.project"))
+                .child("Files")
+                .when(!files_chord.is_empty(), |b| b.child(ui::kbd(files_chord, cx)));
+            return TitleBar::new()
+                .h(rail::TITLEBAR)
+                .pl_0()
+                .bg(t.window_bg)
+                .border_b_1()
+                .border_color(t.line)
+                .child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .items_center()
+                        .gap(space::SM)
+                        .px(space::LG)
+                        .when(MAC, |b| b.pl(rail::TITLEBAR_MAC_PL))
+                        .child(back)
+                        .child(div().text_color(t.muted).child("·"))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(text::SMALL)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.fg)
+                                .child(session_name),
+                        )
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(space::SM)
+                                .child(files_btn)
+                                .child(needs),
+                        ),
+                );
+        }
+
+        let chat_only_btn = (self.view == ShellView::Session).then(|| {
+            ui::titled_action(
+                ui::quiet_button("title.chatOnly", "Chat only", cx).h(segment::HEIGHT),
+                "Chat only",
+                "session.chatOnly",
+            )
+            .test_support()
+            .on_click(|_, w, cx| actions::dispatch(w, cx, "session.chatOnly"))
+        });
+
         let new_chord = keymap::chord_for("session.new", cx);
         let new_mission = ui::primary_button("title.newMission", "New mission", cx)
             .test_support()
@@ -594,6 +760,7 @@ impl Shell {
                             .flex_none()
                             .items_center()
                             .gap(space::SM)
+                            .children(chat_only_btn)
                             .child(needs)
                             .children(self.right.iter().cloned())
                             .child(new_mission),
@@ -646,7 +813,8 @@ impl Render for Shell {
             (vec![], count, vec![], vec![], ready_count, vec![])
         };
 
-        let slim_zone = list.is_none().then(|| {
+        let chat_only = self.view == ShellView::ChatOnly;
+        let slim_zone = (!chat_only && list.is_none()).then(|| {
             div()
                 .flex_none()
                 .h_full()
@@ -660,32 +828,34 @@ impl Render for Shell {
                 ))
         });
 
-        let left_pane = Side::Sessions
-            .pane(list_size, list)
-            .when(list.is_some(), |pane| {
-                let plugins = self
-                    .plugins
-                    .1
-                    .loaded(cx)
-                    .and_then(|r| r.value.as_deref())
-                    .unwrap_or_default();
-                let quota = data::quota_rows(cx);
-                let chats_count = chat::tabs(cx).len();
-                pane.mr(space::MD).child(rails::full_left(
-                    rails::LeftData {
-                        view: self.view,
-                        waiting: &waiting,
-                        waiting_count,
-                        ready_count,
-                        chats_count,
-                        plugins,
-                        quota: &quota,
-                    },
-                    cx,
-                ))
-            });
+        let left_pane = (!chat_only).then(|| {
+            Side::Sessions
+                .pane(list_size, list)
+                .when(list.is_some(), |pane| {
+                    let plugins = self
+                        .plugins
+                        .1
+                        .loaded(cx)
+                        .and_then(|r| r.value.as_deref())
+                        .unwrap_or_default();
+                    let quota = data::quota_rows(cx);
+                    let chats_count = chat::tabs(cx).len();
+                    pane.mr(space::MD).child(rails::full_left(
+                        rails::LeftData {
+                            view: self.view,
+                            waiting: &waiting,
+                            waiting_count,
+                            ready_count,
+                            chats_count,
+                            plugins,
+                            quota: &quota,
+                        },
+                        cx,
+                    ))
+                })
+        });
 
-        let explorer = (!creating && self.view == ShellView::Session).then(|| {
+        let explorer = (!creating && self.view != ShellView::Overview).then(|| {
             Side::Explorer
                 .pane(files_size, files)
                 .when(files.is_some(), |pane| {
@@ -704,29 +874,47 @@ impl Render for Shell {
                 })
         });
 
-        let center_body: gpui_kit::AnyElement = if self.view == ShellView::Overview {
-            let center_w = window.viewport_size().width
-                - list.unwrap_or(rail::WIDTH)
-                - right_col.unwrap_or_default();
-            overview::render(
-                &waiting,
-                &ready_cards,
-                &working_cards,
-                turns.len(),
-                center_w >= rail::TWO_COL,
-                &self.overview_state,
-                cx,
-            )
-        } else {
-            let dock = dock::area(window, cx);
-            div().flex_1().min_h_0().min_w_0().child(dock).into_any_element()
+        let center_body: gpui_kit::AnyElement = match self.view {
+            ShellView::Overview => {
+                let center_w = window.viewport_size().width
+                    - list.unwrap_or(rail::WIDTH)
+                    - right_col.unwrap_or_default();
+                overview::render(
+                    &waiting,
+                    &ready_cards,
+                    &working_cards,
+                    turns.len(),
+                    center_w >= rail::TWO_COL,
+                    &self.overview_state,
+                    cx,
+                )
+            }
+            ShellView::ChatOnly => {
+                let chat_view = self.chat_only.as_ref().map(|(_, v)| v.clone());
+                div()
+                    .id("chat.only")
+                    .test_support()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .children(chat_view)
+                    .into_any_element()
+            }
+            ShellView::Session => {
+                let dock = dock::area(window, cx);
+                div().flex_1().min_h_0().min_w_0().child(dock).into_any_element()
+            }
         };
 
-        let right_zone = Side::Right
-            .pane(right_size, right_col)
-            .when(right_col.is_some(), |pane| {
-                pane.ml(space::MD).child(rails::right_rail(&turns, cx))
-            });
+        let right_zone = (!chat_only).then(|| {
+            Side::Right
+                .pane(right_size, right_col)
+                .when(right_col.is_some(), |pane| {
+                    pane.ml(space::MD).child(rails::right_rail(&turns, cx))
+                })
+        });
 
         div()
             .key_context(keymap::CONTEXT)
@@ -746,7 +934,7 @@ impl Render for Shell {
             .text_size(text::BODY)
             .line_height(relative(1.4))
             .font_weight(FontWeight::NORMAL)
-            .child(self.title_bar(waiting_count, cx))
+            .child(self.title_bar(waiting_count, files.is_some(), cx))
             .child(
                 div()
                     .flex()
@@ -754,7 +942,7 @@ impl Render for Shell {
                     .min_h_0()
                     .p(space::MD)
                     .children(slim_zone)
-                    .child(left_pane)
+                    .children(left_pane)
                     .children(explorer)
                     .child(
                         div()
@@ -769,7 +957,7 @@ impl Render for Shell {
                             .child(center_body)
                             .child(self.status.clone()),
                     )
-                    .child(right_zone),
+                    .children(right_zone),
             )
             .children(self.overlays.iter().cloned())
             .child(self.overlay_layer.clone())

@@ -404,8 +404,15 @@ fn a_process_becoming_ready_puts_one_message_into_the_watcher_s_inbox(cx: &mut T
         .unwrap();
     cx.run_until_parked();
     assert!(inbox_of("w", cx).is_empty());
+    cx.read(|cx| {
+        let active: Vec<_> = Messages::get(cx).watches().collect();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].watcher, "w");
+        assert_eq!(active[0].target, "process: dev");
+    });
     std::fs::write(Path::new(&f.repo).join("go"), "").unwrap();
     wait_until(cx, |cx| !Messages::get(cx).inbox("w").is_empty());
+    wait_until(cx, |cx| Messages::get(cx).watches().next().is_none());
     let stopped = cx.update(|cx| proc::stop(cx, &f.repo, "dev", false));
     cx.foreground_executor().block_test(stopped).unwrap();
     cx.run_until_parked();
@@ -460,6 +467,12 @@ fn a_pipeline_ending_after_the_watch_puts_one_message_into_the_watcher_s_inbox(
     };
     cx.update(|cx| watch(cx, "w", &Identity::owner(), &w))
         .unwrap();
+    cx.read(|cx| {
+        let active: Vec<_> = Messages::get(cx).watches().collect();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].watcher, "w");
+        assert_eq!(active[0].target, "pipeline");
+    });
     tick(cx);
     assert!(inbox_of("w", cx).is_empty(), "the pipeline that had ended");
     forge.reset(seed(vec![
@@ -475,6 +488,7 @@ fn a_pipeline_ending_after_the_watch_puts_one_message_into_the_watcher_s_inbox(
     for _ in 0..3 {
         tick(cx);
     }
+    wait_until(cx, |cx| Messages::get(cx).watches().next().is_none());
     let got = inbox_of("w", cx);
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].text, "Pipeline 7 on main in a: success.");

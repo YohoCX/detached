@@ -13,8 +13,9 @@ wake with its cap, a group's Stop, and `watch`. A message is data the receiver r
 `join` and `set_wake`, its Stop calls `stop`.
 
 ## Public API
-- `Messages` — the global entity: `inboxes` by session id, `groups`, `wake` (ids with wake on);
-  `Messages::get(cx)`, `group(id)`, `inbox(id)`, `fresh_name()`.
+- `Messages` — the global entity: `inboxes` by session id, `groups`, `wake` (ids with wake on),
+  active `watches`; `Messages::get(cx)`, `group(id)`, `inbox(id)`, `watches()`, `fresh_name()`.
+- `Watch { id, watcher, repo, target }` — metadata of a live process or pipeline watch.
 - `Message { id, from, text, reply_to, read }` — `from` is a session id or `DETACHED`.
 - `join(cx, id, Some(name) | None)` — into a group, made if new, or out; an empty group goes.
 - `set_wake(cx, id, on)`.

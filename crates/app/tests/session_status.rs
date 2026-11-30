@@ -39,6 +39,7 @@ fn open_session(app: &mut TestApp, paths: &[String]) {
     let session = SharedString::from(format!("sessions.row.{}", set.id));
     wait_until(app, |cx| cx.find(session.clone()).is_some());
     app.click(session);
+    app.click("room.lens.council");
 }
 
 #[gpui_kit::test]

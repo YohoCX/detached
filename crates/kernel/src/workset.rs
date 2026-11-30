@@ -1,10 +1,34 @@
 use detached_core::api::{self, SessionBase};
 use detached_core::error::Result;
 use detached_core::sessions::{self, Job, Member, Workset};
+use detached_core::types::CommitSummary;
 use gpui::{App, Entity, Task};
 
 use crate::activity::Activity;
 use crate::resource::{self, On, Policy, Resource};
+
+pub fn commits_ahead(
+    cx: &mut App,
+    repo: &str,
+    base: &str,
+) -> Entity<Resource<Vec<CommitSummary>>> {
+    let key = format!("session-commits\0{repo}\0{base}");
+    resource::get(cx, key, || {
+        let (repo, base) = (repo.to_string(), base.to_string());
+        let watch = repo.clone();
+        Resource::new(
+            Policy {
+                fresh_for: None,
+                poll: None,
+            },
+            move |cx| {
+                let (core, repo, base) = (crate::core(cx).clone(), repo.clone(), base.clone());
+                move || api::range_log(&core, &repo, &base, "HEAD")
+            },
+        )
+        .on(On::Status(watch))
+    })
+}
 
 pub fn compare_base(cx: &mut App, member: &Member) -> Entity<Resource<SessionBase>> {
     let key = format!(
@@ -193,5 +217,75 @@ mod tests {
         let status = cx.update(|cx| invalidate::status(cx, &set.members[0].path));
         cx.foreground_executor().block_test(status);
         wait_until(cx, |cx| check(cx, "origin/HEAD", (2, 0)));
+    }
+
+    #[gpui::test]
+    fn commits_ahead_lists_branch_commits_and_reloads_on_status(cx: &mut TestAppContext) {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api");
+        let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+        sb.state
+            .add_folder(Some(ws.clone()), repo.display().to_string())
+            .unwrap();
+        let path = sb.path("linked").display().to_string();
+        sb.git(&repo, &["worktree", "add", "-qb", "topic", &path]);
+        sb.commit(Path::new(&path), "first.txt", "1\n", "first commit");
+        let set = sessions::adopt(&sb.state, &ws, "Topic", &[path.clone()]).unwrap();
+        let Sandbox { dir: _dir, state } = sb;
+        let env = state.env();
+        let core = Arc::new(state);
+        cx.update(|cx| crate::init(core, cx));
+        wait_until(cx, |cx| !invalidate::rescanning(cx));
+        let (base, _held_base) = cx.update(|cx| {
+            Workspace::global(cx).update(cx, |w, cx| w.switch_session(&set.id, cx));
+            let base = compare_base(cx, &set.members[0]);
+            let held = Interest::new(base.clone(), cx);
+            (base, held)
+        });
+        wait_until(cx, |cx| {
+            base.read(cx)
+                .value
+                .as_ref()
+                .is_some_and(|b| b.comparison.is_ok())
+        });
+        let merge_base = cx.read(|cx| {
+            base.read(cx)
+                .value
+                .as_ref()
+                .unwrap()
+                .comparison
+                .as_ref()
+                .unwrap()
+                .merge_base
+                .clone()
+        });
+        let (commits, _held_commits) = cx.update(|cx| {
+            let r = commits_ahead(cx, &path, &merge_base);
+            let held = Interest::new(r.clone(), cx);
+            (r, held)
+        });
+        wait_until(cx, |cx| {
+            commits
+                .read(cx)
+                .value
+                .as_ref()
+                .is_some_and(|list| list.len() == 1 && list[0].subject == "first commit")
+        });
+        out(
+            &env,
+            Path::new(&path),
+            &["commit", "-qm", "second commit", "--allow-empty"],
+            GitKind::Write,
+        )
+        .unwrap();
+        let status = cx.update(|cx| invalidate::status(cx, &path));
+        cx.foreground_executor().block_test(status);
+        wait_until(cx, |cx| {
+            commits
+                .read(cx)
+                .value
+                .as_ref()
+                .is_some_and(|list| list.len() == 2 && list[0].subject == "second commit")
+        });
     }
 }

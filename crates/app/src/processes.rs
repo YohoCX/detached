@@ -71,6 +71,10 @@ pub(crate) fn show_run(repo: String, name: String, w: &mut Window, cx: &mut App)
     dock::open_doc(Doc::Process { repo }, true, w, cx);
 }
 
+pub(crate) fn embedded(repo: Option<String>, w: &mut Window, cx: &mut App) -> AnyView {
+    cx.new(|cx| Processes::new(w, repo, cx)).into()
+}
+
 impl DocKind for ProcessDoc {
     fn category(&self, _: &Doc) -> &'static str {
         "code"

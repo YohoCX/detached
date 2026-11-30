@@ -1,0 +1,315 @@
+mod common;
+
+use std::path::PathBuf;
+
+use common::*;
+use detached_app::chat;
+use detached_app::ui::theme::rail;
+use detached_core::host::{SendAct, WatchAct};
+use detached_core::processes::{self, Definition};
+use detached_core::sessions;
+use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext, px, size};
+use kernel::host::Identity;
+use kernel::inbox;
+use kernel::proc;
+
+fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
+    cx.find(id).and_then(|e| e.label().map(String::from))
+}
+
+fn worktree(sb: &Sandbox, name: &str, branch: &str) -> PathBuf {
+    let main = repo(sb, name);
+    let base_sha = sb.git(&main, &["rev-parse", "HEAD"]);
+    sb.git(
+        &main,
+        &["update-ref", "refs/remotes/origin/main", &base_sha],
+    );
+    sb.git(
+        &main,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
+    let tree = sb.path(&format!("{name}-{branch}"));
+    sb.git(
+        &main,
+        &["worktree", "add", "-b", branch, &tree.display().to_string()],
+    );
+    detached_core::os::canonical(&tree).unwrap()
+}
+
+fn sleep_command() -> String {
+    if cfg!(windows) {
+        "ping -n 60 127.0.0.1 >NUL".into()
+    } else {
+        "sleep 60".into()
+    }
+}
+
+#[gpui_kit::test]
+fn session_room_shows_slim_rail_turns_snapshots_restore_group_and_commits(cx: &mut TestAppContext) {
+    let mut session_id = String::new();
+    let mut api_path = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let api = worktree(sb, "api", "topic");
+        let web = worktree(sb, "web", "topic");
+        sb.commit(&api, "feature.txt", "feature\n", "Add feature");
+        claude(sb, &detached_core::testutil::claude::fake());
+        processes::save(
+            &sb.state,
+            &api,
+            &Definition {
+                name: "serve".into(),
+                command: sleep_command(),
+                ready: Some("listening".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        api_path = api.display().to_string();
+        session_id = sessions::adopt(
+            &sb.state,
+            &ws,
+            "Renewal",
+            &[api_path.clone(), web.display().to_string()],
+        )
+        .unwrap()
+        .id;
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+
+    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    assert!(app.find("session.room").is_some_and(|e| e.visible()));
+    assert!(app.find("sessions").is_none());
+    assert_eq!(
+        app.find("shell.rail").unwrap().bounds().size.width,
+        rail::WIDTH
+    );
+    assert!(app.find("session.explorer").is_some_and(|e| e.visible()));
+    assert!(app.find("doc.session-overview").is_some_and(|e| e.visible()));
+
+    let left = app.find("room.leftCol").unwrap().bounds();
+    let right = app.find("room.rightCol").unwrap().bounds();
+    assert!(left.right() <= right.left());
+
+    app.press("secondary-1");
+    assert!(app.find("session.explorer").is_none());
+    app.press("secondary-1");
+    assert!(app.find("session.explorer").is_some_and(|e| e.visible()));
+
+    wait_until(app, |cx| {
+        label(cx, ("room.commit", 0usize)).is_some_and(|s| s.contains("Add feature"))
+    });
+    app.click(("room.commit", 0usize));
+    wait_until(app, |cx| cx.find("doc.log").is_some());
+    app.click("doc.session-overview");
+
+    app.update(|_, cx| chat::ask(api_path.clone(), "write README.md agent-edit".into(), cx));
+    wait_until(app, |cx| {
+        cx.update(|_, cx| {
+            chat::find(&api_path, 0, cx).is_some_and(|c| c.read(cx).state(cx) == chat::State::Done)
+        })
+    });
+    app.click("doc.session-overview");
+    wait_until(app, |cx| {
+        cx.find(("room.turn", 0usize)).is_some()
+            && cx.find(("room.turn.snapshot", 0usize)).is_some()
+    });
+
+    app.click(("room.turn.restore", 0usize));
+    wait_until(app, |cx| cx.find(("room.turn.plan", 0usize)).is_some());
+    app.click(("room.turn.confirm", 0usize));
+    let readme = PathBuf::from(&api_path).join("README.md");
+    wait_until(app, |_| {
+        std::fs::read_to_string(&readme).ok().as_deref() == Some("hello\n")
+    });
+
+    app.click(("room.turn.diff", 0usize));
+    wait_until(app, |cx| cx.find("doc.diff.README.md").is_some());
+
+    let conv_id = app.update(|_, cx| {
+        chat::find(&api_path, 0, cx)
+            .unwrap()
+            .read(cx)
+            .conversation(cx)
+            .unwrap()
+            .to_string()
+    });
+    app.update(|_, cx| proc::start(cx, &api_path, "serve", false).detach());
+    wait_until(app, |cx| {
+        cx.update(|_, cx| proc::get(cx, &api_path, "serve").is_some_and(|p| p.read(cx).running()))
+    });
+    app.update(|_, cx| {
+        inbox::join(cx, &conv_id, Some("Squad".into()));
+        inbox::join(cx, "peer-1", Some("Squad".into()));
+        inbox::send(
+            cx,
+            "peer-1",
+            &SendAct {
+                to: conv_id.clone(),
+                text: "Ready for review".into(),
+                reply_to: None,
+            },
+        )
+        .unwrap();
+        inbox::watch(
+            cx,
+            &conv_id,
+            &Identity::owner(),
+            &WatchAct {
+                repo: api_path.clone(),
+                process: Some("serve".into()),
+                pipeline: None,
+            },
+        )
+        .unwrap();
+    });
+    wait_until(app, |cx| {
+        cx.find(("room.group.msg", 0usize)).is_some()
+            && label(cx, ("room.watch", 0usize)).as_deref() == Some("watch: process: serve")
+    });
+
+    app.update(|_, cx| proc::stop(cx, &api_path, "serve", false).detach());
+    wait_until(app, |cx| {
+        cx.update(|_, cx| proc::get(cx, &api_path, "serve").is_some_and(|p| !p.read(cx).running()))
+    });
+}
+
+#[gpui_kit::test]
+fn session_room_switches_all_four_lenses_in_the_right_column(cx: &mut TestAppContext) {
+    let mut session_id = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let api = worktree(sb, "api", "topic");
+        let web = worktree(sb, "web", "topic");
+        write(&api, [("notes.md", "# Plan\n\nDetails.\n")]);
+        write(&web, [("web.txt", "changed\n")]);
+        processes::save(
+            &sb.state,
+            &api,
+            &Definition {
+                name: "serve".into(),
+                command: sleep_command(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        session_id = sessions::adopt(
+            &sb.state,
+            &ws,
+            "Checkout",
+            &[api.display().to_string(), web.display().to_string()],
+        )
+        .unwrap()
+        .id;
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+
+    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    assert_eq!(app.find("room.lens.changes").unwrap().checked(), Some(true));
+    assert!(app.find("room.pane.changes").is_some_and(|e| e.visible()));
+    wait_until(app, |cx| {
+        cx.find("room.changes.repo.all").is_some() && cx.find("room.changes.repo.0").is_some()
+    });
+    app.click("room.changes.repo.0");
+    assert_eq!(
+        app.find("room.changes.repo.0").unwrap().selected(),
+        Some(true)
+    );
+    app.click("room.changes.repo.all");
+    assert_eq!(
+        app.find("room.changes.repo.all").unwrap().selected(),
+        Some(true)
+    );
+    app.click("room.changes.inlineDiff");
+    assert!(app.find("room.changes.diff").is_some_and(|e| e.visible()));
+    app.click("room.changes.inlineDiff");
+    assert!(app.find("room.changes.diff").is_none());
+
+    app.click("room.lens.preview");
+    assert_eq!(app.find("room.lens.preview").unwrap().checked(), Some(true));
+    wait_until(app, |cx| {
+        cx.find("room.pane.preview").is_some() && cx.find("room.preview.openSource").is_some()
+    });
+    app.click("room.preview.openSource");
+    wait_until(app, |cx| cx.find("doc.file.notes.md").is_some());
+    app.click("doc.session-overview");
+
+    app.click("room.lens.council");
+    assert_eq!(app.find("room.lens.council").unwrap().checked(), Some(true));
+    assert!(app.find("room.pane.council").is_some_and(|e| e.visible()));
+    assert!(app.find("room.council.run").is_some_and(|e| e.visible()));
+    assert!(
+        app.find("overview.repositories")
+            .is_some_and(|e| e.visible())
+    );
+
+    app.click("room.lens.processes");
+    assert_eq!(
+        app.find("room.lens.processes").unwrap().checked(),
+        Some(true)
+    );
+    wait_until(app, |cx| {
+        cx.find("room.pane.processes").is_some()
+            && cx.find(("room.proc", 0usize)).is_some()
+            && cx.find(("room.file", 0usize)).is_some()
+    });
+    app.click("room.processes.embed");
+    assert!(
+        app.find("room.processes.view")
+            .is_some_and(|e| e.visible())
+    );
+}
+
+#[gpui_kit::test]
+fn chat_only_centers_conversation_hides_rails_keeps_file_tree_toggle_and_returns(
+    cx: &mut TestAppContext,
+) {
+    let mut session_id = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let api = worktree(sb, "api", "topic");
+        claude(sb, &detached_core::testutil::claude::fake());
+        session_id = sessions::adopt(&sb.state, &ws, "Solo", &[api.display().to_string()])
+            .unwrap()
+            .id;
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+
+    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    assert!(app.find("title.chatOnly").is_some_and(|e| e.visible()));
+    assert!(app.find("room.chatOnly").is_some_and(|e| e.visible()));
+
+    app.click("room.chatOnly");
+    assert!(app.find("chat.only").is_some_and(|e| e.visible()));
+    assert!(app.find("chat.composer").is_some_and(|e| e.visible()));
+    assert!(app.find("shell.rail").is_none());
+    assert!(app.find("sessions").is_none());
+    assert!(app.find("shell.right").is_none());
+    assert!(app.find("session.explorer").is_none());
+    assert!(app.find("title.sessionRoom").is_some_and(|e| e.visible()));
+    assert!(app.find("title.files").is_some_and(|e| e.visible()));
+
+    app.press("secondary-1");
+    assert!(app.find("session.explorer").is_some_and(|e| e.visible()));
+    assert!(app.find("chat.only").is_some_and(|e| e.visible()));
+    app.press("secondary-1");
+    assert!(app.find("session.explorer").is_none());
+    assert!(app.find("chat.only").is_some_and(|e| e.visible()));
+
+    app.click("title.sessionRoom");
+    assert!(app.find("session.overview").is_some_and(|e| e.visible()));
+    assert!(app.find("shell.rail").is_some_and(|e| e.visible()));
+    assert!(app.find("chat.only").is_none());
+
+    app.press("secondary-shift-m");
+    assert!(app.find("chat.only").is_some_and(|e| e.visible()));
+    assert!(app.find("shell.rail").is_none());
+    app.press("secondary-shift-m");
+    assert!(app.find("session.overview").is_some_and(|e| e.visible()));
+    assert!(app.find("shell.rail").is_some_and(|e| e.visible()));
+    assert!(app.find("chat.only").is_none());
+}

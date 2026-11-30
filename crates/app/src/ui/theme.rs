@@ -153,6 +153,19 @@ pub mod rail {
     pub const ICON: Pixels = super::control::ICON;
 }
 
+pub mod room {
+    use gpui_kit::{Pixels, px};
+
+    pub const LEFT: Pixels = px(420.);
+    pub const TWO_COL: Pixels = px(760.);
+    pub const BAND: Pixels = px(36.);
+    pub const ROW: Pixels = px(28.);
+    pub const CHIP: Pixels = px(22.);
+    pub const SHA: Pixels = px(62.);
+    pub const DIFF_MIN: Pixels = px(280.);
+    pub const PROC_MIN: Pixels = px(220.);
+}
+
 pub mod chat {
     use gpui_kit::{Pixels, px};
 

@@ -2,27 +2,33 @@ mod activity;
 mod changes;
 mod chats;
 mod checkouts;
+mod room;
 mod status;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
+use detached_core::processes::Entry as ProcEntry;
 use detached_core::sessions::{MAIN, MemberState, Workset};
 use detached_core::types::{FileChange, RepoStatus};
-use gpui_kit::base::TestSupportExt;
+use gpui_kit::base::{ElementExt, TestSupportExt};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, Context, Entity, FontWeight, InteractiveElement,
-    IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder, px,
+    AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Render, Role, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
-use kernel::{activity::Activity, doc::Doc, repo::Repo, workspace::Workspace};
+use kernel::resource::Interest;
+use kernel::{activity::Activity, doc::Doc, doc::Location, proc as procs, repo::Repo, workspace::Workspace};
 
 use crate::dock::{self, DocKind};
 use crate::files::{DiffDoc, Side, show_diff};
-use crate::ui::{self, GAP, radius, text, theme};
-use crate::{actions, search, util};
+use crate::ui::theme::{mono, room as room_size, segment};
+use crate::ui::{self, GAP, radius, space, text, theme};
+use crate::{actions, chat, forge, processes, search, shell, util};
 
 use activity::OverviewActivity;
 use changes::WorkingChanges;
+use room::PreviewPane;
 
 pub(super) struct OverviewDoc;
 
@@ -55,9 +61,21 @@ impl DocKind for OverviewDoc {
         "code"
     }
 
-    fn title(&self, _: &Doc, _: Option<&AnyView>, _: &App) -> SharedString {
-        "Overview".into()
+    fn title(&self, _: &Doc, _: Option<&AnyView>, cx: &App) -> SharedString {
+        if Workspace::get(cx).session_id() == MAIN {
+            "Overview".into()
+        } else {
+            "Session room".into()
+        }
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lens {
+    Changes,
+    Preview,
+    Council,
+    Processes,
 }
 
 struct Overview {
@@ -72,101 +90,542 @@ struct Overview {
 struct NamedOverview {
     workspace: Option<String>,
     session: String,
+    lens: Lens,
+    narrow: bool,
+    expanded_turns: HashSet<(EntityId, (usize, usize))>,
+    prompt: Entity<InputState>,
+    _prompt_sub: Subscription,
     changes: Entity<WorkingChanges>,
     activity: OverviewActivity,
+    preview: PreviewPane,
+    pipelines: Option<(String, Entity<forge::Pipelines>)>,
+    proc_defs: HashMap<String, Interest<Vec<ProcEntry>>>,
+    proc_embed: Option<AnyView>,
+}
+
+impl NamedOverview {
+    fn new(window: &mut Window, cx: &mut Context<Overview>) -> Self {
+        let prompt = cx.new(|cx| InputState::new(window, cx).placeholder("Message session chat…"));
+        let _prompt_sub = cx.subscribe_in(&prompt, window, |this, _, e: &InputEvent, w, cx| {
+            if matches!(e, InputEvent::PressEnter { .. }) {
+                this.send_quick_prompt(w, cx);
+            }
+        });
+        let ws = Workspace::get(cx);
+        Self {
+            workspace: ws.id().map(str::to_owned),
+            session: ws.session_id().to_string(),
+            lens: Lens::Changes,
+            narrow: false,
+            expanded_turns: HashSet::new(),
+            prompt,
+            _prompt_sub,
+            changes: cx.new(WorkingChanges::new),
+            activity: OverviewActivity::new(cx),
+            preview: PreviewPane::default(),
+            pipelines: None,
+            proc_defs: HashMap::new(),
+            proc_embed: None,
+        }
+    }
 }
 
 impl Render for Overview {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = if Workspace::get(cx).session_id() == MAIN {
-            self.checkouts(cx)
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if Workspace::get(cx).session_id() == MAIN {
+            let body = self.checkouts(cx);
+            div()
+                .id("session.overview")
+                .test_support()
+                .size_full()
+                .min_w_0()
+                .overflow_y_scroll()
+                .text_size(text::HEADING)
+                .p(GAP * 2.)
+                .child(body)
         } else {
-            self.session(cx)
-        };
-        div()
-            .id("session.overview")
-            .test_support()
-            .size_full()
-            .min_w_0()
-            .overflow_y_scroll()
-            .text_size(text::HEADING)
-            .p(GAP * 2.)
-            .child(body)
+            let body = self.session(window, cx);
+            div()
+                .id("session.overview")
+                .test_support()
+                .flex()
+                .flex_col()
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .overflow_hidden()
+                .child(body)
+        }
     }
 }
 
 impl Overview {
-    fn session(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let named = self.named.get_or_insert_with(|| NamedOverview {
-            workspace: Workspace::get(cx).id().map(str::to_owned),
-            session: Workspace::get(cx).session_id().to_string(),
-            changes: cx.new(WorkingChanges::new),
-            activity: OverviewActivity::new(cx),
-        });
-        let (mut waiting, running, statuses) = named.activity.rows(cx);
+    pub(super) fn toggle_turn_files(
+        &mut self,
+        key: (EntityId, (usize, usize)),
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(named) = self.named.as_mut() {
+            if !named.expanded_turns.remove(&key) {
+                named.expanded_turns.insert(key);
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn pick_ci_repo(
+        &mut self,
+        repo: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(named) = self.named.as_mut() {
+            let view = cx.new(|cx| forge::Pipelines::new(Some(repo.clone()), None, false, window, cx));
+            named.pipelines = Some((repo, view));
+            cx.notify();
+        }
+    }
+
+    pub(super) fn toggle_inline_processes(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let first_repo = Workspace::get(cx)
+            .session_repos()
+            .first()
+            .map(|r| r.path.clone());
+        if let Some(named) = self.named.as_mut() {
+            if named.proc_embed.take().is_none() {
+                named.proc_embed = Some(processes::embedded(first_repo, window, cx));
+            }
+            cx.notify();
+        }
+    }
+
+    fn send_quick_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(named) = self.named.as_ref() else {
+            return;
+        };
+        let text = named.prompt.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        named
+            .prompt
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        if let Some((repo, n, chat_entity)) = chat::session_primary(cx) {
+            chat_entity.update(cx, |c, cx| c.send(text, cx));
+            chat::foreground(repo, n, cx);
+        } else if let Some(repo) = Workspace::get(cx)
+            .session_repos()
+            .first()
+            .map(|r| r.path.clone())
+        {
+            chat::ask(repo, text, cx);
+        } else {
+            Activity::global(cx).update(cx, |a, cx| {
+                a.say("Add a repository to start chatting", false, cx)
+            });
+        }
+    }
+
+    fn session(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.named.is_none() {
+            self.named = Some(NamedOverview::new(window, cx));
+        }
+        let repos = Workspace::get(cx).session_repos().to_vec();
+        let has_repos = !repos.is_empty();
+        let changed_count: usize = repos
+            .iter()
+            .filter_map(|r| Repo::get(cx, &r.path).and_then(Repo::status))
+            .map(|s| s.changes.len())
+            .sum();
+
+        let (mut waiting, running, statuses, lens, narrow) = {
+            let named = self.named.as_mut().expect("named overview");
+            let (waiting, running, statuses) = named.activity.rows(cx);
+            if named.lens == Lens::Preview {
+                named.preview.sync(&repos, cx);
+            }
+            if named.lens == Lens::Council {
+                let first = repos.first().map(|r| r.path.clone());
+                let keep = named
+                    .pipelines
+                    .as_ref()
+                    .is_some_and(|(p, _)| repos.iter().any(|r| r.path == *p));
+                if !keep {
+                    named.pipelines = first.map(|r| {
+                        let v = cx.new(|cx| forge::Pipelines::new(Some(r.clone()), None, false, window, cx));
+                        (r, v)
+                    });
+                }
+            }
+            if named.lens == Lens::Processes {
+                let active: HashSet<&str> = repos.iter().map(|r| r.path.as_str()).collect();
+                named.proc_defs.retain(|p, _| active.contains(p.as_str()));
+                for r in &repos {
+                    named
+                        .proc_defs
+                        .entry(r.path.clone())
+                        .or_insert_with(|| Interest::view(procs::definitions(cx, &r.path), cx));
+                }
+            }
+            (waiting, running, statuses, named.lens, named.narrow)
+        };
+
         let w = Workspace::get(cx);
         if let Some(set) = w.sessions().iter().find(|s| s.id == w.session_id())
             && let Some(row) = worktree_problems(set, cx)
         {
             waiting.push(row);
         }
-        let has_repos = !w.session_repos().is_empty();
         let clean = has_repos
-            && w.session_repos().iter().all(|r| {
+            && repos.iter().all(|r| {
                 Repo::get(cx, &r.path)
                     .and_then(Repo::status)
                     .is_some_and(|s| s.changes.is_empty() && s.in_progress.is_none())
             });
         let start = clean && waiting.is_empty() && running.is_empty();
-        let changes = named.changes.clone();
-        div()
+
+        let turns = room::session_turns(cx);
+        let group = room::session_group(cx);
+        let (commits, findings, proc_rows, base_label) = {
+            let named = self.named.as_ref().expect("named overview");
+            let commits = room::session_commits(&repos, named.activity.monitors(), cx);
+            let findings = if lens == Lens::Council {
+                room::session_council_findings(&repos, named.activity.monitors(), cx)
+            } else {
+                vec![]
+            };
+            let proc_rows = if lens == Lens::Processes {
+                room::session_processes(&repos, &named.proc_defs, cx)
+            } else {
+                vec![]
+            };
+            let base_label = repos
+                .first()
+                .and_then(|r| named.activity.monitors().get(&r.path))
+                .and_then(|m| m.base(cx))
+                .and_then(|r| r.value.as_ref())
+                .map(|b| format!("{} → worktree", b.reference));
+            (commits, findings, proc_rows, base_label)
+        };
+
+        let t = theme(cx);
+        let named = self.named.as_ref().expect("named overview");
+        let turns_count = turns.len();
+        let chats_count = chat::session_tabs(cx).len();
+        let left_meta = format!(
+            "{turns_count} {} · {chats_count} {}",
+            if turns_count == 1 { "turn" } else { "turns" },
+            if chats_count == 1 { "chat" } else { "chats" },
+        );
+
+        let left_head = ui::band(div(), cx)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap(space::SM)
+            .h(room_size::BAND)
+            .px(space::LG)
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(text::SMALL)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(t.fg)
+                    .child("Turns, group & commits"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(
+                        div()
+                            .font_family(mono(cx))
+                            .text_size(text::LABEL)
+                            .text_color(t.muted)
+                            .child(left_meta),
+                    )
+                    .child(
+                        ui::quiet_button("room.chatOnly", "Chat only", cx)
+                            .test_support()
+                            .h(segment::HEIGHT)
+                            .on_click(|_, w, cx| shell::enter_chat_only(w, cx)),
+                    ),
+            );
+
+        let left_body = div()
+            .id("room.left")
+            .test_support()
             .flex()
             .flex_col()
-            .min_w_0()
-            .gap(GAP * 2.)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p(space::LG)
+            .gap(space::LG)
             .when(!waiting.is_empty(), |d| {
                 d.child(
                     div()
                         .flex()
                         .flex_col()
-                        .gap(GAP / 2.)
-                        .child(heading("overview.needsYou", "Needs you", cx))
+                        .gap(space::XS)
+                        .child(section_label("overview.needsYou", "Needs you", cx))
                         .children(waiting),
                 )
             })
-            .when(!has_repos, |d| d.child("No active worktrees"))
+            .when(!running.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(space::XS)
+                        .child(section_label("overview.running", "Running", cx))
+                        .children(running),
+                )
+            })
+            .child(room::turns_section(&turns, &named.expanded_turns, cx))
+            .child(chats::block(cx))
+            .child(room::group_section(&group, cx))
+            .child(room::commits_section(&commits, cx));
+
+        let prompt_bar = div()
+            .id("room.prompt")
+            .test_support()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::SM)
+            .p(space::MD)
+            .border_t_1()
+            .border_color(t.line)
+            .bg(t.card)
             .child(
                 div()
-                    .flex()
-                    .flex_wrap()
-                    .items_start()
+                    .flex_1()
                     .min_w_0()
-                    .gap(GAP * 2.)
-                    .when(has_repos, |d| {
-                        d.child(div().flex_1().flex_basis(px(450.)).min_w_0().child(changes))
+                    .child(ui::input(&named.prompt, cx)),
+            )
+            .child(
+                ui::primary_button("room.prompt.send", "Send", cx)
+                    .test_support()
+                    .h(segment::HEIGHT)
+                    .on_click(cx.listener(|this, _, w, cx| this.send_quick_prompt(w, cx))),
+            );
+
+        let left_col = div()
+            .id("room.leftCol")
+            .test_support()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .min_w_0()
+            .when(!narrow, |d| {
+                d.flex_none()
+                    .w(room_size::LEFT)
+                    .h_full()
+                    .border_r_1()
+                    .border_color(t.line)
+            })
+            .when(narrow, |d| {
+                d.w_full().border_b_1().border_color(t.line)
+            })
+            .child(left_head)
+            .child(left_body)
+            .child(prompt_bar);
+
+        let changes_label = if changed_count > 0 {
+            format!("Changes · {changed_count}")
+        } else {
+            "Changes".into()
+        };
+        let lens_control = ui::segmented::group("room.lenses", cx)
+            .test_support()
+            .gap(space::XXS)
+            .child(lens_button(
+                "room.lens.changes",
+                changes_label,
+                Lens::Changes,
+                lens,
+                cx,
+            ))
+            .child(lens_button(
+                "room.lens.preview",
+                "Preview".into(),
+                Lens::Preview,
+                lens,
+                cx,
+            ))
+            .child(lens_button(
+                "room.lens.council",
+                "Council & CI".into(),
+                Lens::Council,
+                lens,
+                cx,
+            ))
+            .child(lens_button(
+                "room.lens.processes",
+                "Processes & Files".into(),
+                Lens::Processes,
+                lens,
+                cx,
+            ));
+
+        let right_trailing: Option<AnyElement> = match lens {
+            Lens::Changes => base_label.map(|b| {
+                div()
+                    .font_family(mono(cx))
+                    .text_size(text::LABEL)
+                    .text_color(t.muted)
+                    .child(b)
+                    .into_any_element()
+            }),
+            Lens::Preview => named.preview.selected().cloned().map(|(repo, path)| {
+                ui::quiet_button("room.preview.openSource", "Open source", cx)
+                    .test_support()
+                    .h(segment::HEIGHT)
+                    .on_click(move |_, _, cx| {
+                        crate::files::open(
+                            cx,
+                            Location {
+                                repo: repo.clone(),
+                                path: path.clone(),
+                                rev: None,
+                                line: None,
+                                doc: None,
+                            },
+                        );
                     })
-                    .when(!running.is_empty(), |d| {
+                    .into_any_element()
+            }),
+            Lens::Council => None,
+            Lens::Processes => None,
+        };
+
+        let right_head = ui::band(div(), cx)
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap(space::SM)
+            .h(room_size::BAND)
+            .px(space::LG)
+            .child(lens_control)
+            .children(right_trailing);
+
+        let right_body: AnyElement = match lens {
+            Lens::Changes => {
+                let changes = named.changes.clone();
+                div()
+                    .id("room.pane.changes")
+                    .test_support()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p(space::LG)
+                    .gap(space::LG)
+                    .when(!has_repos, |d| {
                         d.child(
                             div()
-                                .flex_1()
-                                .flex_basis(px(210.))
-                                .max_w(px(330.))
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(GAP / 2.)
-                                .child(heading("overview.running", "Running", cx))
-                                .children(running),
+                                .text_size(text::BODY)
+                                .text_color(t.muted)
+                                .child("No active worktrees"),
                         )
-                    }),
-            )
-            .when(start, |d| d.child(start_actions(cx)))
-            .when(!statuses.is_empty(), |d| {
-                d.child(status::block(statuses, cx))
+                    })
+                    .when(has_repos, |d| d.child(changes))
+                    .when(start, |d| d.child(start_actions(cx)))
+                    .into_any_element()
+            }
+            Lens::Preview => named.preview.render(&repos, cx),
+            Lens::Council => {
+                room::council_ci_lens(&repos, &findings, statuses, named.pipelines.as_ref(), cx)
+            }
+            Lens::Processes => {
+                room::processes_files_lens(&repos, &proc_rows, named.proc_embed.as_ref(), cx)
+            }
+        };
+
+        let right_col = div()
+            .id("room.rightCol")
+            .test_support()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(right_head)
+            .child(right_body);
+
+        let this = cx.weak_entity();
+        div()
+            .id("session.room")
+            .test_support()
+            .flex()
+            .when(narrow, |d| d.flex_col().overflow_y_scroll())
+            .flex_1()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .on_prepaint(move |bounds, window, cx| {
+                let next_narrow = bounds.size.width < room_size::TWO_COL;
+                if next_narrow != narrow {
+                    window.defer(cx, move |_, cx| {
+                        let _ = this.update(cx, |this, cx| {
+                            if let Some(named) = this.named.as_mut() {
+                                named.narrow = next_narrow;
+                                cx.notify();
+                            }
+                        });
+                    });
+                }
             })
-            .child(chats::block(cx))
+            .child(left_col)
+            .child(right_col)
             .into_any_element()
     }
+}
+
+fn lens_button(
+    id: &'static str,
+    label: String,
+    target: Lens,
+    current: Lens,
+    cx: &Context<Overview>,
+) -> impl IntoElement + use<> {
+    let t = theme(cx);
+    let on = current == target;
+    ui::pressable(id)
+        .test_support()
+        .role(Role::Tab)
+        .aria_label(label.clone())
+        .aria_toggled(on.into())
+        .h(segment::HEIGHT)
+        .px(segment::PAD)
+        .rounded(radius::SEGMENT)
+        .text_size(text::SMALL)
+        .font_weight(if on {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
+        .text_color(if on { t.fg } else { t.muted })
+        .when(on, |b| b.bg(t.segment_bg).shadow(vec![ui::marker(cx)]))
+        .when(!on, |b| b.hover(|s| s.text_color(t.fg)))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if let Some(named) = this.named.as_mut() {
+                named.lens = target;
+                cx.notify();
+            }
+        }))
+        .child(label)
 }
 
 fn worktree_problems(set: &Workset, cx: &App) -> Option<AnyElement> {
@@ -190,22 +649,24 @@ fn worktree_problems(set: &Workset, cx: &App) -> Option<AnyElement> {
     }
     let set = set.clone();
     Some(
-        div()
+        ui::card(div(), cx)
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(GAP)
+            .gap(space::MD)
+            .p(space::MD)
             .child(
                 div()
                     .flex_1()
-                    .flex_basis(px(220.))
                     .min_w_0()
-                    .text_color(theme(cx).warning)
+                    .text_size(text::SMALL)
+                    .text_color(theme(cx).wait)
                     .children(labels.into_iter().map(|label| div().child(label))),
             )
             .child(
                 ui::button("overview.provision", "Worktree details…", cx)
                     .test_support()
+                    .h(segment::HEIGHT)
                     .on_click(move |_, w, cx| super::provision::recover(set.clone(), w, cx)),
             )
             .into_any_element(),
@@ -218,7 +679,7 @@ fn start_actions(cx: &App) -> impl IntoElement + use<> {
         .test_support()
         .flex()
         .flex_wrap()
-        .gap(GAP)
+        .gap(space::SM)
         .child(
             ui::primary_button("overview.chat", "New chat", cx)
                 .test_support()
@@ -250,6 +711,23 @@ fn start_actions(cx: &App) -> impl IntoElement + use<> {
                     )
                 }),
         )
+}
+
+pub(super) fn section_label(
+    id: &'static str,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let label = label.into();
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(label.clone())
+        .flex_none()
+        .text_size(text::LABEL)
+        .text_color(theme(cx).muted)
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(label.to_uppercase())
 }
 
 fn heading(id: &'static str, label: &'static str, cx: &App) -> impl IntoElement + use<> {
@@ -294,10 +772,10 @@ fn file_row(repo: &str, change: &FileChange, cx: &App) -> impl IntoElement + use
     .test_support()
     .role(Role::Button)
     .aria_label(change.path.clone())
-    .h(px(28.))
+    .h(room_size::ROW)
     .w_full()
-    .gap(GAP / 2.)
-    .pl(text::SMALL + GAP / 2.)
+    .gap(space::SM)
+    .pl(space::XL)
     .rounded(radius::BADGE)
     .hover(|d| d.bg(t.hover))
     .child(ui::status(util::status_of(change), cx))
@@ -305,8 +783,8 @@ fn file_row(repo: &str, change: &FileChange, cx: &App) -> impl IntoElement + use
         div()
             .min_w_0()
             .truncate()
-            .font_family(theme::mono(cx))
-            .text_size(text::HEADING)
+            .font_family(mono(cx))
+            .text_size(text::SMALL)
             .child(change.path.clone()),
     )
     .on_click(move |e, w, cx| {

@@ -1162,7 +1162,7 @@ fn heading(source: &str, id: &str) -> Option<(usize, Range<usize>)> {
     })
 }
 
-pub(super) fn is_markdown(path: &str) -> bool {
+pub(crate) fn is_markdown(path: &str) -> bool {
     let path = path.to_lowercase();
     path.ends_with(".md") || path.ends_with(".markdown")
 }
