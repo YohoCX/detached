@@ -156,3 +156,45 @@ fn a_foreign_local_item_asks_once_and_shared_edits_ask_again(cx: &mut TestAppCon
         cx.find("sharing.modes.review.md.Shared.accept").is_none()
     });
 }
+
+#[gpui_kit::test]
+fn sharing_an_item_moves_it_in_the_host_checkout(cx: &mut TestAppContext) {
+    use detached_core::api;
+    use kernel::remote::{LinkState, Remote};
+    use std::sync::Arc;
+
+    let host = cx.new_app();
+    let sb = Sandbox::new();
+    let repo = repo(&sb, "host");
+    let path = repo.display().to_string();
+    let (workspace, _) = api::add_folder_in(&sb.state, None, path.clone()).unwrap();
+    let store = RepoStore::open(&sb.state, &repo).unwrap();
+    store
+        .write(&sb.state, Kind::Roles, "host.md", &files("host"))
+        .unwrap();
+    let Sandbox { dir: _host_dir, state } = sb;
+    let core = Arc::new(state);
+    host.update(|cx| kernel::init(core.clone(), cx));
+
+    let cx = &mut open_app(cx);
+    let remote = host.read(|server| {
+        cx.update(|_, cx| Remote::loopback("home".into(), workspace, server, cx))
+    });
+    wait_until(cx, |cx| cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online));
+    let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
+    cx.workspace(|w, cx| {
+        w.switch_scope(&scope, cx);
+        w.set_current(Some(path.clone()), cx);
+    });
+    cx.update(|_, cx| settings::open(cx, "sharing"));
+    let share = "sharing.roles.host.md.Local.move";
+    wait_until(cx, |cx| cx.find(share).is_some());
+    cx.click(share);
+    wait_until(cx, |cx| cx.find("sharing.roles.host.md.Shared.move").is_some());
+    assert!(repo.join(".detached/roles/host.md").is_file());
+    assert!(detached_core::store::accepted_items(&cx.sb.state.get_settings()).is_empty());
+    assert_eq!(
+        store.list(&core, Kind::Roles).unwrap()[0].scope,
+        Scope::Shared
+    );
+}

@@ -56,7 +56,8 @@ to the existing kernel entities.
   current operation list. The status bar displays the selected host workspace's progress and sends
   cancellation with the scope and boot ID captured from the row.
 - The caller keeps the `Remote` entity alive. When it is released, captured scopes lose their
-  route and keep their cached state. A version mismatch exposes both versions.
+  route and keep their cached state. Protocol 8 covers the combined forge, settings, workset,
+  chat and Council wire types. A version mismatch exposes both versions.
 
 ## Tests
 

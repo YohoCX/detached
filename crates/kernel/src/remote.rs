@@ -39,7 +39,7 @@ pub struct Version {
 impl Version {
     pub fn current() -> Self {
         Self {
-            protocol: 7,
+            protocol: 8,
             build: env!("CARGO_PKG_VERSION").into(),
         }
     }
@@ -1006,7 +1006,7 @@ mod tests {
         let foreground = cx.foreground_executor();
         let mut feed = foreground.block_test(pipes.next()).unwrap();
         let version = Version {
-            protocol: 4,
+            protocol: 7,
             ..Version::current()
         };
         foreground.block_test(async {

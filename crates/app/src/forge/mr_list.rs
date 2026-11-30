@@ -16,6 +16,7 @@ use super::{color, name, note, now, setup_note};
 use crate::ui::{self, Icon, radius, text, theme};
 use crate::util::{ago, fuzzy};
 use kernel::doc::Doc;
+use kernel::calls::ScopeId;
 use kernel::forge::{self, Listed};
 use kernel::nav;
 use kernel::resource::Interest;
@@ -31,6 +32,7 @@ const FILTERS: [(MrFilter, &str); 5] = [
 
 /// The current repo's MRs. Search and filter belong to the view, so they reset when it remounts.
 pub struct MrList {
+    scope: ScopeId,
     repo: Option<String>,
     filter: usize,
     query: Entity<InputState>,
@@ -59,6 +61,7 @@ impl MrList {
             }),
         ];
         let mut this = MrList {
+            scope: Workspace::get(cx).scope().id().clone(),
             repo: None,
             filter: 0,
             query,
@@ -71,8 +74,10 @@ impl MrList {
     }
 
     fn sync(&mut self, cx: &mut Context<Self>) {
+        let scope = Workspace::get(cx).scope().clone();
         let repo = Workspace::get(cx).current().map(String::from);
-        if repo != self.repo {
+        if scope.id() != &self.scope || repo != self.repo {
+            self.scope = scope.id().clone();
             self.repo = repo;
             self.watch(cx);
         }
@@ -80,7 +85,8 @@ impl MrList {
 
     fn watch(&mut self, cx: &mut Context<Self>) {
         self.mrs = self.repo.clone().map(|repo| {
-            let mrs = forge::mrs(cx, &repo, FILTERS[self.filter].0.clone());
+            let scope = Workspace::get(cx).scope().clone();
+            let mrs = forge::mrs(cx, scope, &repo, FILTERS[self.filter].0.clone());
             Interest::view(mrs, cx)
         });
     }

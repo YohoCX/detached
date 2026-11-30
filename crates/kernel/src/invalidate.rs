@@ -165,6 +165,17 @@ pub(crate) fn fetched(cx: &mut App, scope: &ScopeId, repo: &str) {
     publish(cx, scope, [On::Fetched(repo.into())].into());
 }
 
+pub(crate) fn mr_remote(cx: &mut App, repo: String) {
+    let path = WatchPath::Repo(repo.clone());
+    let on = On::MrRemote(repo);
+    resource::input(cx, Input::Reset(on.clone()));
+    for entry in interests(cx).filter(|entry| entry.scope.is_local() && entry.paths.contains(&path)) {
+        if let Some(feed) = &entry.feed {
+            (feed.emit)(on.clone());
+        }
+    }
+}
+
 pub(crate) fn refs(cx: &mut App, scope: &ScopeId, repo: &str) {
     if scope.is_local() {
         resource::input(cx, Input::On(On::Refs(repo.into())));
@@ -184,7 +195,7 @@ pub(crate) fn saved_file(cx: &mut App, scope: &ScopeId, path: &Path, repo: Optio
     }
 }
 
-fn publish(cx: &mut App, scope: &ScopeId, inputs: BTreeSet<On>) {
+pub(crate) fn publish(cx: &mut App, scope: &ScopeId, inputs: BTreeSet<On>) {
     resource::input(cx, Input::Scoped(scope, &inputs));
     for entry in interests(cx).filter(|entry| &entry.scope == scope) {
         if let Some(feed) = &entry.feed {

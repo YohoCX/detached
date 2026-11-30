@@ -759,6 +759,9 @@ pub struct JobLogChunk {
     pub next: u64,
     /// The job has finished and the log is whole.
     pub complete: bool,
+    /// The host can return another page immediately.
+    #[serde(default)]
+    pub more: bool,
 }
 
 #[cfg(test)]

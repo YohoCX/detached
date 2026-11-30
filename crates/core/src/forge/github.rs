@@ -578,13 +578,13 @@ impl Forge for GitHub {
     }
 
     /// GitHub serves a job's log only once it has finished.
-    fn job_log(&self, p: &Project, id: u64, offset: u64) -> Result<JobLogChunk> {
+    fn job_log(&self, p: &Project, id: u64, offset: u64, limit: usize) -> Result<JobLogChunk> {
         let job = self.0.get(&format!("{}/actions/jobs/{id}", repo(p)))?;
         if job["status"] != "completed" {
-            return Ok(chunk(&[], offset, false));
+            return Ok(chunk(&[], offset, false, limit));
         }
         let log = self.0.log(&format!("{}/actions/jobs/{id}/logs", repo(p)))?;
-        Ok(chunk(&log, offset, true))
+        Ok(chunk(&log, offset, true, limit))
     }
 
     fn workflows(&self, p: &Project) -> Result<Vec<Workflow>> {

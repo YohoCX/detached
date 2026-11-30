@@ -89,7 +89,7 @@ fn check_vars(vars: &[(String, String)]) -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Scope {
     Repository,
     Worktree,
@@ -225,20 +225,28 @@ pub fn remove(state: &AppState, profile: &str) -> Result<()> {
 }
 
 fn cipher(state: &AppState, create: bool) -> Result<Option<LessSafeKey>> {
-    let bytes = match state.tokens.get(KEY)? {
-        Some(k) => STANDARD
-            .decode(k)
-            .map_err(|e| Error::Other(e.to_string()))?,
+    let bytes = match state.tokens.get(KEY).map_err(|_| credentials_unavailable())? {
+        Some(k) => STANDARD.decode(k).map_err(|_| failed())?,
         None if !create => return Ok(None),
         None => {
             let mut k = [0; 32];
             SystemRandom::new().fill(&mut k).map_err(|_| failed())?;
-            state.tokens.set(KEY, &STANDARD.encode(k))?;
+            state
+                .tokens
+                .set(KEY, &STANDARD.encode(k))
+                .map_err(|_| credentials_unavailable())?;
             k.to_vec()
         }
     };
     let key = UnboundKey::new(&CHACHA20_POLY1305, &bytes).map_err(|_| failed())?;
     Ok(Some(LessSafeKey::new(key)))
+}
+
+fn credentials_unavailable() -> Error {
+    Error::Other(
+        "The env store cannot access the system credential store. Check that it is running and unlocked."
+            .into(),
+    )
 }
 
 fn failed() -> Error {
@@ -263,7 +271,7 @@ fn read(state: &AppState) -> Result<Values> {
     let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| failed())?;
     let mut sealed = sealed.to_vec();
     let plain = (key.open_in_place(nonce, Aad::empty(), &mut sealed)).map_err(|_| failed())?;
-    Ok(serde_json::from_slice(plain)?)
+    serde_json::from_slice(plain).map_err(|_| failed())
 }
 
 fn write(state: &AppState, all: &Values) -> Result<()> {
@@ -369,5 +377,26 @@ mod tests {
         sb.state.tokens.delete(KEY).unwrap();
         let e = values(&sb.state, "dev").unwrap_err().to_string();
         assert!(e.contains("key is gone"), "{e}");
+    }
+
+    #[test]
+    fn an_invalid_store_does_not_disclose_its_plaintext() {
+        let sb = Sandbox::new();
+        save(&sb.state, "dev", &vars(&[("TOKEN", "b")])).unwrap();
+        let mut nonce = [0; NONCE_LEN];
+        SystemRandom::new().fill(&mut nonce).unwrap();
+        let mut invalid = br#"{"dev":"sensitive-text"}"#.to_vec();
+        cipher(&sb.state, false)
+            .unwrap()
+            .unwrap()
+            .seal_in_place_append_tag(
+                Nonce::assume_unique_for_key(nonce),
+                Aad::empty(),
+                &mut invalid,
+            )
+            .unwrap();
+        std::fs::write(sb.state.data_dir.join(FILE), [&nonce[..], &invalid].concat()).unwrap();
+        let error = values(&sb.state, "dev").unwrap_err().to_string();
+        assert_eq!(error, failed().to_string());
     }
 }

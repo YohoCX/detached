@@ -17,6 +17,7 @@ A `Resource<T>` holds a value loaded through core, its last error and load time.
   `Head(repo)` on a head or branch move and `Refs(repo)` when the watcher sees a ref change.
   `Fetched(repo)` reloads after automatic fetch. `File(path)` follows changes to an absolute file path.
 - `find(cx, key)`: the resource under `key` if it was already created, without creating or loading it.
+- `find_named(cx, scope, key)` looks up a named resource in a machine and workspace.
 - `get(cx, key, make)`: the resource under `key`, made by
   `make` the first time and registered in the `Resources` global. Loads nothing.
 - `Resource::new(policy, load)` (`crates/kernel/src/resource.rs:187`): `load` runs on the UI thread
@@ -44,7 +45,7 @@ A `Resource<T>` holds a value loaded through core, its last error and load time.
   resources in the matching workspace.
 
 ## Flow
-1. A view or kernel module calls a keyed constructor (e.g. `forge::latest_pipeline`, `skills::get`)
+1. A view or kernel module calls a keyed constructor (e.g. `forge::pipelines`, `skills::get`)
    that wraps `get`, then takes an `Interest` on it. The interest loads it at once.
 2. `refresh` starts the job, or while one runs asks for one more after it; when it ends, `value`
    and `error` are set, `at` and the load count move, the follow-up starts if one was asked for,
@@ -72,7 +73,8 @@ A `Resource<T>` holds a value loaded through core, its last error and load time.
   interest was taken.
 - `refresh` while a load runs lets it land and runs one more load after it, however many refreshes
   came meanwhile. A matching scoped invalidation discards the running result and queues one
-  follow-up while held. Activation and poll ticks skip a resource whose load is running.
+  follow-up while held. A head or MR remote change also clears values that depend on it.
+  Activation and poll ticks skip a resource whose load is running.
 - A failed load keeps the last value and sets `error`; a later success clears it.
 - `held()` counts `Rc` clones: the resource keeps one, each interest one more.
 - Without `fresh_for` activation never reloads it; without `poll` nothing times it.

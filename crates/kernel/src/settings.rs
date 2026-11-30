@@ -10,7 +10,6 @@ use gpui::{App, AppContext, Entity, Global};
 use crate::activity::{Activity, Level, Notice};
 use crate::blocking;
 use crate::calls::{Machine, ScopeId};
-use crate::resource::{self, Input, On};
 use crate::workspace::Workspace;
 
 pub struct Settings {
@@ -89,7 +88,9 @@ impl Settings {
         {
             let snapshot = snapshot.read(cx);
             if snapshot.host_boot.as_deref() == Some(boot) {
-                if snapshot.revision >= Some(revision) {
+                if snapshot.revision > Some(revision)
+                    || (!opening && snapshot.revision == Some(revision))
+                {
                     return;
                 }
             } else if !opening {
@@ -209,7 +210,7 @@ pub(crate) fn refresh(cx: &mut App) {
                 cx.notify();
             });
             for repo in remotes {
-                resource::input(cx, Input::Reset(On::MrRemote(repo)));
+                crate::invalidate::mr_remote(cx, repo);
             }
             refresh(cx);
         })
@@ -233,6 +234,8 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
+    use crate::calls::{Scope, SettingsEdit};
+    use crate::remote::{LinkState, Remote};
     use crate::wait_until;
 
     /// Runs `write` on a worker as a view would, and waits for the snapshot to reload.
@@ -331,6 +334,112 @@ mod tests {
                 Some("/office/git")
             );
             assert_eq!(Settings::get(cx).git_path.as_deref(), Some("/local/git"));
+        });
+    }
+
+    #[gpui::test]
+    fn host_account_and_git_edits_revise_only_the_serving_settings(cx: &mut TestAppContext) {
+        use detached_core::git::pull::auto_fetch_seconds;
+        use detached_core::types::{AccountInput, Provider, VerifyResult};
+
+        let _client = crate::boot(cx);
+        let host = cx.new_app();
+        let sandbox = Sandbox::new();
+        sandbox.git(sandbox.dir.path(), &["init", "-q", "repo"]);
+        let repo = sandbox.path("repo");
+        sandbox.commit(&repo, "README.md", "host\n", "initial");
+        sandbox.git(&repo, &["remote", "add", "origin", "https://github.com/a/b"]);
+        api::add_folder(&sandbox.state, None, sandbox.dir.path().display().to_string()).unwrap();
+        let repo = repo.display().to_string();
+        let binary = sandbox.path("unavailable-git").display().to_string();
+        let workspace = sandbox.state.get_settings().workspaces[0].id.clone();
+        let Sandbox { dir: _host, state } = sandbox;
+        let core = Arc::new(state);
+        host.update(|cx| crate::init(core.clone(), cx));
+        let remote = host.read(|server| {
+            cx.update(|cx| Remote::loopback("home".into(), workspace.clone(), server, cx))
+        });
+        wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+        let scope = cx.read(|cx| remote.read(cx).scope().clone());
+        let local_revision = cx.read(|cx| Settings::global(cx).read(cx).revision());
+        let before = core.revision();
+        let foreground = cx.foreground_executor().clone();
+        let edit = |cx: &mut TestAppContext, edit| {
+            let task = cx.update(|cx| scope.edit_settings(cx, edit));
+            foreground.block_test(task).unwrap()
+        };
+        let account = edit(
+            cx,
+            SettingsEdit::SaveAccount(AccountInput {
+                id: None,
+                provider: Provider::Github,
+                base_url: "https://github.com".into(),
+                username: "user".into(),
+                label: "Home".into(),
+                token: None,
+            }),
+        )
+        .unwrap();
+        wait_until(cx, |cx| {
+            Settings::entity_in(cx, scope.id()).unwrap().read(cx).revision() == Some(before + 1)
+        });
+        let verify = cx.update(|cx| scope.verify_account(cx, account.id.clone()));
+        assert!(matches!(
+            foreground.block_test(verify).unwrap(),
+            VerifyResult::Failed { error, .. } if error == "no token stored"
+        ));
+
+        for change in [
+            SettingsEdit::RepoAccount {
+                repo: repo.clone(),
+                account: Some(account.id.clone()),
+            },
+            SettingsEdit::ForgeAccount {
+                repo: repo.clone(),
+                host: "github.com".into(),
+                account: Some(account.id.clone()),
+            },
+            SettingsEdit::MrRemote {
+                repo: repo.clone(),
+                remote: Some("origin".into()),
+            },
+        ] {
+            assert!(edit(cx, change).is_none());
+        }
+        let page = cx.update(|cx| scope.read_settings(cx, Some(repo.clone())));
+        let page = foreground.block_test(page).unwrap();
+        assert_eq!(page.accounts.as_slice(), std::slice::from_ref(&account));
+        assert_eq!(page.hosts[0].account_id.as_ref(), Some(&account.id));
+        let forge = page.forge.unwrap();
+        assert_eq!(forge.mr_remote.as_deref(), Some("origin"));
+        assert_eq!(forge.hosts[0].account_id.as_ref(), Some(&account.id));
+
+        let local = Scope::local(workspace);
+        let task = host.update(|cx| local.edit_settings(cx, SettingsEdit::AutoFetchSeconds(0)));
+        foreground.block_test(task).unwrap();
+        wait_until(cx, |cx| {
+            auto_fetch_seconds(Settings::in_scope(cx, scope.id()).unwrap()) == 0
+        });
+        edit(cx, SettingsEdit::RemoveAccount(account.id));
+        wait_until(cx, |cx| {
+            let settings = Settings::in_scope(cx, scope.id()).unwrap();
+            settings.repo_accounts.is_empty() && settings.forge_accounts.is_empty()
+        });
+
+        edit(cx, SettingsEdit::GitPath(Some(binary.clone())));
+        wait_until(cx, |cx| {
+            Settings::in_scope(cx, scope.id()).unwrap().git_path.as_ref() == Some(&binary)
+        });
+        let page = cx.update(|cx| scope.read_settings(cx, None));
+        assert_eq!(
+            foreground.block_test(page).unwrap().env.unwrap().git_path,
+            binary
+        );
+        cx.read(|cx| {
+            assert_eq!(Settings::global(cx).read(cx).revision(), local_revision);
+            assert_eq!(auto_fetch_seconds(Settings::get(cx)), 300);
+            assert!(Settings::get(cx).git_path.is_none());
+            assert!(api::list_accounts(crate::core(cx)).unwrap().is_empty());
         });
     }
 

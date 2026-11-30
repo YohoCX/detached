@@ -739,6 +739,7 @@ fn every_registered_kind_has_a_registered_category(cx: &mut TestAppContext) {
                 host: "h".into(),
                 path: "p".into(),
             },
+            pipeline: None,
             id: 1,
             name: "j".into(),
         },

@@ -66,14 +66,16 @@ pub fn register_page_after(
 
 /// Opens Settings at page `id`, or shows that page when it is open.
 pub fn open(cx: &mut App, id: &'static str) {
+    let window = crate::shell::main_window(cx).map(|w| w.window_id());
     if let Some(o) = cx.try_global::<GlobalOpener>() {
-        o.0.clone().update(cx, |_, cx| cx.emit(Open(id)));
+        o.0.clone().update(cx, |_, cx| cx.emit(Open(id, window)));
     }
 }
 
 /// Closes Settings, as for a page that hands over to a terminal.
 pub fn close(cx: &mut App) {
+    let window = crate::shell::main_window(cx).map(|w| w.window_id());
     if let Some(o) = cx.try_global::<GlobalOpener>() {
-        o.0.clone().update(cx, |_, cx| cx.emit(Close));
+        o.0.clone().update(cx, |_, cx| cx.emit(Close(window)));
     }
 }

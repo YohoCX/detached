@@ -52,6 +52,16 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
   using chat, session-entry and ask IDs. `Scope::chat_history`, `chat_archive`,
   `chat_transcript` and `edit_chat_history` read and change its history.
 - `Scope::chat_attachments` loads attachments selected from the host's files.
+- `Scope::start_council`, `council_action` and `council_history` start a host run, control it by
+  its scoped ID and read its history.
+- `Scope::create_mr`, `edit_forge` and `mr_comparison` — submit forge forms and actions or compare an
+  MR on the selected kernel, with a named fetch for missing refs.
+- `Scope::read_settings`, `edit_settings` and `verify_account` — load account and Git page data,
+  save account or Git options, and validate credentials on the selected kernel.
+- `Scope::env_overrides` and `edit_env` — read repository and checkout variable names and
+  change profiles or overrides on the selected kernel. The settings snapshot carries global names.
+- `Scope::read_sharing` and `edit_sharing` — load repository sharing and apply item, default,
+  acceptance or Council edits on the selected kernel.
 - `Pipe` — bounded send and receive channels of complete byte frames.
 - `Pipe::pair()` — creates two connected ends.
 - `serve(cx, pipe)` — serves one named request or one workspace subscription on the owning kernel.
@@ -82,6 +92,13 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 8. Chat commands run against the host's live chat and session chain. A prompt receipt identifies
    one submission through reconnect. Restore uses the host's stored plan and checks its preview
    ID before it reaches the Git lock.
+9. Forge writes use the selected kernel's forge configuration and publish scoped resource
+   invalidations. An MR fetch runs as a cancellable Activity operation on that kernel.
+10. Account and Git writes run against the selected kernel's core. Account replies carry metadata
+    and verification results. The host settings subscription publishes the revision after a save.
+11. Env and Sharing reads resolve paths on the serving kernel. Repository sharing writes
+    invalidate status there. Item moves and acceptance check the current content against the
+    hash sent by the editor.
 
 ## Gotchas
 
@@ -93,6 +110,8 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 - `Remote::connect` and `Remote::loopback` provide the subscription and readiness gate for workspace calls.
 - Session archive and removal check the serving kernel for live work. A removal also checks
   the inspected member's identity against the current manifest.
+- Env write requests carry supplied values. Replies, settings snapshots and credential store
+  refusals keep them out of view data and diagnostics.
 
 ## Tests
 
@@ -112,3 +131,5 @@ Quick Open and branch creation when Git resolves the same path to different repo
 patches, comparisons, checkout selection and remote save conflicts after a lost acknowledgement.
 `crates/kernel/src/session/tests.rs` exercises scoped chat commands over two concurrent
 subscriptions, including permission races and refusal of stale restores.
+`crates/kernel/src/secrets.rs` and `crates/kernel/src/sharing.rs` cover loopback env and sharing
+edits, host worktree resolution, locked credentials and stale item acceptance.

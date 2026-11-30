@@ -1050,6 +1050,7 @@ pub(crate) fn rework_mission(session_id: &str, window: &mut Window, cx: &mut App
 
 #[derive(Clone)]
 pub struct CiFailureEvent {
+    pub scope: kernel::calls::Scope,
     pub repo: String,
     pub repo_name: String,
     pub session_label: String,
@@ -1106,6 +1107,7 @@ pub(crate) fn right_rail_events(cx: &App, waiting_entries: &[Entry]) -> Vec<Rail
                     label,
                     detail: format!("{session_label} · {repo_name}"),
                     kind: RailEventKind::CiFailure(CiFailureEvent {
+                        scope: Workspace::get(cx).scope().clone(),
                         repo: repo.clone(),
                         repo_name: repo_name.clone(),
                         session_label: session_label.clone(),

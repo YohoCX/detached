@@ -1,7 +1,6 @@
 //! Event popover anchored to a right-rail event row (no scrim): compressed CI failures with
 //! Full log toggle, Council finding with Fix/Defer, stale doc with Update/Ignore, or log details.
 
-use detached_core::api;
 use detached_core::council::record::Disposition;
 use detached_core::council::track;
 use detached_core::types::{Job, PipelineStatus};
@@ -12,10 +11,10 @@ use gpui_kit::{
     Window, div, prelude::FluentBuilder,
 };
 use kernel::activity::Activity;
-use kernel::blocking;
 use kernel::council::live;
 use kernel::doc::Doc;
 use kernel::waiting::{Entry, Kind as WaitingKind};
+use kernel::workspace::Workspace;
 
 use crate::shell::data::{self, CiFailureEvent, CouncilFindingEvent, RailEvent, RailEventKind};
 use crate::shell::rails::section_label;
@@ -43,6 +42,39 @@ pub(crate) struct EventPopover {
     _load: Task<()>,
 }
 
+async fn ci_log(
+    ci: CiFailureEvent,
+    cx: &mut gpui_kit::AsyncApp,
+) -> detached_core::error::Result<(Option<Job>, String)> {
+    let project = &ci.pipeline.project;
+    let stages = cx
+        .update(|cx| {
+            ci.scope.pipeline_jobs(cx, ci.repo.clone(), project.clone(), ci.pipeline.id)
+        })
+        .await?;
+    let job = stages
+        .into_iter()
+        .flat_map(|s| s.jobs)
+        .find(|j| j.status == PipelineStatus::Failed);
+    let mut raw = String::new();
+    if let Some(job) = &job {
+        let mut offset = 0;
+        loop {
+            let chunk = cx
+                .update(|cx| {
+                    ci.scope.job_log(cx, ci.repo.clone(), project.clone(), job.id, offset)
+                })
+                .await?;
+            raw.push_str(&chunk.text);
+            if !chunk.more {
+                break;
+            }
+            offset = chunk.next;
+        }
+    }
+    Ok((job, raw))
+}
+
 impl EventPopover {
     fn new(event: RailEvent, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
@@ -59,21 +91,8 @@ impl EventPopover {
 
     fn load_ci_log(&mut self, ci: CiFailureEvent, cx: &mut Context<Self>) {
         self.ci_log = Some(CiLogState::Loading);
-        let core = kernel::core(cx).clone();
-        let job = blocking::run(cx, move || {
-            let stages = api::pipeline_jobs(&core, &ci.repo, &ci.pipeline.project, ci.pipeline.id)?;
-            let failed = stages
-                .into_iter()
-                .flat_map(|s| s.jobs)
-                .find(|j| j.status == PipelineStatus::Failed);
-            let Some(job) = failed else {
-                return Ok((None, String::new()));
-            };
-            let chunk = api::job_log(&core, &ci.repo, &ci.pipeline.project, job.id, 0)?;
-            Ok::<_, detached_core::error::Error>((Some(job), chunk.text))
-        });
         self._load = cx.spawn(async move |this, cx| {
-            let res = job.await;
+            let res = ci_log(ci, cx).await;
             this.update(cx, |v, cx| {
                 v.ci_log = Some(match res {
                     Ok((job, raw)) => {
@@ -225,10 +244,17 @@ impl EventPopover {
             Some(CiLogState::Loaded { job: Some(j), .. }) => Some(Doc::Job {
                 repo: ci.repo.clone(),
                 project: ci.pipeline.project.clone(),
+                pipeline: Some(ci.pipeline.id),
                 id: j.id,
                 name: j.name.clone(),
             }),
             _ => None,
+        };
+        let url = match &self.ci_log {
+            Some(CiLogState::Loaded { job: Some(j), .. }) if !j.web_url.is_empty() => {
+                j.web_url.clone()
+            }
+            _ => ci.pipeline.web_url.clone(),
         };
         let prompt_summary = match &self.ci_log {
             Some(CiLogState::Loaded { compressed, .. }) => compressed.clone(),
@@ -237,6 +263,8 @@ impl EventPopover {
                 ci.pipeline.id, ci.pipeline.ref_
             ),
         };
+        let scope = ci.scope.id().clone();
+        let can_send = scope.is_local();
         let send_repo = ci.repo.clone();
         let pid = ci.pipeline.id;
         let toggle_label = if self.show_full_log {
@@ -258,32 +286,49 @@ impl EventPopover {
                         cx.notify();
                     })),
             )
+            .when(!url.is_empty(), |f| {
+                f.child(
+                    ui::quiet_button("event.popover.ciBrowser", "Browser", cx)
+                        .test_support()
+                        .h(segment::HEIGHT)
+                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                )
+            })
             .when_some(job_doc, |f, doc| {
+                let scope = scope.clone();
                 f.child(
                     ui::quiet_button("event.popover.openJob", "Open tab", cx)
                         .test_support()
                         .h(segment::HEIGHT)
                         .on_click(move |_, w, cx| {
+                            if Workspace::get(cx).scope().id() != &scope {
+                                return;
+                            }
                             crate::shell::close_overlay(w, cx);
                             crate::shell::enter_session(w, cx);
                             dock::open_doc(doc.clone(), true, w, cx);
                         }),
                 )
             })
-            .child(
-                ui::primary_button("event.popover.ciSend", "Send to chat", cx)
-                    .test_support()
-                    .h(segment::HEIGHT)
-                    .px(space::LG)
-                    .on_click(move |_, w, cx| {
-                        let prompt = format!(
-                            "Investigate CI failure in pipeline #{pid}:\n```\n{prompt_summary}\n```"
-                        );
-                        crate::shell::close_overlay(w, cx);
-                        crate::shell::enter_session(w, cx);
-                        chat::ask(send_repo.clone(), prompt, cx);
-                    }),
-            )
+            .when(can_send, |foot| {
+                foot.child(
+                    ui::primary_button("event.popover.ciSend", "Send to chat", cx)
+                        .test_support()
+                        .h(segment::HEIGHT)
+                        .px(space::LG)
+                        .on_click(move |_, w, cx| {
+                            if Workspace::get(cx).scope().id() != &scope {
+                                return;
+                            }
+                            let prompt = format!(
+                                "Investigate CI failure in pipeline #{pid}:\n```\n{prompt_summary}\n```"
+                            );
+                            crate::shell::close_overlay(w, cx);
+                            crate::shell::enter_session(w, cx);
+                            chat::ask(send_repo.clone(), prompt, cx);
+                        }),
+                )
+            })
             .into_any_element();
 
         (body, foot)

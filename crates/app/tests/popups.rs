@@ -523,6 +523,11 @@ fn event_popover_anchors_to_ci_failure_council_finding_and_stale_doc(cx: &mut Te
             .is_some_and(|s| s.contains("FAILED owner_socket::handoff"))
     });
     assert!(app.find("event.popover.ciFullLog").is_none());
+    app.click("event.popover.ciBrowser");
+    assert_eq!(
+        app.opened_url(),
+        Some(format!("{}/group/app/-/jobs/4813", forge.gitlab()))
+    );
     app.click("event.popover.fullLog");
     assert!(
         app.find("event.popover.ciFullLog")

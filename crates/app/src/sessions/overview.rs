@@ -205,8 +205,10 @@ impl Overview {
         cx: &mut Context<Self>,
     ) {
         if let Some(named) = self.named.as_mut() {
-            let view =
-                cx.new(|cx| forge::Pipelines::new(Some(repo.clone()), None, false, window, cx));
+            let scope = Workspace::get(cx).scope().clone();
+            let view = cx.new(|cx| {
+                forge::Pipelines::new(Some((scope, repo.clone())), None, false, window, cx)
+            });
             named.pipelines = Some((repo, view));
             cx.notify();
         }
@@ -328,7 +330,8 @@ impl Overview {
                 if !keep {
                     named.pipelines = first.map(|r| {
                         let v = cx.new(|cx| {
-                            forge::Pipelines::new(Some(r.clone()), None, false, window, cx)
+                            let scope = Workspace::get(cx).scope().clone();
+                            forge::Pipelines::new(Some((scope, r.clone())), None, false, window, cx)
                         });
                         (r, v)
                     });

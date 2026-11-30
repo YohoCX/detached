@@ -140,7 +140,7 @@ pub type Files = BTreeMap<PathBuf, Vec<u8>>;
 /// An item folder's links by their target text.
 pub type Links = BTreeMap<PathBuf, PathBuf>;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Item {
     pub kind: Kind,
     pub name: String,

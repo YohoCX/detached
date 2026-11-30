@@ -599,7 +599,11 @@ pub fn watch(cx: &mut App, watcher: &str, who: &Identity, w: &WatchAct) -> Resul
     });
     let target = given.map_or_else(|| "pipeline".into(), |p| format!("pipeline #{p}"));
     let said = format!("Watching {which} in {repo}: one message once it ends.");
-    let r = forge::pipelines(cx, &w.repo, None, false);
+    let workspace = who.workset.as_ref().map_or_else(
+        || crate::workspace::Workspace::get(cx).local_id().workspace.clone(),
+        |(workspace, _)| workspace.clone(),
+    );
+    let r = forge::pipelines(cx, crate::calls::Scope::local(workspace), &w.repo, None, false);
     let held = Rc::new(Interest::new(r.clone(), cx));
     // A new pipeline appears only on a reload, which nothing else asks for while none runs.
     let reload = held.clone();

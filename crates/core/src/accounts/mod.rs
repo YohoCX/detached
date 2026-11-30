@@ -75,28 +75,29 @@ pub fn save(state: &AppState, input: AccountInput) -> Result<Account> {
         None => accounts.push(account.clone()),
     }
     store(&state.config_dir, &accounts)?;
+    state.settings_changed();
     Ok(account)
 }
 
 /// Deletes the account, its token and every repo override pointing at it.
 pub fn remove(state: &AppState, id: &str) -> Result<()> {
+    let _lock = state.accounts_lock.lock().unwrap();
+    let mut accounts = load(&state.config_dir)?;
     state.tokens.delete(id)?;
-    {
-        let _lock = state.accounts_lock.lock().unwrap();
-        let mut accounts = load(&state.config_dir)?;
-        accounts.retain(|a| a.id != id);
-        store(&state.config_dir, &accounts)?;
+    accounts.retain(|a| a.id != id);
+    store(&state.config_dir, &accounts)?;
+    let result = state.update(|s| {
+        s.repo_accounts.retain(|_, a| a != id);
+        s.forge_accounts.retain(|_, hosts| {
+            hosts.retain(|_, a| a != id);
+            !hosts.is_empty()
+        });
+        Ok(())
+    });
+    if result.is_err() {
+        state.settings_changed();
     }
-    state
-        .update(|s| {
-            s.repo_accounts.retain(|_, a| a != id);
-            s.forge_accounts.retain(|_, hosts| {
-                hosts.retain(|_, a| a != id);
-                !hosts.is_empty()
-            });
-            Ok(())
-        })
-        .map(drop)
+    result.map(drop)
 }
 
 pub fn verify(state: &AppState, id: &str) -> Result<VerifyResult> {

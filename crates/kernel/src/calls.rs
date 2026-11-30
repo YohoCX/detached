@@ -19,14 +19,18 @@ use crate::activity::Activity;
 use crate::blocking::{self, QueryId};
 use crate::doc::{DiffDoc, Location};
 use crate::remote::{self, Connection, Gate, Ticket, Version, within};
+use crate::secrets::EnvEdit;
+use crate::sharing::{Sharing, SharingEdit};
 use crate::workspace::Workspace;
 
 mod chat;
 mod council;
 mod files;
+mod forge;
 mod git;
 mod history;
 mod repos;
+mod settings;
 mod worksets;
 
 pub use chat::{AskAnswer, Attachment, ChatAction, ChatQuery, ChatRef, HistoryEdit, IMAGE_MAX, OpenChat};
@@ -34,9 +38,13 @@ pub use council::{CouncilAction, CouncilRef};
 pub use detached_core::git::diff::TextWrite;
 pub use detached_core::types::Folders;
 pub use files::{FileData, FileRead, FileSettingsEdit, FileSource, OpenedFile};
+pub use forge::{
+    ForgeEdit, ForgeRead, ForgeView, MrComparison, MrDetail, PipelineHosts, PipelineRunOptions,
+};
 pub use git::{SyncOp, WorktreeEdit, WorktreeRecipe};
 pub use history::{CommitComparison, CommitView, EMPTY_TREE, FindMatch};
 pub use repos::{BranchEdit, BranchResult, WorkspaceEdit};
+pub use settings::{SettingsEdit, SettingsPage};
 pub use worksets::{
     EditSession, InspectWorktrees, ProvisionPreview, RunWorkset, WorksetQuery, WorksetRun,
 };
@@ -96,7 +104,12 @@ pub enum Call {
         paths: Vec<PathBuf>,
         places: Vec<(String, String)>,
     },
+    Forge { repo: String, read: ForgeRead },
     SessionsForMr { number: u64 },
+    ReadSettings { repo: Option<String> },
+    EnvOverrides { checkout: String },
+    ReadSharing { repo: String },
+    VerifyAccount(String),
     Folders { path: Option<String> },
     Branches { repo: String },
     WorktreeRecipe { repo: String },
@@ -106,6 +119,9 @@ pub enum Call {
         base: Option<[u8; 32]>,
     },
     EditFileSettings(FileSettingsEdit),
+    EditSettings(SettingsEdit),
+    EditEnv(EnvEdit),
+    EditSharing(SharingEdit),
     EditWorkspace(WorkspaceEdit),
     EditBranch { repo: String, edit: BranchEdit },
     Sync { repo: String, op: SyncOp },
@@ -124,6 +140,20 @@ pub enum Call {
     AcceptCouncil(Box<detached_core::council::run::Preview>),
     MarkCouncilBranch(detached_core::council::marks::Branch),
     CouncilAction { run: CouncilRef, action: CouncilAction },
+    CreateMr {
+        repo: String,
+        input: detached_core::types::CreateMr,
+        source: Box<detached_core::types::NewMr>,
+    },
+    EditForge {
+        repo: String,
+        edit: ForgeEdit,
+    },
+    FetchMr {
+        repo: String,
+        project: detached_core::types::Project,
+        number: u64,
+    },
     CancelOp { op: u64 },
     #[cfg(test)]
     TestWrite,
@@ -154,7 +184,12 @@ impl Call {
             | Self::FilePatch(_)
             | Self::CompareFiles { .. }
             | Self::ResolveFiles { .. }
+            | Self::Forge { .. }
             | Self::SessionsForMr { .. }
+            | Self::ReadSettings { .. }
+            | Self::EnvOverrides { .. }
+            | Self::ReadSharing { .. }
+            | Self::VerifyAccount(_)
             | Self::Folders { .. }
             | Self::Branches { .. }
             | Self::WorktreeRecipe { .. }
@@ -163,6 +198,9 @@ impl Call {
             | Self::CouncilHistory { .. } => false,
             Self::SaveFile { .. }
             | Self::EditFileSettings(_)
+            | Self::EditSettings(_)
+            | Self::EditEnv(_)
+            | Self::EditSharing(_)
             | Self::EditWorkspace(_)
             | Self::EditBranch { .. }
             | Self::Sync { .. }
@@ -178,6 +216,9 @@ impl Call {
             | Self::AcceptCouncil(_)
             | Self::MarkCouncilBranch(_)
             | Self::CouncilAction { .. }
+            | Self::CreateMr { .. }
+            | Self::EditForge { .. }
+            | Self::FetchMr { .. }
             | Self::CancelOp { .. } => true,
             #[cfg(test)]
             Self::TestWrite => true,
@@ -347,6 +388,32 @@ impl Scope {
         })
     }
 
+    pub fn env_overrides(
+        &self,
+        cx: &App,
+        checkout: String,
+    ) -> Task<Result<[detached_core::secrets::Profiles; 2]>> {
+        self.query(cx, Call::EnvOverrides { checkout }, |reply| match reply {
+            Reply::EnvOverrides(layers) => Ok(layers),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn edit_env(&self, cx: &App, edit: EnvEdit) -> Task<Result<()>> {
+        self.edit(cx, Call::EditEnv(edit), written)
+    }
+
+    pub fn read_sharing(&self, cx: &App, repo: String) -> Task<Result<Sharing>> {
+        self.query(cx, Call::ReadSharing { repo }, |reply| match reply {
+            Reply::Sharing(data) => Ok(data),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn edit_sharing(&self, cx: &App, edit: SharingEdit) -> Task<Result<()>> {
+        self.edit(cx, Call::EditSharing(edit), written)
+    }
+
     fn query<T: 'static>(
         &self,
         cx: &App,
@@ -455,10 +522,7 @@ impl Scope {
     }
 
     fn write(&self, cx: &App, boot: &str, call: Call) -> Task<WriteOutcome<()>> {
-        self.write_call(cx, Some(boot), call, |reply| match reply {
-            Reply::Written => Ok(()),
-            _ => Err(invalid()),
-        })
+        self.write_call(cx, Some(boot), call, written)
     }
 
     fn write_call<T: 'static>(
@@ -531,6 +595,13 @@ impl Scope {
                 Err(Error::Other("The host did not confirm the outcome".into()))
             }
         })
+    }
+}
+
+fn written(reply: Reply) -> Result<()> {
+    match reply {
+        Reply::Written => Ok(()),
+        _ => Err(invalid()),
     }
 }
 
@@ -621,10 +692,18 @@ enum Reply {
     ComparedFiles(detached_core::types::CompareBase, Vec<detached_core::types::FileChange>),
     OpenedFiles(Vec<OpenedFile>),
     AvailableFiles(Vec<Location>),
+    Forge(Box<ForgeView>),
+    MrCreated(Box<detached_core::types::MergeRequest>),
+    MrFetched(String),
     SessionsForMr(Vec<String>),
     Folders(Folders),
     Branches(detached_core::types::Branches),
     WorktreeRecipe(Option<WorktreeRecipe>),
+    SettingsPage(Box<SettingsPage>),
+    EnvOverrides([detached_core::secrets::Profiles; 2]),
+    Sharing(Sharing),
+    AccountSaved(detached_core::types::Account),
+    AccountVerified(detached_core::types::VerifyResult),
     FileSaved(TextWrite),
     WorkspaceEdited(Option<String>),
     BranchEdited(BranchResult),
@@ -812,6 +891,24 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
             files::save(source, text, remote.then_some(base), scope, cx)
         }
         Call::EditFileSettings(edit) => files::edit_settings(edit, cx),
+        Call::EditSettings(edit) => settings::edit(edit, cx),
+        Call::EditEnv(edit) => {
+            let core = crate::core(cx).clone();
+            blocking::run(cx, move || crate::secrets::edit(&core, edit).map(|()| Reply::Written))
+        }
+        Call::EditSharing(edit) => {
+            let repo = edit.repo().map(str::to_owned);
+            let core = crate::core(cx).clone();
+            let done = blocking::run(cx, move || crate::sharing::edit(&core, edit));
+            let scope = scope.clone();
+            cx.spawn(async move |cx| {
+                let result = done.await;
+                if let Some(repo) = repo {
+                    cx.update(|cx| crate::invalidate::status_in(cx, &scope, &repo).detach());
+                }
+                result.map(|()| Reply::Written)
+            })
+        }
         Call::EditWorkspace(edit) => repos::edit_workspace(edit, scope, cx),
         Call::EditBranch { repo, edit } => repos::edit_branch(repo, edit, scope, cx),
         Call::Sync { repo, op } => git::sync(repo, op, scope, cx),
@@ -826,6 +923,9 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
         | Call::MarkCouncilBranch(_) | Call::CouncilAction { .. }) => {
             council::edit(call, scope, remote, cx)
         }
+        Call::CreateMr { repo, input, source } => forge::create(repo, input, *source, scope, cx),
+        Call::EditForge { repo, edit } => forge::edit(repo, edit, scope, cx),
+        Call::FetchMr { repo, project, number } => forge::fetch(repo, project, number, scope, cx),
         Call::CancelOp { op } => {
             if Activity::global(cx)
                 .read(cx)
@@ -929,8 +1029,18 @@ fn dispatch(
                     files.retain(crate::nav::file_available);
                     Ok(Reply::AvailableFiles(files))
                 }
+                Call::Forge { repo, read } => forge::read(&core, &repo, read),
                 Call::SessionsForMr { number } => {
                     Ok(Reply::SessionsForMr(api::sessions_for_mr(&core, &sessions, number, id)))
+                }
+                Call::ReadSettings { repo } => Ok(settings::read(&core, repo.as_deref())),
+                Call::EnvOverrides { checkout } => {
+                    detached_core::secrets::overrides(&core, checkout.as_ref())
+                        .map(Reply::EnvOverrides)
+                }
+                Call::ReadSharing { repo } => crate::sharing::read(&core, &repo).map(Reply::Sharing),
+                Call::VerifyAccount(id) => {
+                    api::verify_account(&core, &id).map(Reply::AccountVerified)
                 }
                 Call::Folders { path } => api::browse_folders(&core, path).map(Reply::Folders),
                 Call::Branches { repo } => api::list_branches(&core, &repo).map(Reply::Branches),

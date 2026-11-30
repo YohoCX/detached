@@ -473,12 +473,31 @@ pub fn mr_action(s: &AppState, repo: &str, number: u64, action: &MrAction) -> Re
     forge::mr_action(s, Path::new(repo), number, action)
 }
 
+pub fn mr_action_on(
+    s: &AppState,
+    repo: &str,
+    project: &Project,
+    number: u64,
+    action: &MrAction,
+) -> Result<()> {
+    forge::mr_action_on(s, Path::new(repo), Some(project), number, action)
+}
+
 pub fn new_mr(s: &AppState, repo: &str) -> Result<NewMr> {
     forge::new_mr(s, Path::new(repo))
 }
 
 pub fn create_mr(s: &AppState, repo: &str, input: &CreateMr) -> Result<MergeRequest> {
     forge::create_mr(s, Path::new(repo), input)
+}
+
+pub fn create_mr_from(
+    s: &AppState,
+    repo: &str,
+    input: &CreateMr,
+    source: &NewMr,
+) -> Result<MergeRequest> {
+    forge::create_mr_from(s, Path::new(repo), input, source)
 }
 
 pub fn list_pipelines(s: &AppState, repo: &str, all: bool) -> Result<Vec<Pipeline>> {
@@ -521,6 +540,17 @@ pub fn job_log(
     offset: u64,
 ) -> Result<JobLogChunk> {
     forge::job_log(s, Path::new(repo), project, id, offset)
+}
+
+pub fn job_log_page(
+    s: &AppState,
+    repo: &str,
+    project: &Project,
+    id: u64,
+    offset: u64,
+) -> Result<JobLogChunk> {
+    // JSON can use six bytes for each byte of a trace.
+    forge::job_log_page(s, Path::new(repo), project, id, offset, 4 << 20)
 }
 
 pub fn workflows(s: &AppState, repo: &str, project: &Project) -> Result<Vec<Workflow>> {

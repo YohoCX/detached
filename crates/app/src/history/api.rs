@@ -77,7 +77,7 @@ impl CommitDetails {
         Self::in_scope(Workspace::get(cx).scope().clone(), repo, vec![sha], true, cx)
     }
 
-    pub(super) fn in_scope(
+    pub(crate) fn in_scope(
         scope: Scope,
         repo: String,
         shas: Vec<String>,
