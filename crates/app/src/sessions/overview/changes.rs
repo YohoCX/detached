@@ -6,9 +6,9 @@ use detached_core::types::{Content, FileChange, InProgress, WorkingLineCounts};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window,
-    div, prelude::FluentBuilder,
+    App, AppContext, Context, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, div, prelude::FluentBuilder,
 };
 use kernel::workspace::{Event, Workspace};
 use kernel::{
@@ -26,6 +26,7 @@ use crate::{dock, util};
 use super::sync_line;
 
 pub(super) struct WorkingChanges {
+    focus: FocusHandle,
     workspace: Option<String>,
     session: String,
     active: bool,
@@ -63,6 +64,7 @@ impl WorkingChanges {
         });
         let workspace = global.read(cx);
         let mut this = Self {
+            focus: cx.focus_handle(),
             workspace: workspace.id().map(str::to_owned),
             session: workspace.session_id().into(),
             active: false,
@@ -324,6 +326,7 @@ impl WorkingChanges {
                 .children(stats),
         )
         .on_click(cx.listener(move |this, e: &gpui_kit::ClickEvent, w, cx| {
+            w.focus(&this.focus, cx);
             if e.modifiers().alt {
                 dock::open_beside(Doc::Diff(doc.clone()), true, true, w, cx);
             } else if this.selected.as_ref() != Some(&doc) {
@@ -600,6 +603,72 @@ impl Render for WorkingChanges {
         );
         let filter = self.repo_filter.as_deref();
         div()
+            .id("room.changes.focus")
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+                let m = &e.keystroke.modifiers;
+                if m.control || m.alt || m.platform {
+                    return;
+                }
+                let work = Workspace::get(cx);
+                let filter = this.repo_filter.as_deref();
+                let mut all: Vec<(DiffDoc, String, util::Status)> = Vec::new();
+                for repo in work.session_repos().iter().filter(|r| filter.is_none_or(|f| f == r.path)) {
+                    let Some(st) = Repo::get(cx, &repo.path).and_then(Repo::status) else {
+                        continue;
+                    };
+                    let mut seen = HashSet::new();
+                    for c in st.changes.iter().filter(|c| seen.insert(&c.path)) {
+                        all.push((diff_doc(&repo.path, c), repo.name.clone(), util::status_of(c)));
+                    }
+                }
+                if all.is_empty() {
+                    return;
+                }
+                let idx = this
+                    .selected
+                    .as_ref()
+                    .and_then(|s| all.iter().position(|(d, ..)| d == s))
+                    .unwrap_or(0);
+                match e.keystroke.key.as_str() {
+                    "space" => {
+                        let docs: Vec<DiffDoc> = all.iter().map(|(d, ..)| d.clone()).collect();
+                        let items: Vec<_> = all
+                            .into_iter()
+                            .map(|(doc, repo_name, st)| crate::shell::popups::QuickLookItem::Diff {
+                                doc,
+                                repo_name,
+                                status: Some(st),
+                            })
+                            .collect();
+                        let weak = cx.weak_entity();
+                        let on_select = std::rc::Rc::new(move |next: usize, _: &mut Window, cx: &mut App| {
+                            if let Some(doc) = docs.get(next).cloned() {
+                                weak.update(cx, |this, cx| {
+                                    this.select(Some(doc), cx);
+                                    this.load_preview(cx);
+                                    cx.notify();
+                                })
+                                .ok();
+                            }
+                        });
+                        crate::shell::popups::open_quick_look(items, idx, Some(on_select), w, cx);
+                        cx.stop_propagation();
+                    }
+                    "down" | "up" => {
+                        let next = if e.keystroke.key == "down" {
+                            (idx + 1).min(all.len() - 1)
+                        } else {
+                            idx.saturating_sub(1)
+                        };
+                        this.select(Some(all[next].0.clone()), cx);
+                        this.load_preview(cx);
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    _ => {}
+                }
+            }))
             .min_w_0()
             .w_full()
             .flex()

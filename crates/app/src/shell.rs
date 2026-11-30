@@ -3,6 +3,7 @@
 
 mod data;
 mod overview;
+pub(crate) mod popups;
 mod rails;
 
 use std::collections::{HashMap, HashSet};
@@ -13,16 +14,17 @@ use gpui_kit::base::{Root, TestSupportExt};
 use gpui_kit::component::TitleBar;
 use gpui_kit::{
     AnyView, AnyWindowHandle, App, AppContext, Context, Entity, EntityId, FocusHandle, FontWeight,
-    Global, InteractiveElement, IntoElement, ParentElement, Pixels, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, Window, WindowBounds,
-    WindowDecorations, WindowOptions, div, point, prelude::FluentBuilder, px, relative, size,
+    Global, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, TitlebarOptions, Window,
+    WindowBounds, WindowDecorations, WindowOptions, div, point, prelude::FluentBuilder, px,
+    relative, size,
 };
 use kernel::activity::Activity;
 use kernel::council::{self, Rounds, fixes, live};
 use kernel::doc::Doc;
 use kernel::resource::Interest;
 use kernel::workspace::{Event, Workspace};
-use kernel::{invalidate, proc, session, ui_state};
+use kernel::{forge as kernel_forge, invalidate, proc, session, ui_state};
 
 use crate::actions::{self, Group, Registration};
 use crate::notices::Notices;
@@ -82,6 +84,13 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
             "Chat Only",
             Group::View,
             toggle_chat_only,
+        ),
+        actions::register(
+            cx,
+            "peek.toggle",
+            "Quick Look / Peek",
+            Group::View,
+            popups::peek_toggle,
         ),
     ]
 }
@@ -277,22 +286,103 @@ pub(crate) fn toggle_chat_only(window: &mut Window, cx: &mut App) {
 }
 
 fn jump_waiting(window: &mut Window, cx: &mut App) {
-    let Some(shell) = shell(window, cx) else {
-        return;
-    };
-    let (view, waiting) = {
-        let s = shell.read(cx);
-        let (stale, fixes) = s.loaded_signals(cx);
-        (s.view, data::waiting_items(cx, &stale, &fixes))
-    };
-    let Some(first) = waiting.first() else {
-        Activity::global(cx).update(cx, |a, cx| a.say("Nothing waiting for you", false, cx));
-        return;
-    };
-    if view != ShellView::Overview {
-        show_overview(window, cx);
-    } else {
-        overview::open_waiting(first, window, cx);
+    popups::toggle_ask_sheet(window, cx);
+}
+
+pub(crate) fn current_view(window: &Window, cx: &App) -> Option<ShellView> {
+    shell(window, cx).map(|s| s.read(cx).view)
+}
+
+pub(crate) fn overlay_active(window: &Window, cx: &App) -> Option<String> {
+    shell(window, cx)
+        .and_then(|s| s.read(cx).overlay_layer.read(cx).active().map(String::from))
+}
+
+pub(crate) fn open_overlay(layer: ui::Layer, window: &mut Window, cx: &mut App) {
+    if let Some(shell) = shell(window, cx) {
+        let overlay = shell.read(cx).overlay_layer.clone();
+        overlay.update(cx, |o, cx| o.open(layer, window, cx));
+    }
+}
+
+pub(crate) fn replace_overlay(layer: ui::Layer, window: &mut Window, cx: &mut App) {
+    if let Some(shell) = shell(window, cx) {
+        let overlay = shell.read(cx).overlay_layer.clone();
+        overlay.update(cx, |o, cx| o.replace(layer, window, cx));
+    }
+}
+
+pub(crate) fn close_overlay(window: &mut Window, cx: &mut App) {
+    if let Some(shell) = shell(window, cx) {
+        let overlay = shell.read(cx).overlay_layer.clone();
+        overlay.update(cx, |o, cx| o.close(window, cx));
+    }
+}
+
+pub(crate) fn loaded_signals(
+    window: &Window,
+    cx: &App,
+) -> (Vec<data::StaleDoc>, Vec<data::ReadyFix>) {
+    shell(window, cx).map_or_else(Default::default, |s| s.read(cx).loaded_signals(cx))
+}
+
+pub(crate) fn mission_peek_snapshot(
+    session_id: &str,
+    window: &Window,
+    cx: &App,
+) -> Option<(usize, usize, data::MissionPeekData)> {
+    let shell = shell(window, cx)?;
+    let s = shell.read(cx);
+    let (stale, fixes) = s.loaded_signals(cx);
+    let waiting = data::waiting_items(cx, &stale, &fixes);
+    let (mut ready, working) = data::mission_cards(cx, &waiting);
+    ready.extend(working);
+    if ready.is_empty() {
+        return None;
+    }
+    let idx = ready
+        .iter()
+        .position(|c| c.session_id == session_id)
+        .unwrap_or(0);
+    let peek = data::mission_peek_data(cx, &ready[idx], &waiting, &s.rounds);
+    Some((idx, ready.len(), peek))
+}
+
+pub(crate) fn focused_card(window: &Window, cx: &App) -> Option<String> {
+    shell(window, cx).and_then(|s| s.read(cx).overview_state.read(cx).focused_card.clone())
+}
+
+pub(crate) fn set_focused_card(id: Option<String>, window: &Window, cx: &mut App) {
+    if let Some(shell) = shell(window, cx) {
+        let state = shell.read(cx).overview_state.clone();
+        state.update(cx, |st, cx| {
+            st.focused_card = id;
+            cx.notify();
+        });
+    }
+}
+
+pub(crate) fn anchored_event(window: &Window, cx: &App) -> Option<String> {
+    shell(window, cx).and_then(|s| s.read(cx).overview_state.read(cx).anchored_event.clone())
+}
+
+pub(crate) fn set_anchored_event(id: Option<String>, window: &Window, cx: &mut App) {
+    if let Some(shell) = shell(window, cx) {
+        let state = shell.read(cx).overview_state.clone();
+        state.update(cx, |st, cx| {
+            st.anchored_event = id;
+            cx.notify();
+        });
+    }
+}
+
+pub(crate) fn ignore_stale_doc(repo: String, path: String, window: &Window, cx: &mut App) {
+    if let Some(shell) = shell(window, cx) {
+        let state = shell.read(cx).overview_state.clone();
+        state.update(cx, |st, cx| {
+            st.ignored_docs.insert((repo, path));
+            cx.notify();
+        });
     }
 }
 
@@ -486,6 +576,7 @@ impl Shell {
         let active_paths: HashSet<String> = repos.iter().map(|(p, ..)| p.clone()).collect();
         self.docs.retain(|p, _| active_paths.contains(p));
         self.rounds.retain(|p, _| active_paths.contains(p));
+        let mut seen = HashSet::new();
         for path in active_paths {
             self.docs
                 .entry(path.clone())
@@ -493,9 +584,11 @@ impl Shell {
             self.rounds
                 .entry(path.clone())
                 .or_insert_with(|| Interest::view(council::rounds(cx, &path), cx));
+            if let Some(res) = kernel_forge::loaded_pipelines(cx, &path) {
+                self.watch(&res, &mut seen, cx);
+            }
         }
 
-        let mut seen = HashSet::new();
         for (_, _, c) in chat::open(cx) {
             self.watch(&c, &mut seen, cx);
         }
@@ -525,6 +618,67 @@ impl Shell {
         self.observed
             .entry(id)
             .or_insert_with(|| cx.observe(entity, |_, _, cx| cx.notify()));
+    }
+
+    fn overview_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view != ShellView::Overview || self.overlay_layer.read(cx).active().is_some() {
+            return;
+        }
+        let m = &e.keystroke.modifiers;
+        if m.control || m.alt || m.platform {
+            return;
+        }
+        let key = e.keystroke.key.as_str();
+        if !matches!(key, "up" | "down" | "space" | "enter") {
+            return;
+        }
+        let (stale, fixes) = self.loaded_signals(cx);
+        let waiting = data::waiting_items(cx, &stale, &fixes);
+        let (mut cards, working) = data::mission_cards(cx, &waiting);
+        cards.extend(working);
+        if cards.is_empty() {
+            return;
+        }
+        let current = self.overview_state.read(cx).focused_card.clone();
+        let idx = current
+            .as_deref()
+            .and_then(|id| cards.iter().position(|c| c.session_id == id));
+        match key {
+            "up" | "down" => {
+                let len = cards.len() as isize;
+                let next = match (idx, key) {
+                    (Some(i), "down") => (i as isize + 1).rem_euclid(len) as usize,
+                    (Some(i), "up") => (i as isize - 1).rem_euclid(len) as usize,
+                    (None, "up") => cards.len() - 1,
+                    (None, _) => 0,
+                    _ => 0,
+                };
+                let sid = cards[next].session_id.clone();
+                self.overview_state.update(cx, |st, cx| {
+                    st.focused_card = Some(sid);
+                    cx.notify();
+                });
+                cx.stop_propagation();
+            }
+            "space" => {
+                let sid = idx
+                    .map(|i| cards[i].session_id.clone())
+                    .unwrap_or_else(|| cards[0].session_id.clone());
+                window.defer(cx, move |w, cx| popups::open_mission_peek(sid, w, cx));
+                cx.stop_propagation();
+            }
+            "enter" => {
+                if let Some(i) = idx {
+                    let sid = cards[i].session_id.clone();
+                    window.defer(cx, move |w, cx| {
+                        sessions::select(&sid, w, cx);
+                        dock::open_doc(Doc::SessionOverview, true, w, cx);
+                    });
+                    cx.stop_propagation();
+                }
+            }
+            _ => {}
+        }
     }
 
     fn loaded_signals(&self, cx: &App) -> (Vec<data::StaleDoc>, Vec<data::ReadyFix>) {
@@ -909,16 +1063,29 @@ impl Render for Shell {
         };
 
         let right_zone = (!chat_only).then(|| {
+            let events = if right_col.is_some() {
+                data::right_rail_events(cx, &stale_docs, &self.rounds)
+            } else {
+                vec![]
+            };
+            let anchored = self.overview_state.read(cx).anchored_event.clone();
             Side::Right
                 .pane(right_size, right_col)
-                .when(right_col.is_some(), |pane| {
-                    pane.ml(space::MD).child(rails::right_rail(&turns, cx))
+                .when_some(right_col, |pane, w| {
+                    pane.ml(space::MD).child(rails::right_rail(
+                        &turns,
+                        &events,
+                        anchored.as_deref(),
+                        w,
+                        cx,
+                    ))
                 })
         });
 
         div()
             .key_context(keymap::CONTEXT)
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::overview_key))
             .capture_any_mouse_down(|_, _, cx| keymap::DoubleShift::reset(cx))
             .capture_key_down(|e, w, cx| {
                 if e.keystroke.key == "escape" && cx.stop_active_drag(w) {

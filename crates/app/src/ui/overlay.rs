@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use gpui_kit::base::{ObservedElement, TestSupportExt};
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId, FocusHandle,
-    FontWeight, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, MouseButton,
+    Animation, AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId, Entity,
+    FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, MouseButton,
     ParentElement, Pixels, Point, Render, Role, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, Window, div, prelude::FluentBuilder,
+    Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
 
 use super::theme::{control, space};
@@ -82,6 +82,9 @@ impl Kind {
 }
 
 type Body = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
+type KeyHandler = Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App) -> bool>;
+type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+type Watcher = Rc<dyn Fn(&mut Context<Overlay>) -> Subscription>;
 
 pub struct Layer {
     pub id: SharedString,
@@ -90,6 +93,11 @@ pub struct Layer {
     pub scrim: bool,
     pub trigger_key: Option<SharedString>,
     pub trigger: Option<FocusHandle>,
+    backdrop_right: Pixels,
+    header: Option<Body>,
+    on_key: Option<KeyHandler>,
+    on_close: Option<CloseHandler>,
+    watch: Option<Watcher>,
     body: Body,
 }
 
@@ -107,12 +115,22 @@ impl Layer {
             scrim: kind.default_scrim(),
             trigger_key: None,
             trigger: None,
+            backdrop_right: px(0.),
+            header: None,
+            on_key: None,
+            on_close: None,
+            watch: None,
             body: Rc::new(body),
         }
     }
 
     pub fn scrim(mut self, on: bool) -> Self {
         self.scrim = on;
+        self
+    }
+
+    pub fn backdrop_right(mut self, inset: Pixels) -> Self {
+        self.backdrop_right = inset;
         self
     }
 
@@ -125,6 +143,30 @@ impl Layer {
         self.trigger = Some(focus);
         self
     }
+
+    pub fn header(mut self, f: impl Fn(&mut Window, &mut App) -> AnyElement + 'static) -> Self {
+        self.header = Some(Rc::new(f));
+        self
+    }
+
+    pub fn on_key(
+        mut self,
+        f: impl Fn(&KeyDownEvent, &mut Window, &mut App) -> bool + 'static,
+    ) -> Self {
+        self.on_key = Some(Rc::new(f));
+        self
+    }
+
+    pub fn on_close(mut self, f: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_close = Some(Rc::new(f));
+        self
+    }
+
+    pub fn watch<T: 'static>(mut self, entity: &Entity<T>) -> Self {
+        let entity = entity.clone();
+        self.watch = Some(Rc::new(move |cx| cx.observe(&entity, |_, _, cx| cx.notify())));
+        self
+    }
 }
 
 /// Hosts one active overlay layer over the window, with a Back history and focus return.
@@ -134,6 +176,7 @@ pub struct Overlay {
     return_focus: Option<FocusHandle>,
     focus: FocusHandle,
     generation: usize,
+    active_watch: Option<Subscription>,
 }
 
 impl Overlay {
@@ -144,6 +187,7 @@ impl Overlay {
             return_focus: None,
             focus: cx.focus_handle(),
             generation: 0,
+            active_watch: None,
         }
     }
 
@@ -155,6 +199,14 @@ impl Overlay {
         !self.history.is_empty()
     }
 
+    fn install_watch(&mut self, cx: &mut Context<Self>) {
+        self.active_watch = self
+            .active
+            .as_ref()
+            .and_then(|l| l.watch.as_ref())
+            .map(|w| w(cx));
+    }
+
     /// Replaces any active layer (pushing it onto Back history) and focuses the overlay.
     pub fn open(&mut self, layer: Layer, window: &mut Window, cx: &mut Context<Self>) {
         if self.active.is_none() {
@@ -164,6 +216,19 @@ impl Overlay {
         }
         self.active = Some(layer);
         self.generation += 1;
+        self.install_watch(cx);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Replaces any active layer in place without adding to Back history.
+    pub fn replace(&mut self, layer: Layer, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active.is_none() {
+            self.return_focus = layer.trigger.clone().or_else(|| window.focused(cx));
+        }
+        self.active = Some(layer);
+        self.generation += 1;
+        self.install_watch(cx);
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -183,6 +248,7 @@ impl Overlay {
             Some(prev) => {
                 self.active = Some(prev);
                 self.generation += 1;
+                self.install_watch(cx);
                 window.focus(&self.focus, cx);
                 cx.notify();
             }
@@ -192,10 +258,14 @@ impl Overlay {
 
     /// Closes the active layer and its history, returning focus to the trigger.
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.active = None;
+        let on_close = self.active.take().and_then(|l| l.on_close);
         self.history.clear();
+        self.active_watch = None;
         if let Some(handle) = self.return_focus.take() {
             window.focus(&handle, cx);
+        }
+        if let Some(cb) = on_close {
+            window.defer(cx, move |w, cx| cb(w, cx));
         }
         cx.notify();
     }
@@ -207,16 +277,34 @@ impl Render for Overlay {
             return div().into_any_element();
         };
         let t = theme(cx);
+        let vp = window.viewport_size();
         let duration = layer.kind.duration();
         let scrim = layer.scrim;
+        let backdrop_right = layer.backdrop_right;
         let trigger_key = layer.trigger_key.clone();
+        let on_key = layer.on_key.clone();
         let can_back = self.can_back();
+        let kind = layer.kind;
+        let title_el = match &layer.header {
+            Some(h) => (h)(window, cx),
+            None => div()
+                .truncate()
+                .text_size(text::TITLE)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.fg)
+                .child(layer.title.clone())
+                .into_any_element(),
+        };
+        let body = (layer.body)(window, cx);
 
         let backdrop = div()
             .id("overlay.backdrop")
             .test_support()
             .absolute()
-            .inset_0()
+            .top_0()
+            .bottom_0()
+            .left_0()
+            .right(backdrop_right)
             .occlude()
             .when(scrim, |d| d.bg(t.scrim))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -249,7 +337,7 @@ impl Render for Overlay {
             .flex_none()
             .items_center()
             .justify_between()
-            .gap(space::LG)
+            .gap(space::MD)
             .px(space::XL)
             .py(space::LG)
             .border_b_1()
@@ -257,22 +345,31 @@ impl Render for Overlay {
             .child(
                 div()
                     .flex()
+                    .flex_1()
                     .items_center()
                     .gap(space::MD)
                     .min_w_0()
                     .children(back)
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(text::TITLE)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.fg)
-                            .child(layer.title.clone()),
-                    ),
+                    .child(div().flex_1().min_w_0().child(title_el)),
             )
             .child(close);
 
-        let body = (layer.body)(window, cx);
+        let max_w = (vp.width - space::XL * 2.).max(space::PAGE * 8.);
+        let max_h = (vp.height - space::XL * 2.).max(space::PAGE * 6.);
+        let popover_pos = match kind {
+            Kind::Popover { width, at } => {
+                let w = width.min(max_w);
+                let x = at.x.min((vp.width - w - space::MD).max(space::MD)).max(space::MD);
+                let y = at
+                    .y
+                    .min((vp.height - space::PAGE * 6.).max(space::MD))
+                    .max(space::MD);
+                let h = (vp.height - y - space::XL).max(space::PAGE * 4.);
+                Some((w, x, y, h))
+            }
+            _ => None,
+        };
+
         let panel = glass(div(), cx)
             .id("overlay.panel")
             .test_support()
@@ -281,43 +378,51 @@ impl Render for Overlay {
             .overflow_hidden()
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .map(|p| match layer.kind {
-                Kind::Sheet { width, max_height } => {
-                    p.w(width).when_some(max_height, |p, h| p.max_h(h))
+            .map(|p| match kind {
+                Kind::Sheet { width, max_height } => p
+                    .w(width.min(max_w))
+                    .max_h(max_height.map_or(max_h, |h| h.min(max_h))),
+                Kind::Peek { width, height } => p.w(width.min(max_w)).h(height.min(max_h)),
+                Kind::Popover { .. } => {
+                    let (w, _, _, h) = popover_pos.unwrap();
+                    p.w(w).max_h(h)
                 }
-                Kind::Peek { width, height } => p.w(width).h(height),
-                Kind::Popover { width, .. } => p.w(width),
             })
             .child(header)
-            .child(div().flex_1().min_h_0().child(body));
+            .child(div().flex_1().min_h_0().flex().flex_col().child(body));
         let panel = appear(("overlay.in", self.generation), panel, 6., duration);
 
-        let positioned = match layer.kind {
-            Kind::Sheet { .. } | Kind::Peek { .. } => div()
+        let positioned = match popover_pos {
+            None => div()
                 .absolute()
                 .inset_0()
                 .flex()
                 .items_center()
                 .justify_center()
                 .child(panel),
-            Kind::Popover { at, .. } => div().absolute().left(at.x).top(at.y).child(panel),
+            Some((_, x, y, _)) => div().absolute().left(x).top(y).child(panel),
         };
 
+        let me = cx.entity();
         div()
             .id("overlay")
             .test_support()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
+            .on_key_down(move |e: &KeyDownEvent, window, cx| {
                 let is_trigger = trigger_key.as_deref().is_some_and(|k| {
                     Keystroke::parse_with_os(k, cx.platform_info().os).is_ok_and(|target| {
                         e.keystroke.key == target.key && e.keystroke.modifiers == target.modifiers
                     })
                 });
                 if e.keystroke.key == "escape" || is_trigger {
-                    this.close(window, cx);
+                    me.update(cx, |this, cx| this.close(window, cx));
+                    cx.stop_propagation();
+                } else if let Some(on_key) = &on_key
+                    && on_key(e, window, cx)
+                {
                     cx.stop_propagation();
                 }
-            }))
+            })
             .absolute()
             .inset_0()
             .child(backdrop)
@@ -350,32 +455,54 @@ pub fn toast(
     title: impl Into<SharedString>,
     cx: &App,
 ) -> ObservedElement<Stateful<Div>> {
+    toast_card(id, signal, title, None, cx)
+}
+
+/// One toast surface for `toast_stack`, with a leading signal dot, title and optional close button.
+pub fn toast_card(
+    id: impl Into<ElementId>,
+    signal: Signal,
+    title: impl Into<SharedString>,
+    close: Option<AnyElement>,
+    cx: &App,
+) -> ObservedElement<Stateful<Div>> {
     let t = theme(cx);
     glass(div(), cx)
         .id(id)
         .test_support()
+        .relative()
+        .overflow_hidden()
         .rounded(radius::PANEL)
         .p(space::LG)
         .flex()
         .flex_col()
-        .gap(space::MD)
+        .gap(space::SM)
         .occlude()
         .child(
             div()
                 .flex()
-                .items_center()
+                .items_start()
+                .justify_between()
                 .gap(space::MD)
-                .child(signal_dot(signal, cx))
                 .child(
                     div()
+                        .flex()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .text_size(text::BODY)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.fg)
-                        .child(title.into()),
-                ),
+                        .items_center()
+                        .gap(space::MD)
+                        .child(signal_dot(signal, cx))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(text::BODY)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.fg)
+                                .child(title.into()),
+                        ),
+                )
+                .children(close),
         )
 }
 
@@ -580,5 +707,45 @@ mod tests {
                 "peek draws no scrim"
             );
         });
+    }
+
+    #[gpui_kit::test]
+    fn layer_handles_custom_keys_replace_and_close_callback(cx: &mut TestAppContext) {
+        use std::cell::Cell;
+        let (mut cx, _host, overlay) = setup(cx);
+        let hits = Rc::new(Cell::new(0u32));
+        let closed = Rc::new(Cell::new(0u32));
+        let h = hits.clone();
+        let c = closed.clone();
+        cx.update(|w, cx| {
+            let layer = sheet("k", "Keyed", "space")
+                .on_key(move |e, _, _| {
+                    if e.keystroke.key == "down" {
+                        h.set(h.get() + 1);
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .on_close(move |_, _| c.set(c.get() + 1));
+            overlay.update(cx, |o, cx| o.open(layer, w, cx));
+            w.render_frame(cx);
+        });
+        cx.update(|w, cx| w.press("down", cx));
+        cx.run_until_parked();
+        assert_eq!(hits.get(), 1);
+
+        // Replace swaps without adding Back history.
+        let c2 = closed.clone();
+        cx.update(|w, cx| {
+            let next = sheet("k2", "Replaced", "space").on_close(move |_, _| c2.set(c2.get() + 1));
+            overlay.update(cx, |o, cx| o.replace(next, w, cx));
+            w.render_frame(cx);
+            assert!(!overlay.read(cx).can_back());
+            assert!(w.try_find("body.k2").is_some());
+        });
+        cx.update(|w, cx| w.press("escape", cx));
+        cx.run_until_parked();
+        assert_eq!(closed.get(), 1);
     }
 }

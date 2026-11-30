@@ -273,6 +273,7 @@ pub(super) fn session_group(cx: &App) -> SessionGroup {
 pub(super) struct SessionCommit {
     pub repo: String,
     pub repo_name: String,
+    pub sha: String,
     pub short_sha: String,
     pub subject: String,
     pub time: i64,
@@ -294,6 +295,7 @@ pub(super) fn session_commits(
             out.push(SessionCommit {
                 repo: repo.path.clone(),
                 repo_name: repo.name.clone(),
+                sha: c.sha.clone(),
                 short_sha,
                 subject: c.subject.clone(),
                 time: c.time,
@@ -910,6 +912,16 @@ pub(super) fn commits_section(commits: &[SessionCommit], cx: &App) -> AnyElement
         .children(commits.iter().take(12).enumerate().map(|(i, c)| {
             let repo = c.repo.clone();
             let label = format!("{} {} ({})", c.short_sha, c.subject, c.repo_name);
+            let ql_items: Vec<_> = commits
+                .iter()
+                .take(12)
+                .map(|c| crate::shell::popups::QuickLookItem::Commit {
+                    repo: c.repo.clone(),
+                    repo_name: c.repo_name.clone(),
+                    sha: c.sha.clone(),
+                    subject: c.subject.clone(),
+                })
+                .collect();
             ui::row(("room.commit", i), false, cx)
                 .test_support()
                 .role(Role::Button)
@@ -944,6 +956,20 @@ pub(super) fn commits_section(commits: &[SessionCommit], cx: &App) -> AnyElement
                         .text_size(text::LABEL)
                         .text_color(t.muted)
                         .child(c.repo_name.clone()),
+                )
+                .child(
+                    ui::quiet_button(("room.commit.peek", i), "Peek", cx)
+                        .test_support()
+                        .h(room::CHIP)
+                        .on_click(move |_, w, cx| {
+                            crate::shell::popups::open_quick_look(
+                                ql_items.clone(),
+                                i,
+                                None,
+                                w,
+                                cx,
+                            );
+                        }),
                 )
         }))
         .into_any_element()

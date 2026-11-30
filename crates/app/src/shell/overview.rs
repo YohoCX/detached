@@ -9,7 +9,7 @@ use detached_core::docs::Need;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, Entity, EntityId, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
+    Role, SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
 use kernel::activity::Activity;
 use kernel::council::fixes;
@@ -23,11 +23,13 @@ use crate::ui::theme::{control, mono, rail, segment};
 use crate::ui::{self, Icon, Signal, radius, space, text, theme};
 use crate::{actions, chat, council, keymap, sessions};
 
-/// View-only state for the Overview page (selected question chip, ignored stale docs).
+/// View-only state for the Overview page (selected question chip, ignored stale docs, card focus).
 #[derive(Default)]
 pub(super) struct OverviewState {
     pub picked: HashMap<(EntityId, usize), String>,
     pub ignored_docs: HashSet<(String, String)>,
+    pub focused_card: Option<String>,
+    pub anchored_event: Option<String>,
 }
 
 pub(super) fn render(
@@ -134,6 +136,7 @@ pub(super) fn render(
     });
 
     let cols = if two_col { 2 } else { 1 };
+    let focused_card = state.read(cx).focused_card.clone();
     let ready_section = (!ready.is_empty()).then(|| {
         div()
             .id("overview.ready")
@@ -157,7 +160,10 @@ pub(super) fn render(
                     .grid()
                     .grid_cols(cols)
                     .gap(space::MD)
-                    .children(ready.iter().enumerate().map(|(i, c)| mission_card("ready", i, c, cx))),
+                    .children(ready.iter().enumerate().map(|(i, c)| {
+                        let focused = focused_card.as_deref() == Some(c.session_id.as_str());
+                        mission_card("ready", i, c, focused, cx)
+                    })),
             )
     });
 
@@ -174,12 +180,10 @@ pub(super) fn render(
                     .grid()
                     .grid_cols(cols)
                     .gap(space::MD)
-                    .children(
-                        working
-                            .iter()
-                            .enumerate()
-                            .map(|(i, c)| mission_card("working", i, c, cx)),
-                    ),
+                    .children(working.iter().enumerate().map(|(i, c)| {
+                        let focused = focused_card.as_deref() == Some(c.session_id.as_str());
+                        mission_card("working", i, c, focused, cx)
+                    })),
             )
     });
 
@@ -392,6 +396,7 @@ fn waiting_card(
             chat: chat_ref,
             provider,
             questions,
+            ..
         } => {
             let item_ix = *item_ix;
             let key = (session.entity_id(), item_ix);
@@ -495,14 +500,14 @@ fn waiting_card(
         WaitingKind::StaleDoc(doc) => stale_doc_card(i, doc, state, cx),
     };
 
-    ui::card(div(), cx)
-        .id(("overview.need", i))
+    ui::card_button(("overview.need", i), cx)
         .test_support()
-        .flex()
+        .role(Role::Button)
         .items_start()
         .gap(space::LG)
         .px(space::XL)
         .py(space::LG)
+        .on_click(move |_, w, cx| super::popups::open_ask_sheet(i, w, cx))
         .child(body)
         .child(actions_el)
         .into_any_element()
@@ -729,7 +734,13 @@ fn card_head(title: String, meta: String, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn mission_card(group: &'static str, i: usize, card: &MissionCard, cx: &App) -> AnyElement {
+fn mission_card(
+    group: &'static str,
+    i: usize,
+    card: &MissionCard,
+    focused: bool,
+    cx: &App,
+) -> AnyElement {
     let t = theme(cx);
     let id = card.session_id.clone();
     ui::card_button(SharedString::from(format!("overview.{group}.{i}")), cx)
@@ -737,12 +748,16 @@ fn mission_card(group: &'static str, i: usize, card: &MissionCard, cx: &App) -> 
         .role(Role::Button)
         .aria_label(card.title.clone())
         .aria_description(card.line2.clone())
+        .aria_selected(focused)
         .flex_col()
         .items_stretch()
         .gap(space::SM)
         .px(space::XL)
         .py(space::LG)
-        .on_click(move |_, w, cx| sessions::select(&id, w, cx))
+        .when(focused, |d| {
+            d.bg(t.active_bg).shadow(vec![ui::marker(cx)])
+        })
+        .on_click(move |_, w, cx| super::popups::open_mission_peek(id.clone(), w, cx))
         .child(
             div()
                 .flex()
@@ -792,39 +807,4 @@ fn mission_card(group: &'static str, i: usize, card: &MissionCard, cx: &App) -> 
                 }),
         )
         .into_any_element()
-}
-
-/// Jumps to the first waiting item when already on Overview.
-pub(super) fn open_waiting(item: &WaitingItem, window: &mut Window, cx: &mut App) {
-    match &item.kind {
-        WaitingKind::Permission { chat: Some((repo, n)), .. }
-        | WaitingKind::Question { chat: Some((repo, n)), .. } => {
-            super::enter_session(window, cx);
-            chat::foreground(repo.clone(), *n, cx);
-        }
-        WaitingKind::Permission { .. } | WaitingKind::Question { .. } => {
-            if let Some(sid) = &item.session_id {
-                sessions::select(sid, window, cx);
-            }
-        }
-        WaitingKind::CouncilFix(fix) => {
-            super::enter_session(window, cx);
-            council::show_finding(&fix.repo, &fix.task, &fix.round, Some(&fix.finding), cx);
-        }
-        WaitingKind::StaleDoc(doc) => {
-            super::enter_session(window, cx);
-            Workspace::global(cx).update(cx, |ws, cx| {
-                ws.show(
-                    Doc::File(Location {
-                        repo: doc.repo.clone(),
-                        rev: None,
-                        path: doc.path.clone(),
-                        line: None,
-                        doc: None,
-                    }),
-                    cx,
-                );
-            });
-        }
-    }
 }

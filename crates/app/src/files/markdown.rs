@@ -810,7 +810,7 @@ fn get(agent: &ureq::Agent, url: &str) -> Option<Arc<Image>> {
 }
 
 /// A base64 or percent-encoded data URL's image.
-fn data_image(url: &str) -> Option<Arc<Image>> {
+pub(super) fn data_image(url: &str) -> Option<Arc<Image>> {
     let (head, data) = url.get(5..)?.split_once(',')?;
     let bytes = match head.strip_suffix(";base64") {
         Some(_) => base64::engine::general_purpose::STANDARD

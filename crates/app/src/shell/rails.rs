@@ -8,17 +8,17 @@ use detached_core::types::{InProgress, RepoStatus};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Role, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder,
-    relative,
+    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, InteractiveElement, IntoElement,
+    MouseButton, ParentElement, Pixels, Role, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, point, prelude::FluentBuilder, relative,
 };
-use kernel::activity::{Activity, Level};
+use kernel::activity::Activity;
 use kernel::doc::Doc;
 use kernel::proc::{self, State as ProcState};
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
 
-use super::data::{self, LiveTurn, QuotaRow, WaitingItem};
+use super::data::{self, LiveTurn, QuotaRow, RailEvent, WaitingItem};
 use super::{ShellView, Side};
 use crate::ui::theme::{control, mono, rail, segment};
 use crate::ui::{self, Icon, Signal, radius, space, text, theme};
@@ -408,7 +408,13 @@ pub(super) fn slim_left(
         .into_any_element()
 }
 
-pub(super) fn right_rail(turns: &[LiveTurn], cx: &App) -> AnyElement {
+pub(super) fn right_rail(
+    turns: &[LiveTurn],
+    events_list: &[RailEvent],
+    anchored_event: Option<&str>,
+    rail_width: Pixels,
+    cx: &App,
+) -> AnyElement {
     let t = theme(cx);
     let now = util::now();
 
@@ -457,8 +463,6 @@ pub(super) fn right_rail(turns: &[LiveTurn], cx: &App) -> AnyElement {
             )
         });
 
-    let activity = Activity::global(cx).read(cx);
-    let events_list: Vec<_> = activity.log.iter().rev().take(8).cloned().collect();
     let events_head = div()
         .flex()
         .items_center()
@@ -481,7 +485,7 @@ pub(super) fn right_rail(turns: &[LiveTurn], cx: &App) -> AnyElement {
         .test_support()
         .flex()
         .flex_col()
-        .gap(space::SM)
+        .gap(space::XS)
         .child(events_head)
         .when(events_list.is_empty(), |d| {
             d.child(
@@ -491,26 +495,28 @@ pub(super) fn right_rail(turns: &[LiveTurn], cx: &App) -> AnyElement {
                     .child("No events yet."),
             )
         })
-        .children(events_list.into_iter().enumerate().map(|(i, e)| {
-            let signal = match e.level {
-                Level::Error => Signal::Fail,
-                Level::Warn => Signal::Wait,
-                Level::Info => Signal::Neutral,
-            };
-            let line = util::clip(e.text.lines().next().unwrap_or_default().trim(), 96);
+        .children(events_list.iter().enumerate().map(|(i, e)| {
+            let active = anchored_event == Some(e.id.as_str());
+            let event = e.clone();
             ui::pressable(("right.event", i))
                 .test_support()
                 .role(Role::Button)
-                .aria_label(line.clone())
+                .aria_label(e.label.clone())
+                .aria_selected(active)
                 .items_start()
                 .gap(space::MD)
                 .px(space::MD)
                 .py(space::SM)
                 .rounded(radius::ITEM)
-                .hover(|s| s.bg(t.hover))
-                .on_click(|_, w, cx| {
-                    super::enter_session(w, cx);
-                    dock::open("events", w, cx);
+                .bg(if active { t.active_bg } else { t.card })
+                .when(active, |r| r.shadow(vec![ui::marker(cx)]))
+                .when(!active, |r| r.hover(|s| s.bg(t.card_hover)))
+                .on_click(move |click: &ClickEvent, w, cx| {
+                    let vp = w.viewport_size();
+                    let rail_strip = rail_width + space::MD * 2.;
+                    let x = (vp.width - rail_strip - ui::overlay::size::POPOVER).max(space::MD);
+                    let y = (click.position().y - space::XL).max(rail::TITLEBAR + space::MD);
+                    super::popups::open_event_popover(event.clone(), point(x, y), rail_strip, w, cx);
                 })
                 .child(
                     div()
@@ -521,14 +527,30 @@ pub(super) fn right_rail(turns: &[LiveTurn], cx: &App) -> AnyElement {
                         .text_color(t.muted)
                         .child(util::age(now - e.at)),
                 )
-                .child(div().pt(space::SM).child(ui::signal_dot(signal, cx)))
+                .child(div().pt(space::SM).child(ui::signal_dot(e.signal, cx)))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(text::SMALL)
-                        .text_color(t.fg)
-                        .child(line),
+                        .flex()
+                        .flex_col()
+                        .gap(space::XXS)
+                        .child(
+                            div()
+                                .text_size(text::SMALL)
+                                .text_color(t.fg)
+                                .child(e.label.clone()),
+                        )
+                        .when(!e.detail.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .truncate()
+                                    .font_family(mono(cx))
+                                    .text_size(text::LABEL)
+                                    .text_color(t.muted)
+                                    .child(e.detail.clone()),
+                            )
+                        }),
                 )
         }));
 
@@ -629,6 +651,11 @@ pub(super) fn right_rail(turns: &[LiveTurn], cx: &App) -> AnyElement {
     ui::panel(div(), cx)
         .id("shell.right")
         .test_support()
+        .on_mouse_down(MouseButton::Left, |_, w, cx| {
+            if super::overlay_active(w, cx).as_deref() == Some(super::popups::event_popover::ID) {
+                super::close_overlay(w, cx);
+            }
+        })
         .flex()
         .flex_col()
         .size_full()

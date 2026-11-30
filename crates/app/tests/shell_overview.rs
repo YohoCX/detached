@@ -124,6 +124,8 @@ fn rails_collapse_when_entering_a_session_and_at_narrow_width(cx: &mut TestAppCo
     assert!(app.find("shell.right").is_some());
 
     app.click("overview.ready.0");
+    assert!(app.find("mission.peek").is_some_and(|e| e.visible()));
+    app.press("enter");
     assert!(app.find("overview.page").is_none());
     assert!(app.find("session.overview").is_some_and(|e| e.visible()));
     assert!(app.find("sessions").is_none());
@@ -207,8 +209,16 @@ fn needs_you_shows_live_asks_and_stale_docs_with_inline_actions_and_cmd_j(
     assert!(app.find("overview.page").is_none());
     assert_eq!(label(app, "title.needs").as_deref(), Some("Needs you · 2"));
 
-    // Cmd+J jumps back to Overview when waiting items exist.
+    // Cmd+J opens the centered Ask sheet over any screen and toggles closed on a second Cmd+J.
     app.press("secondary-j");
+    assert!(app.find("ask.sheet").is_some_and(|e| e.visible()));
+    assert!(app.find("ask.sheet.allow").is_some());
+    assert!(app.find("ask.sheet.always").is_some());
+    assert!(app.find("ask.sheet.deny").is_some());
+    app.press("secondary-j");
+    assert!(app.find("ask.sheet").is_none());
+
+    app.click("rail.overview");
     assert!(app.find("overview.page").is_some_and(|e| e.visible()));
     assert!(app.find(("needs.allow", 0usize)).is_some());
     assert!(app.find(("needs.always", 0usize)).is_some());

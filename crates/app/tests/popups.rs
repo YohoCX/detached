@@ -1,0 +1,488 @@
+mod common;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use common::*;
+use detached_app::chat;
+use detached_core::council::record::{End, Event, Gate, Record, Started, Subject};
+use detached_core::council::run;
+use detached_core::host::{Class, Finding as HostFinding, Judged, Severity, Verdict};
+use detached_core::sessions;
+use detached_forge_fake::{Job, Pipeline, Status};
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{ElementId, TestAppContext, VisualTestContext, px, size};
+use kernel::activity::{Level, Notice, ToastAction, ToastSignal};
+
+/// Minimal valid 1x1 PNG for Quick Look image preview tests.
+const PNG_1X1: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+    0x42, 0x60, 0x82,
+];
+
+fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
+    cx.find(id).and_then(|e| e.label().map(String::from))
+}
+
+fn worktree(sb: &Sandbox, name: &str, branch: &str) -> PathBuf {
+    let main = repo(sb, name);
+    let tree = sb.path(&format!("{name}-{branch}"));
+    sb.git(
+        &main,
+        &["worktree", "add", "-b", branch, &tree.display().to_string()],
+    );
+    tree
+}
+
+fn seed_council_finding(sb: &Sandbox, repo: &Path) {
+    let head = sb.git(repo, &["rev-parse", "HEAD"]);
+    let dir = run::dir(&sb.state, repo, "review-task", "01-review").unwrap();
+    let rec = Record::create(&dir).unwrap();
+    let now = detached_core::council::record::now();
+    rec.append(
+        now,
+        &Event::RunStarted(Started {
+            subject: Subject {
+                repo: repo.display().to_string(),
+                branch: "feature".into(),
+                remote: false,
+                base: "main".into(),
+                base_sha: head.clone(),
+                head_sha: head,
+                of: Default::default(),
+            },
+            mode: "review".into(),
+            trusted: true,
+            seats: vec![],
+            prompts: BTreeMap::new(),
+            cli: None,
+            schema: 1,
+            limits: vec![],
+            priors: vec![],
+            untrusted: false,
+            budget: None,
+            codex: false,
+        }),
+    )
+    .unwrap();
+    rec.append(
+        now + 1,
+        &Event::Finding {
+            participant: "bugs".into(),
+            id: "f1-1".into(),
+            finding: HostFinding {
+                severity: Severity::Major,
+                class: Class::Correctness,
+                title: "Validate group id path".into(),
+                body: "Reject path separators before joining store path.".into(),
+                fix: Some("ensure!(is_safe_id(id));".into()),
+                file: "src/store.rs".into(),
+                line: 42,
+                end_line: None,
+                quote: "self.root.join(id)".into(),
+                lenses: vec!["bugs".into()],
+            },
+            unverified: None,
+        },
+    )
+    .unwrap();
+    rec.append(
+        now + 2,
+        &Event::Verdict {
+            participant: "verify".into(),
+            model: "sonnet".into(),
+            verdict: Verdict {
+                finding: "f1-1".into(),
+                verdict: Judged::Confirmed,
+                quote: "self.root.join(id)".into(),
+                body: None,
+                same_as: None,
+            },
+            earlier: vec![],
+        },
+    )
+    .unwrap();
+    rec.append(
+        now + 3,
+        &Event::RunEnded(End::Done {
+            gate: Some(Gate::Block),
+        }),
+    )
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn mission_peek_opens_from_card_and_space_steps_cards_and_opens_room(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let clean = worktree(sb, "api", "renewal");
+        let dirty = worktree(sb, "web", "checkout");
+        write(&dirty, [("draft.txt", "pending\n")]);
+        sessions::adopt(&sb.state, &ws, "Renewal", &[clean.display().to_string()]).unwrap();
+        sessions::adopt(&sb.state, &ws, "Checkout", &[dirty.display().to_string()]).unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+
+    app.click("overview.ready.0");
+    assert!(app.find("mission.peek").is_some_and(|e| e.visible()));
+    assert_eq!(label(app, "mission.peek.title").as_deref(), Some("Renewal"));
+    assert_eq!(label(app, "mission.peek.pos").as_deref(), Some("1 / 2"));
+
+    app.press("down");
+    assert_eq!(label(app, "mission.peek.title").as_deref(), Some("Checkout"));
+    assert_eq!(label(app, "mission.peek.pos").as_deref(), Some("2 / 2"));
+
+    app.press("space");
+    assert!(app.find("mission.peek").is_none());
+    assert_eq!(
+        app.find("overview.working.0").unwrap().selected(),
+        Some(true)
+    );
+
+    app.press("space");
+    assert!(app.find("mission.peek").is_some_and(|e| e.visible()));
+    assert_eq!(label(app, "mission.peek.title").as_deref(), Some("Checkout"));
+
+    app.press("up");
+    assert_eq!(label(app, "mission.peek.title").as_deref(), Some("Renewal"));
+
+    app.click("mission.peek.accept");
+    assert!(app.find("mission.peek").is_none());
+    assert!(app.find("session.overview").is_some_and(|e| e.visible()));
+    assert!(app.find("overlay.toasts").is_some_and(|e| e.visible()));
+
+    app.click("rail.overview");
+    app.click("overview.working.0");
+    assert!(app.find("mission.peek").is_some_and(|e| e.visible()));
+    app.press("enter");
+    assert!(app.find("mission.peek").is_none());
+    assert!(app.find("session.overview").is_some_and(|e| e.visible()));
+}
+
+#[gpui_kit::test]
+fn ask_sheet_shows_full_command_workspace_checkout_always_scope_and_slides_next(
+    cx: &mut TestAppContext,
+) {
+    let app = &mut open_app_with(cx, |sb| {
+        let r = repo(sb, "api");
+        write(
+            &r,
+            [
+                ("docs/INDEX.md", "- docs/src.md — src — core docs.\n"),
+                (
+                    "docs/src.md",
+                    "---\ncovers:\n  - src\n---\n# src\n\n## Purpose\nCore.\n",
+                ),
+                ("src/w.rs", "1\n"),
+            ],
+        );
+        sb.git(&r, &["add", "."]);
+        sb.git(&r, &["commit", "-qm", "docs"]);
+        sb.commit(&r, "src/w.rs", "1\n2\n", "touch src");
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+
+    wait_until(app, |cx| cx.find(("overview.need", 0usize)).is_some());
+    let repo_path = app.workspace(|w, _| w.repos()[0].path.clone());
+    app.update(|_, cx| chat::ask(repo_path.clone(), "wait ask-gate; ask".into(), cx));
+    wait_until(app, |cx| cx.find("doc.chat").is_some());
+    std::fs::write(app.sb.path("claude/ask-gate"), "").unwrap();
+    wait_until(app, |cx| {
+        cx.update(|_, cx| {
+            chat::find(&repo_path, 0, cx)
+                .is_some_and(|c| c.read(cx).state(cx) == chat::State::Waiting)
+        })
+    });
+
+    app.press("secondary-j");
+    assert!(app.find("ask.sheet").is_some_and(|e| e.visible()));
+    assert_eq!(
+        label(app, "ask.sheet.kicker").as_deref(),
+        Some("Needs you · 1 of 2")
+    );
+    assert!(label(app, "ask.sheet.command").is_some_and(|s| !s.is_empty()));
+    assert!(label(app, "ask.sheet.workspace").is_some_and(|s| s.contains("Default")));
+    assert!(label(app, "ask.sheet.checkout").is_some_and(|s| s.contains("api")));
+    assert!(label(app, "ask.sheet.alwaysScope").is_some_and(|s| s.contains("api")));
+
+    // A allows once and slides the next waiting item (stale doc) into the sheet.
+    app.press("a");
+    wait_until(app, |cx| {
+        label(cx, "ask.sheet.kicker").as_deref() == Some("Needs you · 1 of 1")
+    });
+    // D ignores the stale doc and clears the queue.
+    app.press("d");
+    wait_until(app, |cx| cx.find("ask.sheet").is_none());
+    assert_eq!(label(app, "title.needs").as_deref(), Some("Needs you"));
+}
+
+#[gpui_kit::test]
+fn quick_look_previews_code_markdown_image_diff_and_commit_and_opens_tab(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        let r = repo(sb, "api");
+        write(
+            &r,
+            [
+                ("a_code.rs", "pub fn greet() -> &'static str { \"hi\" }\n"),
+                ("b_guide.md", "# Guide\n\nRendered markdown body.\n"),
+            ],
+        );
+        std::fs::write(r.join("c_dot.png"), PNG_1X1).unwrap();
+        sb.git(&r, &["add", "."]);
+        sb.git(&r, &["commit", "-qm", "add code markdown image"]);
+        write(&r, [("a_code.rs", "pub fn greet() -> &'static str { \"hello\" }\n")]);
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+
+    app.click("sessions.row.main");
+    wait_until(app, |cx| cx.find("tree.rows").is_some());
+
+    // Find a_code.rs in the file tree, select it, and press Space for Quick Look.
+    let find_tree_row = |cx: &mut VisualTestContext, name: &str| {
+        (0..12usize).find(|&i| label(cx, ("tree.row", i)).as_deref() == Some(name))
+    };
+    wait_until(app, |cx| find_tree_row(cx, "a_code.rs").is_some());
+    let code_row = find_tree_row(app, "a_code.rs").unwrap();
+    app.click(("tree.row", code_row));
+    app.press("space");
+    assert!(app.find("ql.peek").is_some_and(|e| e.visible()));
+    assert!(label(app, "ql.path").is_some_and(|p| p.ends_with("a_code.rs")));
+    wait_until(app, |cx| cx.find("ql.code").is_some());
+
+    // Step to markdown sibling and then image sibling.
+    app.press("right");
+    wait_until(app, |cx| {
+        label(cx, "ql.path").is_some_and(|p| p.ends_with("b_guide.md"))
+            && cx.find("ql.markdown").is_some()
+    });
+    app.press("right");
+    wait_until(app, |cx| {
+        label(cx, "ql.path").is_some_and(|p| p.ends_with("c_dot.png"))
+            && cx.find("ql.image").is_some()
+    });
+
+    // Step back to b_guide.md and press Enter to open it in a tab.
+    app.press("left");
+    wait_until(app, |cx| {
+        label(cx, "ql.path").is_some_and(|p| p.ends_with("b_guide.md"))
+    });
+    app.press("enter");
+    assert!(app.find("ql.peek").is_none());
+    wait_until(app, |cx| cx.find("doc.file.b_guide.md").is_some());
+
+    // Space on a diff row in Changes opens Quick Look.
+    open_tab(app, "tool.Changes");
+    wait_until(app, |cx| cx.find(("changes.row", 1usize)).is_some());
+    app.click(("changes.row", 1usize));
+    app.press("space");
+    assert!(app.find("ql.peek").is_some_and(|e| e.visible()));
+    wait_until(app, |cx| cx.find("ql.code").is_some());
+    app.press("escape");
+    assert!(app.find("ql.peek").is_none());
+
+    // Space on a commit in Log opens Quick Look on the commit.
+    open_tab(app, "bottom.Log");
+    wait_until(app, |cx| cx.find(("log.row", 0usize)).is_some());
+    app.click(("log.row", 0usize));
+    app.press("space");
+    assert!(app.find("ql.peek").is_some_and(|e| e.visible()));
+    wait_until(app, |cx| cx.find("ql.commit").is_some());
+    app.press("space");
+    assert!(app.find("ql.peek").is_none());
+}
+
+#[gpui_kit::test]
+fn event_popover_anchors_to_ci_failure_council_finding_and_stale_doc(cx: &mut TestAppContext) {
+    let (mut app, forge, mut seed) = open_forge(cx);
+    app.simulate_resize(size(px(1400.), px(900.)));
+
+    let gl_repo = app.sb.forge_dir().join("gitlab");
+    // Seed a stale doc and a verified Council finding on the gitlab repo.
+    write(
+        &gl_repo,
+        [
+            ("docs/INDEX.md", "- docs/src.md — src — core docs.\n"),
+            (
+                "docs/src.md",
+                "---\ncovers:\n  - src\n---\n# src\n\n## Purpose\nCore.\n",
+            ),
+            ("src/store.rs", "let p = self.root.join(id);\n"),
+        ],
+    );
+    app.sb.git(&gl_repo, &["add", "."]);
+    app.sb.git(&gl_repo, &["commit", "-qm", "docs"]);
+    app.sb
+        .commit(&gl_repo, "src/store.rs", "let p = self.root.join(id);\n// touched\n", "touch");
+    let head_sha = app.sb.git(&gl_repo, &["rev-parse", "HEAD"]);
+    seed_council_finding(&app.sb, &gl_repo);
+
+    // Replace gitlab pipeline with a failed pipeline and failing test output.
+    seed.projects[0].pipelines = vec![Pipeline {
+        id: 4812,
+        r#ref: "feature".into(),
+        sha: head_sha,
+        status: Status::Failed,
+        jobs: vec![Job {
+            id: 4813,
+            name: "test".into(),
+            stage: "test".into(),
+            status: Status::Failed,
+            log: "running 2 tests\nFAILED owner_socket::handoff\n  assertion failed\ntest result: FAILED. 0 passed; 1 failed\n"
+                .into(),
+        }],
+        source: None,
+    }];
+    forge.reset(seed);
+
+    let gl_path = app.workspace(|w, cx| {
+        let path = w
+            .repos()
+            .iter()
+            .find(|r| r.name == "gitlab")
+            .unwrap()
+            .path
+            .clone();
+        w.set_current(Some(path.clone()), cx);
+        path
+    });
+    app.update(|_, cx| {
+        kernel::invalidate::status(cx, &gl_path).detach();
+        kernel::council::refresh(cx, &gl_path);
+    });
+    settle(&app);
+    app.click("rail.overview");
+
+    // Wait for CI failure, Council finding, and Stale doc events in the right rail.
+    wait_until(&mut app, |cx| {
+        let labels: Vec<String> = (0..6usize)
+            .filter_map(|i| label(cx, ("right.event", i)))
+            .collect();
+        labels.iter().any(|l| l.contains("CI failed"))
+            && labels.iter().any(|l| l.contains("Council finding"))
+            && labels.iter().any(|l| l.contains("Stale doc"))
+    });
+
+    let find_event = |cx: &mut VisualTestContext, needle: &str| {
+        (0..8usize)
+            .find(|&i| label(cx, ("right.event", i)).is_some_and(|l| l.contains(needle)))
+            .unwrap()
+    };
+
+    // 1. CI failure popover: compressed failures + inline Full log toggle.
+    let ci_ix = find_event(&mut app, "CI failed");
+    app.click(("right.event", ci_ix));
+    assert!(app.find("event.popover").is_some_and(|e| e.visible()));
+    wait_until(&mut app, |cx| {
+        label(cx, "event.popover.ciCompressed")
+            .is_some_and(|s| s.contains("FAILED owner_socket::handoff"))
+    });
+    assert!(app.find("event.popover.ciFullLog").is_none());
+    app.click("event.popover.fullLog");
+    assert!(app.find("event.popover.ciFullLog").is_some_and(|e| e.visible()));
+
+    // 2. Clicking another event replaces the popover cleanly (no Back stack).
+    let stale_ix = find_event(&mut app, "Stale doc");
+    app.click(("right.event", stale_ix));
+    assert!(app.find("overlay.back").is_none());
+    assert!(app.find("event.popover.update").is_some());
+    assert!(app.find("event.popover.ignore").is_some());
+    app.click("event.popover.ignore");
+    assert!(app.find("event.popover").is_none());
+
+    // 3. Council finding popover: Fix + Defer.
+    let council_ix = find_event(&mut app, "Council finding");
+    app.click(("right.event", council_ix));
+    assert!(app.find("event.popover.fix").is_some());
+    assert!(app.find("event.popover.defer").is_some());
+    app.click("event.popover.defer");
+    assert!(app.find("event.popover").is_none());
+    assert!(
+        app.read_from_clipboard()
+            .and_then(|c| c.text())
+            .is_some_and(|t| t.contains("Validate group id path"))
+    );
+}
+
+#[gpui_kit::test]
+fn action_toasts_stack_with_one_action_hover_pauses_and_failures_stay(cx: &mut TestAppContext) {
+    let app = &mut open_app(cx);
+    app.simulate_resize(size(px(1400.), px(900.)));
+
+    let (ready_id, fail_id) = app.activity(|a, cx| {
+        let ready = a.notify(
+            Notice {
+                level: Level::Info,
+                signal: Some(ToastSignal::Ready),
+                title: "Mission ready to accept".into(),
+                body: Some("2 repos · tests green".into()),
+                action: Some(("Review".into(), ToastAction::Command("panel.overview".into()))),
+                duration_ms: Some(8_000),
+                ..Notice::default()
+            },
+            cx,
+        );
+        let fail = a.notify(
+            Notice {
+                level: Level::Error,
+                signal: Some(ToastSignal::Fail),
+                title: "CI failed · #4812".into(),
+                body: Some("2 tests failed".into()),
+                action: Some(("Inspect".into(), ToastAction::Command("panel.events".into()))),
+                duration_ms: Some(4_000),
+                ..Notice::default()
+            },
+            cx,
+        );
+        (ready, fail)
+    });
+
+    let ready_el = ElementId::from(("notice", ready_id as usize));
+    let fail_el = ElementId::from(("notice", fail_id as usize));
+    assert!(app.find("overlay.toasts").is_some_and(|e| e.visible()));
+    assert!(app.find(ready_el.clone()).is_some_and(|e| e.visible()));
+    assert!(app.find(fail_el.clone()).is_some_and(|e| e.visible()));
+
+    // Hover pauses the auto-dismiss countdown.
+    app.update(|w, cx| w.hover(ready_el.clone(), cx));
+    settle(app);
+    assert!(app.activity(|a, _| a.is_paused(ready_id)));
+    assert_eq!(
+        app.update(|w, cx| {
+            w.render_frame(cx);
+            w.within(ready_el.clone())
+                .find("toast.status")
+                .label()
+                .map(String::from)
+        })
+        .as_deref(),
+        Some("Paused on hover")
+    );
+
+    // Failures stay sticky (no auto-dismiss timer).
+    assert_eq!(app.activity(|a, _| a.remaining(fail_id)), None);
+    assert_eq!(
+        app.update(|w, cx| {
+            w.render_frame(cx);
+            w.within(fail_el.clone())
+                .find("toast.status")
+                .label()
+                .map(String::from)
+        })
+        .as_deref(),
+        Some("Stays until dismissed")
+    );
+
+    // Primary action runs and dismisses the ready toast; failure stays until dismissed.
+    app.update(|w, cx| w.within(ready_el.clone()).click("toast.action", cx));
+    settle(app);
+    assert!(app.find(ready_el).is_none());
+    assert!(app.find(fail_el.clone()).is_some_and(|e| e.visible()));
+
+    app.update(|w, cx| w.within(fail_el.clone()).click("close", cx));
+    settle(app);
+    assert!(app.find(fail_el).is_none());
+}

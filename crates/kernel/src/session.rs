@@ -950,6 +950,11 @@ impl Session {
         cx.notify();
     }
 
+    /// The host rule key that `Answer::Always` allows for the waiting ask at `item`.
+    pub fn ask_rule(&self, item: usize) -> Option<&str> {
+        self.replies.get(&item)?.1.as_deref()
+    }
+
     /// When the running turn began; the turn a Council launch belongs to.
     pub fn turn_at(&self) -> Option<Instant> {
         self.turn.as_ref().map(|t| t.0)

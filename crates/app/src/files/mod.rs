@@ -24,7 +24,8 @@ use crate::dock::{self, AppSpec};
 use changes::Changes;
 use loose::LooseDocs;
 use tree::Tree;
-pub(crate) use markdown::is_markdown;
+pub(crate) use code::language_for;
+pub(crate) use markdown::{data_image, is_markdown};
 pub(crate) use tree::{DragFile, ExplorerMode, choose_explorer, explorer_mode};
 use viewer::ViewerDocs;
 

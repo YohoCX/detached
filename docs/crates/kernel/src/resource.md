@@ -16,7 +16,9 @@ last error and load time. An `Interest<T>` holds it; while at least one is alive
   load succeeded.
 - `On` (`crates/kernel/src/resource.rs:26`) includes `Status(repo)` when the repo's status loads,
   `Head(repo)` when its head or branch moves, and `RecipeTrust` when recipe trust changes.
-- `get(cx, key, make)` (`crates/kernel/src/resource.rs:82`): the resource under `key`, made by
+- `find(cx, key)` (`crates/kernel/src/resource.rs:87`): returns the resource under `key` if it was
+  already created, without creating or loading it.
+- `get(cx, key, make)` (`crates/kernel/src/resource.rs:95`): the resource under `key`, made by
   `make` the first time and registered in the `Resources` global. Loads nothing.
 - `Resource::new(policy, load)` (`crates/kernel/src/resource.rs:111`): `load` runs on the UI thread
   and returns the blocking job, which runs through `blocking::run`.

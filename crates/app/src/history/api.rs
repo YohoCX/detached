@@ -187,8 +187,47 @@ impl CommitDetails {
         cx.notify();
     }
 
-    /// Arrows select and show the next or previous file, Enter shows the selected one with focus.
+    /// Arrows select and show the next or previous file, Enter shows the selected one with focus,
+    /// Space opens Quick Look on the selected file.
     fn key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if key == "space" {
+            let Some(Ok(d)) = &self.data else {
+                return false;
+            };
+            if d.files.is_empty() {
+                return false;
+            }
+            let idx = self.sel.unwrap_or(0).min(d.files.len() - 1);
+            let repo_name = kernel::workspace::Workspace::get(cx)
+                .name_of(&self.repo)
+                .to_string();
+            let items: Vec<_> = d
+                .files
+                .iter()
+                .map(|c| crate::shell::popups::QuickLookItem::Diff {
+                    doc: DiffDoc {
+                        repo: self.repo.clone(),
+                        path: c.path.clone(),
+                        orig_path: c.orig_path.clone(),
+                        left: d.left.clone(),
+                        right: d.right.clone(),
+                    },
+                    repo_name: repo_name.clone(),
+                    status: Some(status_of(c)),
+                })
+                .collect();
+            let weak = cx.weak_entity();
+            let on_select = std::rc::Rc::new(move |next: usize, _: &mut Window, cx: &mut App| {
+                weak.update(cx, |this, cx| {
+                    this.sel = Some(next);
+                    this.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
+                    cx.notify();
+                })
+                .ok();
+            });
+            crate::shell::popups::open_quick_look(items, idx, Some(on_select), w, cx);
+            return true;
+        }
         let n = match &self.data {
             Some(Ok(d)) => d.files.len(),
             _ => 0,

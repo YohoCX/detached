@@ -1,0 +1,503 @@
+//! Mission peek: centered sheet over Overview (↑/↓ switches cards, ↵ opens room, Accept/Rework).
+
+use gpui_kit::base::TestSupportExt;
+use gpui_kit::{
+    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    KeyDownEvent, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, prelude::FluentBuilder,
+};
+use kernel::activity::Activity;
+use kernel::doc::Doc;
+use kernel::workspace::Workspace;
+
+use crate::shell::data::{self, MissionCard, MissionPeekData};
+use crate::shell::rails::section_label;
+use crate::ui::overlay::{Kind, Layer, size};
+use crate::ui::theme::{mono, segment};
+use crate::ui::{self, radius, space, text, theme};
+use crate::{dock, sessions};
+
+pub(crate) const ID: &str = "popup.missionPeek";
+
+pub(crate) struct MissionPeek {
+    session_id: String,
+    _subs: Vec<Subscription>,
+}
+
+impl MissionPeek {
+    fn new(session_id: String, cx: &mut Context<Self>) -> Self {
+        let _subs = vec![
+            cx.observe(&Workspace::global(cx), |_, _, cx| cx.notify()),
+            cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
+        ];
+        Self { session_id, _subs }
+    }
+
+    fn all_cards(window: &Window, cx: &App) -> Vec<MissionCard> {
+        let (stale, fixes) = crate::shell::loaded_signals(window, cx);
+        let waiting = data::waiting_items(cx, &stale, &fixes);
+        let (mut ready, working) = data::mission_cards(cx, &waiting);
+        ready.extend(working);
+        ready
+    }
+
+    fn current_index(&self, cards: &[MissionCard]) -> Option<usize> {
+        cards
+            .iter()
+            .position(|c| c.session_id == self.session_id)
+            .or_else(|| (!cards.is_empty()).then_some(0))
+    }
+
+    fn snapshot(&self, window: &Window, cx: &App) -> Option<(usize, usize, MissionPeekData)> {
+        crate::shell::mission_peek_snapshot(&self.session_id, window, cx)
+    }
+
+    fn step(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let cards = Self::all_cards(window, cx);
+        if cards.is_empty() {
+            return;
+        }
+        let cur = self.current_index(&cards).unwrap_or(0) as isize;
+        let len = cards.len() as isize;
+        let next = ((cur + delta) % len + len) as usize % cards.len();
+        self.session_id = cards[next].session_id.clone();
+        crate::shell::set_focused_card(Some(self.session_id.clone()), window, cx);
+        cx.notify();
+    }
+
+    fn open_room(&self, window: &mut Window, cx: &mut App) {
+        let sid = self.session_id.clone();
+        crate::shell::close_overlay(window, cx);
+        sessions::select(&sid, window, cx);
+        dock::open_doc(Doc::SessionOverview, true, window, cx);
+    }
+
+    fn rework(&self, window: &mut Window, cx: &mut App) {
+        let sid = self.session_id.clone();
+        crate::shell::close_overlay(window, cx);
+        data::rework_mission(&sid, window, cx);
+    }
+
+    fn accept(&self, window: &mut Window, cx: &mut App) {
+        let Some((_, _, peek)) = self.snapshot(window, cx) else {
+            return;
+        };
+        let sid = peek.card.session_id.clone();
+        if peek.has_asks {
+            super::open_ask_sheet_for_session(&sid, window, cx);
+        } else {
+            crate::shell::close_overlay(window, cx);
+            data::accept_mission(&sid, window, cx);
+        }
+    }
+
+    fn handle_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let m = &e.keystroke.modifiers;
+        if m.control || m.alt || m.platform {
+            return false;
+        }
+        match e.keystroke.key.as_str() {
+            "up" => {
+                self.step(-1, window, cx);
+                true
+            }
+            "down" => {
+                self.step(1, window, cx);
+                true
+            }
+            "enter" => {
+                self.open_room(window, cx);
+                true
+            }
+            "a" => {
+                self.accept(window, cx);
+                true
+            }
+            "c" => {
+                self.rework(window, cx);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn render_header(&self, me: Entity<Self>, window: &Window, cx: &App) -> AnyElement {
+        let t = theme(cx);
+        let Some((idx, total, peek)) = self.snapshot(window, cx) else {
+            return div()
+                .text_size(text::TITLE)
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.fg)
+                .child("Mission peek")
+                .into_any_element();
+        };
+        let pos = format!("{} / {total}", idx + 1);
+        let prev_me = me.clone();
+        let next_me = me;
+        div()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .justify_between()
+            .gap(space::MD)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(space::XXS)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::MD)
+                            .min_w_0()
+                            .child(ui::signal_dot(peek.card.signal, cx))
+                            .child(
+                                div()
+                                    .id("mission.peek.title")
+                                    .test_support()
+                                    .aria_label(peek.card.title.clone())
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(text::HEADING)
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.fg)
+                                    .child(peek.card.title.clone()),
+                            )
+                            .child(ui::signal_pill(
+                                peek.card.pill_signal,
+                                peek.card.pill_label.clone(),
+                                cx,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .font_family(mono(cx))
+                            .text_size(text::LABEL)
+                            .text_color(t.muted)
+                            .child(peek.meta),
+                    ),
+            )
+            .when(total > 1, |h| {
+                h.child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(space::XS)
+                        .child(
+                            div()
+                                .id("mission.peek.pos")
+                                .test_support()
+                                .aria_label(pos.clone())
+                                .font_family(mono(cx))
+                                .text_size(text::LABEL)
+                                .text_color(t.muted)
+                                .child(pos),
+                        )
+                        .child(
+                            ui::quiet_button("mission.peek.prev", "↑", cx)
+                                .test_support()
+                                .role(Role::Button)
+                                .aria_label("Previous mission")
+                                .h(segment::HEIGHT)
+                                .on_click(move |_, w, cx| {
+                                    prev_me.update(cx, |v, cx| v.step(-1, w, cx));
+                                }),
+                        )
+                        .child(
+                            ui::quiet_button("mission.peek.next", "↓", cx)
+                                .test_support()
+                                .role(Role::Button)
+                                .aria_label("Next mission")
+                                .h(segment::HEIGHT)
+                                .on_click(move |_, w, cx| {
+                                    next_me.update(cx, |v, cx| v.step(1, w, cx));
+                                }),
+                        ),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+impl Render for MissionPeek {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = theme(cx);
+        let Some((_, _, peek)) = self.snapshot(window, cx) else {
+            return ui::placeholder("No missions available.", cx).into_any_element();
+        };
+
+        let summary_card = ui::card(div(), cx)
+            .flex()
+            .flex_col()
+            .gap(space::SM)
+            .p(space::LG)
+            .child(section_label("Session summary", cx))
+            .child(
+                div()
+                    .text_size(text::BODY)
+                    .text_color(t.fg)
+                    .child(peek.summary),
+            )
+            .child(
+                ui::card_inset(div(), cx)
+                    .px(space::MD)
+                    .py(space::SM)
+                    .font_family(mono(cx))
+                    .text_size(text::LABEL)
+                    .text_color(t.fg)
+                    .child(peek.gate),
+            )
+            .child(
+                div()
+                    .text_size(text::LABEL)
+                    .text_color(t.muted)
+                    .child(format!("Council: {}", peek.council)),
+            );
+
+        let turns_section = (!peek.turns.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(space::SM)
+                .child(section_label("Recent turns", cx))
+                .children(peek.turns.iter().enumerate().map(|(i, turn)| {
+                    ui::card(div(), cx)
+                        .id(("mission.peek.turn", i))
+                        .flex()
+                        .flex_col()
+                        .gap(space::XS)
+                        .p(space::LG)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(space::MD)
+                                .child(
+                                    div()
+                                        .text_size(text::SMALL)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.fg)
+                                        .child(turn.who.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(mono(cx))
+                                        .text_size(text::LABEL)
+                                        .text_color(t.muted)
+                                        .child(turn.stat.clone()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(text::SMALL)
+                                .text_color(t.muted)
+                                .child(turn.text.clone()),
+                        )
+                }))
+        });
+
+        let repos_section = (!peek.repos.is_empty()).then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .gap(space::SM)
+                .child(section_label("Changes per repo", cx))
+                .children(peek.repos.iter().enumerate().map(|(i, r)| {
+                    let files_line = if r.files.is_empty() {
+                        None
+                    } else {
+                        let shown: Vec<&str> = r.files.iter().take(6).map(String::as_str).collect();
+                        let extra = r.files.len().saturating_sub(shown.len());
+                        let mut text = shown.join(" · ");
+                        if extra > 0 {
+                            text.push_str(&format!(" · +{extra} more"));
+                        }
+                        Some(text)
+                    };
+                    ui::card(div(), cx)
+                        .id(("mission.peek.repo", i))
+                        .flex()
+                        .flex_col()
+                        .gap(space::SM)
+                        .p(space::LG)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(space::MD)
+                                .child(
+                                    div()
+                                        .font_family(mono(cx))
+                                        .text_size(text::SMALL)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.fg)
+                                        .child(r.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(mono(cx))
+                                        .text_size(text::LABEL)
+                                        .text_color(t.muted)
+                                        .child(r.branch.clone()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(text::SMALL)
+                                .text_color(t.ready)
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(r.status.clone()),
+                        )
+                        .when_some(files_line, |c, line| {
+                            c.child(
+                                ui::card_inset(div(), cx)
+                                    .px(space::MD)
+                                    .py(space::SM)
+                                    .font_family(mono(cx))
+                                    .text_size(text::LABEL)
+                                    .text_color(t.muted)
+                                    .child(line),
+                            )
+                        })
+                }))
+        });
+
+        let body = div()
+            .id("mission.peek.scroll")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p(space::XL)
+            .gap(space::LG)
+            .child(summary_card)
+            .children(turns_section)
+            .children(repos_section);
+
+        let footer = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap(space::MD)
+            .px(space::XL)
+            .py(space::MD)
+            .border_t_1()
+            .border_color(t.line)
+            .bg(t.card)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::MD)
+                    .text_size(text::LABEL)
+                    .text_color(t.muted)
+                    .child(hint("↑↓", "switch", cx))
+                    .child(hint("Space", "toggle", cx))
+                    .child(hint("Esc", "close", cx)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(
+                        ui::quiet_button("mission.peek.openRoom", "Open room", cx)
+                            .test_support()
+                            .h(segment::HEIGHT)
+                            .gap(space::XS)
+                            .on_click(cx.listener(|this, _, w, cx| this.open_room(w, cx)))
+                            .child(ui::kbd("↵", cx)),
+                    )
+                    .child(
+                        ui::button("mission.peek.rework", "Rework", cx)
+                            .test_support()
+                            .h(segment::HEIGHT)
+                            .gap(space::XS)
+                            .on_click(cx.listener(|this, _, w, cx| this.rework(w, cx)))
+                            .child(ui::kbd("C", cx)),
+                    )
+                    .child(
+                        ui::primary_button(
+                            "mission.peek.accept",
+                            SharedString::from(peek.primary_label),
+                            cx,
+                        )
+                        .test_support()
+                        .h(segment::HEIGHT)
+                        .px(space::LG)
+                        .gap(space::XS)
+                        .on_click(cx.listener(|this, _, w, cx| this.accept(w, cx)))
+                        .child(kbd_on_primary("A", cx)),
+                    ),
+            );
+
+        div()
+            .id("mission.peek")
+            .test_support()
+            .aria_label(peek.card.title)
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .child(body)
+            .child(footer)
+            .into_any_element()
+    }
+}
+
+pub(crate) fn open(session_id: String, window: &mut Window, cx: &mut App) {
+    crate::shell::set_focused_card(Some(session_id.clone()), window, cx);
+    let view = cx.new(|cx| MissionPeek::new(session_id, cx));
+    let header_view = view.clone();
+    let body_view = view.clone();
+    let key_view = view.clone();
+    let layer = Layer::new(ID, "Mission peek", Kind::sheet(size::SHEET_WIDE), move |_, _| {
+        body_view.clone().into_any_element()
+    })
+    .trigger_key("space")
+    .watch(&view)
+    .header(move |w, cx| header_view.read(cx).render_header(header_view.clone(), w, cx))
+    .on_key(move |e, w, cx| key_view.update(cx, |v, cx| v.handle_key(e, w, cx)));
+    crate::shell::open_overlay(layer, window, cx);
+}
+
+fn hint(key: &'static str, label: &'static str, cx: &App) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .gap(space::XS)
+        .child(ui::kbd(key, cx))
+        .child(label)
+        .into_any_element()
+}
+
+pub(super) fn kbd_on_primary(chord: impl Into<SharedString>, cx: &App) -> AnyElement {
+    let t = theme(cx);
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .px(space::XS)
+        .rounded(radius::KBD)
+        .border_1()
+        .border_color(t.primary_fg.opacity(0.28))
+        .bg(t.primary_fg.opacity(0.16))
+        .font_family(mono(cx))
+        .text_size(text::LABEL)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(t.primary_fg)
+        .child(chord.into())
+        .into_any_element()
+}

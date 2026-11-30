@@ -548,7 +548,7 @@ impl Tree {
         cx.notify();
     }
 
-    fn key_down(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key_down(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let rows = self.rows(cx);
         let selectable: Vec<_> = rows
             .iter()
@@ -563,7 +563,13 @@ impl Tree {
             .iter()
             .position(|(_, r)| self.selected(&r.repo, r.path()));
         let i = at.map_or(-1, |i| i as isize);
+        let m = &e.keystroke.modifiers;
         match (e.keystroke.key.as_str(), at.map(|i| selectable[i].1)) {
+            ("space", Some(r)) if !m.control && !m.alt && !m.platform => {
+                if !self.quick_look(&rows, r, w, cx) {
+                    return;
+                }
+            }
             ("down", _) => self.go(&selectable, i + 1, cx),
             ("up", _) => self.go(&selectable, i - 1, cx),
             ("right", Some(r)) if r.expandable().is_some() => {
@@ -594,6 +600,86 @@ impl Tree {
             _ => return,
         }
         cx.stop_propagation();
+    }
+
+    fn quick_look(
+        &self,
+        rows: &[TreeRow],
+        current: &TreeRow,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::shell::popups::{QuickLookItem, open_quick_look};
+        let ws = Workspace::get(cx);
+        let (items, positions): (Vec<QuickLookItem>, Vec<(usize, String, String)>) =
+            match &current.kind {
+                TreeRowKind::File(row) if !row.dir && row.error.is_none() => rows
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(row_ix, r)| {
+                        let TreeRowKind::File(f) = &r.kind else {
+                            return None;
+                        };
+                        if f.dir || f.error.is_some() {
+                            return None;
+                        }
+                        let rev = self.roots.get(&r.repo).and_then(|l| l.rev.clone());
+                        Some((
+                            QuickLookItem::File {
+                                repo: r.repo.clone(),
+                                repo_name: ws.name_of(&r.repo).to_string(),
+                                rev,
+                                path: f.path.clone(),
+                                status: f.status,
+                            },
+                            (row_ix, r.repo.clone(), f.path.clone()),
+                        ))
+                    })
+                    .unzip(),
+                TreeRowKind::Change(_) => rows
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(row_ix, r)| {
+                        let TreeRowKind::Change(c) = &r.kind else {
+                            return None;
+                        };
+                        Some((
+                            QuickLookItem::Diff {
+                                doc: DiffDoc {
+                                    repo: r.repo.clone(),
+                                    path: c.path.clone(),
+                                    orig_path: c.orig_path.clone(),
+                                    left: Side::Head,
+                                    right: Side::Worktree,
+                                },
+                                repo_name: ws.name_of(&r.repo).to_string(),
+                                status: Some(status_of(c)),
+                            },
+                            (row_ix, r.repo.clone(), c.path.clone()),
+                        ))
+                    })
+                    .unzip(),
+                _ => return false,
+            };
+        let Some(idx) = positions
+            .iter()
+            .position(|(_, r, p)| r == &current.repo && p == current.path())
+        else {
+            return false;
+        };
+        let weak = cx.weak_entity();
+        let on_select: Rc<dyn Fn(usize, &mut Window, &mut App)> = Rc::new(move |next, _, cx| {
+            if let Some((row_ix, repo, path)) = positions.get(next).cloned() {
+                weak.update(cx, |tree, cx| {
+                    tree.sel = Some((repo, path));
+                    tree.scroll.scroll_to_item(row_ix, ScrollStrategy::Nearest);
+                    cx.notify();
+                })
+                .ok();
+            }
+        });
+        open_quick_look(items, idx, Some(on_select), w, cx);
+        true
     }
 
     fn selected(&self, repo: &str, path: &str) -> bool {

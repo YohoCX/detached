@@ -866,7 +866,54 @@ impl Render for Log {
                 .flex_1()
                 .min_w_0()
                 .child(canvas(measure, |_, _, _, _| {}).absolute().size_full())
-                .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
+                    let m = &e.keystroke.modifiers;
+                    if e.keystroke.key == "space"
+                        && !m.control
+                        && !m.alt
+                        && !m.platform
+                        && !this.rows.is_empty()
+                        && let Some(repo) = this.filters.repo.clone()
+                    {
+                        let idx = this
+                            .rows
+                            .iter()
+                            .position(|r| this.sel.contains(&r.sha))
+                            .unwrap_or_else(|| this.anchor.min(this.rows.len() - 1));
+                        let repo_name = Workspace::get(cx).name_of(&repo).to_string();
+                        let start = idx.saturating_sub(50);
+                        let end = (idx + 50).min(this.rows.len());
+                        let slice = &this.rows[start..end];
+                        let items: Vec<_> = slice
+                            .iter()
+                            .map(|r| crate::shell::popups::QuickLookItem::Commit {
+                                repo: repo.clone(),
+                                repo_name: repo_name.clone(),
+                                sha: r.sha.clone(),
+                                subject: r.subject.clone(),
+                            })
+                            .collect();
+                        let weak = cx.weak_entity();
+                        let on_select = std::rc::Rc::new(move |next: usize, _: &mut Window, cx: &mut App| {
+                            let row = start + next;
+                            weak.update(cx, |log, cx| {
+                                if row < log.rows.len() {
+                                    log.choose(row, Pick::One, false, cx);
+                                    log.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+                                }
+                            })
+                            .ok();
+                        });
+                        crate::shell::popups::open_quick_look(
+                            items,
+                            idx - start,
+                            Some(on_select),
+                            w,
+                            cx,
+                        );
+                        cx.stop_propagation();
+                        return;
+                    }
                     let down = match e.keystroke.key.as_str() {
                         "down" => true,
                         "up" => false,

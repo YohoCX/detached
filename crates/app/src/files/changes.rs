@@ -214,6 +214,45 @@ impl Changes {
             .position(|f| Some(&f.1.path) == selected.as_ref());
         let k = &e.keystroke;
         match k.key.as_str() {
+            "space" if !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform => {
+                let Some(i) = at else { return };
+                let ws = Workspace::get(cx);
+                let Some(repo) = ws.current().map(String::from) else {
+                    return;
+                };
+                let repo_name = ws.name_of(&repo).to_string();
+                let left = self.done(cx).map_or(Side::Head, |(info, _)| Side::Rev {
+                    rev: info.merge_base.clone(),
+                });
+                let items: Vec<_> = files
+                    .iter()
+                    .map(|(_, c)| crate::shell::popups::QuickLookItem::Diff {
+                        doc: DiffDoc {
+                            repo: repo.clone(),
+                            path: c.path.clone(),
+                            orig_path: c.orig_path.clone(),
+                            left: left.clone(),
+                            right: Side::Worktree,
+                        },
+                        repo_name: repo_name.clone(),
+                        status: Some(status_of(c)),
+                    })
+                    .collect();
+                let targets: Vec<(usize, FileChange)> =
+                    files.iter().map(|&(row, c)| (row, c.clone())).collect();
+                let weak = cx.weak_entity();
+                let on_select: Rc<dyn Fn(usize, &mut Window, &mut App)> =
+                    Rc::new(move |next, w, cx| {
+                        if let Some((row, change)) = targets.get(next).cloned() {
+                            weak.update(cx, |this, cx| {
+                                this.select(change, false, w, cx);
+                                this.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+                            })
+                            .ok();
+                        }
+                    });
+                crate::shell::popups::open_quick_look(items, i, Some(on_select), w, cx);
+            }
             "down" if k.modifiers.secondary(cx) => {
                 let repo = Workspace::get(cx).current().map(String::from);
                 if let (Some(repo), Some(i)) = (repo, at) {
