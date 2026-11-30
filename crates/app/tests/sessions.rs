@@ -67,6 +67,33 @@ fn root(cx: &mut VisualTestContext, i: usize) -> Option<String> {
 }
 
 #[gpui_kit::test]
+fn overview_warns_about_overlapping_commits_in_clean_worktrees(cx: &mut TestAppContext) {
+    let mut active = None;
+    let app = &mut open_app_with(cx, |sb| {
+        let repo = repo(sb, "api");
+        for (branch, name) in [("feature", "Feature"), ("review", "Review")] {
+            let path = sb.path(&format!("api-{branch}"));
+            let checkout = path.display().to_string();
+            sb.git(&repo, &["worktree", "add", "-qb", branch, &checkout]);
+            sb.commit(&path, "README.md", name, name);
+            let set = sessions::adopt(&sb.state, &workspace(sb), name, &[checkout]).unwrap();
+            if branch == "feature" {
+                active = Some(set.id);
+            }
+        }
+    });
+    let id = active.unwrap();
+    app.click(SharedString::from(format!("sessions.row.{id}")));
+    wait_until(app, |app| {
+        label(app, ("overview.overlap", 0usize)).as_deref()
+            == Some("api · Overlapping changes with Review · README.md")
+    });
+    wait_until(app, |app| app.find("overview.start").is_some());
+    app.click("sessions.row.main");
+    assert!(app.find(("overview.overlap", 0usize)).is_none());
+}
+
+#[gpui_kit::test]
 fn overview_previews_live_changes_from_the_sessions_exact_worktrees(cx: &mut TestAppContext) {
     let mut session = None;
     let app = &mut open_app_with(cx, |sb| {

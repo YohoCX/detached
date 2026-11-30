@@ -6,7 +6,7 @@ mod status;
 
 use std::collections::HashSet;
 
-use detached_core::sessions::{MAIN, MemberState, Workset};
+use detached_core::sessions::{MAIN, MemberState, Overlap, Workset};
 use detached_core::types::{FileChange, RepoStatus};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -14,7 +14,9 @@ use gpui_kit::{
     IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div, prelude::FluentBuilder, px,
 };
-use kernel::{activity::Activity, doc::Doc, repo::Repo, workspace::Workspace};
+use kernel::{
+    activity::Activity, doc::Doc, repo::Repo, resource::Interest, workspace::Workspace, workset,
+};
 
 use crate::dock::{self, DocKind};
 use crate::files::{DiffDoc, Side, show_diff};
@@ -74,6 +76,7 @@ struct NamedOverview {
     session: String,
     changes: Entity<WorkingChanges>,
     activity: OverviewActivity,
+    overlaps: Option<Interest<Vec<Overlap>>>,
 }
 
 impl Render for Overview {
@@ -102,7 +105,16 @@ impl Overview {
             session: Workspace::get(cx).session_id().to_string(),
             changes: cx.new(WorkingChanges::new),
             activity: OverviewActivity::new(cx),
+            overlaps: None,
         });
+        let has_repos = !Workspace::get(cx).session_repos().is_empty();
+        if let Some(workspace) = named.workspace.as_deref().filter(|_| has_repos) {
+            named.overlaps.get_or_insert_with(|| {
+                Interest::view(workset::overlaps(cx, workspace, &named.session), cx)
+            });
+        } else {
+            named.overlaps = None;
+        }
         let (mut waiting, running, statuses) = named.activity.rows(cx);
         let w = Workspace::get(cx);
         if let Some(set) = w.sessions().iter().find(|s| s.id == w.session_id())
@@ -110,7 +122,6 @@ impl Overview {
         {
             waiting.push(row);
         }
-        let has_repos = !w.session_repos().is_empty();
         let clean = has_repos
             && w.session_repos().iter().all(|r| {
                 Repo::get(cx, &r.path)
@@ -119,6 +130,7 @@ impl Overview {
             });
         let start = clean && waiting.is_empty() && running.is_empty();
         let changes = named.changes.clone();
+        let overlaps = named.overlaps.as_ref().and_then(|i| i.loaded(cx));
         div()
             .flex()
             .flex_col()
@@ -135,6 +147,28 @@ impl Overview {
                 )
             })
             .when(!has_repos, |d| d.child("No active worktrees"))
+            .when_some(overlaps, |d, overlaps| {
+                if let Some(error) = &overlaps.error {
+                    return d.child(
+                        div()
+                            .text_color(theme(cx).warning)
+                            .child(format!("Could not check worktree overlap · {error}")),
+                    );
+                }
+                let rows = overlaps.value.iter().flatten();
+                d.children(rows.enumerate().map(|(i, overlap)| {
+                    ui::page::labeled(
+                        ("overview.overlap", i),
+                        format!(
+                            "{} · Overlapping changes with {} · {}",
+                            w.name_of(&overlap.repo),
+                            overlap.session,
+                            overlap.paths.join(", ")
+                        ),
+                    )
+                    .text_color(theme(cx).warning)
+                }))
+            })
             .child(
                 div()
                     .flex()

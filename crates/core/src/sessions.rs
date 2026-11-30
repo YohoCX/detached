@@ -257,6 +257,20 @@ fn list_worksets(
     if !segment(workspace) {
         return Err(Error::Other("Invalid workspace id".into()));
     }
+    let attached = attached
+        .iter()
+        .filter(|r| r.worktree_of.is_none())
+        .map(|r| real(Path::new(&r.path)))
+        .collect();
+    read_worksets(core, Some(workspace), attached, migrate)
+}
+
+fn read_worksets(
+    core: &AppState,
+    workspace: Option<&str>,
+    attached: HashSet<PathBuf>,
+    migrate: bool,
+) -> Result<Listing> {
     let migration_lock = migrate
         .then(|| lock_file(core).ok().filter(|file| file.try_lock().is_ok()))
         .flatten();
@@ -286,16 +300,11 @@ fn list_worksets(
     }
     manifests.sort_by(|(x, a), (y, b)| (a.created, &a.id, x).cmp(&(b.created, &b.id, y)));
     let env = core.env();
-    let attached: HashSet<_> = attached
-        .iter()
-        .filter(|r| r.worktree_of.is_none())
-        .map(|r| real(Path::new(&r.path)))
-        .collect();
     let mut repos = HashMap::new();
     let mut claimed = HashSet::new();
     let mut sets = vec![];
     for (dir, mut set) in manifests {
-        let here = dir.file_name().is_some_and(|n| n == workspace);
+        let here = workspace.is_none_or(|id| dir.file_name().is_some_and(|n| n == id));
         let mut migrations = vec![];
         for (i, member) in set.members.iter_mut().enumerate() {
             let path = real(Path::new(&member.path));
@@ -697,7 +706,9 @@ pub fn rename(core: &AppState, workspace: &str, id: &str, label: &str) -> Result
     crate::store::atomic(&path, &serde_json::to_vec_pretty(&value)?)
 }
 
+mod overlap;
 mod provision;
+pub use overlap::{Overlap, overlaps};
 pub use provision::*;
 
 #[cfg(test)]
