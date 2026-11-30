@@ -25,7 +25,6 @@ pub type When<T> = fn(Option<&T>) -> bool;
 #[derive(Clone, PartialEq)]
 pub enum On {
     ChatHistory,
-    RecipeTrust,
     MrRemote(String),
     /// The repo's status loaded: its worktree may have changed.
     Status(String),

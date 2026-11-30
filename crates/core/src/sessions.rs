@@ -51,12 +51,23 @@ pub struct Member {
     pub error: Option<String>,
     #[serde(default)]
     pub base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    comparison_base: Option<ComparisonBase>,
     #[serde(default)]
     pub steps: Vec<String>,
     #[serde(default)]
     registration: Option<PathBuf>,
     #[serde(default)]
     generation: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ComparisonBase {
+    Selected {
+        reference: String,
+        sha: std::result::Result<String, String>,
+    },
+    Unavailable(String),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,22 +84,17 @@ pub enum Stage {
 }
 
 impl Member {
-    pub fn base_ref(&self, core: &AppState) -> Result<String> {
-        let repo = Path::new(&self.repo);
-        if let Some(base) = &self.base {
-            if base.starts_with("origin/") {
-                let remote = format!("refs/remotes/{base}");
-                let args = ["show-ref", "--verify", "--quiet", &remote];
-                if out(&core.env(), repo, &args, Kind::Read).is_ok() {
-                    return Ok(remote);
+    pub fn base_ref(&self) -> ComparisonBase {
+        self.comparison_base.clone().unwrap_or_else(|| {
+            if self.base_sha.is_empty() {
+                ComparisonBase::Unavailable("No comparison base was recorded".into())
+            } else {
+                ComparisonBase::Selected {
+                    reference: self.base_sha.chars().take(7).collect(),
+                    sha: Ok(self.base_sha.clone()),
                 }
             }
-            return Ok(base.clone());
-        }
-        match worktree::recipe(core, repo)?.base {
-            Some(base) => worktree::recipe_base(&core.env(), repo, &base),
-            None => Ok("refs/remotes/origin/HEAD".into()),
-        }
+        })
     }
 
     fn bind(&mut self, registration: PathBuf) -> Result<()> {
@@ -99,6 +105,34 @@ impl Member {
 
     fn claims_path(&self) -> bool {
         !matches!(self.stage, Stage::Pending | Stage::Removed)
+    }
+}
+
+fn comparison_base(core: &AppState, repo: &Path, base: Option<&str>) -> ComparisonBase {
+    let env = core.env();
+    let reference = match base {
+        Some(base) => {
+            if base.starts_with("origin/")
+                && let Ok(sha) = worktree::sha(&env, repo, &format!("refs/remotes/{base}"))
+            {
+                return ComparisonBase::Selected {
+                    reference: base.into(),
+                    sha: Ok(sha),
+                };
+            }
+            Ok(base.into())
+        }
+        None => worktree::recipe(core, repo).and_then(|recipe| match recipe.base {
+            Some(base) => worktree::recipe_base(&env, repo, &base),
+            None => Ok("refs/remotes/origin/HEAD".into()),
+        }),
+    };
+    match reference {
+        Ok(reference) => ComparisonBase::Selected {
+            sha: worktree::sha(&env, repo, &reference).map_err(|e| e.to_string()),
+            reference: reference.trim_start_matches("refs/remotes/").into(),
+        },
+        Err(error) => ComparisonBase::Unavailable(error.to_string()),
     }
 }
 
@@ -162,6 +196,31 @@ pub struct Candidate {
     pub outside_root: bool,
     head: String,
     registration: Option<PathBuf>,
+}
+
+impl Candidate {
+    fn into_member(self, core: &AppState) -> Result<Member> {
+        let registration = self
+            .registration
+            .ok_or_else(|| Error::Other("Missing worktree registration".into()))?;
+        let comparison_base = comparison_base(core, Path::new(&self.repo), None);
+        let mut member = Member {
+            repo: self.repo,
+            path: self.path,
+            branch: self.branch,
+            base_sha: self.head,
+            state: MemberState::Ready,
+            stage: Stage::Ready,
+            error: None,
+            base: None,
+            comparison_base: Some(comparison_base),
+            steps: vec![],
+            registration: None,
+            generation: None,
+        };
+        member.bind(registration)?;
+        Ok(member)
+    }
 }
 
 fn root(core: &AppState) -> PathBuf {
@@ -601,24 +660,7 @@ pub fn adopt(core: &AppState, workspace: &str, label: &str, paths: &[String]) ->
         if !repos.insert(real(Path::new(&row.repo))) {
             return Err(Error::Other("Select one worktree per repository".into()));
         }
-        let registration = row
-            .registration
-            .ok_or_else(|| Error::Other("Missing worktree registration".into()))?;
-        let mut member = Member {
-            repo: row.repo,
-            path: row.path,
-            branch: row.branch,
-            base_sha: row.head,
-            state: MemberState::Ready,
-            stage: Stage::Ready,
-            error: None,
-            base: None,
-            steps: vec![],
-            registration: None,
-            generation: None,
-        };
-        member.bind(registration)?;
-        members.push(member);
+        members.push(row.into_member(core)?);
     }
     let set = Workset {
         id: crate::backend::random()[..16].into(),

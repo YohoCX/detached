@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use detached_core::api::SessionBase;
 use detached_core::council::record::{Of, Subject};
 use detached_core::council::track::Fate;
-use detached_core::sessions::MAIN;
+use detached_core::sessions::{ComparisonBase, MAIN};
 use detached_core::types::{
     MergeRequest, MrState, Pipeline, PipelineStatus, Project, Provider, RepoInfo,
 };
@@ -40,7 +40,7 @@ pub(super) struct MonitoredRepo {
 
 struct Base {
     repo: String,
-    reference: Option<String>,
+    selection: ComparisonBase,
     comparison: Interest<SessionBase>,
 }
 
@@ -264,19 +264,20 @@ impl MonitoredRepo {
             .sessions()
             .iter()
             .find(|set| set.id == workspace.session_id())
-            .and_then(|set| set.members.iter().find(|m| m.path == repo.path));
+            .and_then(|set| set.members.iter().find(|m| m.path == repo.path))
+            .map(|m| (m, m.base_ref()));
         match member {
-            Some(m)
+            Some((m, selection))
                 if self
                     .base
                     .as_ref()
-                    .is_none_or(|b| b.repo != m.repo || b.reference != m.base) =>
+                    .is_none_or(|b| b.repo != m.repo || b.selection != selection) =>
             {
                 let m = m.clone();
                 self.base = Some(Base {
                     comparison: Interest::view(workset::compare_base(cx, &m), cx),
                     repo: m.repo,
-                    reference: m.base,
+                    selection,
                 });
             }
             Some(_) => {}
