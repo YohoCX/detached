@@ -378,6 +378,8 @@ pub enum Kind {
     Verifier,
     /// An untrusted subject's participant: no settings.
     Untrusted,
+    /// One text turn in an empty directory.
+    Draft,
 }
 
 pub const SESSION_CHAT_INSTRUCTIONS: &str = "Use this folder as scratch for this chat. Ask about the goal, limits, and how to check the +    result. Use detached_read to find the session's checkouts. Coordinate work in those checkouts +    and only edit code yourself for a small change the user asks you to make.";

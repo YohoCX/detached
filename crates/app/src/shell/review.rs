@@ -3,12 +3,12 @@ use detached_core::sessions::ComparisonBase;
 use detached_core::sessions::acceptance::{Action, Merge, Outcome, Row, Selection};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    App, ClipboardItem, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder,
 };
 use kernel::resource::Interest;
-use kernel::workset::acceptance::{self, Run};
+use kernel::workset::acceptance::{self, Draft, Run};
 use kernel::workspace::Workspace;
 
 use crate::ui::{self, Signal, space, text, theme};
@@ -297,6 +297,7 @@ impl Review {
                     .when_some(note.filter(|s| !s.is_empty()), |d, note| {
                         d.child(div().text_size(text::SMALL).child(note.to_owned()))
                     })
+                    .children(draft_controls(current, row, i, cx))
                     .when_some(
                         (!running && self.confirm.is_none() && row.can_check())
                             .then(|| row.selection())
@@ -387,6 +388,96 @@ impl Review {
             .child(actions)
             .children(rows)
     }
+}
+
+fn draft_controls(current: &Current, row: &Row, i: usize, cx: &App) -> Option<Div> {
+    let run = current.run.read(cx);
+    let mut controls = div().flex().flex_col().gap(space::SM);
+    let mut actions = div().flex().gap(space::SM);
+    let staged = row.staged.as_ref().ok().and_then(Option::as_ref);
+    if let Some(draft) = run.drafts.get(&row.checkout) {
+        match draft {
+            Draft::Running(_) => {
+                let (run, checkout) = (current.run.clone(), row.checkout.clone());
+                return Some(controls.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::SM)
+                        .text_size(text::SMALL)
+                        .child("Drafting commit message…")
+                        .child(
+                            ui::quiet_button(("review.draft.cancel", i), "Cancel draft", cx)
+                                .test_support()
+                                .on_click(move |_, _, cx| {
+                                    acceptance::cancel_draft(cx, &run, &checkout);
+                                }),
+                        ),
+                ));
+            }
+            Draft::Ready(message) => {
+                let stale = message.stale || staged != Some(&message.staged);
+                controls = controls.child(field(
+                    "Commit message draft",
+                    ("review.draft.text", i),
+                    message.text.clone(),
+                    None,
+                    cx,
+                ));
+                if stale {
+                    let label = "Stale · HEAD or staged changes moved";
+                    controls = controls.child(
+                        div()
+                            .id(("review.draft.stale", i))
+                            .test_support()
+                            .aria_label(label)
+                            .flex()
+                            .items_center()
+                            .gap(space::SM)
+                            .text_size(text::SMALL)
+                            .child(ui::signal_dot(Signal::Wait, cx))
+                            .child(label),
+                    );
+                } else {
+                    let text = message.text.clone();
+                    actions = actions.child(
+                        ui::quiet_button(("review.draft.copy", i), "Copy message", cx)
+                            .test_support()
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                            }),
+                    );
+                }
+            }
+        }
+    } else if staged.is_none() {
+        return row.staged.as_ref().err().map(|error| {
+            field(
+                "Commit message draft",
+                ("review.draft.error", i),
+                error.clone(),
+                Some(Signal::Fail),
+                cx,
+            )
+        });
+    }
+    if let (Some(staged), Some(selection)) = (staged.cloned(), row.selection()) {
+        let (ws, id) = (current.workspace.clone(), current.id.clone());
+        actions = actions.child(
+            ui::quiet_button(("review.draft", i), "Draft commit message with AI", cx)
+                .test_support()
+                .on_click(move |_, _, cx| {
+                    acceptance::start_draft(
+                        cx,
+                        ws.clone(),
+                        id.clone(),
+                        selection.clone(),
+                        staged.clone(),
+                    );
+                }),
+        );
+    }
+    Some(controls.child(actions))
 }
 
 fn short(sha: &str) -> &str {

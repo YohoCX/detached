@@ -97,7 +97,7 @@ impl Identity {
     }
 
     /// A session's by its kind: the chat reads as the owner, runs processes where their definitions
-    /// let agents, messages its group, watches and starts a Council; any other kind reads its repo alone.
+    /// let agents, messages its group, watches and starts a Council.
     pub fn of(kind: Kind, repo: &str) -> Identity {
         match kind {
             Kind::Chat => Identity {
@@ -105,6 +105,10 @@ impl Identity {
                 ..Identity::owner()
             },
             Kind::Verifier | Kind::Untrusted => Identity::subject(repo, None),
+            Kind::Draft => Identity {
+                repos: Some(vec![]),
+                ..Identity::owner()
+            },
         }
     }
 

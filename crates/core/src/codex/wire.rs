@@ -15,7 +15,7 @@ pub(super) fn array(v: &Value) -> &[Value] {
 
 pub(super) fn policy(mode: Mode, kind: Kind) -> (&'static str, Value, &'static str, &'static str) {
     match (kind, mode) {
-        (Kind::Verifier | Kind::Untrusted, _) => (
+        (Kind::Verifier | Kind::Untrusted | Kind::Draft, _) => (
             "read-only",
             json!({"type": "readOnly", "networkAccess": false}),
             "never",

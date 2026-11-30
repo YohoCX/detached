@@ -202,7 +202,7 @@ fn start(
         Kind::Chat => Mode::parse(&spec.mode)
             .filter(|mode| *mode != Mode::Plan)
             .ok_or_else(|| Error::Other(format!("Codex offers no mode {}.", spec.mode)))?,
-        Kind::Verifier | Kind::Untrusted => Mode::Ask,
+        Kind::Verifier | Kind::Untrusted | Kind::Draft => Mode::Ask,
     };
     if spec.kind == Kind::Untrusted {
         let sandbox = spec
@@ -214,7 +214,7 @@ fn start(
     let (mut client, version) = connect(
         core,
         spec,
-        Some((&cwd, spec.kind != Kind::Verifier)),
+        Some((&cwd, matches!(spec.kind, Kind::Chat | Kind::Untrusted))),
         deadline,
     )?;
     let route = spec

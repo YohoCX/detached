@@ -2641,7 +2641,7 @@ pub fn delete(spec: Spec, id: String, cx: &App) -> Task<Result<()>> {
     })
 }
 
-fn backend_for(core: &AppState, provider: &Provider) -> &'static dyn Backend {
+pub(crate) fn backend_for(core: &AppState, provider: &Provider) -> &'static dyn Backend {
     let config: adapters::Config = core
         .get_settings()
         .block(adapters::BLOCK)

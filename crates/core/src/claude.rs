@@ -579,7 +579,7 @@ fn sources(spec: &Spec) -> &'static str {
         Kind::Chat if spec.trusted && spec.session_chat => "user,project",
         Kind::Chat if spec.trusted => "user,project,local",
         Kind::Chat | Kind::Verifier => "user",
-        Kind::Untrusted => "",
+        Kind::Untrusted | Kind::Draft => "",
     }
 }
 
@@ -587,7 +587,7 @@ fn start_mode(spec: &Spec) -> Result<&'static str> {
     if let Some(m) = spec.provider.mode(&spec.mode) {
         return Ok(m.wire);
     }
-    let full = spec.kind != Kind::Untrusted && (spec.kind != Kind::Chat || spec.trusted);
+    let full = spec.kind == Kind::Verifier || (spec.kind == Kind::Chat && spec.trusted);
     if full && let Some(wire) = spec.provider.wire_mode(&spec.mode) {
         return Ok(wire);
     }
@@ -629,8 +629,12 @@ fn flags(spec: &Spec, id: &str, resume: bool, off: BTreeSet<String>) -> Result<V
         let off: serde_json::Map<_, _> = off.into_iter().map(|n| (n, json!("off"))).collect();
         settings.insert("skillOverrides".into(), off.into());
     }
-    if spec.kind != Kind::Chat {
-        a.extend(["--tools", "Read,Grep,Glob,Bash"].map(String::from));
+    match spec.kind {
+        Kind::Draft => a.extend(["--tools", ""].map(String::from)),
+        Kind::Untrusted | Kind::Verifier => {
+            a.extend(["--tools", "Read,Grep,Glob,Bash"].map(String::from));
+        }
+        Kind::Chat => {}
     }
     let sandbox = match spec.kind {
         Kind::Untrusted => Some(spec.sandbox.clone().unwrap_or_default()),
