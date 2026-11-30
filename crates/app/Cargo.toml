@@ -92,7 +92,8 @@ category = "DeveloperTool"
 macos = { minimum-system-version = "15.0" }
 nsis = { installer-mode = "currentUser", installer-icon = "icons/icon.ico" }
 # The binary's NEEDED libraries, and the Vulkan loader, which wgpu opens with dlopen.
-deb = { depends = ["libc6", "libgcc-s1", "libfreetype6", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0", "libvulkan1"] }
+deb.depends = ["libc6", "libgcc-s1", "libfreetype6", "libxcb1", "libxkbcommon0", "libxkbcommon-x11-0", "libvulkan1"]
+deb.files = { "../../packaging/detached.service" = "/usr/lib/systemd/user/detached.service", "../../packaging/detached-update.sudoers.example" = "/usr/share/doc/detached/detached-update.sudoers.example" }
 # Code and Markdown files open in Detached from Finder, Explorer and the file manager. The macOS rank is set in scripts/package.sh.
 file-associations = [
   { name = "Markdown", description = "Markdown file", mime-type = "text/markdown", extensions = ["md", "markdown"] },

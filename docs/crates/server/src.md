@@ -9,7 +9,7 @@ Device approval and workspace authorization stay with the host.
 ## Public API
 
 - `detached-server --domain <domain>` starts the relay and automatic Let's Encrypt TLS renewal.
-  `--state-directory` defaults to `/var/lib/detached-server`.
+  `--state-directory` defaults to `/var/lib/detached-server`. `--version` reports the workspace version.
 - `GET /v1/identity` returns `Identity` with the relay public key and four fingerprint words.
   `Identity::new(relay)` derives the words for a public key.
 - `POST /v1/enroll` accepts a host-signed `Enroll` and returns 204 after enrollment.
@@ -46,6 +46,31 @@ Device approval and workspace authorization stay with the host.
 6. A newer snapshot that removes a paired key disconnects its active and duplicate relay sockets.
    Disabling remote access also closes temporary connections and cancels prior reservations.
 
+Release assets include `Detached-server-<version>-linux-amd64.deb` and
+`Detached-server-<version>-docker.tar.gz` with minisign signatures. On Ubuntu 22.04,
+`scripts/package.sh relay` builds both from the same binary into `target/relay-package`.
+The desktop updater continues to read the desktop entries in `latest.json`.
+
+Set `version` to the release version in your shell. Install the .deb and start the relay for
+your DNS name.
+
+```sh
+sudo apt install "./Detached-server-$version-linux-amd64.deb"
+sudo systemctl enable --now detached-server@relay.example.com.service
+sudo journalctl -u detached-server@relay.example.com.service
+```
+
+For Docker, load the image with `docker load -i "Detached-server-$version-docker.tar.gz"` and
+keep its state in a named volume.
+
+```sh
+docker run -d --name detached-server --restart unless-stopped \
+  --sysctl net.ipv4.ip_unprivileged_port_start=443 -p 443:443/tcp \
+  -v detached-server:/var/lib/detached-server "detached-server:$version" --domain relay.example.com
+```
+
+Read the enrollment code and fingerprint from the service journal or `docker logs detached-server`.
+
 ## Gotchas
 
 - Use the full relay public key for message binding. The four words support visual comparison.
@@ -61,6 +86,8 @@ Device approval and workspace authorization stay with the host.
 - Keep the relay state directory across restarts. Atomic replacement saves the revision and
   reservation consumption before acknowledgement. A crash after consumption may require a new
   invite if the joining device never connected successfully.
+- Enable a single domain instance per Debian relay install. The unit uses a dynamic service user
+  with access to TCP 443 and the private state directory. On upgrade, dpkg restarts the running unit.
 - The host must still check the RM24 invitation and approve the joining endpoint. A temporary
   connection grants relay bandwidth while the approval is pending.
 
@@ -71,3 +98,7 @@ for closed default, enrollment, signed sync, rate limits, one-use admission, pro
 host approval and active revocation. The `allowlist.rs` tests cover an interrupted atomic save,
 lost acknowledgement and retry across restart, admission expiry and durable consumption.
 The fixtures use a self-signed certificate. Real certificate issuance requires a reachable domain.
+The [release workflow](../../../.github/workflows/release.yml) runs `crates/server/packaging/check.sh`
+on a disposable Linux runner. It checks both Debian package versions, the host's unit and
+sudoers template, and the Docker tag and binary version. It starts the installed relay unit and
+the loaded image, then verifies their HTTPS identity endpoint with a locally trusted certificate.

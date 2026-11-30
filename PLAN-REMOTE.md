@@ -1,6 +1,6 @@
 # Detached — remote development plan
 
-**Status (2026-12-01): full desktop access ships in 0.8.0. RM1–RM4 and RM24–RM25 are implemented on loopback. RM26's host unit and lifecycle and RM27's host update and restart actions are implemented. RM37 registers predicted ports and reports the selected path. Wire ordering remains open. Spikes A and B gate the real network path.**
+**Status (2026-12-01): full desktop access ships in 0.8.0. RM1–RM4 and RM24–RM25 are implemented on loopback. RM26's host unit and lifecycle and RM27's host update and restart actions are implemented. RM30 wires the host and relay packages, package checks and local TLS smoke into the release workflow. RM37 registers predicted ports and reports the selected path. Wire ordering remains open. Spikes A and B gate the real network path.**
 
 Decisions: [scope](docs/decisions/2026-11-30-remote-scope.md), [relay](docs/decisions/2026-11-30-remote-relay.md),
 [full access](docs/decisions/2026-11-30-remote-full-access.md), [transport](docs/decisions/2026-11-27-remote-transport.md),

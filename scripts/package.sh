@@ -1,12 +1,45 @@
 #!/bin/sh
-# Builds the release packages for this OS into target/package, under the release asset names.
+# Builds desktop packages, or with "relay" builds the Linux relay packages.
 set -eu
 cd "$(dirname "$0")/.."
+
+out=$PWD/target/package
+if [ "${1:-}" = relay ]; then
+  [ "$(uname -s)" = Linux ] || { echo "Relay packages require Linux." >&2; exit 1; }
+  version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+  arch=$(dpkg --print-architecture)
+  src=crates/server/packaging
+  out=$PWD/target/relay-package
+  root=$out/deb
+  rm -rf "$out"
+  cargo build --locked --release --target-dir target -p detached-server
+  mkdir -p "$root/DEBIAN"
+  install -Dm755 target/release/detached-server "$root/usr/bin/detached-server"
+  install -Dm644 "$src/detached-server@.service" "$root/usr/lib/systemd/system/detached-server@.service"
+  install -m755 "$src/postinst" "$src/prerm" "$src/postrm" "$root/DEBIAN/"
+  cat > "$root/DEBIAN/control" <<EOF
+Package: detached-server
+Version: $version
+Architecture: $arch
+Maintainer: w-devs.com
+Section: net
+Priority: optional
+Depends: libc6 (>= 2.35), libgcc-s1, systemd
+Description: Owner-operated iroh relay for Detached
+EOF
+  dpkg-deb --root-owner-group --build "$root" "$out/Detached-server-$version-linux-$arch.deb"
+  docker build -f crates/server/Dockerfile --build-arg "VERSION=$version" \
+    --tag "detached-server:$version" "$root/usr/bin"
+  docker save -o "$out/Detached-server-$version-docker.tar" "detached-server:$version"
+  gzip "$out/Detached-server-$version-docker.tar"
+  rm -rf "$root"
+  ls -l "$out"
+  exit
+fi
 
 version=0.11.8
 [ "$(cargo packager --version 2>/dev/null)" = "cargo-packager $version" ] ||
   cargo install cargo-packager --version "$version" --locked
-out=$PWD/target/package
 rm -rf "$out"
 # From crates/app: the packager looks for config files under the working directory.
 package() { (cd crates/app && cargo packager --release -o "$out" "$@"); }

@@ -57,6 +57,12 @@ jobs:
 
       - run: scripts/package.sh
 
+      - name: Package and check the relay
+        if: runner.os == 'Linux'
+        run: |
+          scripts/package.sh relay
+          sudo sh crates/server/packaging/check.sh
+
       # package.sh falls back to an ad-hoc signature, which a release must not ship.
       - name: Check signature
         if: runner.os == 'macOS'
@@ -68,8 +74,15 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ runner.os }}
+          name: desktop-${{ runner.os }}
           path: target/package/Detached-*
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: runner.os == 'Linux'
+        with:
+          name: relay
+          path: target/relay-package/Detached-server-*
+          compression-level: 0
           if-no-files-found: error
 
   release:
@@ -84,9 +97,14 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: out
+          pattern: desktop-*
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: relay
+          path: relay
 
-      # latest.json, which core's update.rs reads, and minisign signatures of it and of the packages.
+      # The updater reads latest.json and the desktop signatures in out.
       - name: Sign
         env:
           SECRET: ${{ secrets.UPDATE_SIGNING_KEY }}
@@ -100,12 +118,12 @@ jobs:
           sudo apt-get install -y minisign
 
           printf '%s\n' "$SECRET" > "$RUNNER_TEMP/release.key"
-          minisign -S -s "$RUNNER_TEMP/release.key" -m out/*
+          minisign -S -s "$RUNNER_TEMP/release.key" -m out/* relay/*
           scripts/latest-json.sh "$version" "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME" out > out/latest.json
           minisign -S -s "$RUNNER_TEMP/release.key" -m out/latest.json
           rm "$RUNNER_TEMP/release.key"
           # A secret that does not match the key compiled in would make every update fail.
-          for sig in out/*.minisig; do minisign -V -q -P "$key" -m "${sig%.minisig}"; done
+          for sig in out/*.minisig relay/*.minisig; do minisign -V -q -P "$key" -m "${sig%.minisig}"; done
 
       - name: Publish
         env:
@@ -114,4 +132,4 @@ jobs:
           notes=docs/releases/${GITHUB_REF_NAME#v}.md
           [ -f "$notes" ] && how=(--notes-file "$notes") || how=(--generate-notes)
           gh release create "$GITHUB_REF_NAME" --verify-tag --title "Detached ${GITHUB_REF_NAME#v}" \
-            "${how[@]}" out/* scripts/install.sh
+            "${how[@]}" out/* relay/* scripts/install.sh

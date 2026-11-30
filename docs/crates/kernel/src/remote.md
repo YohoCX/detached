@@ -60,10 +60,10 @@ The host authorizes connections and manages paired devices.
     against the host process's effective UID. `pair` prints the authority's invitation code,
     waits for its knock, and asks the owner to compare the endpoint and approve it in the terminal.
     Approval and denial use the exact knock ID.
-11. On Linux, `packaging/detached.service` runs `detached --host-service`. Detached claims the
-    data directory before boot, then reports readiness when its owner socket begins serving.
-    From a TTY with the unit installed, quit any standalone owner, run `loginctl enable-linger`,
-    then run `systemctl --user enable --now detached.service`. Linger keeps the user manager
+11. The Linux desktop .deb installs `packaging/detached.service` under `/usr/lib/systemd/user`.
+    The unit runs `detached --host-service`, which claims the data directory before boot and
+    reports readiness when its owner socket begins serving. Quit any standalone owner, run
+    `loginctl enable-linger`, then run `systemctl --user enable --now detached.service`. Linger keeps the user manager
     running after logout and starts it at boot.
 12. A graphical `detached` launch sends its display environment to the running owner. The
     owner opens or activates its window and gives newly launched children the attached display
@@ -105,9 +105,9 @@ The host authorizes connections and manages paired devices.
 - A custom data directory must match in the service and in launchers. Disabling boot startup
   leaves linger enabled for the user's other services. The service's clean Quit leaves it
   stopped until started again.
-- A Debian administrator opts in with the fixed command in
-  [detached-update.sudoers.example](../../../../packaging/detached-update.sudoers.example).
-  Use `visudo -f /etc/sudoers.d/detached-update` and replace `HOST_USER` with the service account.
+- The desktop .deb installs `detached-cli host-update` and puts the opt-in sudoers template at
+  `/usr/share/doc/detached/detached-update.sudoers.example`. To grant access, copy its rule
+  with `visudo -f /etc/sudoers.d/detached-update` and replace `HOST_USER` with the service account.
   The command receives only a release version on stdin. It chooses the source, signing key and
   package path itself.
 - Cancel in Activity stops an update before dpkg begins. Once dpkg starts, it runs to completion.

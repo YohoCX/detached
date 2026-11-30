@@ -38,7 +38,7 @@ use allowlist::{Allowlist, now, private_dir};
 const HANDSHAKE: Duration = Duration::from_secs(15);
 
 #[derive(Parser)]
-#[command(about = "Run an owner-operated iroh relay")]
+#[command(version, about = "Run an owner-operated iroh relay")]
 struct Args {
     #[arg(long)]
     domain: String,
