@@ -851,8 +851,7 @@ impl Council {
                 },
                 cx,
             ),
-            // A participant may not: `Identity::may` refuses it first.
-            Act::Proc(_) | Act::Send(_) | Act::Watch(_) | Act::Council(_) => {}
+            Act::Proc(_) | Act::Send(_) | Act::Watch(_) | Act::Council(_) | Act::Assemble(_) => {}
         }
     }
 

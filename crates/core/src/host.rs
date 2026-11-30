@@ -35,6 +35,7 @@ pub enum Act {
     Send(SendAct),
     Watch(WatchAct),
     Council(CouncilAct),
+    Assemble(AssembleAct),
 }
 
 impl Act {
@@ -52,6 +53,7 @@ impl Act {
             Act::Send(_) => "send",
             Act::Watch(_) => "watch",
             Act::Council(_) => "council",
+            Act::Assemble(_) => "assemble",
         }
     }
 }
@@ -281,6 +283,19 @@ pub enum CouncilOver {
     Question(String),
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AssembleAct {
+    pub branch: Option<String>,
+    pub repos: Vec<AssembleRepo>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AssembleRepo {
+    pub repo: String,
+    pub branch: Option<String>,
+    pub base: Option<String>,
+}
+
 /// The server: `answer` takes each tool call, and its error goes back to the agent as the call's.
 pub fn server(answer: impl Fn(Call) -> Result<Value, String> + Send + Sync + 'static) -> Tools {
     Arc::new(move |m: Value| {
@@ -409,6 +424,18 @@ fn tools() -> Value {
             "budget": {"type": "integer", "description": "Tokens after which the run pauses and asks"}}),
         &["mode", "over"],
     );
+    let checkout = object(
+        json!({"repo": s("The main checkout's absolute path from the workspace list"),
+            "branch": s("Override the shared branch for this repo"),
+            "base": s("Starting ref for a new branch; defaults to the worktree recipe or HEAD")}),
+        &["repo"],
+    );
+    let assemble = object(
+        json!({"branch": s("Shared branch name; defaults to the session's branch once set"),
+            "repos": {"type": "array", "items": checkout,
+                "description": "Repositories to add; pass [] to list the workspace's repositories"}}),
+        &["repos"],
+    );
     let read = object(
         json!({"query": s("A GraphQL query, such as { schema }")}),
         &["query"],
@@ -416,9 +443,9 @@ fn tools() -> Value {
     let act = object(
         json!({"action": one_of(&["report_finding", "report_verdict", "report_group",
                 "report_outcome", "report_synthesis", "report_idea", "report_rank", "done", "proc",
-                "send", "watch", "council"]),
+                "send", "watch", "council", "assemble"]),
             "args": {"anyOf": [finding, verdict, group, outcome, synthesis, idea, rank, done, proc,
-                send, watch, council],
+                send, watch, council, assemble],
                 "description": "The action's arguments"}}),
         &["action", "args"],
     );
@@ -437,7 +464,9 @@ fn tools() -> Value {
             into this session's inbox when a process is ready or a pipeline ends; `council` starts a \
             Council, several agents that review a branch, MR, issue or document or argue a question, as \
             the person's setting allows: it may ask them first, and the answer is the run's id, \
-            whose results `councils` in `detached_read` gives. A Council's own participants cannot."},
+            whose results `councils` in `detached_read` gives. A Council's own participants cannot. \
+            `assemble` adds repositories in managed worktrees to this chat's named session after \
+            the user confirms. Call it with `repos: []` to list its workspace's repositories."},
     ]})
 }
 
@@ -451,6 +480,26 @@ mod tests {
         let m = json!({"jsonrpc": "2.0", "id": 7, "method": "tools/call",
             "params": {"name": name, "arguments": arguments}});
         tools(m)["result"].clone()
+    }
+
+    #[test]
+    fn assemble_lists_its_schema_and_passes_the_requested_branch_overrides() {
+        let tools = server(|call| match call {
+            Call::Act(act @ Act::Assemble(_)) => Ok(json!(act)),
+            _ => Err("Expected assemble".into()),
+        });
+        let schema = tools(json!({"id": 1, "method": "tools/list"}));
+        let actions = schema["result"]["tools"][1]["inputSchema"]["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(actions.contains(&json!("assemble")));
+        let args = json!({"action": "assemble", "args": {"branch": "topic",
+            "repos": [{"repo": "/api", "branch": "api/topic", "base": "origin/main"}]}});
+        let answer = call(&tools, ACT, args.clone());
+        assert_eq!(answer["isError"], false);
+        let sent: Value =
+            serde_json::from_str(answer["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(sent, args);
     }
 
     #[test]

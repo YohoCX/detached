@@ -18,7 +18,8 @@ Streamable HTTP on 127.0.0.1 with a secret path per session.
 - `Call` — a parsed tool call: `Read(query)` or `Act(Act)`.
 - `Act` — `ReportFinding(Finding)`, `ReportVerdict(Verdict)`, `ReportGroup(Group)`,
   `ReportOutcome(Outcome)`, `ReportSynthesis(Synthesis)`, `ReportIdea(Idea)`, `ReportRank(Rank)`,
-  `Done(Done)`, `Proc(ProcAct)`, `Send(SendAct)`, `Watch(WatchAct)`;
+  `Done(Done)`, `Proc(ProcAct)`, `Send(SendAct)`, `Watch(WatchAct)`,
+  `Council(CouncilAct)`, `Assemble(AssembleAct)`;
   serde-tagged as `{"action": "<snake_case>", "args": {...}}` (`crates/core/src/host.rs:23`).
 - `Act::name()` — the action's snake_case name, such as `"report_rank"`; what `Identity::may`
   checks, with `Outcome::check`, `Synthesis::check` and `Rank::check` refusing blank arguments.
@@ -38,6 +39,9 @@ Streamable HTTP on 127.0.0.1 with a secret path per session.
   delivers it only within the sender's group (`kernel::inbox::send`).
 - `WatchAct` — the repo's path and `process` (a running one's name) or `pipeline` (an id; the
   branch's newest when neither is given); one message comes back through the inbox.
+- `AssembleAct` — `repos` entries carry the main checkout's `repo` path and optional `branch`
+  and `base` overrides. The shared `branch` defaults to the named session's branch once set.
+  With `repos: []`, the tool lists the owning workspace's repository names and paths.
 - `server(answer) -> backend::Tools` — the server; `answer(Call)` returns the result or an error
   string the agent sees (`crates/core/src/host.rs:255`).
 - `http::Route::new(tools, breach)` opens a private loopback path. Dropping the route revokes it.
@@ -60,17 +64,18 @@ Streamable HTTP on 127.0.0.1 with a secret path per session.
   kernel's callback ships the call to the main thread and waits on a channel.
 - The tool descriptions and `inputSchema` in `tools()` are written by hand: keep them in line with
   `Act`'s serde shape and the kernel's SDL (`crates/kernel/src/host/schema.graphql`).
-- The `args` schema is an `anyOf` of the seven shapes; serde, not the schema, ties `args` to
-  `action`, so a mismatch fails at deserialize with serde's message.
+- The `args` schema is an `anyOf`. Serde ties `args` to `action` during deserialization.
 - Notifications are answered with a result object anyway; the transport decides whether to send it.
-- The server checks no permissions: `Identity::may` in the kernel refuses an act the session may
-  not take.
+- The kernel dispatch checks permissions. `assemble` takes its workspace and session ids from
+  the chat's host tools.
 
 ## Tests
 - `crates/core/src/host.rs` unit test
   `answers_the_handshake_lists_two_tools_and_dispatches_their_calls`: initialize, a notification,
   `tools/list` names, read success and refusal, an act's text, a malformed `done`, an unknown
   method's `-32601`, and that `report_finding` parses.
+- `assemble_lists_its_schema_and_passes_the_requested_branch_overrides` checks tool discovery
+  and the typed round trip for shared branch, worktree branch and base.
 - Run: `cargo test -p detached-core host::`. How `Tools` reach the CLI is tested with a stub, not
   this server: `the_host_tools_answer_on_the_session_s_own_pipes_with_nothing_in_argv`
   (`crates/core/src/claude/tests.rs:168`); over HTTP by `crates/acp`'s

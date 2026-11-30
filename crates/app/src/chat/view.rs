@@ -1891,18 +1891,20 @@ impl ChatView {
         };
         let asking = questions.is_empty();
         let council = tool.kind.as_deref() == Some(launch::KIND);
+        let assembly = tool.kind.as_deref() == Some(kernel::workset::assembly::KIND);
         let blocked = tool.input.as_ref().and_then(|i| i["blocked"].as_bool()) == Some(true);
-        let state = match (council, answer) {
-            (true, Answer::Once) => "started",
-            (true, Answer::Always) => "started; agents start a Council without asking from now on",
-            (true, Answer::Rejected) => "declined",
+        let state = match (council, assembly, answer) {
+            (true, _, Answer::Once) => "started",
+            (true, _, Answer::Always) => "started; agents start a Council without asking from now on",
+            (true, _, Answer::Rejected) | (_, true, Answer::Rejected) => "declined",
             _ => state,
         };
         let name = self.session.read(cx).provider.name;
         let tool_title = title(tool);
-        let title = match (council, asking) {
-            (true, _) => format!("{name} asks to start a Council"),
-            (_, true) => format!("{name} asks to use {}", kind(tool)),
+        let title = match (council, assembly, asking) {
+            (true, _, _) => format!("{name} asks to start a Council"),
+            (_, true, _) => format!("{name} asks to assemble this session"),
+            (_, _, true) => format!("{name} asks to use {}", kind(tool)),
             _ => format!("{name} asks"),
         };
         let (place, place_path) = self.ask_place(cx);
@@ -1914,13 +1916,25 @@ impl ChatView {
             .text_color(t.muted)
             .tooltip(move |window, cx| Tooltip::new(place_path.clone()).build(window, cx))
             .child(place);
-        let said = if council { council_lines(tool) } else { vec![] };
+        let said = if council {
+            council_lines(tool)
+        } else if assembly {
+            tool.input
+                .as_ref()
+                .and_then(|i| i["worktrees"].as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|line| line.as_str().map(str::to_string))
+                .collect()
+        } else {
+            vec![]
+        };
         let detail_lines: String = said.iter().map(|l| format!(" {l}")).collect();
         let lines = said
             .into_iter()
             .map(|l| div().text_size(text::SMALL).text_color(t.muted).child(l));
         let detail = title_of(tool, asking);
-        let body = (asking && !council).then(|| ask_input(tool)).flatten();
+        let body = (asking && !council && !assembly).then(|| ask_input(tool)).flatten();
         let header_detail = (!tool_title.is_empty()
             && Some(tool_title.as_str()) != body.as_ref().map(|(s, _)| s.as_str()))
         .then(|| {
@@ -2098,6 +2112,14 @@ impl ChatView {
         let buttons = open.then(|| {
             let b = div().flex().gap(px(8.));
             match asking {
+                true if assembly => b
+                    .child(button("chat.assemble", "Add worktrees", true, Answer::Once))
+                    .child(button(
+                        "chat.assemble.decline",
+                        "Decline",
+                        false,
+                        Answer::Rejected,
+                    )),
                 true if council && blocked => b.child(button(
                     "chat.council.decline",
                     "Decline",

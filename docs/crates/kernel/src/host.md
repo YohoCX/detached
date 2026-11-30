@@ -2,12 +2,13 @@
 covers:
   - crates/kernel/src/host.rs
   - crates/kernel/src/host
+  - crates/kernel/src/workset/assembly.rs
 ---
 # kernel::host
 
 ## Purpose
-The read side of the host tools: who asks (`Identity`), what that identity may see and do, and
-the answer to a `detached_read` query. A query is checked against the SDL in
+The host tools' identity, `detached_read` query execution and session assembly through
+`detached_act`. A query is checked against the SDL in
 `crates/kernel/src/host/schema.graphql` and run over a snapshot of the kernel's state on the pool.
 Callers: a session's host tools (`crates/kernel/src/session.rs:264`) and the owner socket that
 answers `detached-cli q` (`crates/app/src/main.rs:60`). The MCP wrapping is `core::host`.
@@ -25,6 +26,10 @@ answers `detached-cli q` (`crates/app/src/main.rs:60`). The MCP wrapping is `cor
 - `Identity::may(&Act)` — `Err("This session cannot <name>.")` unless the act's name is in `can`.
 - `query(cx, who, query) -> Task<Result<Value>>` — the GraphQL answer `{data, errors?}`; `Err`
   when the query is refused (parse, subset, limits) (`crates/kernel/src/host.rs:121`).
+- `Session::open_in_workset` binds a named session's chat to that workspace and session for
+  `detached_act`'s `assemble` action. Assembly returns the session id and each requested
+  worktree's repo, path, branch, state and error. An empty repo list returns the workspace's
+  repo names and main checkout paths.
 
 ## Flow
 1. `query` builds a `Snap` on the main thread with an empty `Held`: repos and current repo cut to
@@ -42,6 +47,15 @@ answers `detached-cli q` (`crates/app/src/main.rs:60`). The MCP wrapping is `cor
    or `WAIT` (10 s) passed.
 7. A second snapshot reads the held resources (MRs cut to the subject's MR), and the query runs
    again; its needs are dropped. `Held` and its interests drop when the task ends.
+
+### Assembling a session
+
+1. `preview_assembly` validates the workspace, named session and requested repos on the blocking
+   pool. It prepares a preview of the managed worktree paths, branches, local ref choices and
+   recipe steps.
+2. The chat shows the proposal as a one-time ask. After approval, `assemble` checks the proposal
+   again under the sessions lock and journals the pending members. It provisions them through
+   the managed worktree flow, then publishes the session and rescans the workspace.
 
 ### Adding a field
 - Add it to `schema.graphql` and its resolver row to `RESOLVERS`
@@ -72,6 +86,11 @@ answers `detached-cli q` (`crates/app/src/main.rs:60`). The MCP wrapping is `cor
 - `inbox` is the one read with an effect: the messages it returned are marked read once the answer
   is final. `inbox` and `group` are empty for an identity without `send` or without a session.
 - `exec::run` returns the ids of the messages it returned beside the answer and its needs.
+- Assembly uses the calling chat's workspace even after a workspace switch. The worktree flow
+  fetches before creating each checkout, so refs may be newer than in the preview.
+- Stop clears a pending approval and cancels an active assembly. Completed worktrees stay in
+  the session, and a later proposal can retry pending members. The session tools keep the read
+  scope they started with.
 
 ## Tests
 - `crates/kernel/src/host/exec.rs` (unit, over a hand-made `Snap`):
@@ -85,3 +104,6 @@ answers `detached-cli q` (`crates/app/src/main.rs:60`). The MCP wrapping is `cor
   `a_repo_s_skills_load_within_the_wait_for_the_owner_and_its_subject`,
   `docs_route_by_read_when_to_one_section_flag_a_stale_doc_and_write_nothing`.
 - Run: `cargo test -p detached-kernel host`. Not covered: the 10 s timeout path, sessions' fields.
+- `crates/core/src/sessions/tests.rs` covers read-only previews, stale approvals and partial
+  completion. `crates/kernel/src/session/tests.rs` covers workspace binding and stopped asks.
+  `crates/app/tests/chat.rs` covers the card, decline and successful assembly.

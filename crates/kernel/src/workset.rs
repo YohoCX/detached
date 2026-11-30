@@ -6,6 +6,8 @@ use gpui::{App, Entity, Task};
 use crate::activity::Activity;
 use crate::resource::{self, On, Policy, Resource};
 
+pub mod assembly;
+
 pub fn compare_base(cx: &mut App, member: &Member) -> Entity<Resource<SessionBase>> {
     let key = format!(
         "session-base\0{}\0{}\0{:?}",

@@ -323,6 +323,63 @@ fn state(s: &Entity<Session>, cx: &mut TestAppContext) -> State {
 }
 
 #[gpui::test]
+fn a_named_chat_keeps_its_workspace_and_stop_clears_its_assembly_ask(cx: &mut TestAppContext) {
+    use detached_core::sessions::{self, Request};
+
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let ws = cx.update(|cx| Workspace::get(cx).id().unwrap().to_string());
+    let repo = sessions::assembly_repositories(&f.core, &ws)
+        .unwrap()
+        .remove(0)
+        .path;
+    let request = Request {
+        repo: repo.clone(),
+        branch: "mission/topic".into(),
+        base: None,
+    };
+    let set = sessions::begin(
+        &f.core,
+        &ws,
+        "Mission",
+        &request.branch,
+        std::slice::from_ref(&request),
+    )
+    .unwrap();
+    let chat = cx.update(|cx| {
+        Session::open_in_workset(f.spec(Kind::Chat), None, vec![], (ws, set.id), cx)
+    });
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    let other = f.core.save_workspace("Other".into(), None).unwrap();
+    cx.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.switch(other.clone(), cx)));
+    wait_until(cx, |cx| Workspace::get(cx).id() == Some(other.as_str()));
+
+    let list = r#"act {"action":"assemble","args":{"repos":[]}}"#;
+    let got: Value = serde_json::from_str(&turn(&chat, list, cx)).unwrap();
+    assert_eq!(got["repos"][0]["repo"], repo);
+    let unscoped = open(&f, Kind::Chat, cx);
+    assert!(turn(&unscoped, list, cx).contains("Only a named session's chat"));
+
+    let args = json!({"action": "assemble", "args": {"repos": [{"repo": repo}]}});
+    chat.update(cx, |s, cx| s.prompt(format!("act {args}").into(), cx));
+    wait_until(cx, |cx| {
+        matches!(
+            chat.read(cx).items.last(),
+            Some(Item::Ask { answer: Answer::Waiting, .. })
+        )
+    });
+    chat.update(cx, |s, cx| {
+        let Some(Item::Ask { id, always: None, .. }) = s.items.last() else {
+            panic!("Expected a one-time ask")
+        };
+        let id = id.clone();
+        s.cancel();
+        assert!(s.answer(&id, Answer::Once, cx).is_err());
+    });
+    assert!(!Path::new(&set.members[0].path).exists());
+}
+
+#[gpui::test]
 fn a_start_that_fails_hands_back_its_prompt(cx: &mut TestAppContext) {
     let f = boot_on(cx, Path::new("/nowhere"), &[], &CLAUDE, |_| {});
     let s = cx.update(|cx| {

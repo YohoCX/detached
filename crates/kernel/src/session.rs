@@ -204,6 +204,7 @@ pub struct Session {
     picked: Vec<Setting>,
     /// Waiting asks by id, with their keys; dropped before `open`, so their answers go out first.
     replies: HashMap<String, (backend::Reply, Option<String>)>,
+    pub(crate) assembly: Option<blocking::QueryId>,
     /// Dropped, it closes on its backend.
     open: Option<Box<dyn backend::Session>>,
     /// The trust files' fingerprint the session started on.
@@ -286,6 +287,7 @@ fn host_tools(
     who: Identity,
     me: WeakEntity<Session>,
     tx: mpsc::UnboundedSender<Job>,
+    workset: Option<(String, String)>,
 ) -> backend::Tools {
     tools::server(move |call| {
         let (said, answer) = std::sync::mpsc::channel();
@@ -325,6 +327,19 @@ fn host_tools(
                         return;
                     };
                     let done = crate::council::launch::start(cx, me, c);
+                    cx.spawn(async move |_| _ = said.send(done.await)).detach();
+                })
+            }
+            Call::Act(Act::Assemble(act)) => {
+                let (ws, id) = workset
+                    .clone()
+                    .ok_or("Only a named session's chat can assemble it.")?;
+                Box::new(move |cx| {
+                    let Some(me) = me.upgrade() else {
+                        _ = said.send(Err("The session is gone.".into()));
+                        return;
+                    };
+                    let done = crate::workset::assembly::start(cx, me, ws, id, act);
                     cx.spawn(async move |_| _ = said.send(done.await)).detach();
                 })
             }
@@ -432,7 +447,19 @@ impl Session {
         repos: Vec<RepoInfo>,
         cx: &mut App,
     ) -> Entity<Session> {
-        Self::open_with(spec, past, None, Some(repos), cx)
+        Self::open_with(spec, past, None, Some(repos), None, cx)
+    }
+
+    pub fn open_in_workset(
+        spec: Spec,
+        past: Option<String>,
+        repos: Vec<RepoInfo>,
+        owner: (String, String),
+        cx: &mut App,
+    ) -> Entity<Session> {
+        let workset = (spec.kind == backend::Kind::Chat && owner.1 != detached_core::sessions::MAIN)
+            .then_some(owner);
+        Self::open_with(spec, past, None, Some(repos), workset, cx)
     }
 
     /// `open` for a council participant in its seat.
@@ -442,7 +469,7 @@ impl Session {
         seat: Option<Seat>,
         cx: &mut App,
     ) -> Entity<Session> {
-        Self::open_with(spec, past, seat, None, cx)
+        Self::open_with(spec, past, seat, None, None, cx)
     }
 
     /// Stays closed and notifies when its transcript or read error is ready.
@@ -489,6 +516,7 @@ impl Session {
         past: Option<String>,
         seat: Option<Seat>,
         repos: Option<Vec<RepoInfo>>,
+        workset: Option<(String, String)>,
         cx: &mut App,
     ) -> Entity<Session> {
         let s = cx.new(|cx| {
@@ -504,7 +532,7 @@ impl Session {
             });
             who.repos = Some(repos);
             let tx = cx.global::<Sessions>().tx.clone();
-            spec.tools = Some(host_tools(who.clone(), cx.weak_entity(), tx));
+            spec.tools = Some(host_tools(who.clone(), cx.weak_entity(), tx, workset));
             let mut s = Self::new(spec, past, who, seat);
             s._held = Some(held);
             s.start(cx);
@@ -553,6 +581,7 @@ impl Session {
             trust: String::new(),
             rules: vec![],
             replies: HashMap::new(),
+            assembly: None,
             turn: None,
             ending: None,
             cancelled: false,
@@ -973,7 +1002,7 @@ impl Session {
         Ok(())
     }
 
-    /// When the running turn began; the turn a Council launch belongs to.
+    /// When the running turn began.
     pub(crate) fn turn_at(&self) -> Option<Instant> {
         self.turn.as_ref().map(|t| t.0)
     }
@@ -983,8 +1012,7 @@ impl Session {
         !self.cancelled && self.turn_at() == at
     }
 
-    /// Asks whether the agent may start a Council; `reply` gets the answer, as of a permission.
-    pub(crate) fn ask_council(
+    pub(crate) fn ask_action(
         &mut self,
         tool: Tool,
         always: Option<String>,
@@ -1489,6 +1517,9 @@ impl Session {
     }
 
     fn drop_replies(&mut self) {
+        if let Some(op) = &self.assembly {
+            op.cancel();
+        }
         if self.replies.is_empty() {
             return;
         }

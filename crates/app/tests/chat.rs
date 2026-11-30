@@ -3826,6 +3826,69 @@ fn councils_per(council: CouncilStart) -> impl FnOnce(&Sandbox) {
 }
 
 #[gpui_kit::test]
+fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut TestAppContext) {
+    let mut session = String::new();
+    let cx = &mut open_seeded(cx, |sb| {
+        let path = sb.root().join("mission-checkout").display().to_string();
+        sb.git(&sb.solo(), &["worktree", "add", "-b", "mission", &path]);
+        let ws = &sb.state.get_settings().workspaces[0].id;
+        session = detached_core::sessions::adopt(&sb.state, ws, "Mission", &[path])
+            .unwrap()
+            .id;
+        councils_per(CouncilStart::Free)(sb);
+    });
+    cx.workspace(|w, cx| w.switch_session(&session, cx));
+    let checkout = cx.workspace(|w, _| w.session_current().unwrap().to_string());
+    cx.update(|_, cx| chat::new_chat(checkout, cx));
+    wait_until(cx, |cx| cx.find("chat.composer").is_some());
+    let repo = cx.workspace(|w, _| {
+        w.repos()
+            .iter()
+            .find(|r| r.name == "app" && r.worktree_of.is_none())
+            .unwrap()
+            .path
+            .clone()
+    });
+    let act = json!({"action": "assemble", "args": {"repos": [
+        {"repo": repo, "branch": "mission-api", "base": "HEAD"}
+    ]}});
+    let prompt = format!("act {act}");
+    let uncreated = |cx: &TestApp| {
+        cx.sb
+            .git(Path::new(&repo), &["branch", "--list", "mission-api"])
+            .is_empty()
+    };
+    say(cx, &prompt);
+    let i = index_of(cx, "asks to assemble this session");
+    let card = &items(cx)[i];
+    assert!(card.contains(&repo) && card.contains("mission-api") && card.contains("HEAD"));
+    assert!(cx.find(("chat.always", i)).is_none());
+    assert!(uncreated(cx));
+    cx.click(("chat.assemble.decline", i));
+    wait_for_item(cx, "Declined by the user.");
+    idle(cx);
+    assert!(uncreated(cx));
+
+    say(cx, &prompt);
+    let i = index_of(cx, "waiting");
+    cx.click(("chat.assemble", i));
+    wait_for_item(cx, "1 of 1 worktrees ready.");
+    let added = cx.workspace(|w, _| {
+        assert_eq!(w.session_id(), session);
+        w.session_repos()
+            .iter()
+            .find(|r| r.worktree_of.as_deref() == Some(repo.as_str()))
+            .unwrap()
+            .path
+            .clone()
+    });
+    assert_eq!(
+        cx.sb.git(Path::new(&added), &["branch", "--show-current"]),
+        "mission-api"
+    );
+}
+
+#[gpui_kit::test]
 fn an_agent_s_council_asks_first_and_starts_declines_or_stops_asking(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     let asks = format!("{} asks to start a Council", CLAUDE.name);

@@ -141,7 +141,11 @@ impl Chat {
         spec.model = self.model.clone();
         spec.effort = self.effort.clone();
         spec.validate_choices = !self.resumed;
-        let s = Session::open_scoped(spec, past, self.checkouts.clone(), cx);
+        let repos = self.checkouts.clone();
+        let s = match self.owner.clone() {
+            Some(owner) => Session::open_in_workset(spec, past, repos, owner, cx),
+            None => Session::open_scoped(spec, past, repos, cx),
+        };
         self.track(s.clone(), cx);
         s
     }
