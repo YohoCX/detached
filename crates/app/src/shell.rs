@@ -454,6 +454,8 @@ pub struct Shell {
     overlay_layer: Entity<ui::Overlay>,
     overview_state: Entity<overview::OverviewState>,
     plugins: (Option<String>, Interest<Vec<Plugin>>),
+    plugin_tabs: Vec<Registration>,
+    plugin_keys: Vec<(String, String)>,
     observed: HashMap<EntityId, Subscription>,
     status: Entity<StatusBar>,
     notices: Entity<Notices>,
@@ -554,6 +556,8 @@ impl Shell {
             overlay_layer,
             overview_state,
             plugins: (ws_id, plugins_interest),
+            plugin_tabs: vec![],
+            plugin_keys: vec![],
             observed: HashMap::new(),
             status: cx.new(StatusBar::new),
             notices: cx.new(Notices::new),
@@ -569,6 +573,16 @@ impl Shell {
                 ws.clone(),
                 Interest::view(kernel::plugins::list(cx, ws.as_deref()), cx),
             );
+        }
+        let plugins = self.plugins.1.read(cx).value.as_deref().unwrap_or_default();
+        let keys: Vec<_> = plugins.iter()
+            .filter(|p| p.state == detached_core::plugins::State::On && !p.shadowed)
+            .map(|p| (p.manifest.id.clone(), p.hash.clone()))
+            .collect();
+        if keys != self.plugin_keys {
+            let plugins = plugins.to_vec();
+            self.plugin_keys = keys;
+            self.plugin_tabs = crate::plugins::register_tabs(&plugins, cx);
         }
         let mut seen = HashSet::new();
         for (path, ..) in data::workspace_repos(cx) {

@@ -46,12 +46,16 @@ manifests through the kernel and calls core to adopt, provision, archive, and re
 ## Flow
 
 1. Creation and addition resolve each member's comparison base from its override, the repository's
-   accepted worktree recipe, or `refs/remotes/origin/HEAD`
+   accepted recipe (including the selected plugin provider), or `refs/remotes/origin/HEAD`
    (`crates/core/src/sessions.rs:111`). The manifest saves the resulting label and commit or error.
 2. Provisioning journals worktree creation, copying, and installation in the manifest. Retries,
    branch overrides, and recreation keep the saved comparison base
    (`crates/core/src/sessions/provision.rs:210`).
-3. The kernel refreshes the Overview comparison on worktree and repository status loads
+3. If the repository has no recipe, the session records the selected enabled provider's scope
+   and id before adding the worktree. Setup and removal use that install and recheck consent.
+   Cleanup shows the declared teardown and keeps the branch. A failed provider teardown keeps
+   the worktree for retry (`crates/core/src/sessions/provision.rs:120`).
+4. The kernel refreshes the Overview comparison on worktree and repository status loads
    (`crates/kernel/src/workset.rs:9`). Core compares the worktree's current `HEAD` to the saved
    commit (`crates/core/src/api.rs:233`).
 
@@ -69,7 +73,7 @@ manifests through the kernel and calls core to adopt, provision, archive, and re
 ## Tests
 
 Core tests in `crates/core/src/sessions/tests.rs` cover moved refs, overrides, provisioning retries,
-and recreation from older manifests. The kernel test in `crates/kernel/src/workset.rs` checks a
+recreation from older manifests, and provider setup and teardown with an encrypted override. The kernel test in `crates/kernel/src/workset.rs` checks a
 held comparison through recipe acceptance and worktree updates. The headless UI tests in
 `crates/app/tests/session_status.rs` check the Overview counts and error label. The workspace
 `make check` gate runs all three.

@@ -218,11 +218,13 @@ pub fn bindings(overrides: &BTreeMap<String, String>, mac: bool) -> Vec<(&'stati
     let mut out: Vec<(&'static str, Option<Chord>)> =
         defaults(mac).map(|(id, s)| (id, parse(s, mac))).collect();
     for (id, s) in overrides {
-        let Some(a) = actions::find(id) else { continue };
+        let Some(id) = actions::find(id).map(|a| a.id).or_else(|| actions::plugin_id(id)) else {
+            continue;
+        };
         let c = parse(s, mac);
-        match out.iter_mut().find(|(i, _)| *i == a.id) {
+        match out.iter_mut().find(|(i, _)| *i == id) {
             Some(slot) => slot.1 = c,
-            None => out.push((a.id, c)),
+            None => out.push((id, c)),
         }
     }
     out.into_iter()
@@ -374,8 +376,9 @@ impl Render for Page {
         .test_support()
         .aria_label(note)
         .child(path("settings.keymapFile", file.display().to_string(), cx));
-        let groups = [Search, Navigate, Vcs, Diff, View].map(|g| {
-            let rows = actions::ACTIONS.iter().filter(|a| a.group == g).map(|a| {
+        let all = actions::all(cx);
+        let groups = [Search, Navigate, Vcs, Diff, View, Plugins].map(|g| {
+            let rows = all.iter().map(|(a, _)| a).filter(|a| a.group == g).map(|a| {
                 let chord = chord_for(a.id, cx);
                 item(a.title, None, cx)
                     .min_h(px(34.))

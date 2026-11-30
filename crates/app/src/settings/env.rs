@@ -1,9 +1,9 @@
 //! The Env profiles page: each profile's variable names, and a form that sets its values. Values go
 //! to the env store and never come back to the page.
 
-use std::collections::BTreeMap;
+use std::path::Path;
 
-use detached_core::secrets;
+use detached_core::secrets::{self, Profiles, Scope};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::InputState;
 use gpui_kit::{
@@ -12,6 +12,7 @@ use gpui_kit::{
     div, px,
 };
 use kernel::blocking;
+use kernel::resource::Interest;
 use kernel::settings::Settings;
 
 use crate::ui::{
@@ -21,17 +22,17 @@ use crate::ui::{
 };
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
+    let checkout = crate::dock::bound_repo(cx);
     cx.new(|cx| Page {
+        layers: checkout.as_ref().map(|p| Interest::view(kernel::secrets::overrides(cx, p), cx)),
+        checkout,
+        scope: None,
         form: None,
         busy: false,
         error: None,
         _settings: cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
     })
     .into()
-}
-
-fn profiles(cx: &App) -> BTreeMap<String, Vec<String>> {
-    Settings::get(cx).block(secrets::BLOCK).unwrap_or_default()
 }
 
 struct Form {
@@ -42,6 +43,9 @@ struct Form {
 }
 
 struct Page {
+    checkout: Option<String>,
+    scope: Option<Scope>,
+    layers: Option<Interest<[Profiles; 2]>>,
     form: Option<Form>,
     busy: bool,
     error: Option<String>,
@@ -49,9 +53,27 @@ struct Page {
 }
 
 impl Page {
+    fn profiles(&self, cx: &App) -> Profiles {
+        match self.scope {
+            None => Settings::get(cx).block(secrets::BLOCK).unwrap_or_default(),
+            Some(scope) => self.layers.as_ref().and_then(|r| r.read(cx).value.as_ref())
+                .map(|layers| layers[usize::from(scope == Scope::Worktree)].clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    fn switch(&mut self, scope: Option<Scope>, cx: &mut Context<Self>) {
+        (self.scope, self.form, self.error) = (scope, None, None);
+        if let Some(layers) = &self.layers {
+            layers.refresh(cx);
+        }
+        cx.notify();
+    }
+
+
     fn edit(&mut self, profile: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let names = (profile.as_ref())
-            .and_then(|p| profiles(cx).remove(p))
+            .and_then(|p| self.profiles(cx).remove(p))
             .unwrap_or_default();
         let mut form = Form {
             profile,
@@ -97,12 +119,20 @@ impl Page {
             .filter(|(n, _)| !n.is_empty())
             .collect();
         let core = kernel::core(cx).clone();
-        self.run(cx, move || secrets::save(&core, &profile, &vars));
+        let scope = self.scope.zip(self.checkout.clone());
+        self.run(cx, move || match scope {
+            Some((scope, path)) => secrets::save_override(&core, Path::new(&path), scope, &profile, &vars),
+            None => secrets::save(&core, &profile, &vars),
+        });
     }
 
     fn remove(&mut self, profile: String, cx: &mut Context<Self>) {
         let core = kernel::core(cx).clone();
-        self.run(cx, move || secrets::remove(&core, &profile));
+        let scope = self.scope.zip(self.checkout.clone());
+        self.run(cx, move || match scope {
+            Some((scope, path)) => secrets::save_override(&core, Path::new(&path), scope, &profile, &[]),
+            None => secrets::remove(&core, &profile),
+        });
     }
 
     fn run(
@@ -116,6 +146,7 @@ impl Page {
             let done = done.await;
             this.update(cx, |this, cx| {
                 this.busy = false;
+                if let Some(layers) = &this.layers { layers.refresh(cx); }
                 match done {
                     Ok(()) => (this.form, this.error) = (None, None),
                     Err(e) => this.error = Some(e.to_string()),
@@ -195,7 +226,26 @@ impl Render for Page {
             .into_any_element()
         });
         let mut page = layout("settings.env", "Env profiles", about, new, cx);
-        let profiles = profiles(cx);
+        if let Some(path) = &self.checkout {
+            let scopes = div().flex().gap(ui::space::SM);
+            let scopes = [
+                ("env.scope.global", "Global", None),
+                ("env.scope.repository", "Repository", Some(Scope::Repository)),
+                ("env.scope.worktree", "Checkout", Some(Scope::Worktree)),
+            ].into_iter().fold(scopes, |row, (id, label, scope)| {
+                row.child(button(id, label, !self.busy && scope != self.scope, cx, move |p, _, cx| {
+                    p.switch(scope, cx);
+                }))
+            });
+            page = page.child(item(scopes, Some(path.clone().into()), cx));
+        }
+        if self.scope.is_some()
+            && let Some(layers) = &self.layers
+            && let Some(e) = &layers.read(cx).error
+        {
+            page = page.child(error("env.overrides.error", e.clone(), cx));
+        }
+        let profiles = self.profiles(cx);
         let mut rows: Vec<_> = profiles
             .iter()
             .map(|(name, vars)| {

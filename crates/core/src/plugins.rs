@@ -40,6 +40,25 @@ pub struct Manifest {
     pub themes: Vec<String>,
     #[serde(default)]
     pub tabs: Vec<Tab>,
+    pub worktree: Option<Worktree>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Worktree {
+    pub install: Vec<String>,
+    pub teardown: Vec<String>,
+    pub profile: Option<String>,
+    pub base: Option<String>,
+    #[serde(default)]
+    pub copies: Vec<String>,
+    pub removes: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Provider {
+    pub scope: Scope,
+    pub id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -70,10 +89,11 @@ impl Manifest {
         self.tabs
             .iter()
             .flat_map(|t| (t.source.iter().chain(&t.tui)).chain(t.actions.iter().map(|a| &a.run)))
+            .chain(self.worktree.iter().flat_map(|w| [&w.install, &w.teardown]))
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Scope {
     Global,
     Workspace(String),
@@ -109,6 +129,8 @@ pub enum Cmd<'a> {
     Source(&'a str),
     Action(&'a str, &'a str, Option<&'a Row>),
     Tui(&'a str),
+    Install,
+    Teardown,
 }
 
 #[derive(Debug)]
@@ -167,17 +189,91 @@ pub fn list(state: &AppState, ws: Option<&str>) -> Result<Vec<Plugin>> {
     Ok(all)
 }
 
+pub fn active(state: &AppState, ws: Option<&str>, id: &str) -> Result<Plugin> {
+    list(state, ws)?
+        .into_iter()
+        .find(|p| p.manifest.id == id && !p.shadowed)
+        .ok_or_else(|| other(format!("Plugin {id} is missing")))
+}
+
+pub fn provider(state: &AppState, ws: &str) -> Result<Option<Plugin>> {
+    let all = list(state, Some(ws))?;
+    Ok(all
+        .into_iter()
+        .filter(|p| !p.shadowed && p.manifest.worktree.is_some())
+        .min_by_key(|p| (p.scope == Scope::Global, p.manifest.id.clone())))
+}
+
+impl Provider {
+    pub fn load(&self, state: &AppState) -> Result<Plugin> {
+        id(&self.id)?;
+        let p = plugin(state, &self.scope, &root(state, &self.scope)?, &self.id);
+        p.require_on()?;
+        Ok(p)
+    }
+}
+
+impl Plugin {
+    pub fn require_on(&self) -> Result<()> {
+        match &self.state {
+            State::On => Ok(()),
+            State::Off => Err(other(format!("{} is off", self.manifest.name))),
+            State::Consent => Err(other(format!("{} changed: review it first", self.manifest.name))),
+            State::Broken(e) => Err(other(format!("{}: {e}", self.manifest.id))),
+        }
+    }
+
+    pub fn provider(&self) -> Provider {
+        Provider {
+            scope: self.scope.clone(),
+            id: self.manifest.id.clone(),
+        }
+    }
+}
+
+impl Action {
+    pub fn needs_row(&self) -> bool {
+        self.run.iter().skip(1).any(|a| KEY.is_match(a))
+            || self.confirm.as_ref().is_some_and(|text| KEY.is_match(text))
+    }
+
+    pub fn confirmation(&self, row: Option<&Row>) -> Result<Option<String>> {
+        self.confirm
+            .as_ref()
+            .map(|text| substitute(text, row))
+            .transpose()
+    }
+}
+
+pub fn rows(state: &AppState, ws: &str, id: &str, tab: &str, cwd: &Path, cancel: &Cancel) -> Result<Vec<Row>> {
+    let p = active(state, Some(ws), id)?;
+    let out = execute(state, &p, Cmd::Source(tab), cwd, None, cancel)?.success()?;
+    serde_json::from_slice(&out).map_err(|e| other(format!("Plugin source must print a JSON array of objects: {e}")))
+}
+
+impl Output {
+    pub fn success(self) -> Result<Vec<u8>> {
+        if self.code == Some(0) {
+            return Ok(self.stdout);
+        }
+        let status = self.code.map_or("was stopped".into(), |code| format!("exited with {code}"));
+        Err(other(format!("Plugin command {status}. {}", self.stderr.trim())))
+    }
+}
+
 /// A copy of the folder `from` into `scope`, off.
 pub fn install(state: &AppState, from: &Path, scope: &Scope) -> Result<Plugin> {
     let from = from.canonicalize()?;
     let (files, links) = store::read_capped(&from, MAX)?;
     let m = manifest(&files, &links)?;
     let root = root(state, scope)?;
-    if root.join(&m.id).try_exists()? {
+    let dir = root.join(&m.id);
+    let lock = state.locks.get(&dir);
+    let _guard = lock.lock().unwrap();
+    if dir.try_exists()? {
         return Err(other(format!("{} is already installed", m.id)));
     }
     fs::create_dir_all(&root)?;
-    let dir = root.join(&m.id);
     store::copy(&from, &dir, &files, &links)?;
     let source = Some(from.display().to_string());
     let entry = |e: &mut Option<Entry>| {
@@ -193,9 +289,40 @@ pub fn install(state: &AppState, from: &Path, scope: &Scope) -> Result<Plugin> {
     Ok(plugin(state, scope, &root, &m.id))
 }
 
+pub fn update(state: &AppState, p: &Plugin, from: &Path) -> Result<()> {
+    let dir = home(state, p)?;
+    let from = from.canonicalize()?;
+    let (files, links) = store::read_capped(&from, MAX)?;
+    if manifest(&files, &links)?.id != p.manifest.id {
+        return Err(other(format!("Expected plugin {}", p.manifest.id)));
+    }
+    let lock = state.locks.get(&dir);
+    let _guard = lock.lock().unwrap();
+    let parent = dir.parent().ok_or_else(|| other("Plugin folder has no parent"))?;
+    let staged = tempfile::Builder::new().prefix(".update-").tempdir_in(parent)?;
+    let (new, old) = (staged.path().join("new"), staged.path().join("old"));
+    store::copy(&from, &new, &files, &links)?;
+    fs::rename(&dir, &old)?;
+    if let Err(e) = fs::rename(&new, &dir) {
+        fs::rename(&old, &dir)?;
+        return Err(e.into());
+    }
+    if let Err(e) = change(state, &p.scope, &p.manifest.id, |entry| {
+        entry.get_or_insert_default().source = Some(from.display().to_string());
+    }) {
+        fs::rename(&dir, new)?;
+        fs::rename(&old, dir)?;
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// Accepts `p`'s files as they were when it was listed; refused once they changed.
 pub fn accept(state: &AppState, p: &Plugin) -> Result<()> {
-    let (m, hash) = load(&home(state, p)?)?;
+    let dir = home(state, p)?;
+    let lock = state.locks.get(&dir);
+    let _guard = lock.lock().unwrap();
+    let (m, hash) = load(&dir)?;
     if hash != p.hash {
         return Err(other(format!("{} changed: review it again", m.name)));
     }
@@ -205,7 +332,12 @@ pub fn accept(state: &AppState, p: &Plugin) -> Result<()> {
 }
 
 pub fn set_on(state: &AppState, p: &Plugin, on: bool) -> Result<()> {
-    home(state, p)?;
+    let dir = home(state, p)?;
+    let lock = state.locks.get(&dir);
+    let _guard = lock.lock().unwrap();
+    if !dir.is_dir() {
+        return Err(other("Plugin folder is missing"));
+    }
     change(state, &p.scope, &p.manifest.id, |e| {
         e.get_or_insert_default().on = on
     })
@@ -214,32 +346,53 @@ pub fn set_on(state: &AppState, p: &Plugin, on: bool) -> Result<()> {
 /// Deletes the copy and its entry; the folder it came from stays.
 pub fn remove(state: &AppState, p: &Plugin) -> Result<()> {
     let dir = home(state, p)?;
+    let lock = state.locks.get(&dir);
+    let _guard = lock.lock().unwrap();
     let trash = tempfile::tempdir_in(dir.parent().unwrap())?;
-    fs::rename(&dir, trash.path().join("plugin"))?;
-    change(state, &p.scope, &p.manifest.id, |e| *e = None)
+    let old = trash.path().join("plugin");
+    fs::rename(&dir, &old)?;
+    if let Err(e) = change(state, &p.scope, &p.manifest.id, |entry| *entry = None) {
+        fs::rename(old, dir)?;
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// The process for `cmd`, from the manifest as the folder holds it now: refused unless the plugin
 /// is on and its files are the accepted ones.
 pub fn spec(state: &AppState, p: &Plugin, cmd: Cmd, cwd: &Path) -> Result<proc::Spec> {
+    with_spec(state, p, cmd, cwd, Ok)
+}
+
+pub fn with_spec<T>(
+    state: &AppState,
+    p: &Plugin,
+    cmd: Cmd<'_>,
+    cwd: &Path,
+    start: impl FnOnce(proc::Spec) -> Result<T>,
+) -> Result<T> {
     let dir = home(state, p)?;
+    let lock = state.locks.get(&dir);
+    let _guard = lock.lock().unwrap();
     let (m, hash) = load(&dir)?;
     let entry = entry(state, &p.scope, &m.id);
     if !entry.on {
         return Err(other(format!("{} is off", m.name)));
     }
-    if entry.hash != Some(hash) {
+    if entry.hash.as_ref() != Some(&hash) || p.hash != hash {
         return Err(other(format!("{} changed: review it first", m.name)));
     }
     let none = || other(format!("{} has no such command", m.name));
-    let (Cmd::Source(t) | Cmd::Action(t, ..) | Cmd::Tui(t)) = cmd;
-    let tab = m.tabs.iter().find(|tab| tab.id == t).ok_or_else(none)?;
+    let tab = |id| m.tabs.iter().find(|tab| tab.id == id).ok_or_else(none);
     let argv = match cmd {
-        Cmd::Source(_) => tab.source.clone(),
-        Cmd::Tui(_) => tab.tui.clone(),
-        Cmd::Action(_, a, row) => (tab.actions.iter().find(|x| x.id == a))
+        Cmd::Source(t) => tab(t)?.source.clone(),
+        Cmd::Tui(t) => tab(t)?.tui.clone(),
+        Cmd::Action(t, a, row) => tab(t)?
+            .actions.iter().find(|x| x.id == a)
             .map(|a| fill(&a.run, row))
             .transpose()?,
+        Cmd::Install => m.worktree.map(|w| w.install),
+        Cmd::Teardown => m.worktree.map(|w| w.teardown),
     };
     let argv = argv.ok_or_else(none)?;
     let env = env(state, matches!(cmd, Cmd::Tui(_)));
@@ -247,7 +400,7 @@ pub fn spec(state: &AppState, p: &Plugin, cmd: Cmd, cwd: &Path) -> Result<proc::
         .iter()
         .find(|(k, _)| k == "PATH")
         .map(|(_, v)| v.as_os_str());
-    Ok(proc::Spec {
+    start(proc::Spec {
         program: program(&dir, &argv[0], path.unwrap_or_default())?,
         args: argv[1..].iter().map(OsString::from).collect(),
         cwd: cwd.into(),
@@ -256,9 +409,32 @@ pub fn spec(state: &AppState, p: &Plugin, cmd: Cmd, cwd: &Path) -> Result<proc::
     })
 }
 
+pub fn execute(
+    state: &AppState,
+    p: &Plugin,
+    cmd: Cmd<'_>,
+    cwd: &Path,
+    confirmed: Option<&proc::Spec>,
+    cancel: &Cancel,
+) -> Result<Output> {
+    let process = with_spec(state, p, cmd, cwd, |spec| {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(Error::Cancelled);
+        }
+        if confirmed.is_some_and(|old| old.program != spec.program || old.args != spec.args) {
+            return Err(other("Plugin command changed. Try again."));
+        }
+        Proc::spawn(&spec)
+    })?;
+    collect(process, cancel)
+}
+
 /// Runs `spec` with stdin closed to its exit, or until `cancel`; past `MAX` of stdout it is ended.
 pub fn run(spec: &proc::Spec, cancel: &Cancel) -> Result<Output> {
-    let mut p = Proc::spawn(spec)?;
+    collect(Proc::spawn(spec)?, cancel)
+}
+
+fn collect(mut p: Proc, cancel: &Cancel) -> Result<Output> {
     drop(p.stdin.take());
     let mut stdout = p.stdout.take().ok_or_else(|| other("No stdout"))?;
     let (tx, rx) = mpsc::channel();
@@ -431,6 +607,9 @@ fn manifest(files: &Files, links: &Links) -> Result<Manifest> {
         _ => return Err(other("plugin.toml needs detached = 1")),
     }
     let m: Manifest = toml::from_str(text).map_err(bad)?;
+    if let Some(profile) = m.worktree.as_ref().and_then(|w| w.profile.as_deref()) {
+        crate::secrets::check_profile(profile)?;
+    }
     let has = |rel: &Path| files.contains_key(rel) || links.contains_key(rel);
     id(&m.id)?;
     let mut tabs = BTreeSet::new();
@@ -541,22 +720,7 @@ fn fill(run: &[String], row: Option<&Row>) -> Result<Vec<String>> {
             argv.push(arg.clone());
             continue;
         };
-        let row = row.ok_or_else(|| other("This action needs a row"))?;
-        let mut bad = None;
-        let value = |c: &Captures| match row.get(&c[1]) {
-            Some(Value::String(s)) => s.clone(),
-            Some(v @ (Value::Number(_) | Value::Bool(_))) => v.to_string(),
-            _ => {
-                bad.get_or_insert_with(|| c[1].to_string());
-                String::new()
-            }
-        };
-        let filled = KEY.replace_all(arg, value).into_owned();
-        if let Some(key) = bad {
-            return Err(other(format!(
-                "The row's {key} is not a text, a number or a boolean"
-            )));
-        }
+        let filled = substitute(arg, row)?;
         // Windows tools take `/x` as an option too.
         let option = filled.starts_with('-') || cfg!(windows) && filled.starts_with('/');
         if first.start() == 0 && option && !dashed {
@@ -567,6 +731,29 @@ fn fill(run: &[String], row: Option<&Row>) -> Result<Vec<String>> {
         argv.push(filled);
     }
     Ok(argv)
+}
+
+fn substitute(text: &str, row: Option<&Row>) -> Result<String> {
+    if !KEY.is_match(text) {
+        return Ok(text.into());
+    }
+    let row = row.ok_or_else(|| other("This action needs a row"))?;
+    let mut bad = None;
+    let value = |c: &Captures| match row.get(&c[1]) {
+        Some(Value::String(s)) => s.clone(),
+        Some(v @ (Value::Number(_) | Value::Bool(_))) => v.to_string(),
+        _ => {
+            bad.get_or_insert_with(|| c[1].to_string());
+            String::new()
+        }
+    };
+    let filled = KEY.replace_all(text, value).into_owned();
+    if let Some(key) = bad {
+        return Err(other(format!(
+            "The row's {key} is not a text, a number or a boolean"
+        )));
+    }
+    Ok(filled)
 }
 
 /// What a defined process gets, the login env and core's, without any `DETACHED_*`; a TUI also
@@ -705,6 +892,21 @@ mod tests {
     }
 
     #[test]
+    fn update_keeps_the_install_on_and_requests_consent_to_the_new_copy() {
+        let sb = sandbox();
+        let src = fixture(&sb, "local-postgres");
+        let installed = ready(&sb, &src);
+        put(&src.join("themes/dusk.json"), r#"{"name":"Changed"}"#);
+        update(&sb.state, &installed, &src).unwrap();
+        let p = find(&sb, None, &Scope::Global, "local-postgres");
+        assert_eq!(p.state, State::Consent);
+        assert!(accept(&sb.state, &installed).is_err());
+        assert!(go(&sb, &p, Cmd::Source("databases")).is_err());
+        accept(&sb.state, &p).unwrap();
+        assert_eq!(find(&sb, None, &Scope::Global, "local-postgres").state, State::On);
+    }
+
+    #[test]
     fn a_manifest_parses_whole_and_a_bad_one_is_refused_with_why() {
         let dir = Path::new(FIXTURE)
             .join("local-postgres")
@@ -724,6 +926,7 @@ mod tests {
             name: "Local Postgres".into(),
             description: "Databases of pg-dev.".into(),
             version: "0.1.0".into(),
+            worktree: None,
             themes: vec!["themes/dusk.json".into()],
             tabs: vec![
                 Tab {

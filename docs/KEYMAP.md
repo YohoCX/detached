@@ -7,6 +7,10 @@ Override chords by action id in `keymap.json` in the app's config directory
 parse unbinds the action. M3 rows keep their chords free until their actions exist. Owner is the
 [PLAN-NATIVE.md](../PLAN-NATIVE.md) vertical that registers the action's handler.
 
+Plugin tabs use `plugin.<id>.<tab>`. A tab's commands use `plugin.<id>.<tab>.<action>` while
+the tab is active. Bind either form in `keymap.json` and restart. Installed plugins supply no
+default chords.
+
 | Action id | Action | Keys | Milestone | Owner |
 | --- | --- | --- | --- | --- |
 | `search.everywhere` | Search everywhere in the session | Double Shift | M1 | V3 |

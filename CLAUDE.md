@@ -99,8 +99,9 @@ bundle's `LSHandlerRank`) make Detached their default app.
 - Shared widgets live in `ui/`; a vertical adds one there in its own commit.
 - Live sessions own their pane tree, focus and tabs. Switching sessions preserves running work.
   The Archive page filters archived tabs by category and opens them read-only in the live center.
-- Keys: every action has an id in `actions.rs`; default chords in `keymap.rs` match
-  docs/KEYMAP.md; text fields and the editor keep their keys through binding contexts.
+- Keys: built-in ids live in `actions.rs`. Plugins register namespaced ids at runtime without
+  default chords. Default chords in `keymap.rs` match docs/KEYMAP.md. Text fields and the editor
+  keep their keys through binding contexts.
 - UI state that persists goes through `kernel::ui_state` with the owner's key prefix (`sidebar.`, `size.`,
   `tree.`, `viewer.`, ...).
 - gpui-kit and gpui-pre are pinned exactly (`=`). An upgrade is its own commit: bump, fix breakage,

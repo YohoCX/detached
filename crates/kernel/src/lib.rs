@@ -20,6 +20,7 @@ pub mod proc;
 pub mod repo;
 pub mod resource;
 pub mod session;
+pub mod secrets;
 pub mod settings;
 pub mod sharing;
 pub mod skills;

@@ -1004,3 +1004,62 @@ fn a_reused_git_admin_directory_does_not_reuse_session_ownership() {
     );
     assert!(tree.is_dir());
 }
+
+#[test]
+fn a_session_provider_is_approved_and_pinned_across_provision_and_removal() {
+    use crate::plugins::{self, Scope};
+    use crate::secrets;
+    use crate::store::{Files, Kind, RepoStore};
+
+    let (sb, ws, repo, _) = setup();
+    let from = sb.path("provider");
+    fs::create_dir(&from).unwrap();
+    let bin = sb.path("provider-bin");
+    fs::create_dir(&bin).unwrap();
+    let program = bin.join(format!("pg{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(crate::testutil::fake_pg(), &program).unwrap();
+    let old = sb.state.env().path.clone();
+    sb.state.env.write().unwrap().path = std::env::join_paths(
+        std::iter::once(bin.clone()).chain(std::env::split_paths(&old)),
+    ).unwrap().into_string().unwrap();
+    let exe = program.file_name().unwrap().to_str().unwrap();
+    fs::write(
+        from.join("plugin.toml"),
+        format!(
+            "detached = 1\nid = \"db\"\nname = \"Test DB\"\n[worktree]\nprofile = \"dev\"\ninstall = [\"{exe}\", \"create-checkout\"]\nteardown = [\"{exe}\", \"drop-checkout\"]\n"
+        ),
+    ).unwrap();
+    let plugin = plugins::install(&sb.state, &from, &Scope::Workspace(ws.clone())).unwrap();
+    let req = request(&repo, "topic-db", None);
+    assert!(preview(&sb.state, &ws, &req).unwrap_err().to_string().contains("Test DB is off"));
+    plugins::set_on(&sb.state, &plugin, true).unwrap();
+    assert!(preview(&sb.state, &ws, &req).unwrap_err().to_string().contains("review it first"));
+    plugins::accept(&sb.state, &plugin).unwrap();
+
+    let store = RepoStore::open(&sb.state, &repo).unwrap();
+    let files: Files = [(PathBuf::new(), b"".to_vec())].into();
+    store.write(&sb.state, Kind::Recipes, worktree::RECIPE, &files).unwrap();
+    let recipe = store.list(&sb.state, Kind::Recipes).unwrap().remove(0).path;
+    assert!(preview(&sb.state, &ws, &req).unwrap().recipe.install.is_none());
+    fs::remove_file(recipe).unwrap();
+
+    let set = begin(&sb.state, &ws, "DB", &req.branch, std::slice::from_ref(&req)).unwrap();
+    let cancel = crate::state::Cancel::default();
+    let result = provision(&sb.state, job(&ws, &set.id, &req.repo, &cancel), None).unwrap();
+    assert_eq!(result.members[0].stage, Stage::Ready, "{:?}", result.members[0].error);
+    let path = Path::new(&result.members[0].path);
+    assert_eq!(secrets::values_for(&sb.state, "dev", path).unwrap(), [("DATABASE_NAME".into(), "topic-db".into())]);
+    let dbs = bin.join("dbs.json");
+    assert!(fs::read_to_string(&dbs).unwrap().contains("topic-db"));
+
+    store.write(&sb.state, Kind::Recipes, worktree::RECIPE, &files).unwrap();
+    let rows = cleanup_preview(&sb.state, &ws, &set.id).unwrap();
+    assert!(rows[0].1.as_ref().unwrap().teardown.as_ref().unwrap().as_ref().unwrap().contains("drop-checkout"));
+    let removed = remove(&sb.state, job(&ws, &set.id, &req.repo, &cancel), false, false).unwrap();
+    assert_eq!(removed.members[0].stage, Stage::Removed, "{:?}", removed.members[0].error);
+    assert!(!path.exists());
+    assert_eq!(fs::read_to_string(dbs).unwrap(), "[]");
+    assert_eq!(sb.git(&repo, &["branch", "--list", "topic-db"]), "topic-db");
+    fs::create_dir_all(path).unwrap();
+    assert!(secrets::values_for(&sb.state, "dev", path).is_err());
+}

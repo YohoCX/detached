@@ -1171,6 +1171,12 @@ type OpenCheckout = fn(String, &mut Window, &mut App);
 pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
     let mut menu = DrawnMenu::default();
     let repos = Workspace::get(cx).session_repos();
+    let provider = repos.iter().any(|repo| crate::chat::worktree_repo(&repo.path, cx).is_some());
+    let worktree: (_, _, OpenCheckout) = (
+        "New chat in a worktree…",
+        "Choose repository for worktree chat",
+        crate::chat::new_worktree_chat,
+    );
     let actions: [(_, _, OpenCheckout); 4] = [
         ("New chat", "Choose checkout for new chat", |repo, _, cx| {
             crate::chat::new_chat(repo, cx);
@@ -1192,7 +1198,7 @@ pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoE
     if repos.is_empty() {
         menu = menu.item("Terminal", |w, cx| super::open("terminal", w, cx));
     }
-    for (label, title, open) in actions {
+    for (label, title, open) in actions.into_iter().chain(provider.then_some(worktree)) {
         menu = menu.item_if(!repos.is_empty(), label, move |w, cx| {
             let layout = super::layout_key(cx);
             let run = move |repo, w: &mut Window, cx: &mut App| {

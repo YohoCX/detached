@@ -2,10 +2,11 @@
 
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc as channel};
 use std::time::Duration;
 
-use detached_core::os;
+use detached_core::{os, proc::Spec};
 use detached_core::proc::pty::{self, ChildKiller, CommandBuilder, Pty, PtySize};
 use futures::StreamExt;
 use futures::channel::mpsc;
@@ -56,13 +57,10 @@ pub struct Exited;
 
 pub struct Session {
     pub term: Arc<Mutex<Term>>,
-    pty: Pty,
+    run: PtyRun,
     listener: Listener,
-    killer: Box<dyn ChildKiller + Send + Sync>,
     shell: String,
-    #[cfg(unix)]
-    pid: u32,
-    processes: Arc<os::Session>,
+
     /// Where it started, for a new shell in its place after a restart.
     pub cwd: PathBuf,
     pub title: Option<String>,
@@ -83,12 +81,44 @@ impl EventEmitter<Exited> for Session {}
 /// A shell started on its PTY, not yet on the UI thread.
 pub struct Started {
     term: Arc<Mutex<Term>>,
-    pty: Pty,
+    run: PtyRun,
     listener: Listener,
-    killer: Box<dyn ChildKiller + Send + Sync>,
-    pid: u32,
+    shell: Option<String>,
     cwd: PathBuf,
     rx: mpsc::UnboundedReceiver<Event>,
+}
+
+struct PtyRun {
+    pty: Pty,
+    killer: Box<dyn ChildKiller + Send + Sync>,
+    #[cfg(unix)]
+    pid: u32,
+    processes: Arc<os::Session>,
+    ended: Arc<AtomicBool>,
+}
+
+impl Drop for PtyRun {
+    fn drop(&mut self) {
+        if self.ended.load(Ordering::Acquire) {
+            return;
+        }
+        let processes = self.processes.clone();
+        let _ = thread("PTY close", move || processes.terminate());
+        self.pty.kill_foreground();
+        let _ = self.killer.kill();
+    }
+}
+
+pub(super) fn start_plugin(spec: Spec) -> io::Result<Started> {
+    let name = spec.program.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let mut cmd = CommandBuilder::new(spec.program);
+    cmd.args(spec.args);
+    cmd.env_clear();
+    for (key, value) in spec.env {
+        cmd.env(key, value);
+    }
+    cmd.cwd(&spec.cwd);
+    spawn(cmd, spec.cwd, Some(name))
 }
 
 /// The shell in `cwd`, a thread reading its output into the emulator, one writing its input and
@@ -98,7 +128,6 @@ pub fn start(
     socket: Option<PathBuf>,
     graphical: Option<gpui_kit::GraphicalEnvironment>,
 ) -> io::Result<Started> {
-    let grid = Grid { cols: 80, rows: 24 };
     let mut cmd = if cfg!(windows) {
         CommandBuilder::new("powershell")
     } else {
@@ -113,12 +142,27 @@ pub fn start(
     if let Some(socket) = socket {
         cmd.env(detached_core::owner::SOCKET_VAR, socket);
     }
+    spawn(cmd, cwd, None)
+}
+
+fn spawn(cmd: CommandBuilder, cwd: PathBuf, shell: Option<String>) -> io::Result<Started> {
+    let grid = Grid { cols: 80, rows: 24 };
     let pty::Spawned {
         pty,
         mut reader,
         mut writer,
         mut child,
     } = pty::spawn(cmd, pty_size(grid, (8, 16)))?;
+    let pid = child.process_id().unwrap_or(0);
+    let ended = Arc::new(AtomicBool::new(false));
+    let run = PtyRun {
+        pty,
+        killer: child.clone_killer(),
+        #[cfg(unix)]
+        pid,
+        processes: Arc::new(os::Session::new(pid)),
+        ended: ended.clone(),
+    };
     let (tx, rx) = mpsc::unbounded();
     let (to_pty, input) = channel::channel::<Vec<u8>>();
     let listener = Listener {
@@ -151,18 +195,20 @@ pub fn start(
             }
         }
     })?;
-    let (pid, killer) = (child.process_id().unwrap_or(0), child.clone_killer());
     let events = listener.events.clone();
+    let processes = run.processes.clone();
     thread("PTY wait", move || {
-        let _ = child.wait();
+        if child.wait().is_ok() {
+            ended.store(true, Ordering::Release);
+            processes.terminate();
+        }
         let _ = events.unbounded_send(Event::Exit);
     })?;
     Ok(Started {
         term,
-        pty,
+        run,
         listener,
-        killer,
-        pid,
+        shell,
         cwd,
         rx,
     })
@@ -194,18 +240,15 @@ fn thread(name: &str, f: impl FnOnce() + Send + 'static) -> io::Result<()> {
 
 impl Session {
     pub fn new(s: Started, cx: &mut Context<Self>) -> Self {
-        let shell = Arc::new(os::Session::new(s.pid));
-        crate::owner::add_tab(cx.entity_id().as_u64(), &shell, cx);
-        let memory = memory(shell.clone(), cx);
+        if s.shell.is_none() {
+            crate::owner::add_tab(cx.entity_id().as_u64(), &s.run.processes, cx);
+        }
+        let memory = memory(s.run.processes.clone(), cx);
         Session {
             term: s.term,
-            pty: s.pty,
+            run: s.run,
             listener: s.listener,
-            killer: s.killer,
-            shell: shell_name(),
-            #[cfg(unix)]
-            pid: s.pid,
-            processes: shell,
+            shell: s.shell.unwrap_or_else(shell_name),
             cwd: s.cwd,
             title: None,
             memory: None,
@@ -220,9 +263,9 @@ impl Session {
 
     pub fn running(&self) -> bool {
         #[cfg(unix)]
-        return self.pty.foreground_job(self.pid);
+        return self.run.pty.foreground_job(self.run.pid);
         #[cfg(windows)]
-        return self.processes.has_children();
+        return self.run.processes.has_children();
     }
 
     pub fn title(&self) -> &str {
@@ -269,7 +312,7 @@ impl Session {
             self.grid = grid;
             let cell = (f32::from(cell.width) as u16, f32::from(cell.height) as u16);
             self.term.lock().resize(grid, cell.0, cell.1);
-            let _ = self.pty.resize(pty_size(grid, cell));
+            let _ = self.run.pty.resize(pty_size(grid, cell));
         }
     }
 
@@ -281,15 +324,6 @@ impl Session {
             Event::Wakeup => {}
         }
         cx.notify();
-    }
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        let processes = self.processes.clone();
-        let _ = thread("PTY close", move || processes.terminate());
-        self.pty.kill_foreground();
-        let _ = self.killer.kill();
     }
 }
 
