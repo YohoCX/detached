@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use detached_core::drafts::{self, Draft};
+use detached_core::drafts::Draft;
 use detached_core::types::Content;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
@@ -31,9 +31,12 @@ pub(super) fn tab(
     cx: &mut App,
     scope: Scope,
     source: FileSource,
-    draft_path: Option<PathBuf>,
+    editable: bool,
 ) -> Entity<Resource<TabContent>> {
-    let key = format!("file.tab\0{source:?}\0{}", draft_path.is_some());
+    let key = format!("file.tab\0{source:?}\0{editable}");
+    let draft_key = editable
+        .then(|| source.draft_path().map(|path| scope.id().draft_key(path)))
+        .flatten();
     let (path, on, fresh_for) = match &source {
         FileSource::Repo { repo, rev, path } => (path, repo_inputs(repo, rev.as_deref(), path), None),
         FileSource::Loose(path) => (
@@ -56,9 +59,9 @@ pub(super) fn tab(
             let source = source.clone();
             let scope = scope.clone();
             let renderer = cx.svg_renderer();
-            let draft = draft_path.as_ref().map(|path| {
-                let (dir, path) = (kernel::core(cx).data_dir.clone(), path.clone());
-                blocking::run(cx, move || drafts::load(&dir, &path))
+            let draft = draft_key.clone().map(|key| {
+                let dir = kernel::core(cx).data_dir.clone();
+                blocking::run(cx, move || key.load(&dir))
             });
             cx.spawn(async move |cx| {
                 let draft = match draft {

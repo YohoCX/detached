@@ -1,6 +1,6 @@
 //! A file in the working tree or at a ref, or what it is when it is not text.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use detached_core::drafts::Draft;
@@ -111,7 +111,7 @@ impl FileView {
     }
 
     fn editable(&self) -> bool {
-        self.scope.id().is_local() && !self.read_only && self.loc.rev.is_none()
+        !self.read_only && self.loc.rev.is_none()
     }
 
     pub(super) fn unsaved(&self, cx: &App) -> bool {
@@ -123,7 +123,7 @@ impl FileView {
             return None;
         }
         let draft = self.code.read(cx).draft(cx)?;
-        Some((Path::new(&self.loc.repo).join(&self.loc.path), draft))
+        Some((self.source().draft_path()?, draft))
     }
 
     pub(super) fn discard(&mut self, cx: &mut Context<Self>) -> Task<()> {
@@ -137,17 +137,7 @@ impl FileView {
         if !self.editable() {
             return Task::ready(true);
         }
-        let scope = self.scope.id().clone();
-        let repo = self.loc.repo.clone();
-        let file = Path::new(&repo).join(&self.loc.path);
-        let saved = self.code.update(cx, |c, cx| c.save(file, cx));
-        cx.spawn(async move |_, cx| {
-            let ok = saved.await;
-            if ok {
-                cx.update(|cx| kernel::invalidate::status_in(cx, &scope, &repo).detach());
-            }
-            ok
-        })
+        self.code.update(cx, |c, cx| c.save(cx))
     }
 
     pub(super) fn position(&self, cx: &App) -> Option<crate::dock::ViewPosition> {
@@ -163,27 +153,31 @@ impl FileView {
 
     /// A fresh show: loads `loc` and reveals its line.
     pub(super) fn show(&mut self, loc: Location, window: &mut Window, cx: &mut Context<Self>) {
+        let same_file = (&self.loc.repo, &self.loc.rev, &self.loc.path)
+            == (&loc.repo, &loc.rev, &loc.path);
         self.loc = loc;
         self.restored = None;
         self.reveal = true;
-        // Until the new text lands, keys would edit the old one.
-        self.code.update(cx, |c, cx| {
-            c.set_editable(false, cx);
-            c.set_file(None);
-        });
+        if !same_file {
+            self.code.update(cx, |c, cx| {
+                c.set_editable(false, cx);
+                c.set_file(None);
+            });
+        }
         self.load(window, cx);
         cx.notify();
     }
 
+    fn source(&self) -> FileSource {
+        FileSource::Repo {
+            repo: self.loc.repo.clone(),
+            rev: self.loc.rev.clone(),
+            path: self.loc.path.clone(),
+        }
+    }
+
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let l = &self.loc;
-        let source = FileSource::Repo {
-            repo: l.repo.clone(),
-            rev: l.rev.clone(),
-            path: l.path.clone(),
-        };
-        let draft = self.editable().then(|| Path::new(&l.repo).join(&l.path));
-        let resource = content::tab(cx, self.scope.clone(), source, draft);
+        let resource = content::tab(cx, self.scope.clone(), self.source(), self.editable());
         let sub = cx.observe_in(&resource, window, |this, r, window, cx| {
             if let Some(value) = content::tab_value(r.read(cx), &this.scope) {
                 this.loaded(value.content, value.draft, window, cx);
@@ -200,12 +194,14 @@ impl FileView {
         cx: &mut Context<Self>,
     ) {
         let editable = self.editable();
-        let (text, conflicted) = match content {
-            Ok(Loaded::File(Content::Text { text })) => (Some(text), false),
-            Ok(Loaded::File(Content::Conflicted { text })) => (Some(text), true),
-            _ if self.code.read(cx).unsaved() => return,
+        let unsaved = self.code.read(cx).unsaved();
+        let (observed, conflicted) = match content {
+            Ok(Loaded::File(Content::Text { text })) => (Some(Some(text)), false),
+            Ok(Loaded::File(Content::Conflicted { text })) => (Some(Some(text)), true),
+            Ok(Loaded::File(Content::Missing)) if unsaved || draft.is_some() => (Some(None), false),
+            _ if unsaved => return,
+            _ if draft.is_some() => (None, false),
             Ok(Loaded::Image(image)) => return self.show_body(Body::Image(image), cx),
-            Ok(Loaded::File(Content::Missing)) if editable && draft.is_some() => (None, false),
             Ok(Loaded::File(c)) => return self.placeholder(describe(&c), cx),
             Err(e) => return self.placeholder(e, cx),
         };
@@ -213,13 +209,14 @@ impl FileView {
         let (path, line) = (&self.loc.path, self.loc.line.unwrap_or(1));
         let shown = reveal && crate::dock::is_doc_view_shown(self.viewer, cx);
         let restored = self.restored.take();
-        let file = editable.then(|| Path::new(&self.loc.repo).join(&self.loc.path));
+        let file = editable.then(|| (self.scope.clone(), self.source()));
+        let observed = observed.as_ref().map(|text| text.as_deref());
         self.code.update(cx, |c, cx| {
             c.set_editable(editable, cx);
             c.set_file(file);
-            if let Some(draft) = draft.filter(|_| editable && !c.unsaved()) {
-                c.set_draft(path, text.as_deref(), draft, window, cx);
-            } else if let Some(text) = &text {
+            if let Some(draft) = draft.filter(|_| editable && reveal && !c.unsaved()) {
+                c.set_draft(path, observed, draft, window, cx);
+            } else if let Some(text) = observed {
                 c.set(path, text, !reveal, window, cx);
             }
             if let Some(at) = restored {
@@ -232,7 +229,8 @@ impl FileView {
         if !self.is_markdown() || reveal {
             self.preview = None;
         }
-        if let (Some(p), Some(text)) = (&self.preview, text) {
+        if let Some(p) = &self.preview {
+            let text = self.code.read(cx).text(cx);
             p.update(cx, |m, cx| m.set_text(text.into(), cx));
         } else if reveal
             && restored.is_none()

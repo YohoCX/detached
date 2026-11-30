@@ -2,8 +2,8 @@
 
 ## Purpose
 
-Open and display loose files, repository trees, file contents, diffs and Markdown in the local or
-host workspace.
+Open, display and edit files in local and host workspaces. The file tree, diffs and Markdown
+preview use the same captured workspace as the open tab.
 
 ## Public API
 
@@ -25,11 +25,20 @@ host workspace.
 4. Both file tab types decode images on the client and use the Source/Preview preference for
    Markdown. The preview reads the editor buffer. Relative inline images are watched and read in the
    captured scope. Web links open in the client's browser.
+5. Save sends the editor text through the tab's scoped write call. The host verifies the base
+   version of a remote edit before writing and preserves line endings. When the file changed,
+   Reload takes the host text and Keep mine adopts the newer base for the user's next Save.
+6. A disconnected tab keeps its editor buffer. After a lost acknowledgment, a fresh read can
+   confirm the saved text. An unprompted window close or quit keeps dirty buffers in the
+   client's draft store. Opening the tab can recover its draft even with the host offline.
+7. The Files settings page and the tree's Hide action edit the selected machine's rules. The
+   file tree reads hidden and nesting rules from that machine's settings snapshot.
 
 ## Gotchas
 
 - Main and linked checkout names, relative paths and revisions resolve on the serving machine.
-  Host tabs use read-only editors. Local working-tree files recover local drafts.
+  Historical and archived tabs are read-only. Drafts are keyed by machine, workspace and file
+  path. Existing local drafts move into the opening workspace when first loaded.
 - Repository text reads show a symlink's target name. Image reads can follow a symlink within the
   selected checkout. Loose Markdown embeds use the document's directory as their root.
 - The image reader applies the five MiB file viewer limit. Corrupt images show a decode error.
@@ -39,8 +48,12 @@ host workspace.
 ## Tests
 
 - `crates/app/tests/files.rs` covers host tree and image tabs, watched loose and repo reloads,
-  Markdown navigation, diffs and OS-local open from a host workspace.
+  Markdown navigation, diffs and OS-local open from a host workspace. It also covers save
+  conflicts, retry, and reopening a host draft while offline.
 - `crates/app/tests/open_files.rs` covers local loose Markdown editing, saving and reload, plus
   loose, working-tree and historical image tabs.
-- `crates/kernel/src/calls/files.rs` exercises the file calls over loopback. Core tests in
-  `crates/core/src/git/diff.rs` cover file types, image limits, symlinks and checkout boundaries.
+- `crates/app/tests/settings.rs` checks hidden and nesting rules against separate host and
+  client settings stores.
+- `crates/kernel/src/calls/files.rs` exercises file calls and a lost save acknowledgment over
+  loopback. Core tests in `crates/core/src/git/diff.rs` and `crates/core/src/drafts.rs` cover
+  file validation, conditional writes and draft isolation.

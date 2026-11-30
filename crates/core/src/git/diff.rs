@@ -3,9 +3,11 @@
 use std::fs;
 use std::io::Read;
 use std::path::Path;
+use std::sync::Mutex;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use sha2::{Digest, Sha256};
 
 use crate::env::Env;
 use crate::error::{Error, Result};
@@ -405,21 +407,13 @@ pub fn loose(path: &Path) -> Result<Content> {
     })
 }
 
-/// Writes `text` over the file, keeping its CRLF line endings and final newline; returns what it wrote.
-/// A symlink or a file that is not UTF-8 is refused, as the editor never showed it whole.
-pub fn write_text(path: &Path, text: &str) -> Result<String> {
-    let refuse = |why: &str| Err(Error::Other(format!("not saved: {why}")));
-    if fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()) {
-        return refuse("the file is a symlink");
-    }
-    let old = match fs::read(path) {
-        Ok(bytes) => match String::from_utf8(bytes) {
-            Ok(old) => old,
-            Err(_) => return refuse("the file on disk is not UTF-8"),
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e.into()),
-    };
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub enum TextWrite {
+    Saved(String),
+    Conflict(Option<String>),
+}
+
+pub fn format_text(old: &str, text: &str) -> String {
     let mut out = text.replace("\r\n", "\n");
     if old.ends_with('\n') && !out.ends_with('\n') {
         out.push('\n');
@@ -427,8 +421,48 @@ pub fn write_text(path: &Path, text: &str) -> Result<String> {
     if old.contains("\r\n") {
         out = out.replace('\n', "\r\n");
     }
+    out
+}
+
+/// Writes text with the file's line endings and final newline.
+pub fn write_text(path: &Path, text: &str) -> Result<String> {
+    match save_text(path, text, None)? {
+        TextWrite::Saved(text) => Ok(text),
+        TextWrite::Conflict(_) => unreachable!("an unconditional save has no conflict"),
+    }
+}
+
+pub fn text_version(text: &str) -> [u8; 32] {
+    Sha256::digest(text.as_bytes()).into()
+}
+
+pub fn save_text(path: &Path, text: &str, base: Option<Option<[u8; 32]>>) -> Result<TextWrite> {
+    static SAVES: Mutex<()> = Mutex::new(());
+    let _guard = SAVES.lock().unwrap_or_else(|e| e.into_inner());
+    let refuse = |why: &str| Err(Error::Other(format!("not saved: {why}")));
+    let old = match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() => return refuse("the path is not a regular file"),
+        Ok(meta) if base.is_some() && meta.len() > MAX_SIZE => {
+            return refuse("the file on disk is too large");
+        }
+        Ok(_) => match String::from_utf8(fs::read(path)?) {
+            Ok(old) if !old.as_bytes()[..old.len().min(8192)].contains(&0) => Some(old),
+            _ => return refuse("the file on disk is not text"),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let out = format_text(old.as_deref().unwrap_or_default(), text);
+    if let Some(base) = base {
+        if old.as_deref() == Some(&out) {
+            return Ok(TextWrite::Saved(out));
+        }
+        if old.as_deref().map(text_version) != base {
+            return Ok(TextWrite::Conflict(old));
+        }
+    }
     fs::write(path, &out)?;
-    Ok(out)
+    Ok(TextWrite::Saved(out))
 }
 
 fn worktree(env: &Env, repo: &Path, path: &str) -> Result<Content> {
@@ -871,6 +905,35 @@ mod tests {
         assert_eq!(read(".git/config"), Content::Missing);
         assert_eq!(read("socket"), Content::Missing);
         assert!(loose(&socket).is_err());
+    }
+
+    #[test]
+    fn a_checked_save_keeps_a_changed_or_deleted_file_and_accepts_an_already_written_edit() {
+        let sb = Sandbox::new();
+        let file = sb.path("notes.txt");
+        fs::write(&file, "newer\r\n").unwrap();
+        let base = Some(Some(text_version("old\r\n")));
+
+        assert!(matches!(
+            save_text(&file, "edit", base).unwrap(),
+            TextWrite::Conflict(Some(text)) if text == "newer\r\n"
+        ));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "newer\r\n");
+        fs::remove_file(&file).unwrap();
+        assert!(matches!(
+            save_text(&file, "edit", base).unwrap(),
+            TextWrite::Conflict(None)
+        ));
+        assert!(!file.exists());
+
+        assert!(matches!(
+            save_text(&file, "edit", Some(None)).unwrap(),
+            TextWrite::Saved(text) if text == "edit"
+        ));
+        assert!(matches!(
+            save_text(&file, "edit", base).unwrap(),
+            TextWrite::Saved(text) if text == "edit"
+        ));
     }
 
     #[test]

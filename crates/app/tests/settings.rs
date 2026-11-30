@@ -310,3 +310,61 @@ fn removing_a_council_identity_asks_first(cx: &mut TestAppContext) {
         })
     });
 }
+
+#[gpui_kit::test]
+fn the_files_page_edits_the_selected_hosts_rules(cx: &mut TestAppContext) {
+    use detached_core::api;
+    use detached_core::git::files::TreeSettings;
+    use detached_core::settings::Settings;
+    use kernel::remote::{LinkState, Remote};
+    use std::sync::Arc;
+
+    let host = cx.new_app();
+    let sb = Sandbox::new();
+    let dir = sb.state.config_dir.clone();
+    let repo = repo(&sb, "host");
+    let (workspace, _) = api::add_folder_in(&sb.state, None, repo.display().to_string()).unwrap();
+    let Sandbox { dir: _host_dir, state } = sb;
+    host.update(|cx| kernel::init(Arc::new(state), cx));
+
+    let cx = &mut open_app(cx);
+    let remote = host.read(|server| {
+        cx.update(|_, cx| Remote::loopback("home".into(), workspace, server, cx))
+    });
+    wait_until(cx, |cx| cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online));
+    let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
+    cx.workspace(|w, cx| w.switch_scope(&scope, cx));
+    cx.update(|_, cx| settings::open(cx, "files"));
+
+    cx.click("files.hidden.input");
+    cx.input("*.host");
+    cx.click("files.hidden.add");
+    wait_until(cx, |cx| cx.find("files.hidden.remove.0").is_some());
+    settle(cx);
+    cx.click("files.nesting.pattern");
+    cx.input(".js");
+    cx.click("files.nesting.children");
+    cx.input(".js.map");
+    cx.click("files.nesting.save");
+    wait_until(cx, |cx| cx.find(("files.nesting.remove", 0usize)).is_some());
+
+    let saved = Settings::load(&dir);
+    assert_eq!(
+        saved.block::<TreeSettings>("files").unwrap().hidden,
+        ["*.host"]
+    );
+    assert_eq!(saved.file_nesting[".js"], [".js.map"]);
+    let local = Settings::load(&cx.sb.state.config_dir);
+    assert!(local.block::<TreeSettings>("files").is_none());
+    assert!(local.file_nesting.is_empty());
+
+    cx.click("files.hidden.remove.0");
+    wait_until(cx, |cx| cx.find("files.hidden.remove.0").is_none());
+    assert!(
+        Settings::load(&dir)
+            .block::<TreeSettings>("files")
+            .unwrap()
+            .hidden
+            .is_empty()
+    );
+}

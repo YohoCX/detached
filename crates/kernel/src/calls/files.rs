@@ -1,14 +1,15 @@
 use std::path::{Path, PathBuf};
 
 use detached_core::error::{Error, Result};
-use detached_core::git::{files, patch::FilePatch};
+use detached_core::git::{self, diff, files, patch::FilePatch};
 use detached_core::state::AppState;
 use detached_core::types::{CompareBase, Content, FileChange, FileEntry, Side};
 use detached_core::{api, os};
 use gpui::{App, Task};
 use serde::{Deserialize, Serialize};
 
-use super::{Call, Reply, Scope, invalid};
+use super::{Call, Reply, Scope, ScopeId, WriteOutcome, invalid};
+use crate::{blocking, invalidate};
 use crate::doc::{DiffDoc, Doc, Location};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -19,6 +20,26 @@ pub enum FileSource {
         path: String,
     },
     Loose(String),
+}
+
+impl FileSource {
+    pub fn draft_path(&self) -> Option<PathBuf> {
+        match self {
+            Self::Repo { repo, rev: None, path } => Some(Path::new(repo).join(path)),
+            Self::Loose(path) => Some(PathBuf::from(path)),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub enum FileSettingsEdit {
+    Hidden { pattern: String, add: bool },
+    HideName(String),
+    Nesting {
+        pattern: String,
+        children: Option<Vec<String>>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -40,6 +61,35 @@ pub struct OpenedFile {
 }
 
 impl Scope {
+    pub fn save_file(
+        &self,
+        cx: &App,
+        source: FileSource,
+        text: String,
+        base: Option<[u8; 32]>,
+    ) -> Task<WriteOutcome<diff::TextWrite>> {
+        self.write_call(
+            cx,
+            None,
+            Call::SaveFile { source, text, base },
+            |reply| match reply {
+                Reply::FileSaved(saved) => Ok(saved),
+                _ => Err(invalid()),
+            },
+        )
+    }
+
+    pub fn edit_file_settings(
+        &self,
+        cx: &App,
+        edit: FileSettingsEdit,
+    ) -> Task<WriteOutcome<()>> {
+        self.write_call(cx, None, Call::EditFileSettings(edit), |reply| match reply {
+            Reply::Written => Ok(()),
+            _ => Err(invalid()),
+        })
+    }
+
     pub fn file_tree(
         &self,
         cx: &App,
@@ -128,6 +178,71 @@ fn absolute(path: &Path) -> Result<&Path> {
     }
 }
 
+pub(super) fn save(
+    source: FileSource,
+    text: String,
+    base: Option<Option<[u8; 32]>>,
+    scope: &ScopeId,
+    cx: &mut App,
+) -> Task<Result<Reply>> {
+    let core = crate::core(cx).clone();
+    let scope = scope.clone();
+    let write = blocking::run(cx, move || {
+        let (file, repo, result) = match source {
+            FileSource::Repo { repo, rev: None, path } => {
+                let root = absolute(Path::new(&repo))?;
+                let file = root.join(&path);
+                let result = git::locked(&core, &os::canonical(root)?, || {
+                    if !files::working_file(root, &path) {
+                        return Err(Error::Other("Invalid working-tree file path".into()));
+                    }
+                    diff::save_text(&file, &text, base)
+                })?;
+                (file, Some(repo), result)
+            }
+            FileSource::Loose(path) => {
+                let file = absolute(Path::new(&path))?;
+                let result = diff::save_text(file, &text, base)?;
+                let repo = api::repo_root(&core, file)
+                    .and_then(|p| p.into_os_string().into_string().ok());
+                (file.to_path_buf(), repo, result)
+            }
+            _ => return Err(Error::Other("Historical files are read-only".into())),
+        };
+        Ok((file, repo, result))
+    });
+    cx.spawn(async move |cx| {
+        let (file, repo, result) = write.await?;
+        if matches!(result, diff::TextWrite::Saved(_)) {
+            cx.update(|cx| invalidate::saved_file(cx, &scope, &file, repo.as_deref()));
+        }
+        Ok(Reply::FileSaved(result))
+    })
+}
+
+pub(super) fn edit_settings(edit: FileSettingsEdit, cx: &App) -> Task<Result<Reply>> {
+    let core = crate::core(cx).clone();
+    blocking::run(cx, move || {
+        match edit {
+            FileSettingsEdit::Hidden { pattern, add } => files::change_hidden(&core, pattern, add)?,
+            FileSettingsEdit::HideName(name) => files::hide(&core, &name)?,
+            FileSettingsEdit::Nesting { pattern, children } => {
+                if pattern.is_empty()
+                    || std::iter::once(&pattern)
+                        .chain(children.iter().flatten())
+                        .any(|s| s.contains(['/', '\\']))
+                {
+                    return Err(Error::Other(
+                        "Enter file suffixes with no folder separators.".into(),
+                    ));
+                }
+                core.set_file_nesting(pattern, children)?;
+            }
+        };
+        Ok(Reply::Written)
+    })
+}
+
 pub(super) fn tree(
     core: &AppState,
     repo: &str,
@@ -168,7 +283,10 @@ pub(super) fn read(core: &AppState, source: FileSource, image: bool) -> Result<R
             };
             let data = match bytes {
                 Some(bytes) => FileData::Image(bytes),
-                None => FileData::Content(api::read_loose(file)?),
+                None => FileData::Content(match api::read_loose(file) {
+                    Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Content::Missing,
+                    result => result?,
+                }),
             };
             (data, api::repo_root(core, file))
         }
@@ -270,6 +388,109 @@ mod tests {
         assert!(resolve(&outer, &places).is_none());
         assert!(resolve(&inner.join("missing"), &places).is_none());
         assert!(resolve(Path::new("a.txt"), &places).is_none());
+    }
+
+    #[gpui::test]
+    fn a_host_save_with_a_lost_reply_can_be_reconciled_and_retried(cx: &mut TestAppContext) {
+        use futures::{StreamExt, channel::mpsc};
+        use std::time::Duration;
+
+        use crate::calls::{Pipe, Request, Response, serve};
+        use crate::remote::{LinkState, Remote};
+        use crate::workspace::Workspace;
+
+        let mut host = cx.new_app();
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("host");
+        sb.commit(&repo, "notes.txt", "base\n", "notes");
+        let file = repo.join("notes.txt");
+        let repo = repo.display().to_string();
+        let (workspace, _) = api::add_folder_in(&sb.state, None, repo.clone()).unwrap();
+        let Sandbox { dir: _host, state } = sb;
+        host.update(|cx| crate::init(Arc::new(state), cx));
+        crate::wait_until(&mut host, |cx| Workspace::get(cx).id() == Some(workspace.as_str()));
+        let _client = crate::boot(cx);
+        let (tx, mut incoming) = mpsc::unbounded();
+        let remote = cx.update(|cx| {
+            Remote::connect(
+                "home".into(),
+                workspace,
+                move || {
+                    let (client, host) = Pipe::pair();
+                    tx.unbounded_send(host).unwrap();
+                    std::future::ready(Ok(client))
+                },
+                cx,
+            )
+        });
+        let executor = cx.foreground_executor().clone();
+        let pipe = executor.block_test(incoming.next()).unwrap();
+        let feed = host.update(|cx| serve(cx, pipe));
+        crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+        let scope = cx.read(|cx| remote.read(cx).scope().clone());
+        let source = FileSource::Repo {
+            repo,
+            rev: None,
+            path: "notes.txt".into(),
+        };
+        let attempt = |cx: &TestAppContext, text: &str, base: &str| {
+            cx.read(|cx| {
+                scope.save_file(cx, source.clone(), text.into(), Some(diff::text_version(base)))
+            })
+        };
+        let saved = attempt(cx, "edited", "base\n");
+        let mut caller = executor.block_test(incoming.next()).unwrap();
+        let (mut proxy, server) = Pipe::pair();
+        let _write = host.update(|cx| serve(cx, server));
+        executor.block_test(async {
+            let request: Request = caller.recv().await.unwrap();
+            proxy.send(&request).await.unwrap();
+            let accepted: Response = proxy.recv().await.unwrap();
+            assert!(matches!(accepted.reply, Reply::Accepted));
+            caller.send(&accepted).await.unwrap();
+            let written: Response = proxy.recv().await.unwrap();
+            assert!(matches!(
+                written.reply,
+                Reply::FileSaved(diff::TextWrite::Saved(_))
+            ));
+        });
+        drop(caller);
+        drop(feed);
+        assert!(matches!(executor.block_test(saved), WriteOutcome::Unknown));
+        crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Reconnecting);
+        let refused = attempt(cx, "offline", "edited\n");
+        assert!(matches!(executor.block_test(refused), WriteOutcome::Refused(_)));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "edited\n");
+
+        cx.executor().advance_clock(Duration::from_secs(1));
+        let pipe = executor.block_test(incoming.next()).unwrap();
+        let _feed = host.update(|cx| serve(cx, pipe));
+        crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+        let read = cx.read(|cx| scope.read_file(cx, source.clone(), false));
+        let pipe = executor.block_test(incoming.next()).unwrap();
+        let _read = host.update(|cx| serve(cx, pipe));
+        assert!(matches!(
+            executor.block_test(read).unwrap().data,
+            FileData::Content(Content::Text { text }) if text == "edited\n"
+        ));
+
+        fs::write(&file, "host changed\n").unwrap();
+        let mut retry = |cx: &TestAppContext, base| {
+            let saved = attempt(cx, "edited again", base);
+            let pipe = executor.block_test(incoming.next()).unwrap();
+            let _write = host.update(|cx| serve(cx, pipe));
+            executor.block_test(saved)
+        };
+        assert!(matches!(
+            retry(cx, "edited\n"),
+            WriteOutcome::Confirmed(diff::TextWrite::Conflict(Some(text))) if text == "host changed\n"
+        ));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "host changed\n");
+        assert!(matches!(
+            retry(cx, "host changed\n"),
+            WriteOutcome::Confirmed(diff::TextWrite::Saved(text)) if text == "edited again\n"
+        ));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "edited again\n");
     }
 
     #[gpui::test]

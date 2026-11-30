@@ -171,8 +171,21 @@ pub fn hide(state: &crate::state::AppState, name: &str) -> Result<()> {
         }
         pattern.push(c);
     }
+    change_hidden(state, pattern, true)
+}
+
+pub fn change_hidden(
+    state: &crate::state::AppState,
+    pattern: String,
+    add: bool,
+) -> Result<()> {
+    if add {
+        rule(&pattern)?;
+    }
     state.change_block("files", |settings: &mut TreeSettings| {
-        if !settings.hidden.contains(&pattern) {
+        if !add {
+            settings.hidden.retain(|p| p != &pattern);
+        } else if !pattern.is_empty() && !settings.hidden.contains(&pattern) {
             settings.hidden.push(pattern);
         }
     })?;

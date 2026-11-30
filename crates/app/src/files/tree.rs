@@ -358,8 +358,10 @@ impl Tree {
             return vec![];
         };
         let nest = ui_state::get("tree.nesting", cx).unwrap_or(true);
-        let nesting = &Settings::get(cx).file_nesting;
-        let rules = if nest { rules(nesting) } else { vec![] };
+        let settings = Settings::in_scope(cx, &self.scope);
+        let rules = settings
+            .filter(|_| nest)
+            .map_or_else(Vec::new, |s| rules(&s.file_nesting));
         let expanded: HashSet<String> = tree_state("tree.expanded", repo, cx).unwrap_or_default();
         let loaded = listing
             .children
@@ -375,8 +377,8 @@ impl Tree {
                 Some((path.as_str(), dir))
             })
             .collect();
-        let hidden = Settings::get(cx)
-            .block::<TreeSettings>("files")
+        let hidden = settings
+            .and_then(|s| s.block::<TreeSettings>("files"))
             .unwrap_or_default()
             .matcher();
         flatten(root, &expanded, &rules, &loaded, &hidden)
@@ -1076,14 +1078,16 @@ impl Tree {
             )
             .on_aux_click({
                 let name = name.clone();
+                let scope = Workspace::get(cx).scope().clone();
                 move |e, window, cx| {
-                    if name.starts_with('.') && Workspace::get(cx).scope().id().is_local() {
+                    if name.starts_with('.') {
                         let hidden = name.clone();
+                        let scope = scope.clone();
                         ui::Menu::default()
                             .item(
                                 format!("Hide '{name}' in every repository"),
                                 move |_, cx| {
-                                    super::settings::hide(hidden.clone(), cx);
+                                    super::settings::hide(&scope, hidden.clone(), cx);
                                 },
                             )
                             .show(e.position(), window, cx);

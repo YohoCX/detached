@@ -25,8 +25,9 @@ mod files;
 mod git;
 mod history;
 mod repos;
+pub use detached_core::git::diff::TextWrite;
 pub use detached_core::types::Folders;
-pub use files::{FileData, FileRead, FileSource, OpenedFile};
+pub use files::{FileData, FileRead, FileSettingsEdit, FileSource, OpenedFile};
 pub use git::{SyncOp, WorktreeEdit, WorktreeRecipe};
 pub use history::{CommitComparison, CommitView, EMPTY_TREE, FindMatch};
 pub use repos::{BranchEdit, BranchResult, WorkspaceEdit};
@@ -89,6 +90,12 @@ pub enum Call {
     Folders { path: Option<String> },
     Branches { repo: String },
     WorktreeRecipe { repo: String },
+    SaveFile {
+        source: FileSource,
+        text: String,
+        base: Option<[u8; 32]>,
+    },
+    EditFileSettings(FileSettingsEdit),
     EditWorkspace(WorkspaceEdit),
     EditBranch { repo: String, edit: BranchEdit },
     Sync { repo: String, op: SyncOp },
@@ -127,7 +134,9 @@ impl Call {
             | Self::Folders { .. }
             | Self::Branches { .. }
             | Self::WorktreeRecipe { .. } => false,
-            Self::EditWorkspace(_)
+            Self::SaveFile { .. }
+            | Self::EditFileSettings(_)
+            | Self::EditWorkspace(_)
             | Self::EditBranch { .. }
             | Self::Sync { .. }
             | Self::EditWorktree { .. }
@@ -175,6 +184,10 @@ impl ScopeId {
 
     pub fn is_local(&self) -> bool {
         self.machine.is_local()
+    }
+
+    pub fn draft_key(&self, path: PathBuf) -> detached_core::drafts::Key {
+        detached_core::drafts::Key::new(self.ui_key("file.draft", &[]), path, self.is_local())
     }
 
     pub fn ui_key(&self, prefix: &str, tail: &[&str]) -> String {
@@ -420,7 +433,7 @@ impl Scope {
         if self.id.is_local() && boot.is_none() {
             let scope = self.id.clone();
             return cx.spawn(async move |cx| {
-                let done = cx.update(|cx| dispatch_write(call, &scope, cx));
+                let done = cx.update(|cx| dispatch_write(call, &scope, false, cx));
                 match done.await.and_then(result) {
                     Ok(value) => WriteOutcome::Confirmed(value),
                     Err(error) => WriteOutcome::Refused(error),
@@ -570,6 +583,7 @@ enum Reply {
     Folders(Folders),
     Branches(detached_core::types::Branches),
     WorktreeRecipe(Option<WorktreeRecipe>),
+    FileSaved(TextWrite),
     WorkspaceEdited(Option<String>),
     BranchEdited(BranchResult),
     Synced(Option<PullResult>),
@@ -677,7 +691,7 @@ pub fn serve(cx: &App, mut pipe: Pipe) -> Task<Result<()>> {
             if cancelled {
                 return Err(invalid());
             }
-            let work = cx.update(|cx| dispatch_write(call, &scope, cx));
+            let work = cx.update(|cx| dispatch_write(call, &scope, true, cx));
             let (ack, wait) = oneshot::channel();
             // The reply pipe can close before accepted work finishes.
             cx.spawn(async move |_| {
@@ -737,8 +751,12 @@ pub fn serve(cx: &App, mut pipe: Pipe) -> Task<Result<()>> {
     })
 }
 
-fn dispatch_write(call: Call, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>> {
+fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Task<Result<Reply>> {
     match call {
+        Call::SaveFile { source, text, base } => {
+            files::save(source, text, remote.then_some(base), scope, cx)
+        }
+        Call::EditFileSettings(edit) => files::edit_settings(edit, cx),
         Call::EditWorkspace(edit) => repos::edit_workspace(edit, scope, cx),
         Call::EditBranch { repo, edit } => repos::edit_branch(repo, edit, scope, cx),
         Call::Sync { repo, op } => git::sync(repo, op, scope, cx),

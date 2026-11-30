@@ -9,7 +9,10 @@ use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render,
     SharedString, Styled, Subscription, Window, div, px,
 };
-use kernel::{blocking, settings::Settings};
+use kernel::activity::Activity;
+use kernel::calls::{FileSettingsEdit, Scope, ScopeId, WriteOutcome};
+use kernel::settings::Settings;
+use kernel::workspace::Workspace;
 
 pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| Page {
@@ -18,72 +21,67 @@ pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
         children: cx.new(|cx| {
             InputState::new(window, cx).placeholder("Child suffixes, e.g. .js.map, .min.js")
         }),
-        settings: Settings::get(cx).block("files").unwrap_or_default(),
+        scope: Workspace::get(cx).scope().id().clone(),
         busy: false,
         error: None,
-        _settings: cx.observe(&Settings::global(cx), |this: &mut Page, _, cx| {
-            if !this.busy {
-                this.settings = Settings::get(cx).block("files").unwrap_or_default();
-                cx.notify();
+        _settings: cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
+        _workspace: Workspace::observe(cx, |this: &mut Page, cx| {
+            let scope = Workspace::get(cx).scope().id();
+            if &this.scope != scope {
+                this.scope = scope.clone();
+                this.error = None;
             }
+            cx.notify();
         }),
     })
     .into()
 }
 
-pub fn hide(name: String, cx: &mut App) {
-    let core = kernel::core(cx).clone();
-    let done = blocking::run(cx, move || files::hide(&core, &name));
+pub fn hide(scope: &Scope, name: String, cx: &mut App) {
+    let done = scope.edit_file_settings(cx, FileSettingsEdit::HideName(name));
     cx.spawn(async move |cx| {
-        if let Err(e) = done.await {
-            cx.update(|cx| {
-                kernel::activity::Activity::global(cx)
-                    .update(cx, |a, cx| a.say(e.to_string(), true, cx));
-            });
+        if let Some(e) = edit_error(done.await) {
+            cx.update(|cx| Activity::global(cx).update(cx, |a, cx| a.say(e, true, cx)));
         }
     })
     .detach();
+}
+
+fn edit_error(outcome: WriteOutcome<()>) -> Option<String> {
+    match outcome {
+        WriteOutcome::Confirmed(()) => None,
+        WriteOutcome::Refused(e) => Some(e.to_string()),
+        WriteOutcome::Unknown => Some("The host did not confirm the settings change.".into()),
+    }
 }
 
 struct Page {
     input: Entity<InputState>,
     pattern: Entity<InputState>,
     children: Entity<InputState>,
-    settings: TreeSettings,
+    scope: ScopeId,
     busy: bool,
-    /// The card whose action failed, and why.
     error: Option<(&'static str, String)>,
     _settings: Subscription,
+    _workspace: Subscription,
 }
 
 impl Page {
-    fn save(&mut self, settings: TreeSettings, cx: &mut Context<Self>) {
-        self.write(HIDDEN, cx, move |core| core.set_block("files", settings));
-    }
-
-    fn write(
-        &mut self,
-        at: &'static str,
-        cx: &mut Context<Self>,
-        f: impl FnOnce(
-            &detached_core::state::AppState,
-        ) -> detached_core::error::Result<detached_core::settings::Settings>
-        + Send
-        + 'static,
-    ) {
-        let core = kernel::core(cx).clone();
+    fn write(&mut self, at: &'static str, edit: FileSettingsEdit, cx: &mut Context<Self>) {
+        let scope = Workspace::get(cx).scope();
+        if self.busy || scope.id() != &self.scope {
+            return;
+        }
+        let done = scope.edit_file_settings(cx, edit);
+        let scope = self.scope.clone();
         self.busy = true;
-        let done = blocking::run(cx, move || f(&core));
+        self.error = None;
         cx.spawn(async move |this, cx| {
-            let result = done.await;
+            let error = edit_error(done.await);
             this.update(cx, |this, cx| {
                 this.busy = false;
-                match result {
-                    Ok(s) => {
-                        this.settings = s.block("files").unwrap_or_default();
-                        this.error = None;
-                    }
-                    Err(e) => this.error = Some((at, e.to_string())),
+                if this.scope == scope {
+                    this.error = error.map(|e| (at, e));
                 }
                 cx.notify();
             })
@@ -96,7 +94,9 @@ impl Page {
 
 impl Page {
     fn nesting(&self, cx: &Context<Self>) -> impl IntoElement {
-        let rules = &Settings::get(cx).file_nesting;
+        let rules = Settings::in_scope(cx, &self.scope)
+            .into_iter()
+            .flat_map(|settings| &settings.file_nesting);
         let add = item(
             div()
                 .flex()
@@ -139,12 +139,17 @@ impl Page {
                     cx.notify();
                     return;
                 }
-                this.write(NESTING, cx, move |core| {
-                    core.set_file_nesting(pattern, Some(children))
-                });
+                this.write(
+                    NESTING,
+                    FileSettingsEdit::Nesting {
+                        pattern,
+                        children: Some(children),
+                    },
+                    cx,
+                );
             },
         ));
-        let rows = rules.iter().enumerate().map(|(i, (pattern, children))| {
+        let rows = rules.enumerate().map(|(i, (pattern, children))| {
             let (edit, remove, children) = (pattern.clone(), pattern.clone(), children.join(", "));
             let detail = if children.is_empty() {
                 "No nested files".into()
@@ -171,9 +176,14 @@ impl Page {
                     cx,
                     move |this, _, cx| {
                         let pattern = remove.clone();
-                        this.write(NESTING, cx, move |core| {
-                            core.set_file_nesting(pattern, None)
-                        });
+                        this.write(
+                            NESTING,
+                            FileSettingsEdit::Nesting {
+                                pattern,
+                                children: None,
+                            },
+                            cx,
+                        );
                     },
                 ))
         });
@@ -210,17 +220,20 @@ impl Render for Page {
             |this, _, cx| {
                 let name = this.input.read(cx).value().trim().to_string();
                 this.error = files::rule(&name).err().map(|e| (HIDDEN, e.to_string()));
-                if this.error.is_none() && !name.is_empty() && !this.settings.hidden.contains(&name)
-                {
-                    let mut settings = this.settings.clone();
-                    settings.hidden.push(name);
-                    this.save(settings, cx);
+                if this.error.is_none() && !name.is_empty() {
+                    this.write(
+                        HIDDEN,
+                        FileSettingsEdit::Hidden { pattern: name, add: true },
+                        cx,
+                    );
                 }
                 cx.notify();
             },
         ));
-        let hidden = self.settings.hidden.iter().enumerate().map(|(i, name)| {
-            let name = name.clone();
+        let settings = Settings::in_scope(cx, &self.scope)
+            .and_then(|s| s.block::<TreeSettings>("files"))
+            .unwrap_or_default();
+        let hidden = settings.hidden.into_iter().enumerate().map(|(i, name)| {
             let shown = div()
                 .font_family(theme::mono(cx))
                 .text_size(text::SMALL)
@@ -231,9 +244,14 @@ impl Render for Page {
                 !self.busy,
                 cx,
                 move |this, _, cx| {
-                    let mut settings = this.settings.clone();
-                    settings.hidden.retain(|n| n != &name);
-                    this.save(settings, cx);
+                    this.write(
+                        HIDDEN,
+                        FileSettingsEdit::Hidden {
+                            pattern: name.clone(),
+                            add: false,
+                        },
+                        cx,
+                    );
                 },
             ))
         });

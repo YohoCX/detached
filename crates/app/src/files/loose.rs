@@ -51,12 +51,12 @@ pub(super) struct Loose {
 impl Loose {
     fn new(path: String, read_only: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let scope = Workspace::get(cx).scope().clone();
-        let editable = scope.id().is_local() && !read_only;
+        let editable = !read_only;
         let resource = content::tab(
             cx,
             scope.clone(),
             FileSource::Loose(path.clone()),
-            editable.then(|| PathBuf::from(&path)),
+            editable,
         );
         let sub = cx.observe_in(&resource, window, |this, r, window, cx| {
             if let Some(value) = content::tab_value(r.read(cx), &this.scope) {
@@ -110,10 +110,12 @@ impl Loose {
         self.repo = repo;
         let first = matches!(self.body, Body::Loading | Body::Placeholder(_));
         let focus = first && crate::dock::is_doc_view_shown(cx.entity_id(), cx);
-        let text = match content {
-            Ok(Loaded::File(Content::Text { text })) => Some(text),
-            _ if self.code.read(cx).unsaved() => return,
-            Ok(Loaded::File(Content::Missing)) | Err(_) if draft.is_some() => None,
+        let unsaved = self.code.read(cx).unsaved();
+        let observed = match content {
+            Ok(Loaded::File(Content::Text { text })) => Some(Some(text)),
+            Ok(Loaded::File(Content::Missing)) if unsaved || draft.is_some() => Some(None),
+            _ if unsaved => return,
+            _ if draft.is_some() => None,
             Ok(Loaded::Image(image)) => return self.show_body(Body::Image(image), cx),
             Ok(Loaded::File(c)) => {
                 return self.show_body(Body::Placeholder(describe(&c).into()), cx);
@@ -121,13 +123,16 @@ impl Loose {
             Err(e) => return self.show_body(Body::Placeholder(e.into()), cx),
         };
         let previous = self.preview.as_ref().map(|_| self.code.read(cx).text(cx));
-        let file = PathBuf::from(&self.path);
+        let observed = observed.as_ref().map(|text| text.as_deref());
         self.code.update(cx, |c, cx| {
             c.set_editable(self.editable, cx);
-            c.set_file(self.editable.then_some(file));
-            if let Some(draft) = draft.filter(|_| !c.unsaved()) {
-                c.set_draft(&self.path, text.as_deref(), draft, window, cx);
-            } else if let Some(text) = &text {
+            c.set_file(
+                self.editable
+                    .then(|| (self.scope.clone(), FileSource::Loose(self.path.clone()))),
+            );
+            if let Some(draft) = draft.filter(|_| first && !c.unsaved()) {
+                c.set_draft(&self.path, observed, draft, window, cx);
+            } else if let Some(text) = observed {
                 c.set(&self.path, text, true, window, cx);
             }
         });
@@ -195,8 +200,7 @@ impl Loose {
         if !self.editable {
             return Task::ready(true);
         }
-        let file = PathBuf::from(&self.path);
-        self.code.update(cx, |c, cx| c.save(file, cx))
+        self.code.update(cx, |c, cx| c.save(cx))
     }
 }
 

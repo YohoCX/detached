@@ -578,7 +578,7 @@ impl Render for DiffView {
             let code = self
                 .code
                 .get_or_insert_with(|| cx.new(|cx| Code::new(window, cx)));
-            code.update(cx, |c, cx| c.set(&self.doc.path, &text, keep, window, cx));
+            code.update(cx, |c, cx| c.set(&self.doc.path, Some(&text), keep, window, cx));
         }
         if matches!(self.body, Body::Conflict)
             && let Some(code) = &self.code

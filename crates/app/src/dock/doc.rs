@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use detached_core::drafts::Draft;
+use detached_core::drafts::{Draft, Key};
 use gpui_kit::base::dock::{Panel, PanelEvent, PanelInfo, PanelState, PanelView};
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 use serde::{Deserialize, Serialize};
 
-use kernel::calls::Machine;
+use kernel::calls::{Machine, ScopeId};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
@@ -228,11 +228,16 @@ impl DocTab {
         !self.archived && self.view.as_ref().is_some_and(|v| self.kind.unsaved(v, cx))
     }
 
-    pub fn draft(&self, cx: &App) -> Option<(PathBuf, Draft)> {
+    pub fn draft(&self, cx: &App) -> Option<(Key, Draft)> {
         if self.archived {
             return None;
         }
-        self.kind.draft(self.view.as_ref()?, cx)
+        let (path, draft) = self.kind.draft(self.view.as_ref()?, cx)?;
+        let scope = ScopeId {
+            machine: self.machine.clone(),
+            workspace: self.workspace.clone().unwrap_or_default(),
+        };
+        Some((scope.draft_key(path), draft))
     }
 
     pub fn discard(&self, cx: &mut App) -> Task<()> {
@@ -244,8 +249,8 @@ impl DocTab {
 
     pub fn save(&self, window: &mut Window, cx: &mut App) -> Task<bool> {
         match &self.view {
-            Some(v) => self.kind.save(v, window, cx),
-            None => Task::ready(true),
+            Some(v) if !self.archived => self.kind.save(v, window, cx),
+            _ => Task::ready(true),
         }
     }
 
