@@ -14,8 +14,8 @@ Decisions: [release](docs/decisions/2026-11-27-release-0.8.0.md), [missions](doc
 - Four tracks, one worktree and branch each: `080/foundation`, `080/design`, `080/missions`, `080/remote`.
 - Agents by kind of task (the owner, 2026-11-30): core, kernel and protocol work on Codex `gpt-6.2-sol` high,
   UI and design on Antigravity `gemini-4-neon-high`; one task each in a fresh session, the
-  CLAUDE.md code style in every prompt. Nobody runs `make check`, a build or the tests until the end; agents
-  write the tests with the code. The owner runs the gate once, then we debug.
+  CLAUDE.md code style in every prompt. Agents run `cargo check` before they answer (the owner, 2026-11-30);
+  nobody runs `make check` or the tests until the end; agents write the tests with the code. The owner runs the gate once, then we debug.
 - Order: phase 0 → phase 1 (with phase 2 alongside) → phases 3 and 5 → phase 4 → phase 6. The design is approved
   before shell code; `work` (M5) before the loop; F2–F4 before ⌘J, missions and R1.
 - Estimates are scope (decision): items, files, repos, owner decisions.
