@@ -174,6 +174,16 @@ fn granted(def: &processes::Definition) -> Result<()> {
 /// Starts `name` of `repo` from its definition; `agent` first checks that it lets agents. A stop
 /// meanwhile cancels it, and a run that is stopping refuses it.
 pub fn start(cx: &mut App, repo: &str, name: &str, agent: bool) -> Task<Result<()>> {
+    start_with(cx, repo, name, agent, false)
+}
+
+fn start_with(
+    cx: &mut App,
+    repo: &str,
+    name: &str,
+    agent: bool,
+    local_git: bool,
+) -> Task<Result<()>> {
     let p = entity(cx, repo, name);
     let since = p.read(cx).stops;
     let check = agent.then(|| allowed(cx, repo, name));
@@ -182,7 +192,7 @@ pub fn start(cx: &mut App, repo: &str, name: &str, agent: bool) -> Task<Result<(
         if let Some(check) = check {
             check.await?;
         }
-        cx.update(|cx| run(cx, &p, since, agent, &repo, &name))
+        cx.update(|cx| run(cx, &p, since, agent, local_git, &repo, &name))
             .await
     })
 }
@@ -205,6 +215,16 @@ pub fn stop(cx: &mut App, repo: &str, name: &str, agent: bool) -> Task<Result<()
 
 /// Stops the run and starts it again, unless a stop comes meanwhile.
 pub fn restart(cx: &mut App, repo: &str, name: &str, agent: bool) -> Task<Result<()>> {
+    restart_with(cx, repo, name, agent, false)
+}
+
+fn restart_with(
+    cx: &mut App,
+    repo: &str,
+    name: &str,
+    agent: bool,
+    local_git: bool,
+) -> Task<Result<()>> {
     let p = entity(cx, repo, name);
     let since = p.read(cx).stops;
     let check = agent.then(|| allowed(cx, repo, name));
@@ -217,7 +237,8 @@ pub fn restart(cx: &mut App, repo: &str, name: &str, agent: bool) -> Task<Result
             return Err(stopped(&name));
         }
         let mine = cx.update(|cx| halt(cx, p.clone())).await;
-        cx.update(|cx| run(cx, &p, mine, agent, &repo, &name)).await
+        cx.update(|cx| run(cx, &p, mine, agent, local_git, &repo, &name))
+            .await
     })
 }
 
@@ -232,6 +253,7 @@ fn run(
     p: &Entity<Proc>,
     since: u64,
     agent: bool,
+    local_git: bool,
     repo: &str,
     name: &str,
 ) -> Task<Result<()>> {
@@ -260,11 +282,16 @@ fn run(
         if agent {
             granted(&def)?;
         }
-        processes::start(&core, Path::new(&repo), &def, move |o| {
+        let output = move |o| {
             if sink.lock().unwrap().push(o) {
                 _ = wake.unbounded_send(());
             }
-        })
+        };
+        if local_git {
+            processes::start_local(&core, Path::new(&repo), &def, output)
+        } else {
+            processes::start(&core, Path::new(&repo), &def, output)
+        }
     });
     let p = p.clone();
     cx.spawn(async move |cx| {
@@ -365,10 +392,11 @@ pub fn act(cx: &mut App, who: &Identity, act: &ProcAct) -> Task<Result<String>> 
         let e = format!("This session has no repo {repo}.");
         return Task::ready(Err(Error::Other(e)));
     };
+    let local_git = who.can.contains(&"report_step");
     let (done, verb) = match act.op {
-        Op::Start => (start(cx, repo, name, true), "started"),
+        Op::Start => (start_with(cx, repo, name, true, local_git), "started"),
         Op::Stop => (stop(cx, repo, name, true), "stopped"),
-        Op::Restart => (restart(cx, repo, name, true), "restarted"),
+        Op::Restart => (restart_with(cx, repo, name, true, local_git), "restarted"),
     };
     let said = format!("An agent {verb} the process {name} in {shown}.");
     cx.spawn(async move |cx| {

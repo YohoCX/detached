@@ -370,12 +370,22 @@ pub fn send(cx: &App, from: &str, m: &SendAct) -> Task<Result<String>> {
 
 /// Keeps a worker's final report in its conductor's inbox before publishing the notice.
 pub fn report(cx: &App, from: &str, to: &str, text: String) -> Task<Result<()>> {
+    report_as(cx, from, to, format!("report:{from}"), text)
+}
+
+pub(crate) fn report_as(
+    cx: &App,
+    from: &str,
+    to: &str,
+    id: String,
+    text: String,
+) -> Task<Result<()>> {
     deliver(
         cx,
         to.into(),
         false,
         Message {
-            id: format!("report:{from}"),
+            id,
             from: from.into(),
             text,
             reply_to: None,
@@ -523,6 +533,13 @@ pub fn stop(cx: &mut App, s: &Entity<Session>) {
             m.group(&id).map_or(vec![], |g| g.members.clone())
         });
         all.extend(mates.iter().filter_map(|x| live(cx, x)).filter(|x| x != s));
+        let mut stopped = mates;
+        stopped.push(id);
+        for worker in session::plan_loop::stop(cx, &stopped) {
+            if !all.contains(&worker) {
+                all.push(worker);
+            }
+        }
     }
     for s in all {
         s.update(cx, |s, cx| {

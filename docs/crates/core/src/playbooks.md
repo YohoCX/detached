@@ -30,6 +30,8 @@ and the plan loop. The host's `detached_read` query executor loads them
 - The brainstorm and plan-review playbooks describe how the conductor calls Council. Council's
   participant prompts and stage graphs live under `crates/core/src/council/builtin/`.
 - The work playbook points the conductor to `gate` for a trusted checkout's configured check.
+- The loop playbook limits commits to the stage branch and directs the conductor to seek
+  confirmation at trust checkpoints.
 
 ## Tests
 - Core tests in `crates/core/src/playbooks.rs` cover the built-ins, local precedence and

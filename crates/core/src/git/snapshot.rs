@@ -13,7 +13,7 @@ use crate::git::runner::{Kind, Opts, out, run};
 use crate::git::{arg, locked};
 use crate::state::AppState;
 
-const REFS: &str = "refs/detached/turns/";
+pub(crate) const REFS: &str = "refs/detached/turns/";
 const KEEP: usize = 200;
 /// Paths per `checkout-index`, well under any command line limit.
 const CHUNK: usize = 500;
@@ -84,6 +84,42 @@ impl Drop for TempIndex {
 /// Stores the worktree, ignored files left out, and returns its tree.
 pub fn snapshot(state: &AppState, repo: &Path) -> Result<String> {
     locked(state, repo, || take(&state.env(), repo))
+}
+
+pub(crate) fn back_up_dirty(env: &Env, repo: &Path, head: &str, prefix: &str) -> Result<String> {
+    let index = TempIndex::new(env, repo, true)?;
+    let staged = index.run(env, repo, &["write-tree"])?;
+    index.run(env, repo, &["add", "-A"])?;
+    let tree = index.run(env, repo, &["write-tree"])?;
+    let backup = format!("{prefix}{}/", crate::backend::random());
+    for (name, oid) in [("index", staged.trim()), ("tree", tree.trim())] {
+        out(
+            env,
+            repo,
+            &["update-ref", &format!("{backup}{name}"), oid],
+            Kind::Write,
+        )?;
+    }
+    // A two-tree merge checks for untracked paths that would be overwritten.
+    index.run(
+        env,
+        repo,
+        &[
+            "read-tree",
+            "--no-recurse-submodules",
+            "-m",
+            "-u",
+            tree.trim(),
+            arg(head)?,
+        ],
+    )?;
+    out(
+        env,
+        repo,
+        &["read-tree", "--reset", arg(head)?],
+        Kind::Write,
+    )?;
+    Ok(backup)
 }
 
 fn take(env: &Env, repo: &Path) -> Result<String> {
@@ -230,6 +266,43 @@ mod tests {
 
     fn read(r: &Path, p: &str) -> Option<String> {
         fs::read_to_string(r.join(p)).ok()
+    }
+
+    #[test]
+    fn recovery_backs_up_staged_and_working_contents_before_cleaning() {
+        let sb = Sandbox::new();
+        let repo = repo(&sb);
+        let head = sb.git(&repo, &["rev-parse", "HEAD"]);
+        fs::write(repo.join("a.txt"), "staged\n").unwrap();
+        sb.git(&repo, &["add", "a.txt"]);
+        fs::write(repo.join("a.txt"), "working\n").unwrap();
+        fs::write(repo.join("new.txt"), "untracked\n").unwrap();
+        fs::write(repo.join("ignored.log"), "keep here\n").unwrap();
+        let backup = locked(&sb.state, &repo, || {
+            back_up_dirty(
+                &sb.state.env(),
+                &repo,
+                &head,
+                "refs/detached/loop/dispatch/",
+            )
+        })
+        .unwrap();
+        assert_eq!(
+            sb.git(&repo, &["show", &format!("{backup}index:a.txt")]),
+            "staged"
+        );
+        assert_eq!(
+            sb.git(&repo, &["show", &format!("{backup}tree:a.txt")]),
+            "working"
+        );
+        assert_eq!(
+            sb.git(&repo, &["show", &format!("{backup}tree:new.txt")]),
+            "untracked"
+        );
+        assert_eq!(sb.git(&repo, &["rev-parse", "HEAD"]), head);
+        assert_eq!(sb.git(&repo, &["status", "--porcelain"]), "");
+        assert_eq!(read(&repo, "a.txt").as_deref(), Some("a\n"));
+        assert_eq!(read(&repo, "ignored.log").as_deref(), Some("keep here\n"));
     }
 
     /// A turn: a snapshot, `edit`, a snapshot.

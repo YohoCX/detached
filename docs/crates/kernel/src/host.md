@@ -36,6 +36,8 @@ The session's host tools and `detached-cli q` use this execution path. `core::ho
 - `gate` takes a checkout path in the chat's scope and returns `passed`, `exitCode`, `summary`,
   `logPath` and `logQuery` once the check exits (`crates/kernel/src/session.rs:335`).
 - `work` dispatches a mission worker. See [worker dispatch](session/work.md).
+- `loop` starts an approved mission plan. Its worker reports through `report_step` and the
+  conductor can retry a paused step with `resume_loop`. [Plan loop](session/plan_loop.md)
 
 ## Flow
 1. `query` builds a `Snap` on the main thread with an empty `Held`: repos, current repo,

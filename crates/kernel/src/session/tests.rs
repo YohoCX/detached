@@ -19,7 +19,7 @@ pub(crate) mod real;
 
 /// The fakes the seam's tests run on, each through the same body.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Fake {
+pub(super) enum Fake {
     Acp,
     Claude,
 }
@@ -242,7 +242,7 @@ fn boot(cx: &mut TestAppContext, vars: &[(&str, &str)]) -> Fixture {
 }
 
 /// The kernel on `fake`: the fake ACP agent, or `fake_claude` as Claude's own CLI.
-fn boot_fake(cx: &mut TestAppContext, fake: Fake) -> Fixture {
+pub(super) fn boot_fake(cx: &mut TestAppContext, fake: Fake) -> Fixture {
     match fake {
         Fake::Acp => boot(cx, &[]),
         Fake::Claude => {
@@ -674,6 +674,399 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
             .iter()
             .any(|m| m.from == stopped && m.report && m.text.contains("stopped"))
     });
+}
+
+#[cfg(unix)]
+pub(super) fn plan_chat(
+    f: &Fixture,
+    check: &str,
+    cx: &mut TestAppContext,
+) -> (Entity<Session>, String) {
+    use detached_core::adapters::CouncilStart;
+    use detached_core::council::marks;
+    use detached_core::git::runner::{Kind as Git, out};
+    use detached_core::processes::{self, Agents, Definition};
+
+    f.list(cx);
+    let ws = cx.update(|cx| Workspace::get(cx).id().unwrap().to_string());
+    let repo = Path::new(&f.repo);
+    let checkout = f.dir.path().join("loop-tree");
+    out(
+        &f.core.env(),
+        repo,
+        &[
+            "worktree",
+            "add",
+            "-b",
+            "loop-tree",
+            checkout.to_str().unwrap(),
+        ],
+        Git::Write,
+    )
+    .unwrap();
+    let set = sessions::adopt(&f.core, &ws, "Loop", &[checkout.display().to_string()]).unwrap();
+    let checkout = set.members[0].path.clone();
+    marks::mark_repo(&f.core, &f.repo).unwrap();
+    processes::save(
+        &f.core,
+        repo,
+        &Definition {
+            name: gate::NAME.into(),
+            command: check.into(),
+            agents: Agents::Start,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let changed = cx.update(|cx| crate::agents::set_council(cx, CouncilStart::Free));
+    assert!(cx.foreground_executor().block_test(changed));
+    let root = sessions::chat_root(&f.core, &ws, &set.id)
+        .unwrap()
+        .join("chat");
+    let spec = Spec::new(f.provider, root.to_str().unwrap(), Kind::Chat);
+    let chat = cx.update(|cx| Session::open_in_workset(spec, None, vec![], (ws, set.id), cx));
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    (chat, checkout)
+}
+
+#[cfg(unix)]
+fn answer_plan(chat: &Entity<Session>, answer: Answer, cx: &mut TestAppContext) {
+    chat.update(cx, |s, cx| {
+        let id = s.replies.keys().next().unwrap().clone();
+        assert!(matches!(
+            s.items.last(),
+            Some(Item::Ask { always: None, .. })
+        ));
+        s.answer(&id, answer, cx).unwrap();
+    });
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_plan_retries_a_failed_gate_in_place_then_dispatches_a_fresh_worker(cx: &mut TestAppContext) {
+    use detached_core::run_record::GateResult;
+
+    let f = boot_fake(cx, Fake::Claude);
+    let repo = Path::new(&f.repo);
+    let (chat, checkout) = plan_chat(
+        &f,
+        r#"test "$(cat result.txt)" = good || { echo 'error: result is not good'; exit 7; }"#,
+        cx,
+    );
+    let checkout = checkout.as_str();
+    let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    let launch = json!({"action": "loop", "args": {
+        "repo": checkout, "branch": "loop-tree", "budget": 200, "steps": [
+            {"item": "fake: write result.txt bad; commit first; report-step First attempt\n\
+             fake-resume: write result.txt good; commit repair; report-step Fixed first result",
+                "check": "result.txt contains good"},
+            {"item": "fake: wait loop-second; write second.txt done; commit second; report-step Added second result",
+                "check": "second.txt exists"},
+        ]
+    }});
+    let prompt = format!("act {}", launch.to_string().replace(';', r"\u003b"));
+    chat.update(cx, |s, cx| s.prompt(prompt.into(), cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    assert!(!Path::new(checkout).join("result.txt").exists());
+    assert!(!repo.join(".git/detached/loop").exists());
+    answer_plan(&chat, Answer::Once, cx);
+    wait_until(cx, |cx| {
+        chat.read(cx).state == State::Idle
+            && inbox::Messages::get(cx)
+                .inbox(&conductor)
+                .iter()
+                .any(|m| m.report && m.text.contains("error: result is not good"))
+    });
+    let store = run_record::Store::open(&f.core, repo).unwrap();
+    let failed = store.steps().unwrap();
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].gate, Some(GateResult::Failed));
+    let first = failed[0].step.as_ref().unwrap();
+    let first_worker = first.worker.as_deref().unwrap();
+    assert_eq!(first.attempts, 1);
+    let state_path = repo
+        .join(".git/detached/loop")
+        .join(&first.plan)
+        .join("STATE");
+    let paused = std::fs::read_to_string(&state_path).unwrap();
+    assert!(paused.contains("Completed 0 of 2 steps"));
+    assert!(paused.contains(&format!("Verified HEAD {}", first.base_sha)));
+    assert!(paused.contains("The check failed."));
+    assert!(!Path::new(checkout).join("second.txt").exists());
+    let resume = json!({"action": "resume_loop", "args": {"plan": first.plan, "hint": "Fix the first result."}});
+    assert!(turn(&chat, &format!("act {resume}"), cx).contains(r#""resuming":true"#));
+    wait_until(cx, |cx| {
+        inbox::Messages::get(cx)
+            .inbox(&conductor)
+            .iter()
+            .any(|m| m.report && m.text.contains("budget of 200 tokens"))
+    });
+    assert!(!Path::new(checkout).join("second.txt").exists());
+    let prompt = format!("act {resume}");
+    chat.update(cx, |s, cx| s.prompt(prompt.clone().into(), cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    answer_plan(&chat, Answer::Rejected, cx);
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    assert_eq!(store.steps().unwrap().len(), 1);
+    chat.update(cx, |s, cx| s.prompt(prompt.into(), cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    answer_plan(&chat, Answer::Once, cx);
+    wait_until(cx, |cx| {
+        all(cx).any(|worker| {
+            let s = worker.read(cx);
+            s.is_worker()
+                && s.turn_at().is_some()
+                && s.items.iter().any(|i| {
+                    matches!(i, Item::User(p)
+                if p.contains("Completed 1 of 2 steps") && p.contains("Fixed first result"))
+                })
+        })
+    });
+    let advancing = std::fs::read_to_string(&state_path).unwrap();
+    let checkpoint = std::fs::read_to_string(state_path.with_file_name("active.json")).unwrap();
+    assert!(checkpoint.contains("Dispatched") && checkpoint.contains("loop-second"));
+    let section = format!("\nSTATE\n{}\n\nPrevious report", advancing.trim_end());
+    assert!(cx.update(|cx| all(cx).any(|worker| {
+        worker
+            .read(cx)
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::User(p) if p.contains(&section)))
+    })));
+    std::fs::write(f.dir.path().join("claude-config/loop-second"), "").unwrap();
+    wait_until(cx, |cx| {
+        inbox::Messages::get(cx)
+            .inbox(&conductor)
+            .iter()
+            .any(|m| m.report && m.text.contains("passed step 2 of 2"))
+    });
+    let mut records = store.steps().unwrap();
+    records.sort_by_key(|r| r.step.as_ref().unwrap().index);
+    assert_eq!(records.len(), 2);
+    assert!(records.iter().all(|r| r.gate == Some(GateResult::Passed)));
+    let first = records[0].step.as_ref().unwrap();
+    let second = records[1].step.as_ref().unwrap();
+    assert_eq!(first.attempts, 2);
+    assert_eq!(first.worker.as_deref(), Some(first_worker));
+    assert_eq!(records[0].metrics.tokens, Some((200, 20)));
+    assert_ne!(first.worker, second.worker);
+    assert_eq!(first.report.as_ref().unwrap().sha, second.base_sha);
+    let finished = std::fs::read_to_string(state_path).unwrap();
+    assert!(finished.contains("Completed 2 of 2 steps"));
+    assert!(finished.contains(&format!(
+        "Verified HEAD {}",
+        second.report.as_ref().unwrap().sha
+    )));
+    assert_eq!(
+        std::fs::read_to_string(Path::new(checkout).join("second.txt")).unwrap(),
+        "done"
+    );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_plan_checkpoints_when_a_running_steps_trust_is_revoked(cx: &mut TestAppContext) {
+    use detached_core::council::marks;
+
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, checkout) = plan_chat(&f, "echo checked > ../gate-ran", cx);
+    let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    let plan = json!({"action": "loop", "args": {
+        "repo": checkout, "branch": "loop-tree", "steps": [{
+            "item": "fake: bash echo orchestrated; wait trusted; write result.txt done; commit result; report-step Done",
+            "check": "Check the result"
+        }]
+    }});
+    let prompt = format!("act {}", plan.to_string().replace(';', r"\u003b"));
+    chat.update(cx, |s, cx| s.prompt(prompt, cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    answer_plan(&chat, Answer::Once, cx);
+    wait_until(cx, |cx| {
+        all(cx).any(|s| {
+            let s = s.read(cx);
+            s.is_worker()
+                && s.items
+                    .iter()
+                    .any(|i| matches!(i, Item::Text(t) if t.contains("ran echo orchestrated")))
+        })
+    });
+    let set_trust = |cx: &mut TestAppContext, trusted| {
+        let (core, repo) = (f.core.clone(), f.repo.clone());
+        let change = cx.update(|cx| {
+            blocking::run(cx, move || {
+                if trusted {
+                    marks::mark_repo(&core, &repo)
+                } else {
+                    marks::change(&core, |m| m.repos.retain(|r| r.name != repo))
+                }
+            })
+        });
+        cx.foreground_executor().block_test(change).unwrap();
+    };
+    set_trust(cx, false);
+    let reported = |cx: &App, text: &str| {
+        inbox::Messages::get(cx)
+            .inbox(&conductor)
+            .iter()
+            .any(|m| m.report && m.text.contains(text))
+    };
+    wait_until(cx, |cx| {
+        reported(cx, "paused at a checkpoint") && chat.read(cx).state == State::Idle
+    });
+    let store = run_record::Store::open(&f.core, Path::new(&checkout)).unwrap();
+    assert!(store.steps().unwrap().is_empty());
+    let (id, saved) = store.active_plans::<Value>().unwrap().remove(0).unwrap();
+    assert!(
+        saved[1]["checkpoint"]
+            .as_str()
+            .unwrap()
+            .contains("trusted checkout")
+    );
+    assert!(!f.dir.path().join("gate-ran").exists());
+    assert!(!Path::new(&checkout).join("result.txt").exists());
+
+    set_trust(cx, true);
+    let resume = format!(
+        "act {}",
+        json!({"action": "resume_loop", "args": {"plan": id}})
+    );
+    chat.update(cx, |s, cx| s.prompt(resume, cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    assert!(chat.read_with(
+        cx,
+        |s, _| matches!(s.items.last(), Some(Item::Ask { tool, .. })
+        if tool.input.as_ref().is_some_and(|input| input["resume_reason"].is_string()))
+    ));
+    answer_plan(&chat, Answer::Once, cx);
+    std::fs::write(f.dir.path().join("claude-config/trusted"), "").unwrap();
+    wait_until(cx, |cx| reported(cx, "passed step 1 of 1"));
+    assert!(f.dir.path().join("gate-ran").exists());
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_stalled_plan_requires_approval_and_hard_stops_at_five_attempts(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, checkout) = plan_chat(&f, "echo 'error: still broken'; exit 7", cx);
+    let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    let plan = json!({"action": "loop", "args": {
+        "repo": checkout, "branch": "loop-tree", "steps": [{
+            "item": "fake: write result.txt bad; commit first; report-step First attempt\n\
+                     fake-resume: report-step Retried",
+            "check": "Check result.txt"
+        }]
+    }});
+    let prompt = format!("act {}", plan.to_string().replace(';', r"\u003b"));
+    chat.update(cx, |s, cx| s.prompt(prompt.into(), cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    answer_plan(&chat, Answer::Once, cx);
+    let store = run_record::Store::open(&f.core, Path::new(&checkout)).unwrap();
+    let report_count = |cx: &App| {
+        inbox::Messages::get(cx)
+            .inbox(&conductor)
+            .iter()
+            .filter(|m| m.report)
+            .count()
+    };
+    wait_until(cx, |cx| {
+        report_count(cx) == 1 && chat.read(cx).state == State::Idle
+    });
+    let first = store.steps().unwrap()[0].step.clone().unwrap();
+    let resume = format!(
+        "act {}",
+        json!({"action": "resume_loop", "args": {"plan": first.plan}})
+    );
+
+    for count in 2..=3 {
+        assert!(turn(&chat, &resume, cx).contains(r#""resuming":true"#));
+        wait_until(cx, |cx| report_count(cx) == count);
+    }
+    let step = store.steps().unwrap()[0].step.clone().unwrap();
+    assert_eq!(step.worker, first.worker);
+    assert!(
+        step.failure
+            .unwrap()
+            .starts_with("The stage diff was unchanged twice.")
+    );
+    chat.update(cx, |s, cx| s.prompt(resume.clone().into(), cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    answer_plan(&chat, Answer::Once, cx);
+    wait_until(cx, |cx| {
+        report_count(cx) == 4 && chat.read(cx).state == State::Idle
+    });
+    assert!(turn(&chat, &resume, cx).contains(r#""resuming":true"#));
+    wait_until(cx, |cx| {
+        report_count(cx) == 5 && !plan_loop::busy(cx, &checkout)
+    });
+    let stopped = store.steps().unwrap()[0].step.clone().unwrap();
+    assert_eq!(stopped.attempts, 5);
+    assert!(
+        stopped
+            .failure
+            .unwrap()
+            .contains("hard limit of 5 attempts")
+    );
+    assert!(turn(&chat, &resume, cx).contains("no paused step"));
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_plan_waits_for_its_quota_reset_then_yields_to_chat(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, checkout) = plan_chat(&f, "test -f result.txt", cx);
+    let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    let reset = detached_core::council::record::now() / 1000 + 600;
+    let plan = json!({"action": "loop", "args": {
+        "repo": checkout, "branch": "loop-tree", "steps": [{
+            "item": format!("fake: limited-until {reset}\n\
+                fake-resume: first unknown-reset fail rate limit exceeded; write result.txt done; \
+                commit result; report-step Added result"),
+            "check": "result.txt exists"
+        }]
+    }});
+    let prompt = format!("act {}", plan.to_string().replace(';', r"\u003b"));
+    chat.update(cx, |s, cx| s.prompt(prompt.into(), cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    answer_plan(&chat, Answer::Once, cx);
+    let reported = |cx: &App, text: &str| {
+        inbox::Messages::get(cx)
+            .inbox(&conductor)
+            .iter()
+            .any(|m| m.report && m.text.contains(text))
+    };
+    wait_until(cx, |cx| reported(cx, "Waiting for the reset"));
+    let store = run_record::Store::open(&f.core, Path::new(&checkout)).unwrap();
+    let first = store.steps().unwrap()[0].step.clone().unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(300));
+    cx.run_until_parked();
+    assert_eq!(store.steps().unwrap()[0].step.as_ref().unwrap().attempts, 1);
+    let other = open(&f, Kind::Chat, cx);
+    other.update(cx, |s, cx| s.prompt("wait chat-first".into(), cx));
+    wait_until(cx, |cx| other.read(cx).turn_at().is_some());
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(305));
+    cx.run_until_parked();
+    assert!(cx.update(|cx| !all(cx).any(|s| s.read(cx).is_worker() && s.read(cx).busy())));
+    assert!(!f.dir.path().join("claude-config/unknown-reset").exists());
+
+    std::fs::write(f.dir.path().join("claude-config/chat-first"), "").unwrap();
+    wait_until(cx, |cx| reported(cx, "rate limit exceeded"));
+    let paused = store.steps().unwrap()[0].step.clone().unwrap();
+    assert_eq!(paused.attempts, 2);
+    assert_eq!(paused.worker, first.worker);
+    cx.executor().advance_clock(Duration::from_secs(3600));
+    cx.run_until_parked();
+    assert_eq!(store.steps().unwrap()[0].step.as_ref().unwrap().attempts, 2);
+    let resume = format!(
+        "act {}",
+        json!({"action": "resume_loop", "args": {"plan": first.plan}})
+    );
+    assert!(turn(&chat, &resume, cx).contains(r#""resuming":true"#));
+    wait_until(cx, |cx| reported(cx, "passed step 1 of 1"));
+    let passed = store.steps().unwrap()[0].step.clone().unwrap();
+    assert_eq!(passed.attempts, 3);
+    assert_eq!(passed.worker, first.worker);
 }
 
 #[gpui::test]

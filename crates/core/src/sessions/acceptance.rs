@@ -189,7 +189,7 @@ fn target_branch(env: &Env, repo: &Path, base: &ComparisonBase) -> Result<String
         .ok_or_else(|| Error::Other("The saved base does not name a target branch.".into()))
 }
 
-fn ancestor(env: &Env, repo: &Path, first: &str, second: &str) -> Result<bool> {
+pub(super) fn ancestor(env: &Env, repo: &Path, first: &str, second: &str) -> Result<bool> {
     let found = run(
         env,
         repo,

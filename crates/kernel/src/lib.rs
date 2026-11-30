@@ -54,6 +54,7 @@ pub fn init(core: Arc<AppState>, cx: &mut App) {
     invalidate::init(cx);
     workspace::init(cx);
     autofetch::init(cx);
+    session::plan_loop::recover(cx);
 }
 
 /// Core's state, for the calls that go through `blocking`.

@@ -41,6 +41,7 @@ use crate::resource::{self, Policy, Resource};
 use crate::waiting;
 use crate::workspace::Workspace;
 
+pub mod plan_loop;
 pub mod work;
 
 /// The mode that `set` takes back after a model without it.
@@ -185,8 +186,9 @@ pub struct Session {
     /// Whom its host tools answer as.
     pub who: Identity,
     pub seat: Option<Seat>,
-    worker: bool,
+    worker: Option<Worker>,
     worker_scope: Option<run_record::Scope>,
+    step_tree: Option<String>,
     /// Input and output tokens of its turns.
     pub tokens: u64,
     /// How the last turn failed, if it did.
@@ -281,6 +283,8 @@ struct Sessions {
     waiting: Vec<WeakEntity<Session>>,
     terminal: HashMap<String, Option<oneshot::Sender<()>>>,
     all: Vec<WeakEntity<Session>>,
+    loops: HashMap<String, plan_loop::Control>,
+    recovering_plans: bool,
 }
 
 impl Global for Sessions {}
@@ -294,6 +298,8 @@ pub(crate) fn init(cx: &mut App) {
         waiting: vec![],
         terminal: HashMap::new(),
         all: vec![],
+        loops: HashMap::new(),
+        recovering_plans: false,
     });
     cx.spawn(async move |cx| {
         while let Some(first) = rx.next().await {
@@ -321,7 +327,9 @@ fn host_tools(
     tx: mpsc::UnboundedSender<Job>,
     room: Option<Arc<AppState>>,
 ) -> backend::Tools {
-    tools::server_with_mission(room.is_some(), move |call| {
+    let mission = room.is_some();
+    let step = who.can.contains(&"report_step");
+    let answer = move |call| {
         let (said, answer) = std::sync::mpsc::channel();
         let (mut who, me) = (who.clone(), me.clone());
         let repos = match (&room, &who.workset) {
@@ -347,6 +355,10 @@ fn host_tools(
             Call::Act(Act::Proc(p)) => {
                 who.may(&Act::Proc(p.clone()))?;
                 Box::new(move |cx| {
+                    if step && !me.upgrade().is_some_and(|s| s.read(cx).step_active()) {
+                        _ = said.send(Err("The plan step is no longer running.".into()));
+                        return;
+                    }
                     let done = crate::proc::act(cx, &who, &p);
                     cx.spawn(async move |cx| {
                         let done = done.await;
@@ -447,6 +459,38 @@ fn host_tools(
                     cx.spawn(async move |_| _ = said.send(done.await)).detach();
                 })
             }
+            Call::Act(Act::Loop(plan)) => {
+                who.may(&Act::Loop(plan.clone()))?;
+                Box::new(move |cx| {
+                    let Some(me) = me.upgrade() else {
+                        _ = said.send(Err("The session is gone.".into()));
+                        return;
+                    };
+                    let done = plan_loop::start(cx, me, plan);
+                    cx.spawn(async move |_| _ = said.send(done.await)).detach();
+                })
+            }
+            Call::Act(Act::ResumeLoop(act)) => {
+                who.may(&Act::ResumeLoop(act.clone()))?;
+                Box::new(move |cx| {
+                    let Some(me) = me.upgrade() else {
+                        _ = said.send(Err("The session is gone.".into()));
+                        return;
+                    };
+                    let done = plan_loop::resume(cx, me, act);
+                    cx.spawn(async move |_| _ = said.send(done.await)).detach();
+                })
+            }
+            Call::Act(Act::ReportStep(report)) => {
+                who.may(&Act::ReportStep(report.clone()))?;
+                Box::new(move |cx| {
+                    let result = me
+                        .upgrade()
+                        .ok_or_else(|| "The session is gone.".to_string())
+                        .and_then(|me| me.update(cx, |s, cx| plan_loop::report(s, cx, report)));
+                    _ = said.send(result);
+                })
+            }
             Call::Act(act @ (Act::Send(_) | Act::Watch(_))) => {
                 who.may(&act)?;
                 Box::new(move |cx| {
@@ -489,7 +533,12 @@ fn host_tools(
         let gone = || "Detached closed before it answered".to_string();
         tx.unbounded_send(job).map_err(|_| gone())?;
         answer.recv().map_err(|_| gone())?
-    })
+    };
+    if step {
+        tools::step_server(answer)
+    } else {
+        tools::server_with_mission(mission, answer)
+    }
 }
 
 /// A session's stream, as jobs for its entity; `id` is a resume's until `Opened` says it.
@@ -590,7 +639,13 @@ struct Access {
 
 struct Room {
     owner: (String, String),
-    worker: bool,
+    worker: Option<Worker>,
+}
+
+#[derive(Clone)]
+enum Worker {
+    Brief,
+    Step(String),
 }
 
 impl Session {
@@ -605,7 +660,7 @@ impl Session {
         repos: Vec<RepoInfo>,
         cx: &mut App,
     ) -> Entity<Session> {
-        Self::open_with(spec, past, None, Some(repos), None, false, cx)
+        Self::open_with(spec, past, None, Some(repos), None, None, cx)
     }
 
     pub fn open_in_workset(
@@ -621,7 +676,7 @@ impl Session {
         spec.session_chat = workset.as_ref().is_some_and(|(ws, id)| {
             sessions::chat_owner(crate::core(cx), &spec.repo) == Some((ws.as_str(), id.as_str()))
         });
-        Self::open_with(spec, past, None, Some(repos), workset, false, cx)
+        Self::open_with(spec, past, None, Some(repos), workset, None, cx)
     }
 
     /// `open` for a council participant in its seat.
@@ -631,7 +686,7 @@ impl Session {
         seat: Option<Seat>,
         cx: &mut App,
     ) -> Entity<Session> {
-        Self::open_with(spec, past, seat, None, None, false, cx)
+        Self::open_with(spec, past, seat, None, None, None, cx)
     }
 
     /// Stays closed and notifies when its transcript or read error is ready.
@@ -704,19 +759,30 @@ impl Session {
         seat: Option<Seat>,
         repos: Option<Vec<RepoInfo>>,
         workset: Option<(String, String)>,
-        worker: bool,
+        worker: Option<Worker>,
         cx: &mut App,
     ) -> Entity<Session> {
         let s = cx.new(|cx| {
             let mut who = seat
                 .as_ref()
                 .map_or_else(|| Identity::of(spec.kind, &spec.repo), |s| s.who.clone());
-            if worker {
+            if let Some(worker) = &worker {
                 who = Identity::fix();
+                if matches!(worker, Worker::Step(_)) {
+                    who.can = &["proc", "report_step"];
+                }
             } else if workset.is_some() {
                 who.can = if spec.session_chat {
                     &[
-                        "proc", "gate", "send", "watch", "council", "assemble", "work",
+                        "proc",
+                        "gate",
+                        "send",
+                        "watch",
+                        "council",
+                        "assemble",
+                        "work",
+                        "loop",
+                        "resume_loop",
                     ]
                 } else {
                     &["proc", "gate", "send", "watch", "council", "assemble"]
@@ -744,6 +810,12 @@ impl Session {
             spec.tools = Some(host_tools(who.clone(), cx.weak_entity(), tx, core));
             let mut s = Self::new(spec, past, who, seat);
             s.worker = worker;
+            if matches!(s.worker, Some(Worker::Step(_))) {
+                cx.observe(&crate::settings::Settings::global(cx), |s, _, _| {
+                    _ = s.changed.unbounded_send(());
+                })
+                .detach();
+            }
             s._held = Some(held);
             s.start(cx);
             s
@@ -763,8 +835,9 @@ impl Session {
             spec,
             who,
             seat,
-            worker: false,
+            worker: None,
             worker_scope: None,
+            step_tree: None,
             tokens: 0,
             failure: None,
             state: State::Starting,
@@ -937,10 +1010,10 @@ impl Session {
         self.who
             .workset
             .clone()
-            .filter(|_| self.spec.session_chat || self.worker)
+            .filter(|_| self.spec.session_chat || self.worker.is_some())
             .map(|owner| Room {
                 owner,
-                worker: self.worker,
+                worker: self.worker.clone(),
             })
     }
 
@@ -1090,7 +1163,7 @@ impl Session {
 
     /// `prompt` with attachments.
     pub fn prompt_parts(&mut self, prompt: Prompt, cx: &mut Context<Self>) {
-        if self.worker {
+        if self.worker.is_some() {
             return;
         }
         if matches!(self.state, State::Starting | State::Running) {
@@ -1113,12 +1186,12 @@ impl Session {
     }
 
     pub fn is_worker(&self) -> bool {
-        self.worker
+        self.worker.is_some()
     }
 
     /// New messages: an idle session takes a woken turn in the asking mode, a busy one once idle.
     pub(crate) fn wake(&mut self, why: Wake, cx: &mut Context<Self>) {
-        if self.worker {
+        if self.worker.is_some() {
             return;
         }
         if self.state == State::Ended(End::Hibernated) {
@@ -1251,13 +1324,13 @@ impl Session {
         let end = match (ready, self.ending.take()) {
             (None, _) => Some(End::Trust),
             (Some(_), Some(end)) => Some(end),
-            (Some(_), None) if self.worker && self.cancelled => Some(End::Closed),
+            (Some(_), None) if self.worker.is_some() && self.cancelled => Some(End::Closed),
             (Some(_), None) if self.woken && self.cancelled => {
                 return self.wake_cancelled(cx);
             }
             (Some(trees), None) => return self.prompted(trees, prompt, cx),
         };
-        if !self.woken && !self.worker {
+        if !self.woken && self.worker.is_none() {
             self.retract(&prompt);
             (self.unsent, self.kept) = (Some(prompt.text), prompt.parts);
         }
@@ -1448,6 +1521,10 @@ impl Session {
         !self.cancelled && self.turn_at() == at
     }
 
+    fn step_active(&self) -> bool {
+        self.ending.is_none() && !self.cancelled && self.turn.is_some()
+    }
+
     pub(crate) fn ask_action(
         &mut self,
         tool: Tool,
@@ -1503,6 +1580,11 @@ impl Session {
     /// Switches the model, effort or mode, at once or, while the session starts or woken turns
     /// run, once that is over; its new value comes as a config update. A model with `auto` takes it back when it was asked for.
     pub fn set(&mut self, setting: Setting) -> Result<()> {
+        if matches!(self.worker, Some(Worker::Step(_)))
+            && matches!(&setting, Setting::Mode(mode) if Mode::parse(mode) != Some(Mode::Full))
+        {
+            return Err(Error::Other("Plan steps run in orchestrator mode.".into()));
+        }
         if self.state == State::Starting || self.woken {
             self.picked.push(setting);
             return Ok(());
@@ -1613,6 +1695,15 @@ impl Session {
     /// A trust file changed: a different fingerprint cancels the turn and ends the session, unless
     /// the backend blocks every path that moved; then the turn goes on and its end re-hash ends it.
     fn recheck(&mut self, found: Option<Access>, cx: &mut Context<Self>) {
+        if matches!(self.worker, Some(Worker::Step(_))) {
+            if self.state != State::Starting
+                && self.ending.is_none()
+                && found.as_ref() != Some(&self.access)
+            {
+                self.wind_up(End::Trust, cx);
+            }
+            return;
+        }
         let Some(found) = found.filter(|f| *f != self.access && self.ending.is_none()) else {
             return;
         };
@@ -1717,7 +1808,11 @@ impl Session {
             let asked = Mode::parse(&self.spec.mode).map_or(&*self.spec.mode, |m| m.label());
             let actual = Mode::parse(now).map_or(now, |m| m.label());
             let note = format!("Asked for {asked}, the session runs in {actual}.");
-            self.note(note);
+            if matches!(self.worker, Some(Worker::Step(_))) && self.state == State::Running {
+                self.wind_up(End::Failed(note), cx);
+            } else {
+                self.note(note);
+            }
         }
         // After the check: what `ready` applies has not reached the config yet.
         if opened && self.open.is_some() {
@@ -1889,6 +1984,9 @@ impl Session {
             this.update(cx, |s, cx| {
                 for (changes, repo) in all {
                     crate::invalidate::status(cx, &repo).detach();
+                    if s.who.can.contains(&"report_step") && repo == s.spec.repo {
+                        s.step_tree = changes.as_ref().ok().map(|(_, end, _, _)| end.clone());
+                    }
                     match changes {
                         Ok((start, end, files, needs)) if !files.is_empty() => {
                             let at = s.items.iter().rposition(|i| matches!(i, Item::End { .. }));
@@ -2178,10 +2276,21 @@ fn access(
     let env = core.env();
     if let Some(Room {
         owner: (ws, id),
-        worker: true,
+        worker: Some(worker),
     }) = room
     {
         sessions::worker_checkout(core, ws, id, &spec.repo)?;
+        if let Worker::Step(expected) = worker {
+            let actual = sessions::plan_loop::trusted_project(core, &spec.repo, spec.provider)?;
+            if actual != *expected {
+                return Err(Error::Other(
+                    "The stage checkout's agent settings changed.".into(),
+                ));
+            }
+            access.trusted = true;
+            access.trees.push((spec.repo.clone(), actual));
+            return Ok(access);
+        }
     }
     if let Some(accept) = accept {
         let project = trust::project(&env, Path::new(&spec.repo))?;
@@ -2196,7 +2305,7 @@ fn access(
     }
     if let Some(Room {
         owner: (ws, id),
-        worker: false,
+        worker: None,
     }) = room
     {
         let repos = sessions::chat_repos(core, ws, id)?;

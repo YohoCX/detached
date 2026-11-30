@@ -783,6 +783,7 @@ pub fn rename(core: &AppState, workspace: &str, id: &str, label: &str) -> Result
 
 pub mod acceptance;
 mod overlap;
+pub mod plan_loop;
 mod provision;
 pub use overlap::{Overlap, overlaps};
 pub use provision::*;

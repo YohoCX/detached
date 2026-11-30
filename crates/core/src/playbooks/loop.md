@@ -3,11 +3,16 @@
 Choose the loop when the work has several independently checkable results. Ask the owner
 for the goal, limits, what done looks like, and the gate. Write ordered steps with an item,
 its check, and any decisions or docs the worker may need. Identify the trusted repository
-and stage branch. Propose the plan and wait for the loop's confirmation card when the host
-offers the launch action.
+and stage branch. Propose the plan and call `loop` with the stage checkout, branch and
+ordered steps. Each step has an `item`, a `check` and optional `paths` for doc lookup.
+Include the owner's token budget as `budget` when they set one. The owner confirms the launch
+in the chat.
 
 The runner dispatches one step at a time in a fresh worker session, resuming that session
 for retries within the step. The worker commits on the stage branch and returns a typed
-`report_step`. The runner verifies the SHA and runs the gate before advancing. Use the
-recorded results when reporting progress, and bring a blocked step or a necessary decision
-back to the owner.
+`report_step`. Leave all other refs and pushes to the owner. The runner verifies the SHA and
+runs the gate before advancing. Use the inbox reports for progress. Bring a blocked step or
+necessary decision back to the owner.
+Use `resume_loop` with the plan id and any guidance to retry a paused step. A trust checkpoint,
+patience pause or spent budget requires the owner's confirmation to continue. After five failed
+attempts at one step the plan stops. Let a rate-limited plan with a known reset wake on its own.

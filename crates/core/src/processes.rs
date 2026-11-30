@@ -202,7 +202,16 @@ pub fn start(
     def: &Definition,
     out: impl Fn(Output) + Send + Sync + 'static,
 ) -> Result<Run> {
-    start_run(state, repo, def, None, out)
+    start_run(state, repo, def, None, false, out)
+}
+
+pub fn start_local(
+    state: &AppState,
+    repo: &Path,
+    def: &Definition,
+    out: impl Fn(Output) + Send + Sync + 'static,
+) -> Result<Run> {
+    start_run(state, repo, def, None, true, out)
 }
 
 fn start_run(
@@ -210,6 +219,7 @@ fn start_run(
     repo: &Path,
     def: &Definition,
     cancel: Option<&Cancel>,
+    local_git: bool,
     out: impl Fn(Output) + Send + Sync + 'static,
 ) -> Result<Run> {
     check(def)?;
@@ -266,16 +276,24 @@ fn start_run(
     for (k, v) in env.vars.iter().chain(values.iter()) {
         cmd.env(k, v);
     }
+    if local_git {
+        cmd.env(crate::git::ALLOW_PROTOCOL, "");
+    }
     let size = PtySize {
         rows: 50,
         cols: 200,
         ..Default::default()
     };
-    if def.name == gate::NAME {
+    if local_git || def.name == gate::NAME {
         let trust = crate::council::marks::checkout(state, repo)?;
         if !trust.trusted {
+            let what = if def.name == gate::NAME {
+                "The check"
+            } else {
+                "The plan step"
+            };
             return Err(Error::Other(format!(
-                "The check needs a trusted checkout: {}.",
+                "{what} needs a trusted checkout: {}.",
                 trust.why
             )));
         }

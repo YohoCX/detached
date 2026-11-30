@@ -4,14 +4,15 @@ use detached_core::adapters::{self, CouncilStart};
 use detached_core::backend::{Answer, Kind, Model, Reply, Spec, StopReason, Tool};
 use detached_core::error::Error;
 use detached_core::host::{Act, WorkAct};
-use detached_core::run_record;
+use detached_core::run_record::{self, Scope};
 use detached_core::sessions;
+use detached_core::types::RepoInfo;
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
-use gpui::{App, Entity, Task};
+use gpui::{App, AsyncApp, Entity, Subscription, Task};
 use serde_json::{Value, json};
 
-use super::{End, Item, Session, State};
+use super::{End, Item, Session, State, Worker};
 use crate::activity::Activity;
 use crate::blocking;
 use crate::inbox;
@@ -19,6 +20,89 @@ use crate::settings::Settings;
 
 pub const KIND: &str = "work";
 const CANCELLED: &str = "The turn ended or was stopped before the worker started.";
+
+pub(super) fn policy(cx: &App) -> Result<CouncilStart, String> {
+    let config: adapters::Config = Settings::get(cx).block(adapters::BLOCK).unwrap_or_default();
+    match config.council {
+        CouncilStart::Never => {
+            Err("The user does not let agents start workers (Settings › Agents).".into())
+        }
+        other => Ok(other),
+    }
+}
+
+pub(super) fn spec(s: &Session, repo: &str) -> Spec {
+    let mut spec = Spec::new(s.spec.provider, repo, Kind::Chat);
+    spec.model = s.option("model").map(String::from);
+    spec.effort = s.option("effort").map(String::from);
+    spec.validate_choices = true;
+    spec
+}
+
+pub(super) struct Live {
+    pub session: Entity<Session>,
+    updates: mpsc::UnboundedReceiver<()>,
+    _watch: Subscription,
+}
+
+impl Live {
+    pub(super) fn open(
+        spec: Spec,
+        past: Option<String>,
+        checkout: RepoInfo,
+        owner: (String, String),
+        kind: Worker,
+        cx: &mut App,
+    ) -> Self {
+        let session = Session::open_with(
+            spec,
+            past,
+            None,
+            Some(vec![checkout]),
+            Some(owner),
+            Some(kind),
+            cx,
+        );
+        let (changed, updates) = mpsc::unbounded();
+        let watch = cx.observe(&session, move |_, _| _ = changed.unbounded_send(()));
+        Self {
+            session,
+            updates,
+            _watch: watch,
+        }
+    }
+
+    pub(super) async fn ready(&mut self, cx: &mut AsyncApp) -> Result<String, String> {
+        while cx.update(|cx| self.session.read(cx).state == State::Starting) {
+            let _ = self.updates.next().await;
+        }
+        cx.update(|cx| {
+            let s = self.session.read(cx);
+            match &s.state {
+                State::Idle => {
+                    s.id.clone()
+                        .ok_or_else(|| "The worker opened without a conversation id.".into())
+                }
+                State::Ended(End::Failed(why) | End::Crashed(why)) => Err(why.clone()),
+                _ => Err("The worker closed before it received its brief.".into()),
+            }
+        })
+    }
+
+    pub(super) fn begin(&self, prompt: String, scope: Option<Scope>, cx: &mut App) {
+        self.session.update(cx, |s, cx| {
+            s.worker_scope = scope;
+            s.items.push(Item::User(prompt.clone()));
+            s.begin(prompt.into(), cx);
+        });
+    }
+
+    pub(super) async fn finish(&mut self, cx: &mut AsyncApp) {
+        while cx.update(|cx| self.session.read(cx).busy()) {
+            let _ = self.updates.next().await;
+        }
+    }
+}
 
 pub(super) fn start(
     cx: &mut App,
@@ -35,13 +119,7 @@ pub(super) fn start(
         if !me.read(cx).same_turn(Some(at)) {
             return Err(CANCELLED.to_string());
         }
-        let config: adapters::Config = Settings::get(cx).block(adapters::BLOCK).unwrap_or_default();
-        match config.council {
-            CouncilStart::Never => {
-                Err("The user does not let agents start workers (Settings › Agents).".into())
-            }
-            other => Ok(other),
-        }
+        self::policy(cx)
     };
     if let Err(e) = policy(&me, cx) {
         return Task::ready(Err(e));
@@ -49,10 +127,7 @@ pub(super) fn start(
     if act.brief.trim().is_empty() {
         return Task::ready(Err("Give the worker a brief.".into()));
     }
-    let mut spec = Spec::new(s.spec.provider, &act.repo, Kind::Chat);
-    spec.model = s.option("model").map(String::from);
-    spec.effort = s.option("effort").map(String::from);
-    spec.validate_choices = true;
+    let spec = spec(s, &act.repo);
     let model = s
         .turn
         .as_ref()
@@ -92,6 +167,7 @@ pub(super) fn start(
             None
         });
         let answer = cx.update(|cx| {
+            check_plan(cx, &act.repo)?;
             if policy(&me, cx)? != CouncilStart::Ask {
                 return Ok::<_, String>(None);
             }
@@ -119,35 +195,12 @@ pub(super) fn start(
                 _ => return Err(CANCELLED.into()),
             }
         }
-        let (worker, mut updates, watch) = cx.update(|cx| {
+        let mut worker = cx.update(|cx| {
             policy(&me, cx)?;
-            let worker = Session::open_with(
-                spec,
-                None,
-                None,
-                Some(vec![checkout]),
-                Some(owner),
-                true,
-                cx,
-            );
-            let (changed, updates) = mpsc::unbounded();
-            let watch = cx.observe(&worker, move |_, _| _ = changed.unbounded_send(()));
-            Ok::<_, String>((worker, updates, watch))
+            check_plan(cx, &act.repo)?;
+            Ok::<_, String>(Live::open(spec, None, checkout, owner, Worker::Brief, cx))
         })?;
-        while cx.update(|cx| worker.read(cx).state == State::Starting) {
-            let _ = updates.next().await;
-        }
-        let id = cx.update(|cx| {
-            let s = worker.read(cx);
-            match &s.state {
-                State::Idle => s
-                    .id
-                    .clone()
-                    .ok_or_else(|| "The worker opened without a conversation id.".into()),
-                State::Ended(End::Failed(why) | End::Crashed(why)) => Err(why.clone()),
-                _ => Err("The worker closed before it received its brief.".into()),
-            }
-        })?;
+        let id = worker.ready(cx).await?;
         if id == conductor {
             return Err("The provider reopened the conductor instead of starting a worker.".into());
         }
@@ -157,7 +210,7 @@ pub(super) fn start(
         })?;
         joined.await.map_err(|e| e.to_string())?;
         cx.update(|cx| {
-            let ready = policy(&me, cx).and_then(|_| match worker.read(cx).state {
+            let ready = policy(&me, cx).and_then(|_| match worker.session.read(cx).state {
                 State::Idle => Ok(()),
                 _ => Err("The worker closed before it received its brief.".into()),
             });
@@ -171,27 +224,20 @@ pub(super) fn start(
                  for the conductor.",
                 act.brief
             );
-            worker.update(cx, |s, cx| {
-                s.worker_scope = act.scope;
-                s.items.push(Item::User(prompt.clone()));
-                s.begin(prompt.into(), cx);
-            });
+            worker.begin(prompt, act.scope, cx);
             let mut result = json!({"worker": id, "repo": act.repo});
             if act.scope.is_some() {
                 result["estimate"] = json!(estimate);
             }
             me.update(cx, |s, cx| s.acted(Act::Work(act), cx));
             cx.spawn(async move |cx| {
-                let _watch = watch;
-                while cx.update(|cx| worker.read(cx).busy()) {
-                    let _ = updates.next().await;
-                }
+                worker.finish(cx).await;
                 let saved = cx.update(|cx| {
-                    inbox::report(cx, &id, &conductor, report(worker.read(cx)))
+                    inbox::report(cx, &id, &conductor, report(worker.session.read(cx)))
                 });
                 let saved = saved.await;
                 cx.update(|cx| {
-                    worker.update(cx, Session::end);
+                    worker.session.update(cx, Session::end);
                     if let Err(e) = saved {
                         Activity::global(cx).update(cx, |a, cx| {
                             a.say(format!("Could not save the worker's report: {e}"), true, cx);
@@ -205,7 +251,14 @@ pub(super) fn start(
     })
 }
 
-fn report(s: &Session) -> String {
+fn check_plan(cx: &App, repo: &str) -> Result<(), String> {
+    if super::plan_loop::busy(cx, repo) {
+        return Err("A plan loop already uses this checkout.".into());
+    }
+    Ok(())
+}
+
+pub(super) fn report(s: &Session) -> String {
     let complete = s
         .items
         .iter()

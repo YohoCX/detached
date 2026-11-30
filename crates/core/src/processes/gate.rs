@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -20,11 +20,13 @@ const PREFIX: &str = "gate-";
 const ID_LEN: usize = 16;
 const PAGE: usize = 64 * 1024;
 const SUMMARY: usize = 8 * 1024;
+const MAX_FAILURES: usize = 4096;
 
 #[derive(Debug)]
 pub struct Report {
     pub exit_code: Option<i32>,
     pub summary: String,
+    pub failing_set: Option<String>,
     pub log_id: String,
     pub log_path: PathBuf,
 }
@@ -49,6 +51,12 @@ struct Checked {
     definition: String,
     exit_code: Option<i32>,
     summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dispatch: Option<String>,
+    #[serde(default)]
+    log_id: String,
+    #[serde(default)]
+    failing_set: Option<String>,
 }
 
 fn fingerprint(def: &Definition) -> Result<String> {
@@ -99,14 +107,54 @@ fn log_dir(state: &AppState, repo: &Path) -> Result<PathBuf> {
 
 /// Runs the checkout's agent-enabled check and saves its redacted output.
 pub fn run(state: &AppState, repo: &Path, op: u64) -> Result<Report> {
-    state.op(op, |cancel| run_check(state, repo, cancel, true))
+    state.op(op, |cancel| {
+        run_check(state, repo, cancel, true, None, None)
+    })
+}
+
+pub fn run_on(
+    state: &AppState,
+    repo: &Path,
+    branch: &str,
+    head: &str,
+    cancel: &Cancel,
+) -> Result<Report> {
+    run_check(state, repo, cancel, true, Some((branch, head)), None)
+}
+
+pub fn run_once_on(
+    state: &AppState,
+    repo: &Path,
+    branch: &str,
+    head: &str,
+    dispatch: &str,
+    cancel: &Cancel,
+) -> Result<Report> {
+    if dispatch.is_empty() || !dispatch.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(Error::Other("Invalid plan dispatch id.".into()));
+    }
+    run_check(
+        state,
+        repo,
+        cancel,
+        true,
+        Some((branch, head)),
+        Some(dispatch),
+    )
 }
 
 pub(crate) fn run_for_review(state: &AppState, repo: &Path, cancel: &Cancel) -> Result<Report> {
-    run_check(state, repo, cancel, false)
+    run_check(state, repo, cancel, false, None, None)
 }
 
-fn run_check(state: &AppState, repo: &Path, cancel: &Cancel, agent: bool) -> Result<Report> {
+fn run_check(
+    state: &AppState,
+    repo: &Path,
+    cancel: &Cancel,
+    agent: bool,
+    expected: Option<(&str, &str)>,
+    dispatch: Option<&str>,
+) -> Result<Report> {
     cancelled(cancel)?;
     let dir = log_dir(state, repo)?;
     let lock = state.locks.get(&dir);
@@ -122,6 +170,46 @@ fn run_check(state: &AppState, repo: &Path, cancel: &Cancel, agent: bool) -> Res
     fs::create_dir_all(&dir)?;
     let latest = dir.join("latest.json");
     let start = clean_head(state, repo);
+    let changed = || Error::Other("The stage worktree or check definition changed.".into());
+    if let Some((branch, head)) = expected
+        && !start.as_ref().is_some_and(|s| s.0 == branch && s.1 == head)
+    {
+        return Err(changed());
+    }
+    let receipt = dispatch.map(|id| dir.join(format!("dispatch-{id}.json")));
+    if let Some(path) = &receipt {
+        store::no_links(path)?;
+        match fs::read(path) {
+            Ok(bytes) => {
+                let checked: Checked = serde_json::from_slice(&bytes)?;
+                let trust = crate::council::marks::checkout(state, repo)?;
+                if !trust.trusted {
+                    return Err(Error::Other(format!(
+                        "The check needs a trusted checkout: {}.",
+                        trust.why
+                    )));
+                }
+                if expected != Some((&checked.branch, &checked.head))
+                    || checked.definition != fingerprint(&def)?
+                    || checked.dispatch.as_deref() != dispatch
+                {
+                    return Err(changed());
+                }
+                if !latest.try_exists()? {
+                    store::atomic(&latest, &bytes)?;
+                }
+                return Ok(Report {
+                    exit_code: checked.exit_code,
+                    summary: checked.summary,
+                    failing_set: checked.failing_set,
+                    log_path: dir.join(&checked.log_id),
+                    log_id: checked.log_id,
+                });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
     match fs::remove_file(&latest) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -134,18 +222,25 @@ fn run_check(state: &AppState, repo: &Path, cancel: &Cancel, agent: bool) -> Res
     let capture = Arc::new(Mutex::new(Some(Ok(BufWriter::new(file)))));
     let sink = capture.clone();
     let (send, recv) = mpsc::channel();
-    let run = start_run(state, repo, &def, Some(cancel), move |out| match out {
-        Output::Line(line) => {
-            let mut capture = sink.lock().unwrap();
-            if let Some(Ok(writer)) = capture.as_mut()
-                && let Err(e) = writeln!(writer, "{line}")
-            {
-                *capture = Some(Err(e));
+    let run = start_run(
+        state,
+        repo,
+        &def,
+        Some(cancel),
+        dispatch.is_some(),
+        move |out| match out {
+            Output::Line(line) => {
+                let mut capture = sink.lock().unwrap();
+                if let Some(Ok(writer)) = capture.as_mut()
+                    && let Err(e) = writeln!(writer, "{line}")
+                {
+                    *capture = Some(Err(e));
+                }
             }
-        }
-        Output::Exit(code) => _ = send.send(code),
-        Output::Ready => {}
-    })?;
+            Output::Exit(code) => _ = send.send(code),
+            Output::Ready => {}
+        },
+    )?;
     let exit_code = loop {
         if let Err(e) = cancelled(cancel) {
             run.stop();
@@ -162,8 +257,8 @@ fn run_check(state: &AppState, repo: &Path, cancel: &Cancel, agent: bool) -> Res
     drop(run);
     let writer = capture.lock().unwrap().take().expect("one check reader")?;
     let mut file = writer.into_inner().map_err(|e| e.into_error())?;
-    let summary = if exit_code == Some(0) {
-        String::new()
+    let (summary, failing_set) = if exit_code == Some(0) {
+        (String::new(), None)
     } else {
         file.as_file_mut().rewind()?;
         summarize(BufReader::new(file.as_file_mut()), cancel)?
@@ -188,12 +283,22 @@ fn run_check(state: &AppState, repo: &Path, cancel: &Cancel, agent: bool) -> Res
             definition: fingerprint(&def)?,
             exit_code,
             summary: summary.clone(),
+            dispatch: dispatch.map(str::to_owned),
+            log_id: log_id.clone(),
+            failing_set: failing_set.clone(),
         };
-        store::atomic(&latest, &serde_json::to_vec(&checked)?)?;
+        let bytes = serde_json::to_vec(&checked)?;
+        if let Some(path) = receipt {
+            store::atomic(&path, &bytes)?;
+        }
+        store::atomic(&latest, &bytes)?;
+    } else if expected.is_some() {
+        return Err(changed());
     }
     Ok(Report {
         exit_code,
         summary,
+        failing_set,
         log_id,
         log_path,
     })
@@ -250,14 +355,45 @@ static FAILURE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("failure pattern")
 });
 
-fn summarize(log: impl BufRead, cancel: &Cancel) -> Result<String> {
+static FAILED_TEST: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^test (.+) \.\.\. FAILED$|^--- FAIL: (\S+)|",
+        r"^FAILED (\S+::\S+)|^(\S+::\S+) FAILED\b",
+    ))
+    .expect("test pattern")
+});
+
+fn summarize(log: impl BufRead, cancel: &Cancel) -> Result<(String, Option<String>)> {
     let mut summary = String::new();
     let mut tail = VecDeque::new();
     let mut context = 0;
+    let mut failures = BTreeSet::new();
+    let mut tests = BTreeSet::new();
+    let mut truncated = false;
     for line in log.lines() {
         cancelled(cancel)?;
         let line = line?;
         let hit = FAILURE.is_match(&line);
+        if hit {
+            let diagnostic = line.trim();
+            if let Some(name) = FAILED_TEST
+                .captures(diagnostic)
+                .and_then(|m| m.iter().skip(1).flatten().next())
+            {
+                if tests.len() <= MAX_FAILURES {
+                    tests.insert(Sha256::digest(name.as_str()));
+                }
+            } else if failures.len() <= MAX_FAILURES
+                && !["test result:", "failures:", "FAIL\t", "="]
+                    .iter()
+                    .any(|prefix| diagnostic.starts_with(prefix))
+            {
+                failures.insert(Sha256::digest(diagnostic));
+            }
+        }
+        if truncated {
+            continue;
+        }
         if hit {
             context = 16;
         }
@@ -282,7 +418,8 @@ fn summarize(log: impl BufRead, cancel: &Cancel) -> Result<String> {
             {
                 if summary.len() + line.len() + 1 > SUMMARY {
                     summary.push_str("… (more in the log)\n");
-                    break;
+                    truncated = true;
+                    continue;
                 }
                 summary.push_str(&line);
                 summary.push('\n');
@@ -299,7 +436,15 @@ fn summarize(log: impl BufRead, cancel: &Cancel) -> Result<String> {
     if summary.is_empty() {
         summary = tail.make_contiguous().join("\n");
     }
-    Ok(summary.trim_end().to_string())
+    let failures = if tests.is_empty() { failures } else { tests };
+    let failing_set = (!failures.is_empty() && failures.len() <= MAX_FAILURES).then(|| {
+        let mut hash = Sha256::new();
+        for failure in failures {
+            hash.update(failure);
+        }
+        hex::encode(hash.finalize())
+    });
+    Ok((summary.trim_end().to_string(), failing_set))
 }
 
 #[cfg(test)]
@@ -447,19 +592,38 @@ mod tests {
         let cancel = Cancel::default();
         let text = b"spinning\nTraceback (most recent call last):\n\
                      \x20 File \"test.py\", line 3\nValueError: bad\nfinished\n";
-        let summary = summarize(&text[..], &cancel).unwrap();
+        let (summary, _) = summarize(&text[..], &cancel).unwrap();
         assert_eq!(
             summary,
             "Traceback (most recent call last):\n  File \"test.py\", line 3\nValueError: bad"
         );
         let go = b"panic: bad\ngoroutine 7 [running]:\npkg.test()\n\tcheck.go:3\nfinished\n";
-        let summary = summarize(&go[..], &cancel).unwrap();
+        let (summary, _) = summarize(&go[..], &cancel).unwrap();
         assert!(summary.contains("pkg.test()\n\tcheck.go:3"));
         assert!(!summary.contains("finished"));
         let line = format!("{}\n", "é".repeat(600));
         let verbose = format!("old\n{}last\n", line.repeat(13));
-        let tail = summarize(verbose.as_bytes(), &cancel).unwrap();
+        let (tail, _) = summarize(verbose.as_bytes(), &cancel).unwrap();
         assert!(tail.ends_with("\nlast") && !tail.contains("old"));
         assert!(tail.len() < SUMMARY);
+    }
+
+    #[test]
+    fn the_failing_set_ignores_order_repetition_and_test_runner_timing() {
+        let failures = |log: &str| summarize(log.as_bytes(), &Cancel::default()).unwrap().1;
+        let first = failures(
+            "test first ... FAILED\n--- FAIL: second (0.01s)\ntest result: FAILED. finished in 0.02s\n",
+        );
+        assert!(first.is_some());
+        assert_eq!(
+            first,
+            failures(
+                "--- FAIL: second (0.07s)\nassertion failed: 123\ntest first ... FAILED\ntest first ... FAILED\n"
+            )
+        );
+        assert_ne!(first, failures("test first ... FAILED\n"));
+        assert_eq!(failures("no diagnostics\n"), None);
+        let truncated = format!("{}test first ... FAILED\n", "error: noisy\n".repeat(1024));
+        assert_eq!(failures(&truncated), failures("test first ... FAILED\n"));
     }
 }

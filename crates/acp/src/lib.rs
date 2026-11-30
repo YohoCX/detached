@@ -229,6 +229,9 @@ impl Acp {
         let catalog = adapters::stored(&core.data_dir);
         let has = adapters::cli_version_until(p, &cli, &env, spec.open_deadline)?;
         let mut vars = proc::env(p.env, proc::parent(&env));
+        if spec.local_git {
+            vars.push((detached_core::git::ALLOW_PROTOCOL.into(), OsString::new()));
+        }
         let (program, mut args, verdict) = match p.launch {
             Launch::AcpAdapter { name, cli_var } => {
                 let version = adapters::installed(&core.data_dir, name)

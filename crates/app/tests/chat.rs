@@ -4241,6 +4241,134 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
 }
 
 #[gpui_kit::test]
+fn a_plan_loop_shows_its_stage_branch_steps_and_budget_before_launch(cx: &mut TestAppContext) {
+    plan_loop_confirmation(cx, false);
+}
+
+#[gpui_kit::test]
+fn a_plan_loop_shows_why_trust_needs_a_new_confirmation(cx: &mut TestAppContext) {
+    plan_loop_confirmation(cx, true);
+}
+
+fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
+    use detached_core::council::marks;
+    use detached_core::processes::{self, Agents, Definition, gate};
+
+    let cx = &mut open_seeded(cx, |sb| {
+        councils_per(CouncilStart::Free)(sb);
+        let repo = sb.repo("app");
+        marks::mark_repo(&sb.state, repo.to_str().unwrap()).unwrap();
+        processes::save(
+            &sb.state,
+            &repo,
+            &Definition {
+                name: gate::NAME.into(),
+                command: "echo checked".into(),
+                agents: Agents::Start,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    });
+    cx.press("secondary-n");
+    wait_until(cx, |cx| cx.find("chat.composer").is_some());
+    let repo = cx.sb.repo("app").display().to_string();
+    let assemble = json!({"action": "assemble", "args": {"branch": "plan-stage", "repos": [
+        {"repo": repo, "base": "HEAD"}
+    ]}});
+    say(cx, &format!("act {assemble}"));
+    let i = index_of(cx, "asks to assemble this session");
+    cx.click(("chat.assemble", i));
+    wait_until(cx, |cx| cx.find("doc.session-overview").is_some());
+    idle(cx);
+    let checkout = cx.workspace(|w, _| w.session_repos()[0].path.clone());
+    let mut plan = json!({"action": "loop", "args": {
+        "repo": checkout, "branch": "plan-stage", "budget": 500,
+        "steps": [{"item": "Add a result file", "check": "Read the new file"}]
+    }});
+    say(cx, &format!("act {plan}"));
+    let i = index_of(cx, "asks to start a plan loop");
+    let input = cx.find(("chat.ask.input", i)).unwrap();
+    let shown = input.label().unwrap();
+    for detail in [
+        checkout.as_str(),
+        "plan-stage",
+        "Add a result file",
+        "Read the new file",
+        "Token budget 500",
+    ] {
+        assert!(shown.contains(detail), "{shown}");
+    }
+    cx.click(("chat.loop.decline", i));
+    wait_for_item(cx, "Declined by the user.");
+    let store = detached_core::run_record::Store::open(&cx.sb.state, Path::new(&checkout)).unwrap();
+    assert!(store.steps().unwrap().is_empty());
+    idle(cx);
+
+    plan["args"]["budget"] = json!(50);
+    plan["args"]["steps"][0]["item"] = json!("fake: fail budget fixture");
+    say(cx, &format!("act {plan}"));
+    let next_ask = |cx: &mut VisualTestContext| {
+        items(cx)
+            .iter()
+            .enumerate()
+            .skip(i + 1)
+            .find_map(|(index, text)| text.contains("asks to start a plan loop").then_some(index))
+    };
+    wait_until(cx, |cx| next_ask(cx).is_some());
+    let next = next_ask(cx).unwrap();
+    let reason = if revoke_trust {
+        let changed = cx.update(|_, cx| {
+            let core = kernel::core(cx).clone();
+            kernel::blocking::run(cx, move || {
+                marks::change(&core, |m| m.repos.retain(|r| r.name != repo))
+            })
+        });
+        cx.foreground_executor().block_test(changed).unwrap();
+        "trusted checkout"
+    } else {
+        "budget of 50 tokens"
+    };
+    cx.click(("chat.loop.start", next));
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            kernel::inbox::Messages::get(cx)
+                .saved
+                .inboxes
+                .values()
+                .any(|inbox| {
+                    inbox
+                        .messages
+                        .iter()
+                        .any(|m| m.report && m.text.contains(reason))
+                })
+        })
+    });
+    let (id, _) = store
+        .active_plans::<serde_json::Value>()
+        .unwrap()
+        .remove(0)
+        .unwrap();
+    idle(cx);
+    let resume = json!({"action": "resume_loop", "args": {"plan": id}});
+    say(cx, &format!("act {resume}"));
+    let i = index_of(cx, "asks to continue the plan loop");
+    assert!(cx.find(("chat.loop.resume", i)).is_some());
+    let shown = cx.find(("chat.ask.input", i)).unwrap();
+    assert!(shown.label().unwrap().contains(reason));
+    cx.click(("chat.loop.decline", i));
+    idle(cx);
+    let steps = store.steps().unwrap();
+    if revoke_trust {
+        assert!(steps.is_empty());
+    } else {
+        let step = steps[0].step.as_ref().unwrap();
+        assert_eq!(step.attempts, 1);
+        assert!(step.failure.as_ref().unwrap().contains(reason));
+    }
+}
+
+#[gpui_kit::test]
 fn a_chat_shows_its_completed_check_and_failure_summary(cx: &mut TestAppContext) {
     use detached_core::council::marks;
     use detached_core::processes::{self, Agents, Definition, gate};

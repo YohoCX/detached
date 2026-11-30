@@ -22,6 +22,8 @@ use std::path::Path;
 use crate::error::Result;
 use crate::state::AppState;
 
+pub const ALLOW_PROTOCOL: &str = "GIT_ALLOW_PROTOCOL";
+
 /// Rejects a leading `-`, which git would read as an option (`git branch -D`).
 pub fn arg(s: &str) -> Result<&str> {
     if s.is_empty() || s.starts_with('-') {

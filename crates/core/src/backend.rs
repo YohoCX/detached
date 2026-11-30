@@ -401,6 +401,8 @@ pub struct Spec {
     /// Whether the repo's trust items are trusted; the kernel sets it at each open.
     pub trusted: bool,
     pub mode: String,
+    /// Runs Git without transports in this session's shell.
+    pub local_git: bool,
     pub model: Option<String>,
     pub effort: Option<String>,
     /// Ignore unavailable choices in a new chat's preset.
@@ -430,6 +432,7 @@ impl Spec {
             kind,
             trusted: false,
             mode: Mode::Ask.as_str().into(),
+            local_git: false,
             model: None,
             effort: None,
             validate_choices: false,

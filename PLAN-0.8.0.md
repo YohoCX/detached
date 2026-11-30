@@ -4,7 +4,7 @@ The new design, missions (the chat as conductor, the plan loop) and remote R1, o
 tech debt and backlog row done or dropped.
 
 **Status (2026-11-30): phase 0 done but spikes A and B (the owner's machines). Phases 1–3 done and merged to
-main (design approved 2026-11-27); phase 6 P1–P3 merged; phase 4 (L1–L5) running; phase 5 waits for the spikes.**
+main (design approved 2026-11-27); phase 6 P1–P3 merged; phase 4 L1–L5 done; phase 5 waits for the spikes.**
 
 Decisions: [release](docs/decisions/2026-11-27-release-0.8.0.md), [missions](docs/decisions/2026-11-27-missions.md),
 [remote transport](docs/decisions/2026-11-27-remote-transport.md), [Codex app-server](docs/decisions/2026-11-27-codex-app-server.md), [design](docs/decisions/2026-11-27-design-stillness.md), [Windows paused](docs/decisions/2026-11-30-windows-paused.md). Remote details: [PLAN-REMOTE.md](PLAN-REMOTE.md).
@@ -100,14 +100,14 @@ Decisions: [release](docs/decisions/2026-11-27-release-0.8.0.md), [missions](doc
 ## Phase 4: the plan loop (`080/missions`)
 
 1. **L1 The runner:** one step at a time, fresh session per step, resume within a step; the brief (item and check,
-   STATE, the previous report, branch and SHA, `may_need` docs); `report_step`; the gate; SHA check; record.
-2. **L2 STATE** generated from the record, in the git-dir store.
+   STATE, the previous report, branch and SHA, `may_need` docs); `report_step`; the gate; SHA check; record. Done.
+2. **L2 STATE** generated from the record, in the git-dir store. Done.
 3. **L3 Patience and limits:** stop when the diff hash or the failing set does not change twice; budget and hard
-   stop; sleep to a known reset, else pause; chats first.
+   stop; sleep to a known reset, else pause; chats first. Done.
 4. **L4 Recovery:** the record written before dispatch, replayed on start; a landed commit verified once; a dirty
-   tree kept on a backup ref and the step rerun.
+   tree kept on a backup ref and the step rerun. Done.
 5. **L5 Trust:** trusted repos in orchestrator mode only; a step's tools `proc` and `report_step`; no push; no ref
-   outside the stage branch moves; a trust change is a checkpoint.
+   outside the stage branch moves; a trust change is a checkpoint. Done.
 6. **L6 First run:** 5–10 core/kernel items with crate tests as the gate, one interrupted after its commit.
 
 ## Phase 5: remote R1 (`080/remote`)

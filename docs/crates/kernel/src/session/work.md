@@ -35,6 +35,7 @@ and deliver the worker's report to that conductor.
 
 - The host rechecks the conductor's turn and launch setting before dispatch and validates
   worktree membership and branch trust at worker startup and when the turn begins.
+- A plan loop reserves its stage worktree until the loop stops or completes.
 - The worker's host repo scope is its checkout. It can use group messages, permitted processes,
   checks and watches. Group Stop cancels the brief.
 - Opening a worker's question through Needs you shows its live chat in the owning session.
