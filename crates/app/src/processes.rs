@@ -28,6 +28,7 @@ use crate::actions::{self, Group, Registration};
 use crate::dock::{self, AppSpec, DocKind};
 use crate::ui::page::{Opt, Pick, button, labeled, muted, row, select};
 use crate::ui::{self, Edge, space, text, theme};
+use crate::ui::key_hints::HintClick;
 use kernel::doc::Doc;
 
 /// The lines of the log drawn.
@@ -366,7 +367,7 @@ impl Processes {
                     .text_color(theme(cx).muted)
                     .child(said),
             )
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_hint_click(cx.listener(move |this, _, _, cx| {
                 (this.selected, this.form) = (Some(name.clone()), None);
                 cx.notify();
             }))

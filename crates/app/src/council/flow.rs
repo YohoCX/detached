@@ -1,5 +1,6 @@
 use super::*;
 use crate::ui::graph::{self, Edge};
+use crate::ui::key_hints::HintClick;
 use detached_core::council::{Finding, Run};
 use gpui_kit::{AnyElement, AvailableSpace, canvas, component::tooltip::Tooltip, px, size};
 use theme::graph::{FLOW_CARD, FLOW_COLUMN, FLOW_GUTTER, FLOW_HEADER, ROW};
@@ -322,7 +323,7 @@ fn cards(run: &Run, layout: Layout, cx: &Context<round::RunView>) -> AnyElement 
                     )
                 }))
                 .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-                .on_click(cx.listener(move |v, _, _, cx| v.select(&finding, cx)))
+                .on_hint_click(cx.listener(move |v, _, _, cx| v.select(&finding, cx)))
                 .into_any_element()
             } else {
                 let i = n.agent.unwrap_or_default();

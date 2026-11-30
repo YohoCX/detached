@@ -9,6 +9,7 @@ use gpui_kit::{
 use super::mr::is_gitlab;
 use super::mr_page::MrPage;
 use crate::ui::{self, radius, space, theme};
+use crate::ui::key_hints::HintChange;
 use kernel::forge::active;
 
 /// The merge status and controls of an open MR; its choices last while its Overview shows.
@@ -86,7 +87,7 @@ impl MergeWidget {
             Checkbox::new(id)
                 .label(text)
                 .checked(on)
-                .on_click(cx.listener(move |p, on: &bool, _, cx| {
+                .on_hint_change(true, cx.listener(move |p, on: &bool, _, cx| {
                     set(&mut p.merge, *on);
                     cx.notify();
                 }))

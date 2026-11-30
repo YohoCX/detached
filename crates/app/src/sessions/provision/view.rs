@@ -11,6 +11,7 @@ use kernel::doc::Doc;
 use crate::ui::{self, GAP, segmented, text, theme};
 
 use super::*;
+use crate::ui::key_hints::{HintChange, HintClick};
 
 impl Render for Sheet {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -198,7 +199,7 @@ impl Sheet {
             )
             .when(self.busy, |b| b.opacity(0.5))
             .when(!self.busy, |b| {
-                b.on_click(move |_, window, cx| {
+                b.on_hint_click(move |_, window, cx| {
                     crate::sessions::sheet::adopt_from_new(name.to_string(), window, cx)
                 })
             });
@@ -317,7 +318,7 @@ impl Sheet {
                             .checked(row.checked)
                             .disabled(self.busy)
                             .label(row.repo.name.clone())
-                            .on_click(cx.listener(move |s, checked: &bool, _, cx| {
+                            .on_hint_change(!self.busy, cx.listener(move |s, checked: &bool, _, cx| {
                                 if let Some(Dialog::Form(f)) = &mut s.dialog {
                                     if f.set.is_some() {
                                         for row in &mut f.rows {
@@ -1103,7 +1104,7 @@ fn button(
     .aria_label(label)
     .when(!enabled, |d| d.opacity(0.5))
     .when(enabled, |d| {
-        d.on_click(move |_, window, cx| click(window, cx))
+        d.on_hint_click(move |_, window, cx| click(window, cx))
     });
     ui::disabled(button, !enabled)
         .test_support()

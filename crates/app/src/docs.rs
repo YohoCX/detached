@@ -18,6 +18,7 @@ use kernel::workspace::Workspace;
 use crate::actions::Registration;
 use crate::dock::{self, AppSpec};
 use crate::ui::{self, GAP, Icon, radius, space, text, theme};
+use crate::ui::key_hints::HintClick;
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let docs = AppSpec {
@@ -171,7 +172,7 @@ impl DocsApp {
                 .text_color(t.error)
                 .child(e)
         }))
-        .on_click(cx.listener({
+        .on_hint_click(cx.listener({
             let repo = repo.to_string();
             move |v, _, _, cx| match leaf {
                 true => kernel::nav::open(cx, at(&repo, &path, None)),
@@ -194,7 +195,7 @@ impl DocsApp {
                     .font_family(theme::mono(cx))
                     .text_size(text::SMALL)
                     .hover(|s| s.text_color(t.fg))
-                    .on_click(move |_, _, cx| kernel::nav::open(cx, loc.clone()))
+                    .on_hint_click(move |_, _, cx| kernel::nav::open(cx, loc.clone()))
                     .child(label)
             };
             let sections = d.sections.iter().map(|s| {
@@ -299,7 +300,7 @@ impl Render for DocsApp {
                                 .child(
                                     ui::button("docs.write-index", "Ask Claude to write one", cx)
                                         .test_support()
-                                        .on_click(move |_, _, cx| {
+                                        .on_hint_click(move |_, _, cx| {
                                             crate::chat::ask(repo.clone(), prompt.clone(), cx)
                                         }),
                                 )
@@ -369,7 +370,7 @@ impl Render for DocsApp {
                             "Refresh docs",
                         )
                         .test_support()
-                        .on_click(cx.listener(|v, _, _, cx| {
+                        .on_hint_click(cx.listener(|v, _, _, cx| {
                             if let Some(i) = &v.docs {
                                 i.refresh(cx);
                             }

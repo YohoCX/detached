@@ -15,6 +15,7 @@ use gpui_kit::{
 use super::State;
 use crate::ui::theme::control;
 use crate::ui::{self, Icon, theme};
+use crate::ui::key_hints::HintClick;
 use kernel::activity::{Activity, Level, Notice};
 use kernel::repo::{Outcome, Repo};
 use kernel::workspace::Workspace;
@@ -339,7 +340,7 @@ impl Render for SyncButtons {
                 .aria_description(title.clone())
                 .tooltip(move |window, cx| Tooltip::new(title.clone()).build(window, cx))
                 .when(idle, |b| {
-                    b.on_click(move |_, w, cx| sync_session(kind, w, cx))
+                    b.on_hint_click(move |_, w, cx| sync_session(kind, w, cx))
                 })
                 .when(!idle && progress.is_none(), |b| b.opacity(0.5))
         };

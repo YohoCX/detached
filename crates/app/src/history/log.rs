@@ -28,6 +28,7 @@ use crate::dock;
 use crate::repos::{self, CheckoutTarget};
 use crate::ui::{self, Edge, Icon, radius, space, text, theme};
 use crate::util::{ago, now, when};
+use crate::ui::key_hints::{HintChange, HintClick};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::blocking::{self, QueryId};
 use kernel::doc::Doc;
@@ -582,7 +583,7 @@ impl Log {
                     .checked(b.checkout)
                     .label("Checkout")
                     .text_size(text::SMALL)
-                    .on_click(cx.listener(|this, on: &bool, _, cx| {
+                    .on_hint_change(true, cx.listener(|this, on: &bool, _, cx| {
                         if let Some(b) = &mut this.branch {
                             b.checkout = *on;
                             cx.notify();
@@ -593,12 +594,12 @@ impl Log {
                 ui::primary_button("log.create", "Create", cx)
                     .test_support()
                     .when(blank, |b| b.opacity(0.5))
-                    .on_click(cx.listener(|this, _, _, cx| this.create(cx))),
+                    .on_hint_click(cx.listener(|this, _, _, cx| this.create(cx))),
             )
             .child(
                 ui::button("log.cancel", "Cancel", cx)
                     .test_support()
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+                    .on_hint_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
             )
     }
 
@@ -744,7 +745,7 @@ impl Log {
                             .tooltip(move |window, cx| Tooltip::new(at.clone()).build(window, cx))
                             .child(ago(r.time, now)),
                     )
-                    .on_click(cx.listener({
+                    .on_hint_click(cx.listener({
                         let sha = sha.clone();
                         move |this, e: &ClickEvent, _, cx| {
                             let m = e.modifiers();
@@ -800,7 +801,10 @@ impl Render for Log {
             true => "Loading…".to_string(),
             false => format!("{} commits", thousands(self.rows.len())),
         };
-        let refs = field(Select::new(&self.refs).id("log.refs"), cx);
+        let refs = ui::key_hints::hint_select(
+            field(Select::new(&self.refs).id("log.refs"), cx),
+            &self.refs,
+        );
         let inputs =
             self.inputs.iter().zip(FIELDS).map(|(input, (id, _, w))| {
                 field(Input::new(input).id(id), cx).flex_none().w(px(w))
@@ -836,7 +840,7 @@ impl Render for Log {
             .child(
                 ui::titled(ui::icon_button("log.refresh", Icon::Refresh, cx), "Refresh")
                     .test_support()
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    .on_hint_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             );
         let body: AnyElement = if let Some(e) = &self.error {
             message("log.message", e.clone(), t.error).into_any_element()

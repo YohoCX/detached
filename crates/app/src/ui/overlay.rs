@@ -17,6 +17,7 @@ use super::{
     Icon, Signal, appear, glass, icon_button, motion, quiet_button, radius, signal_dot, text,
     theme, titled,
 };
+use crate::ui::key_hints::HintClick;
 
 pub mod size {
     use gpui_kit::{Pixels, px};
@@ -330,14 +331,14 @@ impl Render for Overlay {
                 .test_support()
                 .role(Role::Button)
                 .aria_label("Back")
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.back(window, cx)))
+                .on_hint_click(cx.listener(|this, _: &ClickEvent, window, cx| this.back(window, cx)))
         });
         let close = titled(
             icon_button("overlay.close", Icon::Close.size(control::ICON), cx),
             "Close",
         )
         .test_support()
-        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close(window, cx)));
+        .on_hint_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close(window, cx)));
         let header = div()
             .flex()
             .flex_none()

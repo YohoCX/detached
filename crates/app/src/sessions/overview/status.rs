@@ -12,6 +12,7 @@ use super::{activity::MonitoredRepo, checkouts::branch_label};
 use crate::ui::theme::segment;
 use crate::ui::{self, page::labeled, radius, space, text, theme};
 use crate::{actions, forge, util};
+use crate::ui::key_hints::HintClick;
 
 pub(super) fn block(rows: Vec<AnyElement>, cx: &App) -> impl IntoElement + use<> {
     div()
@@ -84,14 +85,14 @@ pub(super) fn row(index: usize, repo: &RepoInfo, monitor: &MonitoredRepo, cx: &A
                 .font_weight(FontWeight::MEDIUM)
                 .hover(|d| d.bg(t.hover))
                 .child(div().min_w_0().truncate().child(label))
-                .on_click(move |_, w, cx| forge::show_mr(cx, w, path.clone(), number))
+                .on_hint_click(move |_, w, cx| forge::show_mr(cx, w, path.clone(), number))
         } else {
             ui::quiet_button(("overview.repo.createMr", index), "Create MR", cx)
                 .test_support()
                 .role(Role::Button)
                 .aria_label("Create MR")
                 .h(segment::HEIGHT)
-                .on_click(move |_, w, cx| {
+                .on_hint_click(move |_, w, cx| {
                     Workspace::global(cx)
                         .update(cx, |ws, cx| ws.set_current(Some(path.clone()), cx));
                     actions::dispatch(w, cx, "mr.create");

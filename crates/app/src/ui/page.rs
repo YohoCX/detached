@@ -13,6 +13,7 @@ use gpui_kit::{
 
 use super::theme::{control, space};
 use super::{Icon, motion, radius, text, theme};
+use crate::ui::key_hints::HintClick;
 
 /// A select option: its value and its text.
 #[derive(Clone)]
@@ -41,14 +42,15 @@ pub fn select<V: Clone + PartialEq + 'static>(
     pick: &Pick<V>,
     id: impl Into<ElementId>,
     cx: &App,
-) -> Select<Vec<Opt<V>>> {
+) -> Stateful<Div> {
     // As high as `ui::input`.
-    Select::new(pick)
+    let select = Select::new(pick)
         .id(id)
         .h(px(32.))
         .px(space::MD)
         .bg(theme(cx).input)
-        .rounded(radius::ITEM)
+        .rounded(radius::ITEM);
+    super::key_hints::hint_select(select, pick)
 }
 
 /// A `ui::button` that runs `click`, or is dimmed and does nothing.
@@ -100,7 +102,7 @@ fn act<T: 'static>(
         .role(Role::Button)
         .aria_label(label)
         .map(|b| match enabled {
-            true => b.on_click(
+            true => b.on_hint_click(
                 cx.listener(move |this, _: &ClickEvent, window, cx| click(this, window, cx)),
             ),
             false => b.opacity(0.5),
@@ -204,7 +206,7 @@ pub fn refresh<T: 'static>(
     super::titled(super::icon_button(id, Icon::Refresh, cx), "Refresh")
         .test_support()
         .map(|b| match enabled {
-            true => b.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| click(this, cx))),
+            true => b.on_hint_click(cx.listener(move |this, _: &ClickEvent, _, cx| click(this, cx))),
             false => b.opacity(0.5),
         })
         .into_any_element()
@@ -359,7 +361,7 @@ pub fn path(
         .cursor_pointer()
         .hover(|s| s.text_color(t.fg))
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .on_click(move |_, _, cx| {
+        .on_hint_click(move |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()))
         })
         .child(shown)

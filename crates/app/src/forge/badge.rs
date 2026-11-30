@@ -10,6 +10,7 @@ use super::{color, glyph, name, pipelines::Session};
 use crate::actions::{self, Group, Registration};
 use crate::dock;
 use crate::ui::{self, radius, space, theme};
+use crate::ui::key_hints::HintClick;
 use kernel::forge;
 use kernel::repo::Repo;
 use kernel::resource::Interest;
@@ -94,7 +95,7 @@ impl Render for PipelineBadge {
             .whitespace_nowrap()
             .hover(|s| s.bg(t.hover))
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .on_click(|_, window, cx| dock::open("pipelines", window, cx))
+            .on_hint_click(|_, window, cx| dock::open("pipelines", window, cx))
             .child(div().text_color(color(&p.status, cx)).child(glyph))
             .child(status)
             .into_any_element()

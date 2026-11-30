@@ -22,6 +22,7 @@ use super::{color, core, glyph, name, note, now, setup_note, took};
 use crate::settings;
 use crate::ui::{self, Icon, Menu, radius, text, theme};
 use crate::util;
+use crate::ui::key_hints::HintClick;
 use kernel::blocking;
 use kernel::doc::{DocRef, Location};
 use kernel::forge::{self, setup_problem};
@@ -429,7 +430,7 @@ impl Pipelines {
             .font_weight(FontWeight::SEMIBOLD)
             .when(self.busy, |b| b.opacity(0.5))
             .when(!self.busy, |b| {
-                b.on_click(cx.listener(move |this, _, _, cx| run(this, cx)))
+                b.on_hint_click(cx.listener(move |this, _, _, cx| run(this, cx)))
             })
             .child(label)
     }
@@ -477,7 +478,7 @@ impl Pipelines {
                 let run = ui::button("pipelines.run", "Run Pipeline…", cx)
                     .when(off, |b| b.opacity(0.5))
                     .when(!off, |b| {
-                        b.on_click(cx.listener(|this, _, window, cx| this.open_run(window, cx)))
+                        b.on_hint_click(cx.listener(|this, _, window, cx| this.open_run(window, cx)))
                     });
                 d.child(ui::disabled(run, off).test_support())
             })
@@ -485,7 +486,7 @@ impl Pipelines {
                 ui::icon_button("pipelines.refresh", Icon::Refresh, cx)
                     .test_support()
                     .tooltip(|window, cx| Tooltip::new("Refresh").build(window, cx))
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    .on_hint_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             )
     }
 
@@ -516,7 +517,7 @@ impl Pipelines {
                     ui::icon_button(("run.remove", i), Icon::Close.size(px(12.)), cx)
                         .test_support()
                         .tooltip(|window, cx| Tooltip::new("Remove").build(window, cx))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_hint_click(cx.listener(move |this, _, _, cx| {
                             if let Some(f) = &mut this.run {
                                 f.vars.remove(i);
                             }
@@ -555,7 +556,7 @@ impl Pipelines {
                     .border_color(t.line)
                     .rounded(radius::ITEM)
                     .bg(t.input)
-                    .on_click(cx.listener(|this, e, window, cx| this.pick_workflow(e, window, cx)))
+                    .on_hint_click(cx.listener(|this, e, window, cx| this.pick_workflow(e, window, cx)))
                     .child(workflow)
                     .child(Icon::Down.size(px(12.)));
                 d.child(field("Workflow", pick.into_any_element()))
@@ -565,7 +566,7 @@ impl Pipelines {
                 ui::icon_button("run.add", Icon::Plus.size(px(12.)), cx)
                     .test_support()
                     .child(if f.github { "Input" } else { "Variable" })
-                    .on_click(cx.listener(|this, _, window, cx| this.add_var(window, cx))),
+                    .on_hint_click(cx.listener(|this, _, window, cx| this.add_var(window, cx))),
             )
             .child(div().flex_1())
             .child(
@@ -573,13 +574,13 @@ impl Pipelines {
                     .test_support()
                     .when(!can_run, |b| b.opacity(0.5))
                     .when(can_run, |b| {
-                        b.on_click(cx.listener(|this, _, _, cx| this.start(cx)))
+                        b.on_hint_click(cx.listener(|this, _, _, cx| this.start(cx)))
                     }),
             )
             .child(
                 ui::button("run.cancel", "Cancel", cx)
                     .test_support()
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_hint_click(cx.listener(|this, _, _, cx| {
                         this.run = None;
                         cx.notify();
                     })),
@@ -636,7 +637,7 @@ impl Pipelines {
                     .items_center()
                     .gap(ui::space::MD)
                     .px(ui::space::XS)
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(&p1, cx)))
+                    .on_hint_click(cx.listener(move |this, _, _, cx| this.toggle(&p1, cx)))
                     .child(match self.stages.contains_key(&p.id) {
                         true => Icon::Down.size(px(12.)),
                         false => Icon::Chevron.size(px(12.)),
@@ -718,7 +719,7 @@ impl Pipelines {
                     .items_center()
                     .gap(ui::space::MD)
                     .px(ui::space::XS)
-                    .on_click(move |_, w, cx| {
+                    .on_hint_click(move |_, w, cx| {
                         nav::visit(cx, &loc);
                         crate::dock::open_companion(loc.clone().into(), true, w, cx);
                     })
@@ -833,7 +834,7 @@ impl Render for Pipelines {
                             ui::button("pipelines.settings", "Open Settings", cx)
                                 .test_support()
                                 .text_color(t.fg)
-                                .on_click(|_, _, cx| settings::open(cx, "repository")),
+                                .on_hint_click(|_, _, cx| settings::open(cx, "repository")),
                         )
                     })
                     .into_any_element()

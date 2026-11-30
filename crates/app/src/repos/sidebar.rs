@@ -27,6 +27,7 @@ use crate::dock;
 use crate::ui::tree::{chevron, nest, slot};
 use crate::ui::{self, Icon, Menu, radius, text, theme, theme::Theme};
 use crate::util::{folder_name, in_folder};
+use crate::ui::key_hints::HintClick;
 use kernel::activity::Activity;
 use kernel::invalidate;
 use kernel::repo::Repo;
@@ -315,10 +316,10 @@ impl Sidebar {
         let actions = div().flex().gap(ui::space::XXS).children([
             ui::hover_button("newChat", Icon::Chat.size(px(12.)), "New chat here", cx)
                 .test_support()
-                .on_click(move |_, _, cx| crate::chat::new_chat(chat.clone(), cx)),
+                .on_hint_click(move |_, _, cx| crate::chat::new_chat(chat.clone(), cx)),
             ui::hover_button("remove", Icon::Minus.size(px(12.)), "Remove folder", cx)
                 .test_support()
-                .on_click(click(in_workspace(api::remove_folder, workspace, folder))),
+                .on_hint_click(click(in_workspace(api::remove_folder, workspace, folder))),
         ]);
         line(ix, 0)
             .group(ui::HOVER)
@@ -328,7 +329,7 @@ impl Sidebar {
             .aria_label(folder_name(folder).to_string())
             .aria_description(tip.clone())
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx)))
+            .on_hint_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx)))
             .on_aux_click(menu)
             .child(slot().text_color(t.muted).child(chevron(open)))
             .child(
@@ -373,7 +374,7 @@ impl Sidebar {
             .aria_label(name.to_string())
             .aria_description(tip.clone())
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx)))
+            .on_hint_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx)))
             .on_aux_click(move |e, window, cx| {
                 if e.is_secondary() {
                     folder_menu(this.clone(), &menu, open, cx).show(e.position(), window, cx)
@@ -412,7 +413,7 @@ impl Sidebar {
                 .rounded(radius::BADGE)
                 .text_color(t.muted)
                 .hover(|s| s.bg(t.hover))
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx)))
+                .on_hint_click(cx.listener(move |this, _, _, cx| this.toggle(key.clone(), cx)))
                 .child(chevron(open))
         });
 
@@ -475,13 +476,13 @@ impl Sidebar {
         let actions = div().flex().gap(ui::space::XXS).children([
             ui::hover_button("fetch", Icon::Fetch.size(px(12.)), "Fetch", cx)
                 .test_support()
-                .on_click(one(Kind::Fetch)),
+                .on_hint_click(one(Kind::Fetch)),
             ui::hover_button("pull", Icon::Pull.size(px(12.)), "Pull", cx)
                 .test_support()
-                .on_click(one(Kind::Pull)),
+                .on_hint_click(one(Kind::Pull)),
             ui::hover_button("remove", Icon::Close.size(px(12.)), "Remove from list", cx)
                 .test_support()
-                .on_click(click(remove_repo(&r.workspace, &r.repo.path, r.solo))),
+                .on_hint_click(click(remove_repo(&r.workspace, &r.repo.path, r.solo))),
         ]);
 
         let (ws, solo, select) = (r.workspace.clone(), r.solo, path.clone());
@@ -501,7 +502,7 @@ impl Sidebar {
             .aria_description(tip.clone())
             .aria_selected(selected)
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .on_click(move |_, _, cx| select_repo(&select, cx))
+            .on_hint_click(move |_, _, cx| select_repo(&select, cx))
             .on_aux_click(move |e, window, cx| {
                 if e.is_secondary() {
                     select_repo(&path, cx);
@@ -553,7 +554,7 @@ impl Render for Sidebar {
             .child(
                 ui::titled(ui::icon_button("sidebar.add", Icon::Plus, cx), "Add folder")
                     .test_support()
-                    .on_click(|_, _, cx| add_folders(cx)),
+                    .on_hint_click(|_, _, cx| add_folders(cx)),
             )
             .child(
                 ui::titled(
@@ -561,7 +562,7 @@ impl Render for Sidebar {
                     "Refresh",
                 )
                 .test_support()
-                .on_click(refresh),
+                .on_hint_click(refresh),
             );
         let body = if !rows.is_empty() {
             let n = rows.len();
@@ -578,7 +579,7 @@ impl Render for Sidebar {
                 .child(
                     ui::primary_button("sidebar.addFolder", "Add folder…", cx)
                         .test_support()
-                        .on_click(|_, _, cx| add_folders(cx)),
+                        .on_hint_click(|_, _, cx| add_folders(cx)),
                 )
                 .into_any_element()
         };

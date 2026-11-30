@@ -15,6 +15,7 @@ use crate::actions::{self, Registration};
 use crate::keymap;
 use crate::shell::{self, TopBar};
 use crate::ui::{self, Icon, radius, theme};
+use crate::ui::key_hints::HintClick;
 use kernel::workspace::Workspace;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,7 +182,7 @@ impl Render for Pill {
             .text_color(t.muted)
             .hover(|s| s.border_color(t.selected_ring))
             .active(|s| s.opacity(0.75))
-            .on_click(|_, window, cx| actions::dispatch(window, cx, "search.everywhere"))
+            .on_hint_click(|_, window, cx| actions::dispatch(window, cx, "search.everywhere"))
             .child(Icon::Search.size(px(14.)))
             .child(
                 div()

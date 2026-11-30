@@ -12,6 +12,7 @@ use gpui_kit::{
 };
 
 use crate::ui::{self, GAP, text, theme};
+use crate::ui::key_hints::{HintChange, HintClick};
 use kernel::activity::Activity;
 use kernel::blocking;
 use kernel::invalidate;
@@ -274,7 +275,7 @@ impl Render for Sheet {
                                 .checked(checked)
                                 .disabled(row.refusal.is_some() || form.saving)
                                 .label(format!("{} · {branch}", row.name))
-                                .on_click(cx.listener(move |s, checked: &bool, _, cx| {
+                                .on_hint_change(row.refusal.is_none() && !form.saving, cx.listener(move |s, checked: &bool, _, cx| {
                                     if let Some(f) = &mut s.form {
                                         if *checked {
                                             f.selected.insert(repo.clone(), path.clone());
@@ -348,13 +349,13 @@ impl Render for Sheet {
                     .child(
                         ui::quiet_button("sessions.cancel", "Cancel", cx)
                             .test_support()
-                            .on_click(cx.listener(|s, _, window, cx| s.close(window, cx))),
+                            .on_hint_click(cx.listener(|s, _, window, cx| s.close(window, cx))),
                     )
                     .child(
                         ui::primary_button("sessions.submit", label, cx)
                             .test_support()
                             .when(disabled, |d| d.opacity(0.5))
-                            .on_click(cx.listener(|s, _, window, cx| s.submit(window, cx))),
+                            .on_hint_click(cx.listener(|s, _, window, cx| s.submit(window, cx))),
                     ),
             );
         let handle = cx.weak_entity();

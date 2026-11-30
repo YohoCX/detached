@@ -137,6 +137,8 @@ setup, RM34 notifications, RM35 terminal tabs, RM36 docs and parity.
 
 [Decision](docs/decisions/2026-12-01-from-shellio.md).
 
+**Status (2026-12-01): X4 implemented.**
+
 1. **X1 Limits, one shape for every provider.** Core keeps the provider's reported windows and read times
    per account across chats and restarts. The rail and composer share `ui::quota_meter`, amber at 10 % left
    or less and dimmed after 30 minutes. The loop and run records use the same store. Done (2026-12-01).

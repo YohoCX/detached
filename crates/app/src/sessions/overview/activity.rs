@@ -26,6 +26,7 @@ use kernel::{forge, proc, workset};
 use super::{Overview, status};
 use crate::ui::{self, Icon, Signal, space, text, theme};
 use crate::{chat, dock, util};
+use crate::ui::key_hints::HintClick;
 
 pub(super) struct OverviewActivity {
     repos: HashMap<String, MonitoredRepo>,
@@ -623,7 +624,7 @@ fn row(
                 .text_color(t.muted)
                 .child(Icon::Chevron.size(text::SMALL)),
         )
-        .on_click(move |_, w, cx| open(w, cx))
+        .on_hint_click(move |_, w, cx| open(w, cx))
         .into_any_element()
 }
 

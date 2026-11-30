@@ -16,6 +16,7 @@ use crate::files::{Annotation, DiffOptions, DiffSide, OnAdd};
 use crate::ui::theme::{mono, room};
 use crate::ui::{self, Signal, space, text, theme};
 use crate::{chat, util};
+use crate::ui::key_hints::HintClick;
 
 pub(super) struct Draft {
     anchor: Anchor,
@@ -252,7 +253,7 @@ impl WorkingChanges {
                         .child(
                             ui::quiet_button("room.notes.cancel", "Cancel", cx)
                                 .test_support()
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_hint_click(cx.listener(|this, _, _, cx| {
                                     this.draft = None;
                                     cx.notify();
                                 })),
@@ -279,7 +280,7 @@ impl WorkingChanges {
                         .test_support()
                         .aria_label(label)
                         .aria_expanded(self.notes_open)
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_hint_click(cx.listener(|this, _, _, cx| {
                             this.notes_open = !this.notes_open;
                             cx.notify();
                         })),
@@ -288,7 +289,7 @@ impl WorkingChanges {
                     d.child(
                         ui::quiet_button("room.notes.clear", "Clear", cx)
                             .test_support()
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_hint_click(cx.listener(|this, _, _, cx| {
                                 if let Some(review) = &this.review {
                                     review.clear(cx);
                                     this.notes_open = false;
@@ -357,7 +358,7 @@ impl NoteCard {
                     .child(
                         ui::quiet_button("room.note.edit", "Edit", cx)
                             .test_support()
-                            .on_click(move |_, w, cx| {
+                            .on_hint_click(move |_, w, cx| {
                                 edit.update(cx, |this, cx| this.edit_note(at.clone(), w, cx))
                                     .ok();
                             }),
@@ -365,7 +366,7 @@ impl NoteCard {
                     .child(
                         ui::quiet_button("room.note.resolve", "Resolve", cx)
                             .test_support()
-                            .on_click(move |_, _, cx| {
+                            .on_hint_click(move |_, _, cx| {
                                 resolve
                                     .update(cx, |this, cx| {
                                         let editing = this

@@ -23,6 +23,7 @@ use crate::actions::{self, Group, Registration};
 use crate::dock::DocKind;
 use crate::ui;
 use crate::util::folder_name;
+use crate::ui::key_hints::HintClick;
 use kernel::blocking;
 use kernel::doc::Doc;
 use kernel::ui_state;
@@ -225,7 +226,7 @@ impl Render for Loose {
             let path = PathBuf::from(&self.path);
             ui::button("loose.add", format!("Add {name} to the workspace"), cx)
                 .test_support()
-                .on_click(move |_, _, cx| {
+                .on_hint_click(move |_, _, cx| {
                     let (path, added) = (path.clone(), crate::repos::add_folder(root.clone(), cx));
                     cx.spawn(async move |cx| {
                         added.await;

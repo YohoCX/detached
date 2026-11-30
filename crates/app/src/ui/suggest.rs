@@ -10,6 +10,7 @@ use gpui_kit::{
 };
 
 use super::{glass, pressable, radius, space, text, theme};
+use crate::ui::key_hints::HintClick;
 
 type Items = Box<dyn Fn(&App) -> Vec<SharedString>>;
 
@@ -158,7 +159,7 @@ impl Render for Suggest {
                     false => r.hover(|s| s.bg(t.hover)),
                 })
                 .child(div().truncate().child(item.clone()))
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_hint_click(cx.listener(move |this, _, window, cx| {
                     this.pick(item.clone(), window, cx);
                     cx.notify();
                 }))

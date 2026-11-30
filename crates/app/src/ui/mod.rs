@@ -8,6 +8,7 @@ pub mod disabled;
 pub mod graph;
 pub mod grip;
 pub mod icon;
+pub(crate) mod key_hints;
 pub mod menu;
 pub mod overlay;
 pub mod page;
@@ -46,6 +47,7 @@ pub use suggest::Suggest;
 pub use theme::{GAP, TAB_TITLE, radius, space, text, theme};
 
 use crate::util::{self, Status, fuzzy};
+use key_hints::HintClick;
 use theme::control;
 
 /// How long motion takes: popovers, peeks, sheets and slower panel fades.
@@ -196,7 +198,7 @@ pub fn modal(
         .bg(theme(cx).scrim)
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_, window, cx| close(window, cx));
+        .on_hint_click(move |_, window, cx| close(window, cx));
     let scrim = scrim.with_animation("scrim.in", Animation::new(motion::BASE), |s, t| {
         s.opacity(t)
     });

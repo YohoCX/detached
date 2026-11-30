@@ -13,6 +13,7 @@ use kernel::workspace::Workspace;
 
 use crate::ui::{self, Signal, space, text, theme};
 use crate::{keymap, sessions};
+use crate::ui::key_hints::HintClick;
 
 pub(super) struct Review {
     selected: Option<String>,
@@ -157,12 +158,12 @@ impl Review {
                     ui::primary_button("review.confirm", "Confirm", cx)
                         .test_support()
                         .when(!chord.is_empty(), |b| b.child(ui::kbd(chord, cx)))
-                        .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
+                        .on_hint_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
                 )
                 .child(
                     ui::quiet_button("review.cancel", "Cancel", cx)
                         .test_support()
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_hint_click(cx.listener(|this, _, _, cx| {
                             this.confirm = None;
                             cx.notify();
                         })),
@@ -179,12 +180,12 @@ impl Review {
                 .child(
                     ui::quiet_button("review.open", "Open Changes", cx)
                         .test_support()
-                        .on_click(move |_, w, cx| sessions::open_review(&sid, w, cx)),
+                        .on_hint_click(move |_, w, cx| sessions::open_review(&sid, w, cx)),
                 )
                 .child(
                     ui::quiet_button("review.refresh", "Refresh", cx)
                         .test_support()
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_hint_click(cx.listener(|this, _, _, cx| {
                             if let Some(current) = &this.current {
                                 current.rows.refresh(cx);
                             }
@@ -194,7 +195,7 @@ impl Review {
                     d.child(
                         ui::button("review.publish", format!("Push & MR set ({publish})…"), cx)
                             .test_support()
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_hint_click(cx.listener(move |this, _, _, cx| {
                                 this.request(
                                     Action::Publish {
                                         title: title.clone(),
@@ -209,7 +210,7 @@ impl Review {
                         ui::primary_button("review.merge", format!("Accept & merge ({merge})"), cx)
                             .test_support()
                             .when(!chord.is_empty(), |b| b.child(ui::kbd(chord, cx)))
-                            .on_click(cx.listener(|this, _, _, cx| this.merge(cx))),
+                            .on_hint_click(cx.listener(|this, _, _, cx| this.merge(cx))),
                     )
                 })
                 .when(running, |d| d.child("Working…"))
@@ -307,7 +308,7 @@ impl Review {
                                 div().child(
                                     ui::quiet_button(("review.check", i), "Run check", cx)
                                         .test_support()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                        .on_hint_click(cx.listener(move |this, _, _, cx| {
                                             if let Some(current) = &this.current {
                                                 Self::start(
                                                     current,
@@ -353,7 +354,7 @@ impl Review {
                                             cx,
                                         )
                                         .test_support()
-                                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                                        .on_hint_click(move |_, _, cx| cx.open_url(&url)),
                                     ),
                                 );
                             }
@@ -409,7 +410,7 @@ fn draft_controls(current: &Current, row: &Row, i: usize, cx: &App) -> Option<Di
                         .child(
                             ui::quiet_button(("review.draft.cancel", i), "Cancel draft", cx)
                                 .test_support()
-                                .on_click(move |_, _, cx| {
+                                .on_hint_click(move |_, _, cx| {
                                     acceptance::cancel_draft(cx, &run, &checkout);
                                 }),
                         ),
@@ -443,7 +444,7 @@ fn draft_controls(current: &Current, row: &Row, i: usize, cx: &App) -> Option<Di
                     actions = actions.child(
                         ui::quiet_button(("review.draft.copy", i), "Copy message", cx)
                             .test_support()
-                            .on_click(move |_, _, cx| {
+                            .on_hint_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                             }),
                     );
@@ -466,7 +467,7 @@ fn draft_controls(current: &Current, row: &Row, i: usize, cx: &App) -> Option<Di
         actions = actions.child(
             ui::quiet_button(("review.draft", i), "Draft commit message with AI", cx)
                 .test_support()
-                .on_click(move |_, _, cx| {
+                .on_hint_click(move |_, _, cx| {
                     acceptance::start_draft(
                         cx,
                         ws.clone(),
@@ -565,7 +566,7 @@ impl Render for Review {
                     .test_support()
                     .aria_selected(selected)
                     .when(selected, |b| b.bg(t.selected).text_color(t.fg))
-                    .on_click(cx.listener(move |this, _, _, cx| this.select(Some(id.clone()), cx)))
+                    .on_hint_click(cx.listener(move |this, _, _, cx| this.select(Some(id.clone()), cx)))
             })
             .collect::<Vec<_>>();
         div()

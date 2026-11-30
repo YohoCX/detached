@@ -31,6 +31,7 @@ use crate::ui::page::{
     select, tag,
 };
 use crate::ui::{self, radius, text, theme, theme::mono};
+use crate::ui::key_hints::HintClick;
 use kernel::blocking;
 use kernel::workspace::Workspace;
 
@@ -854,7 +855,7 @@ fn form_view(f: &Form, cx: &mut Context<Model>) -> impl IntoElement + use<> {
                     ui::primary_button("accounts.save", "Save", cx)
                         .test_support()
                         .role(Role::Button)
-                        .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                        .on_hint_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                 )
                 .child(button(
                     "accounts.cancel",
