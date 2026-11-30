@@ -122,7 +122,7 @@ impl DocKind for ProcessDoc {
         }
     }
 
-    fn closing(&self, doc: &Doc, id: &ScopeId, cx: &mut App) {
+    fn closing(&self, doc: &Doc, id: &ScopeId, _: &str, cx: &mut App) {
         if let Some(repo) = doc.repo()
             && let Some(scope) = Workspace::get(cx).scope_in(id).cloned()
         {

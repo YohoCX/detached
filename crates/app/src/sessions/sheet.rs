@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use detached_core::sessions::{self, Candidate};
+use detached_core::sessions::Candidate;
 use gpui_kit::base::{Disableable, TestSupportExt};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Enter, Escape, InputEvent, InputState};
@@ -13,8 +13,7 @@ use gpui_kit::{
 
 use crate::ui::{self, GAP, text, theme};
 use kernel::activity::Activity;
-use kernel::blocking;
-use kernel::invalidate;
+use kernel::calls::{EditSession, Scope};
 use kernel::workspace::Workspace;
 
 struct Controller(WeakEntity<Sheet>);
@@ -52,11 +51,13 @@ fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let Some(ws) = Workspace::get(cx).id().map(str::to_string) else {
+    let w = Workspace::get(cx);
+    if w.id().is_none() {
         return;
-    };
+    }
+    let scope = w.scope().clone();
     if let Some(sheet) = cx.try_global::<Controller>().and_then(|c| c.0.upgrade()) {
-        sheet.update(cx, |s, cx| s.open(ws, rename, draft_name, window, cx));
+        sheet.update(cx, |s, cx| s.open(scope, rename, draft_name, window, cx));
     }
 }
 
@@ -66,7 +67,7 @@ struct Sheet {
 }
 
 struct Form {
-    ws: String,
+    scope: Scope,
     rename: Option<String>,
     from_new: bool,
     rows: Vec<Candidate>,
@@ -79,7 +80,7 @@ struct Form {
 impl Sheet {
     fn open(
         &mut self,
-        ws: String,
+        scope: Scope,
         rename: Option<(String, String)>,
         draft_name: Option<String>,
         window: &mut Window,
@@ -98,7 +99,7 @@ impl Sheet {
             input.select_all(window, cx);
         });
         let mut form = Form {
-            ws: ws.clone(),
+            scope: scope.clone(),
             rename: rename.map(|(id, _)| id),
             from_new: draft_name.is_some(),
             rows: vec![],
@@ -108,8 +109,7 @@ impl Sheet {
             load: None,
         };
         if form.rename.is_none() {
-            let core = kernel::core(cx).clone();
-            let load = blocking::run(cx, move || sessions::candidates(&core, &ws));
+            let load = scope.worktree_candidates(cx);
             form.load = Some(cx.spawn(async move |this, cx| {
                 let result = load.await;
                 _ = this.update(cx, |s, cx| {
@@ -147,28 +147,32 @@ impl Sheet {
         }
         form.saving = true;
         form.error = None;
-        let (ws, id) = (form.ws.clone(), form.rename.clone());
-        let paths: Vec<_> = form.selected.values().cloned().collect();
-        let core = kernel::core(cx).clone();
-        let work = blocking::run(cx, {
-            let ws = ws.clone();
-            move || match id {
-                Some(id) => sessions::rename(&core, &ws, &id, &name).map(|()| None),
-                None => sessions::adopt(&core, &ws, &name, &paths).map(Some),
-            }
-        });
+        let scope = form.scope.clone();
+        let edit = match &form.rename {
+            Some(id) => EditSession::Rename {
+                id: id.clone(),
+                name,
+            },
+            None => EditSession::Adopt {
+                name,
+                paths: form.selected.values().cloned().collect(),
+            },
+        };
+        let work = scope.edit_session(cx, edit);
         cx.spawn_in(window, async move |this, cx| {
             let done = work.await;
             _ = this.update_in(cx, |s, window, cx| {
                 match done {
                     Ok(set) => {
-                        if s.form.take().is_some_and(|f| f.from_new) {
-                            super::provision::dismiss_new(cx);
-                        }
-                        if let Some(set) = set {
-                            Workspace::global(cx)
-                                .update(cx, |w, cx| w.session_adopted(&ws, set, cx));
-                            if Workspace::get(cx).id() == Some(&ws) {
+                        let from_new = s.form.take().is_some_and(|f| f.from_new);
+                        if Workspace::get(cx).scope().id() == scope.id() {
+                            if from_new {
+                                super::provision::dismiss_new(cx);
+                            }
+                            if let Some(set) = set {
+                                Workspace::global(cx).update(cx, |w, cx| {
+                                    w.select_saved_session(scope.id(), &set.id, cx)
+                                });
                                 crate::files::choose_explorer(
                                     crate::files::ExplorerMode::Files,
                                     window,
@@ -176,7 +180,6 @@ impl Sheet {
                                 );
                             }
                         }
-                        invalidate::rescan(cx);
                     }
                     Err(e) => {
                         if let Some(f) = &mut s.form {
@@ -196,7 +199,11 @@ impl Sheet {
 
 impl Render for Sheet {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(form) = &self.form else {
+        let Some(form) = self
+            .form
+            .as_ref()
+            .filter(|form| form.scope.id() == Workspace::get(cx).scope().id())
+        else {
             return div();
         };
         let t = theme(cx);

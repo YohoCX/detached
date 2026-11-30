@@ -221,7 +221,7 @@ pub trait Session: Send {
 pub type SettingAck = Box<dyn FnOnce(std::result::Result<(), String>) + Send>;
 
 /// A prompt: its text and what goes with it.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Prompt {
     pub text: String,
     pub parts: Vec<Part>,
@@ -248,10 +248,11 @@ impl Prompt {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Part {
     Image {
         mime: String,
+        #[serde(with = "image_bytes")]
         data: Vec<u8>,
     },
     /// A file by its path: with its text when it goes in whole, without when it goes as a link.
@@ -261,14 +262,41 @@ pub enum Part {
     },
 }
 
+mod image_bytes {
+    use super::{Engine as _, STANDARD};
+    use serde::{Deserialize, Deserializer, Serializer, de::Error as _};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        STANDARD.decode(String::deserialize(deserializer)?).map_err(D::Error::custom)
+    }
+
+    #[test]
+    fn prompt_images_round_trip_as_base64() {
+        let prompt = super::Prompt {
+            text: "Describe the image".into(),
+            parts: vec![super::Part::Image {
+                mime: "image/png".into(),
+                data: vec![0, 127, 255],
+            }],
+        };
+        let wire = serde_json::to_string(&prompt).unwrap();
+        assert!(wire.contains(r#""data":"AH//""#));
+        assert_eq!(serde_json::from_str::<super::Prompt>(&wire).unwrap(), prompt);
+    }
+}
+
 /// What a prompt part leaves in the transcript: a name and how it went.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Chip {
     pub name: String,
     pub kind: ChipKind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ChipKind {
     Image,
     /// A file whose text went in.
@@ -345,7 +373,7 @@ impl Part {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Setting {
     Model(String),
     Effort(String),
@@ -368,7 +396,7 @@ pub struct Caps {
 
 /// What a session may load of the repo's and the user's settings; every kind has the host's MCP
 /// server alone.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Kind {
     /// The chat, and a trusted subject's finders: the repo's settings once trusted.
     Chat,
@@ -485,14 +513,14 @@ pub struct Account {
 }
 
 /// A select config option and its current value: `mode`, `model`, `effort`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     pub id: String,
     pub value: String,
     pub values: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Update {
     /// User text, text and a thought come in chunks, each going on with the last item of its kind.
     User(String),
@@ -533,7 +561,7 @@ pub enum Update {
     Refused(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Piece {
     Context,
     Limits,
@@ -541,7 +569,7 @@ pub enum Piece {
     Effort,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Tool {
     pub id: String,
     pub title: Option<String>,
@@ -644,7 +672,7 @@ impl Model {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Question {
     pub question: String,
     pub header: String,
@@ -652,7 +680,7 @@ pub struct Question {
     pub options: Vec<Choice>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Choice {
     pub label: String,
     pub description: String,
@@ -666,7 +694,7 @@ pub struct SlashCommand {
 }
 
 /// A plan limit's window, as `/usage` shows it.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Limit {
     /// "5h", "Week", or a model's weekly window by its name.
     pub name: String,
@@ -676,25 +704,25 @@ pub struct Limit {
     pub resets: Option<u64>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Task {
     pub id: String,
     pub description: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContextPart {
     pub name: String,
     pub tokens: u64,
 }
 
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 pub struct History {
     pub chats: Vec<Past>,
     pub errors: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Past {
     pub id: String,
     pub title: String,
@@ -733,20 +761,20 @@ pub struct Turn {
     pub tokens: Option<(u64, u64)>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TurnConfig {
     pub model: Option<String>,
     pub effort: Option<String>,
 }
 
 /// A turn that failed: what the agent said, and the cause where the host acts on it.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Failure {
     pub text: String,
     pub cause: Option<Cause>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Cause {
     OutOfExtraUsage,
     /// The rejected window's reset in milliseconds since the epoch.

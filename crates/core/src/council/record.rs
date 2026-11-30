@@ -305,7 +305,7 @@ pub fn read(dir: &Path) -> Result<Vec<(i64, Event)>> {
         .collect())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Status {
     Queued,
     Running,
@@ -313,7 +313,7 @@ pub enum Status {
     Degraded,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Participant {
     pub name: String,
     pub role: String,
@@ -333,7 +333,7 @@ pub struct Participant {
     pub note: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Found {
     pub id: String,
     pub participant: String,
@@ -358,7 +358,7 @@ impl Found {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Idea {
     pub id: String,
     pub participant: String,
@@ -370,7 +370,7 @@ pub struct Idea {
 }
 
 /// A finding's latest Fix.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Fixing {
     pub branch: String,
     pub tree: String,
@@ -381,7 +381,7 @@ pub struct Fixing {
 }
 
 /// A run as its log says it went.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct State {
     pub started: Option<Started>,
     pub at: i64,
@@ -1091,6 +1091,9 @@ mod tests {
             r.append(now(), e).unwrap();
         }
         let s = State::replay(&read(dir.path()).unwrap());
+        let wire = serde_json::to_value(&s).unwrap();
+        let mirror: State = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&mirror).unwrap(), wire);
         assert_eq!(s.heads().count(), 2);
         let group = s.sources("bugs-1");
         assert_eq!(group.len(), 2);

@@ -36,7 +36,7 @@ pub struct LogPage {
     pub next_offset: Option<u64>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Status {
     Unconfigured,
     Needed,

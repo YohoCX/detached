@@ -93,14 +93,16 @@ impl Live {
         self.session.update(cx, |s, cx| {
             s.worker_scope = scope;
             s.items.push(Item::User(prompt.clone()));
-            s.begin(prompt.into(), cx);
+            s.begin(detached_core::backend::Prompt::from(prompt).into(), cx);
         });
+        inbox::changed(cx);
     }
 
     pub(super) async fn finish(&mut self, cx: &mut AsyncApp) {
         while cx.update(|cx| self.session.read(cx).busy()) {
             let _ = self.updates.next().await;
         }
+        cx.update(inbox::changed);
     }
 }
 

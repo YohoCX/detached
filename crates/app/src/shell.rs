@@ -316,7 +316,7 @@ pub(crate) fn enter_chat_only(window: &mut Window, cx: &mut App) {
         s.view = ShellView::ChatOnly;
         let key = (repo.clone(), n);
         let view = match &s.chat_only {
-            Some((k, v)) if *k == key => v.clone(),
+            Some((k, v)) if *k == key && v.read(cx).shows(&chat) => v.clone(),
             _ => {
                 let v = cx.new(|cx| chat::ChatView::new(chat, window, cx));
                 s.chat_only = Some((key, v.clone()));
@@ -388,7 +388,7 @@ fn visible_waiting<'a>(
 ) -> impl Iterator<Item = &'a Entry> {
     Waiting::get(cx).entries().filter(move |entry| {
         !matches!(&entry.kind, Kind::Doc { path, .. }
-            if ignored.and_then(|docs| docs.get(&entry.repo)).is_some_and(|paths| paths.contains(path)))
+            if ignored.and_then(|docs| docs.get(&crate::waiting::repo_key(entry))).is_some_and(|paths| paths.contains(path)))
     })
 }
 
@@ -589,10 +589,14 @@ impl Shell {
                 if let (Event::Shown { keep }, Some(doc)) = (e, w.read(cx).shown().cloned()) {
                     if this.view == ShellView::ChatOnly
                         && let Doc::Chat { ref repo, n } = doc
+                        && let Some(chat) = chat::tab_session(repo, n, cx)
                     {
-                        let chat = chat::session(repo, n, cx);
                         let key = (repo.clone(), n);
-                        if this.chat_only.as_ref().is_none_or(|(k, _)| *k != key) {
+                        if this
+                            .chat_only
+                            .as_ref()
+                            .is_none_or(|(k, v)| *k != key || !v.read(cx).shows(&chat))
+                        {
                             let v = cx.new(|cx| chat::ChatView::new(chat, window, cx));
                             this.chat_only = Some((key, v));
                         }

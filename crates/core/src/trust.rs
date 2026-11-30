@@ -11,6 +11,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher as _};
 use serde_json::Value;
 
+use serde::{Deserialize, Serialize};
+
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::runner::{Kind, out};
@@ -33,7 +35,7 @@ const QUIET: &[&str] = &[
 /// Front matter keys that run or grant something.
 const FRONT: &[&str] = &["hooks", "allowed-tools", "mcpServers", "permissionMode"];
 
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Project {
     /// What the repo's settings would run or allow, one line each.
     pub items: Vec<String>,

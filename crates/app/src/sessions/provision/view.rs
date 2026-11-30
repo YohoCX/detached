@@ -14,7 +14,7 @@ use super::*;
 
 impl Render for Sheet {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(dialog) = &self.dialog else {
+        let Some(dialog) = self.dialog.as_ref().filter(|_| self.in_scope(cx)) else {
             return div().into_any_element();
         };
         let title = match dialog {
@@ -46,7 +46,13 @@ impl Render for Sheet {
             })
             .when(self.busy && !matches!(dialog, Dialog::Result(..)), |d| {
                 d.when_some(self.current_op(cx), |d, op| {
-                    d.child(mono(op.line.clone(), cx))
+                    d.child(
+                        div()
+                            .id("sessions.provision.progress")
+                            .test_support()
+                            .aria_label(op.line)
+                            .children(op.recent.into_iter().map(|line| mono(line, cx))),
+                    )
                 })
             });
         let header = div().flex().flex_none().items_center().gap(GAP).child(
@@ -163,13 +169,12 @@ impl Render for Sheet {
 }
 
 impl Sheet {
-    fn current_op(&self, cx: &App) -> Option<kernel::activity::Op> {
-        let id = self.op?;
+    pub(super) fn current_op(&self, cx: &App) -> Option<kernel::activity::Op> {
+        let (scope, tag) = self.op.as_ref()?;
         Activity::global(cx)
             .read(cx)
-            .ops
-            .iter()
-            .find(|op| op.id == id)
+            .ops_in(scope.id())
+            .find(|op| op.tag.as_ref() == Some(tag))
             .cloned()
     }
 
@@ -721,7 +726,7 @@ impl Sheet {
                     && m.set.archived.is_none()
                     && self.loading.is_none()
                 {
-                    let (ws, set, repo) = (m.ws.clone(), m.set.clone(), repo.clone());
+                    let (scope, set, repo) = (m.scope.clone(), m.set.clone(), repo.clone());
                     let handle = cx.weak_entity();
                     d = d.child(button(
                         "sessions.drop",
@@ -730,11 +735,13 @@ impl Sheet {
                         !self.busy,
                         move |window, cx| {
                             _ = handle.update(cx, |s, cx| {
-                                if !s.refuse(&set, std::slice::from_ref(&repo), cx) {
+                                if !s.refuse(&scope, &set, Some(std::slice::from_ref(&repo)), cx) {
                                     s.commit(
-                                        ws.clone(),
-                                        set.clone(),
-                                        Commit::Drop(repo.clone()),
+                                        scope.clone(),
+                                        EditSession::Drop {
+                                            id: set.id.clone(),
+                                            repo: repo.clone(),
+                                        },
                                         window,
                                         cx,
                                     );
@@ -774,7 +781,7 @@ impl Sheet {
     fn render_result(
         &self,
         mut d: gpui_kit::Stateful<gpui_kit::Div>,
-        ws: &str,
+        scope: &Scope,
         set: &Workset,
         open: bool,
         cx: &mut Context<Self>,
@@ -794,7 +801,7 @@ impl Sheet {
         }
         for (i, m) in set.members.iter().enumerate() {
             let repo = m.repo.clone();
-            let (workspace, workset) = (ws.to_owned(), set.clone());
+            let (workspace, workset) = (scope.clone(), set.clone());
             let path = m.path.clone();
             let handle = cx.weak_entity();
             d = d.child(
@@ -877,9 +884,11 @@ impl Sheet {
                                             .map(|input| input.read(cx).value().to_string());
                                         s.run(
                                             ws.clone(),
-                                            set.clone(),
-                                            vec![repo.clone()],
-                                            Change::Provision(branch),
+                                            RunWorkset::Change {
+                                                id: set.id.clone(),
+                                                repos: vec![repo.clone()],
+                                                action: Change::Provision(branch),
+                                            },
                                             window,
                                             cx,
                                         );
@@ -892,30 +901,32 @@ impl Sheet {
                     .when(
                         !self.busy && m.state.usable() && m.stage != Stage::Ready,
                         |d| {
-                            d.child(button(
-                                ("sessions.term", i),
-                                "Terminal there",
-                                Kind::Quiet,
-                                true,
-                                {
-                                    let (path, ws, set) =
-                                        (path.clone(), workspace.clone(), workset.clone());
-                                    let handle = handle.clone();
-                                    move |window, cx| {
-                                        save(&ws, set.clone(), true, cx);
-                                        _ = handle.update(cx, |s, cx| s.close(cx));
-                                        dock::show(
-                                            Doc::Terminal {
-                                                id: 0,
-                                                cwd: path.clone(),
-                                            },
-                                            window,
-                                            cx,
-                                        )
-                                    }
-                                },
-                                cx,
-                            ))
+                            d.when(scope.id().is_local(), |d| {
+                                d.child(button(
+                                    ("sessions.term", i),
+                                    "Terminal there",
+                                    Kind::Quiet,
+                                    true,
+                                    {
+                                        let (path, ws, set) =
+                                            (path.clone(), workspace.clone(), workset.clone());
+                                        let handle = handle.clone();
+                                        move |window, cx| {
+                                            select(&ws, &set.id, cx);
+                                            _ = handle.update(cx, |s, cx| s.close(cx));
+                                            dock::show(
+                                                Doc::Terminal {
+                                                    id: 0,
+                                                    cwd: path.clone(),
+                                                },
+                                                window,
+                                                cx,
+                                            )
+                                        }
+                                    },
+                                    cx,
+                                ))
+                            })
                             .child(button(
                                 ("sessions.removeFailed", i),
                                 "Remove this worktree",
@@ -923,6 +934,7 @@ impl Sheet {
                                 true,
                                 move |_, cx| {
                                     manage(
+                                        workspace.clone(),
                                         workset.clone(),
                                         Manage::Cleanup(Some(repo.clone())),
                                         cx,
@@ -935,7 +947,7 @@ impl Sheet {
             );
         }
         let enabled = !self.busy && open && count > 0;
-        let (set, ws) = (set.clone(), ws.to_owned());
+        let (id, scope) = (set.id.clone(), scope.clone());
         let title = format!("Open {}", set.name);
         d.child(self.footer(
             button(
@@ -946,7 +958,7 @@ impl Sheet {
                 {
                     let handle = cx.weak_entity();
                     move |window, cx| {
-                        save(&ws, set.clone(), true, cx);
+                        select(&scope, &id, cx);
                         _ = handle.update(cx, |s, cx| s.close(cx));
                         crate::files::choose_explorer(
                             crate::files::ExplorerMode::Files,

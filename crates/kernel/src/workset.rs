@@ -1,12 +1,13 @@
 use std::time::Duration;
 
-use detached_core::api::{self, SessionBase};
-use detached_core::error::Result;
-use detached_core::sessions::{self, Job, Member, Overlap, Workset};
+use detached_core::api::SessionBase;
+use detached_core::sessions::{Member, Overlap, Workset};
 use detached_core::types::CommitSummary;
-use gpui::{App, Entity, Task};
+use gpui::{App, Entity, Global};
+use serde::{Deserialize, Serialize};
 
 use crate::activity::Activity;
+use crate::calls::ScopeId;
 use crate::resource::{self, On, Policy, Resource};
 use crate::workspace::Workspace;
 
@@ -15,124 +16,159 @@ pub mod assembly;
 
 const OVERLAP_POLL: Duration = Duration::from_secs(5);
 
-pub fn overlaps(cx: &mut App, workspace: &str, session: &str) -> Entity<Resource<Vec<Overlap>>> {
-    resource::get(
+pub fn overlaps(cx: &mut App, session: &str) -> Entity<Resource<Vec<Overlap>>> {
+    let scope = Workspace::get(cx).scope().clone();
+    let session = session.to_owned();
+    resource::named(
         cx,
-        format!("session-overlaps:{workspace}:{session}"),
-        || {
-            let (workspace, session) = (workspace.to_owned(), session.to_owned());
-            Resource::new(
-                Policy {
-                    fresh_for: Some(Duration::ZERO),
-                    poll: Some((OVERLAP_POLL, |_| true)),
-                },
-                move |cx| {
-                    let w = Workspace::get(cx);
-                    let active = w.id() == Some(workspace.as_str()) && w.session_id() == session;
-                    let repos: Vec<_> = if active {
-                        w.session_repos()
-                            .iter()
-                            .filter_map(|r| r.worktree_of.clone())
-                            .collect()
-                    } else {
-                        vec![]
-                    };
-                    let (core, session) = (crate::core(cx).clone(), session.clone());
-                    move || sessions::overlaps(&core, &session, &repos)
-                },
-            )
+        scope,
+        format!("session-overlaps:{session}"),
+        Policy {
+            fresh_for: Some(Duration::ZERO),
+            poll: Some((OVERLAP_POLL, |_| true)),
+        },
+        vec![],
+        move |scope, cx| {
+            let repos = Workspace::get(cx)
+                .sessions_in(scope.id())
+                .iter()
+                .find(|set| set.id == session && set.visible())
+                .into_iter()
+                .flat_map(|set| &set.members)
+                .filter(|m| m.state.usable())
+                .map(|m| m.repo.clone())
+                .collect();
+            scope.workset_overlaps(cx, session.clone(), repos)
         },
     )
 }
 
 pub fn commits_ahead(cx: &mut App, repo: &str, base: &str) -> Entity<Resource<Vec<CommitSummary>>> {
+    let scope = Workspace::get(cx).scope().clone();
     let key = format!("session-commits\0{repo}\0{base}");
-    resource::get(cx, key, || {
-        let (repo, base) = (repo.to_string(), base.to_string());
-        let watch = repo.clone();
-        Resource::new(
-            Policy {
-                fresh_for: None,
-                poll: None,
-            },
-            move |cx| {
-                let (core, repo, base) = (crate::core(cx).clone(), repo.clone(), base.clone());
-                move || api::range_log(&core, &repo, &base, "HEAD")
-            },
-        )
-        .on(On::Status(watch))
-    })
+    let (repo, base) = (repo.to_owned(), base.to_owned());
+    resource::named(
+        cx,
+        scope,
+        key,
+        Policy {
+            fresh_for: None,
+            poll: None,
+        },
+        vec![On::Status(repo.clone())],
+        move |scope, cx| scope.workset_commits(cx, repo.clone(), base.clone()),
+    )
 }
 
 pub fn compare_base(cx: &mut App, member: &Member) -> Entity<Resource<SessionBase>> {
+    let scope = Workspace::get(cx).scope().clone();
     let key = format!(
         "session-base\0{}\0{}\0{:?}",
         member.repo,
         member.path,
         member.base_ref()
     );
-    resource::get(cx, key, || {
-        let member = member.clone();
-        let (path, repo) = (member.path.clone(), member.repo.clone());
-        Resource::new(
-            Policy {
-                fresh_for: None,
-                poll: None,
-            },
-            move |cx| {
-                let (core, member) = (crate::core(cx).clone(), member.clone());
-                move || api::compare_session_base(&core, &member)
-            },
-        )
-        .on(On::Status(path))
-        .on(On::Status(repo))
-    })
+    let member = member.clone();
+    resource::named(
+        cx,
+        scope,
+        key,
+        Policy {
+            fresh_for: None,
+            poll: None,
+        },
+        vec![On::Status(member.path.clone()), On::Status(member.repo.clone())],
+        move |scope, cx| scope.compare_workset_base(cx, member.clone()),
+    )
 }
 
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub enum Change {
     Provision(Option<String>),
-    Remove { force: bool, drop_member: bool },
+    Remove {
+        force: bool,
+        drop_member: bool,
+        expected: Vec<Member>,
+    },
 }
 
-pub fn change(
-    ws: String,
-    id: String,
-    repo: String,
-    action: Change,
-    cx: &mut App,
-) -> (u64, Task<Result<Workset>>) {
-    Activity::global(cx).update(cx, |activity, cx| {
-        let label = match action {
-            Change::Provision(_) => "Provision worktree",
-            Change::Remove { .. } => "Remove worktree",
-        };
-        let task = activity.run_op(
-            &repo.clone(),
-            label,
-            move |core, op, progress| {
-                core.op(op, |cancel| {
-                    let job = Job {
-                        ws: &ws,
-                        id: &id,
-                        repo: &repo,
-                        cancel,
-                        progress,
-                    };
-                    match action {
-                        Change::Provision(branch) => {
-                            sessions::provision(core, job, branch.as_deref())
-                        }
-                        Change::Remove { force, drop_member } => {
-                            sessions::remove(core, job, force, drop_member)
-                        }
-                    }
+pub(crate) fn publish(scope: &ScopeId, set: Option<&Workset>, cx: &mut App) {
+    if let Some(set) = set.filter(|s| !s.draft) {
+        Workspace::global(cx).update(cx, |w, cx| {
+            w.session_saved(&scope.workspace, set.clone(), false, cx)
+        });
+    }
+    crate::invalidate::rescan(cx);
+}
+
+struct ShellBlocker(fn(&[&str], &App) -> Option<String>);
+
+impl Global for ShellBlocker {}
+
+pub fn register_shell_blocker(cx: &mut App, find: fn(&[&str], &App) -> Option<String>) {
+    cx.set_global(ShellBlocker(find));
+}
+
+pub fn blocker(
+    scope: &ScopeId,
+    set: &Workset,
+    repos: Option<&[String]>,
+    cx: &App,
+) -> Option<String> {
+    let paths: Vec<_> = set
+        .members
+        .iter()
+        .filter(|m| repos.is_none_or(|repos| repos.contains(&m.repo)))
+        .map(|m| m.path.as_str())
+        .collect();
+    for chat in crate::session::all(cx) {
+        let chat = chat.read(cx);
+        let owns = repos.is_none()
+            && chat
+                .who
+                .workset
+                .as_ref()
+                .is_some_and(|(ws, id)| ws == &scope.workspace && id == &set.id);
+        if chat.busy() && (owns || chat.repos(cx).iter().any(|p| paths.contains(&p.as_str()))) {
+            return Some(format!(
+                "{} is working in {}.",
+                chat.spec.provider.name,
+                chat.items
+                    .iter()
+                    .find_map(|item| match item {
+                        crate::session::Item::User(text) => text.lines().next(),
+                        _ => None,
+                    })
+                    .unwrap_or("a chat")
+            ));
+        }
+    }
+    for path in &paths {
+        for process in crate::proc::runs_in(cx, scope, path) {
+            let p = process.read(cx);
+            if p.running() {
+                return Some(format!("{} is running.", p.name));
+            }
+        }
+    }
+    let shell = cx
+        .try_global::<ShellBlocker>()
+        .and_then(|find| (find.0)(&paths, cx))
+        .or_else(|| crate::pty::Ptys::get(cx).hosted_in(&paths));
+    if let Some(shell) = shell {
+        return Some(format!("a shell is open in {shell}."));
+    }
+    Activity::global(cx)
+        .read(cx)
+        .ops
+        .iter()
+        .find(|op| {
+            paths.contains(&op.repo.as_str())
+                || set.members.iter().any(|m| {
+                    m.repo == op.repo && repos.is_none_or(|repos| repos.contains(&m.repo))
                 })
-            },
-            cx,
-        );
-        (activity.ops.last().map_or(0, |op| op.id), task)
-    })
+        })
+        .map(|op| format!("{} is running.", op.label))
 }
 
 #[cfg(test)]
@@ -144,6 +180,7 @@ mod tests {
     use detached_core::git::runner::{Kind, out};
     use detached_core::git::testutil::Sandbox;
     use detached_core::git::worktree::RECIPE;
+    use detached_core::sessions;
     use detached_core::store::{self, RepoStore, Scope};
     use gpui::TestAppContext;
 
@@ -174,7 +211,7 @@ mod tests {
         wait_until(cx, |cx| !invalidate::rescanning(cx));
         let interest = cx.update(|cx| {
             Workspace::global(cx).update(cx, |w, cx| w.switch_session(&active.id, cx));
-            let resource = overlaps(cx, &ws, &active.id);
+            let resource = overlaps(cx, &active.id);
             Interest::new(resource, cx)
         });
         let has = |cx: &App, count| {

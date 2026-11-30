@@ -120,7 +120,7 @@ fn reloading_messages_keeps_groups_wake_and_ordered_inboxes(cx: &mut TestAppCont
     assert!(original[0].read && !original[1].read);
 
     cx.update(init);
-    wait_until(cx, |cx| Messages::get(cx).loaded);
+    wait_until(cx, |cx| Messages::global(cx).read(cx).loaded);
     assert_eq!(inbox_of("receiver", cx), original);
     cx.read(|cx| {
         let messages = Messages::get(cx);

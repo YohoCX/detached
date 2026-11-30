@@ -20,7 +20,7 @@ pub struct Message {
     pub report: bool,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Inbox {
     pub messages: Vec<Message>,
 }
@@ -31,7 +31,7 @@ pub struct Group {
     pub members: Vec<String>,
 }
 
-#[derive(Clone, Default, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
     pub inboxes: HashMap<String, Inbox>,
     pub groups: Vec<Group>,

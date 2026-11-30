@@ -1,7 +1,7 @@
 pub mod devices;
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -17,10 +17,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::activity::{Activity, Op};
 use crate::calls::{Pipe, Request, Scope, ScopeId, WriteOutcome, closed, decode, encode};
+use crate::chat::{self, Chats};
+use crate::council::fixes;
+use crate::council::live::{self as council, Councils};
+use crate::inbox::{self, Messages};
 use crate::invalidate::{self, Interests, WatchSet};
 use crate::proc::{self, RunView};
 use crate::resource::{self, Input, On};
+use crate::session::HistoryRevision;
 use crate::settings::Settings;
+use crate::waiting::{self, Waiting};
+use crate::workset::acceptance;
 use crate::workspace::{ProjectionChanged, Workspace};
 
 use devices::{Access, Command, Devices};
@@ -40,7 +47,7 @@ pub struct Version {
 impl Version {
     pub fn current() -> Self {
         Self {
-            protocol: 7,
+            protocol: 11,
             build: env!("CARGO_PKG_VERSION").into(),
         }
     }
@@ -216,6 +223,12 @@ impl Remote {
             Settings::clear_remote(cx, &id.machine);
             Activity::global(cx).update(cx, |activity, cx| activity.clear_host_ops(id, cx));
             proc::project(id, Vec::new(), cx);
+            chat::project(id, BTreeMap::new(), true, cx);
+            council::Patch::default().apply(id, true, cx);
+            fixes::project(id, Vec::new(), cx);
+            acceptance::project(id, BTreeMap::new(), cx);
+            inbox::project(id, inbox::View::default(), cx);
+            waiting::project(id, waiting::Snapshot::default(), cx);
             resource::input(cx, Input::Revoked(id));
         }
         self.set_state(state, cx);
@@ -225,6 +238,12 @@ impl Remote {
         if self.state != state {
             self.state = state;
             cx.notify();
+            let scope = self.scope.id().clone();
+            cx.defer(move |cx| {
+                if Workspace::get(cx).scope_in(&scope).is_some() {
+                    Workspace::global(cx).update(cx, |_, cx| cx.notify());
+                }
+            });
         }
     }
 }
@@ -336,18 +355,19 @@ async fn follow(this: WeakEntity<Remote>, scope: Scope, cx: &mut AsyncApp) {
             }
             _ => continue,
         };
-        if this
-            .update(cx, |remote, cx| {
-                let devices = apply(&scope, &ticket, snapshot, true, cx);
-                remote.set_devices(devices, cx);
-                *remote.gate.borrow_mut() = Some(Connection::new(ticket.clone()));
-                resource::input(cx, Input::Reconnected(&scope));
-                remote.last_seen = Some(cx.background_executor().now());
-                remote.set_state(LinkState::Online, cx);
-            })
-            .is_err()
-        {
-            return;
+        let applied = this.update(cx, |remote, cx| {
+            let devices = apply(&scope, &ticket, snapshot, true, cx)?;
+            remote.set_devices(devices, cx);
+            *remote.gate.borrow_mut() = Some(Connection::new(ticket.clone()));
+            resource::input(cx, Input::Reconnected(&scope));
+            remote.last_seen = Some(cx.background_executor().now());
+            remote.set_state(LinkState::Online, cx);
+            Ok::<_, Error>(())
+        });
+        match applied {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => continue,
+            Err(_) => return,
         }
         if let Ok(access) = receive(&mut pipe, &this, &scope, &ticket, cx).await
             && this.update(cx, |remote, cx| remote.refused(access, cx)).is_err()
@@ -425,7 +445,7 @@ async fn receive(
         }
         seq += 1;
         this.update(cx, |remote, cx| {
-            if let Some(devices) = apply(scope, ticket, body, false, cx) {
+            if let Some(devices) = apply(scope, ticket, body, false, cx)? {
                 remote.set_devices(Some(devices), cx);
             }
             for input in &invalidations {
@@ -441,8 +461,9 @@ async fn receive(
                 resource::input(cx, Input::Scoped(scope.id(), &invalidations));
             }
             remote.last_seen = Some(cx.background_executor().now());
+            Ok::<_, Error>(())
         })
-        .map_err(|_| closed())?;
+        .map_err(|_| closed())??;
     }
 }
 
@@ -538,6 +559,13 @@ struct Snapshot {
     ops: Vec<Op>,
     processes: Vec<RunView>,
     devices: Option<Devices>,
+    chats: BTreeMap<String, chat::Snapshot>,
+    councils: council::Projection,
+    waiting: waiting::Snapshot,
+    acceptance: acceptance::Snapshot,
+    fixes: fixes::Snapshot,
+    messages: inbox::View,
+    history: u64,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -548,6 +576,13 @@ struct Patch {
     ops: Option<Vec<Op>>,
     processes: Option<Vec<RunView>>,
     devices: Option<Devices>,
+    chats: BTreeMap<String, Option<chat::Snapshot>>,
+    councils: council::Patch,
+    waiting: Option<waiting::Snapshot>,
+    acceptance: Option<acceptance::Snapshot>,
+    fixes: Option<fixes::Snapshot>,
+    messages: Option<inbox::View>,
+    history_changed: bool,
 }
 
 impl Patch {
@@ -558,6 +593,13 @@ impl Patch {
             && self.ops.is_none()
             && self.processes.is_none()
             && self.devices.is_none()
+            && self.chats.is_empty()
+            && self.councils.is_empty()
+            && self.waiting.is_none()
+            && self.acceptance.is_none()
+            && self.fixes.is_none()
+            && self.messages.is_none()
+            && !self.history_changed
     }
 }
 
@@ -572,6 +614,13 @@ impl Snapshot {
             ops: Activity::global(cx).read(cx).ops_in(scope).cloned().collect(),
             processes: proc::capture(scope, cx),
             devices: devices::snapshot(cx),
+            chats: chat::capture(scope, cx),
+            councils: council::Projection::capture(scope, cx),
+            waiting: waiting::capture(scope, cx),
+            acceptance: acceptance::capture(scope, cx),
+            fixes: fixes::capture(scope, cx),
+            messages: inbox::capture(scope, cx),
+            history: cx.try_global::<HistoryRevision>().map_or(0, |h| h.0),
         })
     }
 
@@ -589,7 +638,27 @@ impl Snapshot {
                 .filter(|path| !self.statuses.contains_key(*path))
                 .map(|path| (path.clone(), None)),
         );
+        let mut chats: BTreeMap<_, _> = self
+            .chats
+            .iter()
+            .filter(|(id, chat)| before.chats.get(*id) != Some(*chat))
+            .map(|(id, chat)| (id.clone(), Some(chat.clone())))
+            .collect();
+        chats.extend(
+            before
+                .chats
+                .keys()
+                .filter(|id| !self.chats.contains_key(*id))
+                .map(|id| (id.clone(), None)),
+        );
         Patch {
+            chats,
+            councils: self.councils.patch(&before.councils),
+            acceptance: (before.acceptance != self.acceptance).then(|| self.acceptance.clone()),
+            fixes: (before.fixes != self.fixes).then(|| self.fixes.clone()),
+            messages: (before.messages != self.messages).then(|| self.messages.clone()),
+            waiting: (before.waiting != self.waiting).then(|| self.waiting.clone()),
+            history_changed: before.history != self.history,
             listing: (before.listing != self.listing).then(|| self.listing.clone()),
             statuses,
             settings: (before.settings.0 != self.settings.0).then(|| self.settings.clone()),
@@ -604,7 +673,13 @@ impl Snapshot {
     }
 }
 
-fn apply(scope: &Scope, ticket: &Ticket, body: Body, opening: bool, cx: &mut App) -> Option<Devices> {
+fn apply(
+    scope: &Scope,
+    ticket: &Ticket,
+    body: Body,
+    opening: bool,
+    cx: &mut App,
+) -> Result<Option<Devices>> {
     let id = scope.id();
     let (mut patch, fresh) = match body {
         Body::Snapshot(snapshot) => (
@@ -619,11 +694,22 @@ fn apply(scope: &Scope, ticket: &Ticket, body: Body, opening: bool, cx: &mut App
                 ops: Some(snapshot.ops),
                 processes: Some(snapshot.processes),
                 devices: snapshot.devices,
+                waiting: Some(snapshot.waiting),
+                acceptance: Some(snapshot.acceptance),
+                fixes: Some(snapshot.fixes),
+                messages: Some(snapshot.messages),
+                councils: snapshot.councils.full(),
+                history_changed: false,
+                chats: snapshot
+                    .chats
+                    .into_iter()
+                    .map(|(id, chat)| (id, Some(chat)))
+                    .collect(),
             },
             true,
         ),
         Body::Update(patch) => (patch, false),
-        Body::Pulse | Body::Refused(_) => return None,
+        Body::Pulse | Body::Refused(_) => return Ok(None),
     };
     if let Some((revision, value)) = patch.settings {
         Settings::project_remote(cx, &id.machine, &ticket.boot, revision, value, opening);
@@ -660,6 +746,25 @@ fn apply(scope: &Scope, ticket: &Ticket, body: Body, opening: bool, cx: &mut App
             }
         });
     }
+    chat::project(id, patch.chats, fresh, cx);
+    if let Some(messages) = patch.messages {
+        inbox::project(id, messages, cx);
+    }
+    if let Some(acceptance) = patch.acceptance {
+        acceptance::project(id, acceptance, cx);
+    }
+    if let Some(fixes) = patch.fixes {
+        fixes::project(id, fixes, cx);
+    }
+    if let Some(waiting) = patch.waiting {
+        waiting::project(id, waiting, cx);
+    }
+    if patch.history_changed {
+        resource::input(cx, Input::Scoped(id, &BTreeSet::from([On::ChatHistory])));
+    }
+    if !patch.councils.apply(id, fresh, cx) {
+        return Err(protocol());
+    }
     if let Some(ops) = patch.ops {
         Activity::global(cx).update(cx, |activity, cx| {
             activity.project_ops(id.clone(), ticket.boot.clone(), ops, cx);
@@ -668,7 +773,7 @@ fn apply(scope: &Scope, ticket: &Ticket, body: Body, opening: bool, cx: &mut App
     if let Some(processes) = patch.processes {
         proc::project(id, processes, cx);
     }
-    patch.devices
+    Ok(patch.devices)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -885,6 +990,34 @@ pub(crate) async fn subscribe(
         let devices = devices::observe(cx, move |_| {
             let _ = signal.borrow_mut().try_send(());
         });
+        let signal = tx.clone();
+        let chats = cx.observe_global::<Chats>(move |_| {
+            let _ = signal.borrow_mut().try_send(());
+        });
+        let signal = tx.clone();
+        let councils = cx.observe_global::<Councils>(move |_| {
+            let _ = signal.borrow_mut().try_send(());
+        });
+        let signal = tx.clone();
+        let waiting = cx.observe(&Waiting::global(cx), move |_, _| {
+            let _ = signal.borrow_mut().try_send(());
+        });
+        let signal = tx.clone();
+        let history = cx.observe_global::<HistoryRevision>(move |_| {
+            let _ = signal.borrow_mut().try_send(());
+        });
+        let signal = tx.clone();
+        let acceptance = cx.observe_global::<acceptance::Runs>(move |_| {
+            let _ = signal.borrow_mut().try_send(());
+        });
+        let signal = tx.clone();
+        let fixes = cx.observe_global::<fixes::Fixes>(move |_| {
+            let _ = signal.borrow_mut().try_send(());
+        });
+        let signal = tx.clone();
+        let messages = cx.observe(&Messages::global(cx), move |_, _| {
+            let _ = signal.borrow_mut().try_send(());
+        });
         let queue = pending.clone();
         let watch_client = invalidate::watch_client(
             scope.clone(),
@@ -899,7 +1032,10 @@ pub(crate) async fn subscribe(
             Subscription::new(scope.clone(), peer, cx),
             dirty,
             watch_client,
-            (changed, settings, ops, processes, devices),
+            (
+                changed, settings, ops, processes, devices, chats, councils, waiting, history,
+                acceptance, fixes, messages,
+            ),
         )
     });
     let capture = || cx.update(|cx| Snapshot::capture(&scope, cx)).ok_or_else(protocol);
@@ -1111,6 +1247,13 @@ mod tests {
             ops: Vec::new(),
             processes: Vec::new(),
             devices: None,
+            chats: BTreeMap::new(),
+            councils: council::Projection::default(),
+            waiting: waiting::Snapshot::default(),
+            acceptance: acceptance::Snapshot::default(),
+            fixes: fixes::Snapshot::default(),
+            messages: inbox::View::default(),
+            history: 0,
         }
     }
 
@@ -1246,14 +1389,14 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_version_mismatch_refuses_calls_before_a_snapshot(cx: &mut TestAppContext) {
+    fn a_protocol_mismatch_refuses_calls_even_with_the_same_build(cx: &mut TestAppContext) {
         let _client = crate::boot(cx);
         let (remote, mut pipes) = mock(cx);
         let foreground = cx.foreground_executor();
         let mut feed = foreground.block_test(pipes.next()).unwrap();
         let version = Version {
-            protocol: Version::current().protocol,
-            build: "older".into(),
+            protocol: Version::current().protocol - 1,
+            ..Version::current()
         };
         foreground.block_test(async {
             assert!(matches!(feed.recv().await.unwrap(), Request::Subscribe { .. }));
@@ -1414,12 +1557,25 @@ mod tests {
         tick(cx, crate::blocking::FRAME);
         cx.read(|cx| assert!(remote.read(cx).devices().unwrap().paired.contains_key("joiner")));
 
+        let chat_id = host.update(|cx| {
+            let chat = chat::local(
+                local.workspace.clone(),
+                detached_core::sessions::MAIN.into(),
+                REPO.into(),
+                0,
+                vec![],
+                cx,
+            );
+            chat.read(cx).id().to_owned()
+        });
         let viewer = cx.update(|cx| {
             Remote::connect("viewer".into(), local.workspace.clone(), joiner.clone(), cx)
         });
         crate::wait_until(cx, |cx| viewer.read(cx).state() == &LinkState::Online);
         let viewed = cx.read(|cx| viewer.read(cx).scope().id().clone());
         assert!(cx.read(|cx| Settings::in_scope(cx, &viewed).is_some()));
+        assert!(cx.read(|cx| chat::by_id(&viewed, &chat_id, cx).is_some()));
+        crate::wait_until(cx, |cx| chat::by_id(remote.read(cx).scope().id(), &chat_id, cx).is_some());
 
         let pipe = foreground.block_test(joiner()).unwrap();
         let (mut stalled, welcome) = foreground.block_test(subscribe_from(pipe, &local.workspace));
@@ -1469,6 +1625,8 @@ mod tests {
             assert!(Settings::in_scope(cx, &viewed).is_none());
             assert!(Workspace::get(cx).projection(&viewed, cx).is_none());
             assert!(Activity::global(cx).read(cx).host_ops(&viewed).is_none());
+            assert!(chat::by_id(&viewed, &chat_id, cx).is_none());
+            assert!(chat::by_id(remote.read(cx).scope().id(), &chat_id, cx).is_some());
         });
         cx.read(|cx| assert!(!remote.read(cx).devices().unwrap().paired.contains_key("joiner")));
 

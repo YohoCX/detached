@@ -2,9 +2,9 @@
 
 ## Purpose
 
-`Remote` subscribes to the host kernel from a client workspace. It applies repository listings,
-sessions, repository status, settings, process runs and running operations to the existing kernel entities.
-The host authorizes connections and manages paired devices.
+`Remote` subscribes to the host kernel from a client workspace. It projects repositories, worksets,
+chats, waiting entries, Council and Fix runs, plan steps, messages, acceptance, settings, processes
+and operations. The host authorizes connections and manages paired devices.
 
 ## Public API
 
@@ -37,6 +37,11 @@ The host authorizes connections and manages paired devices.
    sending the snapshot. The ticket binds the host boot, subscription, workspace and endpoint.
 2. The client checks both versions, applies the snapshot on the GPUI context, then enables calls.
    Snapshots install the scoped route and preserve existing repo entities for retained paths.
+   Chat upserts and removals are keyed by scoped host IDs. Each chat reuses retained session
+   entries by their IDs and keeps the feed order. Waiting rows resolve their session IDs after
+   chat projection. Council upserts preserve run identity and replay ordered record events.
+   The same update carries step progress and the message view for the subscribed workspace.
+   History revisions invalidate chat and Council history resources in the subscribed scope.
 3. The host batches changes per frame and waits for each state frame's acknowledgment. Dirtiness
    accumulates as one signal. A reader that falls behind receives a fresh snapshot after it acks.
    The same feed sends coalesced resource invalidations even if projected values stay equal.
@@ -59,7 +64,7 @@ The host authorizes connections and manages paired devices.
 10. The host commits device changes by atomic replacement of `remote-devices.json` in its data directory,
    then publishes the roster to the subscribed clients. Revocation and remote off invalidate the
    affected subscriptions, queries and PTY attachments immediately. On revocation the client drops
-   its workspace, settings, Activity, process and resource projections.
+   its workspace and live mirrors, including chats and waiting entries.
 11. On a Unix host, `detached-cli devices`, `revoke <name or endpoint>`, `remote on`, and `pair`
     use the running host's owner socket in the data directory. The socket checks the peer's UID
     against the host process's effective UID. `pair` prints the authority's invitation code,
@@ -92,11 +97,14 @@ The host authorizes connections and manages paired devices.
 - Each subscription stores one unacknowledged frame and one pending state-change signal.
   Pending invalidations are deduplicated by kind and watched path. Calls have independent pipes for
   ordered rows and final results.
+- Chat snapshots carry display data, including full permission requests and queued attachment
+  names and prompt receipts. Client sessions are passive and hold no backend handles, timers, watchers or replies.
+  Chat snapshots and updates share the call layer's 32 MiB frame limit.
 - Host op IDs belong to a workspace and a boot. Cancellation checks the ticket and the host's
   current operation list. The status bar displays the selected host workspace's progress and sends
   cancellation with the scope and boot ID captured from the row.
-- The caller keeps the `Remote` entity alive. When it is released, captured scopes lose their
-  route and keep their cached state. A version mismatch exposes both versions.
+- Captured scopes keep their cache when the caller releases `Remote`. Protocol 11 combines the
+  authenticated link with the chat, Council, workset and process feeds. A mismatch shows both versions.
 - Remote access defaults to off. The enabled flag, roster, revoked keys and revision survive a
   restart. Invitations and pending knocks expire on the host clock and are cleared on restart.
   Turning remote off cancels invitations. Revocation cancels invitations issued by that device.
@@ -121,20 +129,22 @@ The host authorizes connections and manages paired devices.
 
 `crates/kernel/src/remote.rs` uses loopback pipes and the GPUI clock to cover stale and gapped
 frames, status removal, boot changes, silent links, version mismatch and a stalled reader.
-Authenticated loopback covers unknown endpoints, a paired endpoint presenting another device's ticket,
-invite replay, expiry, denial, roster broadcasts, durable state and disconnect on revoke or off.
+Authenticated loopback covers endpoint-bound tickets, invite replay, expiry, denial, roster
+broadcasts, durable state and clearing the revoked client's chat mirror.
 The settings delivery test checks that a relay change waits for the corresponding revision.
-`crates/kernel/src/remote/devices.rs` covers a failed atomic save and retry, and checks that a knock
-is visible only under its own invitation code. `crates/core/src/owner.rs` checks owner UID
-authorization and tab scoping. `crates/app/tests/cli.rs` pairs and revokes a replacement device
-through a local PTY and loopback connection with a windowless host.
+`crates/kernel/src/remote/devices.rs` covers atomic save retries and invitation-scoped knocks.
+`crates/core/src/owner.rs` checks owner UID authorization and tab scoping. `crates/app/tests/cli.rs`
+pairs and revokes a device through a local PTY and loopback with a windowless host.
 `crates/kernel/src/calls.rs` drops a write acknowledgment, reconnects, then cancels the original
 host operation once.
 `crates/app/src/owner.rs` uses fake windowing to exercise show, display propagation and close to
 headless. `crates/app/src/main.rs` covers a competing owner, graphical launch and reclaim after a
 stale socket. `crates/app/src/owner/service.rs` checks the unit, linger commands and keyring status.
-`crates/kernel/src/update.rs` runs host update calls over loopback with a fake installer and
-covers version changes, cancellation after the acceptance deadline, install failure and restart
-after success.
+`crates/kernel/src/update.rs` uses a fake installer to cover host version changes, cancellation
+after the acceptance deadline, install failure and restart after success.
 `crates/core/src/update/deb.rs` checks signed package verification and the installed version guard.
 `crates/app/tests/settings.rs` covers cancelling and confirming the host controls.
+`crates/kernel/src/session/tests.rs` uses a headless host and `fake_claude` to cover scoped chat
+feeds, full permission payloads, competing commands and prompt receipts after reconnect.
+`crates/kernel/src/session/plan_loop.rs` releases a fake worker with the client disconnected,
+then checks step progress, group membership and the report after reconnect and host restart.

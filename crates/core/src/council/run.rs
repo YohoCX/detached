@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::marks::{self, Trust};
@@ -22,7 +23,7 @@ use crate::state::{AppState, Cancel};
 use crate::{forge, trust};
 
 /// What the owner asked for.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Start {
     pub repo: String,
     /// A local branch, or `<remote>/<branch>`; where an issue or a document is read.
@@ -45,7 +46,7 @@ pub struct Start {
 }
 
 /// What a run is over: the branch's diff, an MR, an issue, a document or the owner's question.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum Over {
     #[default]
     Branch,
@@ -379,7 +380,7 @@ fn text(core: &AppState, s: &Subject) -> Result<Option<(&'static str, Value)>> {
 
 /// What the start dialog shows: the subject, its trust and why, its commits' authors, and the trust
 /// files at its head with whether they are accepted.
-#[derive(Clone)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Preview {
     pub subject: Subject,
     pub trust: Trust,

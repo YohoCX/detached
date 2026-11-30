@@ -26,6 +26,139 @@ use serde_json::json;
 const HANG: &str = "say Working; wait never";
 const ASK: &str = r#"ask Bash {"command":"rm -rf build"}"#;
 
+#[gpui_kit::test]
+fn a_host_chat_shows_the_full_permission_card_and_opens_host_files(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+
+    use kernel::chat as model;
+    use kernel::remote::{LinkState, Remote};
+    use kernel::workspace::Workspace;
+
+    let host = cx.new_app();
+    let sb = Sandbox::new();
+    let path = repo(&sb, "api").canonicalize().unwrap().display().to_string();
+    sb.state.add_folder(None, path.clone()).unwrap();
+    claude(&sb, &detached_core::testutil::claude::fake());
+    let ws = sb.state.get_settings().workspaces[0].id.clone();
+    let Sandbox { dir: _host, state } = sb;
+    host.update(|cx| kernel::init(Arc::new(state), cx));
+
+    let app = &mut open_app(cx);
+    let remote = host.read(|server| {
+        app.update(|_, cx| Remote::loopback("Home".into(), ws.clone(), server, cx))
+    });
+    wait_until(app, |app| {
+        app.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+    let chat = host.update(|cx| {
+        let chat = model::local(ws, detached_core::sessions::MAIN.into(), path.clone(), 0, vec![], cx);
+        chat.update(cx, |c, cx| {
+            assert!(c.send("say [Open the host readme](README.md#L1)", cx));
+        });
+        chat
+    });
+    let scope = app.update(|_, cx| remote.read(cx).scope().id().clone());
+    let mirrored_state = |app: &mut VisualTestContext, state| {
+        app.update(|_, cx| {
+            model::find(&scope, detached_core::sessions::MAIN, &path, 0, cx)
+                .is_some_and(|chat| chat.read(cx).state(cx) == state)
+        })
+    };
+    let show_chat = |app: &mut VisualTestContext| {
+        app.update(|_, cx| {
+            Workspace::global(cx).update(cx, |w, cx| {
+                w.show_in_scope(
+                    scope.clone(),
+                    detached_core::sessions::MAIN.into(),
+                    Doc::Chat {
+                        repo: path.clone(),
+                        n: 0,
+                    },
+                    false,
+                    cx,
+                )
+            })
+        });
+    };
+    wait_until(app, |app| mirrored_state(app, model::State::Done));
+    show_chat(app);
+    click_agent_link(app, "Open the host readme");
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            let w = Workspace::get(cx);
+            w.scope().id() == &scope
+                && matches!(w.shown(), Some(Doc::File(loc))
+                    if loc.repo == path && loc.path == "README.md" && loc.line == Some(1))
+        })
+    });
+
+    let command = format!("echo {}", "full command ".repeat(30).trim_end());
+    let input = json!({"command": command, "description": "Run on the host"});
+    host.update(|cx| {
+        chat.update(cx, |c, cx| assert!(c.send(format!("ask Bash {input}"), cx)));
+    });
+    wait_until(app, |app| mirrored_state(app, model::State::Waiting));
+    show_chat(app);
+
+    wait_for_item(app, "waiting");
+    let i = index_of(app, "waiting");
+    assert_eq!(
+        label(app, ("chat.ask.input", i)),
+        Some(format!("{command}\ndescription: Run on the host"))
+    );
+    assert!(label(app, ("chat.ask.place", i)).unwrap().contains("api"));
+    assert_eq!(
+        label(app, ("chat.ask.always", i)).as_deref(),
+        Some("Always allows this exact command in this session.")
+    );
+    assert!(app.find(("chat.allow", i)).is_some());
+    assert!(app.find("chat.composer").is_some());
+    app.press("secondary-w");
+    wait_until(app, |app| app.find("doc.chat").is_none());
+    host.read(|cx| assert_eq!(chat.read(cx).state(cx), model::State::Waiting));
+    show_chat(app);
+    wait_for_item(app, "waiting");
+    let i = index_of(app, "waiting");
+    app.click(("chat.allow", i));
+    wait_until(app, |app| mirrored_state(app, model::State::Done));
+    drop(remote);
+    app.click("chat.composer");
+    app.input("say from the remote composer");
+    app.press("enter");
+    assert_eq!(composer(app).value(), Some("say from the remote composer"));
+    let remote = host.read(|server| {
+        app.update(|_, cx| Remote::loopback("Home".into(), scope.workspace.clone(), server, cx))
+    });
+    wait_until(app, |app| {
+        app.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+    assert_eq!(composer(app).value(), Some("say from the remote composer"));
+    app.press("enter");
+    wait_for_item(app, "from the remote composer");
+    wait_until(app, |app| mirrored_state(app, model::State::Done));
+    wait_until(app, |app| composer(app).value().is_none_or(str::is_empty));
+
+    let conductor = host.read(|cx| chat.read(cx).conversation(cx).unwrap().to_owned());
+    pick(app, "chat.more", "New group: Group 1");
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            kernel::inbox::Messages::in_scope(&scope, cx)
+                .and_then(|view| view.group(&conductor))
+                .is_some_and(|group| group.name == "Group 1")
+        })
+    });
+    pick(app, "chat.more", "Wake on messages");
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            kernel::inbox::Messages::in_scope(&scope, cx)
+                .is_some_and(|view| view.saved.wake.contains(&conductor))
+        })
+    });
+    app.update(|_, cx| assert!(kernel::inbox::Messages::get(cx).group(&conductor).is_none()));
+    host.read(|cx| assert!(kernel::inbox::Messages::get(cx).saved.wake.contains(&conductor)));
+    host.update(|cx| model::close(&chat, cx));
+}
+
 fn open_bare(cx: &mut TestAppContext) -> TestApp {
     let mut app = open_app_with(cx, |sb| {
         layout(sb);

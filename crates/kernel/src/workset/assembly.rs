@@ -1,15 +1,18 @@
 use detached_core::backend::{Answer, Reply, Tool};
+use detached_core::error::{Error, Result as CoreResult};
 use detached_core::host::AssembleAct;
 use detached_core::run_record::Scope;
-use detached_core::sessions::{self, Assembly, Stage};
+use detached_core::sessions::{self, Assembly, Stage, Workset};
 use futures::channel::oneshot;
 use gpui::{App, Entity, Task};
 use serde_json::{Value, json};
 
 use crate::activity::Activity;
-use crate::blocking::{self, QueryId};
+use crate::blocking::QueryId;
+use crate::calls::{Scope as CallScope, ScopeId};
 use crate::session::Session;
-use crate::workspace::Workspace;
+
+use super::publish;
 
 pub const KIND: &str = "assemble";
 const CANCELLED: &str = "The turn ended or was stopped before assembly began.";
@@ -24,26 +27,19 @@ pub(crate) fn start(
     let Some(at) = me.read(cx).turn_at() else {
         return Task::ready(Err(CANCELLED.into()));
     };
-    let core = crate::core(cx).clone();
+    let scope = CallScope::local(ws);
     if act.repos.is_empty() {
-        return blocking::run(cx, move || {
-            sessions::assembly_repositories(&core, &ws)
-                .map(|repos| {
-                    let repos: Vec<_> = repos
-                        .iter()
-                        .map(|r| json!({"name": r.name, "repo": r.path}))
-                        .collect();
-                    json!({"repos": repos})
-                })
-                .map_err(|e| e.to_string())
+        let repos = scope.assembly_repositories(cx);
+        return cx.spawn(async move |_| {
+            let repos = repos.await.map_err(|e| e.to_string())?;
+            let repos: Vec<_> = repos
+                .iter()
+                .map(|r| json!({"name": r.name, "repo": r.path}))
+                .collect();
+            Ok(json!({"repos": repos}))
         });
     }
-    let preview = {
-        let (ws, id, act) = (ws.clone(), id.clone(), act.clone());
-        blocking::run(cx, move || {
-            sessions::preview_assembly(&core, &ws, &id, &act)
-        })
-    };
+    let preview = scope.preview_assembly(cx, id.clone(), act.clone());
     let gate = move |s: &Session| {
         if !s.same_turn(Some(at)) {
             Err(CANCELLED.to_string())
@@ -75,20 +71,7 @@ pub(crate) fn start(
             .collect();
         let done = cx.update(|cx| {
             gate(me.read(cx))?;
-            let (ws, id) = (ws.clone(), id.clone());
-            let (op, done) = Activity::global(cx).update(cx, |a, cx| {
-                let task = a.run_op(
-                    &repos[0],
-                    "Assemble session",
-                    move |core, op, progress| {
-                        core.op(op, |cancel| {
-                            sessions::assemble(core, &ws, &id, &act, &plan, cancel, progress)
-                        })
-                    },
-                    cx,
-                );
-                (a.ops.last().map_or(0, |op| op.id), task)
-            });
+            let (op, done) = apply(scope.id().clone(), id, act, plan, cx);
             let cancel = QueryId::registered(op, cx);
             me.update(cx, |s, _| s.assembly = Some(cancel));
             Ok::<_, String>(done)
@@ -107,13 +90,6 @@ pub(crate) fn start(
             Ok(_) => worktrees.iter().find_map(|m| m.error.clone()),
         };
         cx.update(|cx| {
-            if let Ok(set) = &result
-                && set.visible()
-            {
-                Workspace::global(cx)
-                    .update(cx, |w, cx| w.session_saved(&ws, set.clone(), false, cx));
-            }
-            crate::invalidate::rescan(cx);
             me.update(cx, |s, cx| {
                 s.assembly = None;
                 if let Some(error) = error {
@@ -134,6 +110,43 @@ pub(crate) fn start(
             .collect();
         Ok(json!({"session": set.id, "worktrees": worktrees}))
     })
+}
+
+pub(crate) fn apply(
+    scope: ScopeId,
+    id: String,
+    act: AssembleAct,
+    approved: Assembly,
+    cx: &mut App,
+) -> (u64, Task<CoreResult<Workset>>) {
+    let Some(row) = approved.worktrees.first() else {
+        return (
+            0,
+            Task::ready(Err(Error::Other("Select at least one repository".into()))),
+        );
+    };
+    let repo = row.request.repo.clone();
+    let ws = scope.workspace.clone();
+    let (op, done) = Activity::global(cx).update(cx, |a, cx| {
+        let task = a.run_op_in(
+            scope.clone(),
+            &repo,
+            "Assemble session",
+            move |core, op, progress| {
+                core.op(op, |cancel| {
+                    sessions::assemble(core, &ws, &id, &act, &approved, cancel, progress)
+                })
+            },
+            cx,
+        );
+        (a.ops.last().map_or(0, |op| op.id), task)
+    });
+    let done = cx.spawn(async move |cx| {
+        let result = done.await;
+        cx.update(|cx| publish(&scope, result.as_ref().ok(), cx));
+        result
+    });
+    (op, done)
 }
 
 fn card(plan: &Assembly, scope: Option<Scope>) -> Tool {

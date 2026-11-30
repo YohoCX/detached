@@ -54,6 +54,7 @@ struct Source {
     entities: HashMap<String, Held>,
     aliases: HashMap<String, String>,
     sessions: Vec<Workset>,
+    pending_session: Option<String>,
     session_problems: HashSet<PathBuf>,
     session: String,
     session_repos: Vec<RepoInfo>,
@@ -328,7 +329,20 @@ impl Workspace {
     }
 
     pub fn switch_session(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.sources.get_mut(&self.active).unwrap().pending_session = None;
         self.switch_session_in(&self.active.clone(), id, cx);
+    }
+
+    pub fn select_saved_session(&mut self, scope: &ScopeId, id: &str, cx: &mut Context<Self>) {
+        if self.active != *scope {
+            return;
+        }
+        let source = self.sources.get_mut(scope).expect("active workspace");
+        if source.sessions.iter().any(|s| s.id == id && s.visible()) {
+            self.switch_session(id, cx);
+        } else {
+            source.pending_session = Some(id.to_owned());
+        }
     }
 
     fn switch_session_in(&mut self, scope: &ScopeId, id: &str, cx: &mut Context<Self>) {
@@ -747,6 +761,7 @@ impl Source {
             entities: HashMap::new(),
             aliases: HashMap::new(),
             sessions: vec![],
+            pending_session: None,
             session_problems: HashSet::new(),
             session: MAIN.into(),
             session_repos: vec![],
@@ -829,7 +844,12 @@ impl Source {
             let key = self.scope.id().ui_key("session.current", &[]);
             let saved: Option<String> = ui_state::get(&key, cx);
             let want = saved.as_deref().unwrap_or(MAIN);
-            let next = if self.sessions.iter().any(|s| s.id == want && s.visible()) {
+            let selected = self
+                .pending_session
+                .take_if(|id| self.sessions.iter().any(|s| s.id == *id && s.visible()));
+            let next = if let Some(id) = selected.as_deref() {
+                id
+            } else if self.sessions.iter().any(|s| s.id == want && s.visible()) {
                 want
             } else {
                 MAIN

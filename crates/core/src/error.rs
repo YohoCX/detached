@@ -13,3 +13,26 @@ pub enum Error {
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
+
+pub(crate) mod result_message {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::{Error, Result};
+
+    pub fn serialize<T: Serialize, S: Serializer>(
+        result: &Result<T>,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        result
+            .as_ref()
+            .map_err(ToString::to_string)
+            .serialize(serializer)
+    }
+
+    pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Result<T>, D::Error> {
+        std::result::Result::<T, String>::deserialize(deserializer)
+            .map(|result| result.map_err(Error::Other))
+    }
+}

@@ -6,27 +6,13 @@ use gpui_kit::component::IndexPath;
 use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::{
     AnyView, App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render,
-    Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
+    Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder,
 };
-use kernel::activity::Activity;
 use kernel::{blocking, settings::Settings};
 
 use crate::ui::page::{Opt, Pick, card, item, labeled, layout, muted, primary, select};
 use crate::ui::{TAB_TITLE, space, text, theme};
-
-pub(super) fn save(cx: &App, edit: impl FnOnce(&mut Preset) + Send + 'static) -> Task<bool> {
-    let core = kernel::core(cx).clone();
-    let saved = blocking::run(cx, move || Preset::save(&core, edit));
-    cx.spawn(async move |cx| {
-        let (message, error) = match saved.await {
-            Ok(_) => ("Chat defaults saved".into(), false),
-            Err(e) => (e.to_string(), true),
-        };
-        cx.update(|cx| Activity::global(cx).update(cx, |a, cx| a.say(message, error, cx)));
-        !error
-    })
-}
 
 pub(super) fn page(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| Page::new(window, cx)).into()

@@ -310,7 +310,7 @@ impl AskSheet {
             }
             WaitingKind::Fix { .. } => data::act_on_fix(entry, false, cx),
             WaitingKind::Doc { path, .. } => {
-                let (repo, path) = (entry.repo.clone(), path.clone());
+                let (repo, path) = (waiting::repo_key(entry), path.clone());
                 if self.native {
                     if let Some(main) = shell::main_window(cx) {
                         main.update(cx, |_, w, cx| shell::ignore_stale_doc(repo, path, w, cx))
@@ -590,12 +590,11 @@ impl Render for AskSheet {
                     }
                 }
             }
-            WaitingKind::Fix { .. } => {
+            WaitingKind::Fix { review, .. } => {
+                can_submit = review.mergeable;
                 primary = "Merge fix";
                 secondary = "Dismiss fix";
-                if let Some((_, branch, _)) = data::fix_details(entry, cx) {
-                    detail = detail.child(format!("Fix branch · {branch}"));
-                }
+                detail = detail.child(format!("Fix branch · {}", review.branch));
             }
             WaitingKind::Doc { .. } => {
                 primary = "Update doc";
@@ -608,6 +607,12 @@ impl Render for AskSheet {
                 }
             }
         }
+        let online = entry.scope.as_ref().is_none_or(|id| {
+            chat::route(id, cx).is_some_and(|scope| scope.is_connected())
+        });
+        can_submit &= online;
+        always &= online;
+        let merge_available = !matches!(&entry.kind, WaitingKind::Fix { review, .. } if !review.mergeable);
         let main_block = ui::card(div(), cx)
             .flex()
             .flex_col()
@@ -654,7 +659,9 @@ impl Render for AskSheet {
                     .test_support()
                     .h(segment::HEIGHT)
                     .gap(space::XS)
-                    .on_click(cx.listener(move |this, _, w, cx| this.act_deny(&deny, w, cx)))
+                    .when(online || matches!(entry.kind, WaitingKind::Doc { .. }), |b| {
+                        b.on_click(cx.listener(move |this, _, w, cx| this.act_deny(&deny, w, cx)))
+                    })
                     .when(!self.native, |b| b.child(ui::kbd("D", cx))),
             )
             .when(always, |d| {
@@ -669,7 +676,7 @@ impl Render for AskSheet {
                         .when(!self.native, |b| b.child(ui::kbd("W", cx))),
                 )
             })
-            .child(
+            .when(merge_available, |d| d.child(
                 ui::primary_button("ask.sheet.allow", primary, cx)
                     .test_support()
                     .h(segment::HEIGHT)
@@ -680,7 +687,7 @@ impl Render for AskSheet {
                     })
                     .when(!can_submit, |b| b.opacity(0.5).cursor_default())
                     .when(!self.native, |b| b.child(kbd_on_primary("A", cx))),
-            );
+            ));
 
         let meta_grid = div()
             .grid()

@@ -5,7 +5,7 @@ Use one line per module doc, `- <doc> — <covered paths> — read when <trigger
 PLAN-AGENT-HOST §12 defines the layout.
 
 - docs/crates/acp/src/history.md — crates/acp/src/history.rs — read when changing the parser for Antigravity's transcript files.
-- docs/crates/app/src/chat.md — crates/app/src/chat, crates/kernel/src/session.rs — read when changing mission tabs, worker approval cards, chat restart, hibernation or terminal handoff.
+- docs/crates/app/src/chat.md — crates/app/src/chat, crates/kernel/src/chat.rs, crates/kernel/src/session.rs — read when changing chat ownership, mirrored feeds, mission tabs, worker approval cards, restart, hibernation or terminal handoff.
 - docs/crates/app/src/files/content.md — crates/app/src/files — read when changing file views, saves, drafts, file settings or Markdown navigation.
 - docs/crates/app/src/history.md — Git log, commit details and history actions — read when changing filters, commit selection, preview or actions on a commit.
 - docs/crates/app/src/plugins.md — Settings, plugin dock tabs, commands, and terminal isolation — read when opening a plugin tab, confirming an action, or managing an install.
@@ -31,16 +31,16 @@ PLAN-AGENT-HOST §12 defines the layout.
 - docs/crates/core/src/skills.md — crates/core/src/skills.rs, crates/kernel/src/skills.rs — read when asking where a session's skills come from, why a skill does not load (trust, a link inside, overridden by name), or how skills are copied into a session.
 - docs/crates/core/src/watch.md — crates/core/src/watch.rs, crates/kernel/src/invalidate.rs — read when changing watches, status invalidation or watch warnings, or debugging missing, repeated or over-reported events.
 - docs/crates/kernel/src/autofetch.md — background Git fetch, interval setting and repository errors — read when changing automatic fetch scope, scheduling or refreshes.
-- docs/crates/kernel/src/calls.md — scoped calls, ordered log streaming and loopback framing — read when adding a named call or changing request cancellation.
-- docs/crates/kernel/src/council/live.md — crates/kernel/src/council/live.rs — read when changing Council scheduling, participant shutdown, or the order of run teardown.
+- docs/crates/kernel/src/calls.md — scoped calls, workset operations, forge and settings actions, ordered log streaming and loopback framing — read when adding a named call, routing a session edit or changing request cancellation.
+- docs/crates/kernel/src/council/live.md — Council scheduling, teardown, scoped commands, Fix actions, mirroring and history — read when changing run ownership, record ordering or participant shutdown.
 - docs/crates/kernel/src/forge.md — scoped merge requests, discussions, pipelines, jobs and logs — read when changing how forge views load, poll or send actions.
 - docs/crates/kernel/src/host.md — crates/kernel/src/host.rs, crates/kernel/src/host, crates/kernel/src/workset/assembly.rs — read when adding a GraphQL field, changing a session's scope, assembling a session, running a check through `detached_act`, or debugging a refused query.
-- docs/crates/kernel/src/inbox.md — crates/kernel/src/inbox.rs, crates/kernel/src/inbox, crates/app/src/sessions/overview/room.rs — read when changing messages between sessions, worker reports, groups, wake and its cap, a group's Stop or `watch`, or debugging a session woken too often, never, or in the wrong mode.
+- docs/crates/kernel/src/inbox.md — crates/kernel/src/inbox.rs, crates/kernel/src/inbox, crates/app/src/sessions/overview/room.rs — read when changing messages between sessions, scoped inbox and group mirrors, worker reports, wake and its cap, a group's Stop or `watch`, or debugging a session woken too often, never, or in the wrong mode.
 - docs/crates/kernel/src/proc.md — crates/kernel/src/proc.rs, crates/app/src/processes.rs — read when changing process definitions, run controls or remote process state and logs.
 - docs/crates/kernel/src/pty.md — host PTY ownership, input, resize and attachments — read when changing shell or plugin TUI lifetime or streaming output.
 - docs/crates/kernel/src/remote.md — crates/kernel/src/remote.rs, crates/kernel/src/remote/devices.rs, crates/kernel/src/activity.rs, crates/{core,kernel}/src/update.rs, crates/app/src/settings/updates.rs, owner socket, CLI and packaging/detached.service — read when changing remote mirrors, reconnect, host operation cancellation, pairing, TTY recovery, Linux host startup or host updates and restart.
 - docs/crates/kernel/src/resource.md — crates/kernel/src/resource.rs — read when adding or changing a kernel Resource or Interest, or debugging a value that reloads too often or never (reload on status or head change, window activation, polling, stale data, Refresh button).
-- docs/crates/kernel/src/session/plan_loop.md — crates/kernel/src/session/plan_loop.rs, crates/core/src/sessions/plan_loop.rs — read when changing plan dispatch, step reports, retry, startup recovery, commit verification, gate recording or generated STATE.
+- docs/crates/kernel/src/session/plan_loop.md — crates/kernel/src/session/plan_loop.rs, crates/core/src/sessions/plan_loop.rs — read when changing plan dispatch, mirrored step progress, step reports, retry, startup recovery, commit verification, gate recording or generated STATE.
 - docs/crates/kernel/src/session/work.md — crates/kernel/src/session/work.rs — read when changing worker dispatch, its launch policy, checkout scope or final report.
 - docs/crates/kernel/src/sharing.md — repository sharing and Council settings — read when changing how sharing loads, how an item is accepted or moved, or where Council settings are saved.
 - docs/crates/kernel/src/waiting.md — crates/kernel/src/waiting.rs, crates/app/src/waiting.rs, crates/app/src/shell — read when changing Needs you, the Dock badge or waiting-first chat and session lists.

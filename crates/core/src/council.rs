@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub mod brief;
 pub mod fix;
@@ -21,7 +21,7 @@ use crate::error::Result;
 use crate::git::runner::{self, Kind};
 use crate::state::AppState;
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Participant {
     pub name: String,
@@ -35,7 +35,7 @@ pub struct Participant {
     pub cause: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Finding {
     pub id: String,
@@ -54,7 +54,7 @@ pub struct Finding {
     pub verdict: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Run {
     pub task: String,
     pub round: String,
@@ -305,7 +305,7 @@ pub fn for_repo(core: &AppState, repo: &str) -> Result<Rounds> {
     Ok(rounds)
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Fix {
     pub commits: Vec<String>,
     pub stat: String,

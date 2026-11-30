@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use super::{ComparisonBase, Member, MemberState, Stage, Workset, provision};
 use crate::env::Env;
 use crate::error::{Error, Result};
@@ -10,7 +12,7 @@ use crate::state::AppState;
 use crate::types::{CreateMr, MergeRequest, RepoStatus};
 use crate::{api, forge};
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Row {
     pub repo: String,
     pub checkout: String,
@@ -21,7 +23,7 @@ pub struct Row {
     pub merge: std::result::Result<Merge, String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Commit {
     pub branch: String,
     pub sha: String,
@@ -29,7 +31,7 @@ pub struct Commit {
     pub clean: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Merge {
     NoCommits,
     AlreadyMerged,
@@ -248,7 +250,7 @@ fn require_clean_target(env: &Env, tree: &Path, branch: &str, head: &str) -> Res
     Ok(())
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Selection {
     pub repo: String,
     pub checkout: String,
@@ -269,14 +271,14 @@ impl Selection {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Action {
     Check,
     Merge,
     Publish { title: String },
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Outcome {
     Checked { passed: bool, summary: String },
     Merged,

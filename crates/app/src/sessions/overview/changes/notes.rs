@@ -156,10 +156,7 @@ impl WorkingChanges {
             Destination::Existing(repo, n) => chat::session_tabs(cx)
                 .into_iter()
                 .find(|tab| tab.repo == repo && tab.n == n)
-                .map(|_| {
-                    let chat = chat::session(&repo, n, cx);
-                    (repo, n, chat)
-                }),
+                .and_then(|_| chat::tab_session(&repo, n, cx).map(|chat| (repo, n, chat))),
             Destination::New => chat::fresh_session_chat(cx),
         };
         let Some((repo, n, chat)) = target else {

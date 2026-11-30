@@ -361,6 +361,20 @@ impl Ptys {
             .map(|r| r.cwd.clone())
     }
 
+    pub(crate) fn hosted_in(&self, paths: &[&str]) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap()
+            .runs
+            .values()
+            .find(|run| {
+                run.journal.is_some()
+                    && !run.ended.load(Ordering::Acquire)
+                    && paths.iter().any(|path| run.cwd.starts_with(path))
+            })
+            .map(|run| run.cwd.display().to_string())
+    }
+
     pub fn local_shell(
         &self,
         workspace: String,

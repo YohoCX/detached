@@ -7,6 +7,7 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder,
 };
+use kernel::calls::Scope;
 use kernel::resource::Interest;
 use kernel::workset::acceptance::{self, Run};
 use kernel::workspace::Workspace;
@@ -22,7 +23,7 @@ pub(super) struct Review {
 }
 
 struct Current {
-    workspace: String,
+    scope: Scope,
     id: String,
     rows: Interest<Vec<Row>>,
     run: Entity<Run>,
@@ -105,15 +106,19 @@ impl Review {
     }
 
     fn start(current: &Current, rows: Vec<Selection>, action: Action, cx: &mut App) {
-        if Workspace::get(cx).id() == Some(current.workspace.as_str()) {
-            acceptance::start(
-                cx,
-                current.workspace.clone(),
-                current.id.clone(),
-                rows,
-                action,
-            );
+        let scope = Workspace::get(cx).scope();
+        if scope.id() != current.scope.id() || !scope.is_connected() {
+            return;
         }
+        let done = scope.accept_session(cx, current.id.clone(), rows, action);
+        cx.spawn(async move |cx| {
+            if let Err(error) = done.await {
+                cx.update(|cx| {
+                    kernel::activity::Activity::global(cx)
+                        .update(cx, |a, cx| a.say(error.to_string(), true, cx));
+                });
+            }
+        }).detach();
     }
 
     fn details(&self, name: &str, cx: &mut Context<Self>) -> Div {
@@ -122,8 +127,14 @@ impl Review {
         };
         let run = current.run.read(cx);
         let running = run.running;
-        let Some(rows) = current.rows.loaded(cx).and_then(|r| r.value.as_deref()) else {
-            return div().child("Loading repository acceptance…");
+        let online = Workspace::get(cx).scope().is_connected();
+        let loaded = current.rows.loaded(cx);
+        let Some(rows) = loaded.and_then(|r| r.value.as_deref()) else {
+            let message = loaded.and_then(|r| r.error.as_ref()).map_or_else(
+                || "Loading repository acceptance…".to_owned(),
+                ToString::to_string,
+            );
+            return div().child(message);
         };
         let t = theme(cx);
         let merge = rows.iter().filter(|r| r.can_merge()).count();
@@ -157,7 +168,7 @@ impl Review {
                     ui::primary_button("review.confirm", "Confirm", cx)
                         .test_support()
                         .when(!chord.is_empty(), |b| b.child(ui::kbd(chord, cx)))
-                        .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
+                        .when(online, |b| b.on_click(cx.listener(|this, _, _, cx| this.confirm(cx)))),
                 )
                 .child(
                     ui::quiet_button("review.cancel", "Cancel", cx)
@@ -190,7 +201,7 @@ impl Review {
                             }
                         })),
                 )
-                .when(!running && publish > 0, |d| {
+                .when(online && !running && publish > 0, |d| {
                     d.child(
                         ui::button("review.publish", format!("Push & MR set ({publish})…"), cx)
                             .test_support()
@@ -204,7 +215,7 @@ impl Review {
                             })),
                     )
                 })
-                .when(!running && merge > 0, |d| {
+                .when(online && !running && merge > 0, |d| {
                     d.child(
                         ui::primary_button("review.merge", format!("Accept & merge ({merge})"), cx)
                             .test_support()
@@ -260,9 +271,10 @@ impl Review {
                     Ok(Status::Failed(e)) => Some(e.as_str()),
                     _ => None,
                 };
-                let results = run.results.iter().filter(|(saved, _, _)| {
+                let results = run.results.iter().filter(|(saved, _, outcome)| {
                     saved.checkout == row.checkout
-                        && row.commit.as_ref().is_ok_and(|c| c.sha == saved.commit.sha)
+                        && (matches!(outcome, Outcome::Failed(_))
+                            || row.commit.as_ref().is_ok_and(|c| c.sha == saved.commit.sha))
                 });
                 div()
                     .id(("review.repo", i))
@@ -298,7 +310,7 @@ impl Review {
                         d.child(div().text_size(text::SMALL).child(note.to_owned()))
                     })
                     .when_some(
-                        (!running && self.confirm.is_none() && row.can_check())
+                        (online && !running && self.confirm.is_none() && row.can_check())
                             .then(|| row.selection())
                             .flatten(),
                         |d, selection| {
@@ -426,7 +438,7 @@ fn field(
 impl Render for Review {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let w = Workspace::get(cx);
-        let workspace = w.id().unwrap_or_default().to_owned();
+        let scope = w.scope().clone();
         let sets: Vec<_> = w
             .sessions()
             .iter()
@@ -442,16 +454,16 @@ impl Render for Review {
             .map(|s| (s.id.clone(), s.name.clone()))
             .collect();
         if let Some(set) = &selected {
-            let resource = acceptance::preview(cx, &workspace, set);
+            let resource = acceptance::preview(cx, scope.clone(), set);
             if self
                 .current
                 .as_ref()
                 .is_none_or(|c| c.rows.resource() != &resource)
             {
                 self.confirm = None;
-                let run = acceptance::run(cx, &workspace, &set.id);
+                let run = acceptance::run(cx, scope.id(), &set.id);
                 self.current = Some(Current {
-                    workspace,
+                    scope,
                     id: set.id.clone(),
                     rows: Interest::view(resource, cx),
                     _run: cx.observe(&run, |_, _, cx| cx.notify()),

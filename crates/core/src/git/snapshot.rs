@@ -7,6 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
+
 use crate::env::Env;
 use crate::error::Result;
 use crate::git::runner::{Kind, Opts, out, run};
@@ -19,7 +21,7 @@ const KEEP: usize = 200;
 const CHUNK: usize = 500;
 const GITLINK: &str = "160000";
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Skip {
     /// Created in the turn and changed since: removing it would lose that.
     Edited,
@@ -28,7 +30,7 @@ pub enum Skip {
     Submodule,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Change {
     pub path: String,
     /// Absent from the tree restored to.
@@ -38,7 +40,7 @@ pub struct Change {
     pub skip: Option<Skip>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Restore {
     pub to: String,
     /// The tree at the end of the turn.

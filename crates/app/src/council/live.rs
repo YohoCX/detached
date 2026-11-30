@@ -15,6 +15,7 @@ use gpui_kit::{
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder, px,
 };
+use kernel::calls::{CouncilAction, CouncilRef, Scope};
 use kernel::council::Rounds;
 use kernel::council::live::{self, Council, Phase, Status};
 use kernel::doc::Doc;
@@ -72,6 +73,7 @@ const DEBOUNCE: Duration = Duration::from_millis(300);
 /// The start form in four steps: the subject, the mode, who works, the trust; the estimate and Start below.
 pub(super) struct Form {
     repo: String,
+    scope: Scope,
     /// Its index in `SUBJECTS`.
     kind: usize,
     mode: &'static str,
@@ -135,6 +137,7 @@ impl Form {
             budget,
             rounds: Interest::view(kernel::council::rounds(cx, &repo), cx),
             repo,
+            scope: Workspace::get(cx).scope().clone(),
             kind: 0,
             mode: "review",
             untrusted: false,
@@ -168,7 +171,7 @@ impl Form {
             _ if item.is_empty() => return Err("Enter your question".into()),
             _ => Over::Question(item),
         };
-        let providers = crate::chat::provider_config(cx);
+        let providers = kernel::chat::provider_config_in(self.scope.id(), cx);
         Ok(Start {
             repo: self.repo.clone(),
             base: match self.kind {
@@ -204,7 +207,7 @@ impl Form {
         self.generation += 1;
         let generation = self.generation;
         let t = match self.start(cx) {
-            Ok(s) => live::preview(s, cx),
+            Ok(s) => current_route(&self.scope, cx).preview_council(cx, s),
             Err(e) => {
                 self.preview = Some(Err(e));
                 return cx.notify();
@@ -352,7 +355,7 @@ impl Form {
 
     /// Step 3: who finds and who verifies, and under "change" the verifier and the budget.
     fn who(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let providers = crate::chat::provider_config(cx);
+        let providers = kernel::chat::provider_config_in(self.scope.id(), cx);
         let (claude, codex) = (providers.shows(&CLAUDE), providers.shows(&CODEX));
         let who = match (claude, codex, self.verifies()) {
             (true, true, true) if self.codex => "Claude finds, Codex verifies",
@@ -491,7 +494,7 @@ impl Form {
                             ui::button("council.form.accept", "Accept these settings", cx)
                                 .test_support()
                                 .on_click(cx.listener(move |f, _, _, cx| {
-                                    let t = live::accept(shown.clone(), cx);
+                                    let t = current_route(&f.scope, cx).accept_council(cx, shown.clone());
                                     f.after(t, cx);
                                 })),
                         );
@@ -513,11 +516,7 @@ impl Form {
                                     head: head.clone(),
                                     ..Default::default()
                                 };
-                                let t = live::change(cx, move |p| {
-                                    p.branches
-                                        .retain(|x| !(x.repo == b.repo && x.branch == b.branch));
-                                    p.branches.push(b);
-                                });
+                                let t = current_route(&f.scope, cx).mark_council_branch(cx, b);
                                 f.after(t, cx);
                             })),
                     );
@@ -572,18 +571,64 @@ impl Form {
                             if let Some(Ok(p)) = &f.preview {
                                 s.head = Some(p.subject.head_sha.clone());
                             }
-                            let p = live::start(s, cx);
-                            let (repo, task, round) = {
-                                let p = p.read(cx);
-                                (p.repo.clone(), p.task.clone(), p.run.clone())
-                            };
-                            Workspace::global(cx)
-                                .update(cx, |w, cx| w.show(Doc::Council { repo, task, round }, cx));
-                            f.done = true;
+                            let started = start(&f.scope, s, cx);
+                            f.busy = true;
+                            f._tasks.push(cx.spawn(async move |this, cx| {
+                                let result = started.await;
+                                this.update(cx, |f, cx| {
+                                    f.busy = false;
+                                    match result {
+                                        Ok(()) => f.done = true,
+                                        Err(e) => f.preview = Some(Err(e.to_string())),
+                                    }
+                                    cx.notify();
+                                })
+                                .ok();
+                            }));
                             cx.notify();
                         }))
                     }),
             )
+    }
+}
+
+pub(super) fn start(
+    scope: &Scope,
+    start: Start,
+    cx: &App,
+) -> Task<detached_core::error::Result<()>> {
+    let started = current_route(scope, cx).start_council(cx, start);
+    let id = scope.id().clone();
+    let session = Workspace::get(cx).session_id_in(&id).to_owned();
+    cx.spawn(async move |cx| {
+        let CouncilRef { repo, task, run } = started.await?;
+        cx.update(|cx| {
+            Workspace::global(cx).update(cx, |w, cx| {
+                if w.scope().id() == &id && w.session_id() == session {
+                    w.show(
+                        Doc::Council {
+                            repo,
+                            task,
+                            round: run,
+                        },
+                        cx,
+                    );
+                }
+            });
+        });
+        Ok(())
+    })
+}
+
+pub(super) fn current_route<'a>(scope: &'a Scope, cx: &'a App) -> &'a Scope {
+    Workspace::get(cx).scope_in(scope.id()).unwrap_or(scope)
+}
+
+fn act(run: &Entity<Council>, action: CouncilAction, cx: &mut App) {
+    let run = run.read(cx);
+    if let Some(scope) = Workspace::get(cx).scope_in(run.scope()) {
+        let t = scope.council_action(cx, run.id(), action);
+        report(t, cx);
     }
 }
 
@@ -701,7 +746,7 @@ pub(super) fn header(council: &Entity<Council>, cx: &App) -> AnyElement {
                     d.child(
                         ui::button("council.cancel", "Cancel", cx)
                             .test_support()
-                            .on_click(move |_, _, cx| council.update(cx, |p, cx| p.cancel(cx))),
+                            .on_click(move |_, _, cx| act(&council, CouncilAction::Stop, cx)),
                     )
                 }),
         );
@@ -732,7 +777,7 @@ pub(super) fn header(council: &Entity<Council>, cx: &App) -> AnyElement {
                     d.child(
                         ui::button("council.resume", "Resume", cx)
                             .test_support()
-                            .on_click(move |_, _, cx| council.update(cx, |p, cx| p.resume(cx))),
+                            .on_click(move |_, _, cx| act(&council, CouncilAction::Resume, cx)),
                     )
                 }),
         );
@@ -857,7 +902,9 @@ pub(super) fn participants(council: &Entity<Council>, cx: &App) -> AnyElement {
                 d.child(
                     ui::button(("council.retry", i), "Retry", cx)
                         .test_support()
-                        .on_click(move |_, _, cx| council.update(cx, |p, cx| p.retry(&name, cx))),
+                        .on_click(move |_, _, cx| {
+                            act(&council, CouncilAction::Retry(name.clone()), cx)
+                        }),
                 )
             })
     });
@@ -888,7 +935,7 @@ pub(super) fn record_actions<V: 'static>(
     state: &State,
     live: bool,
     confirm: Option<&str>,
-    view: Option<WeakEntity<V>>,
+    edit: Option<(&Scope, WeakEntity<V>)>,
     set_confirm: fn(&mut V, Option<String>),
     cx: &App,
 ) -> AnyElement {
@@ -908,7 +955,7 @@ pub(super) fn record_actions<V: 'static>(
             .gap(GAP)
             .items_center()
             .child(div().flex_1().min_w_0().truncate().child(label));
-        let Some(view) = view.as_ref() else {
+        let Some((_, view)) = edit.as_ref().filter(|(s, _)| s.id().is_local()) else {
             out = out.child(line);
             continue;
         };
@@ -963,8 +1010,17 @@ pub(super) fn record_actions<V: 'static>(
         };
         out = out.child(line);
     }
-    if view.is_some() && state.ended.is_none() && !live && state.started.is_some() {
-        let (r, tk, n) = (repo.to_string(), task.to_string(), round.to_string());
+    if let Some((scope, _)) = edit
+        && state.ended.is_none()
+        && !live
+        && state.started.is_some()
+    {
+        let scope = scope.clone();
+        let id = CouncilRef {
+            repo: repo.into(),
+            task: task.into(),
+            run: round.into(),
+        };
         out = out.child(
             div()
                 .flex()
@@ -980,7 +1036,13 @@ pub(super) fn record_actions<V: 'static>(
                     ui::button("council.close", "Close", cx)
                         .test_support()
                         .on_click(move |_, _, cx| {
-                            report(live::close_interrupted(&r, &tk, &n, cx), cx);
+                            let done =
+                                current_route(&scope, cx).council_action(
+                                    cx,
+                                    id.clone(),
+                                    CouncilAction::CloseInterrupted,
+                                );
+                            report(done, cx);
                         }),
                 ),
         );
@@ -1020,7 +1082,7 @@ pub fn status(cx: &App) -> Vec<AnyElement> {
                         cx,
                     )
                     .test_support()
-                    .on_click(move |_, _, cx| cancel.update(cx, |p, cx| p.cancel(cx))),
+                    .on_click(move |_, _, cx| act(&cancel, CouncilAction::Stop, cx)),
                 )
                 .on_click(move |_, _, cx| {
                     Workspace::global(cx).update(cx, |w, cx| w.show(doc.clone(), cx))

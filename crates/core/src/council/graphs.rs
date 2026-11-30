@@ -1,11 +1,11 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use super::{Finding, Run};
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Stages {
     pub raw: Vec<Finding>,
     pub merged: Vec<Finding>,
@@ -16,21 +16,21 @@ pub struct Stages {
     pub verified_available: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Lineage {
     pub raw: usize,
     pub merged: Option<usize>,
     pub verified: Option<usize>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Outcome {
     pub merged: usize,
     pub finding: Finding,
     pub verdict: String,
 }
 
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Event {
     pub kind: String,
@@ -224,7 +224,7 @@ pub(super) fn read_graphs(path: &Path, run: &mut Run, has_report: bool) {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Counts {
     pub critical: usize,
     pub major: usize,
@@ -246,7 +246,7 @@ impl Run {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThreadMark {
     New,
     Carried,
@@ -254,13 +254,13 @@ pub enum ThreadMark {
     Returned,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Occurrence {
     pub finding: Option<String>,
     pub mark: ThreadMark,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Thread {
     pub title: String,
     pub file: String,

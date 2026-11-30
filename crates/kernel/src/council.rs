@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -6,22 +6,30 @@ use detached_core::council::record::{self, End, Of, State};
 use detached_core::council::run::Start;
 use detached_core::council::track::{self, Fate, Track};
 use detached_core::council::{self, Counts, Fix, Run, Thread, fix, run};
+use detached_core::{error::Result, state::AppState};
 use gpui::{App, Entity};
+use serde::{Deserialize, Serialize};
 
-use crate::resource::{self, On, Policy, Resource};
+use crate::calls::{Scope, ScopeId};
+use crate::resource::{self, Input, On, Policy, Resource};
+use crate::waiting::FixReview;
+use crate::workspace::Workspace;
 
 pub mod fixes;
 pub mod launch;
 pub mod live;
 
+#[derive(Serialize, Deserialize)]
 pub struct Rounds {
     pub runs: Vec<Run>,
     pub errors: Vec<String>,
     pub tasks: BTreeMap<String, Task>,
     /// Live runs' records as they replay, by task and run.
+    #[serde(with = "by_pair")]
     pub records: BTreeMap<(String, String), State>,
 }
 
+#[derive(Serialize, Deserialize)]
 pub struct Task {
     pub rounds: Vec<String>,
     pub counts: Vec<Counts>,
@@ -38,10 +46,12 @@ pub struct Task {
     /// A finding is fix ready and the subject's head moved since the latest round.
     pub due: bool,
     /// Each Fix of its findings, by run and finding.
+    #[serde(with = "by_pair")]
     pub fixing: BTreeMap<(String, String), FixState>,
 }
 
 /// A Fix as git and the records say.
+#[derive(Serialize, Deserialize)]
 pub struct FixState {
     /// Its commits, newest first: sha, author and subject.
     pub commits: Vec<[String; 3]>,
@@ -51,6 +61,7 @@ pub struct FixState {
 }
 
 /// A Fix's latest re-check.
+#[derive(Serialize, Deserialize)]
 pub struct Check {
     pub task: String,
     pub run: String,
@@ -65,7 +76,7 @@ impl Rounds {
         &'a self,
         repo: &'a str,
         cx: &'a App,
-    ) -> impl Iterator<Item = (&'a str, &'a str, &'a str, &'a str)> + 'a {
+    ) -> impl Iterator<Item = (&'a str, &'a str, &'a str, &'a str, FixReview)> + 'a {
         self.tasks.iter().flat_map(move |(task, entry)| {
             entry.track.iter().flat_map(move |track| {
                 track
@@ -82,18 +93,24 @@ impl Rounds {
                                 if fix.merged || fix.discarded || subject.repo != repo {
                                     return None;
                                 }
-                                let check = entry
-                                    .fixing
-                                    .get(&(round.clone(), finding.into()))?
-                                    .check
-                                    .as_ref()?;
-                                let running = fixes::find(cx, [repo, task, round, finding])
-                                    .is_some_and(|fix| fix.read(cx).phase.active());
-                                (check.passed == Some(true) && !running).then_some((
+                                let status = entry.fixing.get(&(round.clone(), finding.into()))?;
+                                let check = status.check.as_ref()?;
+                                let [head, _, _] = status.commits.first()?;
+                                if check.passed != Some(true)
+                                    || fixes::busy(&[repo, task, round, finding].into(), cx)
+                                {
+                                    return None;
+                                }
+                                Some((
                                     task.as_str(),
                                     round.as_str(),
                                     finding,
                                     thread.title.as_str(),
+                                    FixReview {
+                                        branch: fix.branch.clone(),
+                                        head: head.clone(),
+                                        mergeable: !subject.remote,
+                                    },
                                 ))
                             },
                         )
@@ -141,154 +158,184 @@ pub fn rounds(cx: &mut App, repo: &str) -> Entity<Resource<Rounds>> {
 }
 
 pub fn rounds_view(cx: &mut App, repo: &str, read_only: bool) -> Entity<Resource<Rounds>> {
-    let scope = if read_only {
-        "council-archive"
-    } else {
-        "council"
-    };
-    let key = format!("{scope}\0{repo}");
-    let repo = repo.to_string();
-    resource::get(cx, key, || {
-        let on = On::Refs(repo.clone());
-        Resource::new(
-            Policy {
-                fresh_for: Some(Duration::from_secs(30)),
-                poll: None,
+    rounds_in(cx, Workspace::get(cx).scope().clone(), repo, read_only)
+}
+
+pub(crate) fn rounds_in(
+    cx: &mut App,
+    scope: Scope,
+    repo: &str,
+    read_only: bool,
+) -> Entity<Resource<Rounds>> {
+    let repo = Workspace::get(cx).path_key_in(scope.id(), repo).to_owned();
+    resource::named(
+        cx,
+        scope,
+        format!("council.{read_only}\0{repo}"),
+        Policy {
+            fresh_for: Some(Duration::from_secs(30)),
+            poll: None,
+        },
+        vec![On::Refs(repo.clone()), On::CouncilHistory(repo.clone())],
+        move |scope, cx| scope.council_history(cx, repo.clone(), read_only),
+    )
+}
+
+pub(crate) fn history(core: &AppState, repo: &str, read_only: bool) -> Result<Rounds> {
+    let mut rounds = council::for_repo(core, repo)?;
+    let mut records = BTreeMap::new();
+    for (task, run, dir) in run::records_view(core, Path::new(repo), read_only)? {
+        match record::read(&dir) {
+            Ok(events) => {
+                let state = State::replay(&events);
+                rounds.runs.push(state.run(&task, &run));
+                records.insert((task, run), state);
+            }
+            Err(e) => rounds.errors.push(format!("{task}/{run}: {e}")),
+        }
+    }
+    let (env, path) = (core.env(), Path::new(repo));
+    let ready = fix::ready(&env, path, &records);
+    let mut tasks = BTreeMap::new();
+    let mut live: BTreeMap<&str, Vec<(&str, &State)>> = BTreeMap::new();
+    for ((task, run), s) in &records {
+        live.entry(task).or_default().push((run, s));
+    }
+    for (task, mut runs) in live {
+        runs.sort_by(|a, b| (a.1.at, a.0).cmp(&(b.1.at, b.0)));
+        let track = track::track(&runs, &ready);
+        let mut counts = vec![];
+        for (round, _) in &runs {
+            let one = |r: &&mut Run| r.task == task && r.round == *round;
+            let run = rounds.runs.iter_mut().find(one);
+            counts.extend(run.map(|r| {
+                track.apply(r);
+                r.counts()
+            }));
+        }
+        let head = |s: &State| {
+            s.started
+                .as_ref()
+                .map_or(String::new(), |s| s.subject.head_sha.clone())
+        };
+        let fixes = (runs.windows(2))
+            .map(|w| format!("git diff {}..{}", head(w[0].1), head(w[1].1)))
+            .map(|range| council::fix(core, repo, &range));
+        let waits = track.threads.iter().any(|t| t.fate == Fate::FixReady);
+        let last = runs.last().and_then(|(_, s)| s.started.as_ref());
+        // Whether it moved matters only to a fix-ready finding, and costs an MR a
+        // forge request.
+        let now = last.map(|s| fix::now(core, &s.subject, waits));
+        let (trusted, moved) = match &now {
+            Some(Ok(t)) => *t,
+            _ => (false, false),
+        };
+        let mut fixing = BTreeMap::new();
+        for (run, s) in &runs {
+            for (id, f) in &s.fixes {
+                let key = format!("{run}/{id}");
+                let commits = fix::commits(&env, path, &f.base, &f.branch).unwrap_or_default();
+                let check = f.recheck.as_ref().map(|r| {
+                    let task = run::task(&f.branch);
+                    let c = records.get(&(task.clone(), r.clone()));
+                    let ended = c.is_some_and(|c| c.ended.is_some());
+                    let current = c.and_then(|c| c.started.as_ref()).zip(commits.first())
+                        .is_some_and(|(start, commit)| start.subject.head_sha == commit[0]);
+                    Check {
+                        recorded: c.is_some(),
+                        passed: ended.then(|| current && ready.contains(&key)),
+                        task,
+                        run: r.clone(),
+                    }
+                });
+                let state = FixState {
+                    commits,
+                    hooks: fix::hooks(&env, path, &f.base, &f.branch)
+                        .unwrap_or_default(),
+                    check,
+                };
+                fixing.insert((run.to_string(), id.clone()), state);
+            }
+        }
+        tasks.insert(
+            task.to_string(),
+            Task {
+                rounds: track.rounds.clone(),
+                counts,
+                threads: vec![],
+                fixes: std::iter::once(None).chain(fixes).collect(),
+                due: moved && waits,
+                track: Some(track),
+                trusted,
+                unread: now.and_then(|n| n.err()).map(|e| e.to_string()),
+                marked: detached_core::council::marks::covers(core, repo),
+                fixing,
             },
-            move |cx| {
-                let (core, repo) = (crate::core(cx).clone(), repo.clone());
-                move || {
-                    let mut rounds = council::for_repo(&core, &repo)?;
-                    let mut records = BTreeMap::new();
-                    for (task, run, dir) in run::records_view(&core, Path::new(&repo), read_only)? {
-                        match record::read(&dir) {
-                            Ok(events) => {
-                                let state = State::replay(&events);
-                                rounds.runs.push(state.run(&task, &run));
-                                records.insert((task, run), state);
-                            }
-                            Err(e) => rounds.errors.push(format!("{task}/{run}: {e}")),
-                        }
-                    }
-                    let (env, path) = (core.env(), Path::new(&repo));
-                    let ready = fix::ready(&env, path, &records);
-                    let mut tasks = BTreeMap::new();
-                    let mut live: BTreeMap<&str, Vec<(&str, &State)>> = BTreeMap::new();
-                    for ((task, run), s) in &records {
-                        live.entry(task).or_default().push((run, s));
-                    }
-                    for (task, mut runs) in live {
-                        runs.sort_by(|a, b| (a.1.at, a.0).cmp(&(b.1.at, b.0)));
-                        let track = track::track(&runs, &ready);
-                        let mut counts = vec![];
-                        for (round, _) in &runs {
-                            let one = |r: &&mut Run| r.task == task && r.round == *round;
-                            let run = rounds.runs.iter_mut().find(one);
-                            counts.extend(run.map(|r| {
-                                track.apply(r);
-                                r.counts()
-                            }));
-                        }
-                        let head = |s: &State| {
-                            s.started
-                                .as_ref()
-                                .map_or(String::new(), |s| s.subject.head_sha.clone())
-                        };
-                        let fixes = (runs.windows(2))
-                            .map(|w| format!("git diff {}..{}", head(w[0].1), head(w[1].1)))
-                            .map(|range| council::fix(&core, &repo, &range));
-                        let waits = track.threads.iter().any(|t| t.fate == Fate::FixReady);
-                        let last = runs.last().and_then(|(_, s)| s.started.as_ref());
-                        // Whether it moved matters only to a fix-ready finding, and costs an MR a
-                        // forge request.
-                        let now = last.map(|s| fix::now(&core, &s.subject, waits));
-                        let (trusted, moved) = match &now {
-                            Some(Ok(t)) => *t,
-                            _ => (false, false),
-                        };
-                        let mut fixing = BTreeMap::new();
-                        for (run, s) in &runs {
-                            for (id, f) in &s.fixes {
-                                let key = format!("{run}/{id}");
-                                let check = f.recheck.as_ref().map(|r| {
-                                    let task = run::task(&f.branch);
-                                    let c = records.get(&(task.clone(), r.clone()));
-                                    let ended = c.is_some_and(|c| c.ended.is_some());
-                                    Check {
-                                        recorded: c.is_some(),
-                                        passed: ended.then(|| ready.contains(&key)),
-                                        task,
-                                        run: r.clone(),
-                                    }
-                                });
-                                let state = FixState {
-                                    commits: fix::commits(&env, path, &f.base, &f.branch)
-                                        .unwrap_or_default(),
-                                    hooks: fix::hooks(&env, path, &f.base, &f.branch)
-                                        .unwrap_or_default(),
-                                    check,
-                                };
-                                fixing.insert((run.to_string(), id.clone()), state);
-                            }
-                        }
-                        tasks.insert(
-                            task.to_string(),
-                            Task {
-                                rounds: track.rounds.clone(),
-                                counts,
-                                threads: vec![],
-                                fixes: std::iter::once(None).chain(fixes).collect(),
-                                due: moved && waits,
-                                track: Some(track),
-                                trusted,
-                                unread: now.and_then(|n| n.err()).map(|e| e.to_string()),
-                                marked: detached_core::council::marks::covers(&core, &repo),
-                                fixing,
-                            },
-                        );
-                    }
-                    for run in &rounds.runs {
-                        tasks.entry(run.task.clone()).or_insert_with(|| {
-                            let task = council::task(&rounds.runs, &run.task);
-                            Task {
-                                fixes: task
-                                    .rounds
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(i, r)| {
-                                        (i > 0)
-                                            .then(|| council::fix(&core, &repo, &r.scope))
-                                            .flatten()
-                                    })
-                                    .collect(),
-                                rounds: task.rounds.iter().map(|r| r.round.clone()).collect(),
-                                counts: task.counts,
-                                threads: task.threads,
-                                track: None,
-                                trusted: false,
-                                unread: None,
-                                marked: false,
-                                due: false,
-                                fixing: BTreeMap::new(),
-                            }
-                        });
-                    }
-                    Ok(Rounds {
-                        runs: rounds.runs,
-                        errors: rounds.errors,
-                        tasks,
-                        records,
+        );
+    }
+    for run in &rounds.runs {
+        tasks.entry(run.task.clone()).or_insert_with(|| {
+            let task = council::task(&rounds.runs, &run.task);
+            Task {
+                fixes: task
+                    .rounds
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| {
+                        (i > 0)
+                            .then(|| council::fix(core, repo, &r.scope))
+                            .flatten()
                     })
-                }
-            },
-        )
-        .on(on)
+                    .collect(),
+                rounds: task.rounds.iter().map(|r| r.round.clone()).collect(),
+                counts: task.counts,
+                threads: task.threads,
+                track: None,
+                trusted: false,
+                unread: None,
+                marked: false,
+                due: false,
+                fixing: BTreeMap::new(),
+            }
+        });
+    }
+    Ok(Rounds {
+        runs: rounds.runs,
+        errors: rounds.errors,
+        tasks,
+        records,
     })
 }
 
-/// Reloads `repo`'s rounds, as a run's record changed.
 pub fn refresh(cx: &mut App, repo: &str) {
-    rounds(cx, repo).update(cx, |r, cx| r.refresh(cx));
+    let scope = Workspace::get(cx).local_id().clone();
+    refresh_in(cx, &scope, repo);
+}
+
+fn refresh_in(cx: &mut App, scope: &ScopeId, repo: &str) {
+    let path = Workspace::get(cx).path_key_in(scope, repo).to_owned();
+    live::history_changed(cx, scope, &path);
+    resource::input(cx, Input::Scoped(scope, &BTreeSet::from([On::CouncilHistory(path)])));
+}
+
+mod by_pair {
+    use super::*;
+    use serde::{Deserializer, Serializer};
+
+    type Key = (String, String);
+
+    pub(super) fn serialize<T: Serialize, S: Serializer>(
+        map: &BTreeMap<Key, T>,
+        s: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        s.collect_seq(map)
+    }
+
+    pub(super) fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+        d: D,
+    ) -> std::result::Result<BTreeMap<Key, T>, D::Error> {
+        Ok(Vec::<(Key, T)>::deserialize(d)?.into_iter().collect())
+    }
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ use crate::types::Side;
 
 use super::{ComparisonBase, Member, read_worksets, real};
 
-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct Overlap {
     pub repo: String,
     pub session: String,

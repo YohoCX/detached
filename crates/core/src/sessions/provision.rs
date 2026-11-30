@@ -4,21 +4,21 @@ use crate::state::Cancel;
 use std::cell::RefCell;
 use std::sync::atomic::Ordering;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     pub repo: String,
     pub branch: String,
     pub base: Option<String>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Assembly {
     pub name: String,
     pub branch: String,
     pub worktrees: Vec<ProposedWorktree>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProposedWorktree {
     pub request: Request,
     pub name: String,
@@ -239,6 +239,10 @@ pub(super) fn load(path: &Path) -> Result<Workset> {
     manifest(path)?.ok_or_else(|| Error::Other("Session no longer exists".into()))
 }
 
+pub fn get(core: &AppState, ws: &str, id: &str) -> Result<Workset> {
+    load(&path(core, ws, id)?)
+}
+
 pub fn chat_repos(core: &AppState, workspace: &str, session: &str) -> Result<Vec<RepoInfo>> {
     let set = load(&path(core, workspace, session)?)?;
     active(&set)?;
@@ -391,6 +395,9 @@ pub fn begin(
     for request in requests {
         let member = pending(core, ws, &set, request)?;
         set.add_member(member);
+    }
+    if !requests.iter().any(|r| r.branch == branch) {
+        worktree::check_branch(core, Path::new(&set.members[0].repo), branch)?;
     }
     save_new(core, ws, &set)?;
     Ok(set)
@@ -805,12 +812,33 @@ fn cleanup_member(
 }
 
 pub fn remove(core: &AppState, job: Job<'_>, force: bool, drop_member: bool) -> Result<Workset> {
+    remove_checked(core, job, force, drop_member, None)
+}
+
+pub fn remove_checked(
+    core: &AppState,
+    job: Job<'_>,
+    force: bool,
+    drop_member: bool,
+    expected: Option<&Member>,
+) -> Result<Workset> {
     let _guard = lock(core)?;
     let path = path(core, job.ws, job.id)?;
     let mut set = load(&path)?;
     let i = position(&set, job.repo)?;
     worktree::cancelled(job.cancel)?;
     let m = &mut set.members[i];
+    if expected.is_some_and(|expected| {
+        expected.path != m.path
+            || expected
+                .generation
+                .as_ref()
+                .is_some_and(|id| m.generation.as_ref() != Some(id))
+    }) {
+        return Err(Error::Other(
+            "The worktree changed. Inspect it again before removing it.".into(),
+        ));
+    }
     repository(core, job.ws, &m.repo)?;
     if let Some(owner) = other_owner(core, job.id, &m.path)? {
         return Err(Error::Other(format!("Worktree path reserved by {owner}")));

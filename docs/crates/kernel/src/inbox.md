@@ -11,8 +11,9 @@ Messages between agent sessions (PLAN-AGENT-HOST §9), including worker reports 
 Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixed prompt `WAKE`.
 
 ## Public API
-- `Messages` holds a disk-backed snapshot in `saved` and the live watches. Read it with `Messages::get(cx)`,
-  `group(id)`, `inbox(id)`, `watches()` and `fresh_name()`.
+- `Messages::get(cx)` reads the local view. `Messages::in_scope(scope, cx)` reads the view for
+  a captured workspace. The view exposes `saved`, `group(id)`, `inbox(id)`, `watches()` and
+  `fresh_name()`.
 - `Watch { id, watcher, repo, target }`: what a live process or pipeline watch is about.
 - `Message { id, from, text, reply_to, read, report }` identifies its sender by conversation ID or `DETACHED`.
 - `join(cx, id, Some(name) | None)` — into a group, made if new, or out; an empty group goes.
@@ -46,12 +47,16 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
    it every 10 s and reads only loads made after the watch: the first fresh list fixes the lowest
    id that counts (its newest if that runs, else the next). The first answer delivers once and
    drops the watch.
-6. The session room observes `Messages::global(cx)` and reads the persisted group and inboxes
-   by conversation ID. It shows the unread state beside each message and the group's live watches.
+6. Chat menu actions go through the scoped chat command. The serving kernel checks the current
+   session entry and queues the edit with the inbox writer. The subscription carries group
+   membership, relevant inboxes and watches, and active workers. The session room and chat menu
+   observe `Messages::global(cx)` and read the view for their own scope.
 
 ## Gotchas
 - Inboxes, groups and wake preferences follow conversation IDs across tab closes and app restarts.
   Deleting a conversation clears its own inbox and membership. Wake counts and watches live in memory.
+- Groups can span workspaces on the same host. A subscription includes the host's group roster
+  for the Join menu and inboxes for the workspace's conversations, active plans and groupmates.
 - Report wakes honor the recipient's wake setting. A conversation that resumes with wake enabled
   can pick up an unread report received while its agent was closed.
 - Waking requires the provider to support an in-session switch to asking mode.
@@ -68,7 +73,8 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
   The direct Codex test covers a refused switch. The adapter test covers a missing acknowledgement
   and the returned queued prompt. A hibernation test checks that an ordinary wake survives the reopen.
 - `crates/app/tests/chat.rs` checks the message menu after reopening a chat and the inbox after a
-  delayed wake acknowledgement.
+  delayed wake acknowledgement. Its loopback chat creates a group and changes its wake preference
+  from the host mirror.
 - `crates/app/tests/session_room.rs` covers a group message visible in the room and saved on disk,
   with a live process watch alongside it.
 - Run: `cargo test -p detached-kernel inbox::`.

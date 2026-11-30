@@ -6,6 +6,7 @@ use detached_core::council::track::{self, Fate, Track};
 use detached_core::council::{Finding, Run};
 use gpui_kit::component::input::InputState;
 use gpui_kit::{AnyElement, ClipboardItem, component::tooltip::Tooltip};
+use kernel::calls::{CouncilAction, CouncilRef, Scope};
 use kernel::council::live;
 
 pub(super) struct CouncilDocs;
@@ -20,13 +21,12 @@ impl DocKind for CouncilDocs {
         let (repo, task, round) = (repo.clone(), task.clone(), round.clone());
         cx.new(|cx| RunView {
             read_only,
-            live: (!read_only)
-                .then(|| kernel::council::live::find(cx, &repo, &task, &round))
-                .flatten()
-                .map(|p| {
-                    let watch = cx.observe(&p, |_, _, cx| cx.notify());
-                    (p, watch, super::live::ticking(cx))
-                }),
+            scope: Workspace::get(cx).scope().clone(),
+            live: None,
+            _runs: Subscription::join(
+                live::observe_runs(cx),
+                kernel::council::fixes::observe_runs(cx),
+            ),
             confirm: None,
             reason: None,
             fix: None,
@@ -71,6 +71,8 @@ impl DocKind for CouncilDocs {
 }
 
 pub(super) struct RunView {
+    scope: Scope,
+    _runs: Subscription,
     read_only: bool,
     /// The run while it is live in this app, with its observer and ticker.
     live: Option<(
@@ -149,8 +151,17 @@ impl RunView {
     }
 
     fn dispose(&mut self, id: &str, d: Disposition, why: Option<String>, cx: &mut Context<Self>) {
-        let ids = [&*self.repo, &self.task, &self.round, id];
-        let t = live::dispose(ids, d, why, cx);
+        let run = CouncilRef {
+            repo: self.repo.clone(),
+            task: self.task.clone(),
+            run: self.round.clone(),
+        };
+        let action = CouncilAction::Dispose {
+            finding: id.into(),
+            disposition: d,
+            reason: why,
+        };
+        let t = super::live::current_route(&self.scope, cx).council_action(cx, run, action);
         let t = cx.spawn(async move |this, cx| {
             t.await?;
             this.update(cx, |v, cx| {
@@ -172,7 +183,7 @@ impl RunView {
             || self.fix.as_ref().is_some_and(|(c, _)| c.read(cx).idle());
         let task = (self.rounds.read(cx).value.as_ref()).and_then(|r| r.tasks.get(&self.task));
         let ids = [&*self.repo, &self.task, &self.round, id];
-        idle && (self.record(cx)).is_some_and(|s| super::fix::fixable(ids, s, task, cx))
+        idle && (self.record(cx)).is_some_and(|s| super::fix::fixable(&self.scope, ids, s, task, cx))
     }
 
     fn open_fix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -279,7 +290,7 @@ impl RunView {
     }
 
     fn sync_selection(&mut self, cx: &mut Context<Self>) {
-        let key = selection_key(&self.repo, &self.task, &self.round);
+        let key = selection_key(self.scope.id(), &self.repo, &self.task, &self.round);
         let id: Option<String> = kernel::ui_state::get(&key, cx);
         if let Some(id) = id {
             // The run as the view draws it: a live run's state leads its record's reload.
@@ -323,19 +334,27 @@ impl RunView {
             self.show_aside = true;
         }
         if self.selected.as_ref() != Some(&f.id) {
-            self.fix = (!self.read_only && self.record(cx).is_some()).then(|| {
-                let ids = [&*self.repo, &self.task, &self.round, &f.id];
-                let card = cx.new(|cx| super::fix::FixCard::new(ids, cx));
-                let watch = cx.observe(&card, |_, _, cx| cx.notify());
-                (card, watch)
-            });
+            self.fix = (!self.read_only && self.record(cx).is_some())
+                .then(|| {
+                    let ids = [&*self.repo, &self.task, &self.round, &f.id];
+                    let card = cx.new(|cx| {
+                        super::fix::FixCard::new(
+                            self.scope.clone(),
+                            ids,
+                            self.rounds.resource().clone(),
+                            cx,
+                        )
+                    });
+                    let watch = cx.observe(&card, |_, _, cx| cx.notify());
+                    (card, watch)
+                });
         }
         self.selected = Some(f.id.clone());
         self.selected_data = Some(f.clone());
         self.mode = 2;
         kernel::ui_state::set("council.mode", self.mode, cx);
         kernel::ui_state::set(
-            &selection_key(&self.repo, &self.task, &self.round),
+            &selection_key(self.scope.id(), &self.repo, &self.task, &self.round),
             &f.id,
             cx,
         );
@@ -383,13 +402,14 @@ impl RunView {
             let on = self.selected.as_ref() == Some(&f.id);
             let fate = self.mark(&f.id, cx).map(|(_, fate)| fate);
             let ids = [&*self.repo, &self.task, &self.round, &f.id];
-            let running = kernel::council::fixes::find(cx, ids).is_some_and(|x| {
-                use kernel::council::fixes::Phase;
-                matches!(
-                    x.read(cx).phase,
-                    Phase::Making | Phase::Working | Phase::Checking
-                )
-            });
+            let running = kernel::council::fixes::find_in(self.scope.id(), &ids.into(), cx)
+                .is_some_and(|x| {
+                    use kernel::council::fixes::Phase;
+                    matches!(
+                        x.read(cx).phase,
+                        Phase::Making | Phase::Working | Phase::Checking
+                    )
+                });
             let verdict = f.verdict.as_deref().unwrap_or("unverified");
             let said = match &fate {
                 Some(fate) => format!("{verdict} · {}", fate.text()),
@@ -824,6 +844,15 @@ impl RunView {
 
 impl Render for RunView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.read_only {
+            let run = live::find_in(self.scope.id(), cx, &self.repo, &self.task, &self.round);
+            if run.as_ref() != self.live.as_ref().map(|(p, ..)| p) {
+                self.live = run.map(|p| {
+                    let watch = cx.observe(&p, |_, _, cx| cx.notify());
+                    (p, watch, super::live::ticking(cx))
+                });
+            }
+        }
         self.sync_selection(cx);
         let run = self.run(cx);
         let compare = self.track(cx).and_then(|t| t.compare(&self.round));
@@ -878,13 +907,13 @@ impl Render for RunView {
                     d.child(super::live::header(p, cx))
                 })
                 .when_some(record, |d, state| {
-                    let view = (!self.read_only).then(|| cx.weak_entity());
+                    let edit = (!self.read_only).then(|| (&self.scope, cx.weak_entity()));
                     d.child(super::live::record_actions(
                         [&self.repo, &self.task, &self.round],
                         &state,
                         self.live.is_some(),
                         self.confirm.as_deref(),
-                        view,
+                        edit,
                         |v: &mut RunView, c| v.confirm = c,
                         cx,
                     ))

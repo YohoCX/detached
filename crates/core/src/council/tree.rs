@@ -131,50 +131,61 @@ pub fn finish(core: &AppState, repo: &Path, path: &Path, branch: &str, sha: &str
 /// Fast-forwards the local branch `subject` to the finder's `branch`, with hooks off: refused when
 /// the subject's worktree is dirty or it is not a fast-forward. Nothing is pushed.
 pub fn merge(core: &AppState, repo: &Path, subject: &str, branch: &str) -> Result<()> {
-    let env = core.env();
-    let to = out(
-        &env,
-        repo,
-        &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
-        Kind::Read,
-    )?;
-    let from = out(
-        &env,
-        repo,
-        &["rev-parse", "--verify", &format!("refs/heads/{subject}")],
-        Kind::Read,
-    )?;
-    let (to, from) = (to.trim(), from.trim());
-    let ff = runner::run(
-        &env,
-        repo,
-        &["merge-base", "--is-ancestor", from, to],
-        Kind::Read,
-        Opts::default(),
-    )?;
-    if ff.code != 0 {
-        return Err(Error::Other(format!(
-            "{branch} is not a fast-forward of {subject}: merge it with git"
-        )));
-    }
-    let checked_out = checkout_of(&env, repo, subject)?;
-    locked(core, repo, || match &checked_out {
-        Some(tree) => {
-            let st = out(&env, tree, &["status", "--porcelain"], Kind::Read)?;
-            if !st.trim().is_empty() {
-                return Err(Error::Other(format!(
-                    "{subject}'s worktree has changes: commit or stash them first"
-                )));
-            }
-            worktree::hookless(&env, tree, &["merge", "--ff-only", "-q", to])
+    merge_at(core, repo, subject, branch, None)
+}
+
+pub(super) fn merge_at(
+    core: &AppState, repo: &Path, subject: &str, branch: &str, head: Option<&str>,
+) -> Result<()> {
+    locked(core, repo, || {
+        let env = core.env();
+        let to = out(
+            &env,
+            repo,
+            &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
+            Kind::Read,
+        )?;
+        let from = out(
+            &env,
+            repo,
+            &["rev-parse", "--verify", &format!("refs/heads/{subject}")],
+            Kind::Read,
+        )?;
+        let (to, from) = (to.trim(), from.trim());
+        if head.is_some_and(|head| head != to) {
+            return Err(Error::Other("The Fix commit changed. Review it again.".into()));
         }
-        None => {
-            let r = format!("refs/heads/{subject}");
-            worktree::hookless(
-                &env,
-                repo,
-                &["update-ref", "-m", "detached: merge finder", &r, to, from],
-            )
+        let ff = runner::run(
+            &env,
+            repo,
+            &["merge-base", "--is-ancestor", from, to],
+            Kind::Read,
+            Opts::default(),
+        )?;
+        if ff.code != 0 {
+            return Err(Error::Other(format!(
+                "{branch} is not a fast-forward of {subject}: merge it with git"
+            )));
+        }
+        let checked_out = checkout_of(&env, repo, subject)?;
+        match &checked_out {
+            Some(tree) => {
+                let st = out(&env, tree, &["status", "--porcelain"], Kind::Read)?;
+                if !st.trim().is_empty() {
+                    return Err(Error::Other(format!(
+                        "{subject}'s worktree has changes: commit or stash them first"
+                    )));
+                }
+                worktree::hookless(&env, tree, &["merge", "--ff-only", "-q", to])
+            }
+            None => {
+                let r = format!("refs/heads/{subject}");
+                worktree::hookless(
+                    &env,
+                    repo,
+                    &["update-ref", "-m", "detached: merge finder", &r, to, from],
+                )
+            }
         }
     })
 }

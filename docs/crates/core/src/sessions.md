@@ -28,6 +28,7 @@ manifests through the kernel and calls core to adopt, provision, archive, and re
 - `Candidate` describes a linked worktree and any reason it cannot be adopted.
 - `list(core, workspace)` reads the workspace's manifests and verifies its worktrees.
 - `list_for(core, workspace, attached)` uses a supplied repository listing.
+- `get(core, workspace, id)` reads one session's saved manifest by workspace and session ID.
 - `candidates(core, workspace)` lists linked worktrees and their adoption eligibility.
 - `adopt(core, workspace, label, paths)` creates a session from existing linked worktrees.
 - `rename(core, workspace, id, label)` updates the session name in its manifest.
@@ -48,6 +49,7 @@ manifests through the kernel and calls core to adopt, provision, archive, and re
 - `archive(core, ws, id)` archives a session and keeps its worktrees.
 - `cleanup_preview(core, ws, id)` reports what removal would lose in each owned worktree.
 - `remove(core, job, force, drop_member)` removes a worktree and optionally its membership.
+- `remove_checked` also verifies the inspected member's identity under the sessions lock.
 - `drop_member(core, ws, id, repo)` removes the membership from an open session.
 - `resume(core, ws, id, recreate)` reopens a session or marks missing checkouts for recreation.
 
@@ -67,8 +69,8 @@ same manifest. Recording the first member ends the tab-only stage.
    and id before adding the worktree. Assembly previews the provider's install and reuses the
    saved provider on retry. Setup and removal recheck consent. Cleanup shows the declared
    teardown and keeps the branch. A failed provider teardown keeps the worktree for retry.
-4. The kernel refreshes the Overview comparison on worktree and repository status loads
-   (`crates/kernel/src/workset.rs:66`). Core compares the worktree's current `HEAD` to the saved
+4. The kernel refreshes the Overview comparison on worktree and repository status loads in the
+   captured workspace. Core compares the worktree's current `HEAD` to the saved
    commit (`crates/core/src/api.rs:233`).
 
 ## Gotchas
@@ -81,11 +83,14 @@ same manifest. Recording the first member ends the tab-only stage.
   to resolve at that point leaves the comparison unavailable for that membership.
 - The manifest records a commit ID. If Git later prunes the commit object, comparison reports
   the Git error.
+- Cleanup checks the member's path and saved worktree generation against the worktree that was
+  inspected. Removal rechecks Git registration and checks the current file status for
+  clean-only removal.
 
 ## Tests
 
 Core tests in `crates/core/src/sessions/tests.rs` cover empty mission creation, moved refs,
-overrides, assembly and provisioning retries, recreation from older manifests, worker checkout
+overrides, assembly and provisioning retries, replaced worktrees, recreation from older manifests, worker checkout
 eligibility, and provider setup and teardown with an encrypted override.
 `crates/kernel/src/workspace.rs` checks that an empty mission stays selected across a rescan.
 `crates/kernel/src/workset.rs` checks a held comparison through recipe acceptance and worktree

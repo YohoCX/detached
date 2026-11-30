@@ -24,7 +24,8 @@ use kernel::inbox::{DETACHED, Messages, Watch};
 use kernel::proc::{self as procs, State as ProcState};
 use kernel::repo::Repo;
 use kernel::resource::Interest;
-use kernel::session::{Back, Item, Session, State as RunState};
+use kernel::session::{Back, Item, RestoreAction, State as RunState};
+use kernel::session::plan_loop::{self, StepState, StepView};
 use kernel::workspace::Workspace;
 
 use super::activity::MonitoredRepo;
@@ -36,6 +37,8 @@ use crate::{actions, chat, council, dock, forge, processes, util};
 
 pub(super) struct TurnSnapshot {
     pub at: (usize, usize),
+    pub entry: String,
+    pub change: String,
     pub repo: String,
     pub repo_name: String,
     pub start: String,
@@ -142,6 +145,7 @@ pub(super) fn session_turns(cx: &App) -> Vec<SessionTurn> {
                     }
                 }
                 Item::Changes {
+                    id,
                     repo: snap_repo,
                     start,
                     end,
@@ -151,6 +155,8 @@ pub(super) fn session_turns(cx: &App) -> Vec<SessionTurn> {
                     if let Some(t) = cur.as_mut() {
                         t.snapshots.push(TurnSnapshot {
                             at,
+                            entry: c.sessions[at.0].read(cx).entry_id().to_owned(),
+                            change: id.clone(),
                             repo: snap_repo.clone(),
                             repo_name: w.name_of(snap_repo).to_string(),
                             start: start.clone(),
@@ -213,17 +219,20 @@ pub(super) struct SessionGroup {
     pub members: Vec<String>,
     pub messages: Vec<GroupMessage>,
     pub watches: Vec<Watch>,
+    pub plans: Vec<StepView>,
 }
 
 /// Reads the saved groups and inboxes of the room's conversations.
 pub(super) fn session_group(cx: &App) -> SessionGroup {
     let w = Workspace::get(cx);
-    let Some(ws) = w.id() else {
+    let scope = w.scope().id();
+    let (Some(ws), Some(inbox)) = (w.id(), Messages::in_scope(scope, cx)) else {
         return SessionGroup {
             name: None,
             members: vec![],
             messages: vec![],
             watches: vec![],
+            plans: vec![],
         };
     };
     let sid = w.session_id();
@@ -234,7 +243,6 @@ pub(super) fn session_group(cx: &App) -> SessionGroup {
         .filter_map(|(.., c)| c.read(cx).conversation(cx).map(String::from))
         .collect();
 
-    let inbox = Messages::get(cx);
     let group = conv_ids.iter().find_map(|id| inbox.group(id));
     let mut member_ids: Vec<String> = match group {
         Some(g) => g.members.clone(),
@@ -276,11 +284,17 @@ pub(super) fn session_group(cx: &App) -> SessionGroup {
         .cloned()
         .collect();
 
+    let mut plans: Vec<_> = plan_loop::plans(scope, cx)
+        .filter(|p| p.workset == sid)
+        .cloned()
+        .collect();
+    plans.sort_by(|a, b| a.step.plan.cmp(&b.step.plan));
     SessionGroup {
         name: group.map(|g| g.name.clone()),
         members,
         messages,
         watches,
+        plans,
     }
 }
 
@@ -602,17 +616,21 @@ fn snapshot_bar(
             }
         }));
 
-    let chat_plan = turn.chat.clone();
-    let at = snap.at;
+    let online = chat::connected(turn.chat.read(cx), cx);
+    let restore = |action: RestoreAction| {
+        let (chat, entry, change) = (turn.chat.clone(), snap.entry.clone(), snap.change.clone());
+        move |_: &gpui_kit::ClickEvent, _: &mut gpui_kit::Window, cx: &mut App| {
+            chat::command(&chat, kernel::calls::ChatAction::Restore {
+                entry: entry.clone(), change: change.clone(), action: action.clone(),
+            }, cx);
+        }
+    };
     let restore_action = |label: &'static str| {
-        let chat_plan = chat_plan.clone();
-        (!turn.busy).then(|| {
+        (!turn.busy && online).then(|| {
             ui::quiet_button(("room.turn.restore", key), label, cx)
                 .test_support()
                 .h(room::CHIP)
-                .on_click(move |_, _, cx| {
-                    chat_plan.update(cx, |c, cx| c.back(at, Session::plan_back, cx));
-                })
+                .on_click(restore(RestoreAction::Plan))
                 .into_any_element()
         })
     };
@@ -632,7 +650,7 @@ fn snapshot_bar(
                     .into_any_element(),
             ),
         ),
-        Back::Planned(plan) => {
+        Back::Planned { id, plan } => {
             let todo: Vec<&str> = plan
                 .changes
                 .iter()
@@ -657,9 +675,7 @@ fn snapshot_bar(
                     Some(format!("{}: {why}", c.path))
                 })
                 .collect();
-            let chat_cancel = turn.chat.clone();
-            let chat_confirm = turn.chat.clone();
-            let confirm = (!todo.is_empty() && !turn.busy).then(|| {
+            let confirm = (!todo.is_empty() && !turn.busy && online).then(|| {
                 let label = if todo.len() == 1 {
                     "Restore 1 file".to_string()
                 } else {
@@ -668,16 +684,12 @@ fn snapshot_bar(
                 ui::primary_button(("room.turn.confirm", key), label, cx)
                     .test_support()
                     .h(room::CHIP)
-                    .on_click(move |_, _, cx| {
-                        chat_confirm.update(cx, |c, cx| c.back(at, Session::confirm_back, cx));
-                    })
+                    .on_click(restore(RestoreAction::Confirm(id.clone())))
             });
             let cancel = ui::quiet_button(("room.turn.cancel", key), "Cancel", cx)
                 .test_support()
                 .h(room::CHIP)
-                .on_click(move |_, _, cx| {
-                    chat_cancel.update(cx, |c, cx| c.back(at, Session::cancel_back, cx));
-                });
+                .on_click(restore(RestoreAction::Cancel(id.clone())));
             let preview = ui::card_inset(div(), cx)
                 .id(("room.turn.plan", key))
                 .test_support()
@@ -800,7 +812,7 @@ pub(super) fn group_section(group: &SessionGroup, cx: &App) -> AnyElement {
         1 => Some("1 watch".to_string()),
         n => Some(format!("{n} watches")),
     };
-    let empty = group.messages.is_empty() && group.watches.is_empty();
+    let empty = group.messages.is_empty() && group.watches.is_empty() && group.plans.is_empty();
     div()
         .id("room.group")
         .test_support()
@@ -841,6 +853,24 @@ pub(super) fn group_section(group: &SessionGroup, cx: &App) -> AnyElement {
                     }),
             )
         })
+        .children(group.plans.iter().enumerate().map(|(i, plan)| {
+            let state = match &plan.state {
+                StepState::Ready => "Queued",
+                StepState::Working => "Working",
+                StepState::Checking => "Checking",
+                StepState::Paused(_) => "Paused",
+                StepState::Sleeping(_) => "Waiting for quota reset",
+                StepState::Settled(_) => "Recorded",
+                StepState::Stopping => "Stopping",
+            };
+            ui::card(div(), cx)
+                .id(("room.plan", i))
+                .test_support()
+                .px(space::MD)
+                .py(space::SM)
+                .text_size(text::SMALL)
+                .child(format!("Step {} of {} · {state}", plan.step.index, plan.total))
+        }))
         .children(group.messages.iter().enumerate().map(|(i, msg)| {
             ui::card(div(), cx)
                 .id(("room.group.msg", i))

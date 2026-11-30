@@ -55,7 +55,7 @@ pub trait DocKind {
     fn running(&self, _: &Doc, _: Option<&AnyView>, _: &App) -> Option<String> {
         None
     }
-    fn closing(&self, _: &Doc, _: &ScopeId, _: &mut App) {}
+    fn closing(&self, _: &Doc, _: &ScopeId, _: &str, _: &mut App) {}
     fn position(&self, _: &AnyView, _: &App) -> Option<ViewPosition> {
         None
     }
@@ -370,7 +370,8 @@ impl Panel for DocTab {
                 machine: self.machine.clone(),
                 workspace: self.workspace.clone().unwrap_or_default(),
             };
-            self.kind.closing(&self.doc, &scope, cx);
+            let workset = self.session.as_deref().unwrap_or(detached_core::sessions::MAIN);
+            self.kind.closing(&self.doc, &scope, workset, cx);
         }
         if let Some(v) = &self.view {
             if !self.archived {

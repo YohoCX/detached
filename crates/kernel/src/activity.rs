@@ -20,6 +20,8 @@ const TOAST_TICK_MS: u64 = 250;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Op {
     pub id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
     pub repo: String,
     pub label: String,
     pub line: String,
@@ -350,11 +352,23 @@ impl Activity {
         f: impl FnOnce(&AppState, u64, &(dyn Fn(&str) + Sync)) -> R + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Task<R> {
+        self.run_tagged(scope, (repo, label), None, f, cx)
+    }
+
+    pub(crate) fn run_tagged<R: Send + 'static>(
+        &mut self,
+        scope: ScopeId,
+        (repo, label): (&str, &str),
+        tag: Option<String>,
+        f: impl FnOnce(&AppState, u64, &(dyn Fn(&str) + Sync)) -> R + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<R> {
         let core = crate::core(cx).clone();
         let id = core.ops.id();
         self.op_scopes.insert(id, scope.clone());
         self.ops.push(Op {
             id,
+            tag,
             repo: repo.into(),
             label: label.into(),
             line: String::new(),

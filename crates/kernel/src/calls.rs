@@ -27,12 +27,19 @@ use crate::sharing::{Sharing, SharingEdit};
 use crate::update::{self, HostAction, HostStatus};
 use crate::workspace::Workspace;
 
+mod chat;
+mod council;
 mod files;
 mod forge;
 mod git;
 mod history;
 mod repos;
+mod review;
 mod settings;
+mod worksets;
+
+pub use chat::{AskAnswer, Attachment, ChatAction, ChatQuery, ChatRef, HistoryEdit, IMAGE_MAX, OpenChat};
+pub use council::{CouncilAction, CouncilRef};
 pub use detached_core::git::diff::TextWrite;
 pub use detached_core::types::Folders;
 pub use files::{FileData, FileRead, FileSettingsEdit, FileSource, OpenedFile};
@@ -42,7 +49,12 @@ pub use forge::{
 pub use git::{SyncOp, WorktreeEdit, WorktreeRecipe};
 pub use history::{CommitComparison, CommitView, EMPTY_TREE, FindMatch};
 pub use repos::{BranchEdit, BranchResult, WorkspaceEdit};
+pub use review::{FixAction, FindingRef};
 pub use settings::{SettingsEdit, SettingsPage};
+pub use worksets::{
+    EditSession, InspectWorktrees, ProvisionPreview, RunWorkset, WorksetQuery, WorksetRun,
+};
+use worksets::WorksetReply;
 
 const BUFFER: usize = 4;
 const BATCH_ITEMS: usize = 512;
@@ -123,6 +135,27 @@ pub enum Call {
     EditBranch { repo: String, edit: BranchEdit },
     Sync { repo: String, op: SyncOp },
     EditWorktree { repo: String, edit: WorktreeEdit },
+    WorksetQuery(WorksetQuery),
+    PreviewAcceptance(String),
+    AcceptSession {
+        id: String,
+        rows: Vec<detached_core::sessions::acceptance::Selection>,
+        action: detached_core::sessions::acceptance::Action,
+    },
+    FixAction { finding: FindingRef, action: FixAction },
+    EditSession(EditSession),
+    RunWorkset { tag: String, run: RunWorkset },
+    ChatQuery(ChatQuery),
+    OpenChat(OpenChat),
+    ChatAction { chat: String, action: ChatAction },
+    AnswerAsk { entry: String, id: String, answer: AskAnswer },
+    EditChatHistory(HistoryEdit),
+    CouncilHistory { repo: String, read_only: bool },
+    PreviewCouncil(detached_core::council::run::Start),
+    StartCouncil(detached_core::council::run::Start),
+    AcceptCouncil(Box<detached_core::council::run::Preview>),
+    MarkCouncilBranch(detached_core::council::marks::Branch),
+    CouncilAction { run: CouncilRef, action: CouncilAction },
     CreateMr {
         repo: String,
         input: detached_core::types::CreateMr,
@@ -182,7 +215,11 @@ impl Call {
             | Self::Folders { .. }
             | Self::Branches { .. }
             | Self::WorktreeRecipe { .. }
-            | Self::HostUpdateStatus => false,
+            | Self::HostUpdateStatus
+            | Self::PreviewAcceptance(_)
+            | Self::WorksetQuery(_)
+            | Self::ChatQuery(_)
+            | Self::CouncilHistory { .. } => false,
             Self::SaveFile { .. }
             | Self::EditFileSettings(_)
             | Self::EditSettings(_)
@@ -193,6 +230,19 @@ impl Call {
             | Self::EditBranch { .. }
             | Self::Sync { .. }
             | Self::EditWorktree { .. }
+            | Self::AcceptSession { .. }
+            | Self::FixAction { .. }
+            | Self::EditSession(_)
+            | Self::RunWorkset { .. }
+            | Self::OpenChat(_)
+            | Self::ChatAction { .. }
+            | Self::AnswerAsk { .. }
+            | Self::EditChatHistory(_)
+            | Self::StartCouncil(_)
+            | Self::PreviewCouncil(_)
+            | Self::AcceptCouncil(_)
+            | Self::MarkCouncilBranch(_)
+            | Self::CouncilAction { .. }
             | Self::CreateMr { .. }
             | Self::EditForge { .. }
             | Self::FetchMr { .. }
@@ -744,9 +794,13 @@ impl Scope {
             };
             let id = request_id();
             let request = scope.request(id, call, false, Some(&connection));
+            let frame = match encode(&request) {
+                Ok(frame) => frame,
+                Err(error) => return WriteOutcome::Refused(error),
+            };
             let run = async {
                 let first = within(cx, ACK_TIMEOUT, async {
-                    pipe.send(&request).await?;
+                    pipe.tx.send(frame).await.map_err(|_| closed())?;
                     response(id, pipe.recv().await?)
                 })
                 .await?;
@@ -914,6 +968,17 @@ enum Reply {
     BranchEdited(BranchResult),
     Synced(Option<PullResult>),
     WorktreeEdited(String),
+    Workset(WorksetReply),
+    AcceptanceRows(Vec<detached_core::sessions::acceptance::Row>),
+    FixPreview(Box<(detached_core::council::run::Preview, String)>),
+    ChatOpened(ChatRef),
+    ChatHistory(Vec<detached_core::backend::Past>),
+    ChatArchive(detached_core::backend::History),
+    ChatTranscript(Vec<detached_core::backend::Update>),
+    ChatAttachments(Vec<std::result::Result<Attachment, String>>),
+    CouncilHistory(Box<crate::council::Rounds>),
+    CouncilPreview(detached_core::council::run::Preview),
+    CouncilStarted(CouncilRef),
     Accepted,
     Written,
     PtyOpened(pty::Id),
@@ -1058,6 +1123,10 @@ fn serve_peer(cx: &App, mut pipe: Pipe, peer: Option<String>) -> Task<Result<()>
             Some("host protocol or build version differs".into())
         } else if (peer.is_some() || ticket.is_some() || call.is_write()) && connection.is_none() {
             Some("host workspace subscription expired".into())
+        } else if let Call::CouncilHistory { repo, .. } = &call
+            && !cx.update(|cx| council::repo_in(&scope, repo, cx))
+        {
+            Some("Repository is outside this workspace".into())
         } else {
             None
         };
@@ -1170,6 +1239,21 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
         Call::EditBranch { repo, edit } => repos::edit_branch(repo, edit, scope, cx),
         Call::Sync { repo, op } => git::sync(repo, op, scope, cx),
         Call::EditWorktree { repo, edit } => git::edit_worktree(repo, edit, scope, cx),
+        Call::AcceptSession { id, rows, action } => {
+            let done = crate::workset::acceptance::start(cx, scope.clone(), id, rows, action);
+            cx.spawn(async move |_| done.await.map(|()| Reply::Written))
+        }
+        Call::FixAction { finding, action } => review::fix(finding, action, scope, remote, cx),
+        Call::EditSession(edit) => worksets::edit(edit, scope, cx),
+        Call::RunWorkset { tag, run } => worksets::run(run, tag, scope, cx),
+        Call::OpenChat(open) => chat::open(open, scope, cx),
+        Call::ChatAction { chat, action } => chat::action(chat, action, scope, cx),
+        Call::AnswerAsk { entry, id, answer } => chat::answer(entry, id, answer, scope, cx),
+        Call::EditChatHistory(edit) => chat::history_edit(edit, scope, cx),
+        call @ (Call::StartCouncil(_) | Call::PreviewCouncil(_) | Call::AcceptCouncil(_)
+        | Call::MarkCouncilBranch(_) | Call::CouncilAction { .. }) => {
+            council::edit(call, scope, remote, cx)
+        }
         Call::CreateMr { repo, input, source } => forge::create(repo, input, *source, scope, cx),
         Call::EditForge { repo, edit } => forge::edit(repo, edit, scope, cx),
         Call::FetchMr { repo, project, number } => forge::fetch(repo, project, number, scope, cx),
@@ -1243,6 +1327,7 @@ fn dispatch(
         Call::ProcessLog { repo, name } if !cancelled => proc::log_tail(cx, scope, repo, name),
         _ => vec![],
     };
+    let workspace = scope.workspace.clone();
     let done = blocking::run(cx, move || {
         let result = if cancel.load(Ordering::SeqCst) {
             Err(Error::Cancelled)
@@ -1321,6 +1406,13 @@ fn dispatch(
                 Call::WorktreeRecipe { repo } => git::worktree_recipe(&core, &repo),
                 Call::HostUpdateStatus => {
                     host_status.expect("host status request")().map(Reply::HostUpdateStatus)
+                }
+                Call::PreviewAcceptance(id) => review::preview(&core, &workspace, &id),
+                Call::WorksetQuery(query) => worksets::query(&core, &workspace, query),
+                Call::ChatQuery(query) => chat::query(&core, &workspace, query),
+                Call::CouncilHistory { repo, read_only } => {
+                    crate::council::history(&core, &repo, read_only)
+                        .map(|rounds| Reply::CouncilHistory(Box::new(rounds)))
                 }
                 _ => unreachable!("a query call was checked before dispatch"),
             }

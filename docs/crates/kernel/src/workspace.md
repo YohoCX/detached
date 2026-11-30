@@ -15,6 +15,8 @@ use the same scope to keep their state with the workspace that owns it.
 - `Workspace::project(scope, repos, aliases, sessions, cx)` installs a host listing and route.
 - `Workspace::switch_scope(id, cx)` selects a known host projection or starts a local relist.
   `switch(id, cx)` selects a local workspace by ID.
+- `Workspace::select_saved_session(scope, id, cx)` selects a saved session in the initiating
+  client's workspace. It can wait for the manifest to arrive in the host listing.
 - `Workspace::repo(path)` and `repo_in(id, path)` find a repo entity in the active or named scope.
   `Repo::scope()`, `Repo::get_in` and `Repo::update_in` carry that scope across callbacks.
 - `invalidate::status_in(cx, id, path)` schedules a status read in its scope.
@@ -31,7 +33,8 @@ use the same scope to keep their state with the workspace that owns it.
    that are available to remote subscribers. A host projection supplies repo paths, aliases and
    sessions together. Each listing updates its own source.
 2. A switch changes the source and emits `Event::Switched` on the existing facade. The client
-   keeps the selected session, repo and document in scope-specific `ui_state` keys.
+   keeps the selected session, repo and document in scope-specific `ui_state` keys. Archiving
+   a selected session returns that client to Main checkouts.
 3. Status reads dispatch through the source's named status call and land in that same source.
    A newer invalidation, projection or subscription supersedes an older read. Path-based facade
    events describe the active source. The subscription applies host status failures and removals.

@@ -1,55 +1,51 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
+use detached_core::error::{Error, Result};
 use detached_core::sessions::acceptance::{self, Action, Outcome, Row, Selection};
 use detached_core::sessions::{Job, Workset, chat_owner};
-use gpui::{App, AppContext, Entity, Global};
+use gpui::{App, AppContext, Entity, Global, Task};
 
 use crate::activity::{Activity, Level, Notice};
+use crate::calls::{Scope, ScopeId};
 use crate::resource::{self, Input, On, Policy, Resource};
 use crate::workspace::Workspace;
 use crate::{invalidate, session};
 
-pub fn preview(cx: &mut App, workspace: &str, set: &Workset) -> Entity<Resource<Vec<Row>>> {
-    let key = format!("acceptance\0{workspace}\0{}\0{:?}", set.id, set.members);
-    resource::get(cx, key, || {
-        let (workspace, id) = (workspace.to_owned(), set.id.clone());
-        let mut result = Resource::new(
-            Policy {
-                fresh_for: Some(Duration::ZERO),
-                poll: Some((Duration::from_secs(5), |_| true)),
-            },
-            move |cx| {
-                let w = Workspace::get(cx);
-                let set = (w.id() == Some(workspace.as_str()))
-                    .then(|| w.sessions().iter().find(|s| s.id == id).cloned())
-                    .flatten();
-                let core = crate::core(cx).clone();
-                move || Ok(set.map_or_else(Vec::new, |s| acceptance::review(&core, &s)))
-            },
-        );
-        for m in &set.members {
-            result = result
-                .on(On::Status(m.repo.clone()))
-                .on(On::Status(m.path.clone()));
-        }
-        result
-    })
+pub fn preview(cx: &mut App, scope: Scope, set: &Workset) -> Entity<Resource<Vec<Row>>> {
+    let key = format!("acceptance\0{}\0{:?}", set.id, set.members);
+    let on = set
+        .members
+        .iter()
+        .flat_map(|m| [On::Status(m.repo.clone()), On::Status(m.path.clone())])
+        .collect();
+    let id = set.id.clone();
+    resource::named_for_view(
+        cx,
+        scope,
+        key,
+        Policy {
+            fresh_for: Some(Duration::ZERO),
+            poll: Some((Duration::from_secs(5), |_| true)),
+        },
+        on,
+        move |scope, cx| scope.preview_acceptance(cx, id.clone()),
+    )
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Run {
     pub running: bool,
     pub results: Vec<(Selection, Action, Outcome)>,
 }
 
 #[derive(Default)]
-struct Runs(HashMap<(String, String), Entity<Run>>);
+pub(crate) struct Runs(HashMap<(ScopeId, String), Entity<Run>>);
 
 impl Global for Runs {}
 
-pub fn run(cx: &mut App, workspace: &str, id: &str) -> Entity<Run> {
-    let key = (workspace.to_owned(), id.to_owned());
+pub fn run(cx: &mut App, scope: &ScopeId, id: &str) -> Entity<Run> {
+    let key = (scope.clone(), id.to_owned());
     if let Some(run) = cx.default_global::<Runs>().0.get(&key) {
         return run.clone();
     }
@@ -58,11 +54,37 @@ pub fn run(cx: &mut App, workspace: &str, id: &str) -> Entity<Run> {
     run
 }
 
+pub(crate) type Snapshot = BTreeMap<String, Run>;
+
+pub(crate) fn capture(scope: &ScopeId, cx: &App) -> Snapshot {
+    cx.try_global::<Runs>()
+        .into_iter()
+        .flat_map(|runs| &runs.0)
+        .filter(|((id, _), _)| id == scope)
+        .map(|((_, id), run)| (id.clone(), run.read(cx).clone()))
+        .collect()
+}
+
+pub(crate) fn project(scope: &ScopeId, mut snapshot: Snapshot, cx: &mut App) {
+    for id in capture(scope, cx).into_keys() {
+        snapshot.entry(id).or_default();
+    }
+    for (id, state) in snapshot {
+        run(cx, scope, &id).update(cx, |run, cx| {
+            if *run != state {
+                *run = state;
+                cx.notify();
+            }
+        });
+    }
+}
+
 fn busy(cx: &App, workspace: &str, id: &str, rows: &[Selection]) -> bool {
     session::all(cx).any(|session| {
         let s = session.read(cx);
-        (matches!(s.state, session::State::Starting | session::State::Running)
-            || !s.tasks.is_empty())
+        !s.is_mirror()
+            && (matches!(s.state, session::State::Starting | session::State::Running)
+                || !s.tasks.is_empty())
             && (chat_owner(crate::core(cx), &s.spec.repo) == Some((workspace, id))
                 || rows
                     .iter()
@@ -70,16 +92,26 @@ fn busy(cx: &App, workspace: &str, id: &str, rows: &[Selection]) -> bool {
     })
 }
 
-pub fn start(cx: &mut App, workspace: String, id: String, rows: Vec<Selection>, action: Action) {
-    let run = run(cx, &workspace, &id);
-    if rows.is_empty() || run.read(cx).running {
-        return;
+pub(crate) fn start(
+    cx: &mut App,
+    scope: ScopeId,
+    id: String,
+    rows: Vec<Selection>,
+    action: Action,
+) -> Task<Result<()>> {
+    let workspace = scope.workspace.clone();
+    let unique = rows.iter().map(|row| &row.repo).collect::<BTreeSet<_>>();
+    if rows.is_empty() || unique.len() != rows.len() {
+        return Task::ready(Err(Error::Other(
+            "Select each repository to review once.".into(),
+        )));
+    }
+    let run = run(cx, &scope, &id);
+    if run.read(cx).running {
+        return Task::ready(Err(Error::Other("Acceptance is already running.".into())));
     }
     if busy(cx, &workspace, &id, &rows) {
-        Activity::global(cx).update(cx, |a, cx| {
-            a.say("Wait for the session's agents to finish.", false, cx)
-        });
-        return;
+        return Task::ready(Err(Error::Other("Wait for the session's agents to finish.".into())));
     }
     run.update(cx, |r, cx| {
         r.running = true;
@@ -92,7 +124,8 @@ pub fn start(cx: &mut App, workspace: String, id: String, rows: Vec<Selection>, 
     };
     let checkout = rows[0].checkout.clone();
     let done = Activity::global(cx).update(cx, |a, cx| {
-        a.run_op(
+        a.run_op_in(
+            scope.clone(),
             &checkout,
             label,
             move |core, op, progress| {
@@ -120,16 +153,19 @@ pub fn start(cx: &mut App, workspace: String, id: String, rows: Vec<Selection>, 
         let results = done.await;
         cx.update(|cx| {
             for (row, action, outcome) in &results {
-                invalidate::status(cx, &row.checkout).detach();
+                invalidate::status_in(cx, &scope, &row.checkout).detach();
                 if *action == Action::Merge {
-                    invalidate::status(cx, &row.repo).detach();
+                    invalidate::status_in(cx, &scope, &row.repo).detach();
                     if let Some(target) = row.target_checkout().filter(|p| *p != row.repo.as_str())
                     {
-                        invalidate::status(cx, target).detach();
+                        invalidate::status_in(cx, &scope, target).detach();
                     }
                 }
                 if matches!(outcome, Outcome::Published(_)) {
-                    resource::input(cx, Input::On(On::MrRemote(row.checkout.clone())));
+                    resource::input(
+                        cx,
+                        Input::Scoped(&scope, &BTreeSet::from([On::MrRemote(row.checkout.clone())])),
+                    );
                 }
                 if let Outcome::Failed(e) | Outcome::Published(Err(e)) = outcome {
                     Activity::global(cx).update(cx, |a, cx| {
@@ -160,9 +196,10 @@ pub fn start(cx: &mut App, workspace: String, id: String, rows: Vec<Selection>, 
                 r.running = false;
                 cx.notify();
             });
+            cx.global_mut::<Runs>();
         });
+        Ok(())
     })
-    .detach();
 }
 
 #[cfg(test)]
@@ -175,11 +212,12 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
+    use crate::remote::{LinkState, Remote};
     use crate::resource::Interest;
     use crate::{blocking, wait_until};
 
     #[gpui::test]
-    fn keeps_a_success_and_a_failure_when_one_target_changes_after_review(cx: &mut TestAppContext) {
+    fn host_review_keeps_partial_results_and_refuses_a_concurrent_batch(cx: &mut TestAppContext) {
         let sb = Sandbox::new();
         let ws = sb.state.save_workspace("Office".into(), None).unwrap();
         let repos = ["api", "web"].map(|name| sb.clone_pair(name).canonicalize().unwrap());
@@ -209,42 +247,43 @@ mod tests {
             !invalidate::rescanning(cx)
                 && Workspace::get(cx).sessions().iter().any(|s| s.id == set.id)
         });
-        let (resource, interest) = cx.update(|cx| {
-            let resource = preview(cx, &ws, &set);
-            let interest = Interest::new(resource.clone(), cx);
-            (resource, interest)
+        let mut client = cx.new_app();
+        let _local = crate::boot(&mut client);
+        let remote = cx.read(|server| {
+            client.update(|cx| Remote::loopback("home".into(), ws.clone(), server, cx))
         });
-        wait_until(cx, |cx| {
+        wait_until(&mut client, |cx| remote.read(cx).state() == &LinkState::Online);
+        let scope = client.read(|cx| remote.read(cx).scope().clone());
+        let interest = client.update(|cx| {
+            let resource = preview(cx, scope.clone(), &set);
+            Interest::new(resource, cx)
+        });
+        wait_until(&mut client, |cx| {
             interest.loaded(cx).and_then(|r| r.value.as_ref()).is_some()
         });
-        let rows = cx.update(|cx| {
-            let rows = resource.read(cx).value.as_ref().unwrap();
+        let rows: Vec<_> = client.read(|cx| {
+            let rows = interest.read(cx).value.as_ref().unwrap();
             assert_eq!(rows.iter().filter(|r| r.can_merge()).count(), 2);
             rows.iter().map(|r| r.selection().unwrap()).collect()
         });
         fs::write(repos[1].join("draft"), "keep").unwrap();
-        let result = cx.update(|cx| {
-            let result = run(cx, &ws, &set.id);
-            start(cx, ws, set.id, rows, Action::Merge);
-            result
-        });
-        wait_until(cx, |cx| !result.read(cx).running);
-        cx.update(|cx| {
-            let r = result.read(cx);
-            assert_eq!(r.results.len(), 2);
-            assert!(
-                r.results
-                    .iter()
-                    .any(|(s, _, o)| s.repo == repos[0].to_str().unwrap()
-                        && matches!(o, Outcome::Merged))
-            );
-            assert!(
-                r.results
-                    .iter()
-                    .any(|(s, _, o)| s.repo == repos[1].to_str().unwrap()
-                        && matches!(o, Outcome::Failed(_)))
-            );
-        });
+        let lock = cx.read(|cx| crate::core(cx).locks.get(&repos[0]));
+        let guard = lock.lock().unwrap();
+        let result = client.update(|cx| run(cx, scope.id(), &set.id));
+        let submit = |cx: &App| scope.accept_session(cx, set.id.clone(), rows.clone(), Action::Merge);
+        let pending = client.read(submit);
+        wait_until(&mut client, |cx| result.read(cx).running);
+        let executor = client.foreground_executor().clone();
+        assert!(executor.block_test(client.read(submit)).unwrap_err().to_string()
+            .contains("Acceptance is already running"));
+        drop(guard);
+        executor.block_test(pending).unwrap();
+        wait_until(&mut client, |cx| !result.read(cx).running && result.read(cx).results.len() == 2);
+        let host_result = cx.update(|cx| run(cx, &ScopeId::local(ws), &set.id));
+        let results = client.read(|cx| result.read(cx).results.clone());
+        assert_eq!(results, cx.read(|cx| host_result.read(cx).results.clone()));
+        assert!(matches!(results[0].2, Outcome::Merged));
+        assert!(matches!(results[1].2, Outcome::Failed(_)));
         let task = cx.update(|cx| {
             let core = crate::core(cx).clone();
             blocking::run(cx, move || {

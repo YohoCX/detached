@@ -1320,3 +1320,26 @@ fn mission_assembly_uses_the_approved_provider_and_keeps_it_for_removal() {
     fs::create_dir_all(path).unwrap();
     assert!(secrets::values_for(&sb.state, "dev", path).is_err());
 }
+
+#[test]
+fn cleanup_refuses_a_member_replaced_after_inspection() {
+    let (sb, ws, repo, path) = setup();
+    let set = adopt(&sb.state, &ws, "Renewal", &[path]).unwrap();
+    let (expected, preview) = cleanup_preview(&sb.state, &ws, &set.id).unwrap().remove(0);
+    assert!(preview.unwrap().clean());
+    drop_member(&sb.state, &ws, &set.id, &expected.repo).unwrap();
+    let replacement = sb.path("replacement").display().to_string();
+    sb.git(&repo, &["worktree", "add", "-qb", "replacement", &replacement]);
+    add_existing(&sb.state, &ws, &set.id, &replacement).unwrap();
+    let cancel = crate::state::Cancel::default();
+    let error = remove_checked(
+        &sb.state,
+        job(&ws, &set.id, &expected.repo, &cancel),
+        true,
+        true,
+        Some(&expected),
+    ).unwrap_err();
+    assert!(error.to_string().contains("Inspect it again"));
+    assert!(Path::new(&replacement).is_dir());
+    assert!(Path::new(&expected.path).is_dir());
+}

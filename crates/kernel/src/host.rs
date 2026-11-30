@@ -348,7 +348,7 @@ fn councils(cx: &App, who: &Identity) -> Vec<CouncilSnap> {
     }
     let scope = who.council.as_ref();
     let mut all = vec![];
-    for p in crate::council::live::all(cx) {
+    for p in crate::council::live::owners(cx) {
         let p = p.read(cx);
         if who.workset.is_some() && !who.repos(cx).iter().any(|r| r.path == p.repo) {
             continue;
