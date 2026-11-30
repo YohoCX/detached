@@ -1,3 +1,5 @@
+pub mod pair;
+
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -10,12 +12,7 @@ use futures::StreamExt;
 use futures::channel::mpsc;
 use futures::future::{Either, select};
 use futures::lock::Mutex;
-use gpui_kit::base::TestSupportExt;
-use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, Global, InteractiveElement,
-    IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Subscription, Task,
-    Window, div, px,
-};
+use gpui_kit::{App, AppContext, Context, Entity, Global, Subscription, Task, Window};
 use kernel::activity::Activity;
 use kernel::calls::{self, Machine, Pipe, ScopeId};
 use kernel::remote::devices::Access;
@@ -25,8 +22,7 @@ use kernel::waiting::{Kind as WaitKind, Waiting};
 use kernel::workspace::Workspace;
 use kernel::{blocking, chat as kernel_chat, core, proc};
 
-use crate::ui::theme::mono;
-use crate::ui::{self, Signal, space, text, theme};
+use crate::ui::Signal;
 
 pub const RELAY_BLOCK: &str = "remote_relays";
 
@@ -561,79 +557,11 @@ pub fn open_connect(window: &mut Window, cx: &mut App) {
     {
         return opener(window, cx);
     }
-    let layer = ui::Layer::new(
-        "remote.connect",
-        "Connect to a host",
-        ui::overlay::Kind::sheet(px(540.)),
-        connect_sheet,
-    )
-    .trigger_key("secondary-shift-c");
-    crate::shell::open_overlay(layer, window, cx);
+    pair::open_connect(window, cx);
 }
 
-fn connect_sheet(_window: &mut Window, cx: &mut App) -> AnyElement {
-    let t = theme(cx);
-    let words = client_fingerprint(cx);
-    let fp_label = words.join(" · ");
-    div()
-        .id("remote.connect.sheet")
-        .test_support()
-        .flex()
-        .flex_col()
-        .gap(space::LG)
-        .p(space::XL)
-        .child(
-            div()
-                .text_size(text::BODY)
-                .text_color(t.muted)
-                .child("Paste an invitation from Settings › Remote on a paired device or run detached-cli pair on your Linux host."),
-        )
-        .child(
-            ui::card(div(), cx)
-                .p(space::LG)
-                .flex()
-                .flex_col()
-                .gap(space::SM)
-                .child(
-                    div()
-                        .text_size(text::LABEL)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.muted)
-                        .child("This device fingerprint"),
-                )
-                .child(
-                    div()
-                        .id("remote.connect.fingerprint")
-                        .test_support()
-                        .aria_label(fp_label)
-                        .flex()
-                        .flex_wrap()
-                        .gap(space::SM)
-                        .children(words.into_iter().map(|word| {
-                            ui::card_inset(div(), cx)
-                                .px(space::MD)
-                                .py(space::XS)
-                                .font_family(mono(cx))
-                                .text_size(text::SMALL)
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(t.fg)
-                                .child(word)
-                        })),
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .justify_end()
-                .child(
-                    ui::quiet_button("remote.connect.close", "Close", cx)
-                        .test_support()
-                        .role(Role::Button)
-                        .aria_label("Close")
-                        .on_click(|_, window, cx| crate::shell::close_overlay(window, cx)),
-                ),
-        )
-        .into_any_element()
+pub fn open_invite(window: &mut Window, cx: &mut App) {
+    pair::open_invite(window, cx);
 }
 
 fn collect_work(scope: &ScopeId, cx: &App) -> Vec<LastWork> {

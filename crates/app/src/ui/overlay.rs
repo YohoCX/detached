@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::base::{ObservedElement, TestSupportExt};
+use gpui_kit::component::input::Escape;
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, ClickEvent, Context, Div, ElementId, Entity,
     FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, Keystroke, MouseButton,
@@ -415,6 +416,10 @@ impl Render for Overlay {
             .id("overlay")
             .test_support()
             .track_focus(&self.focus)
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                this.close(window, cx);
+                cx.stop_propagation();
+            }))
             .on_key_down(move |e: &KeyDownEvent, window, cx| {
                 let is_trigger = trigger_key.as_deref().is_some_and(|k| {
                     Keystroke::parse_with_os(k, cx.platform_info().os).is_ok_and(|target| {
@@ -781,5 +786,31 @@ mod tests {
         cx.update(|w, cx| w.press("escape", cx));
         cx.run_until_parked();
         assert_eq!(closed.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn escape_closes_sheet_even_with_a_focused_input(cx: &mut TestAppContext) {
+        use gpui_kit::component::input::InputState;
+
+        let (mut cx, host, overlay) = setup(cx);
+        let field = cx.update(|w, cx| cx.new(|cx| InputState::new(w, cx)));
+        let body_field = field.clone();
+        cx.update(|w, cx| {
+            let layer = Layer::new("with_input", "Input", Kind::sheet(px(400.)), move |_, cx| {
+                super::super::input(&body_field, cx)
+                    .id("sheet.field")
+                    .into_any_element()
+            });
+            overlay.update(cx, |o, cx| o.open(layer, w, cx));
+            field.update(cx, |s, cx| s.focus(w, cx));
+            w.render_frame(cx);
+        });
+        cx.update(|w, cx| w.press("escape", cx));
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|_, cx| overlay.read(cx).active().map(str::to_string)),
+            None
+        );
+        assert!(cx.update(|w, cx| host.read(cx).trigger.is_focused(w)));
     }
 }

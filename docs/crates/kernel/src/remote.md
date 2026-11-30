@@ -147,6 +147,9 @@ stale socket. `crates/app/src/owner/service.rs` checks the unit, linger commands
 after the acceptance deadline, install failure and restart after success.
 `crates/core/src/update/deb.rs` checks signed package verification and the installed version guard.
 `crates/app/tests/settings.rs` covers cancelling and confirming the host controls.
+`crates/app/tests/remote_pair.rs` and `crates/app/src/remote/pair.rs` cover invitation encoding,
+ISO/IEC 18004 quad-rendered QR codes, both sides of pairing (Connect, Invite and in-place Confirm),
+expiry, denial, approval and Escape with one sheet.
 `crates/kernel/src/session/tests.rs` uses a headless host and `fake_claude` to cover scoped chat
 feeds, full permission payloads, competing commands and prompt receipts after reconnect.
 `crates/kernel/src/session/plan_loop.rs` releases a fake worker with the client disconnected,
