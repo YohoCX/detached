@@ -1,22 +1,30 @@
 use std::path::PathBuf;
 
 use detached_core::error::{Error, Result};
-use detached_core::plugins::{self, Plugin, Scope, State};
+use detached_core::plugins::{Plugin, Scope, State};
+use gpui_kit::component::input::InputState;
 use gpui_kit::{
-    AnyElement, AnyView, App, AppContext, Context, IntoElement, ParentElement, PathPromptOptions,
-    PromptLevel, SharedString, Window,
+    AnyElement, AnyView, App, AppContext, AsyncWindowContext, Context, Entity, IntoElement,
+    ParentElement, PathPromptOptions, PromptLevel, SharedString, WeakEntity, Window,
 };
 use kernel::blocking;
+use kernel::calls::{Machine, Scope as Route};
+use kernel::plugins::Edit;
 use kernel::resource::Interest;
+use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 
-use crate::ui::page::{button, card, error, item, layout, muted};
+use crate::ui::page::{button, card, error, item, layout, muted, tag};
 
-pub(super) fn page(_: &mut Window, cx: &mut App) -> AnyView {
+pub(super) fn page(window: &mut Window, cx: &mut App) -> AnyView {
+    let scope = Workspace::get(cx).scope().clone();
     let ws = Workspace::get(cx).id().map(str::to_owned);
     cx.new(|cx| Page {
-        ws: ws.clone(),
-        list: Interest::view(kernel::plugins::list(cx, ws.as_deref()), cx),
+        ws,
+        list: Interest::view(kernel::plugins::list(cx, scope.clone()), cx),
+        scope,
+        source: None,
+        path: cx.new(|cx| InputState::new(window, cx).placeholder("Absolute folder path on host")),
         busy: false,
         error: None,
     })
@@ -24,12 +32,16 @@ pub(super) fn page(_: &mut Window, cx: &mut App) -> AnyView {
 }
 
 struct Page {
+    scope: Route,
+    source: Option<Change>,
+    path: Entity<InputState>,
     ws: Option<String>,
     list: Interest<Vec<Plugin>>,
     busy: bool,
     error: Option<String>,
 }
 
+#[derive(Clone)]
 enum Change {
     Add(Scope),
     Update(Plugin),
@@ -44,23 +56,53 @@ impl Page {
         if self.busy {
             return;
         }
+        if matches!(change, Change::Add(_) | Change::Update(_)) && !self.scope.id().is_local() {
+            self.source = Some(change);
+            self.error = None;
+            cx.notify();
+        } else {
+            self.source = None;
+            self.apply(change, None, window, cx);
+        }
+    }
+
+    fn apply(
+        &mut self,
+        change: Change,
+        folder: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy {
+            return;
+        }
         self.busy = true;
         self.error = None;
-        let core = kernel::core(cx).clone();
-        let ws = self.ws.clone();
+        let scope = self.scope.clone();
         cx.spawn_in(window, async move |page, cx| {
             let result: Result<()> = async {
-                let path = match &change {
-                    Change::Add(_) | Change::Update(_) => {
-                        let picked = page.update(cx, |_, cx| cx.prompt_for_paths(PathPromptOptions {
-                            files: false, directories: true, multiple: false, prompt: None,
-                        }));
-                        let Ok(picked) = picked else { return Ok(()) };
-                        let Ok(paths) = picked.await else { return Ok(()) };
-                        let Some(folder) = paths.map_err(|e| Error::Other(e.to_string()))?.and_then(|paths| paths.into_iter().next()) else { return Ok(()) };
-                        folder
-                    }
-                    _ => PathBuf::new(),
+                let pick = folder.is_none() && matches!(change, Change::Add(_) | Change::Update(_));
+                let folder = if pick {
+                    let picked = page
+                        .update(cx, |_, cx| {
+                            cx.prompt_for_paths(PathPromptOptions {
+                                files: false,
+                                directories: true,
+                                multiple: false,
+                                prompt: None,
+                            })
+                        })
+                        .map_err(|_| Error::Cancelled)?;
+                    let Ok(paths) = picked.await else { return Ok(()) };
+                    let Some(path) = paths
+                        .map_err(|e| Error::Other(e.to_string()))?
+                        .and_then(|paths| paths.into_iter().next())
+                    else {
+                        return Ok(());
+                    };
+                    Some(path)
+                } else {
+                    folder
                 };
                 if let Change::Remove(p) = &change {
                     let title = format!("Remove {}?", p.manifest.id);
@@ -73,62 +115,70 @@ impl Page {
                         return Ok(());
                     }
                 }
-                let task = page.update(cx, |_, cx| {
-                    let (core, ws) = (core.clone(), ws.clone());
-                    blocking::run(cx, move || {
-                        let p = match change {
-                            Change::Add(scope) => {
-                                let p = plugins::install(&core, &path, &scope)?;
-                                plugins::set_on(&core, &p, true)?;
-                                p
-                            }
-                            Change::Update(p) => {
-                                plugins::update(&core, &p, &path)?;
-                                p
-                            }
-                            Change::Enable(p) => {
-                                plugins::set_on(&core, &p, true)?;
-                                p
-                            }
-                            Change::Review(p) => return Ok(Some(p)),
-                            Change::Disable(p) => return plugins::set_on(&core, &p, false).map(|()| None),
-                            Change::Remove(p) => return plugins::remove(&core, &p).map(|()| None),
-                        };
-                        Ok(plugins::list(&core, ws.as_deref())?.into_iter().find(|now| {
-                            now.scope == p.scope && now.manifest.id == p.manifest.id && now.state == State::Consent
-                        }))
-                    })
-                });
-                let Ok(task) = task else { return Ok(()) };
-                let Some(plugin) = task.await? else { return Ok(()) };
-                let title = format!("Allow {} to run code?", plugin.manifest.name);
-                let commands = plugin.manifest.commands().map(|c| format!("{c:?}")).collect::<Vec<_>>().join("\n");
-                let detail = format!(
-                    "{} ({}) runs code as you. It can read, change and send anything your account can.\n\n{commands}\n\nPrograms on PATH can change independently of these files.",
-                    plugin.manifest.id,
-                    match plugin.scope { Scope::Global => "global", Scope::Workspace(_) => "workspace" },
-                );
-                let prompt = page.update_in(cx, |_, w, cx| {
-                    kernel::plugins::refresh(cx);
-                    w.prompt(PromptLevel::Warning, &title, Some(&detail), &["Allow", "Cancel"], cx)
-                });
-                let Ok(prompt) = prompt else { return Ok(()) };
-                if matches!(prompt.await, Ok(0)) {
-                    let task = page.update(cx, |_, cx| blocking::run(cx, move || plugins::accept(&core, &plugin)));
-                    if let Ok(task) = task {
-                        task.await?;
+                let edit = match change {
+                    Change::Add(scope) => Edit::Add(scope, folder.ok_or(Error::Cancelled)?),
+                    Change::Update(p) => Edit::Update((&p).into(), folder.ok_or(Error::Cancelled)?),
+                    Change::Enable(p) => Edit::Enable((&p).into(), true),
+                    Change::Disable(p) => Edit::Enable((&p).into(), false),
+                    Change::Remove(p) => Edit::Remove((&p).into()),
+                    Change::Review(p) => {
+                        return Self::review(&scope, p, &page, cx).await;
                     }
+                };
+                let task = page
+                    .update(cx, |_, cx| scope.edit_plugin(cx, edit))
+                    .map_err(|_| Error::Cancelled)?;
+                if let Some(plugin) = task.await? {
+                    Self::review(&scope, plugin, &page, cx).await?;
                 }
                 Ok(())
-            }.await;
+            }
+            .await;
             let _ = page.update(cx, |p, cx| {
                 p.busy = false;
+                if result.is_ok() {
+                    p.source = None;
+                }
                 p.error = result.err().map(|e| e.to_string());
-                kernel::plugins::refresh(cx);
+                p.list.refresh(cx);
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
         cx.notify();
+    }
+
+    async fn review(
+        scope: &Route,
+        plugin: Plugin,
+        page: &WeakEntity<Self>,
+        cx: &mut AsyncWindowContext,
+    ) -> Result<()> {
+        let title = format!("Allow {} to run code?", plugin.manifest.name);
+        let commands = plugin
+            .manifest
+            .commands()
+            .map(|c| format!("{c:?}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let machine = if scope.id().is_local() { "this machine" } else { "the host" };
+        let detail = format!(
+            "{} ({}) runs code as you on {machine}. It can read, change and send anything your account can.\n\n{commands}\n\nPrograms on PATH can change independently of these files.",
+            plugin.manifest.id,
+            match plugin.scope { Scope::Global => "global", Scope::Workspace(_) => "workspace" },
+        );
+        let prompt = page.update_in(cx, |p, w, cx| {
+            p.list.refresh(cx);
+            w.prompt(PromptLevel::Warning, &title, Some(&detail), &["Allow", "Cancel"], cx)
+        });
+        let Ok(prompt) = prompt else { return Ok(()) };
+        if matches!(prompt.await, Ok(0)) {
+            let task = page.update(cx, |_, cx| scope.edit_plugin(cx, Edit::Approve((&plugin).into())));
+            if let Ok(task) = task {
+                task.await?;
+            }
+        }
+        Ok(())
     }
 
     fn section(&self, title: &str, scope: Scope, cx: &Context<Self>) -> AnyElement {
@@ -223,25 +273,27 @@ impl Page {
                     },
                 ));
             }
-            let dir = p.dir.clone();
-            row = row.child(button(
-                id("folder"),
-                "Open folder",
-                !self.busy,
-                cx,
-                move |_, _, cx| {
-                    let dir = dir.clone();
-                    let task = blocking::run(cx, move || {
-                        detached_core::api::open_folder(&dir.to_string_lossy())
-                    });
-                    cx.spawn(async move |_, cx| {
-                        if let Err(e) = task.await {
-                            cx.update(|cx| super::say(e.to_string(), true, cx));
-                        }
-                    })
-                    .detach();
-                },
-            ));
+            if self.scope.id().is_local() {
+                let dir = p.dir.clone();
+                row = row.child(button(
+                    id("folder"),
+                    "Open folder",
+                    !self.busy,
+                    cx,
+                    move |_, _, cx| {
+                        let dir = dir.clone();
+                        let task = blocking::run(cx, move || {
+                            detached_core::api::open_folder(&dir.to_string_lossy())
+                        });
+                        cx.spawn(async move |_, cx| {
+                            if let Err(e) = task.await {
+                                cx.update(|cx| super::say(e.to_string(), true, cx));
+                            }
+                        })
+                        .detach();
+                    },
+                ));
+            }
             rows.push(row.into_any_element());
         }
         if rows.is_empty() {
@@ -281,17 +333,48 @@ impl Page {
 
 impl gpui_kit::Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        layout(
+        let mut page = layout(
             "settings.plugins",
             "Plugins",
             "Install plugins from a folder.",
             None,
             cx,
-        )
+        );
+        if let Machine::Host(host) = &self.scope.id().machine {
+            page = page.child(tag(host.clone(), cx));
+        }
+        page.children(self.source.as_ref().map(|_| {
+            item(crate::ui::input(&self.path, cx).id("plugins.hostPath"), None, cx)
+                .child(button(
+                    "plugins.useHostPath",
+                    "Use folder",
+                    !self.busy,
+                    cx,
+                    |p, w, cx| {
+                        if let Some(change) = p.source.clone() {
+                            let folder = PathBuf::from(p.path.read(cx).value().trim());
+                            p.apply(change, Some(folder), w, cx);
+                        }
+                    },
+                ))
+                .child(button(
+                    "plugins.cancelHostPath",
+                    "Cancel",
+                    !self.busy,
+                    cx,
+                    |p, _, cx| {
+                        p.source = None;
+                        p.error = None;
+                        cx.notify();
+                    },
+                ))
+        }))
         .child(self.section("Global", Scope::Global, cx))
         .children(self.ws.as_ref().map(|ws| {
             self.section(
-                Workspace::get(cx).name(cx).unwrap_or("This workspace"),
+                Settings::in_scope(cx, self.scope.id())
+                    .and_then(|s| s.workspaces.iter().find(|w| &w.id == ws))
+                    .map_or("This workspace", |w| w.name.as_str()),
                 Scope::Workspace(ws.clone()),
                 cx,
             )

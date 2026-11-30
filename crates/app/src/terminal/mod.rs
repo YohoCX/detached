@@ -8,6 +8,7 @@ mod view;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+use detached_core::error::Error;
 use detached_core::proc::pty::CommandBuilder;
 use gpui_kit::{
     AnyView, AnyWindowHandle, App, AppContext, AsyncApp, Context, Entity, EntityId, FocusHandle,
@@ -21,11 +22,26 @@ pub(crate) use session::{Started, start_plugin};
 
 pub(crate) fn plugin(started: Started, cx: &mut App) -> Entity<Session> {
     let session = cx.new(|cx| Session::new(started, cx));
+    track_plugin(&session, cx);
+    session
+}
+
+pub(crate) fn hosted_plugin(
+    cwd: PathBuf,
+    scope: Scope,
+    pty: HostedPty,
+    cx: &mut App,
+) -> std::io::Result<Entity<Session>> {
+    let session = Session::attach_hosted(cwd, scope, pty, cx)?;
+    track_plugin(&session, cx);
+    Ok(session)
+}
+
+fn track_plugin(session: &Entity<Session>, cx: &mut App) {
     Terminals::global(cx).update(cx, |t, _| {
         t.plugins.retain(|s| s.upgrade().is_some());
         t.plugins.push(session.downgrade());
     });
-    session
 }
 
 use crate::actions::{self, Group, Registration};
@@ -33,6 +49,7 @@ use crate::dock::{self, DocKind};
 use crate::keymap;
 use crate::ui::{self, theme};
 use kernel::activity::Activity;
+use kernel::calls::{HostedPty, Scope, WriteOutcome};
 use kernel::doc::Doc;
 use kernel::pty::Ptys;
 use kernel::workspace::Workspace;
@@ -131,6 +148,60 @@ pub fn run(line: &str, window: &mut Window, cx: &mut App) {
     {
         session.update(cx, |s, _| s.write(format!("{line}\r").into_bytes()));
     }
+}
+
+pub(crate) fn run_host_agent(
+    scope: Scope,
+    id: String,
+    install: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let cwd = dock::bound_repo(cx);
+    let window = window.window_handle();
+    cx.spawn(async move |cx| {
+        let result = async {
+            let cwd = match cwd {
+                Some(cwd) => cwd,
+                None => cx.update(|cx| scope.folders(cx, None)).await?.path,
+            };
+            let done = cx.update(|cx| scope.open_agent_terminal(cx, PathBuf::from(&cwd), id, install));
+            let pty = match done.await {
+                WriteOutcome::Confirmed(pty) => pty,
+                WriteOutcome::Refused(error) => return Err(error),
+                WriteOutcome::Unknown => {
+                    return Err(Error::Other(
+                        "The host did not confirm whether the terminal opened".into(),
+                    ));
+                }
+
+            };
+            let shown = window.update(cx, |_, window, cx| {
+                if Workspace::get(cx).scope().id() != scope.id() {
+                    return Err(Error::Cancelled);
+                }
+                let session =
+                    Session::attach_hosted(PathBuf::from(&cwd), scope.clone(), pty.clone(), cx)?;
+                Terminals::global(cx).update(cx, |t, cx| t.track(&session, window, cx));
+                show_tab(&session, cwd, window, cx);
+                Ok(())
+            });
+            match shown {
+                Ok(Ok(())) => Ok(()),
+                _ => {
+                    cx.update(|cx| scope.close_pty(cx, &pty)).await;
+                    shown.map_err(|_| Error::Cancelled)?
+                }
+            }
+        }
+        .await;
+        if let Err(error) = result {
+            cx.update(|cx| {
+                Activity::global(cx).update(cx, |a, cx| a.say(error.to_string(), true, cx));
+            });
+        }
+    })
+    .detach();
 }
 
 pub(crate) fn open_tab(cwd: String, window: &mut Window, cx: &mut App) -> Option<Entity<Session>> {
@@ -245,7 +316,10 @@ impl DocKind for TerminalDocs {
             .find(|s| s.entity_id().as_u64() == *id);
         let session = match live.cloned() {
             Some(s) => Some(s),
-            None => terminals.update(cx, |t, cx| t.open_docked(PathBuf::from(&*cwd), window, cx)),
+            None if Workspace::get(cx).scope().id().is_local() => {
+                terminals.update(cx, |t, cx| t.open_docked(PathBuf::from(&*cwd), window, cx))
+            }
+            None => None,
         };
         match session {
             Some(s) => {
@@ -298,6 +372,7 @@ impl DocKind for TerminalDocs {
     fn removed(&self, view: &AnyView, window: &mut Window, cx: &mut App) {
         if let Ok(s) = view.clone().downcast::<Session>() {
             window.defer(cx, move |window, cx| {
+                s.update(cx, |s, cx| s.close_hosted(cx));
                 Terminals::global(cx).update(cx, |t, cx| t.close(&s, window, cx))
             });
         }

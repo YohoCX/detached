@@ -9,42 +9,71 @@ use gpui_kit::{
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div, prelude::FluentBuilder, px,
 };
-use kernel::agents::{Agents, Row, State};
+use kernel::activity::Activity;
+use kernel::agents::{Agents, Edit, Row, State};
+use kernel::calls::{Machine, Scope};
 use kernel::settings::Settings;
+use kernel::workspace::Workspace;
 
 use crate::terminal;
 use crate::ui::page::{Tone, button, card, item, labeled, layout, path, primary, toggle};
 use crate::ui::{self, text, theme};
 
 pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
+    let scope = Workspace::get(cx).scope().clone();
+    let agents = Agents::in_scope(cx, scope.id());
     cx.new(|cx| {
         let paths = PROVIDERS.map(|p| {
             let hint = format!("Path to {}, empty for the one on PATH", p.cli);
             cx.new(|cx| InputState::new(window, cx).placeholder(hint))
         });
+        let settings = Settings::entity_in(cx, scope.id())
+            .map(|settings| cx.observe(&settings, |_, _, cx| cx.notify()));
         Page {
+            _agents: cx.observe(&agents, |_, _, cx| cx.notify()),
+            _settings: settings,
+            agents,
+            scope,
             paths,
             loaded: false,
-            _watch: [
-                cx.observe(&Agents::global(cx), |_, _, cx| cx.notify()),
-                cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
-            ],
         }
     })
     .into()
 }
 
 struct Page {
-    /// By `PROVIDERS`' order.
+    scope: Scope,
+    agents: Entity<Agents>,
     paths: [Entity<InputState>; PROVIDERS.len()],
     loaded: bool,
-    _watch: [Subscription; 2],
+    _agents: Subscription,
+    _settings: Option<Subscription>,
 }
 
-fn act(
-    f: impl Fn(&mut Agents, &mut Context<Agents>) + 'static,
-) -> impl Fn(&mut Page, &mut Window, &mut Context<Page>) {
-    move |_, _, cx| Agents::global(cx).update(cx, |a, cx| f(a, cx))
+fn send(scope: &Scope, edit: Edit, cx: &App) {
+    let done = scope.edit_agents(cx, edit);
+    cx.spawn(async move |cx| {
+        if let Err(e) = done.await {
+            cx.update(|cx| {
+                Activity::global(cx).update(cx, |a, cx| a.say(e.to_string(), true, cx));
+            });
+        }
+    })
+    .detach();
+}
+
+impl Page {
+    fn run(&self, id: &'static str, install: bool, line: &str, w: &mut Window, cx: &mut App) {
+        if Workspace::get(cx).scope().id() != self.scope.id() {
+            return;
+        }
+        if self.scope.id().is_local() {
+            terminal::run(line, w, cx);
+        } else {
+            terminal::run_host_agent(self.scope.clone(), id.into(), install, w, cx);
+        }
+        crate::settings::close(cx);
+    }
 }
 
 /// The adapter's version and the kept one, or what its install is doing.
@@ -104,7 +133,8 @@ impl Page {
             None,
             cx,
         );
-        if offer.is_some() && !r.busy() {
+        if let Some(offer) = offer.filter(|_| !r.busy()) {
+            let version = offer.version.clone();
             let label = if r.installed.current.is_some() {
                 "Update"
             } else {
@@ -115,16 +145,18 @@ impl Page {
                 label,
                 on,
                 cx,
-                act(move |a, cx| a.install(id, cx)),
+                move |p, _, cx| send(&p.scope, Edit::Install(id.into(), version.clone()), cx),
             ));
         }
-        if r.busy() {
+        if let Some(op) = r.install_op {
             adapter_row = adapter_row.child(button(
                 el("cancel"),
                 "Cancel",
                 true,
                 cx,
-                act(move |a, _| a.cancel(id)),
+                move |p, _, cx| {
+                    send(&p.scope, Edit::Cancel { provider: id.into(), op }, cx)
+                },
             ));
         }
         if r.installed.previous.is_some() && !r.busy() {
@@ -133,7 +165,7 @@ impl Page {
                 "Roll back",
                 on,
                 cx,
-                act(move |a, cx| a.rollback(id, cx)),
+                move |p, _, cx| send(&p.scope, Edit::Rollback(id.into()), cx),
             ));
         }
         let verdict = r.verdict(config, a.catalog.as_ref());
@@ -217,10 +249,7 @@ impl Page {
             });
         let cli_row = item(div().child("CLI").child(cli), None, cx)
             .when_some(login.filter(|_| on), |row, line| {
-                row.child(primary(el("login"), "Log in", true, cx, move |_, w, cx| {
-                    terminal::run(&line, w, cx);
-                    crate::settings::close(cx);
-                }))
+                row.child(primary(el("login"), "Log in", true, cx, move |p, w, cx| p.run(id, false, &line, w, cx)))
             })
             .when_some(
                 adapters::installer(p).filter(|_| on && r.cli.is_none()),
@@ -230,10 +259,7 @@ impl Page {
                         "Run installer",
                         true,
                         cx,
-                        move |_, w, cx| {
-                            terminal::run(line, w, cx);
-                            crate::settings::close(cx);
-                        },
+                        move |p, w, cx| p.run(id, true, line, w, cx),
                     ))
                 },
             )
@@ -242,7 +268,7 @@ impl Page {
                 "Check again",
                 on,
                 cx,
-                act(|a, cx| a.load(cx)),
+                |p, _, cx| send(&p.scope, Edit::Scan, cx),
             ));
         let path_row = item("Custom path", None, cx)
             .child(
@@ -250,9 +276,9 @@ impl Page {
                     .w(px(280.))
                     .child(ui::input(&input, cx).disabled(!on).id(el("path"))),
             )
-            .child(button(el("save"), "Save", on, cx, move |_, _, cx| {
+            .child(button(el("save"), "Save", on, cx, move |p, _, cx| {
                 let path = input.read(cx).value().to_string();
-                Agents::global(cx).update(cx, |a, cx| a.set_cli(id, path, cx));
+                send(&p.scope, Edit::Cli(id.into(), path), cx);
             }));
         let mut rows = vec![];
         if has_adapter {
@@ -267,11 +293,11 @@ impl Page {
 impl Render for Page {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Here, not when Settings opens: finding a CLI runs it.
-        if !self.loaded {
+        if !self.loaded && self.scope.is_connected() {
             self.loaded = true;
-            Agents::global(cx).update(cx, |a, cx| a.load(cx));
+            send(&self.scope, Edit::Scan, cx);
         }
-        let agents = Agents::global(cx);
+        let agents = self.agents.clone();
         let a = agents.read(cx);
         let catalog = match &a.catalog {
             Some(c) => format!("Adapters catalog {}.", c.serial),
@@ -284,15 +310,20 @@ impl Render for Page {
         };
         let about = "Each provider's own CLI, and the adapter an ACP provider runs through.";
         let mut page = layout("settings.agents", "Agents", about, None, cx);
-        let config: Config = Settings::get(cx).block(adapters::BLOCK).unwrap_or_default();
+        if let Machine::Host(host) = &self.scope.id().machine {
+            page = page.child(ui::page::tag(host.clone(), cx));
+        }
+        let config: Config = Settings::in_scope(cx, self.scope.id())
+            .and_then(|s| s.block(adapters::BLOCK))
+            .unwrap_or_default();
         let switches: Vec<_> = PROVIDERS
             .iter()
             .map(|&p| {
                 let (on, id) = (config.shows(p), format!("agents.{}.enabled", p.id));
                 let label = format!("Enable {}", p.name);
                 toggle(SharedString::from(id), on, label, window, cx)
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        Agents::global(cx).update(cx, |a, cx| a.set_enabled(p, !on, cx));
+                    .on_click(cx.listener(move |page, _, _, cx| {
+                        send(&page.scope, Edit::Enabled(p.id.into(), !on), cx);
                     }))
                     .into_any_element()
             })
@@ -300,13 +331,12 @@ impl Render for Page {
         let a = agents.read(cx);
         for ((i, r), switch) in a.rows.iter().enumerate().zip(switches) {
             if r.provider.id == CODEX.id {
+                let scope = self.scope.clone();
                 let fallback = item("Codex backend", None, cx).child(ui::segmented(
                     "agents.codex.backend",
                     &[(false, "Direct"), (true, "codex-acp")],
                     config.codex_acp,
-                    |enabled, _, cx| {
-                        Agents::global(cx).update(cx, |a, cx| a.set_codex_acp(enabled, cx));
-                    },
+                    move |enabled, _, cx| send(&scope, Edit::CodexAdapter(enabled), cx),
                     cx,
                 ));
                 page = page.child(fallback);
@@ -318,6 +348,7 @@ impl Render for Page {
             (CouncilStart::Free, "Without asking"),
             (CouncilStart::Never, "Never"),
         ];
+        let scope = self.scope.clone();
         let council = item(
             "Agents start Councils and workers",
             Some("Choose whether Detached asks before an agent launches work".into()),
@@ -327,7 +358,7 @@ impl Render for Page {
             "agents.council",
             &options,
             config.council,
-            |v, _, cx| kernel::agents::set_council(cx, v).detach(),
+            move |v, _, cx| send(&scope, Edit::Council(v), cx),
             cx,
         ));
         let catalog = item(
@@ -340,7 +371,7 @@ impl Render for Page {
             check,
             !a.checking,
             cx,
-            act(|a, cx| a.check(cx)),
+            |p, _, cx| send(&p.scope, Edit::Check, cx),
         ));
         let error = a
             .error

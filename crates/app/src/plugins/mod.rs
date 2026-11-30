@@ -44,31 +44,37 @@ fn open(plugin: &str, tab: &str, window: &mut Window, cx: &mut App) {
         return;
     }
     let w = Workspace::get(cx);
-    let workspace = w.id().unwrap_or_default().to_owned();
+    let scope = w.scope().id();
+    let workspace = scope.workspace.clone();
     let cwd = dock::bound_repo(cx)
         .or_else(|| {
-            Settings::get(cx)
+            Settings::in_scope(cx, scope)?
                 .workspaces
                 .iter()
                 .find(|w| w.id == workspace)
                 .and_then(|w| w.folders.first())
                 .cloned()
         })
-        .or_else(|| std::env::home_dir().map(|p| p.to_string_lossy().into_owned()));
-    if let Some(cwd) = cwd {
-        shell::enter_session(window, cx);
-        dock::open_doc(
-            kernel::doc::Doc::Plugin {
-                workspace,
-                plugin: plugin.into(),
-                tab: tab.into(),
-                cwd,
-            },
-            true,
-            window,
-            cx,
-        );
-    }
+        .or_else(|| {
+            scope
+                .is_local()
+                .then(std::env::home_dir)
+                .flatten()
+                .map(|p| p.to_string_lossy().into_owned())
+        })
+        .unwrap_or_default();
+    shell::enter_session(window, cx);
+    dock::open_doc(
+        kernel::doc::Doc::Plugin {
+            workspace,
+            plugin: plugin.into(),
+            tab: tab.into(),
+            cwd,
+        },
+        true,
+        window,
+        cx,
+    );
 }
 
 fn say(message: String, error: bool, cx: &mut App) {

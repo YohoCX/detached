@@ -2,19 +2,22 @@
 //! adapter once a new version is out of its cool-down and never installs a first one, and the Agents
 //! page's install, rollback and CLI check.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use detached_core::adapters::{self, Catalog, Cli, Config, Entry, Installed, PROVIDERS, Provider};
 use detached_core::adapters::{BLOCK, CouncilStart, LoginStatus, Version};
 use detached_core::error::{Error, Result};
-use detached_core::state::{AppState, Cancel};
+use detached_core::state::AppState;
 use detached_core::update::Progress;
-use gpui::{App, AppContext, Context, Entity, Global};
+use gpui::{App, AppContext, Context, Entity, Global, Task};
+use serde::{Deserialize, Serialize};
 
 use crate::activity::Activity;
 use crate::blocking;
+use crate::calls::{Call, HostedPty, Reply, Scope, ScopeId, WriteOutcome, invalid, written};
+use crate::pty::Ptys;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -22,6 +25,7 @@ pub struct Agents {
     pub url: String,
     pub key: String,
     pub app: Version,
+    target: String,
     /// The last catalog accepted, fetched or stored.
     pub catalog: Option<Catalog>,
     /// The last check's error; the catalog stays.
@@ -38,17 +42,17 @@ pub struct Row {
     pub installed: Installed,
     pub cli: Option<CliInfo>,
     pub state: State,
-    cancel: Option<Cancel>,
+    pub install_op: Option<u64>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CliInfo {
     pub path: PathBuf,
     pub version: Option<Version>,
     pub login: LoginStatus,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum State {
     Idle,
     Downloading { received: u64, total: Option<u64> },
@@ -85,25 +89,32 @@ struct GlobalAgents(Entity<Agents>);
 
 impl Global for GlobalAgents {}
 
+impl Agents {
+    fn new() -> Self {
+        let rows = PROVIDERS.iter().map(|&provider| Row {
+            provider,
+            installed: Installed::default(),
+            cli: None,
+            state: State::Idle,
+            install_op: None,
+        });
+        Self {
+            url: adapters::CATALOG_URL.into(),
+            key: adapters::CATALOG_KEY.into(),
+            app: adapters::app_version(),
+            target: adapters::target(),
+            catalog: None,
+            error: None,
+            checking: false,
+            rows: rows.collect(),
+            loading: false,
+            loaded: false,
+        }
+    }
+}
+
 pub(crate) fn init(cx: &mut App) {
-    let rows = PROVIDERS.iter().map(|&provider| Row {
-        provider,
-        installed: Installed::default(),
-        cli: None,
-        state: State::Idle,
-        cancel: None,
-    });
-    let agents = cx.new(|_| Agents {
-        url: adapters::CATALOG_URL.into(),
-        key: adapters::CATALOG_KEY.into(),
-        app: adapters::app_version(),
-        catalog: None,
-        error: None,
-        checking: false,
-        rows: rows.collect(),
-        loading: false,
-        loaded: false,
-    });
+    let agents = cx.new(|_| Agents::new());
     cx.set_global(GlobalAgents(agents));
 }
 
@@ -167,7 +178,10 @@ impl Agents {
     /// The newest entry the provider's adapter can install by hand, cool-down or not.
     pub fn offer(&self, id: &str) -> Option<&Entry> {
         let adapter = self.row(id)?.provider.adapter()?;
-        let newest = self.catalog.as_ref()?.entries(adapter, &self.app);
+        let newest = self
+            .catalog
+            .as_ref()?
+            .entries_for(adapter, &self.app, &self.target);
         newest.into_iter().next()
     }
 
@@ -266,6 +280,7 @@ impl Agents {
     }
 
     /// Installs the newest version at once.
+    #[cfg(test)]
     pub fn install(&mut self, id: &'static str, cx: &mut Context<Self>) {
         if let Some(entry) = self.offer(id).cloned() {
             self.install_entry(id, entry, cx);
@@ -276,18 +291,22 @@ impl Agents {
         let Some(row) = self.row_mut(id).filter(|r| !r.busy()) else {
             return;
         };
-        let cancel = Cancel::default();
-        row.cancel = Some(cancel.clone());
+        let core = crate::core(cx).clone();
+        let op = core.ops.id();
+        row.install_op = Some(op);
         row.state = State::Downloading {
             received: 0,
             total: None,
         };
         cx.notify();
-        let data = crate::core(cx).data_dir.clone();
         let weak = cx.weak_entity();
         let done = blocking::stream(
             cx,
-            move |send| adapters::install(&data, &entry, &cancel, send),
+            move |send| {
+                core.op(op, |cancel| {
+                    adapters::install(&core.data_dir, &entry, cancel, send)
+                })
+            },
             move |batch: Vec<Progress>, cx| {
                 let state = match batch.last() {
                     Some(Progress::Received(received, total)) => State::Downloading {
@@ -318,7 +337,7 @@ impl Agents {
             let done = done.await;
             this.update(cx, |a, cx| {
                 if let Some(row) = a.row_mut(id) {
-                    row.cancel = None;
+                    row.install_op = None;
                     row.state = match done {
                         Ok(kept) => {
                             row.installed = kept;
@@ -345,41 +364,20 @@ impl Agents {
         else {
             return;
         };
+        if let Some(row) = self.row_mut(id) {
+            row.state = State::Verifying;
+        }
+        cx.notify();
         let data = crate::core(cx).data_dir.clone();
         let done = blocking::run(cx, move || adapters::rollback(&data, name));
         self.finish(id, done, cx);
     }
 
-    pub fn cancel(&self, id: &str) {
-        if let Some(c) = self.row(id).and_then(|r| r.cancel.as_ref()) {
-            c.store(true, Ordering::Relaxed);
-        }
-    }
-
-    /// Uses the CLI at `path` for the provider, or the one on PATH when it is empty.
-    pub fn set_cli(&mut self, id: &'static str, path: String, cx: &mut Context<Self>) {
-        self.save(cx, move |config| {
-            match path.trim() {
-                "" => config.cli.remove(id),
-                path => config.cli.insert(id.into(), path.into()),
-            };
-        });
-    }
-
-    pub fn set_codex_acp(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        self.save(cx, move |config| config.codex_acp = enabled);
-    }
-
-    pub fn set_enabled(
+    fn save(
         &mut self,
-        provider: &'static Provider,
-        enabled: bool,
         cx: &mut Context<Self>,
-    ) {
-        self.save(cx, move |config| config.set_enabled(provider, enabled));
-    }
-
-    fn save(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Config) + Send + 'static) {
+        edit: impl FnOnce(&mut Config) + Send + 'static,
+    ) -> Task<Result<Reply>> {
         let core = crate::core(cx).clone();
         let done = blocking::run(cx, move || {
             core.change_block(BLOCK, edit)?;
@@ -388,26 +386,240 @@ impl Agents {
         cx.spawn(async move |this, cx| {
             let done: Result<Scan> = done.await;
             this.update(cx, |a, cx| {
-                match done {
-                    Ok(scan) => a.apply(scan),
-                    Err(e) => a.error = Some(e.to_string()),
-                }
+                let result = match done {
+                    Ok(scan) => {
+                        a.apply(scan);
+                        Ok(Reply::Written)
+                    }
+                    Err(e) => {
+                        a.error = Some(e.to_string());
+                        Err(e)
+                    }
+                };
                 cx.notify();
+                result
             })
-            .ok();
+            .map_err(|_| Error::Cancelled)?
         })
-        .detach();
     }
 }
 
-/// Sets whether agents may start a Council; the settings snapshot follows. A failure is said
-/// through Activity, and the task's answer is whether it saved.
-pub fn set_council(cx: &App, start: CouncilStart) -> gpui::Task<bool> {
+#[derive(Serialize, Deserialize)]
+pub enum Edit {
+    Scan,
+    Check,
+    Install(String, Version),
+    Cancel { provider: String, op: u64 },
+    Rollback(String),
+    Cli(String, String),
+    Enabled(String, bool),
+    CodexAdapter(bool),
+    Council(CouncilStart),
+}
+
+fn provider(id: &str) -> Result<&'static Provider> {
+    PROVIDERS
+        .iter()
+        .copied()
+        .find(|p| p.id == id)
+        .ok_or_else(invalid)
+}
+
+pub(crate) fn edit(edit: Edit, cx: &mut App) -> Task<Result<Reply>> {
+    let agents = Agents::global(cx);
+    agents.update(cx, |agents, cx| {
+        let run = || -> Result<Task<Result<Reply>>> {
+            match edit {
+                Edit::Scan => agents.load(cx),
+                Edit::Check => agents.check(cx),
+                Edit::Install(id, version) => {
+                    let id = provider(&id)?.id;
+                    let entry = agents
+                        .offer(id)
+                        .filter(|entry| entry.version == version)
+                        .ok_or_else(|| {
+                            Error::Other("The adapter offer changed. Check again.".into())
+                        })?;
+                    agents.install_entry(id, entry.clone(), cx);
+                }
+                Edit::Cancel { provider, op } => {
+                    if agents.row(&provider).and_then(|row| row.install_op) != Some(op) {
+                        return Err(Error::Other("The adapter install has ended".into()));
+                    }
+                    crate::core(cx).ops.cancel(op);
+                }
+                Edit::Rollback(id) => agents.rollback(provider(&id)?.id, cx),
+                Edit::Cli(id, path) => {
+                    let id = provider(&id)?.id;
+                    return Ok(agents.save(cx, move |config| {
+                        if path.trim().is_empty() {
+                            config.cli.remove(id);
+                        } else {
+                            config.cli.insert(id.into(), path.trim().into());
+                        }
+                    }));
+                }
+                Edit::Enabled(id, on) => {
+                    let provider = provider(&id)?;
+                    return Ok(agents.save(cx, move |config| config.set_enabled(provider, on)));
+                }
+                Edit::CodexAdapter(on) => {
+                    return Ok(agents.save(cx, move |config| config.codex_acp = on));
+                }
+                Edit::Council(start) => {
+                    return Ok(save_council(cx, start));
+                }
+            };
+            Ok(Task::ready(Ok(Reply::Written)))
+        };
+        run().unwrap_or_else(|error| Task::ready(Err(error)))
+    })
+}
+
+impl Scope {
+    pub fn edit_agents(&self, cx: &App, edit: Edit) -> Task<Result<()>> {
+        self.edit(cx, Call::EditAgents(edit), written)
+    }
+
+    pub fn open_agent_terminal(
+        &self,
+        cx: &App,
+        cwd: PathBuf,
+        id: String,
+        install: bool,
+    ) -> Task<WriteOutcome<HostedPty>> {
+        self.open_hosted_pty(cx, Call::OpenAgentTerminal { cwd, id, install })
+    }
+}
+
+pub(crate) fn open_terminal(
+    cwd: PathBuf,
+    id: String,
+    install: bool,
+    scope: &ScopeId,
+    cx: &App,
+) -> Task<Result<Reply>> {
     let core = crate::core(cx).clone();
-    let saved = blocking::run(cx, move || {
+    let ptys = Ptys::get(cx);
+    let workspace = scope.workspace.clone();
+    blocking::run(cx, move || {
+        let p = provider(&id)?;
+        let config: Config = core.get_settings().block(BLOCK).unwrap_or_default();
+        if !config.shows(p) {
+            return Err(Error::Other(format!("{} is disabled", p.name)));
+        }
+        let env = core.env();
+        let setting = config.cli.get(p.id).map(String::as_str);
+        let line = if install {
+            adapters::installer(p).map(str::to_owned)
+        } else {
+            adapters::find_cli(p, setting, &env).map(|path| adapters::login(p, &path))
+        }
+        .ok_or_else(|| Error::Other(format!("{} command is unavailable", p.name)))?;
+        let id = ptys.open_shell(workspace, cwd, None, env.display)?;
+        ptys.type_line(id, line);
+        Ok(Reply::PtyOpened(id))
+    })
+}
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Projection {
+    catalog: Option<Catalog>,
+    error: Option<String>,
+    checking: bool,
+    loaded: bool,
+    rows: Vec<RowView>,
+    platform: Option<(Version, String)>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct RowView {
+    installed: Installed,
+    cli: Option<CliInfo>,
+    state: State,
+    install_op: Option<u64>,
+}
+
+impl Projection {
+    pub(crate) fn capture(cx: &App) -> Self {
+        let a = Agents::global(cx).read(cx);
+        Self {
+            catalog: a.catalog.clone(),
+            error: a.error.clone(),
+            checking: a.checking,
+            loaded: a.loaded,
+            platform: Some((a.app.clone(), a.target.clone())),
+            rows: a
+                .rows
+                .iter()
+                .map(|row| RowView {
+                    installed: row.installed.clone(),
+                    cli: row.cli.clone(),
+                    state: row.state.clone(),
+                    install_op: row.install_op,
+                })
+                .collect(),
+        }
+    }
+
+    pub(crate) fn apply(self, id: &ScopeId, cx: &mut App) {
+        Agents::in_scope(cx, id).update(cx, |a, cx| {
+            a.catalog = self.catalog;
+            a.error = self.error;
+            a.checking = self.checking;
+            a.loaded = self.loaded;
+            if let Some(platform) = self.platform {
+                (a.app, a.target) = platform;
+            }
+            for (row, view) in a.rows.iter_mut().zip(self.rows) {
+                row.installed = view.installed;
+                row.cli = view.cli;
+                row.state = view.state;
+                row.install_op = view.install_op;
+            }
+            cx.notify();
+        });
+    }
+}
+
+#[derive(Default)]
+struct HostAgents(HashMap<ScopeId, Entity<Agents>>);
+
+impl Global for HostAgents {}
+
+impl Agents {
+    pub fn in_scope(cx: &mut App, id: &ScopeId) -> Entity<Self> {
+        if id.is_local() {
+            return Self::global(cx);
+        }
+        if let Some(a) = cx.default_global::<HostAgents>().0.get(id) {
+            return a.clone();
+        }
+        let a = cx.new(|_| Self::new());
+        cx.global_mut::<HostAgents>().0.insert(id.clone(), a.clone());
+        a
+    }
+
+    pub(crate) fn clear(id: &ScopeId, cx: &mut App) {
+        if let Some(agents) = cx.default_global::<HostAgents>().0.get(id).cloned() {
+            agents.update(cx, |agents, cx| {
+                *agents = Self::new();
+                cx.notify();
+            });
+        }
+    }
+}
+
+fn save_council(cx: &App, start: CouncilStart) -> Task<Result<Reply>> {
+    let core = crate::core(cx).clone();
+    blocking::run(cx, move || {
         core.change_block(BLOCK, |c: &mut Config| c.council = start)
-            .map(drop)
-    });
+            .map(|_| Reply::Written)
+    })
+}
+
+pub fn set_council(cx: &App, start: CouncilStart) -> Task<bool> {
+    let saved = save_council(cx, start);
     cx.spawn(async move |cx| {
         let Err(e) = saved.await else { return true };
         let say =
@@ -527,5 +739,76 @@ mod tests {
         wait_until(cx, |cx| stamp(cx).as_deref() == Some("2.1.400:1.0.1"));
         agents.update(cx, |a, cx| a.rollback(CODEX.id, cx));
         wait_until(cx, |cx| stamp(cx).as_deref() == Some("2.1.400:1.0.0"));
+    }
+
+    #[gpui::test]
+    fn a_remote_install_and_its_progress_belong_to_the_host(cx: &mut TestAppContext) {
+        use crate::remote::{LinkState, Remote};
+        use crate::settings::Settings;
+        use crate::workspace::Workspace;
+
+        let _client = crate::boot(cx);
+        let mut host = cx.new_app();
+        let _host = crate::boot(&mut host);
+        let f = Fixture::new();
+        let adapter = CODEX.adapter().unwrap();
+        let entry = f.entry(adapter, "1.0.0");
+        let version = entry.version.clone();
+        f.publish(1, &[entry]);
+        let workspace = host.update(|cx| {
+            Agents::global(cx).update(cx, |agents, _| {
+                (agents.url, agents.key) = (f.url(), f.key.clone());
+            });
+            Workspace::get(cx).local_id().workspace.clone()
+        });
+        let remote = host.read(|server| {
+            cx.update(|cx| Remote::loopback("home".into(), workspace, server, cx))
+        });
+        wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+        let (scope, mirror) = cx.update(|cx| {
+            let scope = remote.read(cx).scope().clone();
+            let mirror = Agents::in_scope(cx, scope.id());
+            (scope, mirror)
+        });
+        let foreground = cx.foreground_executor().clone();
+        let edit = |cx: &mut TestAppContext, edit| {
+            let task = cx.update(|cx| scope.edit_agents(cx, edit));
+            foreground.block_test(task).unwrap();
+        };
+        edit(cx, Edit::CodexAdapter(true));
+        wait_until(cx, |cx| {
+            Settings::in_scope(cx, scope.id())
+                .and_then(|s| s.block::<Config>(BLOCK))
+                .is_some_and(|config| config.codex_acp)
+        });
+        assert!(!cx.read(|cx| {
+            Settings::get(cx)
+                .block::<Config>(BLOCK)
+                .unwrap_or_default()
+                .codex_acp
+        }));
+        edit(cx, Edit::Check);
+        wait_until(cx, |cx| mirror.read(cx).offer(CODEX.id).is_some());
+        let release = f.server.hold_path(&format!("/{adapter}-{version}.tar.gz"));
+        edit(cx, Edit::Install(CODEX.id.into(), version.clone()));
+        wait_until(cx, |cx| {
+            matches!(
+                mirror.read(cx).row(CODEX.id).unwrap().state,
+                State::Downloading { received, .. } if received > 0
+            )
+        });
+        cx.read(|cx| {
+            let agents = Agents::global(cx).read(cx);
+            assert_eq!(agents.row(CODEX.id).unwrap().state, State::Idle);
+        });
+        release.send(()).unwrap();
+        wait_until(cx, |cx| {
+            let agents = mirror.read(cx);
+            agents.row(CODEX.id).unwrap().installed.current.as_ref() == Some(&version)
+                && !agents.row(CODEX.id).unwrap().busy()
+        });
+        let installed = |cx: &App| adapters::installed(&crate::core(cx).data_dir, adapter).current;
+        assert_eq!(host.read(installed), Some(version));
+        assert!(cx.read(installed).is_none());
     }
 }

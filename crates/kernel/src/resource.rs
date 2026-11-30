@@ -12,7 +12,7 @@ use gpui::{
 use serde::{Deserialize, Serialize};
 
 use crate::blocking;
-use crate::calls::{Scope, ScopeId};
+use crate::calls::{Machine, Scope, ScopeId};
 use crate::invalidate::{self, WatchPath};
 
 pub struct Policy<T> {
@@ -30,6 +30,8 @@ pub type When<T> = fn(Option<&T>) -> bool;
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum On {
     ChatHistory,
+    Plugins,
+    Skills,
     CouncilHistory(String),
     Fetched(String),
     MrRemote(String),
@@ -60,7 +62,7 @@ impl On {
             | Self::ProcessDefinitions(path)
             | Self::RepoWatched(path) => Some(WatchPath::Repo(path.clone())),
             Self::File(path) => Some(WatchPath::File(path.clone())),
-            Self::ChatHistory | Self::CouncilHistory(_) => None,
+            Self::ChatHistory | Self::CouncilHistory(_) | Self::Plugins | Self::Skills => None,
         }
     }
 }
@@ -108,6 +110,7 @@ pub(crate) enum Input<'a> {
     On(On),
     Reset(On),
     Scoped(&'a ScopeId, &'a BTreeSet<On>),
+    Machine(&'a Machine, On),
     Reconnected(&'a Scope),
     Revoked(&'a ScopeId),
 }
@@ -243,6 +246,9 @@ pub(crate) fn input(cx: &mut App, input: Input<'_>) {
             r.0.iter()
                 .filter(|((scope, _), _)| match &input {
                     Input::Scoped(id, _) | Input::Revoked(id) => scope.as_ref() == Some(id),
+                    Input::Machine(machine, _) => {
+                        scope.as_ref().is_some_and(|id| &id.machine == *machine)
+                    }
                     Input::Reconnected(route) => scope.as_ref() == Some(route.id()),
                     Input::Activated => true,
                     Input::Reset(On::MrRemote(_)) => scope.as_ref().is_none_or(ScopeId::is_local),
@@ -354,6 +360,11 @@ impl<T: Send + 'static> Resource<T> {
         let stale = match input {
             Input::Activated => self.stale(cx),
             Input::On(on) => self.on.contains(on),
+            Input::Machine(_, on) => {
+                let stale = self.on.contains(on);
+                self.discard_load |= stale && self.loading();
+                stale
+            }
             Input::Reset(on) => {
                 if !self.on.contains(on) {
                     return;

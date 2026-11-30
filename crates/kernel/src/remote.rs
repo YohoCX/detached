@@ -16,6 +16,7 @@ use gpui::{App, AppContext, AsyncApp, Context, Entity, Global, Task, WeakEntity}
 use serde::{Deserialize, Serialize};
 
 use crate::activity::{Activity, Op};
+use crate::agents::{self, Agents};
 use crate::calls::{Pipe, Request, Scope, ScopeId, WriteOutcome, closed, decode, encode};
 use crate::chat::{self, Chats};
 use crate::council::fixes;
@@ -47,7 +48,7 @@ pub struct Version {
 impl Version {
     pub fn current() -> Self {
         Self {
-            protocol: 11,
+            protocol: 12,
             build: env!("CARGO_PKG_VERSION").into(),
         }
     }
@@ -221,6 +222,7 @@ impl Remote {
             let id = self.scope.id();
             Workspace::global(cx).update(cx, |workspace, cx| workspace.clear_projection(id, cx));
             Settings::clear_remote(cx, &id.machine);
+            Agents::clear(id, cx);
             Activity::global(cx).update(cx, |activity, cx| activity.clear_host_ops(id, cx));
             proc::project(id, Vec::new(), cx);
             chat::project(id, BTreeMap::new(), true, cx);
@@ -556,6 +558,7 @@ struct Snapshot {
     listing: Listing,
     statuses: Statuses,
     settings: SettingsView,
+    agents: agents::Projection,
     ops: Vec<Op>,
     processes: Vec<RunView>,
     devices: Option<Devices>,
@@ -573,6 +576,7 @@ struct Patch {
     listing: Option<Listing>,
     statuses: HashMap<String, Option<Status>>,
     settings: Option<SettingsView>,
+    agents: Option<agents::Projection>,
     ops: Option<Vec<Op>>,
     processes: Option<Vec<RunView>>,
     devices: Option<Devices>,
@@ -590,6 +594,7 @@ impl Patch {
         self.listing.is_none()
             && self.statuses.is_empty()
             && self.settings.is_none()
+            && self.agents.is_none()
             && self.ops.is_none()
             && self.processes.is_none()
             && self.devices.is_none()
@@ -611,6 +616,7 @@ impl Snapshot {
             listing,
             statuses,
             settings: (settings.revision()?, (**settings).clone()),
+            agents: agents::Projection::capture(cx),
             ops: Activity::global(cx).read(cx).ops_in(scope).cloned().collect(),
             processes: proc::capture(scope, cx),
             devices: devices::snapshot(cx),
@@ -662,6 +668,7 @@ impl Snapshot {
             listing: (before.listing != self.listing).then(|| self.listing.clone()),
             statuses,
             settings: (before.settings.0 != self.settings.0).then(|| self.settings.clone()),
+            agents: (before.agents != self.agents).then(|| self.agents.clone()),
             ops: (before.ops != self.ops).then(|| self.ops.clone()),
             processes: (before.processes != self.processes).then(|| self.processes.clone()),
             devices: self
@@ -691,6 +698,7 @@ fn apply(
                     .map(|(path, status)| (path, Some(status)))
                     .collect(),
                 settings: Some(snapshot.settings),
+                agents: Some(snapshot.agents),
                 ops: Some(snapshot.ops),
                 processes: Some(snapshot.processes),
                 devices: snapshot.devices,
@@ -713,6 +721,9 @@ fn apply(
     };
     if let Some((revision, value)) = patch.settings {
         Settings::project_remote(cx, &id.machine, &ticket.boot, revision, value, opening);
+    }
+    if let Some(agents) = patch.agents {
+        agents.apply(id, cx);
     }
     if patch.listing.is_some() || !patch.statuses.is_empty() {
         Workspace::global(cx).update(cx, |workspace, cx| {
@@ -979,6 +990,10 @@ pub(crate) async fn subscribe(
             })
         };
         let signal = tx.clone();
+        let agents = cx.observe(&Agents::global(cx), move |_, _| {
+            let _ = signal.borrow_mut().try_send(());
+        });
+        let signal = tx.clone();
         let ops = cx.observe(&Activity::global(cx), move |_, _| {
             let _ = signal.borrow_mut().try_send(());
         });
@@ -1033,8 +1048,8 @@ pub(crate) async fn subscribe(
             dirty,
             watch_client,
             (
-                changed, settings, ops, processes, devices, chats, councils, waiting, history,
-                acceptance, fixes, messages,
+                changed, settings, agents, ops, processes, devices, chats, councils, waiting,
+                history, acceptance, fixes, messages,
             ),
         )
     });
@@ -1244,6 +1259,7 @@ mod tests {
                     ..Default::default()
                 },
             ),
+            agents: agents::Projection::default(),
             ops: Vec::new(),
             processes: Vec::new(),
             devices: None,

@@ -27,7 +27,7 @@ impl Default for Config {
 }
 
 /// Where a skill comes from, by precedence.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Source {
     Local,
     Shared,
@@ -48,14 +48,15 @@ impl Source {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Folder {
     pub source: Source,
     pub path: PathBuf,
     pub on: bool,
+    pub present: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Skill {
     pub name: String,
     pub source: Source,
@@ -72,7 +73,7 @@ pub struct Skill {
     pub overridden: Option<Source>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Skills {
     pub folders: Vec<Folder>,
     pub all: Vec<Skill>,
@@ -99,6 +100,7 @@ impl Skills {
             ] {
                 s.folders.push(Folder {
                     source,
+                    present: path.is_dir(),
                     path: path.clone(),
                     on: true,
                 });
@@ -126,6 +128,7 @@ impl Skills {
             };
             s.folders.push(Folder {
                 source,
+                present: path.is_dir(),
                 path: path.clone(),
                 on,
             });
@@ -295,8 +298,8 @@ mod tests {
             .find(|f| f.source == Source::Agents)
             .unwrap();
         assert_eq!(
-            (&agents.path, agents.on),
-            (&sb.path("home/.agents/skills"), false)
+            (&agents.path, agents.on, agents.present),
+            (&sb.path("home/.agents/skills"), false, true)
         );
     }
 

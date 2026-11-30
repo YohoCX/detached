@@ -195,3 +195,83 @@ fn a_new_worktree_chat_opens_after_its_database_is_provisioned(cx: &mut TestAppC
             .contains("database-checkout")
     );
 }
+
+#[gpui_kit::test]
+fn host_plugins_install_read_act_and_open_a_tui_on_the_host(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+
+    use detached_core::{api, plugins};
+    use kernel::remote::{LinkState, Remote};
+
+    let host = cx.new_app();
+    let sb = Sandbox::new();
+    fixture(&sb);
+    let cwd = sb.path("repos/api");
+    let (workspace, _) =
+        api::add_folder_in(&sb.state, None, cwd.display().to_string()).unwrap();
+    let source = sb.path("local-postgres");
+    let dbs = sb.path("bin/dbs.json");
+    fs::write(&dbs, r#"[{"name":"host-db","owner":"host"}]"#).unwrap();
+    let Sandbox { dir: _dir, state } = sb;
+    host.update(|cx| {
+        kernel::init(Arc::new(state), cx);
+        detached_app::register(cx);
+    });
+
+    let app = &mut open_app_with(cx, fixture);
+    let local_db = app.sb.path("bin/dbs.json");
+    let remote = host.read(|host| {
+        app.update(|_, cx| Remote::loopback("home".into(), workspace, host, cx))
+    });
+    wait_until(app, |cx| cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online));
+    let scope = app.update(|_, cx| remote.read(cx).scope().id().clone());
+    app.workspace(|w, cx| {
+        w.switch_scope(&scope, cx);
+        w.set_current(Some(cwd.display().to_string()), cx);
+    });
+
+    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    wait_until(app, |cx| cx.find("plugins.add.global").is_some());
+    app.click("plugins.add.global");
+    wait_until(app, |cx| cx.find("plugins.hostPath").is_some());
+    app.click("plugins.hostPath");
+    app.input(source.to_str().unwrap());
+    app.click("plugins.useHostPath");
+    wait_until(app, |_| cx.has_pending_prompt());
+    app.simulate_prompt_answer("Allow");
+    wait_until(app, |cx| {
+        cx.find("plugins.disable.local-postgres").is_some()
+            && cx.find("plugins.review.local-postgres").is_none()
+    });
+    assert!(app.find("plugins.folder.local-postgres").is_none());
+    app.update(|_, cx| detached_app::settings::close(cx));
+    assert!(plugins::list(&app.sb.state, None).unwrap().is_empty());
+    host.read(|cx| assert_eq!(plugins::list(kernel::core(cx), None).unwrap().len(), 1));
+
+    wait_until(app, |cx| cx.find("rail.plugin.local-postgres.databases").is_some());
+    app.click("rail.plugin.local-postgres.databases");
+    wait_until(app, |cx| {
+        cx.find("plugin.row.0").is_some_and(|row| row.label() == Some("host-db · host"))
+    });
+    app.click("plugin.row.0");
+    app.click("plugin.action.drop");
+    wait_until(app, |_| cx.has_pending_prompt());
+    app.simulate_prompt_answer("Drop");
+    wait_until(app, |_| fs::read_to_string(&dbs).unwrap() == "[]");
+    assert!(fs::read_to_string(local_db).unwrap().contains("first"));
+
+    app.click("rail.plugin.local-postgres.console");
+    wait_until(app, |cx| terminal_has(cx, "Database console ready"));
+    wait_until(app, |cx| {
+        terminal_has(cx, "Owner socket absent") && cx.find("terminal.host-status").is_none()
+    });
+    app.input("host input");
+    app.press("enter");
+    wait_until(app, |cx| terminal_has(cx, "received host input"));
+    app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
+    wait_until(app, |cx| cx.find("plugins.disable.local-postgres").is_some());
+    app.click("plugins.disable.local-postgres");
+    wait_until(app, |cx| cx.find("plugins.enable.local-postgres").is_some());
+    app.update(|_, cx| detached_app::settings::close(cx));
+    wait_until(app, |cx| cx.find("plugin.manage").is_some() && cx.find("terminal").is_none());
+}

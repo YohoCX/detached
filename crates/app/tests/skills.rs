@@ -67,3 +67,38 @@ fn the_skills_page_lists_each_skill_with_its_source_and_stops_reading_agents(
     let config = cx.update(|_, cx| kernel::core(cx).get_settings().block::<Config>(BLOCK));
     assert_eq!(config, Some(Config { agents: false }));
 }
+
+#[gpui_kit::test]
+fn the_skills_page_reads_and_edits_the_selected_host(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+
+    use kernel::remote::{LinkState, Remote};
+    use kernel::workspace::Workspace;
+
+    let host = cx.new_app();
+    let sb = Sandbox::new();
+    skill(&sb.path("home/.agents/skills/host"), "Host skill");
+    let Sandbox { dir: _dir, state } = sb;
+    host.update(|cx| kernel::init(Arc::new(state), cx));
+    let workspace = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+
+    let app = &mut open_app_with(cx, |sb| {
+        skill(&sb.path("home/.agents/skills/client"), "Client skill");
+    });
+    let remote = host.read(|host| {
+        app.update(|_, cx| Remote::loopback("home".into(), workspace, host, cx))
+    });
+    wait_until(app, |cx| cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online));
+    let scope = app.update(|_, cx| remote.read(cx).scope().id().clone());
+    app.workspace(|w, cx| w.switch_scope(&scope, cx));
+    app.update(|_, cx| settings::open(cx, "skills"));
+    wait_until(app, |cx| cx.find("skills.Agents.host").is_some());
+    assert!(app.find("skills.Agents.client").is_none());
+    app.click("skills.agents");
+    wait_until(app, |cx| {
+        cx.find("skills.agents").and_then(|toggle| toggle.checked()) == Some(false)
+    });
+    assert!(app.find("skills.Agents.host").is_none());
+    assert!(!host.read(|cx| kernel::core(cx).get_settings().block::<Config>(BLOCK).unwrap().agents));
+    assert!(app.sb.state.get_settings().block::<Config>(BLOCK).unwrap_or_default().agents);
+}

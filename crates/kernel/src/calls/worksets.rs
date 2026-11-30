@@ -104,7 +104,7 @@ pub struct WorksetRun {
 }
 
 #[derive(Serialize, Deserialize)]
-pub(super) enum WorksetReply {
+pub(crate) enum WorksetReply {
     Candidates(Vec<Candidate>),
     Preview(ProvisionPreview),
     Inspected(InspectWorktrees),

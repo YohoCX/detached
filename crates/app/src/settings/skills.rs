@@ -1,6 +1,6 @@
 //! The Skills page: the folder list and every skill in it, with its source and what overrides it.
 
-use detached_core::skills::{BLOCK, Config, Skills, Source};
+use detached_core::skills::{Skills, Source};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
@@ -8,7 +8,7 @@ use gpui_kit::{
     Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder, px,
 };
-use kernel::blocking;
+use kernel::calls::{Machine, Scope};
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 
@@ -16,8 +16,10 @@ use crate::ui::page::{Tone, card, item, labeled, layout, muted, refresh, state, 
 use crate::ui::{self, theme};
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
+    let scope = Workspace::get(cx).scope().clone();
     cx.new(|cx| {
         let mut page = Page {
+            scope,
             repo: None,
             data: None,
             busy: false,
@@ -31,6 +33,7 @@ pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
 }
 
 struct Page {
+    scope: Scope,
     repo: Option<String>,
     data: Option<Interest<Skills>>,
     busy: bool,
@@ -40,9 +43,13 @@ struct Page {
 
 impl Page {
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let repo = Workspace::get(cx).current().map(String::from);
+        let workspace = Workspace::get(cx);
+        if workspace.scope().id() != self.scope.id() {
+            return;
+        }
+        let repo = workspace.current().map(String::from);
         if self.data.is_none() || self.repo != repo {
-            let skills = kernel::skills::get(cx, repo.as_deref());
+            let skills = kernel::skills::get(cx, self.scope.clone(), repo.clone());
             (self.repo, self.error) = (repo, None);
             self.data = Some(Interest::view(skills, cx));
             cx.notify();
@@ -50,9 +57,8 @@ impl Page {
     }
 
     fn read_agents(&mut self, on: bool, cx: &mut Context<Self>) {
-        let core = kernel::core(cx).clone();
         self.busy = true;
-        let done = blocking::run(cx, move || core.set_block(BLOCK, Config { agents: on }));
+        let done = self.scope.read_agents_skills(cx, on);
         cx.spawn(async move |this, cx| {
             let result = done.await;
             this.update(cx, |this, cx| {
@@ -87,6 +93,9 @@ impl Render for Page {
         });
         let about = "What the agents can load in this repository, and where it comes from.";
         let mut page = layout("settings.skills", "Skills", about, Some(refresh), cx);
+        if let Machine::Host(host) = &self.scope.id().machine {
+            page = page.child(tag(host.clone(), cx));
+        }
         let Some(data) = &self.data else {
             return page;
         };
@@ -169,7 +178,7 @@ impl Render for Page {
         ));
         let mut sources = vec![];
         for f in &value.folders {
-            let word = match (f.on, f.path.is_dir()) {
+            let word = match (f.on, f.present) {
                 (false, _) => Some("off"),
                 (true, false) => Some("missing"),
                 (true, true) => None,

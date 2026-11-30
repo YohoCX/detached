@@ -24,7 +24,12 @@ pub struct Server {
     pub base: String,
     files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     length: Arc<AtomicBool>,
-    hold: Arc<Mutex<Option<Receiver<()>>>>,
+    hold: Arc<Mutex<Option<Hold>>>,
+}
+
+struct Hold {
+    path: String,
+    release: Receiver<()>,
 }
 
 impl Server {
@@ -64,14 +69,18 @@ impl Server {
                 };
                 let head = format!("HTTP/1.1 {status}\r\n{len}Connection: close\r\n\r\n");
                 stream.write_all(head.as_bytes()).ok();
-                let held = (path == Some("/package"))
-                    .then(|| hold.lock().unwrap().take())
-                    .flatten();
+                let held = {
+                    let mut hold = hold.lock().unwrap();
+                    match hold.as_ref() {
+                        Some(held) if path == Some(held.path.as_str()) => hold.take(),
+                        _ => None,
+                    }
+                };
                 let (first, rest) = body.split_at(if held.is_some() { body.len() / 2 } else { 0 });
                 stream.write_all(first).ok();
                 stream.flush().ok();
                 if let Some(held) = held {
-                    held.recv().ok();
+                    held.release.recv().ok();
                 }
                 stream.write_all(rest).ok();
             }
@@ -125,8 +134,15 @@ impl Server {
 
     /// The next `/package` sends its first half, then the rest once the sender sends or drops.
     pub fn hold(&self) -> Sender<()> {
+        self.hold_path("/package")
+    }
+
+    pub fn hold_path(&self, path: &str) -> Sender<()> {
         let (tx, rx) = mpsc::channel();
-        *self.hold.lock().unwrap() = Some(rx);
+        *self.hold.lock().unwrap() = Some(Hold {
+            path: path.into(),
+            release: rx,
+        });
         tx
     }
 }

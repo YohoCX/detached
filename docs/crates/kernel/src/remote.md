@@ -4,7 +4,7 @@
 
 `Remote` subscribes to the host kernel from a client workspace. It projects repositories, worksets,
 chats, waiting entries, Council and Fix runs, plan steps, messages, acceptance, settings, processes
-and operations. The host authorizes connections and manages paired devices.
+and operations, including agent adapter progress. The host authorizes connections and manages paired devices.
 
 ## Public API
 
@@ -42,6 +42,7 @@ and operations. The host authorizes connections and manages paired devices.
    chat projection. Council upserts preserve run identity and replay ordered record events.
    The same update carries step progress and the message view for the subscribed workspace.
    History revisions invalidate chat and Council history resources in the subscribed scope.
+   The Agents page reads the host's CLI checks, catalog and install progress from the feed.
 3. The host batches changes per frame and waits for each state frame's acknowledgment. Dirtiness
    accumulates as one signal. A reader that falls behind receives a fresh snapshot after it acks.
    The same feed sends coalesced resource invalidations even if projected values stay equal.

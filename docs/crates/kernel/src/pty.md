@@ -8,6 +8,9 @@ clients attached. Each viewer reconstructs its screen from the same ordered stre
 ## Public API
 
 - `Scope::open_pty(cx, cwd)` starts a shell in a host workspace and returns its `HostedPty`.
+- `Scope::open_plugin_tui(cx, tab)` starts the approved plugin command on the host.
+- `Scope::open_agent_terminal(cx, cwd, id, install)` starts a host shell and types the
+  provider's login or installer command once.
 - `Scope::attach_pty(cx, pty, offset)` opens a `PtyLink` on the current subscription. Start at
   zero with a fresh emulator or pass the next offset of an existing emulator.
 - `PtyLink::recv` yields ordered output and resize events, the replay boundary and exit.
@@ -29,7 +32,8 @@ clients attached. Each viewer reconstructs its screen from the same ordered stre
    receives `Ready`, then continues at the next offset. A drop leaves the process running.
    A new subscription in the same host boot can resume from the viewer's last applied change.
 5. Child exit, an explicit close or host shutdown removes the run. Closing a local tab
-   releases its lease and stops its PTY.
+   releases its lease and stops its PTY. Disabling, removing or approving a replacement
+   plugin stops any superseded hosted TUIs.
 
 ## Gotchas
 

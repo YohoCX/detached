@@ -532,7 +532,7 @@ pub struct Shell {
     overlay_layer: Entity<ui::Overlay>,
     overview_state: Entity<overview::OverviewState>,
     review: Entity<review::Review>,
-    plugins: (Option<String>, Interest<Vec<Plugin>>),
+    plugins: (kernel::calls::ScopeId, Interest<Vec<Plugin>>),
     plugin_tabs: Vec<Registration>,
     plugin_keys: Vec<(String, String)>,
     observed: HashMap<EntityId, Subscription>,
@@ -554,8 +554,9 @@ impl Shell {
         let side_sizes = SIDES.map(|side| cx.new(|cx| side.load_size(cx)));
         let overview_state = cx.new(|_| overview::OverviewState::default());
         let overlay_layer = cx.new(ui::Overlay::new);
-        let ws_id = Workspace::get(cx).id().map(str::to_owned);
-        let plugins_interest = Interest::view(kernel::plugins::list(cx, ws_id.as_deref()), cx);
+        let scope = Workspace::get(cx).scope().clone();
+        let plugin_scope = scope.id().clone();
+        let plugins_interest = Interest::view(kernel::plugins::list(cx, scope), cx);
         window.on_window_should_close(cx, dock::confirm_window_close);
         let mut subscriptions = vec![
             // The app's chords need focus inside the shell's key context.
@@ -669,7 +670,7 @@ impl Shell {
             overlay_layer,
             overview_state,
             review: cx.new(review::Review::new),
-            plugins: (ws_id, plugins_interest),
+            plugins: (plugin_scope, plugins_interest),
             plugin_tabs: vec![],
             plugin_keys: vec![],
             observed: HashMap::new(),
@@ -681,11 +682,11 @@ impl Shell {
     }
 
     fn sync_watchers(&mut self, cx: &mut Context<Self>) {
-        let ws = Workspace::get(cx).id().map(str::to_owned);
-        if self.plugins.0 != ws {
+        let scope = Workspace::get(cx).scope().clone();
+        if &self.plugins.0 != scope.id() {
             self.plugins = (
-                ws.clone(),
-                Interest::view(kernel::plugins::list(cx, ws.as_deref()), cx),
+                scope.id().clone(),
+                Interest::view(kernel::plugins::list(cx, scope), cx),
             );
         }
         let plugins = self.plugins.1.read(cx).value.as_deref().unwrap_or_default();

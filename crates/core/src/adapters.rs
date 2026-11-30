@@ -406,7 +406,7 @@ pub static ANTIGRAVITY: Provider = Provider {
 
 pub static PROVIDERS: [&Provider; 3] = [&CLAUDE, &CODEX, &ANTIGRAVITY];
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Catalog {
     /// Rises with every signing; an older catalog is refused.
     pub serial: u64,
@@ -452,11 +452,14 @@ pub struct Artifact {
 impl Catalog {
     /// `name`'s entries this app and platform can run, newest first.
     pub fn entries(&self, name: &str, app: &Version) -> Vec<&Entry> {
-        let target = target();
+        self.entries_for(name, app, &target())
+    }
+
+    pub fn entries_for(&self, name: &str, app: &Version, target: &str) -> Vec<&Entry> {
         let mut entries: Vec<_> = (self.adapters.iter())
             .filter(|e| e.name == name && e.min_app <= *app)
             .filter(|e| e.max_app.as_ref().is_none_or(|max| app <= max))
-            .filter(|e| e.artifacts.contains_key(&target))
+            .filter(|e| e.artifacts.contains_key(target))
             .collect();
         entries.sort_by(|a, b| b.version.cmp(&a.version));
         entries
@@ -885,7 +888,7 @@ fn parse_version(text: &str) -> Option<Version> {
     text.split_whitespace().find_map(|w| Version::parse(w).ok())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LoginStatus {
     LoggedIn,
     LoggedOut,

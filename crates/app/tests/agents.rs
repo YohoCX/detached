@@ -229,3 +229,36 @@ fn the_provider_switches_update_the_chat_picker_in_the_open_settings_dialog(
         7
     );
 }
+
+#[gpui_kit::test]
+fn the_agents_page_scans_and_edits_the_selected_host(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+
+    use kernel::remote::{LinkState, Remote};
+    use kernel::workspace::Workspace;
+
+    let host = cx.new_app();
+    let sb = Sandbox::new();
+    let binary = testutil::fake_cli(sb.dir.path(), "2.1.400");
+    claude(&sb, &binary);
+    let Sandbox { dir: _dir, state } = sb;
+    host.update(|cx| kernel::init(Arc::new(state), cx));
+    let workspace = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+
+    let app = &mut open_app(cx);
+    let remote = host.read(|host| {
+        app.update(|_, cx| Remote::loopback("home".into(), workspace, host, cx))
+    });
+    wait_until(app, |cx| cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online));
+    let scope = app.update(|_, cx| remote.read(cx).scope().id().clone());
+    app.workspace(|w, cx| w.switch_scope(&scope, cx));
+    app.update(|_, cx| settings::open(cx, "agents"));
+    wait_for(app, "agents.claude.found", binary.to_str().unwrap());
+
+    app.click("agents.claude.enabled");
+    wait_for(app, "agents.claude.cli", "Not checked while off.");
+    assert!(!host.read(|cx| {
+        kernel::core(cx).get_settings().block::<Config>(adapters::BLOCK).unwrap().claude
+    }));
+    assert!(app.settings(|s| s.block::<Config>(adapters::BLOCK).unwrap_or_default().claude));
+}

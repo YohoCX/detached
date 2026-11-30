@@ -1,15 +1,16 @@
-use gpui_kit::base::TestSupportExt;
-use std::path::Path;
+use std::path::PathBuf;
 
-use detached_core::error::{Error, Result};
-use detached_core::plugins::{self, Cmd, Plugin, Row, State, Tab};
+use detached_core::error::Error;
+use detached_core::plugins::{Plugin, Row, State, Tab};
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
     ParentElement, PromptLevel, Role, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, div, prelude::FluentBuilder,
+    Subscription, Window, div, prelude::FluentBuilder,
 };
-use kernel::activity::Activity;
 use kernel::blocking;
+use kernel::calls::{HostedPty, Scope, ScopeId, WriteOutcome};
+use kernel::plugins::TabRef;
 use kernel::doc::Doc;
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
@@ -32,14 +33,25 @@ impl DocKind for Docs {
         else {
             unreachable!();
         };
+        let w = Workspace::get(cx);
+        let id = ScopeId {
+            machine: w.scope().id().machine.clone(),
+            workspace,
+        };
+        let scope = if id.is_local() {
+            Scope::local(id.workspace.clone())
+        } else {
+            w.scope_in(&id).unwrap_or_else(|| w.scope()).clone()
+        };
+        let readonly = readonly || !scope.id().is_local() && scope.id().workspace != id.workspace;
         cx.new(|cx| {
-            let list = Interest::shared_view(kernel::plugins::list(cx, Some(&workspace)), cx);
+            let list = Interest::shared_view(kernel::plugins::list(cx, scope.clone()), cx);
             let sub = cx.observe_in(list.resource(), window, |v: &mut View, _, window, cx| {
                 v.sync(window, cx);
             });
             let mut view = View {
                 doc: doc.clone(),
-                workspace,
+                scope,
                 plugin,
                 tab,
                 cwd,
@@ -49,7 +61,8 @@ impl DocKind for Docs {
                 rows: None,
                 selected: None,
                 terminal: None,
-                loading: None,
+                hosted: None,
+                launch: 0,
                 error: None,
                 busy: false,
                 actions: vec![],
@@ -100,10 +113,9 @@ impl DocKind for Docs {
     fn removed(&self, view: &AnyView, window: &mut Window, cx: &mut App) {
         if let Ok(view) = view.clone().downcast::<View>() {
             window.defer(cx, move |_, cx| {
-                view.update(cx, |v, _| {
+                view.update(cx, |v, cx| {
                     v.readonly = true;
-                    v.loading = None;
-                    v.terminal = None;
+                    v.stop_tui(cx);
                     v.actions.clear();
                     v.rows = None;
                 });
@@ -114,7 +126,7 @@ impl DocKind for Docs {
 
 struct View {
     doc: Doc,
-    workspace: String,
+    scope: Scope,
     plugin: String,
     tab: String,
     cwd: String,
@@ -124,7 +136,8 @@ struct View {
     rows: Option<Interest<Vec<Row>>>,
     selected: Option<Row>,
     terminal: Option<Entity<terminal::Session>>,
-    loading: Option<Task<()>>,
+    hosted: Option<HostedPty>,
+    launch: u64,
     error: Option<String>,
     busy: bool,
     actions: Vec<Registration>,
@@ -137,7 +150,7 @@ impl View {
             return;
         }
         let list = self.list.read(cx);
-        let Some(all) = &list.value else { return };
+        let all = list.value.as_deref().unwrap_or_default();
         let active = all
             .iter()
             .find(|p| !p.shadowed && p.manifest.id == self.plugin);
@@ -163,23 +176,19 @@ impl View {
             return;
         }
         self.rows = None;
-        self.loading = None;
+        self.stop_tui(cx);
         self.selected = None;
         self.actions.clear();
         self.current = active;
         self.error = None;
         let Some((p, tab)) = &self.current else {
-            self.terminal = None;
             cx.notify();
             return;
         };
         if tab.tui.is_some() {
-            self.terminal = None;
             self.start_tui(window, cx);
         } else {
-            self.terminal = None;
-            let rows =
-                kernel::plugins::rows(cx, &self.workspace, &self.plugin, &self.tab, &self.cwd);
+            let rows = kernel::plugins::rows(cx, self.scope.clone(), self.target(p));
             self.rows = Some(Interest::view(rows, cx));
             self.actions = tab
                 .actions
@@ -193,7 +202,7 @@ impl View {
                         &action.title,
                         move |window, cx| {
                             let _ = this.update(cx, |v, cx| {
-                                if Workspace::get(cx).shown() == Some(&v.doc) {
+                                if v.shown(cx) {
                                     v.act(&id, window, cx);
                                 } else {
                                     super::say("Open the plugin tab first".into(), false, cx);
@@ -207,46 +216,123 @@ impl View {
         cx.notify();
     }
 
+    fn target(&self, plugin: &Plugin) -> TabRef {
+        TabRef {
+            install: plugin.into(),
+            tab: self.tab.clone(),
+            cwd: self.cwd.clone(),
+        }
+    }
+
+    fn shown(&self, cx: &App) -> bool {
+        let workspace = Workspace::get(cx);
+        workspace.scope().id() == self.scope.id() && workspace.shown() == Some(&self.doc)
+    }
+
+    fn stop_tui(&mut self, cx: &App) {
+        self.launch += 1;
+        self.terminal = None;
+        if let Some(pty) = self.hosted.take() {
+            self.scope.close_pty(cx, &pty).detach();
+        }
+    }
+
+    fn attach(
+        &mut self,
+        session: Entity<terminal::Session>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.shown(cx) {
+            window.focus(&session.read(cx).focus.clone(), cx);
+        }
+        self.terminal = Some(session);
+        cx.notify();
+    }
+
+    fn launch_failed(&mut self, error: Error, cx: &mut Context<Self>) {
+        self.error = Some(error.to_string());
+        self.list.refresh(cx);
+        cx.notify();
+    }
+
     fn start_tui(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((plugin, _)) = &self.current else {
             return;
         };
-        let (ws, p, tab, cwd) = (
-            self.workspace.clone(),
-            plugin.clone(),
-            self.tab.clone(),
-            self.cwd.clone(),
-        );
-        let core = kernel::core(cx).clone();
-        let ptys = kernel::pty::Ptys::get(cx);
-        let task = blocking::run(cx, move || {
-            let current = plugins::active(&core, Some(&ws), &p.manifest.id)?;
-            same_plugin(&p, &current)?;
-            plugins::with_spec(&core, &current, Cmd::Tui(&tab), Path::new(&cwd), |spec| {
-                terminal::start_plugin(ptys, ws, spec).map_err(Error::from)
-            })
-        });
-        self.loading = Some(cx.spawn_in(window, async move |view, cx| {
-            let result = task.await;
-            let _ = view.update_in(cx, |v, window, cx| {
-                v.loading = None;
-                match result {
-                    Ok(started) => {
-                        let session = terminal::plugin(started, cx);
-                        if Workspace::get(cx).shown() == Some(&v.doc) {
-                            let focus = session.read(cx).focus.clone();
-                            window.focus(&focus, cx);
-                        }
-                        v.terminal = Some(session);
+        let tab = self.target(plugin);
+        let launch = self.launch;
+        let scope = self.scope.clone();
+        if scope.id().is_local() {
+            let core = kernel::core(cx).clone();
+            let ptys = kernel::pty::Ptys::get(cx);
+            let workspace = scope.id().workspace.clone();
+            let task = blocking::run(cx, move || {
+                tab.with_tui(&core, &workspace, |spec| {
+                    terminal::start_plugin(ptys, workspace.clone(), spec).map_err(Error::from)
+                })
+            });
+            cx.spawn_in(window, async move |view, cx| {
+                let result = task.await;
+                let _ = view.update_in(cx, |v, window, cx| {
+                    if v.launch != launch {
+                        return;
                     }
-                    Err(e) => {
-                        v.error = Some(e.to_string());
-                        v.list.refresh(cx);
+                    match result {
+                        Ok(started) => {
+                            let session = terminal::plugin(started, cx);
+                            v.attach(session, window, cx);
+                        }
+                        Err(error) => v.launch_failed(error, cx),
+                    }
+                });
+            })
+            .detach();
+            return;
+        }
+        let task = scope.open_plugin_tui(cx, tab);
+        cx.spawn_in(window, async move |view, cx| {
+            let result = match task.await {
+                WriteOutcome::Confirmed(pty) => Ok(pty),
+                WriteOutcome::Refused(error) => Err(error),
+                WriteOutcome::Unknown => Err(Error::Other(
+                    "The host did not confirm whether the TUI opened".into(),
+                )),
+            };
+            let pty = result.as_ref().ok().cloned();
+            let attached = view.update_in(cx, |v, window, cx| {
+                if v.launch != launch {
+                    return false;
+                }
+                let result = result.and_then(|pty| {
+                    let session = terminal::hosted_plugin(
+                        PathBuf::from(&v.cwd),
+                        scope.clone(),
+                        pty.clone(),
+                        cx,
+                    )?;
+                    v.hosted = Some(pty);
+                    Ok(session)
+                });
+                match result {
+                    Ok(session) => {
+                        v.attach(session, window, cx);
+                        true
+                    }
+                    Err(error) => {
+                        v.launch_failed(error, cx);
+                        false
                     }
                 }
-                cx.notify();
             });
-        }));
+            if !matches!(attached, Ok(true)) && let Some(pty) = pty {
+                let done = cx.update(|_, cx| scope.close_pty(cx, &pty));
+                if let Ok(done) = done {
+                    done.await;
+                }
+            }
+        })
+        .detach();
     }
 
     fn selected(&self, cx: &App) -> Option<&Row> {
@@ -271,42 +357,23 @@ impl View {
             super::say("Select a row first".into(), false, cx);
             return;
         }
-        let (p, action) = (p.clone(), action.clone());
-        let (ws, tab, cwd) = (self.workspace.clone(), self.tab.clone(), self.cwd.clone());
-        let core = kernel::core(cx).clone();
-        let prep = blocking::run(cx, {
-            let (ws, p, tab, cwd, id, row) = (
-                ws.clone(),
-                p.clone(),
-                tab.clone(),
-                cwd.clone(),
-                id.to_owned(),
-                row.clone(),
-            );
-            move || {
-                let current = plugins::active(&core, Some(&ws), &p.manifest.id)?;
-                same_plugin(&p, &current)?;
-                plugins::spec(
-                    &core,
-                    &current,
-                    Cmd::Action(&tab, &id, row.as_ref()),
-                    Path::new(&cwd),
-                )
-            }
-        });
+        let tab = self.target(p);
+        let id = id.to_owned();
+        let scope = self.scope.clone();
+        let prep = scope.preview_plugin_action(cx, tab.clone(), id.clone(), row.clone());
         self.busy = true;
         cx.spawn_in(window, async move |view, cx| {
             let result = async {
-                let spec = prep.await?;
-                if let Some(message) = action.confirmation(row.as_ref())? {
-                    let detail = format!("{message}\n\n{:?} {:?}", spec.program, spec.args);
+                let preview = prep.await?;
+                if let Some(message) = &preview.confirmation {
+                    let detail = format!("{message}\n\n{:?} {:?}", preview.program, preview.args);
                     let prompt = view
                         .update_in(cx, |_, window, cx| {
                             window.prompt(
                                 PromptLevel::Warning,
-                                &action.title,
+                                &preview.title,
                                 Some(&detail),
-                                &[&action.title, "Cancel"],
+                                &[&preview.title, "Cancel"],
                                 cx,
                             )
                         })
@@ -316,33 +383,13 @@ impl View {
                     }
                 }
                 let task = view
-                    .update(cx, |_, cx| {
-                        Activity::global(cx).update(cx, |activity, cx| {
-                            activity.run_op(
-                                &cwd.clone(),
-                                &action.title,
-                                move |core, op, _| {
-                                    core.op(op, |cancel| {
-                                        let current =
-                                            plugins::active(core, Some(&ws), &p.manifest.id)?;
-                                        same_plugin(&p, &current)?;
-                                        plugins::execute(
-                                            core,
-                                            &current,
-                                            Cmd::Action(&tab, &action.id, row.as_ref()),
-                                            Path::new(&cwd),
-                                            Some(&spec),
-                                            cancel,
-                                        )?
-                                        .success()
-                                        .map(drop)
-                                    })
-                                },
-                                cx,
-                            )
-                        })
+                    .update(cx, |v, cx| {
+                        if v.readonly {
+                            return Err(Error::Cancelled);
+                        }
+                        Ok(scope.run_plugin_action(cx, tab, id, row, preview))
                     })
-                    .map_err(|_| Error::Cancelled)?;
+                    .map_err(|_| Error::Cancelled)??;
                 task.await
             }
             .await;
@@ -361,16 +408,6 @@ impl View {
         .detach();
         cx.notify();
     }
-}
-
-fn same_plugin(shown: &Plugin, current: &Plugin) -> Result<()> {
-    if shown.scope != current.scope || shown.hash != current.hash {
-        return Err(Error::Other(format!(
-            "{} changed. Reopen the command.",
-            shown.manifest.name
-        )));
-    }
-    Ok(())
 }
 
 impl gpui_kit::Render for View {

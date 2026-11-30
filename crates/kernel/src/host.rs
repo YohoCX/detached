@@ -212,7 +212,8 @@ fn hold(cx: &mut App, scope: &ScopeId, needs: &[Need]) -> Held {
                 held.mrs.push((repo.clone(), *open, i));
             }
             Need::Skills(repo) if !held.skills.iter().any(|(r, _)| r == repo) => {
-                let i = Interest::new(skills::get(cx, Some(repo)), cx);
+                let route = crate::calls::Scope::local(scope.workspace.clone());
+                let i = Interest::new(skills::get(cx, route, Some(repo.clone())), cx);
                 held.skills.push((repo.clone(), i));
             }
             Need::Docs(repo) if !held.docs.iter().any(|(r, _)| r == repo) => {

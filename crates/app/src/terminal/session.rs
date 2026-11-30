@@ -50,6 +50,7 @@ pub struct Session {
     run: Option<Local>,
     input: Option<Input>,
     hosted: Option<Hosted>,
+    host_target: Option<(Scope, HostedPty)>,
     shell: String,
     command: bool,
     /// Where it started, for a new shell in its place after a restart.
@@ -186,12 +187,14 @@ impl Session {
         let screen = Screen::new(None)?;
         Ok(cx.new(|cx| {
             let term = screen.term.clone();
+            let (route, terminal) = (scope.clone(), pty.clone());
             let lifecycle = cx.spawn(async move |this, cx| {
-                follow_host(this, term, scope, pty, cx).await;
+                follow_host(this, term, route, terminal, cx).await;
             });
             let mut session = Self::with_screen(screen, cwd, None, None, lifecycle, cx);
             session.shell = "Terminal".into();
             session.hosted = Some(Hosted::default());
+            session.host_target = Some((scope, pty));
             session
         }))
     }
@@ -218,6 +221,7 @@ impl Session {
             run,
             input: s.input,
             hosted: None,
+            host_target: None,
             command: program.is_some(),
             shell: program.unwrap_or_else(shell_name),
             cwd,
@@ -230,6 +234,12 @@ impl Session {
             scrolled: 0.,
             _tasks: [events(s.rx, cx), lifecycle],
             _memory: memory,
+        }
+    }
+
+    pub(super) fn close_hosted(&mut self, cx: &App) {
+        if let Some((scope, pty)) = self.host_target.take() {
+            scope.close_pty(cx, &pty).detach();
         }
     }
 

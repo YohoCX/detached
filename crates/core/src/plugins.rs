@@ -21,12 +21,12 @@ use crate::proc::{self, Proc};
 use crate::state::{AppState, Cancel};
 use crate::store::{self, Files, Links};
 
-pub(crate) const BLOCK: &str = "plugins";
+pub const BLOCK: &str = "plugins";
 /// The most a plugin's folder holds, and a command prints.
 const MAX: u64 = 8 << 20;
 const TICK: Duration = Duration::from_millis(50);
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub detached: u32,
@@ -43,7 +43,7 @@ pub struct Manifest {
     pub worktree: Option<Worktree>,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Worktree {
     pub install: Vec<String>,
@@ -61,7 +61,7 @@ pub struct Provider {
     pub id: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tab {
     pub id: String,
@@ -74,7 +74,7 @@ pub struct Tab {
     pub tui: Option<Vec<String>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Action {
     pub id: String,
@@ -99,7 +99,7 @@ pub enum Scope {
     Workspace(String),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum State {
     Off,
     On,
@@ -108,7 +108,7 @@ pub enum State {
     Broken(String),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Plugin {
     /// Broken: only the id, the folder's name.
     pub manifest: Manifest,
@@ -257,7 +257,17 @@ pub fn rows(
     cancel: &Cancel,
 ) -> Result<Vec<Row>> {
     let p = active(state, Some(ws), id)?;
-    let out = execute(state, &p, Cmd::Source(tab), cwd, None, cancel)?.success()?;
+    rows_for(state, &p, tab, cwd, cancel)
+}
+
+pub fn rows_for(
+    state: &AppState,
+    plugin: &Plugin,
+    tab: &str,
+    cwd: &Path,
+    cancel: &Cancel,
+) -> Result<Vec<Row>> {
+    let out = execute(state, plugin, Cmd::Source(tab), cwd, None, cancel)?.success()?;
     serde_json::from_slice(&out).map_err(|e| {
         other(format!(
             "Plugin source must print a JSON array of objects: {e}"
@@ -439,14 +449,14 @@ pub fn execute(
     p: &Plugin,
     cmd: Cmd<'_>,
     cwd: &Path,
-    confirmed: Option<&proc::Spec>,
+    confirmed: Option<(&Path, &[OsString])>,
     cancel: &Cancel,
 ) -> Result<Output> {
     let process = with_spec(state, p, cmd, cwd, |spec| {
         if cancel.load(Ordering::SeqCst) {
             return Err(Error::Cancelled);
         }
-        if confirmed.is_some_and(|old| old.program != spec.program || old.args != spec.args) {
+        if confirmed.is_some_and(|(program, args)| program != spec.program || args != spec.args) {
             return Err(other("Plugin command changed. Try again."));
         }
         Proc::spawn(&spec)

@@ -10,7 +10,25 @@ use gpui::{App, AppContext, Entity, Global};
 use crate::activity::{Activity, Level, Notice};
 use crate::blocking;
 use crate::calls::{Machine, ScopeId};
+use crate::resource::{self, Input, On};
 use crate::workspace::Workspace;
+
+fn extension_changes(before: &settings::Settings, after: &settings::Settings) -> Vec<On> {
+    let mut changes = Vec::new();
+    // Updating a plugin from the same folder can change its files without changing its entry.
+    if before.other.contains_key(detached_core::plugins::BLOCK)
+        || after.other.contains_key(detached_core::plugins::BLOCK)
+    {
+        changes.push(On::Plugins);
+    }
+    let key = detached_core::skills::BLOCK;
+    if before.block::<detached_core::skills::Config>(key)
+        != after.block::<detached_core::skills::Config>(key)
+    {
+        changes.push(On::Skills);
+    }
+    changes
+}
 
 pub struct Settings {
     value: settings::Settings,
@@ -116,10 +134,14 @@ impl Settings {
             host_boot: remote.map(|(boot, _)| boot.to_owned()),
         };
         if let Some(snapshot) = snapshot {
+            let changes = extension_changes(snapshot.read(cx), &next);
             snapshot.update(cx, |s, cx| {
                 *s = next;
                 cx.notify();
             });
+            for on in changes {
+                resource::input(cx, Input::Machine(machine, on));
+            }
         } else {
             let snapshot = cx.new(|_| next);
             cx.global_mut::<HostSettings>().0.insert(host.clone(), snapshot);
@@ -212,6 +234,7 @@ pub(crate) fn refresh(cx: &mut App) {
                 .chain(value.mr_remotes.keys().filter(|repo| !before.contains_key(*repo)))
                 .cloned()
                 .collect::<Vec<_>>();
+            let changes = extension_changes(snapshot.read(cx), &value);
             snapshot.update(cx, |s, cx| {
                 *s = Settings {
                     value,
@@ -221,6 +244,9 @@ pub(crate) fn refresh(cx: &mut App) {
                 };
                 cx.notify();
             });
+            for on in changes {
+                resource::input(cx, Input::Machine(&Machine::Local, on));
+            }
             for repo in remotes {
                 crate::invalidate::mr_remote(cx, repo);
             }

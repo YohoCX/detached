@@ -419,6 +419,12 @@ impl Ptys {
         .map(|(id, _)| id)
     }
 
+    pub(crate) fn type_line(&self, id: Id, line: String) {
+        if let Some(run) = self.0.lock().unwrap().runs.get(&id) {
+            run.input.send(Control::Input(format!("{line}\r").into_bytes()));
+        }
+    }
+
     fn spawn_shell(
         &self,
         workspace: String,

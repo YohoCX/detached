@@ -9,23 +9,25 @@ covers:
 Finds the skills a session may get, from a folder list in precedence order: the repo's store
 (local, then shared), the repo's `.claude`, the user's Claude config dir, then `~/.agents`. It
 marks each skill trusted, broken or overridden, and copies one's files out for a session's plugin.
-Callers: the kernel's session start (`crates/kernel/src/session.rs:1266`), `core::claude`'s
-per-session plugin (`crates/core/src/claude.rs:430`), and `kernel::skills::get`, which wraps
-`Skills::load` as a `Resource` keyed `skills:<repo>`, reloaded when the repo's status loads
-(`crates/kernel/src/skills.rs:9`); the Settings page and `kernel::host` read that.
+Callers include session start, the agent host tools and Settings › Skills. The Settings page
+holds a resource in the selected workspace and machine.
 
 ## Public API
 - `BLOCK` — `"skills"`, the settings block holding `Config`.
 - `Config { agents }` — whether `~/.agents/skills` is read; default `true`.
 - `Source` — `Local`, `Shared`, `Project`, `User`, `Agents`, in precedence order;
   `title()` gives its display name.
-- `Folder { source, path, on }` — one folder of the list; `on: false` is listed but not read.
+- `Folder { source, path, on, present }` — one source with its path, toggle and folder
+  presence as seen by the serving filesystem.
 - `Skill` — name, source, folder path, `description`, store `hash`, `trusted`, `error` (why it
   cannot be read), `overridden` (the source that loads instead).
 - `Skill::loads()` — trusted, no error, not overridden.
 - `Skills { folders, all }` — the folder list and every skill found, in precedence order.
 - `Skills::load(core, repo) -> Result<Skills>` — reads the list; `repo: None` reads the user's
   folders alone, as used for a session chat's scratch directory (`crates/core/src/skills.rs:83`).
+- `kernel::skills::get(cx, scope, repo)` holds the named listing. Repo status, the source
+  toggle and reconnect refresh interested views.
+- `Scope::read_agents_skills(cx, on)` saves the source toggle on the captured machine.
 - `Skills::active()` — the skills that load.
 - `copy(skill, to) -> Result<()>` — writes the skill's files under `to`; refuses a store item whose
   files no longer match its accepted hash (`crates/core/src/skills.rs:212`).
@@ -65,4 +67,7 @@ per-session plugin (`crates/core/src/claude.rs:430`), and `kernel::skills::get`,
   `links_load_as_the_cli_loads_them_and_a_store_skill_s_stay_inside_it` (`#[cfg(unix)]`).
 - The kernel resource is exercised through `kernel::host`'s
   `a_repo_s_skills_load_within_the_wait_for_the_owner_and_its_subject`.
-- Run: `cargo test -p detached-core skills::`.
+- Kernel and app loopback fixtures exercise host folder presence, skill rows and the source
+  toggle with separate host and client data directories.
+- Run `cargo test -p detached-core skills::`, `cargo test -p detached-kernel skills::` or
+  `cargo test -p detached-app --test skills`.

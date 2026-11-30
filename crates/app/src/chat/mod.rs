@@ -325,7 +325,7 @@ pub(crate) fn worktree_repo(path: &str, cx: &App) -> Option<String> {
     if !w.scope().id().is_local() {
         return None;
     }
-    let providers = kernel::plugins::loaded(cx, w.id())?;
+    let providers = kernel::plugins::loaded(cx, w.scope().id())?;
     if !providers.iter().any(|p| {
         !p.shadowed && p.state == detached_core::plugins::State::On && p.manifest.worktree.is_some()
     }) {

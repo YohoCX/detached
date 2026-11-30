@@ -113,6 +113,14 @@ pub enum Call {
     Forge { repo: String, read: ForgeRead },
     SessionsForMr { number: u64 },
     ReadSettings { repo: Option<String> },
+    Skills { repo: Option<String> },
+    Plugins,
+    PluginRows(crate::plugins::TabRef),
+    PluginActionPreview {
+        tab: crate::plugins::TabRef,
+        action: String,
+        row: Option<detached_core::plugins::Row>,
+    },
     EnvOverrides { checkout: String },
     ProcessDefinitions { repo: String },
     ProcessLog { repo: String, name: String },
@@ -128,6 +136,21 @@ pub enum Call {
     },
     EditFileSettings(FileSettingsEdit),
     EditSettings(SettingsEdit),
+    EditSkills { agents: bool },
+    EditPlugin(crate::plugins::Edit),
+    RunPluginAction {
+        tab: crate::plugins::TabRef,
+        action: String,
+        row: Option<detached_core::plugins::Row>,
+        preview: crate::plugins::CommandPreview,
+    },
+    OpenPluginTui(crate::plugins::TabRef),
+    EditAgents(crate::agents::Edit),
+    OpenAgentTerminal {
+        cwd: PathBuf,
+        id: String,
+        install: bool,
+    },
     EditEnv(EnvEdit),
     EditProcess { repo: String, edit: proc::Edit },
     EditSharing(SharingEdit),
@@ -207,6 +230,10 @@ impl Call {
             | Self::Forge { .. }
             | Self::SessionsForMr { .. }
             | Self::ReadSettings { .. }
+            | Self::Skills { .. }
+            | Self::Plugins
+            | Self::PluginRows(_)
+            | Self::PluginActionPreview { .. }
             | Self::EnvOverrides { .. }
             | Self::ProcessDefinitions { .. }
             | Self::ProcessLog { .. }
@@ -223,6 +250,12 @@ impl Call {
             Self::SaveFile { .. }
             | Self::EditFileSettings(_)
             | Self::EditSettings(_)
+            | Self::EditSkills { .. }
+            | Self::EditPlugin(_)
+            | Self::RunPluginAction { .. }
+            | Self::OpenPluginTui(_)
+            | Self::EditAgents(_)
+            | Self::OpenAgentTerminal { .. }
             | Self::EditEnv(_)
             | Self::EditProcess { .. }
             | Self::EditSharing(_)
@@ -587,7 +620,7 @@ impl Scope {
         self.edit(cx, Call::EditSharing(edit), written)
     }
 
-    fn query<T: 'static>(
+    pub(crate) fn query<T: 'static>(
         &self,
         cx: &App,
         call: Call,
@@ -695,6 +728,10 @@ impl Scope {
     }
 
     pub fn open_pty(&self, cx: &App, cwd: PathBuf) -> Task<WriteOutcome<HostedPty>> {
+        self.open_hosted_pty(cx, Call::OpenPty { cwd })
+    }
+
+    pub(crate) fn open_hosted_pty(&self, cx: &App, call: Call) -> Task<WriteOutcome<HostedPty>> {
         let Some(Some(ticket)) = self.stamp() else {
             return Task::ready(WriteOutcome::Refused(offline()));
         };
@@ -702,7 +739,7 @@ impl Scope {
         self.write_call(
             cx,
             Some(&ticket.boot),
-            Call::OpenPty { cwd },
+            call,
             move |reply| match reply {
                 Reply::PtyOpened(id) => Ok(HostedPty { id, boot }),
                 _ => Err(invalid()),
@@ -818,7 +855,7 @@ impl Scope {
         })
     }
 
-    fn edit<T: 'static>(
+    pub(crate) fn edit<T: 'static>(
         &self,
         cx: &App,
         call: Call,
@@ -835,7 +872,7 @@ impl Scope {
     }
 }
 
-fn written(reply: Reply) -> Result<()> {
+pub(crate) fn written(reply: Reply) -> Result<()> {
     match reply {
         Reply::Written => Ok(()),
         _ => Err(invalid()),
@@ -932,7 +969,7 @@ struct Response {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-enum Reply {
+pub(crate) enum Reply {
     Rows(Vec<LogRow>),
     Matches(Vec<FindMatch>),
     Status(RepoStatus),
@@ -957,6 +994,11 @@ enum Reply {
     Branches(detached_core::types::Branches),
     WorktreeRecipe(Option<WorktreeRecipe>),
     SettingsPage(Box<SettingsPage>),
+    Skills(detached_core::skills::Skills),
+    Plugins(Vec<detached_core::plugins::Plugin>),
+    PluginRows(Vec<detached_core::plugins::Row>),
+    PluginActionPreview(crate::plugins::CommandPreview),
+    PluginConsent(Option<Box<detached_core::plugins::Plugin>>),
     EnvOverrides([detached_core::secrets::Profiles; 2]),
     ProcessDefinitions(Vec<detached_core::processes::Entry>),
     ProcessLog(Vec<String>),
@@ -1012,7 +1054,7 @@ fn response(id: u64, response: Response) -> Result<Reply> {
     }
 }
 
-fn invalid() -> Error {
+pub(crate) fn invalid() -> Error {
     Error::Other("invalid call frame".into())
 }
 
@@ -1214,6 +1256,25 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
         }
         Call::EditFileSettings(edit) => files::edit_settings(edit, cx),
         Call::EditSettings(edit) => settings::edit(edit, cx),
+        Call::EditSkills { agents } => {
+            let core = crate::core(cx).clone();
+            blocking::run(cx, move || {
+                core.set_block(
+                    detached_core::skills::BLOCK,
+                    detached_core::skills::Config { agents },
+                )?;
+                Ok(Reply::Written)
+            })
+        }
+        Call::EditPlugin(edit) => crate::plugins::change(edit, scope, cx),
+        Call::RunPluginAction { tab, action, row, preview } => {
+            crate::plugins::run(cx, scope, tab, action, row, preview)
+        }
+        Call::OpenPluginTui(tab) => crate::plugins::open_tui(tab, scope, cx),
+        Call::EditAgents(edit) => crate::agents::edit(edit, cx),
+        Call::OpenAgentTerminal { cwd, id, install } => {
+            crate::agents::open_terminal(cwd, id, install, scope, cx)
+        }
         Call::EditEnv(edit) => {
             let core = crate::core(cx).clone();
             blocking::run(cx, move || crate::secrets::edit(&core, edit).map(|()| Reply::Written))
@@ -1388,6 +1449,14 @@ fn dispatch(
                     Ok(Reply::SessionsForMr(api::sessions_for_mr(&core, &sessions, number, id)))
                 }
                 Call::ReadSettings { repo } => Ok(settings::read(&core, repo.as_deref())),
+                Call::Skills { repo } => {
+                    detached_core::skills::Skills::load(&core, repo.as_deref()).map(Reply::Skills)
+                }
+                Call::Plugins => crate::plugins::read(&core, &workspace),
+                Call::PluginRows(tab) => crate::plugins::read_rows(&core, &workspace, tab, &cancel),
+                Call::PluginActionPreview { tab, action, row } => {
+                    crate::plugins::preview(&core, &workspace, tab, action, row)
+                }
                 Call::EnvOverrides { checkout } => {
                     detached_core::secrets::overrides(&core, checkout.as_ref())
                         .map(Reply::EnvOverrides)
