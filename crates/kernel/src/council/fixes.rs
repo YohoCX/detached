@@ -31,6 +31,12 @@ pub enum Phase {
     Failed(String),
 }
 
+impl Phase {
+    pub fn active(&self) -> bool {
+        matches!(self, Self::Making | Self::Working | Self::Checking)
+    }
+}
+
 pub struct Fix {
     pub repo: String,
     pub task: String,
@@ -135,6 +141,10 @@ pub fn start(
         f
     });
     cx.default_global::<Fixes>().0.push(f.clone());
+    let repo = f.read(cx).repo.clone();
+    crate::waiting::fix_changed(cx, &repo);
+    cx.observe(&f, move |_, cx| crate::waiting::fix_changed(cx, &repo))
+        .detach();
     f
 }
 

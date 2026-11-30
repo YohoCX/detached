@@ -17,6 +17,7 @@ use crate::activity::{Activity, OpEnded};
 use crate::blocking;
 use crate::repo::Repo;
 use crate::resource::{self, Input, On};
+use crate::waiting;
 use crate::workspace::{Workspace, pick};
 
 struct Visible(bool);
@@ -186,16 +187,18 @@ fn pass(cx: &mut App, all: bool) {
                 (crate::core(cx).clone(), listed, all, asked)
             });
             let want = asked.clone();
-            let (id, list, sessions) = cx
+            let (id, list, sessions, checkouts) = cx
                 .update(|cx| {
                     blocking::run(cx, move || {
                         _ = api::assign_ids(&core);
-                        let id = pick(&api::get_settings(&core).workspaces, want.as_deref());
-                        let list = id
-                            .as_deref()
-                            .map_or_else(Vec::new, |id| api::list_repos(&core, id));
+                        let settings = api::get_settings(&core);
+                        let id = pick(&settings.workspaces, want.as_deref());
+                        let list = RepoList::new(
+                            id.as_deref()
+                                .map_or_else(Vec::new, |id| api::list_repos(&core, id)),
+                        );
                         let sessions = id.as_deref().map(|id| {
-                            detached_core::sessions::list_for(&core, id, &list).map_err(|error| {
+                            detached_core::sessions::list_for(&core, id, &list.repos).map_err(|error| {
                                 FileProblem {
                                     file: core.data_dir.join("workspaces"),
                                     error: error.to_string(),
@@ -203,14 +206,38 @@ fn pass(cx: &mut App, all: bool) {
                                 }
                             })
                         });
-                        (id, RepoList::new(list), sessions)
+                        let mut checkouts = Vec::new();
+                        for w in &settings.workspaces {
+                            if Some(&w.id) == id.as_ref() {
+                                let sets = sessions.as_ref().and_then(|s| s.as_ref().ok());
+                                checkouts.extend(waiting::checkouts(
+                                    &w.id,
+                                    &list,
+                                    sets.map_or(&[], |s| s.sets.as_slice()),
+                                ));
+                            } else {
+                                let repos = RepoList::new(api::list_repos(&core, &w.id));
+                                let sets =
+                                    detached_core::sessions::list_for(&core, &w.id, &repos.repos);
+                                checkouts.extend(waiting::checkouts(
+                                    &w.id,
+                                    &repos,
+                                    sets.as_ref().map_or(&[], |s| s.sets.as_slice()),
+                                ));
+                            }
+                        }
+                        (id, list, sessions, checkouts)
                     })
                 })
                 .await;
             let repos = cx.update(|cx| {
                 let workspace = Workspace::global(cx);
                 if cx.global::<Rescan>().listed == listed {
+                    waiting::set_checkouts(cx, checkouts);
                     workspace.update(cx, |w, cx| w.listed(asked, id, list, sessions, cx));
+                    if cx.has_global::<Watch>() {
+                        follow(cx);
+                    }
                 }
                 let away = cx.try_global::<Away>().map_or(0, |a| a.0);
                 let loaded = cx.try_global::<Loaded>().map(|l| &l.0);
@@ -346,7 +373,7 @@ pub fn watching(cx: &App) -> bool {
         let applied = watch.applied.as_ref();
         !watch.busy
             && applied.is_some_and(|(repos, paths)| {
-                repos.iter().eq(w.listed_repos()) && *paths == worktrees(w)
+                repos.iter().eq(watch_repos(cx)) && *paths == worktrees(w)
             })
     })
 }
@@ -358,10 +385,18 @@ fn worktrees(work: &Workspace) -> Vec<String> {
         .collect()
 }
 
+fn watch_repos(cx: &App) -> impl Iterator<Item = &RepoInfo> {
+    let mut seen = std::collections::HashSet::new();
+    Workspace::get(cx)
+        .listed_repos()
+        .chain(waiting::repos(cx))
+        .filter(move |&r| seen.insert(r.path.as_str()))
+}
+
 /// Sets the watcher to the workspace, one set at a time, the last one to what it is by then.
 fn follow(cx: &mut App) {
     let w = Workspace::get(cx);
-    let want = (w.listed_repos().cloned().collect(), worktrees(w));
+    let want = (watch_repos(cx).cloned().collect(), worktrees(w));
     let watch = cx.global_mut::<Watch>();
     if watch.busy || watch.applied.as_ref() == Some(&want) {
         return;
@@ -396,6 +431,7 @@ fn changed(cx: &mut App, b: Batch) {
         status(cx, repo).detach();
     }
     for repo in &b.refs {
+        resource::input(cx, Input::On(On::Refs(repo.clone())));
         Repo::update(cx, repo, |r, cx| {
             if r.branch_names.is_some() {
                 r.load_branch_names(cx);

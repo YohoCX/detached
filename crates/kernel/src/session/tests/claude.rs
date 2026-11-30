@@ -708,7 +708,7 @@ fn cancel_returns_every_queued_prompt_joined(cx: &mut TestAppContext) {
             },
             cx,
         );
-        s.cancel();
+        s.cancel(cx);
         assert!(s.queue.is_empty());
         assert_eq!(s.returned.as_deref(), Some("say two\n\nsay three\n\nfour"));
         assert_eq!(s.kept, [file]);
@@ -789,7 +789,7 @@ fn a_queued_prompt_taken_out_leaves_the_rest(cx: &mut TestAppContext) {
     s.update(cx, |s, cx| {
         assert_eq!(s.unqueue(0, cx), Some("say two".into()));
         assert_eq!(s.queue, [Prompt::from("say three")]);
-        s.cancel();
+        s.cancel(cx);
     });
 }
 

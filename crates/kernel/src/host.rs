@@ -18,7 +18,8 @@ use crate::blocking::{self, FRAME};
 use crate::forge::{self, Listed};
 use crate::repo::Repo;
 use crate::resource::Interest;
-use crate::session::{self, Answer, Item, State};
+use crate::session::{self, Item, State};
+use crate::waiting::Waiting;
 use crate::skills;
 use crate::workspace::Workspace;
 use exec::{CouncilSnap, FindingSnap, Need, ProcSnap, RepoSnap, SessionSnap, Snap};
@@ -263,18 +264,10 @@ fn snapshot(cx: &App, who: &Identity, held: &Held) -> Snap {
             docs: docs(&info.path),
             processes: processes(&info.path),
         });
-    let waiting = |i: &Item| {
-        matches!(
-            i,
-            Item::Ask {
-                answer: Answer::Waiting,
-                ..
-            }
-        )
-    };
     let sessions = session::all(cx)
         .filter(|_| who.subject.is_none())
         .filter_map(|s| {
+            let waiting = Waiting::get(cx).has_ask(s.entity_id());
             let s = s.read(cx);
             let title = s.items.iter().find_map(|i| match i {
                 Item::User(t) => t.lines().next().map(|l| l.chars().take(80).collect()),
@@ -288,7 +281,7 @@ fn snapshot(cx: &App, who: &Identity, held: &Held) -> Snap {
                 state: match s.state {
                     State::Idle => "IDLE",
                     State::Ended(_) => "ENDED",
-                    _ if s.items.iter().any(waiting) => "WAITING",
+                    _ if waiting => "WAITING",
                     _ => "RUNNING",
                 },
                 repo: s.spec.repo.clone(),

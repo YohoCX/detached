@@ -53,6 +53,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("panel.sessions", "Cmd+2"),
     ("panel.changes", "Cmd+0"),
     ("session.switch", "Cmd+K"),
+    ("waiting.show", "Cmd+J"),
     ("session.next", "Cmd+Alt+]"),
     ("session.prev", "Cmd+Alt+["),
     ("pane.splitRight", "Cmd+\\"),

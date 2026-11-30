@@ -32,6 +32,7 @@ use crate::activity::Activity;
 use crate::blocking::{self, FRAME};
 use crate::host::Identity;
 use crate::resource::{self, Policy, Resource};
+use crate::waiting;
 use crate::workspace::Workspace;
 
 /// The mode that `set` takes back after a model without it.
@@ -501,6 +502,9 @@ impl Session {
             let workspace = Workspace::global(cx);
             workspace.update(cx, |w, _| repos.iter().for_each(|r| w.hold(&r.path)));
             let held = cx.on_release(move |s: &mut Session, cx| {
+                if !s.replies.is_empty() {
+                    waiting::asks_removed(cx, s.replies.keys().map(String::as_str));
+                }
                 let repos = s.who.repos.take().unwrap_or_default();
                 workspace.update(cx, |w, _| repos.iter().for_each(|r| w.release(&r.path)));
             });
@@ -982,9 +986,10 @@ impl Session {
     }
 
     /// Cancels the running turn and returns the queued prompts.
-    pub fn cancel(&mut self) {
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
         self.wake_due = false;
         self.return_queue();
+        cx.notify();
         let (Some(o), State::Running) = (&self.open, &self.state) else {
             return;
         };
@@ -992,7 +997,7 @@ impl Session {
             o.cancel();
         }
         self.cancelled = true;
-        self.drop_replies();
+        self.drop_replies(cx);
     }
 
     /// Answers the permission request `id`; `Always` also allows its key from now on,
@@ -1022,6 +1027,7 @@ impl Session {
             Answer::Rejected => backend::Answer::Reject,
             Answer::Waiting | Answer::Gone => backend::Answer::Cancel,
         });
+        waiting::asks_removed(cx, [id]);
         cx.notify();
         Ok(())
     }
@@ -1049,6 +1055,7 @@ impl Session {
         }
         let id = backend::random();
         self.replies.insert(id.clone(), (reply, None));
+        self.index_ask(&id, &tool, false, cx);
         self.items.push(Item::Ask {
             id,
             tool,
@@ -1080,6 +1087,7 @@ impl Session {
         };
         *answer = Answer::Once;
         reply.send(backend::Answer::Answers(answers));
+        waiting::asks_removed(cx, [id]);
         cx.notify();
         Ok(())
     }
@@ -1138,7 +1146,7 @@ impl Session {
     fn wind_up(&mut self, end: End, cx: &mut Context<Self>) {
         if self.state == State::Running {
             self.ending = Some(end);
-            self.cancel();
+            self.cancel(cx);
         } else {
             self.close(end, cx);
         }
@@ -1158,7 +1166,7 @@ impl Session {
         if end == End::Trust {
             self.note(TRUST_CHANGED.into());
         }
-        self.drop_replies();
+        self.drop_replies(cx);
         drop(self.spec.exit_guard.take());
         self.wake_pending = false;
         if let Some(o) = self.open.take()
@@ -1232,7 +1240,7 @@ impl Session {
                     self.note(HISTORY_UNAVAILABLE.into());
                 }
             }
-            Event::Update(u) => self.update(u),
+            Event::Update(u) => self.update(u, cx),
             Event::Ask(ask, reply) => {
                 let backend::Ask {
                     tool,
@@ -1250,6 +1258,7 @@ impl Session {
                     Answer::Always
                 } else {
                     self.replies.insert(id.clone(), (reply, key));
+                    self.index_ask(&id, &tool, !questions.is_empty(), cx);
                     Answer::Waiting
                 };
                 self.items.push(Item::Ask {
@@ -1287,7 +1296,7 @@ impl Session {
         cx.notify();
     }
 
-    pub(crate) fn update(&mut self, u: Update) {
+    pub(crate) fn update(&mut self, u: Update, cx: &mut Context<Self>) {
         let mode_update = matches!(u, Update::Config(_) | Update::Mode(_));
         match u {
             Update::User(_)
@@ -1338,7 +1347,7 @@ impl Session {
             self.note(format!(
                 "The woken turn stopped when the agent reported mode {mode}."
             ));
-            self.cancel();
+            self.cancel(cx);
         }
     }
 
@@ -1357,7 +1366,7 @@ impl Session {
         config: TurnConfig,
         cx: &mut Context<Self>,
     ) {
-        self.drop_replies();
+        self.drop_replies(cx);
         let (began, starts) = self.turn.take().unwrap_or((Instant::now(), vec![]));
         self.failure = r.as_ref().err().cloned();
         let normal = matches!(&r, Ok(t) if t.stop == StopReason::EndTurn);
@@ -1544,11 +1553,21 @@ impl Session {
         cx.notify();
     }
 
-    fn drop_replies(&mut self) {
+    fn index_ask(&self, id: &str, tool: &Tool, question: bool, cx: &mut Context<Self>) {
+        let title = tool
+            .title
+            .clone()
+            .or_else(|| tool.kind.clone())
+            .unwrap_or_default();
+        waiting::ask_added(cx, id.to_owned(), &self.spec.repo, title, question);
+    }
+
+    fn drop_replies(&mut self, cx: &mut Context<Self>) {
         if self.replies.is_empty() {
             return;
         }
         let ids: HashSet<String> = self.replies.drain().map(|(id, _)| id).collect();
+        waiting::asks_removed(cx, ids.iter().map(String::as_str));
         for item in self.items.iter_mut().rev() {
             if let Item::Ask { id, answer, .. } = item
                 && ids.contains(id)

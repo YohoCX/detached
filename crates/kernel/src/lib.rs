@@ -23,6 +23,7 @@ pub mod sharing;
 pub mod skills;
 pub mod ui_state;
 pub mod update;
+pub mod waiting;
 pub mod workset;
 pub mod workspace;
 
@@ -42,6 +43,7 @@ pub fn init(core: Arc<AppState>, cx: &mut App) {
     settings::init(cx);
     update::init(cx);
     agents::init(cx);
+    waiting::init(cx);
     session::init(cx);
     inbox::init(cx);
     council::live::init(cx);

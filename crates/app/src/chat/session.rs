@@ -15,6 +15,7 @@ use kernel::blocking;
 use kernel::session::{Answer, End, Item, Session, State as Run};
 use kernel::settings::Settings;
 use kernel::ui_state;
+use kernel::waiting::Waiting;
 use kernel::workspace::Workspace;
 use serde::Deserialize;
 use serde_json::Value;
@@ -589,21 +590,13 @@ impl Chat {
 
     /// Where the chat stands, for its icon in the lists.
     pub fn state(&self, cx: &App) -> State {
-        let Some(s) = self.current().map(|s| s.read(cx)) else {
+        let Some(s) = self.current() else {
             return State::Idle;
         };
-        let waiting = |i: &Item| {
-            matches!(
-                i,
-                Item::Ask {
-                    answer: Answer::Waiting,
-                    ..
-                }
-            )
-        };
-        if s.items.iter().any(waiting) {
+        if Waiting::get(cx).has_ask(s.entity_id()) {
             return State::Waiting;
         }
+        let s = s.read(cx);
         // A background task can wake the agent again, so the chat is not done while one runs.
         if s.busy() || !s.tasks.is_empty() {
             return State::Working;

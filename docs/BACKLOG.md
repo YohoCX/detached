@@ -6,10 +6,10 @@ Features after milestone 1, newest first.
 | --- | --- |
 | Antigravity transcript tool outputs | Passive transcripts read `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl` and show tool calls without their outputs because `agy` logs tool results in subsequent `GENERIC` records without `tool_call_id`; match outputs reliably once the log carries call ids (or with a dedicated parser). |
 | Browser for agents (idea) | Detached starts Chrome or Chromium on its own profile and drives it over CDP; agents get open, screenshot, click, type, console and failed requests through Detached's own MCP, localhost first, trusted repos only, never in a Council on untrusted code. A process's URL opens in it. An element picker puts the clicked element's HTML, styles and selector into the composer. Its screenshots draw inline in the chat. An in-window tab over `wry` only if a separate window proves not enough: gpui-kit has no web view. |
-| Dock badge (idea) | The count of chats waiting for an answer or done unseen on the Dock icon; the system notification for them exists already. |
+| Unseen completions on the Dock badge | Include chats that finished unseen in the Dock badge count. |
 | Restart an exited agent (idea) | A Restart chip on a chat whose agent exited or crashed: the same agent, folder and settings, resumed. |
 | Image and PDF viewers (idea) | Images, PDF and CSV open in a tab, Mermaid draws in the markdown preview; a changed image shows old and new side by side in the diff. |
-| Global overview | Overview across all sessions and workspaces beside the session's own: Needs you, Working, Done, each card with the chat's last message; a click opens the chat. |
+| Working and Done on global Overview | Show working and finished chats across sessions and workspaces, with the last message and a link to the chat. |
 | Smarter session switcher | Cmd+K on an empty query lists recent chats and terminals, waiting ones first, Cmd+1…6 jump to them; finds a session by its MR (`!123`, `#123`); offers New Session with the typed name when nothing matches. |
 | Diff notes to a chat | Notes on diff lines collect into one review; Send composes them, line-anchored, into one prompt for a chosen chat or a new one. Unresolved notes go into the next send. |
 | Continue a chat in the terminal | Copies a chat into a terminal tab (`claude --resume`, `codex resume`) and a CLI conversation back into a chat. |

@@ -30,6 +30,8 @@ pub enum On {
     Status(String),
     /// The repo's head or branch moved.
     Head(String),
+    /// The watcher saw a git ref change.
+    Refs(String),
 }
 
 type Job<T> = Box<dyn FnOnce() -> std::result::Result<T, String> + Send>;

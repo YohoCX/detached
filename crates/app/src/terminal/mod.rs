@@ -312,7 +312,9 @@ fn intercept(cx: &mut App) {
                     ))
                 || (mac
                     && e.keystroke.modifiers.platform
-                    && (a.starts_with("pane.") || a.starts_with("tab.") || a == "session.switch"))
+                    && (a.starts_with("pane.")
+                        || a.starts_with("tab.")
+                        || matches!(a, "session.switch" | "waiting.show")))
         }) {
             return;
         }

@@ -502,8 +502,8 @@ fn a_start_that_ends_during_replay_keeps_only_its_diagnostics(cx: &mut TestAppCo
         s.update(cx, |s, cx| {
             s.prompt("retry me".into(), cx);
             s.version = Some("test".into());
-            s.update(Update::User("earlier".into()));
-            s.update(Update::Text("replayed".into()));
+            s.update(Update::User("earlier".into()), cx);
+            s.update(Update::Text("replayed".into()), cx);
             s.fail("agent exited".into());
             s.close(End::Crashed("agent exited".into()), cx);
             assert_eq!(s.items, [Item::Error("agent exited".into())]);
@@ -528,7 +528,7 @@ fn a_queued_prompt_comes_back_with_its_attachments(cx: &mut TestAppContext) {
                 parts: vec![file.clone()],
             };
             s.prompt_parts(prompt, cx);
-            s.cancel();
+            s.cancel(cx);
             assert_eq!(s.returned.as_deref(), Some("look"));
             assert_eq!(s.kept, [file]);
         });
@@ -559,7 +559,7 @@ fn chunks_go_on_with_their_message_and_a_break_starts_the_next(cx: &mut TestAppC
         },
         text("done"),
     ];
-    s.update(cx, |s, _| updates.into_iter().for_each(|u| s.update(u)));
+    s.update(cx, |s, cx| updates.into_iter().for_each(|u| s.update(u, cx)));
     let items = [
         Item::User("A".into()),
         Item::User("B".into()),
@@ -585,7 +585,7 @@ fn cancel_ends_the_turn_even_before_its_prompt_went_out_and_answers_its_asks(
     let s = open(&f, Kind::Chat, cx);
     s.update(cx, |s, cx| {
         s.prompt("stall".into(), cx);
-        s.cancel();
+        s.cancel(cx);
     });
     wait_until(cx, |cx| s.read(cx).state == State::Idle);
     s.read_with(cx, |s, _| {
@@ -601,7 +601,9 @@ fn cancel_ends_the_turn_even_before_its_prompt_went_out_and_answers_its_asks(
     let from = s.read_with(cx, |s, _| s.items.len());
     s.update(cx, |s, cx| s.prompt("ask".into(), cx));
     wait_until(cx, |cx| asked(&s, from, cx).is_some());
-    s.update(cx, |s, _| s.cancel());
+    assert!(cx.read(|cx| waiting::Waiting::get(cx).has_ask(s.entity_id())));
+    s.update(cx, |s, cx| s.cancel(cx));
+    assert!(!cx.read(|cx| waiting::Waiting::get(cx).has_ask(s.entity_id())));
     wait_until(cx, |cx| s.read(cx).state == State::Idle);
     assert_eq!(cx.read(|cx| asked(&s, from, cx)).unwrap().1, Answer::Gone);
     let picked = match fake {
@@ -896,7 +898,19 @@ fn two_asks_in_one_acp_session_have_own_ids_and_stale_or_duplicate_answers_are_r
     assert!(!first.is_empty() && !second.is_empty() && first != second);
     assert_eq!((both[0].1, both[1].1), (Answer::Waiting, Answer::Waiting));
 
+    let next = open(&f, Kind::Chat, cx);
+    next.update(cx, |s, cx| s.prompt("ask".into(), cx));
+    wait_until(cx, |cx| waiting::Waiting::get(cx).entries().count() == 3);
+    let (fresh, _) = cx.read(|cx| asked(&next, 0, cx)).unwrap();
+    assert_ne!(fresh, first);
+    assert!(next.update(cx, |s, cx| s.answer(&first, Answer::Once, cx)).is_err());
     assert!(s.update(cx, |s, cx| s.answer(&second, Answer::Rejected, cx)).is_ok());
+    cx.read(|cx| {
+        let index = waiting::Waiting::get(cx);
+        assert!(index.ask(&first).is_some());
+        assert!(index.ask(&second).is_none());
+        assert!(index.ask(&fresh).is_some());
+    });
     assert_eq!(
         cx.read(|cx| asks(&s, cx)),
         vec![
@@ -914,16 +928,14 @@ fn two_asks_in_one_acp_session_have_own_ids_and_stale_or_duplicate_answers_are_r
     assert_eq!(said(&s, 0, cx), "picked allow_once reject_once");
     s.update(cx, |s, cx| s.end(cx));
 
-    let next = open(&f, Kind::Chat, cx);
-    next.update(cx, |s, cx| s.prompt("ask".into(), cx));
-    wait_until(cx, |cx| asked(&next, 0, cx).is_some());
-    let (fresh, _) = cx.read(|cx| asked(&next, 0, cx)).unwrap();
-    assert_ne!(fresh, first);
-    assert!(next.update(cx, |s, cx| s.answer(&first, Answer::Once, cx)).is_err());
     assert_eq!(cx.read(|cx| asked(&next, 0, cx)).unwrap().1, Answer::Waiting);
     assert!(next.update(cx, |s, cx| s.answer(&fresh, Answer::Once, cx)).is_ok());
     wait_until(cx, |cx| next.read(cx).state == State::Idle);
     assert_eq!(said(&next, 0, cx), "picked allow_once");
+    next.update(cx, |s, cx| s.prompt("ask".into(), cx));
+    wait_until(cx, |cx| waiting::Waiting::get(cx).has_ask(next.entity_id()));
+    cx.update(|_| drop(next));
+    wait_until(cx, |cx| waiting::Waiting::get(cx).entries().next().is_none());
 }
 
 /// A skill with one SKILL.md in `dir`.

@@ -1292,6 +1292,14 @@ fn a_fix_from_its_card_asks_first_shows_its_commits_merges_and_an_untrusted_subj
     quiet(&app.sb);
     fix_click(&mut app, "council.fix");
     start_fix(&mut app, "write a.txt let x = 2;commit fix x");
+    let ready = |app: &mut VisualTestContext| {
+        app.update(|_, cx| {
+            kernel::waiting::Waiting::get(cx).entries().any(|entry| {
+                matches!(&entry.kind, kernel::waiting::Kind::Fix { finding, .. } if finding == "f1-1")
+            })
+        })
+    };
+    wait_until(&mut app, ready);
     let state = label(&mut app, "council.fix.state").unwrap();
     assert!(state.starts_with("Fix on detached-fix/review-"), "{state}");
     wait_until(&mut app, |cx| {
@@ -1305,6 +1313,7 @@ fn a_fix_from_its_card_asks_first_shows_its_commits_merges_and_an_untrusted_subj
     assert_ne!(app.sb.git(&repo, &["rev-parse", "feat"]), before);
     assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "let x = 2");
     assert!(app.find("council.fix.merge").is_none());
+    wait_until(&mut app, |app| !ready(app));
 
     // Discard after a confirm; a head that changes its agent settings asks before a new Fix.
     fix_click(&mut app, "council.fix.discard");

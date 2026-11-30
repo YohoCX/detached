@@ -19,9 +19,9 @@ reloading: the kernel's `invalidate` turns each batch into status loads.
 
 ## Flow
 1. The kernel starts one watcher at launch. `follow` applies one set at a time and checks the
-   latest workspace and session after each update (`crates/kernel/src/invalidate.rs:323`).
-   Main covers its main checkouts, a live named session covers its active members, and Archive
-   follows the currently browsed checkout (`crates/kernel/src/invalidate.rs:312`).
+   latest workspace and session after each update. Git directory watches include the checkouts
+   held by the waiting index. Worktree file watches follow the active session's checkouts
+   (`crates/kernel/src/invalidate.rs`).
 2. `set` resolves each repo's `Dirs` (`crates/core/src/watch.rs:301`): the git directory, the
    common directory (through `.git` file `gitdir:` and `commondir`) and `refs`. It watches the git
    and common directories non-recursively and `refs` recursively. `apply`
@@ -34,11 +34,10 @@ reloading: the kernel's `invalidate` turns each batch into status loads.
 5. `State::mark` (`crates/core/src/watch.rs:238`) marks a repo for `HEAD` or `index` in its git
    directory, and marks its repo and refs for `packed-refs` or any non-`.lock` path under `refs`.
    Other paths mark the deepest matching active worktree, using that worktree's ignore rules.
-6. The kernel's `changed` (`crates/kernel/src/invalidate.rs:279`) calls `invalidate::status` for
-   each repo and reloads branch names for each ref repo that has them loaded. `status` runs one load
-   per repo at a time (`crates/kernel/src/invalidate.rs:64`) through `Workspace::refresh`
-   (`crates/kernel/src/workspace.rs:118`), which then calls `status_loaded`
-   (`crates/kernel/src/workspace.rs:138`) to reach the resources.
+6. The kernel's `changed` calls `invalidate::status` for each repo. Ref changes also refresh held
+   Council rounds and loaded branch names (`crates/kernel/src/invalidate.rs`). `status` runs one
+   load per repo at a time through `Workspace::refresh`, which then calls `status_loaded` to
+   reach the status-dependent resources, including the docs index.
 7. Window activation sets the watcher again (`crates/kernel/src/invalidate.rs:192`), which
    rereads the excludes. A watch the OS dropped while the set still lists it stays gone: `apply`
    changes nothing when the sets match (`crates/core/src/watch.rs:139`).

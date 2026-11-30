@@ -14,6 +14,7 @@ use gpui_kit::{
     IntoElement, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div, prelude::FluentBuilder, px,
 };
+use kernel::waiting::Waiting;
 use kernel::{activity::Activity, doc::Doc, repo::Repo, workspace::Workspace};
 
 use crate::dock::{self, DocKind};
@@ -43,6 +44,7 @@ impl DocKind for OverviewDoc {
                 cx.notify();
             }),
             _activity: cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
+            _waiting: cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
         })
         .into()
     }
@@ -67,6 +69,7 @@ struct Overview {
     named: Option<NamedOverview>,
     _workspace: Subscription,
     _activity: Subscription,
+    _waiting: Subscription,
 }
 
 struct NamedOverview {
@@ -79,7 +82,13 @@ struct NamedOverview {
 impl Render for Overview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = if Workspace::get(cx).session_id() == MAIN {
-            self.checkouts(cx)
+            div()
+                .flex()
+                .flex_col()
+                .gap(GAP * 2.)
+                .children(needs_you(activity::waiting_rows(true, cx), cx))
+                .child(self.checkouts(cx))
+                .into_any_element()
         } else {
             self.session(cx)
         };
@@ -124,16 +133,7 @@ impl Overview {
             .flex_col()
             .min_w_0()
             .gap(GAP * 2.)
-            .when(!waiting.is_empty(), |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(GAP / 2.)
-                        .child(heading("overview.needsYou", "Needs you", cx))
-                        .children(waiting),
-                )
-            })
+            .children(needs_you(waiting, cx))
             .when(!has_repos, |d| d.child("No active worktrees"))
             .child(
                 div()
@@ -167,6 +167,18 @@ impl Overview {
             .child(chats::block(cx))
             .into_any_element()
     }
+}
+
+fn needs_you(rows: Vec<AnyElement>, cx: &App) -> Option<AnyElement> {
+    (!rows.is_empty()).then(|| {
+        div()
+            .flex()
+            .flex_col()
+            .gap(GAP / 2.)
+            .child(heading("overview.needsYou", "Needs you", cx))
+            .children(rows)
+            .into_any_element()
+    })
 }
 
 fn worktree_problems(set: &Workset, cx: &App) -> Option<AnyElement> {
