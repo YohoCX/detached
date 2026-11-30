@@ -94,6 +94,61 @@ fn a_turn_keeps_the_model_and_effort_that_ran(fake: Fake, cx: &mut TestAppContex
             .collect();
         assert_eq!(got, [(Some(ran), Some("high")), (Some(ran), Some("low"))]);
     });
+    let store = run_record::Store::open(&f.core, Path::new(&f.repo)).unwrap();
+    wait_until(cx, |_| store.turns().is_ok_and(|turns| turns.len() == 2));
+    let turns = store.turns().unwrap();
+    s.read_with(cx, |s, _| {
+        for turn in turns {
+            assert_eq!(Some(&turn.session), s.id.as_ref());
+            assert_eq!(turn.metrics.model.as_deref(), Some(ran));
+            assert_eq!(turn.outcome, TurnOutcome::Stopped(StopReason::EndTurn));
+        }
+    });
+}
+
+#[gpui::test]
+fn failed_and_interrupted_turns_keep_the_metrics_the_backend_reported(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let limit = |percent| json!({
+        "five_hour": {"utilization": percent, "resets_at": "2099-01-01T00:00:00Z"}
+    });
+    std::fs::write(
+        f.dir.path().join("claude-config/fake.json"),
+        json!({
+            "actual_model": "claude-opus-routed",
+            "rate_limits": limit(10.),
+            "rate_limits_after": limit(12.5),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let s = open(&f, Kind::Chat, cx);
+    assert_eq!(turn(&s, "fail provider error", cx), "");
+    let from = s.read_with(cx, |s, _| s.items.len());
+    s.update(cx, |s, cx| s.prompt("ask".into(), cx));
+    wait_until(cx, |cx| asked(&s, from, cx).is_some());
+    cx.executor().advance_clock(Duration::from_secs(3));
+    s.update(cx, |s, cx| s.end(cx));
+
+    let store = run_record::Store::open(&f.core, Path::new(&f.repo)).unwrap();
+    wait_until(cx, |_| store.turns().is_ok_and(|turns| turns.len() == 2));
+    let turns = store.turns().unwrap();
+    let failed = turns
+        .iter()
+        .find(|t| t.outcome == TurnOutcome::Failed)
+        .unwrap();
+    assert_eq!(failed.metrics.model.as_deref(), Some("claude-opus-routed"));
+    assert_eq!(failed.metrics.tokens, Some((100, 10)));
+    assert_eq!(failed.metrics.limit_share.len(), 1);
+    assert_eq!(failed.metrics.limit_share[0].percent, 2.5);
+    let stopped = turns
+        .iter()
+        .find(|t| t.outcome == TurnOutcome::Interrupted)
+        .unwrap();
+    assert_eq!(stopped.metrics.model, failed.metrics.model);
+    assert!(stopped.metrics.duration_ms >= 3_000);
+    assert_eq!(stopped.metrics.tokens, None);
+    assert!(stopped.metrics.limit_share.is_empty());
 }
 
 fn an_opened_session_remembers_its_provider_s_models_when_they_differ(

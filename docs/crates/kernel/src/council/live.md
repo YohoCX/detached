@@ -33,10 +33,12 @@ Runs Council stages for the app's Council views. Starts and observes participant
    the session cap has room, and advances when the stage and its checks finish.
 2. Each attempt has a dedicated CLI and an exit guard registered before startup
    (`crates/kernel/src/council/live.rs:530`). The backend retains the guard through shutdown.
-3. `end` closes active sessions and waits for the exit guards of every attempt, including
-   participants still starting and those closed in an earlier stage or retry
-   (`crates/kernel/src/council/live.rs:1374`).
-4. Teardown checks what the finders left, cleans up the trees, and records the run's outcome.
+3. The observer appends a `turn_finished` event per participant turn with its attempt number, model,
+   tokens, duration and available limit shares. The last record also updates the participant row.
+4. `end` closes active sessions, records interrupted turns, and waits for the exit guards of every
+   attempt, including participants still starting and those closed in an earlier stage or retry.
+5. Teardown checks what the finders left, cleans up the trees, and records the run's outcome and any
+   gate decision.
 
 ## Gotchas
 - The run stays in `Ending` until the CLIs are reaped. On Windows, exit also waits for the process
@@ -45,5 +47,6 @@ Runs Council stages for the app's Council views. Starts and observes participant
 
 ## Tests
 - `crates/kernel/src/council/tests.rs` covers cancellation with running and retired participants,
-  both of whose CLIs must release their live-file locks before the run ends.
+  both of whose CLIs must release their live-file locks before the run ends. The gate test replays
+  a participant's turn metrics and the gate decision from disk.
 - Run with `cargo test -p detached-kernel council::`.

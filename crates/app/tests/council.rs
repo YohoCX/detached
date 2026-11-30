@@ -990,7 +990,10 @@ fn a_live_review_starts_from_the_council_app_and_ends_with_a_verified_card_whose
         .label()
         .unwrap()
         .to_string();
-    assert!(row.starts_with("f1 · opus · done · 1 found"), "{row}");
+    assert!(
+        row.starts_with("f1 · claude-opus-9 (requested opus) · done · 1 found"),
+        "{row}"
+    );
     wait_until(&mut app, |cx| cx.find("council.finding.f1-1").is_some());
     let card = app
         .find("council.finding.f1-1")

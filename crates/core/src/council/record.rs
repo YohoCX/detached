@@ -13,6 +13,7 @@ use super::track::Prior;
 use super::{Finding, Participant as Row, Run};
 use crate::error::Result;
 use crate::host::{self, Judged};
+use crate::run_record::TurnRecord;
 
 pub const SCHEMA: u32 = 1;
 
@@ -148,6 +149,11 @@ pub enum Event {
         participant: String,
         tokens: u64,
         cost: Option<f64>,
+    },
+    TurnFinished {
+        participant: String,
+        attempt: u32,
+        record: TurnRecord,
     },
     Finding {
         participant: String,
@@ -472,6 +478,17 @@ impl State {
                 if let Some(p) = self.participant(participant) {
                     p.tokens += tokens;
                     p.cost += cost.unwrap_or_default();
+                }
+            }
+            Event::TurnFinished {
+                participant,
+                record,
+                ..
+            } => {
+                if let Some(p) = self.participant(participant) {
+                    p.actual.clone_from(&record.metrics.model);
+                    p.tokens = p.tokens.saturating_add(record.metrics.total_tokens());
+                    p.cost += record.cost.unwrap_or_default();
                 }
             }
             Event::Finding {

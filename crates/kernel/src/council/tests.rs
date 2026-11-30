@@ -340,6 +340,40 @@ fn a_gate_on_a_clean_branch_says_ship_and_one_with_a_verified_major_does_not(
             gate: Some(Gate::Ship)
         })
     );
+    let (task, run) = p.read_with(cx, |p, _| (p.task.clone(), p.run.clone()));
+    let dir = record_dir(&f, &task, &run);
+    wait_for(cx, LONG, |_| {
+        record::read(&dir).is_ok_and(|events| {
+            matches!(events.last(), Some((_, record::Event::RunEnded(_))))
+        })
+    });
+    let events = record::read(&dir).unwrap();
+    let clean = events.iter().find_map(|(_, e)| match e {
+        record::Event::TurnFinished {
+            participant,
+            attempt: 1,
+            record,
+        } if participant == "clean" => Some(record),
+        _ => None,
+    });
+    let clean = clean.unwrap();
+    assert_eq!(clean.metrics.model.as_deref(), Some("claude-opus-9"));
+    assert_eq!(clean.metrics.tokens, Some((100, 10)));
+    assert_eq!(clean.metrics.limit_share[0].percent, 0.);
+    let replay = State::replay(&events);
+    assert_eq!(
+        replay.ended,
+        Some(End::Done {
+            gate: Some(Gate::Ship)
+        })
+    );
+    let participant = replay
+        .participants
+        .iter()
+        .find(|p| p.name == "clean")
+        .unwrap();
+    assert_eq!(participant.actual, clean.metrics.model);
+    assert_eq!(participant.tokens, 110);
 
     role(
         &f,

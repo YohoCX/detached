@@ -21,6 +21,7 @@ pub mod paths;
 pub mod plugins;
 pub mod proc;
 pub mod processes;
+pub mod run_record;
 pub mod search;
 pub mod secrets;
 #[cfg(unix)]

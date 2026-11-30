@@ -544,7 +544,14 @@ impl Live {
                         break;
                     }
                 }
-                Some(Request::Prompt(p)) => self.adapter.prompt(id, &p, state.snapshot())?,
+                Some(Request::Prompt(p)) => {
+                    let config = state.snapshot();
+                    let model = config.model.clone();
+                    self.adapter.prompt(id, &p, config)?;
+                    if let Some(model) = model {
+                        demux.got(Event::Update(id.into(), Update::ActualModel(model)));
+                    }
+                }
                 None => break,
             }
         }

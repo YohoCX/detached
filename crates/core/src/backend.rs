@@ -486,6 +486,12 @@ pub enum Update {
         cost: Option<f64>,
         parts: Vec<ContextPart>,
     },
+    ActualModel(String),
+    /// Final usage, including results that end in an error.
+    TurnUsage {
+        tokens: Option<(u64, u64)>,
+        cost: Option<f64>,
+    },
     Config(Vec<Config>),
     Mode(String),
     Commands(Vec<SlashCommand>),
@@ -684,7 +690,8 @@ impl Past {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum StopReason {
     EndTurn,
     MaxTokens,

@@ -17,6 +17,7 @@ use detached_core::council::run::{self, Over, Prepared, Start};
 use detached_core::council::{track, tree};
 use detached_core::error::{Error, Result};
 use detached_core::host::Act;
+use detached_core::run_record::TurnRecord;
 use detached_core::state::AppState;
 use gpui::{App, AppContext, Context, Entity, Global, Subscription, Task, WeakEntity};
 
@@ -143,6 +144,7 @@ pub struct Live {
     reported: bool,
     raised: usize,
     counted: u64,
+    recorded: Option<String>,
     _watch: Option<Subscription>,
 }
 
@@ -537,6 +539,7 @@ impl Council {
         let l = &mut self.live[i];
         (l.session, l._watch, l.status, l.last) = (Some(s), Some(watch), Status::Running, now);
         (l.read, l.prompted, l.counted, l.pulse) = (0, false, 0, (0, 0));
+        l.recorded = None;
         l.reported = false;
         self.emit(started, cx);
     }
@@ -550,7 +553,7 @@ impl Council {
             return;
         };
         let read = self.live[i].read;
-        let (state, id, tokens, failure, items, pulse, text) = {
+        let (state, id, record, failure, items, pulse, text) = {
             let s = s.read(cx);
             let new: Vec<Item> = s.items.iter().skip(read).cloned().collect();
             let text = s.items.iter().rev().find_map(|i| match i {
@@ -561,7 +564,7 @@ impl Council {
             (
                 s.state.clone(),
                 s.id.clone(),
-                s.tokens,
+                s.last_run.clone(),
                 s.failure.clone(),
                 new,
                 pulse,
@@ -635,19 +638,8 @@ impl Council {
         if self.live[i].status != Status::Running {
             return;
         }
+        self.record_turn(i, record, cx);
         if ended {
-            let delta = tokens.saturating_sub(self.live[i].counted);
-            self.live[i].counted = tokens;
-            if delta > 0 {
-                self.emit(
-                    Event::Usage {
-                        participant: name.into(),
-                        tokens: delta,
-                        cost: None,
-                    },
-                    cx,
-                );
-            }
             return self.turn_ended(name, failure, cx);
         }
         match state {
@@ -874,12 +866,30 @@ impl Council {
         blocking::run(cx, move || std::fs::write(file, text)).detach();
     }
 
-    /// Ends the participant's session, its observer first, so it reports nothing more.
+    fn record_turn(&mut self, i: usize, record: Option<TurnRecord>, cx: &mut Context<Self>) {
+        let l = &mut self.live[i];
+        let Some(record) = record.filter(|r| l.recorded.as_ref() != Some(&r.id)) else {
+            return;
+        };
+        l.counted = l.counted.saturating_add(record.metrics.total_tokens());
+        l.recorded = Some(record.id.clone());
+        let event = Event::TurnFinished {
+            participant: l.name.clone(),
+            attempt: l.attempt,
+            record,
+        };
+        self.emit(event, cx);
+    }
+
     fn close(&mut self, i: usize, cx: &mut Context<Self>) {
         let l = &mut self.live[i];
         l._watch = None;
         if let Some(s) = l.session.take() {
-            s.update(cx, |s, cx| s.end(cx));
+            let record = s.update(cx, |s, cx| {
+                s.end(cx);
+                s.last_run.clone()
+            });
+            self.record_turn(i, record, cx);
         }
     }
 
@@ -1455,6 +1465,7 @@ fn live(
         reported: false,
         raised: 0,
         counted: 0,
+        recorded: None,
         _watch: None,
     }
 }

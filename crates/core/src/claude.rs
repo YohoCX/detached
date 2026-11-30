@@ -115,6 +115,7 @@ for remaining in 5 4 3 2 1 0; do
 done
 wait "$pid""#;
 const WAIT: Duration = Duration::from_secs(60);
+const LIMITS_WAIT: Duration = Duration::from_secs(2);
 /// The manifest's names that hold a Windows path, which `WSLENV` translates for the distro.
 const PATHS: &[&str] = &[
     "CLAUDE_CONFIG_DIR",
@@ -463,7 +464,7 @@ fn start_in(
     };
     live.0
         .open(opened, history.flatten().unwrap_or_default(), events)?;
-    live.0.limits();
+    live.0.limits(wait().min(LIMITS_WAIT));
     Ok(live)
 }
 
@@ -690,6 +691,7 @@ struct State {
     setting_seq: u64,
     prompt_seq: u64,
     turn_config: TurnConfig,
+    before_limits: Option<String>,
     lacks: Vec<Piece>,
 }
 
@@ -764,6 +766,20 @@ impl backend::Session for Live {
             effort: st.effort(),
             ..TurnConfig::default()
         };
+        if !st.lacks.contains(&Piece::Limits) {
+            st.before_limits = Some(self.0.request(json!({"subtype": "get_usage"}), |c, r| {
+                // A sample returned after inference starts can include this turn.
+                let before_model = {
+                    let st = c.state.lock().unwrap();
+                    st.busy && st.turn_config.model.is_none()
+                };
+                if let Ok(u) = r
+                    && before_model
+                {
+                    c.update(Update::Limits(limits(&u["rate_limits"])));
+                }
+            }));
+        }
         let message = json!({"role": "user", "content": content(prompt)});
         let sent = self
             .0
@@ -851,7 +867,9 @@ fn effort_request(e: &str) -> Value {
 }
 
 fn assistant_model(v: &Value) -> Option<&str> {
-    v["message"]["model"].as_str().filter(|m| !m.is_empty())
+    v["message"]["model"]
+        .as_str()
+        .filter(|m| !m.is_empty() && *m != "<synthetic>")
 }
 
 impl Client {
@@ -865,7 +883,7 @@ impl Client {
         &self,
         body: Value,
         then: impl FnOnce(&Arc<Client>, std::result::Result<Value, String>) + Send + 'static,
-    ) {
+    ) -> String {
         let id = format!("host-{}", self.next.fetch_add(1, Ordering::SeqCst));
         self.pending
             .lock()
@@ -875,13 +893,15 @@ impl Client {
         if !self.send(frame) {
             self.pending.lock().unwrap().remove(&id);
         }
+        id
     }
 
     // Call off the reader thread, which must dispatch the response.
     fn call(&self, body: Value, timeout: Duration) -> Result<std::result::Result<Value, String>> {
         let (tx, rx) = mpsc::channel();
-        self.request(body, move |_, r| _ = tx.send(r));
+        let id = self.request(body, move |_, r| _ = tx.send(r));
         rx.recv_timeout(timeout).map_err(|_| {
+            self.pending.lock().unwrap().remove(&id);
             Error::Other(format!(
                 "claude did not start: {}",
                 last(&self.proc.stderr())
@@ -1063,10 +1083,7 @@ impl Client {
             }
             "assistant" => {
                 if let Some(model) = assistant_model(v) {
-                    let mut st = self.state.lock().unwrap();
-                    if st.busy {
-                        st.turn_config.model = Some(model.into());
-                    }
+                    self.actual_model(model);
                 }
                 for b in blocks.filter(|b| b["type"] == "tool_use") {
                     let (id, name) = (text(&b["id"]), text(&b["name"]));
@@ -1100,6 +1117,11 @@ impl Client {
         let task = text(&v["task_id"]);
         match v["subtype"].as_str().unwrap_or_default() {
             "init" | "status" => {
+                if v["subtype"] == "init"
+                    && let Some(model) = v["model"].as_str().filter(|m| !m.is_empty())
+                {
+                    self.actual_model(model);
+                }
                 if let Some(m) = v["permissionMode"].as_str() {
                     let m = adapters::CLAUDE.canonical_mode(m);
                     let mut st = self.state.lock().unwrap();
@@ -1152,7 +1174,15 @@ impl Client {
         }
     }
 
-    /// A turn's result: its usage and context first, then `Ended`; the plan's limits after.
+    fn actual_model(&self, model: &str) {
+        let mut st = self.state.lock().unwrap();
+        if st.busy && st.turn_config.model.as_deref() != Some(model) {
+            st.turn_config.model = Some(model.into());
+            drop(st);
+            self.update(Update::ActualModel(model.into()));
+        }
+    }
+
     fn ended(self: &Arc<Self>, v: &Value) {
         let mut st = self.state.lock().unwrap();
         st.busy = false;
@@ -1165,7 +1195,11 @@ impl Client {
         if model.is_some_and(|m| m.efforts.is_empty()) {
             config.effort = None;
         }
+        let before_limits = st.before_limits.take();
         drop(st);
+        if let Some(id) = before_limits {
+            self.pending.lock().unwrap().remove(&id);
+        }
         let usage = &v["usage"];
         let tokens = (usage["input_tokens"].as_u64()).zip(usage["output_tokens"].as_u64());
         let turn = if cancelled {
@@ -1193,10 +1227,21 @@ impl Client {
             Ok(Turn { stop, tokens })
         };
         let cost = v["total_cost_usd"].as_f64();
-        let ended = move |c: &Arc<Client>| c.emit(Event::Ended(turn, config));
-        match self.lacks(Piece::Context) {
-            true => ended(self),
-            false => self.request(json!({"subtype": "get_context_usage"}), move |c, r| {
+        self.update(Update::TurnUsage { tokens, cost });
+        let ended = move |c: &Arc<Client>| {
+            if c.lacks(Piece::Limits) {
+                return c.emit(Event::Ended(turn, config));
+            }
+            let c = c.clone();
+            thread::spawn(move || {
+                c.limits(LIMITS_WAIT);
+                c.emit(Event::Ended(turn, config));
+            });
+        };
+        if self.lacks(Piece::Context) {
+            ended(self);
+        } else {
+            self.request(json!({"subtype": "get_context_usage"}), move |c, r| {
                 match r {
                     Ok(u) => {
                         let parts = u["categories"].as_array().into_iter().flatten();
@@ -1217,19 +1262,15 @@ impl Client {
                     Err(e) => c.lost(&e, Piece::Context),
                 }
                 ended(c);
-            }),
+            });
         }
-        self.limits();
     }
 
-    /// Asks for the plan's limits, unless the CLI lacks the request.
-    fn limits(&self) {
-        if !self.lacks(Piece::Limits) {
-            self.request(json!({"subtype": "get_usage"}), |c, r| match r {
-                // An API key's account has no plan limits.
-                Ok(u) => c.update(Update::Limits(limits(&u["rate_limits"]))),
-                Err(e) => c.lost(&e, Piece::Limits),
-            });
+    fn limits(&self, wait: Duration) {
+        match self.call(json!({"subtype": "get_usage"}), wait) {
+            Ok(Ok(u)) => self.update(Update::Limits(limits(&u["rate_limits"]))),
+            Ok(Err(e)) => self.lost(&e, Piece::Limits),
+            Err(_) => {}
         }
     }
 

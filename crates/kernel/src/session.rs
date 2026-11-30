@@ -15,10 +15,12 @@ use detached_core::backend::{
 };
 use detached_core::chat_index;
 use detached_core::chat_settings::Preset;
+use detached_core::council::record as council_record;
 use detached_core::docs::{Docs, Need};
 use detached_core::error::{Error, Result};
 use detached_core::git::snapshot::Restore;
 use detached_core::host::{self as tools, Act, Call};
+use detached_core::run_record::{self, LimitShare, Metrics, TurnOutcome, TurnRecord};
 use detached_core::skills::Skills;
 use detached_core::state::AppState;
 use detached_core::trust;
@@ -159,6 +161,15 @@ pub struct Seat {
     pub accept: Option<String>,
 }
 
+struct ActiveTurn {
+    began: Instant,
+    starts: Vec<(String, String)>,
+    limits: Vec<Limit>,
+    metrics: Metrics,
+    reported: Option<(Instant, i64)>,
+    cost: Option<f64>,
+}
+
 pub struct Session {
     pub spec: Spec,
     /// Whom its host tools answer as.
@@ -216,8 +227,8 @@ pub struct Session {
     blocks: &'static [&'static str],
     /// "Always allow" answers, kept by the host: the asks' keys.
     rules: Vec<String>,
-    /// When the running turn began, and each repo's tree then.
-    turn: Option<(Instant, Vec<(String, String)>)>,
+    turn: Option<ActiveTurn>,
+    pub(crate) last_run: Option<TurnRecord>,
     /// Set while a running turn is cancelled to end the session.
     ending: Option<End>,
     /// The running turn was cancelled; a cancel asked before its prompt went out follows it.
@@ -502,6 +513,7 @@ impl Session {
             let workspace = Workspace::global(cx);
             workspace.update(cx, |w, _| repos.iter().for_each(|r| w.hold(&r.path)));
             let held = cx.on_release(move |s: &mut Session, cx| {
+                s.interrupt_run(cx);
                 if !s.replies.is_empty() {
                     waiting::asks_removed(cx, s.replies.keys().map(String::as_str));
                 }
@@ -558,6 +570,7 @@ impl Session {
             rules: vec![],
             replies: HashMap::new(),
             turn: None,
+            last_run: None,
             ending: None,
             cancelled: false,
             whole: 0,
@@ -928,6 +941,7 @@ impl Session {
         let Some(o) = self.open.as_ref().filter(|_| self.state == State::Running) else {
             return;
         };
+        let began = cx.background_executor().now();
         let sent = o.prompt(&prompt);
         if sent.is_ok() && self.cancelled {
             o.cancel();
@@ -943,7 +957,14 @@ impl Session {
                         }
                     }
                 }
-                self.turn = Some((Instant::now(), starts));
+                self.turn = Some(ActiveTurn {
+                    began,
+                    starts,
+                    limits: vec![],
+                    metrics: Metrics::default(),
+                    reported: None,
+                    cost: None,
+                });
             }
             Err(e) => {
                 self.state = State::Idle;
@@ -1034,7 +1055,7 @@ impl Session {
 
     /// When the running turn began; the turn a Council launch belongs to.
     pub(crate) fn turn_at(&self) -> Option<Instant> {
-        self.turn.as_ref().map(|t| t.0)
+        self.turn.as_ref().map(|t| t.began)
     }
 
     /// Whether the turn that began at `at` still runs, uncancelled.
@@ -1184,7 +1205,8 @@ impl Session {
             }
             _ => self.return_queue(),
         }
-        (self._watch, self.turn, self.ending) = (None, None, None);
+        self.interrupt_run(cx);
+        (self._watch, self.ending) = (None, None);
         self.state = State::Ended(end);
         cx.notify();
     }
@@ -1315,9 +1337,30 @@ impl Session {
                 (self.usage, self.parts) = (Some((used, size)), parts);
                 self.cost = cost.or(self.cost);
             }
+            Update::ActualModel(model) => {
+                if let Some(turn) = &mut self.turn {
+                    turn.metrics.model = Some(model);
+                }
+            }
+            Update::TurnUsage { tokens, cost } => {
+                if let Some(turn) = &mut self.turn {
+                    turn.metrics.tokens = tokens;
+                    turn.cost = cost;
+                    turn.reported = Some((cx.background_executor().now(), council_record::now()));
+                }
+            }
             Update::Commands(c) => self.commands = Some(c),
             Update::Tasks(t) => self.tasks = t,
-            Update::Limits(l) => self.limits = Some(l),
+            Update::Limits(l) => {
+                if let Some(turn) = &mut self.turn {
+                    if turn.reported.is_some() {
+                        turn.metrics.limit_share = LimitShare::between(&turn.limits, &l);
+                    } else {
+                        turn.limits.clone_from(&l);
+                    }
+                }
+                self.limits = Some(l);
+            }
             Update::Lacks(p) => self.lacks.push(p),
             Update::Trust => _ = self.changed.unbounded_send(()),
             Update::Refused(why) => {
@@ -1367,14 +1410,11 @@ impl Session {
         cx: &mut Context<Self>,
     ) {
         self.drop_replies(cx);
-        let (began, starts) = self.turn.take().unwrap_or((Instant::now(), vec![]));
         self.failure = r.as_ref().err().cloned();
+        let tokens = r.as_ref().ok().and_then(|t| t.tokens);
         let normal = matches!(&r, Ok(t) if t.stop == StopReason::EndTurn);
         let stop = match r {
-            Ok(t) => {
-                self.tokens += t.tokens.map_or(0, |(i, o)| i + o);
-                Some(t.stop)
-            }
+            Ok(t) => Some(t.stop),
             Err(f) if f.cause == Some(Cause::OutOfExtraUsage) => {
                 self.note(OUT_OF_EXTRA_USAGE.into());
                 None
@@ -1384,7 +1424,16 @@ impl Session {
                 None
             }
         };
-        let ms = began.elapsed().as_millis() as u64;
+        let (ms, starts) = match self.turn.take() {
+            Some(mut turn) => {
+                let starts = std::mem::take(&mut turn.starts);
+                turn.metrics.tokens = tokens.or(turn.metrics.tokens);
+                turn.metrics.model = turn.metrics.model.or_else(|| config.model.clone());
+                let outcome = stop.map_or(TurnOutcome::Failed, TurnOutcome::Stopped);
+                (self.finish_run(turn, outcome, cx), starts)
+            }
+            None => (0, vec![]),
+        };
         if self.who.can.contains(&"done") && !self.done {
             self.note(NO_DONE.into());
         }
@@ -1471,6 +1520,52 @@ impl Session {
             })
             .ok();
         });
+    }
+
+    fn interrupt_run(&mut self, cx: &App) {
+        if let Some(turn) = self.turn.take() {
+            self.finish_run(turn, TurnOutcome::Interrupted, cx);
+        }
+    }
+
+    fn finish_run(&mut self, mut turn: ActiveTurn, outcome: TurnOutcome, cx: &App) -> u64 {
+        let (at, finished_at_ms) = turn
+            .reported
+            .unwrap_or_else(|| (cx.background_executor().now(), council_record::now()));
+        let ms = at.saturating_duration_since(turn.began).as_millis() as u64;
+        turn.metrics.duration_ms = ms;
+        self.tokens = self.tokens.saturating_add(turn.metrics.total_tokens());
+        let Some(session) = self.id.clone() else {
+            return ms;
+        };
+        let record = TurnRecord {
+            id: backend::random(),
+            session,
+            provider: self.spec.provider.id.into(),
+            finished_at_ms,
+            metrics: turn.metrics,
+            outcome,
+            cost: turn.cost,
+        };
+        if self.who.council.is_some() {
+            self.last_run = Some(record);
+            return ms;
+        }
+        let (core, repo) = (crate::core(cx).clone(), self.spec.repo.clone());
+        let saved = blocking::run(cx, move || {
+            run_record::Store::open(&core, Path::new(&repo))?.save_turn(&record)
+        });
+        cx.spawn(async move |cx| {
+            if let Err(e) = saved.await {
+                cx.update(|cx| {
+                    Activity::global(cx).update(cx, |a, cx| {
+                        a.say(format!("Could not save the turn record: {e}"), true, cx);
+                    });
+                });
+            }
+        })
+        .detach();
+        ms
     }
 
     /// Lists what going back to before the turn of the `Changes` at `item` would change, or what

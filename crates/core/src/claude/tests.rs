@@ -93,6 +93,26 @@ fn an_unknown_frame_and_an_unsupported_request_leave_the_session_running() {
 }
 
 #[test]
+fn a_result_without_an_assistant_message_reports_the_init_model_and_failed_turn_usage() {
+    let run = boot();
+    std::fs::write(
+        run.sb.dir.path().join("claude-config/fake.json"),
+        r#"{"actual_model":"claude-opus-routed"}"#,
+    )
+    .unwrap();
+    let mut spec = chat(&run);
+    spec.model = Some("opus".into());
+    let s = open(&run, &spec).unwrap();
+    let (_, events) = turn(&s, "fail before an answer");
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::Update(Update::TurnUsage { tokens: Some((100, 10)), .. })
+    )));
+    assert!(matches!(events.last(), Some(Event::Ended(Err(_), config))
+        if config.model.as_deref() == Some("claude-opus-routed")));
+}
+
+#[test]
 fn a_refused_effort_switch_keeps_the_effort_the_turn_used() {
     let run = boot();
     std::fs::write(
