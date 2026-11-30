@@ -319,8 +319,16 @@ fn main() {
                         Some(json!({"model": s.model}))
                     }
                     "set_permission_mode" => {
-                        s.mode = r["mode"].as_str().unwrap_or_default().into();
-                        Some(json!({"mode": s.mode}))
+                        if let Some(name) = s.fake["mode_ack_wait"].as_str() {
+                            std::fs::write(config_dir().join("mode-ack-pending"), "").unwrap();
+                            wait_file(name);
+                        }
+                        if s.fake["refuse_mode"] == r["mode"] {
+                            None
+                        } else {
+                            s.mode = r["mode"].as_str().unwrap_or_default().into();
+                            Some(json!({"mode": s.mode}))
+                        }
                     }
                     _ => None,
                 };
@@ -366,9 +374,7 @@ fn log(event: &str) {
 
 fn initialize(s: &Shared) -> Value {
     if let Some(name) = s.fake["init_wait"].as_str() {
-        while !config_dir().join(name).exists() {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_file(name);
     }
     if s.fake["init_exit"] == true {
         eprintln!("fake_claude: died at initialize");
@@ -397,6 +403,13 @@ fn initialize(s: &Shared) -> Value {
         "current_permission_mode": s.mode,
         "pid": std::process::id(),
     })
+}
+
+fn wait_file(name: &str) {
+    let path = config_dir().join(name);
+    while !path.exists() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// The running tasks as the CLI reports them.

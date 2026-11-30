@@ -3105,7 +3105,7 @@ fn a_turn_that_changed_a_covered_file_offers_to_ask_for_the_doc_s_update(cx: &mu
 fn chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_on(
     cx: &mut TestAppContext,
 ) {
-    let cx = &mut open(cx);
+    let cx = &mut open_seeded(cx, |sb| fake(sb, json!({"mode_ack_wait":"allow-mode"})));
     say(cx, "say here");
     wait_for_item(cx, "Done in");
     idle(cx);
@@ -3143,6 +3143,10 @@ fn chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_o
     idle(cx);
 
     cx.workspace(|w, cx| w.show(Doc::Chat { repo: solo, n: 1 }, cx));
+    let pending = cx.sb.path("claude/mode-ack-pending");
+    wait_until(cx, |cx| pending.exists() && cx.find("chat.stop").is_some());
+    assert!(!items(cx).iter().any(|i| i.contains("Woken by new messages")));
+    std::fs::write(cx.sb.path("claude/allow-mode"), "").unwrap();
     wait_for_item(cx, "Woken by new messages");
     wait_for_item(cx, r#"{"data":{"inbox":[{"text":"hello there"}]}}"#);
     assert!(

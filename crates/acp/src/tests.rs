@@ -35,7 +35,7 @@ fn spec(cwd: &Path) -> proc::Spec {
 
 fn start(cwd: &Path) -> (Adapter, Receiver<Event>, String) {
     let (tx, rx) = mpsc::channel();
-    let adapter = Adapter::start(&CODEX, &spec(cwd), None, move |e| _ = tx.send(e)).unwrap();
+    let adapter = Adapter::start(&CODEX, &spec(cwd), None, None, move |e| _ = tx.send(e)).unwrap();
     let options = Options {
         cwd: cwd.into(),
         ..Default::default()
@@ -415,6 +415,29 @@ fn after_a_session_s_close_the_backend_holds_no_event_for_its_id() {
     let demux = other.live.demux.lock().unwrap();
     assert!(demux.early.is_empty());
     assert_eq!(demux.sinks.keys().collect::<Vec<_>>(), [&other.id]);
+}
+
+#[test]
+fn a_tracked_session_waits_for_its_adapter_to_exit_while_the_shared_adapter_stays() {
+    let (acp, sb) = (Acp::default(), sandbox());
+    let (other, rx) = open(&acp, &sb, None);
+    let (guard, exit) = mpsc::channel::<()>();
+    let mut spec = Spec::new(&CODEX, &sb.dir.path().display().to_string(), Kind::Chat);
+    spec.trusted = true;
+    spec.exit_guard = Some(Arc::new(guard));
+    let tracked = acp.start(&sb.state, &spec, None, Box::new(|_| {})).unwrap();
+    drop(spec);
+    let pid = tracked.live.adapter.pid;
+    assert_ne!(pid, other.live.adapter.pid);
+    assert_eq!(exit.try_recv(), Err(mpsc::TryRecvError::Empty));
+    drop(tracked);
+    assert_eq!(
+        exit.recv_timeout(wait()),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    assert!(!alive(pid));
+    other.prompt(&"say still here".into()).unwrap();
+    assert_eq!(said(&rx), "still here");
 }
 
 #[test]

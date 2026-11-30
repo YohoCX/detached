@@ -1,0 +1,49 @@
+---
+covers:
+  - crates/kernel/src/council/live.rs
+---
+# kernel::council::live
+
+## Purpose
+Runs Council stages for the app's Council views. Starts and observes participants through
+`kernel::session`, and uses `core::council::run` to prepare and clean up their trees.
+
+## Public API
+- `Council`, `Phase`, `Live`, `Status` — the live run and its participants.
+- `start(Start, cx)` — returns the run entity while it prepares.
+- `all(cx)` — lists the run entities.
+- `find(cx, repo, task, run)` — looks up a run entity.
+- `observe_runs(cx)` — subscribes to changes in the run registry.
+- `Council::cancel(cx)` — stops preparation or starts teardown.
+- `Council::resume(cx)` — continues an online, paused run.
+- `Council::retry(name, cx)` — queues a degraded participant in the current stage.
+- `Council::tokens(cx)` — total usage, including running turns.
+- `title(Start)`, `Council::title()`, `ended(End)` — labels for the run and its outcome.
+- `limits(cx)` — reads the Council settings snapshot.
+- `change(cx, f)` — updates Council settings.
+- `preview(Start, cx)` — prepares the information shown before a run.
+- `accept(Preview, cx)` — accepts the trust files shown in the preview.
+- `merge(repo, task, run, subject, branch, cx)` — fast-forwards the subject to a kept branch.
+- `discard(repo, task, run, branch, cx)` — deletes a kept branch and its worktree.
+- `dispose(keys, disposition, reason, cx)` — records the owner's disposition of a finding.
+- `close_interrupted(repo, task, run, cx)` — cleans up an interrupted run and records its end.
+
+## Flow
+1. `start` prepares the run off the UI thread. The scheduler opens queued participants while
+   the session cap has room, and advances when the stage and its checks finish.
+2. Each attempt has a dedicated CLI and an exit guard registered before startup
+   (`crates/kernel/src/council/live.rs:530`). The backend retains the guard through shutdown.
+3. `end` closes active sessions and waits for the exit guards of every attempt, including
+   participants still starting and those closed in an earlier stage or retry
+   (`crates/kernel/src/council/live.rs:1374`).
+4. Teardown checks what the finders left, cleans up the trees, and records the run's outcome.
+
+## Gotchas
+- The run stays in `Ending` until the CLIs are reaped. On Windows, exit also waits for the process
+  job to empty (`crates/core/src/proc.rs:155`).
+- The untrusted root lock stays held until the queued record writes finish.
+
+## Tests
+- `crates/kernel/src/council/tests.rs` covers cancellation with running and retired participants,
+  both of whose CLIs must release their live-file locks before the run ends.
+- Run with `cargo test -p detached-kernel council::`.

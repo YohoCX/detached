@@ -24,7 +24,8 @@ use detached_core::state::AppState;
 use detached_core::trust;
 use detached_core::types::{FileChange, RepoInfo, Side};
 use futures::StreamExt;
-use futures::channel::mpsc;
+use futures::channel::{mpsc, oneshot};
+use futures::future::{Either, select};
 use gpui::{App, AppContext, Context, Entity, Global, Task, WeakEntity};
 
 use crate::activity::Activity;
@@ -44,6 +45,8 @@ pub const HISTORY_UNAVAILABLE: &str = "History unavailable: the session goes on 
 
 const TRUST_CHANGED: &str = "The repo's agent settings changed, so the session ended. A new one \
     loads them only once you trust them.";
+
+const WAKE_MODE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub const NO_DONE: &str = "The turn ended without `done`.";
 
@@ -225,6 +228,7 @@ pub struct Session {
     done: bool,
     /// Woken turns run, one after another: the owner's mode comes back after the last.
     woken: bool,
+    wake_pending: bool,
     /// New messages came while it was busy: it is woken once idle.
     pub(crate) wake_due: bool,
     /// Asks for a trust recheck, from the watcher or the agent's own report.
@@ -556,6 +560,7 @@ impl Session {
             tools: HashMap::new(),
             done: false,
             woken: false,
+            wake_pending: false,
             wake_due: false,
             changed,
             changes: Some(changes),
@@ -578,7 +583,11 @@ impl Session {
         {
             return g.waiting.push(me);
         }
-        let (tx, spec, changed) = (g.tx.clone(), self.spec.clone(), self.changed.clone());
+        let spec = Spec {
+            exit_guard: self.spec.exit_guard.take(),
+            ..self.spec.clone()
+        };
+        let (tx, changed) = (g.tx.clone(), self.changed.clone());
         let accept = match &self.seat {
             None => Some(spec.repo.clone()),
             Some(s) => s.accept.clone(),
@@ -767,17 +776,60 @@ impl Session {
             self.unwake();
             return cx.notify();
         }
-        // Sent before every woken prompt: the kernel's copy of the mode may lag the agent's.
-        if let Err(e) = o.set(Setting::Mode(Mode::Ask.as_str().into())) {
-            self.fail(format!(
-                "Not woken: the agent cannot switch to asking first: {e}"
-            ));
+        let (ack, answer) = oneshot::channel();
+        let tx = cx.global::<Sessions>().tx.clone();
+        let confirmed: backend::SettingAck = Box::new(move |result| {
+            // Apply the backend's config update before starting the turn.
+            let _ = tx.unbounded_send(Box::new(move |_| _ = ack.send(result)));
+        });
+        if let Err(e) = o.set_with_ack(Setting::Mode(Mode::Ask.as_str().into()), Some(confirmed)) {
+            self.fail(format!("The wake could not switch to asking first: {e}"));
             self.unwake();
             return cx.notify();
         }
-        self.woken = true;
-        self.items.push(Item::Woken);
-        self.begin(crate::inbox::WAKE.into(), cx);
+        (self.state, self.woken, self.wake_pending, self.cancelled) =
+            (State::Running, true, true, false);
+        let timeout = cx.background_executor().timer(WAKE_MODE_TIMEOUT);
+        self.task(cx, async move |this, cx| {
+            let result = match select(answer, timeout).await {
+                Either::Left((Ok(result), _)) => Some(result),
+                _ => None,
+            };
+            this.update(cx, |s, cx| s.wake_confirmed(result, cx)).ok();
+        });
+        cx.notify();
+    }
+
+    fn wake_confirmed(
+        &mut self,
+        result: Option<std::result::Result<(), String>>,
+        cx: &mut Context<Self>,
+    ) {
+        if !std::mem::take(&mut self.wake_pending) {
+            return;
+        }
+        if let Some(end) = self.ending.take() {
+            return self.close(end, cx);
+        }
+        match result {
+            None => {
+                let why = "The agent did not confirm asking mode, so the session ended.";
+                self.fail(why.into());
+                self.close(End::Failed(why.into()), cx);
+            }
+            Some(Ok(())) if !self.cancelled && self.option("mode") == Some(Mode::Ask.as_str()) => {
+                self.items.push(Item::Woken);
+                self.begin(crate::inbox::WAKE.into(), cx);
+            }
+            Some(result) => {
+                if let Err(why) = result {
+                    self.fail(format!("The wake could not switch to asking first: {why}"));
+                } else if !self.cancelled {
+                    self.fail("The agent changed mode before the wake could start.".into());
+                }
+                self.wake_cancelled(cx);
+            }
+        }
     }
 
     /// After the last woken turn: the owner's mode back, then what the owner picked meanwhile.
@@ -827,6 +879,9 @@ impl Session {
         let end = match (ready, self.ending.take()) {
             (None, _) => Some(End::Trust),
             (Some(_), Some(end)) => Some(end),
+            (Some(_), None) if self.woken && self.cancelled => {
+                return self.wake_cancelled(cx);
+            }
             (Some(trees), None) => return self.prompted(trees, prompt, cx),
         };
         if !self.woken {
@@ -834,6 +889,14 @@ impl Session {
             (self.unsent, self.kept) = (Some(prompt.text), prompt.parts);
         }
         self.close(end.unwrap_or(End::Closed), cx);
+    }
+
+    fn wake_cancelled(&mut self, cx: &mut Context<Self>) {
+        self.state = State::Idle;
+        self.wake_due = false;
+        self.return_queue();
+        self.unwake();
+        cx.notify();
     }
 
     /// Takes the prompt's items back out; a note may have come after them, as a trust's.
@@ -1096,6 +1159,8 @@ impl Session {
             self.note(TRUST_CHANGED.into());
         }
         self.drop_replies();
+        drop(self.spec.exit_guard.take());
+        self.wake_pending = false;
         if let Some(o) = self.open.take()
             && self.turn.is_some()
         {
@@ -1223,6 +1288,7 @@ impl Session {
     }
 
     pub(crate) fn update(&mut self, u: Update) {
+        let mode_update = matches!(u, Update::Config(_) | Update::Mode(_));
         match u {
             Update::User(_)
             | Update::Attached(_)
@@ -1247,9 +1313,7 @@ impl Session {
             Update::Trust => _ = self.changed.unbounded_send(()),
             Update::Refused(why) => {
                 self.note(format!("The agent kept its setting: {why}"));
-                // A woken turn that cannot ask first does not run.
                 if self.woken && self.state == State::Running {
-                    self.cancel();
                     return;
                 }
                 if let Some(m) = self.option("mode") {
@@ -1259,16 +1323,22 @@ impl Session {
             }
             Update::Config(c) => self.config = c,
             Update::Mode(m) => {
-                if self.woken && m != Mode::Ask.as_str() {
-                    self.note(format!(
-                        "The woken turn ran in {m}, not asking first, so it stopped."
-                    ));
-                    self.cancel();
-                }
                 if let Some(c) = self.config.iter_mut().find(|c| c.id == "mode") {
                     c.value = m;
                 }
             }
+        }
+        if mode_update
+            && self.woken
+            && !self.wake_pending
+            && !self.cancelled
+            && self.state == State::Running
+            && let Some(mode) = self.option("mode").filter(|&m| m != Mode::Ask.as_str())
+        {
+            self.note(format!(
+                "The woken turn stopped when the agent reported mode {mode}."
+            ));
+            self.cancel();
         }
     }
 

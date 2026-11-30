@@ -365,13 +365,16 @@ fn start_in(
         Some(_) => std::env::temp_dir(),
         None => spec.repo.clone().into(),
     };
-    let proc = Proc::spawn(&proc::Spec {
-        program,
-        args,
-        cwd,
-        env,
-        temporary_dir: spec.temporary_dir.clone(),
-    })?;
+    let proc = Proc::spawn_guarded(
+        &proc::Spec {
+            program,
+            args,
+            cwd,
+            env,
+            temporary_dir: spec.temporary_dir.clone(),
+        },
+        spec.exit_guard.clone(),
+    )?;
     let live = Live::run(proc, spec, plugin)?;
     let mut init = json!({"subtype": "initialize"});
     if spec.kind == Kind::Chat && spec.trusted {
@@ -647,7 +650,7 @@ fn rule_path(p: &Path) -> String {
 }
 
 /// A session's CLI; dropped, it closes as `close` says, on a thread of its own.
-struct Live(Arc<Client>);
+struct Live(Arc<Client>, Option<proc::ExitGuard>);
 
 type Then = Box<dyn FnOnce(&Arc<Client>, std::result::Result<Value, String>) + Send>;
 
@@ -717,7 +720,7 @@ impl Live {
         });
         let reader = c.clone();
         thread::spawn(move || reader.read(stdout));
-        Ok(Live(c))
+        Ok(Live(c, spec.exit_guard.clone()))
     }
 }
 
@@ -725,7 +728,11 @@ impl Drop for Live {
     fn drop(&mut self) {
         let c = self.0.clone();
         c.closing.store(true, Ordering::SeqCst);
-        thread::spawn(move || c.close());
+        let guard = self.1.take();
+        thread::spawn(move || {
+            c.close();
+            drop(guard);
+        });
     }
 }
 
@@ -777,7 +784,7 @@ impl backend::Session for Live {
         tasks.iter().for_each(|t| self.0.stop(t));
     }
 
-    fn set(&self, setting: Setting) -> Result<()> {
+    fn set_with_ack(&self, setting: Setting, ack: Option<backend::SettingAck>) -> Result<()> {
         let mut st = self.0.state.lock().unwrap();
         let (id, value, body) = match setting {
             Setting::Model(m) => {
@@ -801,10 +808,26 @@ impl backend::Session for Live {
         };
         st.setting_seq += 1;
         let seq = st.setting_seq;
-        self.0.request(body, move |c, r| match r {
-            Ok(_) => c.configure(id, value, seq),
-            Err(e) if id == "effort" => c.lost(&e, Piece::Effort),
-            Err(_) => {}
+        self.0.request(body, move |c, r| {
+            let result = r.and_then(|response| {
+                if ack.is_some()
+                    && id == "mode"
+                    && let Some(mode) = response["mode"].as_str()
+                    && adapters::CLAUDE.canonical_mode(mode) != value
+                {
+                    return Err(format!("The agent reported mode {mode}."));
+                }
+                c.configure(id, value, seq);
+                Ok(())
+            });
+            if let Err(e) = &result
+                && id == "effort"
+            {
+                c.lost(e, Piece::Effort);
+            }
+            if let Some(ack) = ack {
+                ack(result);
+            }
         });
         Ok(())
     }

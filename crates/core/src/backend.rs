@@ -192,10 +192,16 @@ pub trait Session: Send {
     /// Ends the running turn and its foreground command.
     fn cancel(&self);
     /// Switches the model, effort or mode; a model the agent does not offer is refused.
-    fn set(&self, setting: Setting) -> Result<()>;
+    fn set(&self, setting: Setting) -> Result<()> {
+        self.set_with_ack(setting, None)
+    }
+    /// Reports the result of this request, including whether it set the requested value.
+    fn set_with_ack(&self, setting: Setting, ack: Option<SettingAck>) -> Result<()>;
     /// Stops a running task.
     fn stop_task(&self, id: &str);
 }
+
+pub type SettingAck = Box<dyn FnOnce(std::result::Result<(), String>) + Send>;
 
 /// A prompt: its text and what goes with it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -380,6 +386,8 @@ pub struct Spec {
     pub validate_choices: bool,
     pub open_deadline: Option<Instant>,
     pub temporary_dir: Option<Arc<tempfile::TempDir>>,
+    /// Gives this session its own process and stays held until it has exited.
+    pub exit_guard: Option<crate::proc::ExitGuard>,
     pub tools: Option<Tools>,
     /// The folder list's skills, of which a backend passes those that load and its agent does not
     /// read itself.
@@ -404,6 +412,7 @@ impl Spec {
             validate_choices: false,
             open_deadline: None,
             temporary_dir: None,
+            exit_guard: None,
             tools: None,
             skills: vec![],
             wsl: None,

@@ -147,6 +147,30 @@ fn a_model_the_cli_does_not_offer_is_refused() {
 }
 
 #[test]
+fn a_mode_ack_reports_the_cli_s_refusal() {
+    let run = boot();
+    std::fs::write(
+        run.sb.dir.path().join("claude-config/fake.json"),
+        r#"{"refuse_mode":"default"}"#,
+    )
+    .unwrap();
+    let mut spec = chat(&run);
+    spec.mode = "auto".into();
+    let s = open(&run, &spec).unwrap();
+    let (ack, result) = mpsc::channel();
+    s.0.set_with_ack(
+        Setting::Mode("ask".into()),
+        Some(Box::new(move |r| _ = ack.send(r))),
+    )
+    .unwrap();
+    assert_eq!(
+        result.recv_timeout(WAIT).unwrap().unwrap_err(),
+        "unsupported_request: set_permission_mode"
+    );
+    assert_eq!(turn(&s, "model").0, "default auto");
+}
+
+#[test]
 fn a_mode_claude_does_not_offer_is_refused() {
     let run = boot();
     for bad in ["nonsense", "dontAsk", "", "full", "bypassPermissions"] {

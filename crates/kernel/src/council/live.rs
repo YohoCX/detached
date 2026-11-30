@@ -178,6 +178,8 @@ pub struct Council {
     flushing: bool,
     /// Set by a cancel while it prepares, which also ends a wait for the untrusted root.
     cancelled: Arc<AtomicBool>,
+    /// Includes attempts that already closed or were retried.
+    exits: Vec<futures::channel::oneshot::Receiver<()>>,
     tasks: Vec<Task<()>>,
 }
 
@@ -230,6 +232,7 @@ pub fn start(s: Start, cx: &mut App) -> Entity<Council> {
             queue: vec![],
             flushing: false,
             cancelled: Arc::default(),
+            exits: vec![],
             tasks: vec![],
         };
         let core = crate::core(cx).clone();
@@ -524,6 +527,9 @@ impl Council {
             attempt: l.attempt,
             session: past.clone(),
         };
+        let (guard, exit) = futures::channel::oneshot::channel();
+        spec.exit_guard = Some(Arc::new(guard));
+        self.exits.push(exit);
         let s = Session::open_as(spec, past, Some(seat), cx);
         let watched = name.to_string();
         let watch = cx.observe(&s, move |p, s, cx| p.watch(&watched, s, cx));
@@ -1370,33 +1376,17 @@ impl Council {
             return;
         }
         self.phase = Phase::Ending;
-        let sessions: Vec<Entity<Session>> = self
-            .live
-            .iter_mut()
-            .filter_map(|l| {
-                l._watch = None;
-                l.session.take()
-            })
-            .collect();
-        for s in &sessions {
-            s.update(cx, |s, cx| s.end(cx));
+        for i in 0..self.live.len() {
+            self.close(i, cx);
         }
         let Some(p) = self.prepared.clone() else {
             return;
         };
         let (core, run) = (crate::core(cx).clone(), self.run.clone());
+        let exits = std::mem::take(&mut self.exits);
         self.task(cx, async move |this, cx| {
-            // The trees go once every agent is gone.
-            let until = cx.background_executor().now() + Duration::from_secs(15);
-            while cx.update(|cx| {
-                sessions
-                    .iter()
-                    .any(|s| !matches!(s.read(cx).state, session::State::Ended(_)))
-            }) && cx.background_executor().now() < until
-            {
-                cx.background_executor()
-                    .timer(Duration::from_millis(100))
-                    .await;
+            for exit in exits {
+                let _ = exit.await;
             }
             let kept = cx
                 .update(|cx| blocking::run(cx, move || run::teardown(&core, &p, &run)))

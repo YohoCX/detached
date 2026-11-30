@@ -28,12 +28,13 @@ wake with its cap, a group's Stop, and `watch`. A message is data the receiver r
 1. `deliver` appends to the receiver's inbox and, with its wake on, calls `Session::wake` on its
    open session.
 2. `Session::wake`: busy or starting, it sets `wake_due` and is woken when its turn ends; idle,
-   `spend` counts the turn against the group's cap (a lone session counts alone), the backend's
-   mode switch sets `ASKING` before every wake prompt, and the turn runs with `WAKE` and an
-   `Item::Woken`.
-3. In woken turns the session's always-rules are not consulted, a frame naming another mode
-   cancels the turn, and `Session::set` holds every setting. Once idle with no wake due, `unwake`
-   sets the owner's mode back and applies what was held.
+   `spend` counts the turn against the group's cap (a lone session counts alone). The backend
+   must acknowledge the switch to asking mode before the session records `Item::Woken` and
+   sends `WAKE` (`crates/kernel/src/session.rs:765`).
+3. While a wake is pending or running, the session suspends always-rules and holds settings.
+   A refusal aborts the wake. If the acknowledgement is missing after 10 seconds, the session
+   closes and returns queued prompts. A later mode change away from asking cancels the woken
+   turn. Once idle with no wake due, `unwake` restores the owner's mode and applies held settings.
 4. A user's prompt in any member (`user_turn`) clears the group's count; `stop` sets it to `CAP`.
 5. `watch` observes the `Proc` entity, or holds an `Interest` in `forge::pipelines(repo)`, reloads
    it every 10 s and reads only loads made after the watch: the first fresh list fixes the lowest
@@ -43,7 +44,7 @@ wake with its cap, a group's Stop, and `watch`. A message is data the receiver r
 ## Gotchas
 - Inboxes, groups and wake are kept by conversation id and live for the run, not across restarts;
   `Chat::end` takes its sessions out of their group and turns wake off.
-- On ACP the mode switch fails today, so no ACP session is woken.
+- Waking requires the provider to support an in-session switch to asking mode.
 
 ## Tests
 - `crates/kernel/src/inbox/tests.rs` on `fake_claude` (`fake-wake:`, `reply`, `bash`): a message is
@@ -51,5 +52,8 @@ wake with its cap, a group's Stop, and `watch`. A message is data the receiver r
   woken turn held until a user turn; always-rules suspended; `auto` asked in and back after; a
   frame in another mode stops the turn; two sessions finish one change and one Stop ends both; a
   process's readiness and a pipeline's end each give one message.
-- `crates/app/tests/chat.rs` `chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_on`.
+- The Codex receiver test covers a confirmed read-only wake, mode restoration, and a missing
+  acknowledgement that closes the session and returns the queued prompt.
+- `crates/app/tests/chat.rs` checks that the wake appears and reads the inbox after the delayed
+  acknowledgement.
 - Run: `cargo test -p detached-kernel inbox::`.

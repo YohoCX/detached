@@ -530,25 +530,32 @@ fn a_stalled_participant_retries_and_a_sleep_gap_does_not_stall_it(cx: &mut Test
 }
 
 #[gpui::test]
-fn cancel_ends_every_participant_and_the_run_with_what_it_had(cx: &mut TestAppContext) {
+fn cancel_waits_for_running_and_retired_participants_before_teardown(cx: &mut TestAppContext) {
     let f = boot(cx);
     trust(&f);
     mode(&f, "review", &["find"], &["f1", "f2"]);
     role(&f, "f1", &format!("fake: {};hang", finding(1, LINE)));
-    role(&f, "f2", "fake: hang");
+    role(&f, "f2", &format!("fake: hold;{}", done()));
     let p = start(&f, "review", cx);
-    wait_for(cx, LONG, |cx| p.read(cx).state.findings.len() == 1);
-    let sessions: Vec<_> = p.read_with(cx, |p, _| {
-        p.live.iter().filter_map(|l| l.session.clone()).collect()
+    wait_for(cx, LONG, |cx| {
+        let p = p.read(cx);
+        p.state.findings.len() == 1 && p.live[1].status == live::Status::Done
     });
+    let session = p.read_with(cx, |p, _| p.live[0].session.clone().unwrap());
     p.update(cx, |p, cx| p.cancel(cx));
     let s = ended(&p, cx);
     assert_eq!(s.ended, Some(End::Cancelled));
     assert_eq!(s.findings.len(), 1);
-    for s in sessions {
-        s.read_with(cx, |s, _| {
-            assert!(matches!(s.state, crate::session::State::Ended(_)))
-        });
+    assert!(session.read_with(cx, |s, _| {
+        matches!(s.state, crate::session::State::Ended(_))
+    }));
+    for entry in std::fs::read_dir(f.dir.path().join("claude-config")).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "live")
+            && let Ok(file) = std::fs::OpenOptions::new().write(true).open(&path)
+        {
+            assert!(file.try_lock().is_ok(), "CLI still running: {path:?}");
+        }
     }
 }
 

@@ -357,7 +357,10 @@ fn two_grouped_sessions_finish_one_change_by_messages_and_one_stop_ends_both(
         s.prompt(format!("fake: {};wait never", send(&z, "start")), cx)
     });
     wait_until(cx, |cx| {
-        woken(&c, cx) == 1 && c.read(cx).state == State::Running
+        c.read(cx)
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Text(t) if t == "on it"))
     });
     cx.update(|cx| super::stop(cx, &a));
     settled(&[&a, &b, &c], cx);
@@ -484,19 +487,21 @@ fn a_pipeline_ending_after_the_watch_puts_one_message_into_the_watcher_s_inbox(
 fn a_woken_turn_that_reports_another_mode_than_asking_is_stopped(cx: &mut TestAppContext) {
     let f = boot(cx);
     let (a, x) = open(&f, "default", "say here", cx);
-    let (b, y) = open(&f, "auto", "fake: say ready\nfake-wake: wait never", cx);
+    let (b, y) = open(&f, "auto", "fake: say ready\nfake-wake: say started;wait never", cx);
     group(&[&x, &y], &[&y], cx);
     turn(&a, &send(&y, "go"), cx);
     wait_until(cx, |cx| {
-        woken(&b, cx) == 1 && b.read(cx).state == State::Running
+        b.read(cx)
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Text(t) if t == "started"))
     });
     b.update(cx, |s, _| {
         s.update(detached_core::backend::Update::Mode("auto".into()))
     });
     settled(&[&a, &b], cx);
     b.read_with(cx, |s, _| {
-        let note =
-            Item::Note("The woken turn ran in auto, not asking first, so it stopped.".into());
+        let note = Item::Note("The woken turn stopped when the agent reported mode auto.".into());
         assert!(s.items.contains(&note), "{:?}", s.items);
         let last = s.items.iter().rev().find_map(|i| match i {
             Item::End { stop, .. } => Some(*stop),
@@ -549,4 +554,18 @@ fn a_codex_receiver_is_woken_read_only_and_its_mode_is_back_after_the_turn(
             .filter(|i| matches!(i, Item::Note(_) | Item::Error(_)));
         assert_eq!(notes.count(), 0, "{:?}", s.items);
     });
+
+    let hold = Path::new(&f.repo).join("hold-config");
+    std::fs::write(&hold, "").unwrap();
+    turn(&a, &send(&y, "again"), cx);
+    wait_until(cx, |_| !hold.exists());
+    b.update(cx, |s, cx| s.prompt("my next prompt".into(), cx));
+    assert_eq!(cx.read(|cx| woken(&b, cx)), 1);
+    cx.executor().advance_clock(Duration::from_secs(11));
+    wait_until(cx, |cx| {
+        matches!(b.read(cx).state, State::Ended(crate::session::End::Failed(_)))
+    });
+    assert_eq!(cx.read(|cx| woken(&b, cx)), 1);
+    assert!(b.read_with(cx, |s, _| s.returned.as_deref() == Some("my next prompt")));
+    assert!(inbox_of(&y, cx).iter().any(|m| m.text == "again"));
 }
