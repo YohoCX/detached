@@ -537,6 +537,8 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
     use detached_core::git::runner::{Kind as Git, out};
     use detached_core::inbox::Store;
 
+    use crate::settings::Settings;
+
     let f = boot_fake(cx, Fake::Claude);
     f.list(cx);
     let ws = cx.update(|cx| Workspace::get(cx).id().unwrap().to_string());
@@ -573,8 +575,17 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
                 .council == policy
         });
     };
+    let scope = run_record::Scope {
+        items: 1,
+        files: 1,
+        repos: 1,
+        owner_decisions: 0,
+        fits_context: true,
+    };
     let dispatch = |brief| {
-        let act = json!({"action": "work", "args": {"repo": member.path, "brief": brief}});
+        let act = json!({"action": "work", "args": {
+            "repo": member.path, "brief": brief, "scope": scope
+        }});
         format!("act {}", act.to_string().replace(';', r"\u003b"))
     };
     let prompt = dispatch("fake: bash echo worker; write result.txt updated; say Worker finished.");
@@ -587,6 +598,8 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
     let id = result["worker"].as_str().unwrap();
     assert_ne!(id, conductor);
     assert_eq!(result["repo"], member.path);
+    assert_eq!(result["estimate"]["samples"], 0);
+    assert!(result["estimate"]["duration_ms"].is_null());
     wait_until(cx, |cx| {
         all(cx).any(|s| {
             s.read(cx).id.as_deref() == Some(id)
@@ -619,13 +632,21 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
     assert_eq!(std::fs::read_to_string(checkout.join("result.txt")).unwrap(), "updated");
     assert!(!Path::new(&f.repo).join("result.txt").exists());
     worker.read_with(cx, |s, _| {
-        assert!(s.last_run().is_some());
+        assert_eq!(s.last_run().unwrap().scope, Some(scope));
         assert!(s.items.iter().any(|i| matches!(i, Item::Changes { repo, .. } if *repo == member.path)));
+    });
+    let runs = run_record::Store::open(&f.core, Path::new(&member.repo)).unwrap();
+    wait_until(cx, |_| {
+        runs.turns()
+            .unwrap()
+            .iter()
+            .any(|run| run.session == id && run.scope == Some(scope))
     });
 
     let result: Value =
         serde_json::from_str(&turn(&chat, &dispatch("fake: wait never"), cx)).unwrap();
     let stopped = result["worker"].as_str().unwrap();
+    assert_eq!(result["estimate"]["samples"], 1);
     wait_until(cx, |cx| {
         all(cx).any(|s| s.read(cx).id.as_deref() == Some(stopped) && s.read(cx).turn_at().is_some())
     });

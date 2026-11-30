@@ -1,6 +1,10 @@
+use std::path::Path;
+
 use detached_core::adapters::{self, CouncilStart};
-use detached_core::backend::{Answer, Kind, Reply, Spec, StopReason, Tool};
+use detached_core::backend::{Answer, Kind, Model, Reply, Spec, StopReason, Tool};
+use detached_core::error::Error;
 use detached_core::host::{Act, WorkAct};
+use detached_core::run_record;
 use detached_core::sessions;
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
@@ -45,23 +49,58 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, act: WorkAct) -> Task<Res
     spec.model = s.option("model").map(String::from);
     spec.effort = s.option("effort").map(String::from);
     spec.validate_choices = true;
+    let model = s
+        .turn
+        .as_ref()
+        .filter(|turn| turn.model_choice == spec.model)
+        .and_then(|turn| turn.metrics.model.clone())
+        .or_else(|| {
+            let id = spec.model.as_deref().filter(|id| !id.is_empty())?;
+            let resolved = Model::find(&s.models, id).and_then(|m| m.resolved.as_deref());
+            Some(resolved.unwrap_or(id).into())
+        });
     let checkout = {
         let core = crate::core(cx).clone();
         let (ws, id) = owner.clone();
         let repo = act.repo.clone();
-        blocking::run(cx, move || sessions::worker_checkout(&core, &ws, &id, &repo))
+        let (scope, provider, effort) = (act.scope, spec.provider.id, spec.effort.clone());
+        blocking::run(cx, move || {
+            let checkout = sessions::worker_checkout(&core, &ws, &id, &repo)?;
+            let estimate = scope
+                .zip(model)
+                .map(|(scope, model)| {
+                    let effort = effort.as_deref().filter(|s| !s.is_empty());
+                    run_record::Store::open(&core, Path::new(&repo))?
+                        .estimate(scope, provider, &model, effort)
+                })
+                .transpose();
+            Ok::<_, Error>((checkout, estimate))
+        })
     };
     cx.spawn(async move |cx| {
-        let checkout = checkout.await.map_err(|e| e.to_string())?;
+        let (checkout, estimate) = checkout.await.map_err(|e| e.to_string())?;
+        let estimate = estimate.unwrap_or_else(|e| {
+            cx.update(|cx| {
+                Activity::global(cx).update(cx, |a, cx| {
+                    a.say(format!("Could not read the worker estimate: {e}"), true, cx);
+                });
+            });
+            None
+        });
         let answer = cx.update(|cx| {
             if policy(&me, cx)? != CouncilStart::Ask {
                 return Ok::<_, String>(None);
+            }
+            let mut input = json!({"checkout": act.repo, "brief": act.brief});
+            if let Some(scope) = act.scope {
+                input["scope"] = json!(scope);
+                input["estimate"] = json!(estimate);
             }
             let tool = Tool {
                 id: KIND.into(),
                 kind: Some(KIND.into()),
                 title: Some(format!("Start a worker in {}", act.repo)),
-                input: Some(json!({"checkout": act.repo, "brief": act.brief})),
+                input: Some(input),
                 ..Default::default()
             };
             let (said, answer) = oneshot::channel();
@@ -119,7 +158,7 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, act: WorkAct) -> Task<Res
                 _ => Err("The worker closed before it received its brief.".into()),
             });
             if let Err(e) = ready {
-                inbox::forget(cx, &id).detach();
+                inbox::forget(cx, id).detach();
                 return Err(e);
             }
             let prompt = format!(
@@ -129,10 +168,14 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, act: WorkAct) -> Task<Res
                 act.brief
             );
             worker.update(cx, |s, cx| {
+                s.worker_scope = act.scope;
                 s.items.push(Item::User(prompt.clone()));
                 s.begin(prompt.into(), cx);
             });
-            let result = json!({"worker": id, "repo": act.repo});
+            let mut result = json!({"worker": id, "repo": act.repo});
+            if act.scope.is_some() {
+                result["estimate"] = json!(estimate);
+            }
             me.update(cx, |s, cx| s.acted(Act::Work(act), cx));
             cx.spawn(async move |cx| {
                 let _watch = watch;

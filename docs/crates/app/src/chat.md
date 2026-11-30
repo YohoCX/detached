@@ -33,8 +33,10 @@ Main checkouts.
 5. A named session's room uses its existing chat for quick prompts and Chat only. If the session
    has no chat, it gives the new conversation its own scratch directory.
 6. When Settings › Agents is set to Ask, `work` shows the checkout and full brief in the
-   conductor's chat. A worker's permission requests appear in Needs you. Opening a worker's
-   question can show its live conversation in a tab in the owning session.
+   conductor's chat. The card shows the supplied scope and the estimate from comparable runs
+   when available. Assembly confirmations can show the proposed scope before any repo is added.
+   A worker's permission requests appear in Needs you. Opening a worker's question can show its
+   live conversation in a tab in the owning session.
 
 ## Gotchas
 
@@ -54,5 +56,5 @@ first prompt creating a session chat.
 `crates/app/tests/shell_overview.rs` checks opening and switching back to an empty mission's
 chat tab. The assembly test in `crates/app/tests/chat.rs` checks that adding the first repository
 opens up the session Overview while keeping the same chat selected.
-`crates/app/tests/chat.rs` also covers the worker card, a declined launch and a report in the
-conductor's inbox.
+`crates/app/tests/chat.rs` also covers the worker card's scope and five-run estimate threshold,
+a declined launch and a report in the conductor's inbox.

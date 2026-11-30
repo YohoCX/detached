@@ -24,6 +24,7 @@ use gpui_kit::{
 use detached_core::docs::Need;
 use detached_core::git::snapshot::Skip;
 use detached_core::host::Act;
+use detached_core::run_record::{Estimate, MIN_ESTIMATE_RUNS, Scope};
 use detached_core::types::Side;
 
 use super::session::{Chat, cached_efforts};
@@ -820,6 +821,7 @@ impl ChatView {
     fn bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
         let chat = self.session.read(cx);
+        let terminal = chat.terminal;
         let s = chat.current().map(|s| s.read(cx));
         let p = chat.provider;
         let pick = |setting: Setting| {
@@ -1047,7 +1049,7 @@ impl ChatView {
                     this.send(window, cx);
                     this.focus(window, cx);
                 }));
-            ui::disabled(send, empty || chat.terminal).test_support().into_any_element()
+            ui::disabled(send, empty || terminal).test_support().into_any_element()
         };
         let more_button = ui::titled(
             ui::icon_button("chat.more", Icon::More.size(px(14.)), cx),
@@ -1080,7 +1082,7 @@ impl ChatView {
             .children(week)
             .children(stop)
             .children(restart)
-            .when(chat.terminal, |bar| bar.child("In terminal"))
+            .when(terminal, |bar| bar.child("In terminal"))
             .child(send)
     }
 
@@ -1946,13 +1948,7 @@ impl ChatView {
         let said = if council {
             council_lines(tool)
         } else if assembly {
-            tool.input
-                .as_ref()
-                .and_then(|i| i["worktrees"].as_array())
-                .into_iter()
-                .flatten()
-                .filter_map(|line| line.as_str().map(str::to_string))
-                .collect()
+            assembly_lines(tool)
         } else {
             vec![]
         };
@@ -2894,6 +2890,19 @@ const ASK_FOLD_CHARS: usize = 480;
 /// The ask's whole input for the card, and whether it is never folded (shell commands).
 pub(crate) fn ask_input(tool: &Tool) -> Option<(String, bool)> {
     let input = tool.input.as_ref().filter(|v| !v.is_null())?;
+    let work = tool.kind.as_deref() == Some(kernel::session::work::KIND);
+    if tool.kind.as_deref() == Some(kernel::workset::assembly::KIND) {
+        return Some((assembly_lines(tool).join("\n"), true));
+    }
+    if work && input.get("scope").is_some() {
+        let mut lines = estimate_lines(input);
+        lines.extend(
+            ["checkout", "brief"]
+                .into_iter()
+                .map(|key| format_field(key, &input[key])),
+        );
+        return Some((lines.join("\n"), true));
+    }
     let bash = matches!(tool.kind.as_deref(), Some("Bash" | "execute"));
     if bash
         && let Some(obj) = input.as_object()
@@ -2917,8 +2926,71 @@ pub(crate) fn ask_input(tool: &Tool) -> Option<(String, bool)> {
             .join("\n"),
         _ => serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string()),
     };
-    let full = bash || tool.kind.as_deref() == Some(kernel::session::work::KIND);
-    (!text.is_empty()).then_some((text, full))
+    (!text.is_empty()).then_some((text, bash || work))
+}
+
+fn assembly_lines(tool: &Tool) -> Vec<String> {
+    let Some(input) = &tool.input else {
+        return vec![];
+    };
+    let mut lines = estimate_lines(input);
+    lines.extend(
+        input["worktrees"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|line| line.as_str().map(str::to_string)),
+    );
+    lines
+}
+
+fn estimate_lines(input: &Value) -> Vec<String> {
+    let Ok(scope) = serde_json::from_value::<Scope>(input["scope"].clone()) else {
+        return vec![];
+    };
+    let count = |n, unit| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
+    let context = if scope.fits_context {
+        "fits one context"
+    } else {
+        "needs multiple contexts"
+    };
+    let mut lines = vec![format!(
+        "Scope · {} · ~{} · {} · {} · {context}",
+        count(scope.items, "item"),
+        count(scope.files, "file"),
+        count(scope.repos, "repo"),
+        count(scope.owner_decisions, "owner decision"),
+    )];
+    if let Some(estimate) = input.get("estimate") {
+        let history = match serde_json::from_value::<Estimate>(estimate.clone()) {
+            Ok(Estimate {
+                duration_ms: Some(ms),
+                samples,
+                limit_share,
+            }) => {
+                let duration = span((ms / 1000) as i64);
+                let mut parts = vec![format!(
+                    "Estimated agent time · {duration} · {samples} comparable runs"
+                )];
+                if limit_share.is_empty() {
+                    parts.push("Limit share unavailable".into());
+                }
+                parts.extend(
+                    limit_share
+                        .into_iter()
+                        .map(|(window, percent)| format!("About {percent:.2}% of the {window} limit")),
+                );
+                parts.join(" · ")
+            }
+            Ok(estimate) => format!(
+                "{} of {MIN_ESTIMATE_RUNS} comparable runs for an estimate",
+                estimate.samples
+            ),
+            Err(_) => "Run estimate unavailable".into(),
+        };
+        lines.push(history);
+    }
+    lines
 }
 
 fn format_field(k: &str, v: &Value) -> String {

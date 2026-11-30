@@ -914,7 +914,7 @@ fn the_hidden_idle_chat_hibernates_and_resumes_when_its_tab_is_shown(cx: &mut Te
     let cwd = cx.sb.solo().display().to_string();
     cx.click("doc.session-overview");
     assert!(cx.find("chat").is_none());
-    cx.advance_clock(Duration::from_secs(30 * 60));
+    cx.executor().advance_clock(Duration::from_secs(30 * 60));
     let state = |cx: &mut VisualTestContext| {
         cx.update(|_, cx| {
             let chat = chat::find(&cwd, 0, cx).unwrap();
@@ -4014,9 +4014,10 @@ fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut
             .path
             .clone()
     });
-    let act = json!({"action": "assemble", "args": {"branch": "mission", "repos": [
-        {"repo": repo, "branch": "mission-api", "base": "HEAD"}
-    ]}});
+    let act = json!({"action": "assemble", "args": {
+        "branch": "mission", "repos": [{"repo": repo, "branch": "mission-api", "base": "HEAD"}],
+        "scope": {"items": 3, "files": 11, "repos": 1, "owner_decisions": 1, "fits_context": false}
+    }});
     let prompt = format!("act {act}");
     let uncreated = |cx: &TestApp| {
         cx.sb
@@ -4027,6 +4028,7 @@ fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut
     let i = index_of(cx, "asks to assemble this session");
     let card = &items(cx)[i];
     assert!(card.contains(&repo) && card.contains("mission-api") && card.contains("HEAD"));
+    assert!(card.contains("3 items · ~11 files · 1 repo · 1 owner decision · needs multiple contexts"));
     assert!(cx.find(("chat.always", i)).is_none());
     assert!(uncreated(cx));
     cx.click(("chat.assemble.decline", i));
@@ -4070,7 +4072,9 @@ fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut
 
 #[gpui_kit::test]
 fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut TestAppContext) {
+    use detached_core::backend::StopReason;
     use detached_core::council::marks;
+    use detached_core::run_record::{LimitShare, Metrics, Scope, Store, TurnOutcome, TurnRecord};
 
     let cx = &mut open_seeded(cx, |sb| {
         councils_per(CouncilStart::Ask)(sb);
@@ -4091,20 +4095,71 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
     idle(cx);
     let checkout = cx.workspace(|w, _| w.session_repos()[0].path.clone());
     let conductor = cx.workspace(|w, _| w.shown().unwrap().clone());
+    let scope = Scope {
+        items: 1,
+        files: 2,
+        repos: 1,
+        owner_decisions: 1,
+        fits_context: true,
+    };
+    let (model, effort) = cx.update(|_, cx| {
+        let chat = kernel::session::all(cx)
+            .find(|s| s.read(cx).spec.session_chat)
+            .unwrap();
+        let chat = chat.read(cx);
+        let turn = chat.last_run().unwrap();
+        (turn.metrics.model.clone(), turn.effort.clone())
+    });
+    let runs = Store::open(&cx.sb.state, Path::new(&repo)).unwrap();
+    let seed = |n| {
+        runs.save_turn(&TurnRecord {
+            id: format!("earlier-{n}"),
+            session: format!("worker-{n}"),
+            provider: CLAUDE.id.into(),
+            finished_at_ms: 0,
+            metrics: Metrics {
+                model: model.clone(),
+                duration_ms: 120_000,
+                limit_share: vec![LimitShare {
+                    window: "5h".into(),
+                    percent: 2.5,
+                    resets_at_ms: n,
+                }],
+                ..Metrics::default()
+            },
+            outcome: TurnOutcome::Stopped(StopReason::EndTurn),
+            cost: None,
+            scope: Some(scope),
+            effort: effort.clone(),
+        })
+        .unwrap();
+    };
+    for n in 0..4 {
+        seed(n);
+    }
     let brief = "fake: question multi; say Worker report is ready\nConfirm the full brief is shown.";
-    let work = json!({"action": "work", "args": {"repo": checkout, "brief": brief}});
+    let work = json!({"action": "work", "args": {
+        "repo": checkout, "brief": brief, "scope": scope
+    }});
     let prompt = format!("act {}", work.to_string().replace(';', r"\u003b"));
     say(cx, &prompt);
     let i = index_of(cx, "asks to start a worker");
     let input = cx.find(("chat.ask.input", i)).unwrap();
     let shown = input.label().unwrap();
     assert!(shown.contains(&checkout) && shown.contains(brief));
+    assert!(shown.contains("1 item · ~2 files · 1 repo · 1 owner decision · fits one context"));
+    assert!(shown.contains("4 of 5 comparable runs for an estimate"));
     cx.click(("chat.work.decline", i));
     wait_for_item(cx, "Declined by the user.");
     idle(cx);
 
+    seed(4);
     say(cx, &prompt);
     let i = index_of(cx, "waiting");
+    let input = cx.find(("chat.ask.input", i)).unwrap();
+    let shown = input.label().unwrap();
+    assert!(shown.contains("Estimated agent time · 2 min · 5 comparable runs"));
+    assert!(shown.contains("About 2.50% of the 5h limit"));
     cx.click(("chat.work.start", i));
     wait_for_item(cx, "Started a worker in");
     idle(cx);

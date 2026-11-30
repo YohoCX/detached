@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -8,6 +9,25 @@ use crate::backend::{Limit, StopReason};
 use crate::error::{Error, Result};
 use crate::state::AppState;
 use crate::store::{self, RepoStore};
+
+pub const MIN_ESTIMATE_RUNS: usize = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scope {
+    pub items: u32,
+    pub files: u32,
+    pub repos: u32,
+    pub owner_decisions: u32,
+    pub fits_context: bool,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Estimate {
+    pub samples: usize,
+    pub duration_ms: Option<u64>,
+    pub limit_share: BTreeMap<String, f64>,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LimitShare {
@@ -59,6 +79,10 @@ pub struct TurnRecord {
     pub metrics: Metrics,
     pub outcome: TurnOutcome,
     pub cost: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<Scope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -114,6 +138,57 @@ impl Store {
         let mut records: Vec<StepRecord> = self.read("steps")?;
         records.sort_by(|a, b| (a.finished_at_ms, &a.id).cmp(&(b.finished_at_ms, &b.id)));
         Ok(records)
+    }
+
+    pub fn estimate(
+        &self,
+        scope: Scope,
+        provider: &str,
+        model: &str,
+        effort: Option<&str>,
+    ) -> Result<Estimate> {
+        let mut durations = vec![];
+        let mut shares = BTreeMap::<String, Vec<f64>>::new();
+        for turn in self.read::<TurnRecord>("turns")? {
+            if turn.scope != Some(scope)
+                || turn.provider != provider
+                || turn.metrics.model.as_deref() != Some(model)
+                || turn.effort.as_deref() != effort
+                || turn.outcome != TurnOutcome::Stopped(StopReason::EndTurn)
+            {
+                continue;
+            }
+            durations.push(turn.metrics.duration_ms);
+            let mut seen = BTreeSet::new();
+            for share in turn.metrics.limit_share {
+                if share.percent.is_finite()
+                    && share.percent >= 0.
+                    && seen.insert(share.window.clone())
+                {
+                    shares.entry(share.window).or_default().push(share.percent);
+                }
+            }
+        }
+        let samples = durations.len();
+        let mut estimate = Estimate {
+            samples,
+            ..Estimate::default()
+        };
+        if samples >= MIN_ESTIMATE_RUNS {
+            durations.sort_unstable();
+            estimate.duration_ms =
+                Some(durations[(samples - 1) / 2].midpoint(durations[samples / 2]));
+            estimate.limit_share = shares
+                .into_iter()
+                .filter(|(_, samples)| samples.len() >= MIN_ESTIMATE_RUNS)
+                .map(|(window, mut samples)| {
+                    samples.sort_unstable_by(f64::total_cmp);
+                    let n = samples.len();
+                    (window, samples[(n - 1) / 2].midpoint(samples[n / 2]))
+                })
+                .collect();
+        }
+        Ok(estimate)
     }
 
     fn save(&self, kind: &str, id: &str, record: &impl Serialize) -> Result<()> {
@@ -182,6 +257,91 @@ mod tests {
     }
 
     #[test]
+    fn estimates_use_five_matching_completed_runs_per_measurement() {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("repo");
+        let store = Store::open(&sb.state, &repo).unwrap();
+        let scope = Scope {
+            items: 1,
+            files: 2,
+            repos: 1,
+            owner_decisions: 0,
+            fits_context: true,
+        };
+        let sample = |n: u64| TurnRecord {
+            id: format!("worker-{n}"),
+            session: format!("session-{n}"),
+            provider: "claude".into(),
+            finished_at_ms: n as i64,
+            metrics: Metrics {
+                model: Some("actual-model".into()),
+                duration_ms: n * 1_000,
+                limit_share: ["5h", "Week", "Week"]
+                    .into_iter()
+                    .filter(|w| *w == "5h" || n < MIN_ESTIMATE_RUNS as u64)
+                    .map(|window| LimitShare {
+                        window: window.into(),
+                        percent: n as f64,
+                        resets_at_ms: n,
+                    })
+                    .collect(),
+                ..Metrics::default()
+            },
+            outcome: TurnOutcome::Stopped(StopReason::EndTurn),
+            cost: None,
+            scope: Some(scope),
+            effort: Some("high".into()),
+        };
+        let estimate = || {
+            store
+                .estimate(scope, "claude", "actual-model", Some("high"))
+                .unwrap()
+        };
+        for n in 1..MIN_ESTIMATE_RUNS as u64 {
+            store.save_turn(&sample(n)).unwrap();
+        }
+        for skip in [
+            TurnRecord {
+                scope: None,
+                ..sample(6)
+            },
+            TurnRecord {
+                scope: Some(Scope { files: 3, ..scope }),
+                ..sample(7)
+            },
+            TurnRecord {
+                provider: "codex".into(),
+                ..sample(8)
+            },
+            TurnRecord {
+                effort: Some("low".into()),
+                ..sample(9)
+            },
+            TurnRecord {
+                outcome: TurnOutcome::Interrupted,
+                ..sample(10)
+            },
+        ] {
+            store.save_turn(&skip).unwrap();
+        }
+        let mut other_model = sample(11);
+        other_model.metrics.model = Some("other-model".into());
+        store.save_turn(&other_model).unwrap();
+        let early = estimate();
+        assert_eq!(early.samples, 4);
+        assert_eq!(early.duration_ms, None);
+        assert!(early.limit_share.is_empty());
+
+        store.save_turn(&sample(5)).unwrap();
+        let ready = estimate();
+        assert_eq!(ready.samples, 5);
+        assert_eq!(ready.duration_ms, Some(3_000));
+        assert_eq!(ready.limit_share, [("5h".into(), 3.0)].into());
+        store.save_turn(&sample(100)).unwrap();
+        assert_eq!(estimate().duration_ms, Some(3_500));
+    }
+
+    #[test]
     fn turns_and_steps_follow_the_common_git_dir_and_a_step_can_be_updated() {
         let sb = Sandbox::new();
         let repo = sb.clone_pair("repo");
@@ -211,6 +371,8 @@ mod tests {
             metrics: metrics.clone(),
             outcome: TurnOutcome::Stopped(StopReason::EndTurn),
             cost: Some(0.01),
+            scope: None,
+            effort: None,
         };
         store.save_turn(&turn).unwrap();
         let mut step = StepRecord {

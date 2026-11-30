@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::backend::Tools;
+use crate::run_record::Scope;
 
 pub const READ: &str = "detached_read";
 pub const ACT: &str = "detached_act";
@@ -247,6 +248,8 @@ pub struct GateAct {
 pub struct WorkAct {
     pub repo: String,
     pub brief: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<Scope>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -304,6 +307,8 @@ pub enum CouncilOver {
 pub struct AssembleAct {
     pub branch: Option<String>,
     pub repos: Vec<AssembleRepo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<Scope>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -454,10 +459,20 @@ fn tools(mission: bool) -> Value {
             "base": s("Starting ref for a new branch; defaults to the worktree recipe or HEAD")}),
         &["repo"],
     );
+    let count = |description: &str| {
+        json!({"type": "integer", "minimum": 0, "description": description})
+    };
+    let scope = object(
+        json!({"items": count("Work items"), "files": count("Files likely to change"),
+            "repos": count("Repositories likely to change"), "owner_decisions": count("Decisions for the owner"),
+            "fits_context": {"type": "boolean", "description": "Whether the work fits in one agent context"}}),
+        &["items", "files", "repos", "owner_decisions", "fits_context"],
+    );
     let assemble = object(
         json!({"branch": s("Shared branch name; defaults to the session's branch once set"),
             "repos": {"type": "array", "items": checkout,
-                "description": "Repositories to add; pass [] to list the workspace's repositories"}}),
+                "description": "Repositories to add; pass [] to list the workspace's repositories"},
+            "scope": scope}),
         &["repos"],
     );
     let read = object(
@@ -498,7 +513,7 @@ fn tools(mission: bool) -> Value {
          first, and the answer is the run's id, whose results `councils` in `detached_read` gives. \
          A Council's own participants cannot. `assemble` adds repositories in managed worktrees \
          to this chat's named session after the user confirms. Call it with `repos: []` to list \
-         its workspace's repositories.",
+         its workspace's repositories. Include the proposed work's `scope` when assembling for a mission.",
     );
     let mut read_description = String::from(
         "Reads Detached's data: its repos, their status, merge requests, skills, docs and defined \
@@ -511,13 +526,14 @@ fn tools(mission: bool) -> Value {
         actions.push("work");
         args.push(object(
             json!({"repo": s("The session worktree's absolute path"),
-                "brief": s("Goal, allowed changes, expected result and check")}),
+                "brief": s("Goal, allowed changes, expected result and check"), "scope": scope}),
             &["repo", "brief"],
         ));
         act_description.push_str(
             " `work` launches a worker in a trusted worktree of this session under the Council \
-             launch policy. It returns the worker's conversation id on dispatch. Read its final \
-             report through `detached_read`'s `inbox`.",
+             launch policy. Include the brief's `scope` to show Detached's estimate from comparable \
+             runs. Use the scope the owner agreed to. The action returns the worker's conversation \
+             id and any estimate on dispatch. Read its final report through `detached_read`'s `inbox`.",
         );
         read_description.push_str(
             " As the mission conductor, ask the owner for the goal, limits, what done looks like, \
@@ -626,6 +642,16 @@ mod tests {
         assert_eq!(got, args);
         let missing = json!({"action": "work", "args": {"repo": "/checkout"}});
         assert_eq!(call(&tools, ACT, missing)["isError"], true);
+        let mut scoped = args;
+        scoped["args"]["scope"] = json!({
+            "items": 1, "files": 2, "repos": 1, "owner_decisions": 1, "fits_context": true
+        });
+        let sent = call(&tools, ACT, scoped.clone());
+        let got: Value =
+            serde_json::from_str(sent["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(got, scoped);
+        scoped["args"]["scope"]["duration_ms"] = json!(1_000);
+        assert_eq!(call(&tools, ACT, scoped)["isError"], true);
         let extra = json!({"action": "work", "args": {"repo": "/checkout", "brief": "Check it",
             "mode": "full"}});
         assert_eq!(call(&tools, ACT, extra)["isError"], true);

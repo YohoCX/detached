@@ -174,8 +174,10 @@ struct ActiveTurn {
     starts: Vec<(String, String)>,
     limits: Vec<Limit>,
     metrics: Metrics,
+    model_choice: Option<String>,
     reported: Option<(Instant, i64)>,
     cost: Option<f64>,
+    scope: Option<run_record::Scope>,
 }
 
 pub struct Session {
@@ -184,6 +186,7 @@ pub struct Session {
     pub who: Identity,
     pub seat: Option<Seat>,
     worker: bool,
+    worker_scope: Option<run_record::Scope>,
     /// Input and output tokens of its turns.
     pub tokens: u64,
     /// How the last turn failed, if it did.
@@ -764,6 +767,7 @@ impl Session {
             who,
             seat,
             worker: false,
+            worker_scope: None,
             tokens: 0,
             failure: None,
             state: State::Starting,
@@ -1296,6 +1300,7 @@ impl Session {
             return;
         };
         let began = cx.background_executor().now();
+        let scope = self.worker_scope.take();
         let sent = if self.woken {
             o.prompt_in_mode(&prompt, Mode::Ask)
         } else {
@@ -1320,8 +1325,10 @@ impl Session {
                     starts,
                     limits: vec![],
                     metrics: Metrics::default(),
+                    model_choice: self.option("model").map(String::from),
                     reported: None,
                     cost: None,
+                    scope,
                 });
             }
             Err(e) => {
@@ -1823,7 +1830,7 @@ impl Session {
                 turn.metrics.tokens = tokens.or(turn.metrics.tokens);
                 turn.metrics.model = turn.metrics.model.or_else(|| config.model.clone());
                 let outcome = stop.map_or(TurnOutcome::Failed, TurnOutcome::Stopped);
-                let (ms, record) = self.finish_run(turn, outcome, cx);
+                let (ms, record) = self.finish_run(turn, outcome, config.effort.clone(), cx);
                 (ms, record, starts)
             }
             None => (0, None, vec![]),
@@ -1929,7 +1936,7 @@ impl Session {
 
     fn interrupt_run(&mut self, cx: &App) {
         if let Some(turn) = self.turn.take() {
-            self.finish_run(turn, TurnOutcome::Interrupted, cx);
+            self.finish_run(turn, TurnOutcome::Interrupted, None, cx);
         }
     }
 
@@ -1937,6 +1944,7 @@ impl Session {
         &mut self,
         mut turn: ActiveTurn,
         outcome: TurnOutcome,
+        effort: Option<String>,
         cx: &App,
     ) -> (u64, Option<Arc<TurnRecord>>) {
         let (at, finished_at_ms) = turn
@@ -1956,6 +1964,8 @@ impl Session {
             metrics: turn.metrics,
             outcome,
             cost: turn.cost,
+            scope: turn.scope,
+            effort,
         });
         self.last_run = Some(record.clone());
         if self.who.council.is_some() {

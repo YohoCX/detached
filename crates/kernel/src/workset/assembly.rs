@@ -1,5 +1,6 @@
 use detached_core::backend::{Answer, Reply, Tool};
 use detached_core::host::AssembleAct;
+use detached_core::run_record::Scope;
 use detached_core::sessions::{self, Assembly, Stage};
 use futures::channel::oneshot;
 use gpui::{App, Entity, Task};
@@ -55,7 +56,7 @@ pub(crate) fn start(
         let (said, answer) = oneshot::channel();
         cx.update(|cx| {
             gate(me.read(cx))?;
-            let tool = card(&plan);
+            let tool = card(&plan, act.scope);
             let reply = Reply::new(move |a| _ = said.send(a));
             me.update(cx, |s, cx| s.ask_action(tool, None, reply, cx));
             Ok::<_, String>(())
@@ -131,7 +132,7 @@ pub(crate) fn start(
     })
 }
 
-fn card(plan: &Assembly) -> Tool {
+fn card(plan: &Assembly, scope: Option<Scope>) -> Tool {
     let mut lines = vec![format!("Shared branch {}", plan.branch)];
     for row in &plan.worktrees {
         lines.extend([
@@ -150,7 +151,7 @@ fn card(plan: &Assembly) -> Tool {
         id: KIND.into(),
         kind: Some(KIND.into()),
         title: Some(plan.name.clone()),
-        input: Some(json!({"worktrees": lines})),
+        input: Some(json!({"worktrees": lines, "scope": scope})),
         ..Default::default()
     }
 }

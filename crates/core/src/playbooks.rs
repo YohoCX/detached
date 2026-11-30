@@ -6,7 +6,7 @@ use crate::store::{Kind, RepoStore};
 
 const SCOPE: &str = "Estimate scope in work items, files and repositories likely to change, \
     decisions the owner must make, and whether the work fits in one agent context. Never estimate \
-    time or usage. Leave those estimates to Detached.";
+    time or usage. Leave those estimates to Detached. Revise the scope when the owner corrects it.";
 
 pub fn load(name: &str, repo: Option<(&AppState, &Path)>) -> Result<String> {
     let builtin = match name {

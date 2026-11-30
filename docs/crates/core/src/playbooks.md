@@ -19,7 +19,8 @@ and the plan loop. The host's `detached_read` query executor loads them
    before it has any repositories.
 2. For a checkout, look for `<name>.md` in `<git common dir>/detached/local/playbooks/`, then
    in `<checkout>/.detached/playbooks/`. If neither exists, use the built-in file.
-3. Append instructions to estimate work items, files, repos, decisions and context fit.
+3. Append instructions to estimate work items, files, repos, decisions and context fit and to
+   apply the owner's corrections. The work playbook sends the agreed scope with the brief.
 
 ## Gotchas
 - Accept an override's contents in Settings › Sharing. An edited file needs acceptance again,

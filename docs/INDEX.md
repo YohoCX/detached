@@ -14,7 +14,7 @@ PLAN-AGENT-HOST §12 defines the layout.
 - docs/crates/core/src/inbox.md — crates/core/src/inbox.rs — read when changing message storage, the persisted groups, or the on-disk report format.
 - docs/crates/core/src/playbooks.md — crates/core/src/playbooks.rs, crates/core/src/playbooks — read when changing mission playbooks, adding repo overrides, or debugging which instructions a conductor sees.
 - docs/crates/core/src/processes/gate.md — crates/core/src/processes/gate.rs, crates/core/src/processes.rs, crates/core/src/council/marks.rs — read when configuring a repo's check, diagnosing a trust refusal, or reading a gate summary or log.
-- docs/crates/core/src/run_record.md — crates/core/src/run_record.rs, crates/kernel/src/session.rs — read when saving or reading turn and step metrics, or interpreting limit share and gate results.
+- docs/crates/core/src/run_record.md — crates/core/src/run_record.rs, crates/kernel/src/session.rs — read when saving or reading turn and step metrics, estimating a mission worker, or interpreting limit share and gate results.
 - docs/crates/core/src/sessions.md — crates/core/src/sessions.rs, crates/core/src/sessions — read when changing mission creation, session membership, worktree provisioning and recovery, or how a member's comparison base is saved.
 - docs/crates/core/src/sessions/acceptance.md — core, kernel and Review acceptance modules — read when changing session acceptance, gate readiness, local merges or publishing an MR set.
 - docs/crates/core/src/sessions/overlap.md — crates/core/src/sessions/overlap.rs, crates/kernel/src/workset.rs, crates/app/src/sessions/overview.rs — read when changing session overlap warnings or investigating which committed and working changes they cover.

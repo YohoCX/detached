@@ -136,6 +136,7 @@ fn assembly_previews_without_writes_and_keeps_ready_worktrees_on_cancel() {
     let mut act = AssembleAct {
         branch: Some("mission/topic".into()),
         repos: vec![row(&repo, None), row(&web, Some("mission/web"))],
+        scope: None,
     };
     let preview = |act: &AssembleAct| preview_assembly(&sb.state, &ws, &set.id, act);
     let plan = preview(&act).unwrap();

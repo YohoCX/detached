@@ -32,7 +32,7 @@ The session's host tools and `detached-cli q` use this execution path. `core::ho
 - `Session::open_in_workset` binds a named session's chat to that workspace and session for
   `detached_act`'s `assemble` action. Assembly returns the session id and each requested
   worktree's repo, path, branch, state and error. An empty repo list returns the workspace's
-  repo names and main checkout paths.
+  repo names and main checkout paths. The approval card shows the proposed scope when supplied.
 - `gate` takes a checkout path in the chat's scope and returns `passed`, `exitCode`, `summary`,
   `logPath` and `logQuery` once the check exits (`crates/kernel/src/session.rs:335`).
 - `work` dispatches a mission worker. See [worker dispatch](session/work.md).

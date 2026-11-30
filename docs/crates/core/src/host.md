@@ -43,9 +43,12 @@ Streamable HTTP on 127.0.0.1 with a secret path per session.
   branch's newest when neither is given); one message comes back through the inbox.
 - `AssembleAct` — `repos` entries carry the main checkout's `repo` path and optional `branch`
   and `base` overrides. The shared `branch` defaults to the named session's branch once set.
-  With `repos: []`, the tool lists the owning workspace's repository names and paths.
+  An optional `scope` appears in the confirmation. With `repos: []`, the tool lists the owning
+  workspace's repository names and paths.
 - `WorkAct` — `repo` takes the absolute path of a session worktree and `brief` holds the
-  worker's instructions. Dispatch returns the worker's conversation ID in `worker`.
+  worker's instructions. An optional `scope` carries `items`, `files`, `repos`,
+  `owner_decisions` and `fits_context`. Dispatch returns the conversation ID in `worker`
+  and the historical `estimate` when scope is supplied. See [worker dispatch](../../kernel/src/session/work.md).
 - `server(answer) -> backend::Tools` — the server; `answer(Call)` returns the result or an error
   string the agent sees (`crates/core/src/host.rs:300`).
 - `server_with_mission(mission, answer)` — advertises `work` and adds conductor and playbook
@@ -86,7 +89,7 @@ Streamable HTTP on 127.0.0.1 with a secret path per session.
   a conductor.
 - `the_gate_action_takes_only_the_checkout_path` checks discovery and rejects command overrides.
 - `work_is_advertised_to_conductors_and_requires_a_checkout_and_brief` covers discovery, dispatch
-  shape and malformed arguments (`crates/core/src/host.rs:607`).
+  shape, typed scope and malformed arguments (`crates/core/src/host.rs`).
 - Run: `cargo test -p detached-core host::`. How `Tools` reach the CLI is tested with a stub, not
   this server: `the_host_tools_answer_on_the_session_s_own_pipes_with_nothing_in_argv`
   (`crates/core/src/claude/tests.rs:168`); over HTTP by `crates/acp`'s
