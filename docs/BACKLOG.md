@@ -9,7 +9,6 @@ Features after milestone 1, newest first.
 | Unseen completions on the Dock badge | Include chats that finished unseen in the Dock badge count. |
 | Restart an exited agent (idea) | A Restart chip on a chat whose agent exited or crashed: the same agent, folder and settings, resumed. |
 | Working and Done on global Overview | Show working and finished chats across sessions and workspaces, with the last message and a link to the chat. |
-| Smarter session switcher | Cmd+K on an empty query lists recent chats and terminals, waiting ones first, Cmd+1…6 jump to them; finds a session by its MR (`!123`, `#123`); offers New Session with the typed name when nothing matches. |
 | Diff notes to a chat | Notes on diff lines collect into one review; Send composes them, line-anchored, into one prompt for a chosen chat or a new one. Unresolved notes go into the next send. |
 | Continue a chat in the terminal | Copies a chat into a terminal tab (`claude --resume`, `codex resume`) and a CLI conversation back into a chat. |
 | Hibernate idle chats | A finished chat that is not on screen and untouched for N minutes (30 by default) stops its process and resumes when opened again; off while it waits for an answer or has a running subagent. |
@@ -26,4 +25,3 @@ Features after milestone 1, newest first.
 | Plugin install with account tokens | From a private repo with a connected account's token. |
 | Process plugins and host widgets | JSON over stdio with a version handshake, host widgets `chat`, `diff`, `markdown`, `list`, `tree`, `table`. |
 | Local env store, the rest | H9 built the store: named profiles, their names in Settings, values encrypted in `data/secrets` under a key in the OS store, run with a defined process or by `detached-cli env run`. Still open: profiles per git repo, worktree overrides, a `.env` written on demand, and whether it sits beside envault or replaces it. |
-| Auto-fetch | Fetches the active workspaces' repos every N seconds, 300 by default, 0 turns it off; a setting. Quiet: no top-bar progress and no toast per run, failures show on the repo. Skips a run while a fetch or pull is going; the branch widget's ahead/behind and the MR chip refresh after it. |

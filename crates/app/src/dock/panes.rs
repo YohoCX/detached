@@ -98,12 +98,17 @@ pub(super) fn changed(area: &gpui_kit::Entity<DockArea>, cx: &mut App) {
         .into_iter()
         .find(|g| is_focused(area.read(cx), g.0, cx))
     {
-        let doc = tabs
+        let tab = tabs
             .get(ix)
             .and_then(|id| area.read(cx).panel(*id))
-            .and_then(|p| p.view().downcast::<DocTab>().ok())
-            .map(|t| t.read(cx).doc.clone());
-        Workspace::global(cx).update(cx, |w, cx| w.set_shown(doc, cx));
+            .and_then(|p| p.view().downcast::<DocTab>().ok());
+        let doc = tab.as_ref().map(|t| t.read(cx).doc.clone());
+        if doc.as_ref() != Workspace::get(cx).shown() {
+            if let Some(tab) = tab {
+                tab.update(cx, super::visit);
+            }
+            Workspace::global(cx).update(cx, |w, cx| w.set_shown(doc, cx));
+        }
     }
 }
 
@@ -135,7 +140,10 @@ fn select(
             w.focus(&panel.focus_handle(cx), cx);
         }
         if let Ok(tab) = panel.view().downcast::<DocTab>() {
-            tab.update(cx, |tab, cx| tab.take_focus(w, cx));
+            tab.update(cx, |tab, cx| {
+                super::visit(tab, cx);
+                tab.take_focus(w, cx);
+            });
             let doc = tab.read(cx).doc.clone();
             Workspace::global(cx).update(cx, |work, cx| work.set_shown(Some(doc), cx));
         }
@@ -153,6 +161,7 @@ pub(super) fn click(node: NodeId, w: &mut Window, cx: &mut App) {
                 .panel(*id)
                 .and_then(|p| p.view().downcast::<DocTab>().ok())
             {
+                tab.update(cx, super::visit);
                 let doc = tab.read(cx).doc.clone();
                 Workspace::global(cx).update(cx, |w, cx| w.set_shown(Some(doc), cx));
             }

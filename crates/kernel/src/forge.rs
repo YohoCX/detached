@@ -67,7 +67,9 @@ pub fn current_mr(
 ) -> Entity<Resource<Option<MergeRequest>>> {
     let key = format!("mr\0{repo}\0{branch}");
     resource::get(cx, key, || {
-        from_core(MR, repo, api::current_mr).on(On::MrRemote(repo.into()))
+        from_core(MR, repo, api::current_mr)
+            .on(On::MrRemote(repo.into()))
+            .on(On::Fetched(repo.into()))
     })
 }
 
@@ -254,7 +256,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_current_repos_mrs_load_in_the_kernel_with_no_view(cx: &mut TestAppContext) {
+    fn mrs_load_without_a_view_and_a_fetch_refreshes_the_branch_mr(cx: &mut TestAppContext) {
         let sb = Sandbox::new();
         let forge = Forge::start().unwrap();
         let repo = sb.path("repos/app");
@@ -263,6 +265,8 @@ mod tests {
         sb.commit(&repo, "f", "x\n", "initial");
         let origin = format!("{}/group/app.git", forge.gitlab());
         sb.git(&repo, &["remote", "add", "origin", &origin]);
+        sb.git(&repo, &["update-ref", "refs/remotes/origin/feature", "HEAD"]);
+        sb.git(&repo, &["switch", "-c", "feature", "--track", "origin/feature"]);
         let sha = sb.git(&repo, &["rev-parse", "HEAD"]);
         let mr = Mr {
             number: 1,
@@ -277,7 +281,7 @@ mod tests {
             head_sha: sha,
             source: None,
         };
-        forge.reset(Seed {
+        let mut seed = Seed {
             user: "tester".into(),
             projects: vec![Project {
                 forge: Kind::Gitlab,
@@ -288,7 +292,8 @@ mod tests {
                 issues: vec![],
                 git: None,
             }],
-        });
+        };
+        forge.reset(seed.clone());
         let account = AccountInput {
             id: None,
             provider: Provider::GitlabSelfHosted,
@@ -313,6 +318,18 @@ mod tests {
             Some(Listed::Setup(s)) => panic!("{s}"),
             None => panic!("{:?}", mrs.read(cx).error),
         });
+        let path = repo.to_str().unwrap();
+        let chip = cx.update(|cx| Interest::new(current_mr(cx, path, "feature"), cx));
+        settle(cx, &chip);
+        assert_eq!(
+            cx.read(|cx| chip.read(cx).value.as_ref()?.as_ref().map(|mr| mr.number)),
+            Some(1)
+        );
+        seed.projects[0].mrs.clear();
+        forge.reset(seed);
+        cx.update(|cx| invalidate::fetched(cx, path));
+        settle(cx, &chip);
+        assert!(cx.read(|cx| matches!(chip.read(cx).value, Some(None))));
     }
 
     #[test]

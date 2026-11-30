@@ -103,11 +103,24 @@ fn sheet(cx: &App) -> Option<Entity<Sheet>> {
 }
 
 pub fn new(window: &mut Window, cx: &mut App) {
+    new_named("", window, cx);
+}
+
+pub(crate) fn new_named(name: &str, window: &mut Window, cx: &mut App) {
     crate::shell::enter_session(window, cx);
-    if sheet(cx).is_some_and(|sheet| sheet.read(cx).new_form()) {
+    if let Some(sheet) = sheet(cx)
+        && sheet.read(cx).new_form()
+    {
+        if !name.is_empty() && !sheet.read(cx).busy {
+            let input = sheet.read(cx).name.clone();
+            input.update(cx, |input, cx| {
+                input.set_value(name, window, cx);
+                input.focus(window, cx);
+            });
+        }
         return;
     }
-    form(None, window, cx);
+    form(None, name, window, cx);
 }
 
 pub(crate) fn dismiss_new(cx: &mut App) -> bool {
@@ -136,7 +149,7 @@ pub(super) fn focus_new(window: &mut Window, cx: &mut App) {
 
 pub fn add(window: &mut Window, cx: &mut App) {
     if let Some(set) = selected(cx) {
-        form(Some(set), window, cx);
+        form(Some(set), "", window, cx);
     }
 }
 
@@ -148,7 +161,7 @@ fn selected(cx: &App) -> Option<Workset> {
         .cloned()
 }
 
-fn form(set: Option<Workset>, window: &mut Window, cx: &mut App) {
+fn form(set: Option<Workset>, name: &str, window: &mut Window, cx: &mut App) {
     let w = Workspace::get(cx);
     let Some(ws) = w.id().map(String::from) else {
         return;
@@ -174,7 +187,7 @@ fn form(set: Option<Workset>, window: &mut Window, cx: &mut App) {
             s.branch
                 .update(cx, |input, cx| input.set_value(branch, window, cx));
             s.name.update(cx, |input, cx| {
-                input.set_value("", window, cx);
+                input.set_value(name, window, cx);
                 if set.is_none() {
                     input.focus(window, cx);
                 }
@@ -221,6 +234,9 @@ fn form(set: Option<Workset>, window: &mut Window, cx: &mut App) {
                 existing: vec![],
                 failures: HashMap::new(),
             }));
+            if !name.is_empty() {
+                s.name_changed(window, cx);
+            }
             if let Some(id) = adding {
                 let core = kernel::core(cx).clone();
                 let task = blocking::run(cx, {

@@ -12,6 +12,7 @@ use crate::git::{
     branches, checkout as smart, diff, log as logs, pull as pulls, remotes, worktree,
 };
 use crate::search::{find, quick};
+use crate::sessions::Workset;
 use crate::settings::Settings;
 use crate::state::AppState;
 use crate::types::*;
@@ -194,6 +195,10 @@ pub fn remove_worktree(
 
 pub fn fetch(s: &AppState, repo: &str, op_id: u64, progress: Progress) -> Result<()> {
     s.op(op_id, |c| pulls::fetch(s, Path::new(repo), c, progress))
+}
+
+pub fn auto_fetch(s: &AppState, repo: &str, op_id: u64) -> Result<bool> {
+    s.op(op_id, |c| pulls::auto_fetch(s, Path::new(repo), c))
 }
 
 pub fn pull(s: &AppState, repo: &str, op_id: u64, progress: Progress) -> Result<PullResult> {
@@ -411,6 +416,10 @@ pub fn current_mr(s: &AppState, repo: &str) -> Result<Option<MergeRequest>> {
 
 pub fn get_mr(s: &AppState, repo: &str, number: u64) -> Result<MergeRequest> {
     forge::get_mr(s, Path::new(repo), number)
+}
+
+pub fn sessions_for_mr(s: &AppState, sets: &[Workset], number: u64, op_id: u64) -> Vec<String> {
+    s.op(op_id, |cancel| forge::sessions_for_mr(s, sets, number, cancel))
 }
 
 pub fn mr_threads(s: &AppState, repo: &str, number: u64) -> Result<Vec<Thread>> {

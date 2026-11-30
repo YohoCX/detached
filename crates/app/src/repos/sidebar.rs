@@ -416,8 +416,8 @@ impl Sidebar {
                 .child(chevron(open))
         });
 
-        // The branch, or an error or the last sync's outcome in its place; the tooltip says all.
         let outcome = repo.and_then(|r| r.outcome.as_ref());
+        let fetch_error = repo.and_then(|r| r.auto_fetch_error.as_ref());
         let (mut said, mut ab) = (vec![], vec![]);
         let branch = match status {
             Some(Err(e)) => {
@@ -435,9 +435,12 @@ impl Sidebar {
                 said.push(branch.clone());
                 said.extend(ab.clone());
                 said.extend(outcome.map(|o| o.text.clone()));
-                let (text, color) = match outcome {
-                    Some(o) => (o.text.clone(), if o.ok { t.muted } else { t.error }),
-                    None => (branch, t.muted),
+                said.extend(fetch_error.cloned());
+                let (text, color) = match (outcome, fetch_error) {
+                    (Some(o), _) if !o.ok => (o.text.clone(), t.error),
+                    (_, Some(error)) => (error.clone(), t.error),
+                    (Some(o), _) => (o.text.clone(), t.muted),
+                    _ => (branch, t.muted),
                 };
                 let label = div().min_w_0().max_w(px(96.)).truncate().text_color(color);
                 Some(label.child(text).into_any_element())

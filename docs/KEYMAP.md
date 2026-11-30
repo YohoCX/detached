@@ -89,3 +89,6 @@ Chords are bound in the window's context, so a focused text field or editor keep
 of a chord: Cmd+[ and Cmd+] (outdent, indent) in an editable multi-line field, and on macOS
 Cmd+Shift+F (replace) in an editor. The viewer's read-only editor is the exception: there the app's
 chords win, while Cmd+F (its search) and Cmd+C stay its own.
+
+With an empty session switcher query, Cmd+1 through Cmd+6 on macOS (Ctrl+1 through Ctrl+6 on
+Linux) open the corresponding waiting entry or recent chat or terminal.

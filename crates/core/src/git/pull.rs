@@ -1,4 +1,9 @@
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::{Arc, Mutex, TryLockError};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::env::Env;
 use crate::error::{Error, Result};
@@ -6,8 +11,48 @@ use crate::git::locked;
 use crate::git::remotes::{lfs_cred, network};
 use crate::git::runner::{Kind, Opts, out, run};
 use crate::git::status::status;
+use crate::settings::Settings;
 use crate::state::{AppState, Cancel};
 use crate::types::{PullResult, RepoStatus};
+
+pub(crate) const BLOCK: &str = "git";
+
+#[derive(Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct Config {
+    auto_fetch_seconds: u32,
+    #[serde(flatten)]
+    other: BTreeMap<String, Value>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            auto_fetch_seconds: 300,
+            other: BTreeMap::new(),
+        }
+    }
+}
+
+pub fn auto_fetch_seconds(settings: &Settings) -> u32 {
+    settings
+        .block::<Config>(BLOCK)
+        .unwrap_or_default()
+        .auto_fetch_seconds
+}
+
+pub fn set_auto_fetch_seconds(state: &AppState, seconds: u32) -> Result<Settings> {
+    state.change_block(BLOCK, |config: &mut Config| {
+        config.auto_fetch_seconds = seconds
+    })
+}
+
+fn sync_lock(state: &AppState, repo: &Path) -> Result<Arc<Mutex<()>>> {
+    let args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+    let dir = out(&state.env(), repo, &args, Kind::Read)?;
+    let dir = crate::os::canonical(Path::new(dir.trim_end_matches('\n')))?;
+    Ok(state.sync_locks.get(&dir))
+}
 
 /// The current branch's upstream remote; None when detached or not tracking.
 fn upstream_remote(env: &Env, repo: &Path) -> Result<Option<String>> {
@@ -39,10 +84,35 @@ pub fn fetch(
     progress: &(dyn Fn(&str) + Sync),
 ) -> Result<()> {
     locked(state, repo, || {
+        let sync = sync_lock(state, repo)?;
+        let _guard = sync.lock().unwrap_or_else(|e| e.into_inner());
         let remote = upstream_remote(&state.env(), repo)?;
         let args = ["fetch", remote.as_deref().unwrap_or("--all")];
         network(state, repo, &args, remote.as_deref(), cancel, progress).map(drop)
     })
+}
+
+/// False when another Git operation holds either lock.
+pub(crate) fn auto_fetch(state: &AppState, repo: &Path, cancel: &Cancel) -> Result<bool> {
+    let sync = sync_lock(state, repo)?;
+    let checkout = state.locks.get(repo);
+    let _checkout = match checkout.try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(TryLockError::WouldBlock) => return Ok(false),
+    };
+    let _sync = match sync.try_lock() {
+        Ok(guard) => guard,
+        Err(TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(TryLockError::WouldBlock) => return Ok(false),
+    };
+    let args = [
+        "fetch",
+        "--all",
+        "--no-write-fetch-head",
+        "--no-recurse-submodules",
+    ];
+    network(state, repo, &args, None, cancel, &|_| {}).map(|_| true)
 }
 
 /// Fetch, then fast-forward only; a diverged branch is reported and left alone.
@@ -87,6 +157,8 @@ pub(crate) fn pull_with_status(
         }
     };
     locked(state, repo, || {
+        let sync = sync_lock(state, repo)?;
+        let _guard = sync.lock().unwrap_or_else(|e| e.into_inner());
         verify()?;
         let Some(remote) = upstream_remote(&env, repo)? else {
             return Ok(PullResult::NoUpstream);
@@ -148,6 +220,42 @@ mod tests {
 
     fn pull_now(sb: &Sandbox, repo: &Path) -> Result<PullResult> {
         pull(&sb.state, repo, &Cancel::default(), &|_| {})
+    }
+
+    #[test]
+    fn auto_fetch_settings_default_to_300_and_keep_other_git_settings() {
+        let sb = Sandbox::new();
+        assert_eq!(auto_fetch_seconds(&sb.state.get_settings()), 300);
+        sb.state.set_block(BLOCK, serde_json::json!({"future": true})).unwrap();
+        set_auto_fetch_seconds(&sb.state, 0).unwrap();
+        let settings = Settings::load(&sb.state.config_dir);
+        assert_eq!(auto_fetch_seconds(&settings), 0);
+        assert_eq!(settings.block::<Value>(BLOCK).unwrap()["future"], true);
+    }
+
+    #[test]
+    fn auto_fetch_skips_a_busy_worktree_and_leaves_head_and_fetch_head_alone() {
+        let sb = Sandbox::new();
+        let work = sb.clone_pair("work");
+        let other = sb.clone_pair("other");
+        let linked = sb.path("linked");
+        sb.git(&work, &["worktree", "add", "-b", "topic", linked.to_str().unwrap()]);
+        let head = sb.git(&work, &["rev-parse", "HEAD"]);
+        let next = sb.commit(&other, "f", "new", "remote");
+        sb.git(&other, &["push", "-q"]);
+        let fetch_head = work.join(".git/FETCH_HEAD");
+        std::fs::write(&fetch_head, "previous fetch\n").unwrap();
+
+        let lock = sync_lock(&sb.state, &linked).unwrap();
+        let busy = lock.lock().unwrap();
+        let fetch = || auto_fetch(&sb.state, &work, &Cancel::default()).unwrap();
+        assert!(!fetch());
+        assert_eq!(sb.git(&work, &["rev-parse", "origin/main"]), head);
+        drop(busy);
+        assert!(fetch());
+        assert_eq!(sb.git(&work, &["rev-parse", "origin/main"]), next);
+        assert_eq!(sb.git(&work, &["rev-parse", "HEAD"]), head);
+        assert_eq!(std::fs::read_to_string(fetch_head).unwrap(), "previous fetch\n");
     }
 
     #[test]

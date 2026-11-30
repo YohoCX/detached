@@ -1,6 +1,7 @@
 //! Search Everywhere, Go to File, Find Action, VCS Operations and Recent Files.
 
 use std::ops::Range;
+use std::time::Duration;
 
 use detached_core::api;
 use gpui_kit::base::TestSupportExt;
@@ -15,13 +16,14 @@ use gpui_kit::{
 
 use super::{Mode, Search, close, open, open_tabs};
 use crate::actions::{self, Action, Group, Registration};
+use crate::dock::{self, RecentTab};
 use crate::repos::{self, CheckoutTarget};
 use crate::ui::{self, Icon, radius, space, text, theme};
 use crate::util::fuzzy;
 use crate::{files, keymap};
 use kernel::activity::Activity;
 use kernel::blocking;
-use kernel::doc::Location;
+use kernel::doc::{Doc, Location};
 use kernel::nav;
 use kernel::repo::Repo;
 use kernel::waiting::{Entry, Waiting};
@@ -39,7 +41,9 @@ enum Item {
     Session(String, String),
     Archived(String, String),
     Tab(String, gpui_kit::base::dock::PanelId),
+    Recent(RecentTab),
     Waiting(String, Entry),
+    NewSession { title: String, name: String },
     Checkout {
         name: String,
         path: String,
@@ -54,6 +58,8 @@ impl Item {
             Item::Checkout { name, .. } => name,
             Item::Branch { label, .. } => label,
             Item::Action(a, _) => a.title,
+            Item::Recent(tab) => &tab.title,
+            Item::NewSession { title, .. } => title,
             Item::Session(_, title)
             | Item::Archived(_, title)
             | Item::Tab(title, _)
@@ -85,6 +91,13 @@ const ROW: Pixels = px(30.);
 /// The query, repos, rev and limit quick open was last asked; None when it was not asked.
 type Ask = Option<(String, Vec<String>, Option<String>, u32)>;
 
+struct MrSearch {
+    workspace: String,
+    number: u64,
+    matches: Option<Vec<String>>,
+    _load: Task<()>,
+}
+
 pub struct Palette {
     /// The mode this view last saw open.
     mode: Option<Mode>,
@@ -100,6 +113,7 @@ pub struct Palette {
     branches: Vec<Item>,
     branch_repo: Option<String>,
     load: Option<Task<()>>,
+    mr: Option<MrSearch>,
     scroll: UniformListScrollHandle,
     /// A move to the same place (content scrolled under a resting pointer) does not select.
     mouse: Option<Point<Pixels>>,
@@ -125,6 +139,7 @@ impl Palette {
                 if let InputEvent::Change = e {
                     this.sel = 0;
                     this.search(cx);
+                    this.search_mr(cx);
                     cx.notify();
                 }
             }),
@@ -162,6 +177,7 @@ impl Palette {
             branches: vec![],
             branch_repo: None,
             load: None,
+            mr: None,
             scroll: UniformListScrollHandle::new(),
             mouse: None,
             _subscriptions: subscriptions,
@@ -227,7 +243,7 @@ impl Palette {
             (Some(Mode::File), false, Some(repo)) => format!("Files in {}", w.name_of(repo)),
             (Some(Mode::File), _, _) => format!("File name in {}", w.session_name()),
             (Some(Mode::Everywhere), _, _) => format!("Search in {}", w.session_name()),
-            (Some(Mode::Session), _, _) => "Switch to a session or a tab".into(),
+            (Some(Mode::Session), _, _) => "Search sessions, tabs, or !123".into(),
             (Some(Mode::Tabs), _, _) => "Switch to a tab in this pane".into(),
             (Some(Mode::Checkout(_)), _, _) => "Search checkouts".into(),
             _ => "Type to search".into(),
@@ -237,6 +253,7 @@ impl Palette {
                 .update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
         }
         self.search(cx);
+        self.search_mr(cx);
         self.load_branches(cx);
         cx.notify();
     }
@@ -348,6 +365,52 @@ impl Palette {
         }));
     }
 
+    fn search_mr(&mut self, cx: &mut Context<Self>) {
+        let w = Workspace::get(cx);
+        let Some((workspace, number)) = w.id().zip(
+            (self.mode == Some(Mode::Session))
+                .then(|| mr_number(&self.input.read(cx).value()))
+                .flatten(),
+        ) else {
+            self.mr = None;
+            return;
+        };
+        if self
+            .mr
+            .as_ref()
+            .is_some_and(|mr| mr.workspace == workspace && mr.number == number)
+        {
+            return;
+        }
+        let workspace = workspace.to_owned();
+        let sets = w.sessions().to_vec();
+        let core = kernel::core(cx).clone();
+        self.mr = Some(MrSearch {
+            workspace,
+            number,
+            matches: None,
+            _load: cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(150))
+                    .await;
+                let (_query, task) = cx.update(|cx| {
+                    let query = blocking::QueryId::new(cx);
+                    let id = query.id;
+                    let task =
+                        blocking::run(cx, move || api::sessions_for_mr(&core, &sets, number, id));
+                    (query, task)
+                });
+                let found = task.await;
+                _ = this.update(cx, |this, cx| {
+                    if let Some(mr) = &mut this.mr {
+                        mr.matches = Some(found);
+                        cx.notify();
+                    }
+                });
+            }),
+        });
+    }
+
     fn rows(&self, cx: &App) -> Vec<Row> {
         let query = self.input.read(cx).value();
         let actions = |vcs: bool| {
@@ -393,6 +456,23 @@ impl Palette {
                 hits(&items, &query)
             }
             Some(Mode::Session) => {
+                let w = Workspace::get(cx);
+                if let Some(mr) = &self.mr {
+                    let Some(ids) = &mr.matches else {
+                        return vec![];
+                    };
+                    let items: Vec<_> = w
+                        .sessions()
+                        .iter()
+                        .filter(|s| (s.visible() || s.archived.is_some()) && ids.contains(&s.id))
+                        .map(session_item)
+                        .collect();
+                    if !items.is_empty() {
+                        return hits(&items, "");
+                    }
+                    return new_session(query.trim(), cx);
+                }
+                let query = query.trim();
                 let waiting = Waiting::get(cx)
                     .entries()
                     .map(|entry| {
@@ -400,20 +480,32 @@ impl Palette {
                         Item::Waiting(format!("{label} · {detail}"), entry.clone())
                     })
                     .collect::<Vec<_>>();
-                let mut rows = hits(&waiting, &query);
-                let w = Workspace::get(cx);
+                let mut rows = hits(&waiting, query);
+                if query.is_empty() {
+                    let chats = crate::chat::open(cx);
+                    let tabs: Vec<_> = dock::recent_tabs(cx)
+                        .into_iter()
+                        .filter(|tab| match &tab.doc {
+                            Doc::Chat { repo, n } => !chats.iter().any(|(path, handle, chat)| {
+                                path == repo
+                                    && handle == n
+                                    && chat.read(cx).sessions.iter().any(|session| {
+                                        Waiting::get(cx).has_ask(session.entity_id())
+                                    })
+                            }),
+                            _ => true,
+                        })
+                        .map(Item::Recent)
+                        .collect();
+                    rows.extend(hits(&tabs, ""));
+                }
                 let mut items = vec![Item::Session(
                     detached_core::sessions::MAIN.into(),
                     "Main checkouts".into(),
                 )];
+                items.extend(w.sessions().iter().filter(|s| s.visible()).map(session_item));
                 items.extend(
-                    w.sessions()
-                        .iter()
-                        .filter(|s| s.visible())
-                        .map(|s| Item::Session(s.id.clone(), s.name.clone())),
-                );
-                items.extend(
-                    crate::dock::switchable_tabs(cx)
+                    dock::switchable_tabs(cx, query.is_empty())
                         .into_iter()
                         .map(|(id, title)| Item::Tab(title, id)),
                 );
@@ -421,7 +513,7 @@ impl Palette {
                     w.sessions()
                         .iter()
                         .filter(|s| s.archived.is_some())
-                        .map(|s| Item::Archived(s.id.clone(), s.name.clone())),
+                        .map(session_item),
                 );
                 items.extend(
                     ["session.new", "session.addRepo", "session.archive"]
@@ -432,8 +524,12 @@ impl Palette {
                         })
                         .filter_map(|id| actions::find(id).map(|a| Item::Action(*a, true))),
                 );
-                rows.extend(hits(&items, &query));
-                rows
+                rows.extend(hits(&items, query));
+                if rows.is_empty() {
+                    new_session(query, cx)
+                } else {
+                    rows
+                }
             }
             Some(Mode::Everywhere) | None => vec![],
         }
@@ -451,9 +547,13 @@ impl Palette {
         let Some(row) = self.rows(cx).into_iter().nth(i) else {
             return;
         };
+        self.choose_item(row.item, window, cx);
+    }
+
+    fn choose_item(&self, item: Item, window: &mut Window, cx: &mut Context<Self>) {
         let checkout = cx.global_mut::<Search>().checkout.take();
         close(cx);
-        match row.item {
+        match item {
             Item::Checkout { path, .. } => {
                 if let Some(run) = checkout {
                     run(path, window, cx);
@@ -487,9 +587,7 @@ impl Palette {
             }
             Item::File(loc) => files::open(cx, loc),
             Item::Action(a, _) => actions::dispatch(window, cx, a.id),
-            Item::Session(id, _) => {
-                Workspace::global(cx).update(cx, |w, cx| w.switch_session(&id, cx))
-            }
+            Item::Session(id, _) => crate::sessions::select(&id, window, cx),
             Item::Archived(id, _) => {
                 if let Some(set) = Workspace::get(cx)
                     .sessions()
@@ -500,7 +598,21 @@ impl Palette {
                     crate::sessions::provision::resume(set, window, cx);
                 }
             }
-            Item::Tab(_, id) => crate::dock::select_tab(id, window, cx),
+            Item::Tab(_, id) => dock::select_tab(id, window, cx),
+            Item::Recent(tab) => {
+                let w = Workspace::get(cx);
+                if w.session_id() == tab.session {
+                    dock::select_tab(tab.panel, window, cx);
+                } else if let Some(workspace) = w.id().map(str::to_owned) {
+                    crate::shell::enter_session(window, cx);
+                    Workspace::global(cx).update(cx, |w, cx| {
+                        w.show_in_session_tab(workspace, tab.session, tab.doc, true, cx)
+                    });
+                }
+            }
+            Item::NewSession { name, .. } => {
+                crate::sessions::provision::new_named(&name, window, cx)
+            }
             Item::Waiting(_, entry) => crate::waiting::open(&entry, cx),
             Item::Branch { target, .. } => {
                 if let Some(repo) = Workspace::get(cx).session_current().map(String::from) {
@@ -524,7 +636,16 @@ impl Palette {
             Item::Session(..) => ("Session".to_string(), false),
             Item::Archived(..) => ("Archived · Resume".to_string(), false),
             Item::Tab(..) => ("Tab".to_string(), false),
+            Item::Recent(tab) => {
+                let detail = if matches!(tab.doc, Doc::Chat { .. }) {
+                    "Chat"
+                } else {
+                    "Terminal"
+                };
+                (detail.into(), false)
+            }
             Item::Waiting(..) => ("Needs you".to_string(), false),
+            Item::NewSession { .. } => (String::new(), false),
             Item::Action(a, on) => (keymap::chord_for(a.id, cx), !on),
         };
         let on = i == self.sel;
@@ -545,10 +666,14 @@ impl Palette {
                 .child(i.size(px(14.)))
         };
         let small = div().flex_none().text_size(text::SMALL).text_color(t.muted);
-        let waiting = match &row.item {
-            Item::Waiting(_, entry) => Some(entry.clone()),
-            _ => None,
-        };
+        let jump = (i < 6
+            && matches!(row.item, Item::Waiting(..) | Item::Recent(_))
+            && self.input.read(cx).value().trim().is_empty())
+            .then(|| {
+                let prefix = if cx.platform_info().is_mac() { "⌘" } else { "Ctrl+" };
+                ui::kbd(format!("{prefix}{}", i + 1), cx).text_color(t.muted)
+            });
+        let item = row.item.clone();
         let base = div()
             .id(("palette.row", i))
             .role(Role::ListBoxOption)
@@ -570,12 +695,7 @@ impl Palette {
                 }
             }))
             .on_click(cx.listener(move |this, _, window, cx| {
-                if let Some(entry) = &waiting {
-                    close(cx);
-                    crate::waiting::open(entry, cx);
-                } else {
-                    this.choose(i, window, cx);
-                }
+                this.choose_item(item.clone(), window, cx);
             }));
         let row = match &row.item {
             Item::File(_) => {
@@ -593,14 +713,21 @@ impl Palette {
                     )
                     .child(small.child(detail))
             }
-            Item::Branch { .. } | Item::Session(..) | Item::Archived(..) | Item::Tab(..) => base
+            Item::Branch { .. }
+            | Item::Session(..)
+            | Item::Archived(..)
+            | Item::Tab(..)
+            | Item::Recent(_)
+            | Item::NewSession { .. } => base
                 .child(icon(Icon::Branch))
                 .child(name(&label, &row.indices).flex_1().min_w_0().truncate())
-                .child(small.child(detail)),
+                .child(small.child(detail))
+                .children(jump),
             Item::Waiting(_, entry) => base
                 .child(ui::signal_dot(crate::waiting::label(entry, cx).2, cx))
                 .child(name(&label, &row.indices).flex_1().min_w_0().truncate())
-                .child(small.child(detail)),
+                .child(small.child(detail))
+                .children(jump),
             Item::Checkout { .. } => base
                 .child(icon(Icon::Tree))
                 .child(name(&label, &row.indices).flex_none())
@@ -627,6 +754,35 @@ impl Palette {
                 }),
         };
         ui::disabled(row, off).test_support()
+    }
+}
+
+fn mr_number(query: &str) -> Option<u64> {
+    let digits = query.trim().strip_prefix(['!', '#'])?;
+    if !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u64>().ok().filter(|n| *n > 0)
+}
+
+fn new_session(name: &str, cx: &App) -> Vec<Row> {
+    if name.is_empty() || Workspace::get(cx).id().is_none() {
+        return vec![];
+    }
+    vec![Row {
+        item: Item::NewSession {
+            title: format!("New Session “{name}”"),
+            name: name.to_owned(),
+        },
+        indices: vec![],
+    }]
+}
+
+fn session_item(set: &detached_core::sessions::Workset) -> Item {
+    if set.archived.is_some() {
+        Item::Archived(set.id.clone(), set.name.clone())
+    } else {
+        Item::Session(set.id.clone(), set.name.clone())
     }
 }
 
@@ -694,9 +850,13 @@ impl Render for Palette {
         .min_h_0()
         .px(space::MD)
         .pb(space::MD);
-        let empty = match (mode, self.input.read(cx).value().is_empty()) {
+        let query_empty = self.input.read(cx).value().trim().is_empty();
+        let empty = match (mode, query_empty) {
             (Mode::Everywhere, true) => "Search files, branches and actions",
             (Mode::File | Mode::Recent, true) => "No recent files",
+            (Mode::Session, _) if self.mr.as_ref().is_some_and(|mr| mr.matches.is_none()) => {
+                "Looking up merge request…"
+            }
             _ => "Nothing found",
         };
         let empty = div()
@@ -714,6 +874,17 @@ impl Render for Palette {
             .child(empty);
         let dialog = div()
             .id("palette")
+            .when(mode == Mode::Session && query_empty, |d| {
+                d.key_context(keymap::SWITCHER)
+            })
+            .capture_action(cx.listener(|this, jump: &actions::JumpRecent, w, cx| {
+                if let Some(row) = this.rows(cx).into_iter().nth(jump.0)
+                    && matches!(row.item, Item::Waiting(..) | Item::Recent(_))
+                {
+                    this.choose_item(row.item, w, cx);
+                }
+                cx.stop_propagation();
+            }))
             .on_modifiers_changed(cx.listener(
                 |this, e: &gpui_kit::ModifiersChangedEvent, w, cx| {
                     if !e.modifiers.control && this.mode == Some(Mode::Tabs) {
@@ -766,6 +937,15 @@ impl Render for Palette {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_exact_mr_numbers() {
+        assert_eq!(mr_number(" !123 "), Some(123));
+        assert_eq!(mr_number("#123"), Some(123));
+        for query in ["123", "!0", "#", "!+123", "#123 fix", "!１２３"] {
+            assert_eq!(mr_number(query), None, "{query}");
+        }
+    }
 
     #[test]
     fn split_maps_char_indices_to_the_name_and_the_folder() {

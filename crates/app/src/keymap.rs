@@ -320,6 +320,20 @@ pub fn bind(overrides: &BTreeMap<String, String>, cx: &mut App) {
             );
         }
     }
+    let switcher = KeyBindingContextPredicate::parse(SWITCHER).ok().map(Rc::new);
+    for i in 0..6 {
+        keys.extend(
+            KeyBinding::load(
+                &format!("secondary-{}", i + 1),
+                Box::new(actions::JumpRecent(i)),
+                switcher.clone(),
+                false,
+                None,
+                cx,
+            )
+            .ok(),
+        );
+    }
     cx.bind_keys(keys);
     if let Some(&(id, _)) = bound.iter().find(|(_, c)| *c == Chord::DoubleShift) {
         cx.observe_keystrokes(move |e, window, cx| {
@@ -332,6 +346,8 @@ pub fn bind(overrides: &BTreeMap<String, String>, cx: &mut App) {
     }
     cx.set_global(Bound(bound));
 }
+
+pub(crate) const SWITCHER: &str = "SessionSwitcher";
 
 /// The Keymap page of Settings: every action by group, with its id and chord.
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {

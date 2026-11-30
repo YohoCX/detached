@@ -122,6 +122,21 @@ fn cmd_t_opens_a_terminal_below_and_refocuses_it(cx: &mut TestAppContext) {
     cx.press("secondary-t");
     assert!(focused(cx));
     assert_eq!(sessions(cx), 1);
+
+    cx.click("doc.chat");
+    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "session.switch"));
+    assert_eq!(
+        cx.find(("palette.row", 0usize)).unwrap().description(),
+        Some("Chat")
+    );
+    assert_eq!(
+        cx.find(("palette.row", 1usize)).unwrap().description(),
+        Some("Terminal")
+    );
+    cx.press("secondary-2");
+    assert!(focused(cx));
+    assert!(cx.find("palette").is_none());
+    assert_eq!(sessions(cx), 1);
 }
 
 #[cfg(unix)]

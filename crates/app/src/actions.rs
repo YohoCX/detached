@@ -120,6 +120,10 @@ pub fn find(id: &str) -> Option<&'static Action> {
 #[action(namespace = detached, no_json)]
 pub struct Run(pub &'static str);
 
+#[derive(Clone, PartialEq, Debug, gpui_kit::Action)]
+#[action(namespace = detached, no_json)]
+pub(crate) struct JumpRecent(pub usize);
+
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(Default)]

@@ -142,6 +142,11 @@ pub(crate) fn status_loaded(cx: &mut App, repo: &str, moved: bool) {
     }
 }
 
+pub(crate) fn fetched(cx: &mut App, repo: &str) {
+    status(cx, repo).detach();
+    resource::input(cx, Input::On(On::Fetched(repo.into())));
+}
+
 pub struct RepoList {
     pub(crate) repos: Vec<RepoInfo>,
     pub(crate) aliases: HashMap<String, String>,

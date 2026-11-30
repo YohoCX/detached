@@ -119,6 +119,7 @@ pub struct DocTab {
     pub(super) view: Option<AnyView>,
     position: Option<ViewPosition>,
     focus: FocusHandle,
+    pub(super) visited: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -157,6 +158,7 @@ impl DocTab {
             view: None,
             position: None,
             focus: cx.focus_handle(),
+            visited: 0,
         })
     }
 
