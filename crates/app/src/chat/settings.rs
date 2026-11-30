@@ -7,13 +7,13 @@ use gpui_kit::component::select::{SelectEvent, SelectState};
 use gpui_kit::{
     AnyView, App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render,
     Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
-    prelude::FluentBuilder, px,
+    prelude::FluentBuilder,
 };
 use kernel::activity::Activity;
 use kernel::{blocking, settings::Settings};
 
 use crate::ui::page::{Opt, Pick, card, item, labeled, layout, muted, primary, select};
-use crate::ui::{TAB_TITLE, text, theme};
+use crate::ui::{TAB_TITLE, space, text, theme};
 
 pub(super) fn save(cx: &App, edit: impl FnOnce(&mut Preset) + Send + 'static) -> Task<bool> {
     let core = kernel::core(cx).clone();
@@ -335,7 +335,7 @@ impl Render for Page {
         let action = div()
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(space::MD)
             .children(self.error.clone().map(|e| {
                 labeled("chat.defaults.error", e)
                     .role(Role::Alert)

@@ -11,6 +11,7 @@ use gpui_kit::{
     prelude::FluentBuilder, px,
 };
 
+use super::theme::{control, space};
 use super::{Icon, appear, glass, motion, pressable, radius, text, theme};
 
 /// `trigger`, and while there is `content`, `content` in glass 8px under it; a click outside it
@@ -23,7 +24,7 @@ pub fn popup(
     window: &Window,
     cx: &App,
 ) -> Popup {
-    let content = content.map(|c| glass(div(), cx).py(px(8.)).child(c));
+    let content = content.map(|c| glass(div(), cx).py(space::MD).child(c));
     host(id, trigger, content, close, window)
 }
 
@@ -45,7 +46,7 @@ fn host(
     });
     let trigger = div().flex().min_w_0().child(trigger).children(backdrop);
     Popup::new(id, trigger)
-        .offset(px(8.))
+        .offset(space::MD)
         .flex()
         .min_w_0()
         .when_some(content, |p, content| {
@@ -258,10 +259,10 @@ impl DrawnMenu {
                         .flex()
                         .flex_none()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(space::MD)
                         .min_h(px(32.))
-                        .px(px(8.))
-                        .py(px(4.))
+                        .px(space::MD)
+                        .py(space::XS)
                         .rounded(radius::ICON_BUTTON)
                         .text_size(text::BODY)
                         .text_color(if enabled { t.fg } else { t.muted })
@@ -277,9 +278,9 @@ impl DrawnMenu {
                         .child(
                             div()
                                 .flex_none()
-                                .w(px(14.))
+                                .w(control::ICON)
                                 .text_color(t.accent)
-                                .children(item.checked.then(|| Icon::Check.size(px(14.)))),
+                                .children(item.checked.then(|| Icon::Check.size(control::ICON))),
                         )
                         .child(
                             div()
@@ -304,9 +305,9 @@ impl DrawnMenu {
                         .into_any_element()
                 }
                 Row::Section(label) => div()
-                    .px(px(8.))
-                    .pt(px(6.))
-                    .pb(px(2.))
+                    .px(space::MD)
+                    .pt(space::SM)
+                    .pb(space::XXS)
                     .text_size(text::LABEL)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.muted)
@@ -315,11 +316,15 @@ impl DrawnMenu {
                 Row::Separator => div()
                     .flex_none()
                     .h(px(1.))
-                    .my(px(4.))
-                    .mx(px(4.))
+                    .my(space::XS)
+                    .mx(space::XS)
                     .bg(t.line)
                     .into_any_element(),
-                Row::Block(e) => div().px(px(8.)).py(px(4.)).child(e).into_any_element(),
+                Row::Block(e) => div()
+                    .px(space::MD)
+                    .py(space::XS)
+                    .child(e)
+                    .into_any_element(),
             });
             let list = div()
                 .id("menu")
@@ -333,7 +338,10 @@ impl DrawnMenu {
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
                 .children(rows);
-            glass(div(), cx).rounded(radius::MENU).p(px(4.)).child(list)
+            glass(div(), cx)
+                .rounded(radius::MENU)
+                .p(space::XS)
+                .child(list)
         });
         host(
             id,

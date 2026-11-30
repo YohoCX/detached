@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 use super::api::{DiffDoc, Location, Side, show_diff};
 use crate::shell::{self, Side as Column};
 use crate::ui::suggest::{Commit, Focused};
-use crate::ui::{self, Icon, Suggest, segmented, text, theme};
+use crate::ui::{self, Icon, Suggest, segmented, space, text, theme};
 use crate::util::{Status, base_name, dir_name, status_of};
 use crate::{actions, chat};
 use kernel::repo::Repo;
@@ -43,8 +43,8 @@ impl Render for DragFile {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let name = self.0.file_name().map(|n| n.to_string_lossy().into_owned());
         ui::glass(div(), cx)
-            .px(px(10.))
-            .py(px(4.))
+            .px(ui::theme::segment::PAD)
+            .py(space::XS)
             .child(name.unwrap_or_default())
     }
 }
@@ -68,6 +68,9 @@ pub(crate) fn explorer_mode(cx: &App) -> ExplorerMode {
 
 pub(crate) fn choose_explorer(mode: ExplorerMode, window: &mut Window, cx: &mut App) {
     ui_state::set(MODE, mode, cx);
+    if !shell::is_chat_only(window, cx) {
+        shell::enter_session(window, cx);
+    }
     shell::set_side(Column::Explorer, true, window, cx);
     cx.refresh_windows();
 }
@@ -545,7 +548,7 @@ impl Tree {
         cx.notify();
     }
 
-    fn key_down(&mut self, e: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key_down(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let rows = self.rows(cx);
         let selectable: Vec<_> = rows
             .iter()
@@ -560,7 +563,13 @@ impl Tree {
             .iter()
             .position(|(_, r)| self.selected(&r.repo, r.path()));
         let i = at.map_or(-1, |i| i as isize);
+        let m = &e.keystroke.modifiers;
         match (e.keystroke.key.as_str(), at.map(|i| selectable[i].1)) {
+            ("space", Some(r)) if !m.control && !m.alt && !m.platform => {
+                if !self.quick_look(&rows, r, w, cx) {
+                    return;
+                }
+            }
             ("down", _) => self.go(&selectable, i + 1, cx),
             ("up", _) => self.go(&selectable, i - 1, cx),
             ("right", Some(r)) if r.expandable().is_some() => {
@@ -591,6 +600,86 @@ impl Tree {
             _ => return,
         }
         cx.stop_propagation();
+    }
+
+    fn quick_look(
+        &self,
+        rows: &[TreeRow],
+        current: &TreeRow,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use crate::shell::popups::{QuickLookItem, open_quick_look};
+        let ws = Workspace::get(cx);
+        let (items, positions): (Vec<QuickLookItem>, Vec<(usize, String, String)>) =
+            match &current.kind {
+                TreeRowKind::File(row) if !row.dir && row.error.is_none() => rows
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(row_ix, r)| {
+                        let TreeRowKind::File(f) = &r.kind else {
+                            return None;
+                        };
+                        if f.dir || f.error.is_some() {
+                            return None;
+                        }
+                        let rev = self.roots.get(&r.repo).and_then(|l| l.rev.clone());
+                        Some((
+                            QuickLookItem::File {
+                                repo: r.repo.clone(),
+                                repo_name: ws.name_of(&r.repo).to_string(),
+                                rev,
+                                path: f.path.clone(),
+                                status: f.status,
+                            },
+                            (row_ix, r.repo.clone(), f.path.clone()),
+                        ))
+                    })
+                    .unzip(),
+                TreeRowKind::Change(_) => rows
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(row_ix, r)| {
+                        let TreeRowKind::Change(c) = &r.kind else {
+                            return None;
+                        };
+                        Some((
+                            QuickLookItem::Diff {
+                                doc: DiffDoc {
+                                    repo: r.repo.clone(),
+                                    path: c.path.clone(),
+                                    orig_path: c.orig_path.clone(),
+                                    left: Side::Head,
+                                    right: Side::Worktree,
+                                },
+                                repo_name: ws.name_of(&r.repo).to_string(),
+                                status: Some(status_of(c)),
+                            },
+                            (row_ix, r.repo.clone(), c.path.clone()),
+                        ))
+                    })
+                    .unzip(),
+                _ => return false,
+            };
+        let Some(idx) = positions
+            .iter()
+            .position(|(_, r, p)| r == &current.repo && p == current.path())
+        else {
+            return false;
+        };
+        let weak = cx.weak_entity();
+        let on_select: Rc<dyn Fn(usize, &mut Window, &mut App)> = Rc::new(move |next, _, cx| {
+            if let Some((row_ix, repo, path)) = positions.get(next).cloned() {
+                weak.update(cx, |tree, cx| {
+                    tree.sel = Some((repo, path));
+                    tree.scroll.scroll_to_item(row_ix, ScrollStrategy::Nearest);
+                    cx.notify();
+                })
+                .ok();
+            }
+        });
+        open_quick_look(items, idx, Some(on_select), w, cx);
+        true
     }
 
     fn selected(&self, repo: &str, path: &str) -> bool {
@@ -729,9 +818,9 @@ impl Tree {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(6.))
+            .gap(space::SM)
             .h(px(36.))
-            .px(px(12.))
+            .px(space::LG)
             .when(!self.live, |d| {
                 d.child(
                     div()
@@ -748,7 +837,7 @@ impl Tree {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(4.))
+                    .gap(space::XS)
                     .when(self.live, |d| d.min_w_0().flex_1())
                     .when(!self.live, |d| d.w(px(120.)))
                     .tooltip(tip("Browse a branch, tag or commit"))
@@ -797,8 +886,8 @@ impl Tree {
             .when(self.live && current == Changes, |d| {
                 d.child(
                     div()
-                        .px(px(12.))
-                        .pb(px(4.))
+                        .px(space::LG)
+                        .pb(space::XS)
                         .text_size(text::LABEL)
                         .text_color(t.muted)
                         .child("Working tree"),
@@ -816,7 +905,7 @@ impl Tree {
                     .flex()
                     .items_center()
                     .h(px(26.))
-                    .pl(px(30.))
+                    .pl(space::PAGE)
                     .text_color(t.muted)
                     .text_size(text::SMALL)
                     .child("No changes")
@@ -830,9 +919,9 @@ impl Tree {
                     .aria_label(change.path.clone())
                     .aria_selected(on)
                     .h(px(26.))
-                    .pl(px(26.))
-                    .pr(px(8.))
-                    .gap(px(5.))
+                    .pl(space::XXL)
+                    .pr(space::MD)
+                    .gap(space::SM)
                     .child(ui::status(status_of(&change), cx))
                     .child(div().truncate().child(change.path.clone()))
                     .on_click(
@@ -865,8 +954,8 @@ impl Tree {
                     .aria_selected(on)
                     .when(available, |el| el.aria_expanded(open))
                     .h(px(26.))
-                    .px(px(8.))
-                    .gap(px(5.))
+                    .px(space::MD)
+                    .gap(space::SM)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.activate(&repo, "", available.then_some(open), false, cx)
                     }))
@@ -907,8 +996,8 @@ impl Tree {
                 .test_support()
                 .aria_label(e.clone())
                 .h(px(26.))
-                .pl(px(24. + 16. * r.depth as f32))
-                .pr(px(8.))
+                .pl(space::XXL + space::XL * r.depth)
+                .pr(space::MD)
                 .text_color(t.error)
                 .child(div().min_w_0().truncate().child(e.clone()))
                 .into_any_element();
@@ -988,9 +1077,9 @@ impl Tree {
             .relative()
             .w_full()
             .h(px(26.))
-            .gap(px(4.))
-            .pl(px(8. + 16. * r.depth as f32))
-            .pr(px(8.))
+            .gap(space::XS)
+            .pl(space::MD + space::XL * r.depth)
+            .pr(space::MD)
             .whitespace_nowrap()
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .on_click(cx.listener(move |this, e: &gpui_kit::ClickEvent, w, cx| {
@@ -1095,7 +1184,7 @@ impl Render for Tree {
                 .id("tree.empty")
                 .test_support()
                 .aria_label(message)
-                .p(px(12.))
+                .p(space::LG)
                 .text_color(theme(cx).muted)
                 .child(message)
                 .into_any_element()
@@ -1112,7 +1201,7 @@ impl Render for Tree {
             )
             .track_scroll(&self.scroll)
             .size_full()
-            .px(px(6.));
+            .px(space::SM);
             div()
                 .id("tree.rows")
                 .test_support()

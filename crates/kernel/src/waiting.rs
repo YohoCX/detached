@@ -92,6 +92,29 @@ impl Waiting {
         self.repos.get(repo).map_or(&[], |r| r.places.as_slice())
     }
 
+    pub fn docs<'a>(&self, repo: &str, cx: &'a App) -> Option<&'a Docs> {
+        let loaded = self.repos.get(repo)?.docs.loaded(cx)?;
+        loaded.value.as_ref().filter(|_| loaded.error.is_none())
+    }
+
+    pub fn rounds<'a>(&self, repo: &str, cx: &'a App) -> Option<&'a Rounds> {
+        let loaded = self.repos.get(repo)?.rounds.loaded(cx)?;
+        loaded.value.as_ref().filter(|_| loaded.error.is_none())
+    }
+
+    pub fn checkouts<'a>(
+        &'a self,
+        workspace: &'a str,
+        session: &'a str,
+    ) -> impl Iterator<Item = &'a RepoInfo> + 'a {
+        self.repos.values().filter_map(move |c| {
+            c.places
+                .iter()
+                .any(|(ws, sid)| ws == workspace && sid == session)
+                .then_some(&c.info)
+        })
+    }
+
     fn rebuild(&mut self, repo: &str, cx: &mut Context<Self>) {
         let Some(checkout) = self.repos.get_mut(repo) else {
             return;
@@ -194,9 +217,10 @@ pub(crate) fn checkouts(workspace: &str, list: &RepoList, sets: &[Workset]) -> C
         .collect::<Vec<_>>();
     for set in sets.iter().filter(|s| s.visible()) {
         for m in set.members.iter().filter(|m| m.state.usable()) {
-            if let Some(main) = mains.clone().find(|r| {
-                r.path == m.repo || list.aliases.get(&r.path) == Some(&m.repo)
-            }) {
+            if let Some(main) = mains
+                .clone()
+                .find(|r| r.path == m.repo || list.aliases.get(&r.path) == Some(&m.repo))
+            {
                 all.push((
                     RepoInfo {
                         path: m.path.clone(),
@@ -237,11 +261,17 @@ pub(crate) fn set_checkouts(cx: &mut App, all: Checkouts) {
             let updates = [
                 cx.observe(&docs, {
                     let repo = repo.clone();
-                    move |index, _, cx| index.rebuild(&repo, cx)
+                    move |index, _, cx| {
+                        index.rebuild(&repo, cx);
+                        cx.notify();
+                    }
                 }),
                 cx.observe(&rounds, {
                     let repo = repo.clone();
-                    move |index, _, cx| index.rebuild(&repo, cx)
+                    move |index, _, cx| {
+                        index.rebuild(&repo, cx);
+                        cx.notify();
+                    }
                 }),
             ];
             let docs = Interest::new(docs, cx);

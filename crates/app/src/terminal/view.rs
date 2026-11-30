@@ -12,7 +12,7 @@ use gpui_kit::{
 use super::ghostty::{Cell, Gesture, Rgb, Term};
 use super::session::{Grid, Session};
 use crate::ui::theme::{Theme, mono};
-use crate::ui::{text, theme};
+use crate::ui::{space, text, theme};
 
 pub const CONTEXT: &str = "Terminal";
 
@@ -32,7 +32,7 @@ impl Render for Session {
         let rows = rows(
             &mut self.term.lock(),
             self.focus.is_focused(window),
-            theme(cx),
+            &theme(cx),
         );
         let this = cx.entity();
         let measure =
@@ -55,8 +55,8 @@ impl Render for Session {
             .track_focus(&self.focus)
             .key_context(CONTEXT)
             .size_full()
-            .px(px(8.))
-            .py(px(4.))
+            .px(space::MD)
+            .py(space::XS)
             .font_family(mono(cx))
             .text_size(text::BODY)
             .line_height(line)

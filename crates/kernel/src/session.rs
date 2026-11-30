@@ -4,6 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use detached_core::adapters::Provider;
@@ -143,6 +144,7 @@ pub enum Item {
         stop: Option<StopReason>,
         ms: u64,
         config: TurnConfig,
+        record: Option<Arc<TurnRecord>>,
     },
     PastTurn(TurnConfig),
     Note(String),
@@ -229,7 +231,7 @@ pub struct Session {
     /// "Always allow" answers, kept by the host: the asks' keys.
     rules: Vec<String>,
     turn: Option<ActiveTurn>,
-    pub(crate) last_run: Option<TurnRecord>,
+    last_run: Option<Arc<TurnRecord>>,
     /// Set while a running turn is cancelled to end the session.
     ending: Option<End>,
     /// The running turn was cancelled; a cancel asked before its prompt went out follows it.
@@ -1069,9 +1071,22 @@ impl Session {
         Ok(())
     }
 
+    /// The host rule key that `Answer::Always` allows for the waiting ask `id`.
+    pub fn ask_rule(&self, id: &str) -> Option<&str> {
+        self.replies.get(id)?.1.as_deref()
+    }
+
     /// When the running turn began; the turn a Council launch belongs to.
-    pub(crate) fn turn_at(&self) -> Option<Instant> {
+    pub fn turn_at(&self) -> Option<Instant> {
         self.turn.as_ref().map(|t| t.began)
+    }
+
+    pub fn turn_metrics(&self) -> Option<&Metrics> {
+        self.turn.as_ref().map(|t| &t.metrics)
+    }
+
+    pub fn last_run(&self) -> Option<&TurnRecord> {
+        self.last_run.as_deref()
     }
 
     /// Whether the turn that began at `at` still runs, uncancelled.
@@ -1440,20 +1455,26 @@ impl Session {
                 None
             }
         };
-        let (ms, starts) = match self.turn.take() {
+        let (ms, record, starts) = match self.turn.take() {
             Some(mut turn) => {
                 let starts = std::mem::take(&mut turn.starts);
                 turn.metrics.tokens = tokens.or(turn.metrics.tokens);
                 turn.metrics.model = turn.metrics.model.or_else(|| config.model.clone());
                 let outcome = stop.map_or(TurnOutcome::Failed, TurnOutcome::Stopped);
-                (self.finish_run(turn, outcome, cx), starts)
+                let (ms, record) = self.finish_run(turn, outcome, cx);
+                (ms, record, starts)
             }
-            None => (0, vec![]),
+            None => (0, None, vec![]),
         };
         if self.who.can.contains(&"done") && !self.done {
             self.note(NO_DONE.into());
         }
-        self.items.push(Item::End { stop, ms, config });
+        self.items.push(Item::End {
+            stop,
+            ms,
+            config,
+            record,
+        });
         let core = crate::core(cx).clone();
         let repo = self.spec.repo.clone();
         let checked = self.seat.as_ref().is_none_or(|s| s.accept.is_some());
@@ -1546,7 +1567,12 @@ impl Session {
         }
     }
 
-    fn finish_run(&mut self, mut turn: ActiveTurn, outcome: TurnOutcome, cx: &App) -> u64 {
+    fn finish_run(
+        &mut self,
+        mut turn: ActiveTurn,
+        outcome: TurnOutcome,
+        cx: &App,
+    ) -> (u64, Option<Arc<TurnRecord>>) {
         let (at, finished_at_ms) = turn
             .reported
             .unwrap_or_else(|| (cx.background_executor().now(), council_record::now()));
@@ -1554,9 +1580,9 @@ impl Session {
         turn.metrics.duration_ms = ms;
         self.tokens = self.tokens.saturating_add(turn.metrics.total_tokens());
         let Some(session) = self.id.clone() else {
-            return ms;
+            return (ms, None);
         };
-        let record = TurnRecord {
+        let record = Arc::new(TurnRecord {
             id: backend::random(),
             session,
             provider: self.spec.provider.id.into(),
@@ -1564,14 +1590,15 @@ impl Session {
             metrics: turn.metrics,
             outcome,
             cost: turn.cost,
-        };
+        });
+        self.last_run = Some(record.clone());
         if self.who.council.is_some() {
-            self.last_run = Some(record);
-            return ms;
+            return (ms, Some(record));
         }
+        let to_save = record.clone();
         let (core, repo) = (crate::core(cx).clone(), self.spec.repo.clone());
         let saved = blocking::run(cx, move || {
-            run_record::Store::open(&core, Path::new(&repo))?.save_turn(&record)
+            run_record::Store::open(&core, Path::new(&repo))?.save_turn(&to_save)
         });
         cx.spawn(async move |cx| {
             if let Err(e) = saved.await {
@@ -1583,7 +1610,7 @@ impl Session {
             }
         })
         .detach();
-        ms
+        (ms, Some(record))
     }
 
     /// Lists what going back to before the turn of the `Changes` at `item` would change, or what

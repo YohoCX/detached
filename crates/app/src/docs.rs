@@ -17,7 +17,7 @@ use kernel::workspace::Workspace;
 
 use crate::actions::Registration;
 use crate::dock::{self, AppSpec};
-use crate::ui::{self, GAP, Icon, radius, text, theme};
+use crate::ui::{self, GAP, Icon, radius, space, text, theme};
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let docs = AppSpec {
@@ -100,8 +100,8 @@ impl DocsApp {
         .aria_label(SharedString::from(label))
         .flex_col()
         .items_stretch()
-        .gap(px(2.))
-        .py(px(5.))
+        .gap(space::XXS)
+        .py(space::SM)
         .cursor_pointer()
         .child(
             div()
@@ -140,8 +140,8 @@ impl DocsApp {
                         div()
                             .id("stale")
                             .flex_none()
-                            .ml(px(6.))
-                            .px(px(5.))
+                            .ml(space::SM)
+                            .px(space::SM)
                             .rounded(radius::BADGE)
                             .border_1()
                             .border_color(t.warning.opacity(0.5))
@@ -156,7 +156,7 @@ impl DocsApp {
         )
         .children(d.when.clone().map(|w| {
             div()
-                .pl(px(18.))
+                .pl(space::XL)
                 .text_size(text::SMALL)
                 .text_color(t.muted)
                 .whitespace_normal()
@@ -166,7 +166,7 @@ impl DocsApp {
         }))
         .children(d.error.clone().map(|e| {
             div()
-                .pl(px(18.))
+                .pl(space::XL)
                 .text_size(text::SMALL)
                 .text_color(t.error)
                 .child(e)
@@ -203,7 +203,7 @@ impl DocsApp {
                     let place = format!("{p}:{l}");
                     let id = format!("docs.cite.{}:{}.{place}", d.path, s.line);
                     link(id, place, at(repo, p, Some(*l)))
-                        .ml(px(16.))
+                        .ml(space::XL)
                         .text_color(t.muted)
                 });
                 div()
@@ -227,9 +227,9 @@ impl DocsApp {
             let body = div()
                 .flex()
                 .flex_col()
-                .gap(px(2.))
-                .pl(px(28.))
-                .pb(px(6.))
+                .gap(space::XXS)
+                .pl(space::XXL)
+                .pb(space::SM)
                 .when(!d.newer.is_empty(), |b| {
                     b.child(
                         div()
@@ -319,10 +319,14 @@ impl Render for DocsApp {
                         rows.push(
                             div()
                                 .flex()
-                                .gap(px(6.))
-                                .px(px(10.))
-                                .pt(px(if rows.is_empty() { 6. } else { 16. }))
-                                .pb(px(4.))
+                                .gap(space::SM)
+                                .px(space::MD)
+                                .pt(if rows.is_empty() {
+                                    space::SM
+                                } else {
+                                    space::XL
+                                })
+                                .pb(space::XS)
                                 .text_size(text::LABEL)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.muted)
@@ -387,7 +391,7 @@ impl Render for DocsApp {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(px(4.))
+                    .px(space::XS)
                     .children(rows),
             )
     }

@@ -16,6 +16,7 @@ use gpui_kit::{
 };
 
 pub use session::{Chat, State};
+pub(crate) use view::{ChatView, ask_input};
 
 use crate::actions::{self, Registration};
 use crate::dock::{self, AppSpec, DocKind};
@@ -198,6 +199,45 @@ pub fn ask(repo: String, prompt: String, cx: &mut App) {
     Workspace::global(cx).update(cx, |w, cx| w.show(Doc::Chat { repo, n }, cx));
 }
 
+pub(crate) fn ask_owned(
+    repo: String,
+    prompt: String,
+    owner: Option<(String, String)>,
+    cx: &mut App,
+) {
+    let w = Workspace::get(cx);
+    let Some((ws, sid)) = owner.filter(|(ws, sid)| w.id() != Some(ws) || w.session_id() != sid)
+    else {
+        return ask(repo, prompt, cx);
+    };
+    if !crate::sessions::provision::dismiss_new(cx) || !can_start(cx) {
+        return;
+    }
+    let checkouts = kernel::waiting::Waiting::get(cx)
+        .checkouts(&ws, &sid)
+        .cloned()
+        .collect();
+    let n = tabs(cx)
+        .into_iter()
+        .filter(|t| t.repo == repo)
+        .map(|t| t.n)
+        .chain(
+            registered(cx)
+                .filter(|(path, ..)| *path == repo)
+                .map(|(_, n, _)| n),
+        )
+        .max()
+        .map_or(0, |n| n + 1);
+    let owner = Some((ws, sid));
+    session(&repo, n, cx).update(cx, |s, cx| {
+        s.owner = owner.clone();
+        s.checkouts = checkouts;
+        s.refresh_defaults(cx);
+        s.send(prompt, cx);
+    });
+    show_owned(owner, Doc::Chat { repo, n }, cx);
+}
+
 fn can_start(cx: &mut App) -> bool {
     if Settings::ready(cx) && !providers(cx).is_empty() {
         return true;
@@ -329,6 +369,43 @@ pub(crate) fn tabs(cx: &App) -> Vec<Tab> {
 
 pub(crate) fn session_tabs(cx: &App) -> Vec<Tab> {
     tabs_in(Some(Workspace::get(cx).session_id()), cx)
+}
+
+/// The current session's active or primary chat: the shown chat, else waiting/working, else first.
+pub(crate) fn session_primary(cx: &App) -> Option<(String, u32, Entity<Chat>)> {
+    let w = Workspace::get(cx);
+    if let Some(Doc::Chat { repo, n }) = w.shown()
+        && let Some(c) = find(repo, *n, cx)
+    {
+        return Some((repo.clone(), *n, c));
+    }
+    let ws = w.id()?;
+    let sid = w.session_id();
+    let mine: Vec<_> = open(cx)
+        .into_iter()
+        .filter(|(.., c)| c.read(cx).owned_by(ws, sid))
+        .collect();
+    mine.iter()
+        .find(|(.., c)| matches!(c.read(cx).state(cx), State::Waiting | State::Working))
+        .or_else(|| mine.first())
+        .cloned()
+}
+
+/// Returns the current session's primary chat, creating one on the bound checkout if none is open.
+pub(crate) fn ensure_session_chat(cx: &mut App) -> Option<(String, u32, Entity<Chat>)> {
+    if let Some(found) = session_primary(cx) {
+        return Some(found);
+    }
+    if let Some(tab) = session_tabs(cx).into_iter().next() {
+        let chat = session(&tab.repo, tab.n, cx);
+        return Some((tab.repo, tab.n, chat));
+    }
+    let repo = dock::bound_repo(cx)
+        .or_else(|| Workspace::get(cx).session_repos().first().map(|r| r.path.clone()))?;
+    let n = fresh(&repo, cx);
+    let chat = session(&repo, n, cx);
+    chat.update(cx, |s, cx| s.refresh_defaults(cx));
+    Some((repo, n, chat))
 }
 
 fn tabs_in(only_session: Option<&str>, cx: &App) -> Vec<Tab> {

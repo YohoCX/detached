@@ -8,16 +8,21 @@ use gpui_kit::{
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
 
-use super::{activity::MonitoredRepo, checkouts::branch_label, heading};
-use crate::ui::{self, GAP, page::labeled, radius, text, theme};
+use super::{activity::MonitoredRepo, checkouts::branch_label};
+use crate::ui::theme::segment;
+use crate::ui::{self, page::labeled, radius, space, text, theme};
 use crate::{actions, forge, util};
 
 pub(super) fn block(rows: Vec<AnyElement>, cx: &App) -> impl IntoElement + use<> {
     div()
         .flex()
         .flex_col()
-        .gap(GAP / 2.)
-        .child(heading("overview.repositories", "Repositories", cx))
+        .gap(space::SM)
+        .child(super::section_label(
+            "overview.repositories",
+            "Repositories",
+            cx,
+        ))
         .children(rows)
 }
 
@@ -72,9 +77,11 @@ pub(super) fn row(index: usize, repo: &RepoInfo, monitor: &MonitoredRepo, cx: &A
                 .role(Role::Button)
                 .aria_label(label.clone())
                 .max_w_full()
-                .py(GAP / 4.)
-                .rounded(radius::WIDGET)
-                .text_color(t.accent)
+                .px(space::XS)
+                .py(space::XXS)
+                .rounded(radius::ITEM)
+                .text_color(t.fg)
+                .font_weight(FontWeight::MEDIUM)
                 .hover(|d| d.bg(t.hover))
                 .child(div().min_w_0().truncate().child(label))
                 .on_click(move |_, w, cx| forge::show_mr(cx, w, path.clone(), number))
@@ -83,7 +90,7 @@ pub(super) fn row(index: usize, repo: &RepoInfo, monitor: &MonitoredRepo, cx: &A
                 .test_support()
                 .role(Role::Button)
                 .aria_label("Create MR")
-                .h(GAP * 2.)
+                .h(segment::HEIGHT)
                 .on_click(move |_, w, cx| {
                     Workspace::global(cx)
                         .update(cx, |ws, cx| ws.set_current(Some(path.clone()), cx));
@@ -91,7 +98,7 @@ pub(super) fn row(index: usize, repo: &RepoInfo, monitor: &MonitoredRepo, cx: &A
                 })
         }
     });
-    div()
+    ui::card(div(), cx)
         .id(("overview.repo", index))
         .when_some(member, |d, repo| {
             d.on_aux_click(move |event, window, cx| {
@@ -105,22 +112,25 @@ pub(super) fn row(index: usize, repo: &RepoInfo, monitor: &MonitoredRepo, cx: &A
         })
         .flex()
         .flex_col()
-        .gap(GAP / 4.)
-        .py(GAP / 2.)
-        .border_b_1()
-        .border_color(t.line)
+        .gap(space::XS)
+        .px(space::LG)
+        .py(space::MD)
         .child(
             div()
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap(GAP)
+                .gap(space::MD)
                 .child(
                     labeled(("overview.repo.name", index), repo.name.clone())
+                        .text_size(text::BODY)
                         .font_weight(FontWeight::SEMIBOLD),
                 )
                 .child(
-                    labeled(("overview.repo.branch", index), branch).font_family(theme::mono(cx)),
+                    labeled(("overview.repo.branch", index), branch)
+                        .font_family(theme::mono(cx))
+                        .text_size(text::SMALL)
+                        .text_color(t.muted),
                 ),
         )
         .child(
@@ -128,8 +138,9 @@ pub(super) fn row(index: usize, repo: &RepoInfo, monitor: &MonitoredRepo, cx: &A
                 .flex()
                 .flex_wrap()
                 .items_center()
-                .gap_x(GAP * 2.)
-                .text_size(text::BODY)
+                .gap_x(space::LG)
+                .gap_y(space::XS)
+                .text_size(text::SMALL)
                 .text_color(t.muted)
                 .child(labeled(("overview.repo.base", index), base).when_some(
                     base_error,
@@ -148,7 +159,7 @@ pub(super) fn row(index: usize, repo: &RepoInfo, monitor: &MonitoredRepo, cx: &A
                 .when_some(mr_error, |d, e| {
                     d.child(
                         labeled(("overview.repo.mrError", index), format!("MR: {e}"))
-                            .text_color(t.error),
+                            .text_color(t.fail),
                     )
                 })
                 .when_some(monitor.latest(cx), |d, r| {
@@ -158,7 +169,7 @@ pub(super) fn row(index: usize, repo: &RepoInfo, monitor: &MonitoredRepo, cx: &A
                                 ("overview.repo.pipelineError", index),
                                 format!("Pipeline: {e}"),
                             )
-                            .text_color(t.error),
+                            .text_color(t.fail),
                         )
                     } else if let Some(p) = r.value.as_ref().and_then(|list| list.first()) {
                         let label = format!("Pipeline #{} · {}", p.id, forge::name(&p.status));

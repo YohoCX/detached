@@ -54,8 +54,13 @@ parse unbinds the action. M3 rows keep their chords free until their actions exi
 | `tabs.next` / `tabs.prev` | Next / previous tab in the focused pane | Cmd+Shift+] / Cmd+Shift+[ | W4 | F |
 | `panel.sessions` | Show or Hide Sessions | Cmd+2 | Sessions | F |
 | `panel.changes` | Session Changes | Cmd+0 | Sessions | F |
+| `panel.overview` | Overview | — | 0.8.0 | F |
+| `panel.review` | Review | — | 0.8.0 | F |
+| `panel.rightRail` | Show or Hide Right Rail | — | 0.8.0 | F |
+| `session.chatOnly` | Chat Only | Cmd+Shift+M | 0.8.0 | F |
+| `peek.toggle` | Quick Look / Peek (contextual Space) | — | 0.8.0 | F |
 | `session.switch` | Switch Session or Tab | Cmd+K / Ctrl+Shift+K on Windows and Linux | Sessions | F |
-| `waiting.show` | Needs you | Cmd+J | Sessions | F |
+| `waiting.show` | Needs you (ask sheet) | Cmd+J | 0.8.0 | F |
 | `session.next` | Next Session | Cmd+Alt+] | Sessions | F |
 | `session.prev` | Previous Session | Cmd+Alt+[ | Sessions | F |
 | `pane.splitRight` | Split Right | Cmd+\ / Alt+Shift+= on Windows and Linux | Sessions | F |

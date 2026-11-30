@@ -5,15 +5,17 @@ use detached_core::council::record::{Of, Subject};
 use detached_core::council::track::Fate;
 use detached_core::sessions::{ComparisonBase, MAIN};
 use detached_core::types::{
-    MergeRequest, MrState, Pipeline, PipelineStatus, Project, Provider, RepoInfo,
+    CommitSummary, MergeRequest, MrState, Pipeline, PipelineStatus, Project, Provider, RepoInfo,
 };
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, EntityId, FontWeight, Hsla, IntoElement, ParentElement, Role,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    AnyElement, App, Context, Entity, EntityId, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div,
 };
 use kernel::council::{self, fixes, live};
 use kernel::doc::Doc;
+use kernel::inbox::Messages;
 use kernel::repo::Repo;
 use kernel::resource::{Interest, Resource};
 use kernel::session::{Session, State};
@@ -22,19 +24,20 @@ use kernel::workspace::Workspace;
 use kernel::{forge, proc, workset};
 
 use super::{Overview, status};
-use crate::ui::{self, GAP, Icon, text, theme};
+use crate::ui::{self, Icon, Signal, space, text, theme};
 use crate::{chat, dock, util};
 
 pub(super) struct OverviewActivity {
     repos: HashMap<String, MonitoredRepo>,
     observed: HashMap<EntityId, Subscription>,
-    _registries: [Subscription; 4],
+    _registries: [Subscription; 5],
 }
 
 #[derive(Default)]
 pub(super) struct MonitoredRepo {
     rounds: Option<Interest<council::Rounds>>,
     base: Option<Base>,
+    commits: Option<(String, Interest<Vec<CommitSummary>>)>,
     branch: Option<TrackedBranch>,
     pipelines: Option<MrPipelines>,
 }
@@ -68,8 +71,13 @@ impl OverviewActivity {
                 proc::observe_runs(cx),
                 live::observe_runs(cx),
                 fixes::observe_runs(cx),
+                cx.observe(&Messages::global(cx), |_, _, cx| cx.notify()),
             ],
         }
+    }
+
+    pub(super) fn monitors(&self) -> &HashMap<String, MonitoredRepo> {
+        &self.repos
     }
 
     pub(super) fn rows(
@@ -96,8 +104,6 @@ impl OverviewActivity {
         let mut seen = HashSet::new();
         let mut needs = waiting_rows(false, cx);
         let (mut running, mut statuses) = (vec![], vec![]);
-        let colors = theme(cx);
-        let (warning, active, error) = (colors.warning, colors.accent, colors.error);
         for (repo, n, chat) in chats {
             self.watch(&chat, &mut seen, cx);
             let chat = chat.read(cx);
@@ -116,7 +122,7 @@ impl OverviewActivity {
                 format!("overview.chat.{repo}.{n}"),
                 "Agent running".into(),
                 detail,
-                active,
+                Signal::Pulse,
                 move |_, cx| chat::foreground(repo.clone(), n, cx),
                 cx,
             ));
@@ -152,7 +158,7 @@ impl OverviewActivity {
                     format!("overview.councilAgent.{}.{name}", s.entity_id().as_u64()),
                     format!("{name} is running"),
                     detail.clone(),
-                    active,
+                    Signal::Pulse,
                     move |w, cx| dock::open_doc(doc.clone(), true, w, cx),
                     cx,
                 ));
@@ -176,7 +182,7 @@ impl OverviewActivity {
                     [&f.repo, &f.task, &f.run, &f.finding],
                     "Fix agent running",
                     f.task.clone(),
-                    active,
+                    Signal::Pulse,
                     cx,
                 ));
             }
@@ -193,7 +199,7 @@ impl OverviewActivity {
                         format!("overview.process.{}.{}", p.repo, p.name),
                         p.name.clone(),
                         format!("{} · Process running", repo.name),
-                        active,
+                        Signal::Ready,
                         move |w, cx| crate::processes::show_run(path.clone(), name.clone(), w, cx),
                         cx,
                     ));
@@ -202,7 +208,7 @@ impl OverviewActivity {
             let monitor = self.repos.entry(repo.path.clone()).or_default();
             monitor.follow(repo, cx);
             statuses.push(status::row(index, repo, monitor, cx));
-            monitor.findings(repo, &mut needs, warning, cx);
+            monitor.findings(repo, &mut needs, Signal::Wait, cx);
             for (mr, p) in monitor.failed(cx) {
                 let Ok(url) = url::Url::parse(&p.web_url) else {
                     continue;
@@ -225,7 +231,7 @@ impl OverviewActivity {
                         chat::label(&repo, cx),
                         util::first_line(&mr.title)
                     ),
-                    error,
+                    Signal::Fail,
                     move |_, cx| cx.open_url(url.as_str()),
                     cx,
                 ));
@@ -278,6 +284,17 @@ impl MonitoredRepo {
             Some(_) => {}
             None => self.base = None,
         }
+        let merge_base = self
+            .base(cx)
+            .filter(|r| r.error.is_none())
+            .and_then(|r| r.value.as_ref()?.comparison.as_ref().ok())
+            .map(|c| c.merge_base.clone());
+        if self.commits.as_ref().map(|(mb, _)| mb) != merge_base.as_ref() {
+            self.commits = merge_base.map(|mb| {
+                let r = workset::commits_ahead(cx, &repo.path, &mb);
+                (mb, Interest::view(r, cx))
+            });
+        }
         let key = (|| {
             let status = Repo::get(cx, &repo.path)?.status()?;
             let (branch, upstream) = (status.branch.as_ref()?, status.upstream.as_ref()?);
@@ -325,6 +342,16 @@ impl MonitoredRepo {
         self.base.as_ref()?.comparison.loaded(cx)
     }
 
+    pub(super) fn commits<'a>(&self, cx: &'a App) -> Option<&'a [CommitSummary]> {
+        let r = self.commits.as_ref()?.1.loaded(cx)?;
+        r.value.as_deref().filter(|_| r.error.is_none())
+    }
+
+    pub(super) fn rounds<'a>(&self, cx: &'a App) -> Option<&'a council::Rounds> {
+        let r = self.rounds.as_ref()?.loaded(cx)?;
+        r.value.as_ref().filter(|_| r.error.is_none())
+    }
+
     pub(super) fn mr_lookup<'a>(&self, cx: &'a App) -> Option<&'a Resource<Option<MergeRequest>>> {
         self.branch.as_ref()?.mr.loaded(cx)
     }
@@ -358,7 +385,7 @@ impl MonitoredRepo {
             .collect()
     }
 
-    fn findings(&self, repo: &RepoInfo, needs: &mut Vec<AnyElement>, color: Hsla, cx: &App) {
+    fn findings(&self, repo: &RepoInfo, needs: &mut Vec<AnyElement>, signal: Signal, cx: &App) {
         let Some(r) = self.rounds.as_ref().and_then(|rounds| rounds.loaded(cx)) else {
             return;
         };
@@ -406,7 +433,7 @@ impl MonitoredRepo {
                     [&repo.path, task, round, id],
                     "Council review blocked",
                     thread.title.clone(),
-                    color,
+                    signal,
                     cx,
                 ));
             }
@@ -419,13 +446,13 @@ pub(super) fn waiting_rows(global: bool, cx: &App) -> Vec<AnyElement> {
         .entries()
         .filter(|e| global || crate::waiting::here(e, cx))
         .map(|e| {
-            let (label, detail, color) = crate::waiting::label(e, cx);
+            let (label, detail, signal) = crate::waiting::label(e, cx);
             let entry = e.clone();
             row(
                 crate::waiting::key(e),
                 label.into(),
                 detail,
-                color,
+                signal,
                 move |_, cx| crate::waiting::open(&entry, cx),
                 cx,
             )
@@ -477,7 +504,7 @@ fn finding_row(
     [repo, task, round, id]: [&str; 4],
     label: &str,
     title: String,
-    color: Hsla,
+    signal: Signal,
     cx: &App,
 ) -> AnyElement {
     let detail = format!("{} · {title}", chat::label(repo, cx));
@@ -487,7 +514,7 @@ fn finding_row(
         key,
         label.into(),
         detail,
-        color,
+        signal,
         move |_, cx| crate::council::show_finding(&repo, &task, &round, Some(&id), cx),
         cx,
     )
@@ -497,32 +524,38 @@ fn row(
     id: String,
     label: String,
     detail: String,
-    color: Hsla,
+    signal: Signal,
     open: impl Fn(&mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
     let t = theme(cx);
-    ui::row(SharedString::from(id), false, cx)
+    ui::card_button(SharedString::from(id), cx)
         .test_support()
         .role(Role::Button)
         .aria_label(format!("{label} · {detail}"))
         .cursor_pointer()
+        .w_full()
         .min_w_0()
-        .py(GAP / 2.)
-        .child(ui::dot(color))
+        .gap(space::MD)
+        .px(space::MD)
+        .py(space::SM)
+        .child(ui::signal_dot(signal, cx))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .child(
                     div()
-                        .text_size(text::HEADING)
-                        .font_weight(FontWeight::MEDIUM)
+                        .truncate()
+                        .text_size(text::SMALL)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.fg)
                         .child(label),
                 )
                 .child(
                     div()
-                        .text_size(text::BODY)
+                        .truncate()
+                        .text_size(text::LABEL)
                         .text_color(t.muted)
                         .child(detail),
                 ),

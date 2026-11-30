@@ -74,6 +74,10 @@ pub struct Chat {
 }
 
 impl Chat {
+    pub(crate) fn owner(&self) -> Option<(&str, &str)> {
+        self.owner.as_ref().map(|(w, s)| (w.as_str(), s.as_str()))
+    }
+
     pub(crate) fn owned_by(&self, workspace: &str, session: &str) -> bool {
         self.owner
             .as_ref()

@@ -1,161 +1,266 @@
-//! The notice stack at the bottom right, newest last.
+//! Action toasts at bottom right on `ui::overlay::toast_stack`: one monochrome primary action
+//! each, auto-dismiss except failures, hover pauses countdown; replaces and feeds `Activity::notices`.
 
-use gpui_kit::base::{SelectableText, TestSupportExt};
-use gpui_kit::{
-    Animation, AnimationExt, App, ClickEvent, ClipboardItem, Context, FontWeight,
-    InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, div, ease_out_quint, prelude::FluentBuilder, px,
-};
-
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use detached_core::error::Result;
 use detached_core::os;
-
-use crate::ui::{self, Icon, text, theme};
-use kernel::activity::{Activity, Level, Notice};
+use gpui_kit::base::{SelectableText, TestSupportExt};
+use gpui_kit::{
+    AnyElement, App, ClickEvent, ClipboardItem, Context, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    SystemNotification, Task, Window, div, relative,
+};
+use kernel::activity::{Activity, Level, Notice, ToastAction, ToastSignal};
 use kernel::blocking;
 
+use crate::ui::overlay::{toast_card, toast_stack};
+use crate::ui::theme::{mono, segment};
+use crate::ui::{self, Icon, Signal, space, text, theme};
+use crate::{actions, dock, sessions, shell};
+
 pub struct Notices {
+    notified: HashSet<u64>,
     _activity: Subscription,
 }
 
 impl Notices {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Notices {
+            notified: HashSet::new(),
             _activity: cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
+        }
+    }
+
+    fn mirror_unfocused(&mut self, notices: &[Notice], window: &Window, cx: &mut Context<Self>) {
+        if window.is_window_active() {
+            for n in notices {
+                self.notified.insert(n.id);
+            }
+            return;
+        }
+        for n in notices {
+            if !self.notified.insert(n.id) {
+                continue;
+            }
+            if matches!(n.signal, Some(ToastSignal::Ready | ToastSignal::Fail)) {
+                cx.show_system_notification(SystemNotification {
+                    tag: format!("toast:{}", n.id).into(),
+                    title: n.title.clone().into(),
+                    body: n.body.clone().unwrap_or_default().into(),
+                    actions: vec![],
+                });
+            }
         }
     }
 }
 
 impl Render for Notices {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let notices = Activity::global(cx).read(cx).notices.clone();
-        div()
-            .absolute()
-            .right(px(16.))
-            .bottom(px(34.))
-            .w(px(360.))
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .children(notices.into_iter().map(|n| notice(n, cx)))
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let activity = Activity::global(cx);
+        let notices = activity.read(cx).notices.clone();
+        self.mirror_unfocused(&notices, window, cx);
+        if notices.is_empty() {
+            return div().into_any_element();
+        }
+        let items: Vec<_> = notices
+            .into_iter()
+            .map(|n| {
+                let (remaining, paused) = {
+                    let a = activity.read(cx);
+                    (a.remaining(n.id), a.is_paused(n.id))
+                };
+                toast(n, remaining, paused, cx)
+            })
+            .collect();
+        toast_stack(items).into_any_element()
     }
 }
 
-/// A notice: its severity is the border and the icon, and its buttons say what they do.
-fn notice(n: Notice, cx: &App) -> impl IntoElement {
+fn toast_signal(n: &Notice) -> Signal {
+    match n.signal {
+        Some(ToastSignal::Neutral) => Signal::Neutral,
+        Some(ToastSignal::Ready) => Signal::Ready,
+        Some(ToastSignal::Wait) => Signal::Wait,
+        Some(ToastSignal::Fail) => Signal::Fail,
+        None => match n.level {
+            Level::Info => Signal::Neutral,
+            Level::Warn => Signal::Wait,
+            Level::Error => Signal::Fail,
+        },
+    }
+}
+
+fn toast(
+    n: Notice,
+    remaining: Option<(u64, u64)>,
+    paused: bool,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let t = theme(cx);
-    let (id, level) = (n.id, n.level);
+    let id = n.id;
+    let signal = toast_signal(&n);
     let dismiss = move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
         Activity::global(cx).update(cx, |a, cx| a.dismiss(id, cx))
     };
-    let (border, icon) = match level {
-        Level::Info => (t.panel_edge, None),
-        Level::Warn => (t.warning, Some(Icon::Warning)),
-        Level::Error => (t.error, Some(Icon::Error)),
-    };
-    let title = div()
-        .flex()
-        .items_start()
-        .gap(px(8.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .children(icon.map(|i| div().flex_none().pt(px(2.)).text_color(border).child(i)))
-        .child(div().flex_1().min_w_0().child(n.title.clone()))
-        .when(level == Level::Info, |d| {
-            d.child(
-                ui::titled(
-                    ui::icon_button("close", Icon::Close.size(px(12.)), cx),
-                    "Close",
-                )
-                .test_support()
-                .h(px(18.))
-                .min_w(px(18.))
-                .on_click(dismiss),
-            )
-        });
+    let close = ui::titled(
+        ui::icon_button("close", Icon::Close.size(text::SMALL), cx),
+        "Dismiss",
+    )
+    .test_support()
+    .h(segment::HEIGHT)
+    .min_w(segment::HEIGHT)
+    .on_click(dismiss)
+    .into_any_element();
+
     let body = n.body.clone().map(|b| {
         div()
             .id("body")
-            .mt(px(4.))
-            .max_h(px(200.))
+            .pl(space::LG)
+            .max_h(space::PAGE * 5.)
             .overflow_y_scroll()
             .text_size(text::SMALL)
-            .text_color(if level == Level::Error { t.fg } else { t.muted })
+            .text_color(if n.level == Level::Error { t.fg } else { t.muted })
             .child(SelectableText::new("text", b))
     });
+
     let files = (!n.files.is_empty()).then(|| {
         div()
             .id("files")
-            .mt(px(6.))
-            .max_h(px(200.))
+            .pl(space::LG)
+            .max_h(space::PAGE * 5.)
             .overflow_y_scroll()
-            .font_family(ui::theme::mono(cx))
-            .text_size(text::SMALL)
+            .font_family(mono(cx))
+            .text_size(text::LABEL)
+            .text_color(t.muted)
             .children(
                 n.files
                     .iter()
-                    .map(|file| div().py(px(2.)).truncate().child(file.clone())),
+                    .map(|file| div().py(space::XXS).truncate().child(file.clone())),
             )
     });
-    let action = |id: &'static str, label: &'static str, primary: bool| match primary {
-        true => ui::primary_button(id, label, cx),
-        false => ui::button(id, label, cx),
+
+    let primary: Option<AnyElement> = if let Some((label, act)) = n.action.clone() {
+        Some(
+            ui::primary_button("toast.action", SharedString::from(label), cx)
+                .test_support()
+                .h(segment::HEIGHT)
+                .px(space::LG)
+                .on_click(move |_, w, cx| {
+                    Activity::global(cx).update(cx, |a, cx| a.dismiss(id, cx));
+                    run_action(act.clone(), w, cx);
+                })
+                .into_any_element(),
+        )
+    } else if let Some(file) = n.open.clone() {
+        Some(
+            ui::primary_button("open", "Open", cx)
+                .test_support()
+                .h(segment::HEIGHT)
+                .px(space::LG)
+                .on_click(move |_, _, cx| {
+                    Activity::global(cx).update(cx, |a, cx| a.dismiss(id, cx));
+                    open_file(file.clone(), cx);
+                })
+                .into_any_element(),
+        )
+    } else if let Some(file) = n.reveal.clone() {
+        Some(
+            ui::primary_button("reveal", "Open file", cx)
+                .test_support()
+                .h(segment::HEIGHT)
+                .px(space::LG)
+                .on_click(move |_, _, cx| {
+                    Activity::global(cx).update(cx, |a, cx| a.dismiss(id, cx));
+                    let file = file.clone();
+                    say_error(blocking::run(cx, move || os::reveal_path(&file)), cx);
+                })
+                .into_any_element(),
+        )
+    } else if n.level == Level::Error {
+        let text = [Some(n.title.clone()), n.body.clone()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n");
+        Some(
+            ui::primary_button("copy", "Copy", cx)
+                .test_support()
+                .h(segment::HEIGHT)
+                .px(space::LG)
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                })
+                .into_any_element(),
+        )
+    } else {
+        None
     };
-    let open = n.open.clone().map(|file| {
-        action("open", "Open", level == Level::Warn)
-            .test_support()
-            .on_click(move |_, _, cx| open_file(file.clone(), cx))
+
+    let status_text = match remaining {
+        None => "Stays until dismissed".to_string(),
+        Some(_) if paused => "Paused on hover".to_string(),
+        Some((rem, _)) => format!("{}s · hover pauses", rem.div_ceil(1000)),
+    };
+    let progress = remaining.map(|(rem, total)| {
+        let frac = if total == 0 {
+            0.0
+        } else {
+            (rem as f32 / total as f32).clamp(0.0, 1.0)
+        };
+        div()
+            .absolute()
+            .left_0()
+            .bottom_0()
+            .h(space::XXS)
+            .w(relative(frac))
+            .bg(t.fg.opacity(if paused { 0.45 } else { 0.22 }))
     });
-    let reveal = n.reveal.clone().map(|file| {
-        action("reveal", "Open file", level == Level::Warn)
-            .test_support()
-            .on_click(move |_, _, cx| {
-                let file = file.clone();
-                say_error(blocking::run(cx, move || os::reveal_path(&file)), cx);
-            })
-    });
-    let copy = (level == Level::Error).then(|| {
-        let text = [Some(n.title.clone()), n.body.clone()];
-        let text = text.into_iter().flatten().collect::<Vec<_>>().join("\n");
-        ui::button("copy", "Copy", cx)
-            .test_support()
-            .on_click(move |_, _, cx| {
-                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
-            })
-    });
-    let acts = n.open.is_some() || n.reveal.is_some();
-    let close = match level {
-        Level::Info => None,
-        Level::Warn if acts => Some(ui::button("close", "Not now", cx)),
-        _ => Some(ui::button("close", "Dismiss", cx)),
-    }
-    .map(|b| b.test_support().on_click(dismiss));
-    let buttons = div()
+
+    let footer = div()
         .flex()
-        .justify_end()
-        .gap(px(8.))
-        .mt(px(10.))
-        .children(copy)
-        .children(close)
-        .children(open)
-        .children(reveal);
-    let has_buttons = level != Level::Info || acts;
-    ui::glass(div(), cx)
-        .id(("notice", id as usize))
-        .test_support()
-        .occlude()
-        .p(px(12.))
-        .border_color(border)
-        .child(title)
+        .items_center()
+        .justify_between()
+        .gap(space::MD)
+        .pl(space::LG)
+        .pt(space::XXS)
+        .child(
+            div()
+                .id("toast.status")
+                .test_support()
+                .aria_label(status_text.clone())
+                .font_family(mono(cx))
+                .text_size(text::LABEL)
+                .text_color(t.muted)
+                .child(status_text),
+        )
+        .children(primary);
+
+    let card = toast_card(("notice", id as usize), signal, n.title, Some(close), cx)
+        .on_hover(move |hovered: &bool, _, cx| {
+            Activity::global(cx).update(cx, |a, cx| a.set_paused(id, *hovered, cx));
+        })
         .children(body)
         .children(files)
-        .when(has_buttons, |d| d.child(buttons))
-        .with_animation(
-            ("notice.in", id as usize),
-            Animation::new(ui::motion::SLOW).with_easing(ease_out_quint()),
-            |n, t| n.opacity(t).relative().left(px(32. * (1. - t))),
-        )
+        .child(footer)
+        .children(progress);
+
+    ui::appear(("notice.in", id as usize), card, 8., ui::motion::FAST)
+}
+
+fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
+    match action {
+        ToastAction::Command(cmd) => actions::dispatch(window, cx, &cmd),
+        ToastAction::Doc(doc) => {
+            shell::enter_session(window, cx);
+            dock::open_doc(doc, true, window, cx);
+        }
+        ToastAction::Session(sid) => {
+            sessions::select(&sid, window, cx);
+            dock::open_doc(kernel::doc::Doc::SessionOverview, true, window, cx);
+        }
+    }
 }
 
 fn open_file(file: PathBuf, cx: &mut App) {

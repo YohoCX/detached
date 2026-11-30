@@ -71,6 +71,11 @@ pub fn current_mr(
     })
 }
 
+/// Already-created pipeline resource for `repo`, if any; never starts a network load.
+pub fn loaded_pipelines(cx: &App, repo: &str) -> Option<Entity<Resource<Vec<Pipeline>>>> {
+    resource::find(cx, &format!("pipelines\0{repo}\0None\0false"))
+}
+
 /// `repo`'s pipelines, every branch's with `all`, or MR `mr`'s; a moved head reloads them.
 pub fn pipelines(
     cx: &mut App,

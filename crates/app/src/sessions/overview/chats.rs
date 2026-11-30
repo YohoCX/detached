@@ -1,13 +1,14 @@
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, InteractiveElement, IntoElement, ParentElement, Role, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
+    AnyElement, App, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
+    SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
 use kernel::doc::Doc;
 use kernel::session::Item;
 use kernel::workspace::Workspace;
 
-use crate::ui::{self, GAP, radius, text, theme};
+use crate::ui::theme::segment;
+use crate::ui::{self, space, text, theme};
 use crate::{chat, dock, util};
 
 pub(super) fn block(cx: &App) -> impl IntoElement + use<> {
@@ -26,17 +27,18 @@ pub(super) fn block(cx: &App) -> impl IntoElement + use<> {
         .flex()
         .flex_col()
         .min_w_0()
-        .gap(GAP / 2.)
+        .gap(space::SM)
         .child(
             div()
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(GAP)
-                .child(super::heading("overview.chats", "Chats", cx))
+                .gap(space::MD)
+                .child(super::section_label("overview.chats", "Chats", cx))
                 .child(
                     ui::quiet_button("overview.allChats", "All chats…", cx)
                         .test_support()
+                        .h(segment::HEIGHT)
                         .on_click(|_, w, cx| dock::open("chats", w, cx)),
                 ),
         )
@@ -47,7 +49,7 @@ pub(super) fn block(cx: &App) -> impl IntoElement + use<> {
                     .id("overview.chats.empty")
                     .test_support()
                     .aria_label(note)
-                    .text_size(text::BODY)
+                    .text_size(text::SMALL)
                     .text_color(theme(cx).muted)
                     .child(note),
             )
@@ -86,30 +88,35 @@ fn row(i: usize, tab: chat::Tab, cx: &App) -> AnyElement {
             })
     });
     let doc = Doc::Chat { repo, n };
-    ui::pressable(("overview.chats.row", i))
+    ui::card_button(("overview.chats.row", i), cx)
         .test_support()
         .role(Role::Button)
         .aria_label(title.clone())
         .aria_description(format!("{state:?} · {place}"))
-        .gap(GAP / 2.)
-        .px(GAP / 2.)
-        .py(GAP / 3.)
-        .rounded(radius::WIDGET)
-        .hover(|d| d.bg(t.hover))
+        .w_full()
+        .gap(space::MD)
+        .px(space::MD)
+        .py(space::SM)
         .child(div().flex_none().child(chat::state_icon(state, cx)))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(text::BODY)
-                .child(div().truncate().child(format!("{title} · {place}")))
+                .text_size(text::SMALL)
+                .child(
+                    div()
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.fg)
+                        .child(format!("{title} · {place}")),
+                )
                 .children(preview.map(|preview| {
                     div()
                         .id(("overview.chats.preview", i))
                         .test_support()
                         .aria_label(preview.clone())
                         .truncate()
-                        .text_size(text::SMALL)
+                        .text_size(text::LABEL)
                         .text_color(t.muted)
                         .child(preview)
                 })),

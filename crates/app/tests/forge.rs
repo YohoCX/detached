@@ -115,6 +115,9 @@ fn line(i: usize) -> (&'static str, usize) {
 }
 
 fn pane_item(cx: &mut VisualTestContext, name: &str) {
+    if cx.find("pane.new").is_none() {
+        cx.click("sessions.row.main");
+    }
     cx.click("pane.new");
     let item = (0usize..20)
         .map(|n| ("menu.item", n))

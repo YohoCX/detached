@@ -2,6 +2,7 @@
 covers:
   - crates/kernel/src/inbox.rs
   - crates/kernel/src/inbox
+  - crates/app/src/sessions/overview/room.rs
 ---
 # kernel::inbox
 
@@ -10,8 +11,9 @@ Messages between agent sessions (PLAN-AGENT-HOST §9), including worker reports 
 Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixed prompt `WAKE`.
 
 ## Public API
-- `Messages` holds a disk-backed snapshot in `saved`. Read it with `Messages::get(cx)`,
-  `group(id)`, `inbox(id)` and `fresh_name()`.
+- `Messages` holds a disk-backed snapshot in `saved` and the live watches. Read it with `Messages::get(cx)`,
+  `group(id)`, `inbox(id)`, `watches()` and `fresh_name()`.
+- `Watch { id, watcher, repo, target }`: what a live process or pipeline watch is about.
 - `Message { id, from, text, reply_to, read, report }` identifies its sender by conversation ID or `DETACHED`.
 - `join(cx, id, Some(name) | None)` — into a group, made if new, or out; an empty group goes.
 - `new_group(cx, id)` creates a group with the first available name and puts `id` in it.
@@ -42,6 +44,8 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
    it every 10 s and reads only loads made after the watch: the first fresh list fixes the lowest
    id that counts (its newest if that runs, else the next). The first answer delivers once and
    drops the watch.
+6. The session room observes `Messages::global(cx)` and reads the persisted group and inboxes
+   by conversation ID. It shows the unread state beside each message and the group's live watches.
 
 ## Gotchas
 - Inboxes, groups and wake preferences follow conversation IDs across tab closes and app restarts.
@@ -62,4 +66,6 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
   The Codex test also covers a missing acknowledgement and the returned queued prompt.
 - `crates/app/tests/chat.rs` checks the message menu after reopening a chat and the inbox after a
   delayed wake acknowledgement.
+- `crates/app/tests/session_room.rs` covers a group message visible in the room and saved on disk,
+  with a live process watch alongside it.
 - Run: `cargo test -p detached-kernel inbox::`.

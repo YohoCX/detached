@@ -16,7 +16,7 @@ use gpui_kit::{
 use super::{Mode, Search, close, open, open_tabs};
 use crate::actions::{self, Action, Group, Registration};
 use crate::repos::{self, CheckoutTarget};
-use crate::ui::{self, Icon, radius, text, theme};
+use crate::ui::{self, Icon, radius, space, text, theme};
 use crate::util::fuzzy;
 use crate::{files, keymap};
 use kernel::activity::Activity;
@@ -139,7 +139,6 @@ impl Palette {
             reg("vcs.popup", Group::Vcs, Mode::Vcs),
             reg("file.recent", Group::Navigate, Mode::Recent),
             reg("session.switch", Group::View, Mode::Session),
-            reg("waiting.show", Group::View, Mode::Waiting),
             actions::register(cx, "tabs.switcher", "Switch Tab", Group::View, |_, cx| {
                 open_tabs(1, cx)
             }),
@@ -176,7 +175,7 @@ impl Palette {
         let mode = cx.global::<Search>().mode;
         let previous = self.mode;
         if mode != self.mode {
-            if self.mode.is_none() || matches!(mode, Some(Mode::Checkout(_) | Mode::Waiting)) {
+            if self.mode.is_none() || matches!(mode, Some(Mode::Checkout(_))) {
                 self.input.update(cx, |s, cx| s.set_value("", window, cx));
                 self.branches.clear();
                 self.branch_repo = None;
@@ -229,7 +228,6 @@ impl Palette {
             (Some(Mode::File), _, _) => format!("File name in {}", w.session_name()),
             (Some(Mode::Everywhere), _, _) => format!("Search in {}", w.session_name()),
             (Some(Mode::Session), _, _) => "Switch to a session or a tab".into(),
-            (Some(Mode::Waiting), _, _) => "Search waiting items".into(),
             (Some(Mode::Tabs), _, _) => "Switch to a tab in this pane".into(),
             (Some(Mode::Checkout(_)), _, _) => "Search checkouts".into(),
             _ => "Type to search".into(),
@@ -394,7 +392,7 @@ impl Palette {
                     .collect();
                 hits(&items, &query)
             }
-            Some(Mode::Session | Mode::Waiting) => {
+            Some(Mode::Session) => {
                 let waiting = Waiting::get(cx)
                     .entries()
                     .map(|entry| {
@@ -403,9 +401,6 @@ impl Palette {
                     })
                     .collect::<Vec<_>>();
                 let mut rows = hits(&waiting, &query);
-                if self.mode == Some(Mode::Waiting) {
-                    return rows;
-                }
                 let w = Workspace::get(cx);
                 let mut items = vec![Item::Session(
                     detached_core::sessions::MAIN.into(),
@@ -563,9 +558,9 @@ impl Palette {
             .w_full()
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(space::MD)
             .h(ROW)
-            .px(px(10.))
+            .px(space::MD)
             .rounded(radius::ITEM)
             .when(on, |r| r.bg(t.popover_selected).shadow(vec![ring]))
             .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
@@ -603,7 +598,7 @@ impl Palette {
                 .child(name(&label, &row.indices).flex_1().min_w_0().truncate())
                 .child(small.child(detail)),
             Item::Waiting(_, entry) => base
-                .child(ui::dot(crate::waiting::label(entry, cx).2))
+                .child(ui::signal_dot(crate::waiting::label(entry, cx).2, cx))
                 .child(name(&label, &row.indices).flex_1().min_w_0().truncate())
                 .child(small.child(detail)),
             Item::Checkout { .. } => base
@@ -655,10 +650,10 @@ impl Render for Palette {
         let head = div()
             .flex()
             .items_center()
-            .gap(px(12.))
-            .pt(px(12.))
-            .px(px(16.))
-            .pb(px(6.))
+            .gap(space::LG)
+            .pt(space::LG)
+            .px(space::XL)
+            .pb(space::SM)
             .child(
                 div()
                     .flex_1()
@@ -678,7 +673,7 @@ impl Render for Palette {
             });
         // `Input::h` sizes only multi-line inputs.
         let query = Styled::h(Input::new(&self.input).id("palette.query"), px(40.))
-            .px(px(12.))
+            .px(space::LG)
             .text_size(text::TITLE)
             .rounded(radius::FIELD)
             .bg(t.input);
@@ -694,15 +689,14 @@ impl Render for Palette {
         )
         .track_scroll(&self.scroll)
         .test_support()
-        .h(ROW * n as f32 + px(8.))
+        .h(ROW * n as f32 + space::MD)
         .max_h(px(420.))
         .min_h_0()
-        .px(px(8.))
-        .pb(px(8.));
+        .px(space::MD)
+        .pb(space::MD);
         let empty = match (mode, self.input.read(cx).value().is_empty()) {
             (Mode::Everywhere, true) => "Search files, branches and actions",
             (Mode::File | Mode::Recent, true) => "No recent files",
-            (Mode::Waiting, true) => "Nothing waiting",
             _ => "Nothing found",
         };
         let empty = div()
@@ -711,10 +705,10 @@ impl Render for Palette {
             .aria_label(empty)
             .flex()
             .items_center()
-            .gap(px(8.))
-            .px(px(18.))
-            .pt(px(14.))
-            .pb(px(22.))
+            .gap(space::MD)
+            .px(space::XL)
+            .pt(space::LG)
+            .pb(space::XXL)
             .text_color(t.muted)
             .child(Icon::Search.size(px(14.)))
             .child(empty);
@@ -750,7 +744,7 @@ impl Render for Palette {
                 cx.stop_propagation();
             }))
             .child(head)
-            .child(div().pt(px(4.)).px(px(10.)).pb(px(8.)).child(query))
+            .child(div().pt(space::XS).px(space::MD).pb(space::MD).child(query))
             .map(|d| {
                 if n == 0 {
                     d.child(empty)

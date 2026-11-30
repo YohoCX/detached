@@ -208,7 +208,7 @@ impl Page {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(ui::space::MD)
                         .text_size(text::SMALL)
                         .text_color(theme(cx).muted)
                         .child("Include forks")
@@ -325,7 +325,7 @@ impl Page {
         let field = div()
             .flex()
             .flex_col()
-            .gap(px(4.))
+            .gap(ui::space::XS)
             .child(
                 div()
                     .w(ui::TAB_TITLE)
@@ -577,7 +577,7 @@ impl Render for Page {
             let name = div()
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .gap(ui::space::SM)
                 .child(
                     div()
                         .truncate()

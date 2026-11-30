@@ -312,7 +312,7 @@ impl Sidebar {
         };
         let t = theme(cx);
         let chat = folder.to_string();
-        let actions = div().flex().gap(px(2.)).children([
+        let actions = div().flex().gap(ui::space::XXS).children([
             ui::hover_button("newChat", Icon::Chat.size(px(12.)), "New chat here", cx)
                 .test_support()
                 .on_click(move |_, _, cx| crate::chat::new_chat(chat.clone(), cx)),
@@ -381,8 +381,8 @@ impl Sidebar {
             })
             .child(slot().text_color(t.muted).child(chevron(open)))
             .child(name_of(name.to_string()))
-            .children((changes > 0).then(|| changed(changes, t)))
-            .children(failed.map(|e| failure(e, t)))
+            .children((changes > 0).then(|| changed(changes, &t)))
+            .children(failed.map(|e| failure(e, &t)))
     }
 
     fn repo(&self, ix: usize, r: &RepoRow, cx: &mut Context<Self>) -> impl IntoElement {
@@ -422,7 +422,7 @@ impl Sidebar {
         let branch = match status {
             Some(Err(e)) => {
                 said.push(e.clone());
-                Some(failure(e.clone(), t).into_any_element())
+                Some(failure(e.clone(), &t).into_any_element())
             }
             Some(Ok(st)) => {
                 let head = st.head.as_deref().map_or("?", |h| &h[..h.len().min(8)]);
@@ -453,7 +453,7 @@ impl Sidebar {
             .flex()
             .min_w_0()
             .items_center()
-            .gap(px(6.))
+            .gap(ui::space::SM)
             .text_size(text::SMALL)
             .text_color(t.muted)
             .when(!said.is_empty(), |d| {
@@ -462,14 +462,14 @@ impl Sidebar {
             .children(branch)
             .children(
                 st.filter(|s| !s.changes.is_empty())
-                    .map(|s| changed(s.changes.len(), t)),
+                    .map(|s| changed(s.changes.len(), &t)),
             )
             .children((!ab.is_empty()).then(|| div().flex_none().child(ab.join(" "))));
         let one = |kind| {
             let r = path.clone();
             move |_: &ClickEvent, _: &mut Window, cx: &mut App| sync_one(kind, r.clone(), cx)
         };
-        let actions = div().flex().gap(px(2.)).children([
+        let actions = div().flex().gap(ui::space::XXS).children([
             ui::hover_button("fetch", Icon::Fetch.size(px(12.)), "Fetch", cx)
                 .test_support()
                 .on_click(one(Kind::Fetch)),
@@ -525,9 +525,9 @@ impl Render for Sidebar {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(4.))
+            .gap(ui::space::XS)
             .h(px(44.))
-            .px(px(12.))
+            .px(ui::space::LG)
             .child(
                 div()
                     .id("sidebar.filter")
@@ -584,7 +584,7 @@ impl Render for Sidebar {
             .flex_col()
             .size_full()
             .min_w_0()
-            .pb(px(6.))
+            .pb(ui::space::SM)
             .child(toolbar)
             .child(body)
     }
@@ -597,10 +597,10 @@ fn line(ix: usize, depth: usize) -> ObservedElement<Stateful<Div>> {
         .test_support()
         .flex()
         .items_center()
-        .gap(px(4.))
+        .gap(ui::space::XS)
         .h(ROW)
-        .mx(px(6.))
-        .pr(px(8.))
+        .mx(ui::space::SM)
+        .pr(ui::space::MD)
         .rounded(radius::WIDGET);
     nest(row, depth)
 }
@@ -626,7 +626,7 @@ fn changed(n: usize, t: &Theme) -> impl IntoElement {
         .flex()
         .flex_none()
         .items_center()
-        .gap(px(2.))
+        .gap(ui::space::XXS)
         .text_size(text::LABEL)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(t.warning)
@@ -673,9 +673,9 @@ fn empty(text: &'static str, cx: &App) -> ObservedElement<Stateful<Div>> {
         .flex()
         .flex_col()
         .items_center()
-        .gap(px(12.))
-        .px(px(12.))
-        .py(px(24.))
+        .gap(ui::space::LG)
+        .px(ui::space::LG)
+        .py(ui::space::XXL)
         .text_color(theme(cx).muted)
         .child(text)
 }

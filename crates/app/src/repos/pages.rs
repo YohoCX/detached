@@ -775,7 +775,7 @@ fn form_view(f: &Form, cx: &mut Context<Model>) -> impl IntoElement + use<> {
         div()
             .flex()
             .flex_col()
-            .gap(px(4.))
+            .gap(ui::space::XS)
             .text_color(t.muted)
             .child(label)
             .child(field)
@@ -787,9 +787,9 @@ fn form_view(f: &Form, cx: &mut Context<Model>) -> impl IntoElement + use<> {
         .test_support()
         .flex()
         .flex_col()
-        .gap(px(10.))
-        .py(px(10.))
-        .px(px(12.))
+        .gap(ui::space::MD)
+        .py(ui::space::MD)
+        .px(ui::space::LG)
         .bg(t.header_bg)
         .rounded(radius::FIELD)
         .capture_action(cx.listener(|this, _: &Enter, window, cx| {
@@ -810,7 +810,7 @@ fn form_view(f: &Form, cx: &mut Context<Model>) -> impl IntoElement + use<> {
         .child(
             div()
                 .flex()
-                .gap(px(6.))
+                .gap(ui::space::SM)
                 .child(
                     ui::primary_button("accounts.save", "Save", cx)
                         .test_support()

@@ -23,7 +23,6 @@ Features after milestone 1, newest first.
 | Native Windows sandbox for councils | Isolate an untrusted subject's participants on Windows without WSL2: an AppContainer or a restricted token, with a proxy allowlist for egress. Or Claude Code's own native sandbox: 2.1.322 has one behind a feature gate, which needs `claude sandbox install` (admin) to provision a sandbox user and network filters. Today they run in WSL2 or unisolated after a consent ([PLAN-COUNCIL.md](../PLAN-COUNCIL.md) §3). |
 | Theme editor | In Settings with a live preview, saving to a theme file; one mutable preview slot, so a `Theme` does not leak per edit. |
 | Icon packs | UI and file type icons replaceable from the config directory; needs a licensed or own set of file type icons first. |
-| Density and a spacing scale | The ~840 `px()` in views onto tokens; many are geometry rather than spacing, such as the 90 px traffic light inset. |
 | Plugin catalog | Plugins in GitHub Releases, a signed JSON index with a sequence number in a `detached-plugins` repo, moderated by PR, its own minisign key, a revocation list. The index URL can move to a VPS later. |
 | Plugin install with account tokens | From a private repo with a connected account's token. |
 | Process plugins and host widgets | JSON over stdio with a version handshake, host widgets `chat`, `diff`, `markdown`, `list`, `tree`, `table`. |

@@ -1,0 +1,299 @@
+mod common;
+
+use std::path::PathBuf;
+
+use common::*;
+use detached_app::ui::theme::rail;
+use detached_app::{actions, chat};
+use detached_core::processes::{self, Definition};
+use detached_core::sessions;
+use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext, px, size};
+use kernel::activity::Level;
+
+fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
+    cx.find(id).and_then(|e| e.label().map(String::from))
+}
+
+fn worktree(sb: &Sandbox, name: &str, branch: &str) -> PathBuf {
+    let main = repo(sb, name);
+    let tree = sb.path(&format!("{name}-{branch}"));
+    sb.git(
+        &main,
+        &["worktree", "add", "-b", branch, &tree.display().to_string()],
+    );
+    tree
+}
+
+#[gpui_kit::test]
+fn overview_renders_the_three_zone_frame_title_bar_and_left_and_right_rails(
+    cx: &mut TestAppContext,
+) {
+    let mut ready_id = String::new();
+    let mut working_id = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let clean = worktree(sb, "api", "renewal");
+        let dirty = worktree(sb, "web", "checkout");
+        write(&dirty, [("draft.txt", "pending\n")]);
+        ready_id = sessions::adopt(&sb.state, &ws, "Renewal", &[clean.display().to_string()])
+            .unwrap()
+            .id;
+        working_id = sessions::adopt(&sb.state, &ws, "Checkout", &[dirty.display().to_string()])
+            .unwrap()
+            .id;
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+
+    for id in [
+        "workspaces",
+        "title.needs",
+        "title.newMission",
+        "search.pill",
+        "sync.fetch",
+        "sync.pull",
+        "sessions",
+        "rail.overview",
+        "rail.review",
+        "rail.chats",
+        "sessions.row.main",
+        "rail.plugins",
+        "rail.plugins.manage",
+        "rail.quota",
+        "sessions.archive",
+        "rail.settings",
+        "overview.page",
+        "overview.summary",
+        "overview.ready",
+        "overview.ready.0",
+        "overview.working",
+        "overview.working.0",
+        "overview.dispatch",
+        "shell.right",
+        "right.working",
+        "right.events",
+        "right.processes",
+    ] {
+        assert!(app.find(id).is_some_and(|e| e.visible()), "missing {id}");
+    }
+    assert!(app.find("shell.rail").is_none());
+    assert!(app.find("session.explorer").is_none());
+    assert_eq!(app.find("rail.overview").unwrap().selected(), Some(true));
+    assert_eq!(label(app, "rail.review.count").as_deref(), Some("1"));
+    assert_eq!(label(app, "overview.ready.0").as_deref(), Some("Renewal"));
+    assert_eq!(label(app, "overview.working.0").as_deref(), Some("Checkout"));
+    assert!(
+        app.find(SharedString::from(format!("sessions.row.{ready_id}")))
+            .is_some()
+    );
+    assert!(
+        app.find(SharedString::from(format!("sessions.row.{working_id}")))
+            .is_some()
+    );
+
+    let left = app.find("sessions").unwrap().bounds();
+    let center = app.find("shell.center").unwrap().bounds();
+    let right = app.find("shell.right").unwrap().bounds();
+    assert!(left.right() < center.left());
+    assert!(center.right() < right.left());
+    assert_eq!(left.size.width, px(rail::LEFT));
+    assert_eq!(right.size.width, px(rail::RIGHT));
+
+    app.click("overview.dispatch");
+    assert_eq!(
+        label(app, "palette").as_deref(),
+        Some("Switch Session or Tab")
+    );
+    app.press("escape");
+    assert!(app.find("palette").is_none());
+
+    app.click("rail.plugins.manage");
+    assert!(app.find("settings").is_some_and(|e| e.visible()));
+    app.press("escape");
+    assert!(app.find("settings").is_none());
+}
+
+#[gpui_kit::test]
+fn rails_collapse_when_entering_a_session_and_at_narrow_width(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let clean = worktree(sb, "api", "renewal");
+        sessions::adopt(&sb.state, &ws, "Renewal", &[clean.display().to_string()]).unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    assert!(app.find("sessions").is_some());
+    assert!(app.find("shell.right").is_some());
+
+    app.click("overview.ready.0");
+    assert!(app.find("mission.peek").is_some_and(|e| e.visible()));
+    app.press("enter");
+    assert!(app.find("overview.page").is_none());
+    assert!(app.find("session.overview").is_some_and(|e| e.visible()));
+    assert!(app.find("sessions").is_none());
+    assert_eq!(
+        app.find("shell.rail").unwrap().bounds().size.width,
+        rail::WIDTH
+    );
+    assert!(app.find("session.explorer").is_some_and(|e| e.visible()));
+    assert!(app.find("shell.right").is_none());
+
+    app.press("secondary-2");
+    assert!(app.find("sessions").is_some());
+    assert!(app.find("shell.rail").is_none());
+    app.press("secondary-2");
+    assert!(app.find("sessions").is_none());
+    assert!(app.find("shell.rail").is_some());
+
+    app.press("secondary-1");
+    assert!(app.find("session.explorer").is_none());
+    app.press("secondary-1");
+    assert!(app.find("session.explorer").is_some());
+
+    app.click("rail.overview");
+    assert!(app.find("overview.page").is_some_and(|e| e.visible()));
+    assert!(app.find("sessions").is_some());
+    assert!(app.find("shell.right").is_some());
+    assert!(app.find("session.explorer").is_none());
+
+    app.simulate_resize(size(px(1000.), px(900.)));
+    assert!(app.find("sessions").is_none());
+    assert!(app.find("shell.rail").is_some());
+    assert!(app.find("shell.right").is_none());
+
+    app.update(|w, cx| actions::dispatch(w, cx, "panel.rightRail"));
+    settle(app);
+    assert!(app.find("shell.right").is_some());
+    app.update(|w, cx| actions::dispatch(w, cx, "panel.rightRail"));
+    settle(app);
+    assert!(app.find("shell.right").is_none());
+}
+
+#[gpui_kit::test]
+fn needs_you_shows_live_asks_and_stale_docs_with_inline_actions_and_cmd_j(
+    cx: &mut TestAppContext,
+) {
+    let app = &mut open_app_with(cx, |sb| {
+        let r = repo(sb, "api");
+        write(
+            &r,
+            [
+                ("docs/INDEX.md", "- docs/src.md — src — core docs.\n"),
+                (
+                    "docs/src.md",
+                    "---\ncovers:\n  - src\n---\n# src\n\n## Purpose\nCore.\n",
+                ),
+                ("src/w.rs", "1\n"),
+            ],
+        );
+        sb.git(&r, &["add", "."]);
+        sb.git(&r, &["commit", "-qm", "docs"]);
+        sb.commit(&r, "src/w.rs", "1\n2\n", "touch src");
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+
+    wait_until(app, |cx| cx.find(("needs.ignoreDoc", 0usize)).is_some());
+    assert_eq!(label(app, "title.needs").as_deref(), Some("Needs you · 1"));
+    assert_eq!(label(app, "rail.overview.count").as_deref(), Some("1"));
+
+    let repo_path = app.workspace(|w, _| w.repos()[0].path.clone());
+    app.update(|_, cx| chat::ask(repo_path.clone(), "wait ask-gate; ask".into(), cx));
+    wait_until(app, |cx| cx.find("doc.chat").is_some());
+    std::fs::write(app.sb.path("claude/ask-gate"), "").unwrap();
+    wait_until(app, |cx| {
+        cx.update(|_, cx| {
+            chat::find(&repo_path, 0, cx)
+                .is_some_and(|c| c.read(cx).state(cx) == chat::State::Waiting)
+        })
+    });
+
+    assert!(app.find("overview.page").is_none());
+    assert_eq!(label(app, "title.needs").as_deref(), Some("Needs you · 2"));
+
+    // Cmd+J opens the centered Ask sheet over any screen and toggles closed on a second Cmd+J.
+    app.press("secondary-j");
+    assert!(app.find("ask.sheet").is_some_and(|e| e.visible()));
+    assert!(app.find("ask.sheet.allow").is_some());
+    assert!(app.find("ask.sheet.always").is_some());
+    assert!(app.find("ask.sheet.deny").is_some());
+    app.press("secondary-j");
+    assert!(app.find("ask.sheet").is_none());
+
+    app.click("rail.overview");
+    assert!(app.find("overview.page").is_some_and(|e| e.visible()));
+    assert!(app.find(("needs.allow", 0usize)).is_some());
+    assert!(app.find(("needs.always", 0usize)).is_some());
+    assert!(app.find(("needs.deny", 0usize)).is_some());
+
+    app.click(("needs.deny", 0usize));
+    wait_until(app, |cx| cx.find(("needs.deny", 0usize)).is_none());
+    assert_eq!(label(app, "title.needs").as_deref(), Some("Needs you · 1"));
+
+    app.click(("needs.ignoreDoc", 0usize));
+    wait_until(app, |cx| cx.find("overview.needs").is_none());
+    assert_eq!(label(app, "title.needs").as_deref(), Some("Needs you"));
+}
+
+#[gpui_kit::test]
+fn right_rail_lists_live_turns_with_stop_events_and_processes(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        let r = repo(sb, "api");
+        claude(sb, &detached_core::testutil::claude::fake());
+        processes::save(
+            &sb.state,
+            &r,
+            &Definition {
+                name: "serve".into(),
+                command: if cfg!(windows) {
+                    "ping -n 60 127.0.0.1 >NUL".into()
+                } else {
+                    "sleep 60".into()
+                },
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+
+    let repo_path = app.workspace(|w, _| w.repos()[0].path.clone());
+    app.activity(|a, cx| a.record(Level::Warn, "Build cache warmed", cx));
+    app.update(|_, cx| kernel::proc::start(cx, &repo_path, "serve", false).detach());
+    wait_until(app, |cx| {
+        cx.update(|_, cx| {
+            kernel::proc::get(cx, &repo_path, "serve").is_some_and(|p| p.read(cx).running())
+        })
+    });
+
+    app.update(|_, cx| chat::ask(repo_path.clone(), "wait never".into(), cx));
+    wait_until(app, |cx| {
+        cx.update(|_, cx| {
+            chat::find(&repo_path, 0, cx)
+                .is_some_and(|c| c.read(cx).state(cx) == chat::State::Working)
+        })
+    });
+
+    app.click("rail.overview");
+    wait_until(app, |cx| cx.find(("right.turn", 0usize)).is_some());
+    assert!(app.find(("right.stop", 0usize)).is_some());
+    assert_eq!(
+        label(app, ("right.event", 0usize)).as_deref(),
+        Some("Build cache warmed")
+    );
+    assert!(app.find(("right.proc", 0usize)).is_some());
+    assert!(app.find(("right.proc.log", 0usize)).is_some());
+
+    app.click(("right.stop", 0usize));
+    wait_until(app, |cx| cx.find(("right.turn", 0usize)).is_none());
+
+    app.click(("right.proc.log", 0usize));
+    wait_until(app, |cx| {
+        label(cx, "processes.state").is_some_and(|s| s.starts_with("Running"))
+    });
+
+    app.update(|_, cx| kernel::proc::stop(cx, &repo_path, "serve", false).detach());
+    wait_until(app, |cx| {
+        cx.update(|_, cx| {
+            kernel::proc::get(cx, &repo_path, "serve").is_some_and(|p| !p.read(cx).running())
+        })
+    });
+}

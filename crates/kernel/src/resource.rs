@@ -84,6 +84,14 @@ struct Resources(HashMap<String, (AnyEntity, Apply)>);
 
 impl Global for Resources {}
 
+/// The resource under `key` if something has already created it; never starts a load.
+pub fn find<T: Send + 'static>(cx: &App, key: &str) -> Option<Entity<Resource<T>>> {
+    cx.try_global::<Resources>()?
+        .0
+        .get(key)
+        .and_then(|(e, _)| e.clone().downcast().ok())
+}
+
 /// The resource under `key`, made by `make` the first time.
 pub fn get<T: Send + 'static>(
     cx: &mut App,

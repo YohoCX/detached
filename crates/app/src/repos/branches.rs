@@ -723,11 +723,11 @@ impl Popup {
             .test_support()
             .flex()
             .items_center()
-            .gap(px(8.))
-            .h(px(28.))
-            .mx(px(8.))
-            .pl(px(10.))
-            .pr(px(8.))
+            .gap(ui::space::MD)
+            .h(ui::theme::control::HEIGHT)
+            .mx(ui::space::MD)
+            .pl(ui::space::MD)
+            .pr(ui::space::MD)
             .rounded(radius::ITEM)
             .when(selected, |d| d.bg(t.popover_selected).shadow(vec![ring]))
             .role(Role::ListBoxOption)
@@ -768,9 +768,9 @@ impl Popup {
                     .aria_label(*label)
                     .flex()
                     .items_end()
-                    .h(px(28.))
-                    .px(px(18.))
-                    .pb(px(5.))
+                    .h(ui::theme::control::HEIGHT)
+                    .px(ui::space::XL)
+                    .pb(ui::space::SM)
                     .text_size(text::LABEL)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.muted)
@@ -955,9 +955,9 @@ impl Popup {
                     .flex()
                     .flex_col()
                     .items_start()
-                    .gap(px(10.))
-                    .px(px(16.))
-                    .py(px(6.))
+                    .gap(ui::space::MD)
+                    .px(ui::space::XL)
+                    .py(ui::space::SM)
                     .child(div().w_full().child(Styled::h(name, px(34.))))
                     .child(checkbox)
                     .child(create),
@@ -1016,7 +1016,7 @@ impl Popup {
                 .test_support()
                 .aria_label(format!("{sha} {} {}", c.subject, c.author))
                 .flex()
-                .gap(px(6.))
+                .gap(ui::space::SM)
                 .text_size(text::SMALL)
                 .child(
                     div()
@@ -1047,8 +1047,8 @@ impl Popup {
             .child(title(None, format!("{name} is not fully merged")))
             .child(
                 div()
-                    .px(px(16.))
-                    .py(px(6.))
+                    .px(ui::space::XL)
+                    .py(ui::space::SM)
                     .child(div().text_color(t.muted).child(format!(
                         "These commits are only on {name}; deleting it loses them:"
                     )))
@@ -1060,8 +1060,8 @@ impl Popup {
                             .border_1()
                             .border_color(t.line)
                             .rounded(radius::WIDGET)
-                            .px(px(8.))
-                            .py(px(6.))
+                            .px(ui::space::MD)
+                            .py(ui::space::SM)
                             .children(rows),
                     )
                     .child(buttons(cancel(cx), force)),
@@ -1084,8 +1084,8 @@ impl Popup {
             .child(title(None, format!("Delete {} on {}?", b.name, b.remote)))
             .child(
                 div()
-                    .px(px(16.))
-                    .py(px(6.))
+                    .px(ui::space::XL)
+                    .py(ui::space::SM)
                     .child(buttons(cancel(cx), confirm)),
             )
             .into_any_element()
@@ -1163,7 +1163,7 @@ fn on<A: Action>(
 }
 
 fn search(input: &Entity<InputState>, id: &'static str, cx: &App) -> Div {
-    div().px(px(8.)).pb(px(6.)).child(
+    div().px(ui::space::MD).pb(ui::space::SM).child(
         Styled::h(ui::input(input, cx), px(36.))
             .id(id)
             .text_size(text::TITLE),
@@ -1174,11 +1174,11 @@ fn title(back: Option<AnyElement>, text: String) -> Div {
     div()
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(ui::space::SM)
         .min_w_0()
-        .px(px(16.))
-        .pt(px(2.))
-        .pb(px(8.))
+        .px(ui::space::XL)
+        .pt(ui::space::XXS)
+        .pb(ui::space::MD)
         .font_weight(FontWeight::BOLD)
         .children(back)
         .child(
@@ -1193,8 +1193,8 @@ fn title(back: Option<AnyElement>, text: String) -> Div {
 
 fn pad(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
-        .px(px(16.))
-        .py(px(6.))
+        .px(ui::space::XL)
+        .py(ui::space::SM)
         .text_color(theme(cx).muted)
         .child(text.into())
 }
@@ -1203,8 +1203,8 @@ fn buttons(cancel: impl IntoElement, confirm: impl IntoElement) -> Div {
     div()
         .flex()
         .justify_end()
-        .gap(px(8.))
-        .mt(px(10.))
+        .gap(ui::space::MD)
+        .mt(ui::space::MD)
         .child(cancel)
         .child(confirm)
 }

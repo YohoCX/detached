@@ -1,6 +1,7 @@
 ---
 covers:
   - crates/core/src/run_record.rs
+  - crates/kernel/src/session.rs
 ---
 # core::run_record
 
@@ -22,6 +23,8 @@ its existing event log.
 - `Store::save_turn` and `Store::save_step` atomically write one entry by id. Saving the same id
   replaces that entry. Ids use ASCII letters, digits and hyphens.
 - `Store::turns()` and `Store::steps()` read entries in completion order, using ids to break ties.
+- Kernel `Session::turn_metrics()` reads the active turn. The session's `last_run()` and the
+  feed's `Item::End.record` expose the completed records for the shell.
 
 ## Flow
 
@@ -31,7 +34,9 @@ its existing event log.
    reports a model setting supplies the active id it confirmed when the prompt went out.
 3. Chats save to `turns/` in the local store. Council appends `turn_finished` to its run log.
    The `run_ended` event holds the Council's gate decision.
-4. Step records live in `steps/`. The caller supplies the step metrics and gate result.
+4. Mission cards and the room show measured models and durations from the session records.
+   Mission Peek also shows reported tokens and limit shares and the latest recorded Council gate.
+5. Step records live in `steps/`. The caller supplies the step metrics and gate result.
 
 ## Gotchas
 
@@ -46,4 +51,6 @@ its existing event log.
 - `crates/core/src/run_record.rs` covers limit window matching and round-tripping records across
   linked worktrees, including an updated step gate result.
 - `crates/kernel/src/session/tests.rs` covers saved records from both backend paths and the
-  measurements retained on failure and interruption.
+  measurements retained on failure and interruption. It checks that the feed and disk contain
+  the same records.
+- `crates/app/tests/session_room.rs` checks the actual model and token count shown by the room and Mission Peek.

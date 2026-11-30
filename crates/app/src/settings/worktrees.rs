@@ -241,7 +241,7 @@ impl Render for Page {
                     .aria_label(format!("{name} · {branch}"))
                     .flex()
                     .items_center()
-                    .gap(px(6.))
+                    .gap(ui::space::SM)
                     .child(div().font_weight(FontWeight::MEDIUM).child(name))
                     .child(tag(branch, cx));
                 let mut line = item(label, None, cx).child(path(id("path"), path_.clone(), cx));

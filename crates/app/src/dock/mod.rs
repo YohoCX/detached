@@ -25,7 +25,7 @@ use gpui_kit::{
 
 use crate::actions::{self, Group, Registration};
 use crate::files::{ExplorerMode, choose_explorer};
-use crate::ui::theme;
+use crate::ui::{self, space, theme};
 use kernel::doc::Doc;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
@@ -237,7 +237,7 @@ impl Render for Missing {
             .size_full()
             .items_center()
             .justify_center()
-            .p(px(16.))
+            .p(space::XL)
             .text_color(theme(cx).muted)
             .child(text)
     }
@@ -455,6 +455,7 @@ fn with(cx: &mut App, f: impl FnOnce(&mut DockArea, &mut Context<DockArea>)) {
 
 /// Opens the app in the focused pane.
 pub fn open(name: &str, window: &mut Window, cx: &mut App) {
+    crate::shell::enter_session(window, cx);
     if name == "terminal" {
         if let Some(cwd) =
             bound_repo(cx).or_else(|| std::env::home_dir().map(|p| p.display().to_string()))
@@ -550,9 +551,9 @@ pub struct DragDoc {
 
 impl Render for DragDoc {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        crate::ui::glass(div(), cx)
-            .px(px(10.))
-            .py(px(4.))
+        ui::glass(div(), cx)
+            .px(ui::theme::segment::PAD)
+            .py(space::XS)
             .child(self.title.clone())
     }
 }
@@ -571,6 +572,7 @@ pub fn drop_doc(doc: Doc, node: Option<NodeId>, window: &mut Window, cx: &mut Ap
     {
         return;
     }
+    crate::shell::enter_session(window, cx);
     kind.adopt(&doc, cx);
     with(cx, |a, cx| {
         panes::show_doc(a, doc, kind, panes::Open::Keep, node, window, cx)
@@ -778,6 +780,7 @@ pub(crate) fn show(doc: Doc, window: &mut Window, cx: &mut App) {
 }
 
 pub(crate) fn open_doc(doc: Doc, keep: bool, window: &mut Window, cx: &mut App) {
+    crate::shell::enter_session(window, cx);
     area(window, cx).update(cx, |area, cx| show_doc(area, doc, keep, window, cx));
 }
 
@@ -794,6 +797,7 @@ pub(crate) fn archived_tabs(cx: &App) -> Vec<Doc> {
 
 pub(crate) fn open_archived(doc: Doc, window: &mut Window, cx: &mut App) {
     if let Some(kind) = doc_kind(doc.kind(), cx) {
+        crate::shell::enter_session(window, cx);
         area(window, cx).update(cx, |area, cx| {
             panes::show_doc(area, doc, kind, panes::Open::Archived, None, window, cx);
         });
@@ -833,6 +837,7 @@ pub(crate) fn switchable_tabs(cx: &App) -> Vec<(PanelId, String)> {
 }
 
 pub(crate) fn select_tab(id: PanelId, w: &mut Window, cx: &mut App) {
+    crate::shell::enter_session(w, cx);
     with(cx, |a, cx| reveal(a, id, w, cx));
 }
 
@@ -861,6 +866,7 @@ pub(crate) fn bound_repo(cx: &App) -> Option<String> {
 }
 
 pub(crate) fn open_beside(doc: Doc, split: bool, keep: bool, w: &mut Window, cx: &mut App) {
+    crate::shell::enter_session(w, cx);
     panes::open_beside(
         doc,
         split.then_some(gpui_kit::base::Placement::Right),
@@ -872,6 +878,7 @@ pub(crate) fn open_beside(doc: Doc, split: bool, keep: bool, w: &mut Window, cx:
 
 /// In the current repo, else the workspace's first folder; a missing worktree is skipped.
 pub(crate) fn terminal_below(w: &mut Window, cx: &mut App) {
+    crate::shell::enter_session(w, cx);
     let id = Workspace::get(cx).id();
     let folders = kernel::settings::Settings::get(cx)
         .workspaces
@@ -890,6 +897,7 @@ pub(crate) fn terminal_below(w: &mut Window, cx: &mut App) {
 }
 
 pub(crate) fn open_history(doc: Doc, w: &mut Window, cx: &mut App) {
+    crate::shell::enter_session(w, cx);
     with(cx, |a, cx| panes::open_history(a, doc, w, cx));
 }
 
@@ -900,5 +908,6 @@ pub(crate) fn focused_tabs(cx: &App) -> (Vec<(PanelId, String)>, usize) {
 }
 
 pub(crate) fn open_companion(doc: Doc, focus: bool, w: &mut Window, cx: &mut App) {
+    crate::shell::enter_session(w, cx);
     panes::open_beside(doc, Some(gpui_kit::base::Placement::Bottom), focus, w, cx);
 }

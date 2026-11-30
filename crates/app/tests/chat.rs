@@ -202,6 +202,9 @@ fn menu_item(cx: &mut VisualTestContext, label: &str) -> Option<usize> {
 
 /// Opens `trigger`'s drawn menu and picks `label` in it.
 fn pick(cx: &mut VisualTestContext, trigger: &'static str, label: &str) {
+    if trigger == "pane.new" && cx.find("pane.new").is_none() {
+        cx.click("sessions.row.main");
+    }
     cx.click(trigger);
     let n = menu_item(cx, label).unwrap_or_else(|| panic!("{label} in {trigger}"));
     cx.click(("menu.item", n));
@@ -2633,6 +2636,7 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     say(cx, "die");
     wait_for_item(cx, "exited with code 3");
     idle(cx);
+    cx.press("secondary-2");
     cx.click("sessions.row.main");
     cx.update(|_, cx| {
         let chat = chat::find(&repo, 0, cx).unwrap();

@@ -14,6 +14,7 @@ pub mod host;
 pub mod inbox;
 pub mod invalidate;
 pub mod nav;
+pub mod plugins;
 pub mod proc;
 pub mod repo;
 pub mod resource;

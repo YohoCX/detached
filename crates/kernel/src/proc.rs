@@ -118,6 +118,12 @@ pub fn get(cx: &App, repo: &str, name: &str) -> Option<Entity<Proc>> {
     found.cloned()
 }
 
+/// Every process run started in this session, across all repos.
+pub fn all(cx: &App) -> Vec<Entity<Proc>> {
+    cx.try_global::<Procs>()
+        .map_or_else(Vec::new, |p| p.0.clone())
+}
+
 /// The runs of `repo`'s processes, once started; a run keeps its handle whatever becomes of its
 /// definition.
 pub fn runs<'a>(cx: &'a App, repo: &'a str) -> impl Iterator<Item = Entity<Proc>> + 'a {

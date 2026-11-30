@@ -33,7 +33,7 @@ fn archive_uses_the_live_center_and_keeps_the_shell(cx: &mut TestAppContext) {
         assert!(center.find("archive.tab").checked() == Some(true));
         assert!(w.find("sessions.archive").selected() == Some(true));
         for id in [
-            "sessions.rows",
+            "shell.rail",
             "session.explorer",
             "search.pill",
             "sync.pull",
@@ -221,7 +221,7 @@ fn cmd_2_folds_the_sessions_list(cx: &mut TestAppContext) {
     cx.press("secondary-2");
     assert_eq!(folding(cx), "Show sessions");
     assert!(!open(cx));
-    assert_eq!(bounds(cx), fold);
+    assert!(cx.find("shell.rail").is_some());
     assert_fold_tip(cx, "sessions.fold", "Show sessions", "panel.sessions");
     cx.press("secondary-2");
     assert_eq!(folding(cx), "Hide sessions");
@@ -261,6 +261,7 @@ fn the_explorer_fold_tooltip_shows_the_configured_chord(cx: &mut TestAppContext)
         let keymap = r#"{"panel.project":"Cmd+Shift+1","panel.changes":"Cmd+Shift+0"}"#;
         std::fs::write(sb.state.config_dir.join("keymap.json"), keymap).unwrap();
     });
+    cx.click("sessions.row.main");
     assert_fold_tip(cx, "explorer.fold", "Hide files", "panel.project");
     cx.click("explorer.fold");
     assert_fold_tip(cx, "explorer.fold", "Show files", "panel.project");
@@ -337,6 +338,7 @@ fn an_error_lands_in_events_and_its_message_goes_after_10_s(cx: &mut TestAppCont
 #[gpui_kit::test]
 fn the_overview_opens_branches_for_its_repository_beside_a_status_message(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
+    cx.click("sessions.row.main");
     let api = cx.sb.repo("group/api").display().to_string();
     let solo = cx.sb.solo().display().to_string();
     let name = cx.workspace(|w, cx| {
@@ -406,6 +408,7 @@ fn the_overview_keeps_checkout_problems_visible_and_folds_only_verified_clean_on
         sb.git(&gone, &["update-ref", "-d", "refs/remotes/origin/main"]);
         repo(sb, "local");
     });
+    cx.click("sessions.row.main");
     let [clean, conflict, detached, dirty, gone, local] =
         ["clean", "conflict", "detached", "dirty", "gone", "local"]
             .map(|name| checkout_index(cx, name));
@@ -512,6 +515,7 @@ fn the_overview_previews_pull_and_rechecks_the_checkout_before_updating(cx: &mut
         sb.git(&checkout, &["fetch", "-q"]);
         std::fs::write(checkout.join("f"), "local edit\n").unwrap();
     });
+    app.click("sessions.row.main");
     let checkout = app.sb.path("repos/pull");
     let path = checkout.display().to_string();
     let original = app.sb.git(&checkout, &["rev-parse", "HEAD"]);
