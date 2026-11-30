@@ -9,8 +9,8 @@ use detached_core::os;
 use gpui_kit::base::{SelectableText, TestSupportExt};
 use gpui_kit::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    SystemNotification, Task, Window, div, relative,
+    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, SystemNotification,
+    Task, Window, div, relative,
 };
 use kernel::activity::{Activity, Level, Notice, ToastAction, ToastSignal};
 use kernel::blocking;
@@ -147,8 +147,9 @@ fn toast(
 
     let primary: Option<AnyElement> = if let Some((label, act)) = n.action.clone() {
         Some(
-            ui::primary_button("toast.action", SharedString::from(label), cx)
+            ui::primary_button("toast.action", label.clone(), cx)
                 .test_support()
+                .aria_label(label)
                 .h(segment::HEIGHT)
                 .px(space::LG)
                 .on_click(move |_, w, cx| {
@@ -269,7 +270,8 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
             endpoint,
             name,
         } => {
-            use kernel::calls::WriteOutcome;
+            use kernel::calls::{Machine, WriteOutcome};
+            use kernel::remote::{LinkState, Remote};
             use kernel::remote::devices::{self, Command};
 
             if host.is_some() && crate::remote::client_id(cx).as_ref() == Some(&endpoint) {
@@ -281,11 +283,16 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
             let cmd = Command::Revoke { endpoint };
             let task = match host {
                 Some(id) => {
-                    let Some(host) = crate::remote::hosts(cx).into_iter().find(|h| h.id == id) else {
-                        Activity::global(cx).update(cx, |a, cx| a.say("Host is unavailable", true, cx));
+                    let Some(remote) = Remote::all(cx).into_iter().find(|remote| {
+                        let r = remote.read(cx);
+                        r.state() == &LinkState::Online
+                            && matches!(&r.scope().id().machine, Machine::Host(host) if *host == id)
+                    }) else {
+                        Activity::global(cx)
+                            .update(cx, |a, cx| a.say("Host is unavailable", true, cx));
                         return;
                     };
-                    let task = host.remote.read(cx).manage(cmd, cx);
+                    let task = remote.read(cx).manage(cmd, cx);
                     cx.spawn(async move |_| match task.await {
                         WriteOutcome::Confirmed(reply) => Ok(reply),
                         WriteOutcome::Refused(err) => Err(err),

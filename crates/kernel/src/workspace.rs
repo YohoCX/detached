@@ -277,6 +277,7 @@ impl Workspace {
             self.activate(local, cx);
         }
         if self.sources.remove(id).is_some() {
+            crate::waiting::clear_scope(id, cx);
             cx.notify();
         }
     }

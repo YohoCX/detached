@@ -1120,6 +1120,8 @@ impl Render for Shell {
                         rails::LeftData {
                             view: self.view,
                             waiting_count,
+                            waiting: &waiting,
+                            overview: &self.overview_state,
                             ready_count,
                             chats_count,
                             plugins,

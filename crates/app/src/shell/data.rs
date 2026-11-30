@@ -289,10 +289,6 @@ pub(crate) fn workspace_label_in(
     }
 }
 
-pub(crate) fn checkout_label(cwd: &str, cx: &App) -> String {
-    checkout_label_in(None, cwd, cx)
-}
-
 pub(crate) fn checkout_label_in(
     scope: Option<&kernel::calls::ScopeId>,
     cwd: &str,

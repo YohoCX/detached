@@ -37,6 +37,8 @@ The Needs you sheet and HUD, Overview, the session switcher, and the macOS Dock 
 3. A docs reload contributes each path whose covered files have newer commits. A Council reload
    contributes tracked fixes with a passing re-check that are awaiting disposition.
 4. The shell Overview, Cmd+J ask sheet, Cmd+K switcher, HUD and Dock badge read the global queue.
+   Overview and the ask sheet show machine pills when there are remote hosts. The Overview rail
+   filters its Needs you cards by machine and shows each machine's waiting count.
    The switcher puts waiting entries above recent tabs and avoids repeating those chats in its
    empty-query list. The session room filters by workspace and session. The sheet can answer
    permissions and questions in place, merge or dismiss a ready fix, update or ignore a stale doc,
@@ -46,17 +48,19 @@ The Needs you sheet and HUD, Overview, the session switcher, and the macOS Dock 
    Its actions go to the serving workspace, which rechecks the record before merging or discarding.
    A stale-doc row carries its covered paths, newer commit count and latest subject for Needs you
    and the event popover. Update doc resolves the current details on the owning machine.
-6. A new waiting item while Detached is in the background opens a non-activating
-   `WindowKind::PopUp`. The HUD uses the same card and actions, with arrows to move through the
-   queue. Open Detached hands the selected item to the sheet for tasks such as typing a custom
-   answer. Wayland posts a system notification with an action that opens the sheet.
-   Settings › Appearance controls background Needs you alerts.
+6. A new chat ask while Detached is inactive posts a system notification. Remote alerts name the
+   host and chat topic with a permission or question summary. Clicking activates Detached and
+   opens the chat by host and chat ID, in its owning workspace and session. Local chat asks and
+   waiting items without a chat also use the non-activating HUD where available. On Wayland,
+   items without a chat post a system notification that opens the sheet. Settings › Appearance
+   controls background Needs you alerts.
 7. The macOS Dock badge totals waiting items and unseen chat completions. A finished chat is seen
    when its tab is visible in the active main window. Overview lists working and done chats across
    workspaces, with their last message and a link back to the tab.
 8. Each host subscription projects waiting rows by workspace and entry ID. An ask uses its
    mirrored chat's session when available. A standalone ask projects the passive session needed
-   to draw its card. Resolving a row after reconnect uses the current host snapshot.
+   to draw its card. The opening snapshot on each connection fills the queue and sets the
+   notification baseline. New waiting rows from the live feed can alert after that.
 
 ## Gotchas
 
@@ -82,4 +86,5 @@ The Needs you sheet and HUD, Overview, the session switcher, and the macOS Dock 
   `crates/app/tests/council.rs` covers removal on merge. `crates/app/tests/shell_overview.rs`
   covers working and done chats from another workspace. `crates/app/tests/settings.rs` covers
   saving the background-alert preference. `crates/app/tests/remote.rs` checks the same stale-doc
-  details in the home and remote event popovers.
+  details in the home and remote event popovers, machine filtering, notification clicks from
+  another workspace, and a silent reconnect followed by a live alert.

@@ -528,10 +528,15 @@ impl Render for AskSheet {
         let entry = items[index];
         self.key = Some(waiting::key(entry));
         self.auto_close = None;
-        let (title, meta, _) = waiting::label(entry, cx);
+        let (title, _, _) = waiting::label(entry, cx);
+        let meta = waiting::detail(entry, cx);
         let owner = waiting::owner(entry, cx);
-        let workspace = data::workspace_label(owner.as_ref().map(|(ws, _)| ws.as_str()), cx);
-        let mut checkout = data::checkout_label(&entry.repo, cx);
+        let workspace = data::workspace_label_in(
+            entry.scope.as_ref(),
+            owner.as_ref().map(|(ws, _)| ws.as_str()),
+            cx,
+        );
+        let mut checkout = data::checkout_label_in(entry.scope.as_ref(), &entry.repo, cx);
         let mut scope = None;
         let mut always = false;
         let mut can_submit = true;
@@ -547,7 +552,7 @@ impl Render for AskSheet {
             } => {
                 if let Some(session) = session.upgrade() {
                     let s = session.read(cx);
-                    checkout = data::checkout_label(&s.spec.repo, cx);
+                    checkout = data::checkout_label_in(entry.scope.as_ref(), &s.spec.repo, cx);
                     if let Some((tool, rule, questions)) = data::ask_item(s, id) {
                         if *question {
                             secondary = "Skip";
@@ -620,7 +625,13 @@ impl Render for AskSheet {
                 div()
                     .text_size(text::TITLE)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(title)
+                    .when(waiting::has_remote(cx), |d| {
+                        d.child(waiting::machine_pill("ask.sheet.machine", entry, cx))
+                    }),
             )
             .child(
                 div()

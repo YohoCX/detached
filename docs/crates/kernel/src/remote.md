@@ -69,9 +69,12 @@ and operations, including agent adapter progress. The host authorizes connection
    knock. The host supplies dial addresses and its own relay admission grants for invitations
    issued from either desktop. An expired, denied or used invitation cannot admit a device.
 10. The host commits device changes by atomic replacement of `remote-devices.json` in its data directory,
-   then publishes the roster to the subscribed clients. Revocation and remote off invalidate the
-   affected subscriptions, queries and PTY attachments immediately. On revocation the client drops
-   its workspace and live mirrors, including chats and waiting entries.
+   then publishes the roster and recent pair and revoke events to subscribed clients. The initial
+   roster sets the event baseline on each connection. Receiving the same event through several
+   workspace subscriptions shows one toast. A pairing toast's Revoke action contacts the issuing
+   host from any workspace. Revocation and remote off invalidate the affected subscriptions,
+   queries and PTY attachments immediately. On revocation the client drops its workspace and live
+   mirrors, including chats and waiting entries.
 11. On a Unix host, `detached-cli devices`, `revoke <name or endpoint>`, `remote on`, and `pair`
     use the running host's owner socket in the data directory. The socket checks the peer's UID
     against the host process's effective UID. `pair` prints a desktop Connect invitation with the
@@ -164,4 +167,6 @@ feeds, full permission payloads, competing commands and prompt receipts after re
 then checks step progress, group membership and the report after reconnect and host restart.
 `crates/app/tests/remote.rs` pairs two headless desktops, compares home and client popup reads,
 checks a host settings save from both windows and reconnects before reading a host file.
+`crates/app/tests/remote_pair.rs` clicks Revoke on a pairing broadcast from a local workspace
+and checks that the paired client's link closes and the observer receives the revocation.
 `crates/app/tests/plugins.rs` checks host plugin installation, table actions and TUI input.

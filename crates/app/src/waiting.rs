@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, ElementId, Entity, EntityId, FontWeight, InteractiveElement, IntoElement,
@@ -35,7 +33,7 @@ pub(crate) struct MachineFilter {
 }
 
 pub(crate) fn has_remote(cx: &App) -> bool {
-    !crate::remote::hosts(cx).is_empty() || Waiting::get(cx).entries().any(|e| e.scope.is_some())
+    !crate::remote::hosts(cx).is_empty()
 }
 
 pub(crate) fn matches_machine(entry: &Entry, filter: Option<&Machine>) -> bool {
@@ -74,11 +72,7 @@ pub(crate) fn machine_signal(scope: Option<&ScopeId>, cx: &App) -> Option<Signal
     if scope.is_local() {
         return None;
     }
-    Some(
-        crate::remote::host_for(scope, cx)
-            .map(|h| h.signal())
-            .unwrap_or(Signal::Ready),
-    )
+    crate::remote::host_for(scope, cx).map(|h| h.signal())
 }
 
 pub(crate) fn machine_pill(id: impl Into<ElementId>, entry: &Entry, cx: &App) -> AnyElement {
@@ -108,60 +102,24 @@ pub(crate) fn machine_pill(id: impl Into<ElementId>, entry: &Entry, cx: &App) ->
 }
 
 pub(crate) fn machine_filters(entries: &[Entry], cx: &App) -> Vec<MachineFilter> {
-    let mut rows = vec![MachineFilter {
-        machine: None,
-        label: "All machines".into(),
-        signal: None,
-        count: entries.len(),
-    }];
-    let mut seen = HashSet::new();
-    for host in crate::remote::hosts(cx) {
-        if !seen.insert(host.id.clone()) {
-            continue;
+    let row = |machine: Option<Machine>, label, signal| {
+        let count = entries
+            .iter()
+            .filter(|e| matches_machine(e, machine.as_ref()))
+            .count();
+        MachineFilter {
+            machine,
+            label,
+            signal,
+            count,
         }
+    };
+    let mut rows = vec![row(None, "All machines".into(), None)];
+    rows.extend(crate::remote::hosts(cx).into_iter().map(|host| {
         let signal = host.signal();
-        let machine = Machine::Host(host.id);
-        let count = entries
-            .iter()
-            .filter(|e| matches_machine(e, Some(&machine)))
-            .count();
-        rows.push(MachineFilter {
-            machine: Some(machine),
-            label: host.name,
-            signal: Some(signal),
-            count,
-        });
-    }
-    for entry in entries {
-        let Some(scope) = &entry.scope else { continue };
-        let Machine::Host(id) = &scope.machine else {
-            continue;
-        };
-        if !seen.insert(id.clone()) {
-            continue;
-        }
-        let machine = Machine::Host(id.clone());
-        let count = entries
-            .iter()
-            .filter(|e| matches_machine(e, Some(&machine)))
-            .count();
-        rows.push(MachineFilter {
-            machine: Some(machine),
-            label: machine_name(Some(scope), cx),
-            signal: machine_signal(Some(scope), cx),
-            count,
-        });
-    }
-    let local_count = entries
-        .iter()
-        .filter(|e| matches_machine(e, Some(&Machine::Local)))
-        .count();
-    rows.push(MachineFilter {
-        machine: Some(Machine::Local),
-        label: LOCAL_FILTER.into(),
-        signal: Some(Signal::Neutral),
-        count: local_count,
-    });
+        row(Some(Machine::Host(host.id)), host.name, Some(signal))
+    }));
+    rows.push(row(Some(Machine::Local), LOCAL_FILTER.into(), Some(Signal::Neutral)));
     rows
 }
 

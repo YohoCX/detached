@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use common::*;
 use detached_app::remote::pair::{self, InviteTarget};
-use detached_app::{remote, settings};
+use detached_app::{chat, remote, settings, shell};
 use detached_core::error::Error;
 use detached_core::git::files::TreeSettings;
 use detached_core::sessions;
@@ -13,10 +13,14 @@ use detached_forge_fake::{Job, Pipeline, Status};
 use detached_remote::SecretKey;
 use futures::StreamExt;
 use futures::channel::mpsc;
-use gpui_kit::{ElementId, SharedString, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{
+    ElementId, SharedString, SystemNotificationResponse, TestAppContext, VisualTestContext, px, size,
+};
 use kernel::calls::{self, Pipe};
+use kernel::doc::Doc;
 use kernel::remote::devices::{self, Command};
 use kernel::remote::{LinkState, Remote};
+use kernel::waiting::{Kind, Waiting};
 use kernel::workspace::Workspace;
 
 fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
@@ -271,4 +275,153 @@ fn the_host_session_room_previews_clean_indexed_docs_and_working_changes(cx: &mu
             })
         });
     }
+}
+
+#[gpui_kit::test]
+fn remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting(cx: &mut TestAppContext) {
+    let mut host = cx.new_app();
+    let mut home = open_app_with(&mut host, |sb| {
+        repo(sb, "home");
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    let mut client = open_app_with(cx, |sb| {
+        repo(sb, "office");
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    client.simulate_resize(size(px(1400.), px(900.)));
+    let home_repo = home.workspace(|w, _| w.repos()[0].path.clone());
+    let office_repo = client.workspace(|w, _| w.repos()[0].path.clone());
+    let local = client.workspace(|w, _| w.local_id().clone());
+    let workspace = home.workspace(|w, _| w.local_id().workspace.clone());
+    let online = Rc::new(Cell::new(true));
+    let served = Rc::new(RefCell::new(Vec::new()));
+    let (tx, mut rx) = mpsc::unbounded();
+    host.update(|cx| {
+        let served = served.clone();
+        cx.spawn(async move |cx| {
+            while let Some(pipe) = rx.next().await {
+                served.borrow_mut().push(cx.update(|cx| calls::serve_local(cx, pipe)));
+            }
+        })
+        .detach();
+    });
+    let remote = client.update(|_, cx| {
+        shell::start_waiting_alerts(cx);
+        let online = online.clone();
+        let remote = Remote::connect(
+            "home-key".into(),
+            workspace,
+            move || {
+                let pipe = if online.get() {
+                    let (client, server) = Pipe::pair();
+                    tx.unbounded_send(server).unwrap();
+                    Ok(client)
+                } else {
+                    Err(Error::Other("Test link is down".into()))
+                };
+                std::future::ready(pipe)
+            },
+            cx,
+        );
+        remote::register_host("Home · linux".into(), remote.clone(), cx);
+        remote
+    });
+    let is_online = |app: &mut VisualTestContext| {
+        app.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    };
+    wait_until(&mut client, is_online);
+    client.deactivate_window();
+
+    home.update(|_, cx| chat::ask(home_repo.clone(), "Review deployment".into(), cx));
+    let doc = home.workspace(|w, _| w.shown().cloned()).unwrap();
+    let Doc::Chat { n, .. } = &doc else {
+        panic!("expected the host chat");
+    };
+    let chat = home.update(|_, cx| chat::find(&home_repo, *n, cx).unwrap());
+    wait_until(&mut home, |app| {
+        app.update(|_, cx| chat.read(cx).state(cx) == chat::State::Done)
+    });
+    let ask = r#"ask Bash {"command":"echo secret command"}"#;
+    home.update(|_, cx| chat.update(cx, |chat, cx| assert!(chat.send(ask, cx))));
+    let alert = |app: &VisualTestContext| {
+        app.shown_system_notifications()
+            .into_iter()
+            .find(|n| n.title.starts_with("Home · linux — Review deployment"))
+    };
+    wait_until(&mut client, |app| alert(app).is_some());
+    let notice = alert(&client).unwrap();
+    assert_eq!(notice.body, "Permission requested");
+    assert_eq!(
+        notice.tag.as_str(),
+        home.update(|_, cx| format!(
+            "waiting-chat:{}",
+            serde_json::json!(["home-key", chat.read(cx).id()])
+        ))
+    );
+
+    client.update(|w, cx| {
+        w.activate_window();
+        chat::ask(office_repo.clone(), ask.into(), cx);
+    });
+    client.click("rail.overview");
+    wait_until(&mut client, |app| {
+        app.find(("needs.machine", 0usize)).is_some()
+            && app.find(("needs.machine", 1usize)).is_some()
+    });
+    client.click(("needs.filter", 1usize));
+    assert_eq!(
+        label(&mut client, ("needs.machine", 0usize)).as_deref(),
+        Some("Home · linux")
+    );
+    assert!(client.find(("needs.machine", 1usize)).is_none());
+    client.click(("needs.filter", 2usize));
+    assert_ne!(
+        label(&mut client, ("needs.machine", 0usize)).as_deref(),
+        Some("Home · linux")
+    );
+    assert!(client.find(("needs.machine", 1usize)).is_none());
+    assert_eq!(client.workspace(|w, _| w.scope().id().clone()), local);
+    client.press("secondary-j");
+    client.click("ask.sheet.next");
+    assert_eq!(
+        label(&mut client, "ask.sheet.machine").as_deref(),
+        Some("Home · linux")
+    );
+    client.press("escape");
+
+    client.deactivate_window();
+    client.simulate_system_notification_response(SystemNotificationResponse {
+        tag: notice.tag,
+        action_id: None,
+    });
+    wait_until(&mut client, |app| {
+        app.find("chat").is_some()
+            && app.update(|_, cx| {
+                let w = Workspace::get(cx);
+                w.scope().id() == remote.read(cx).scope().id() && w.shown() == Some(&doc)
+            })
+    });
+
+    client.deactivate_window();
+    online.set(false);
+    served.borrow_mut().clear();
+    wait_until(&mut client, |app| !is_online(app));
+    home.update(|_, cx| chat::ask(home_repo.clone(), ask.into(), cx));
+    let asks = |cx: &gpui_kit::App, remote: bool| {
+        Waiting::get(cx).entries().filter(|entry| {
+            entry.scope.is_some() == remote && matches!(entry.kind, Kind::Ask { .. })
+        }).count()
+    };
+    wait_until(&mut home, |app| app.update(|_, cx| asks(cx, false) == 2));
+    let before = client.shown_system_notifications().len();
+    online.set(true);
+    client.update(|_, cx| remote.read(cx).retry());
+    wait_until(&mut client, |app| {
+        is_online(app) && app.update(|_, cx| asks(cx, true) == 2)
+    });
+    settle(cx);
+    assert_eq!(client.shown_system_notifications().len(), before);
+
+    home.update(|_, cx| chat::ask(home_repo, ask.into(), cx));
+    wait_until(&mut client, |app| app.shown_system_notifications().len() > before);
 }

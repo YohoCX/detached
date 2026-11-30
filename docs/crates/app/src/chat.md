@@ -10,6 +10,7 @@ composer and supports handing a local Claude or Codex conversation to a terminal
 - `chat::session(repo, n, cx)` gets or creates a local kernel chat for a dock tab.
 - `kernel::chat::local(workspace, workset, repo, n, checkouts, cx)` opens a chat on a host.
   `kernel::chat::by_id(scope, id, cx)` resolves the same live chat or its client mirror.
+  `kernel::chat::by_host_id(host, id, cx)` resolves a mirror for notification clicks from any workspace.
 - `Chat::feed(cx)` combines the session chain for rendering. `Session::entry_id()` identifies
   each entry independently of the provider's conversation ID.
 - `chat::resume(cwd, provider, id, cx)` shows a conversation already open or loads its passive history.

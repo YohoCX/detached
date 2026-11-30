@@ -8,24 +8,28 @@ use detached_core::types::{InProgress, RepoStatus};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, InteractiveElement, IntoElement,
+    AnyElement, App, ClickEvent, Div, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, Role, SharedString, StatefulInteractiveElement, Styled,
     Window, div, point, prelude::FluentBuilder, relative,
 };
 use kernel::doc::Doc;
 use kernel::proc::{self, State as ProcState};
 use kernel::repo::Repo;
+use kernel::waiting::Entry;
 use kernel::workspace::Workspace;
 
 use super::data::{self, LiveTurn, QuotaRow, RailEvent};
+use super::overview::OverviewState;
 use super::{ShellView, Side};
 use crate::ui::theme::{control, mono, rail, segment};
 use crate::ui::{self, Icon, Signal, radius, space, text, theme};
-use crate::{actions, chat, dock, files, keymap, processes, sessions, settings, util};
+use crate::{actions, chat, dock, files, keymap, processes, sessions, settings, util, waiting};
 
 pub(super) struct LeftData<'a> {
     pub view: ShellView,
     pub waiting_count: usize,
+    pub waiting: &'a [Entry],
+    pub overview: &'a Entity<OverviewState>,
     pub ready_count: usize,
     pub chats_count: usize,
     pub plugins: &'a [Plugin],
@@ -202,6 +206,43 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .min_h_0()
         .overflow_y_scroll()
         .gap(space::LG)
+        .when(in_overview && !d.waiting.is_empty() && waiting::has_remote(cx), |d_middle| {
+            let selected = &d.overview.read(cx).machine_filter;
+            d_middle.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::XXS)
+                    .child(div().px(space::MD).child(section_label("Filter by machine", cx)))
+                    .children(waiting::machine_filters(d.waiting, cx).into_iter().enumerate().map(
+                        |(i, row)| {
+                            let active = selected == &row.machine;
+                            let state = d.overview.clone();
+                            ui::pressable(("needs.filter", i))
+                                .test_support()
+                                .role(Role::Button)
+                                .aria_label(row.label.clone())
+                                .aria_selected(active)
+                                .h(rail::ROW)
+                                .px(space::MD)
+                                .gap(space::SM)
+                                .rounded(radius::ITEM)
+                                .text_size(text::SMALL)
+                                .hover(|s| s.bg(t.hover))
+                                .when(active, |s| s.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
+                                .children(row.signal.map(|s| ui::signal_dot(s, cx)))
+                                .child(div().flex_1().min_w_0().truncate().child(row.label))
+                                .child(div().text_color(t.muted).child(row.count.to_string()))
+                                .on_click(move |_, _, cx| {
+                                    state.update(cx, |s, cx| {
+                                        s.machine_filter = row.machine.clone();
+                                        cx.notify();
+                                    });
+                                })
+                        },
+                    )),
+            )
+        })
         .child(
             div()
                 .flex()

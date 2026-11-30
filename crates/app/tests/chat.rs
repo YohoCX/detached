@@ -2094,7 +2094,10 @@ fn a_chat_that_needs_you_while_the_window_is_away_notifies_and_the_notice_shows_
     cx: &mut TestAppContext,
 ) {
     let cx = &mut open(cx);
-    cx.update(|w, _| w.activate_window());
+    cx.update(|w, cx| {
+        detached_app::shell::start_waiting_alerts(cx);
+        w.activate_window();
+    });
     settle(cx);
     say(cx, "hello");
     wait_for_item(cx, "said hello");

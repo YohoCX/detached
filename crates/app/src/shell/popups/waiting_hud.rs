@@ -1,9 +1,11 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Bounds, Global, SystemNotification, SystemNotificationAction,
-    WindowBounds, WindowKind, WindowOptions, point, size,
+    AnyWindowHandle, App, AppContext, Bounds, EntityId, Global, SystemNotification,
+    SystemNotificationAction, WindowBounds, WindowKind, WindowOptions, point, size,
 };
+use kernel::calls::ScopeId;
+use kernel::remote::Remote;
 use kernel::{ui_state, waiting::Waiting};
 
 use super::ask_sheet::{self, AskSheet};
@@ -17,6 +19,8 @@ const NOTIFICATION: &str = "needs-you";
 #[derive(Default)]
 struct Desktop {
     waiting: HashSet<String>,
+    snapshots: HashMap<ScopeId, (EntityId, u64)>,
+    alerts: HashMap<String, String>,
     window: Option<AnyWindowHandle>,
     #[cfg(target_os = "macos")]
     click_away: Option<mac::ClickAway>,
@@ -47,12 +51,17 @@ pub(crate) fn start(cx: &mut App) {
         }
     })
     .detach();
-    cx.on_system_notification_response(|response, cx| {
-        if response.tag.as_str() == NOTIFICATION && desktop_waiting(cx).next().is_some() {
-            open_sheet(None, cx);
-        }
-    });
     refresh(cx);
+}
+
+pub(crate) fn notification_response(tag: &str, cx: &mut App) -> bool {
+    if tag != NOTIFICATION {
+        return false;
+    }
+    if desktop_waiting(cx).next().is_some() {
+        open_sheet(None, cx);
+    }
+    true
 }
 
 pub(crate) fn dismiss(cx: &mut App) {
@@ -72,24 +81,71 @@ pub(crate) fn refresh(cx: &mut App) {
     if !cx.has_global::<Desktop>() {
         return;
     }
-    let keys: HashSet<_> = desktop_waiting(cx).map(waiting::key).collect();
-    let count = keys.len();
+    let entries: Vec<_> = desktop_waiting(cx)
+        .map(|entry| (waiting::key(entry), entry.clone()))
+        .collect();
+    let keys: HashSet<_> = entries.iter().map(|(key, _)| key.clone()).collect();
+    let count = entries.len();
     update_badge(count, cx);
-    let desktop = cx.global_mut::<Desktop>();
-    let added = keys.iter().any(|key| !desktop.waiting.contains(key));
-    desktop.waiting = keys;
-    if count == 0 || !enabled(cx) {
+    let enabled = enabled(cx);
+    let snapshots: HashMap<_, _> = Remote::all(cx)
+        .into_iter()
+        .map(|remote| {
+            let r = remote.read(cx);
+            (r.scope().id().clone(), (remote.entity_id(), r.snapshot_gen()))
+        })
+        .collect();
+    let (added, expired) = {
+        let desktop = cx.global_mut::<Desktop>();
+        let added = entries
+            .into_iter()
+            .filter(|(key, entry)| {
+                !desktop.waiting.contains(key)
+                    && entry
+                        .scope
+                        .as_ref()
+                        .is_none_or(|scope| snapshots.get(scope) == desktop.snapshots.get(scope))
+            })
+            .collect::<Vec<_>>();
+        desktop.snapshots = snapshots;
+        desktop.waiting = keys;
+        let mut expired = Vec::new();
+        desktop.alerts.retain(|tag, key| {
+            let keep = enabled && desktop.waiting.contains(key);
+            if !keep {
+                expired.push(tag.clone());
+            }
+            keep
+        });
+        (added, expired)
+    };
+    for tag in expired {
+        cx.dismiss_system_notification(&tag);
+    }
+    if count == 0 || !enabled {
         dismiss(cx);
         return;
     }
-    if main_window(cx).is_none() || crate::shell::main_active(cx) {
+    if crate::shell::main_active(cx) {
         return;
     }
-    if cx.global::<Desktop>().window.is_some() {
-        return;
+    let mut local_chat = false;
+    let mut queue = false;
+    for (key, entry) in added {
+        if let Some(chat) = waiting::entry_chat(&entry, cx) {
+            let (summary, _, _) = waiting::label(&entry, cx);
+            let tag = crate::chat::alert_waiting(&chat, summary, cx);
+            cx.global_mut::<Desktop>().alerts.insert(tag, key);
+            local_chat |= chat.read(cx).scope().is_local();
+        } else {
+            queue = true;
+        }
     }
-    if added && (wayland(cx) || open_hud(cx).is_err()) {
-        notify(count, cx);
+    if (queue || local_chat) && main_window(cx).is_some() && cx.global::<Desktop>().window.is_none() {
+        let opened = !wayland(cx) && open_hud(cx).is_ok();
+        if queue && !opened {
+            notify(count, cx);
+        }
     }
 }
 

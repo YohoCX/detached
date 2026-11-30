@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs::{self, File};
 use std::path::Path;
 use std::rc::Rc;
@@ -10,10 +10,12 @@ use futures::lock::{Mutex, MutexGuard};
 use gpui::{App, AsyncApp, Global, Subscription, Task};
 use serde::{Deserialize, Serialize};
 
+use crate::activity::{Activity, Notice, ToastAction};
 use crate::blocking;
 
 const LIFETIME: Duration = Duration::from_secs(300);
 const FILE: &str = "remote-devices.json";
+const RECENT_CHANGES: usize = 128;
 
 type Resolution = std::result::Result<(), String>;
 
@@ -56,6 +58,19 @@ pub struct Devices {
     #[serde(default)]
     pub online: BTreeSet<String>,
 }
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Change {
+    revision: u64,
+    endpoint: String,
+    name: String,
+    paired: bool,
+}
+
+#[derive(Default)]
+struct Delivered(HashMap<String, (String, BTreeMap<u64, String>)>);
+
+impl Global for Delivered {}
 
 #[derive(Serialize, Deserialize)]
 pub struct Invite {
@@ -154,6 +169,7 @@ struct Authority {
     invites: BTreeMap<String, Pending>,
     online: BTreeMap<String, usize>,
     live_seen: BTreeMap<String, i64>,
+    changes: VecDeque<(Change, Option<String>)>,
 }
 
 impl Global for Authority {}
@@ -228,6 +244,68 @@ pub fn observe(cx: &mut App, changed: impl FnMut(&mut App) + 'static) -> Subscri
     cx.observe_global::<Authority>(changed)
 }
 
+pub(super) fn changes_after(revision: u64, peer: Option<&str>, cx: &App) -> Vec<Change> {
+    cx.try_global::<Authority>()
+        .into_iter()
+        .flat_map(|state| &state.changes)
+        .filter(|(change, actor)| {
+            change.revision > revision
+                && !(change.paired && peer.is_some() && peer == actor.as_deref())
+        })
+        .map(|(change, _)| change.clone())
+        .collect()
+}
+
+pub(super) fn announce_remote(host: &str, boot: &str, change: Change, cx: &mut App) {
+    let (seen_boot, seen) = cx
+        .default_global::<Delivered>()
+        .0
+        .entry(host.into())
+        .or_default();
+    if seen_boot != boot {
+        *seen_boot = boot.into();
+        seen.clear();
+    }
+    if seen.range(change.revision..).any(|(_, endpoint)| endpoint == &change.endpoint) {
+        return;
+    }
+    seen.insert(change.revision, change.endpoint.clone());
+    if seen.len() > RECENT_CHANGES {
+        seen.pop_first();
+    }
+    announce(Some(host.into()), change, cx);
+}
+
+fn announce(host: Option<String>, change: Change, cx: &mut App) {
+    let Change {
+        endpoint, name, paired, ..
+    } = change;
+    Activity::global(cx).update(cx, |a, cx| {
+        let old = a.notices.iter().find(|notice| {
+            matches!(&notice.action, Some((_, ToastAction::RevokeDevice { host: h, endpoint: e, .. }))
+                if h == &host && e == &endpoint)
+        });
+        if let Some(old) = old {
+            a.dismiss(old.id, cx);
+        }
+        let title = if paired {
+            format!("New device paired: {name}")
+        } else {
+            format!("Device revoked: {name}")
+        };
+        a.notify(
+            Notice {
+                title,
+                action: paired.then(|| {
+                    ("Revoke".into(), ToastAction::RevokeDevice { host, endpoint, name })
+                }),
+                ..Notice::default()
+            },
+            cx,
+        );
+    });
+}
+
 fn serial(cx: &mut App) -> Rc<Mutex<()>> {
     cx.try_global::<Authority>()
         .map(|state| state.serial.clone())
@@ -300,6 +378,7 @@ async fn command_on_host(cx: &AsyncApp, peer: Option<String>, command: Command) 
         .ok_or_else(crate::calls::closed)?;
     let mut resolved = None;
     let mut revoked = None;
+    let mut change = None;
     match command {
         Command::List => {
             return cx
@@ -350,16 +429,18 @@ async fn command_on_host(cx: &AsyncApp, peer: Option<String>, command: Command) 
             if approved {
                 next.revoked.remove(&device.endpoint);
                 next.last_seen.insert(device.endpoint.clone(), unix_now());
-                next.paired.insert(device.endpoint, device.name);
+                next.paired.insert(device.endpoint.clone(), device.name.clone());
+                change = Some((device.endpoint, device.name, true));
             }
             resolved = Some((code, approved));
         }
         Command::Revoke { endpoint } => {
-            if next.paired.remove(&endpoint).is_none() {
+            let Some(name) = next.paired.remove(&endpoint) else {
                 return Err(Error::Other("This device is not paired".into()));
-            }
+            };
             next.last_seen.remove(&endpoint);
             next.revoked.insert(endpoint.clone());
+            change = Some((endpoint.clone(), name, false));
             revoked = Some(endpoint);
         }
     }
@@ -375,8 +456,20 @@ async fn command_on_host(cx: &AsyncApp, peer: Option<String>, command: Command) 
             .await?;
     }
     cx.update(|cx| {
+        let change = change.map(|(endpoint, name, paired)| Change {
+            revision: next.revision,
+            endpoint,
+            name,
+            paired,
+        });
         let state = cx.global_mut::<Authority>();
         state.stored = Some(next);
+        if let Some(change) = &change {
+            if state.changes.len() == RECENT_CHANGES {
+                state.changes.pop_front();
+            }
+            state.changes.push_back((change.clone(), peer));
+        }
         if let Some((code, approved)) = resolved {
             resolve(
                 state.invites.remove(&code),
@@ -398,6 +491,9 @@ async fn command_on_host(cx: &AsyncApp, peer: Option<String>, command: Command) 
         }
         if changed {
             super::disconnect(cx);
+        }
+        if let Some(change) = change {
+            announce(None, change, cx);
         }
     });
     synced?;
@@ -487,6 +583,39 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
+
+    #[gpui::test]
+    fn device_toasts_deduplicate_across_subscriptions_and_retire_revoked_actions(
+        cx: &mut TestAppContext,
+    ) {
+        let _app = crate::boot(cx);
+        let pair = Change {
+            revision: 1,
+            endpoint: "laptop".into(),
+            name: "Laptop".into(),
+            paired: true,
+        };
+        cx.update(|cx| {
+            announce_remote("home", "boot", pair.clone(), cx);
+            announce_remote("home", "boot", pair.clone(), cx);
+            announce_remote("studio", "boot", pair.clone(), cx);
+        });
+        cx.read(|cx| {
+            let notices = &Activity::global(cx).read(cx).notices;
+            assert_eq!(notices.iter().filter(|n| n.title == "New device paired: Laptop").count(), 2);
+        });
+        cx.update(|cx| {
+            announce_remote("home", "boot", Change { revision: 2, paired: false, ..pair }, cx);
+        });
+        cx.read(|cx| {
+            let notices = &Activity::global(cx).read(cx).notices;
+            assert!(notices.iter().any(|n| n.title == "Device revoked: Laptop"));
+            assert!(!notices.iter().any(|n| matches!(
+                &n.action,
+                Some((_, ToastAction::RevokeDevice { host: Some(host), .. })) if host == "home"
+            )));
+        });
+    }
 
     #[gpui::test]
     fn a_local_invitation_only_shows_its_own_knock(cx: &mut TestAppContext) {

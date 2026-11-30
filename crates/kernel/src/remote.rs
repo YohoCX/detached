@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::activity::{Activity, Op};
 use crate::agents::{self, Agents};
-use crate::calls::{Pipe, Request, Scope, ScopeId, WriteOutcome, closed, decode, encode};
+use crate::calls::{Machine, Pipe, Request, Scope, ScopeId, WriteOutcome, closed, decode, encode};
 use crate::chat::{self, Chats};
 use crate::council::fixes;
 use crate::council::live::{self as council, Councils};
@@ -325,7 +325,7 @@ impl Remote {
             fixes::project(id, Vec::new(), cx);
             acceptance::project(id, BTreeMap::new(), cx);
             inbox::project(id, inbox::View::default(), cx);
-            waiting::project(id, waiting::Snapshot::default(), cx);
+            waiting::clear_scope(id, cx);
             resource::input(cx, Input::Revoked(id));
         }
         self.set_state(state, cx);
@@ -554,7 +554,7 @@ async fn receive(
             }
             return Err(error);
         }
-        let (body, invalidations) = within(cx, SILENCE, async {
+        let frame = within(cx, SILENCE, async {
             loop {
                 let want = cx.update(|cx| invalidate::held_watches(scope.id(), cx));
                 if want != watches {
@@ -565,40 +565,41 @@ async fn receive(
                 let Either::Left((frame, _)) = received else {
                     continue;
                 };
-                let Frame {
-                    ticket: next,
-                    seq: n,
-                    body,
-                    invalidations,
-                } = frame?;
-                if next != *ticket {
+                let frame: Frame = frame?;
+                if frame.ticket != *ticket {
                     continue;
                 }
-                if matches!(body, Body::Refused(_)) {
-                    return Ok((body, invalidations));
+                if matches!(frame.body, Body::Refused(_)) {
+                    return Ok(frame);
                 }
-                if n <= seq {
+                if frame.seq <= seq {
                     continue;
                 }
-                if n != seq + 1 {
+                if frame.seq != seq + 1 {
                     return Err(protocol());
                 }
-                return Ok((body, invalidations));
+                return Ok(frame);
             }
         })
         .await?;
+        let Frame {
+            body,
+            invalidations,
+            device_changes,
+            ..
+        } = frame;
         if let Body::Refused(access) = body {
             return Ok(access);
         }
         seq += 1;
         this.update(cx, |remote, cx| {
-            let fresh = matches!(body, Body::Snapshot(_));
             if let Some(devices) = apply(scope, ticket, body, false, cx)? {
                 remote.set_devices(Some(devices), cx);
             }
-            if fresh {
-                remote.snapshot_gen = remote.snapshot_gen.saturating_add(1);
-                cx.notify();
+            if let Machine::Host(host) = &scope.id().machine {
+                for change in device_changes {
+                    devices::announce_remote(host, &ticket.boot, change, cx);
+                }
             }
             for input in &invalidations {
                 if let On::Status(repo) = input {
@@ -944,6 +945,8 @@ struct Frame {
     body: Body,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     invalidations: BTreeSet<On>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    device_changes: Vec<devices::Change>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -1257,6 +1260,7 @@ pub(crate) async fn subscribe(
                     seq: 0,
                     body: Body::Refused(access),
                     invalidations: BTreeSet::new(),
+                    device_changes: Vec::new(),
                 };
                 if let Ok(bytes) = encode(&frame) {
                     let _ = pipe.tx.try_send(bytes);
@@ -1287,12 +1291,19 @@ async fn feed(
     let mut last = capture()?;
     let mut seq = 0;
     let mut body = Body::Snapshot(last.clone());
+    let mut device_changes = Vec::new();
+    let peer = sub
+        .subscribers
+        .borrow()
+        .get(&sub.ticket.stream)
+        .and_then(|s| s.peer.clone());
     loop {
         let frame = Frame {
             ticket: sub.ticket.clone(),
             seq,
             body,
             invalidations: std::mem::take(&mut *pending.borrow_mut()),
+            device_changes,
         };
         within(cx, SILENCE, pipe.send(&frame)).await?;
         within(cx, SILENCE, async {
@@ -1307,6 +1318,7 @@ async fn feed(
         .await?;
         sub.acknowledge_settings(last.settings.0, cx);
         seq += 1;
+        let device_revision = last.devices.as_ref().map_or(0, |devices| devices.revision);
         let pulse_at = cx.background_executor().now() + HEARTBEAT;
         let next = async {
             loop {
@@ -1342,6 +1354,11 @@ async fn feed(
                 },
                 Either::Right((body, _)) => break body?,
             }
+        };
+        device_changes = if matches!(body, Body::Pulse) {
+            Vec::new()
+        } else {
+            cx.update(|cx| devices::changes_after(device_revision, peer.as_deref(), cx))
         };
     }
 }
@@ -1441,6 +1458,7 @@ mod tests {
             seq: 0,
             body: Body::Snapshot(snapshot),
             invalidations: BTreeSet::new(),
+            device_changes: Vec::new(),
         })
         .await
         .unwrap();
@@ -1484,6 +1502,7 @@ mod tests {
                 ..Patch::default()
             }),
             invalidations: BTreeSet::new(),
+            device_changes: Vec::new(),
         };
         foreground.block_test(async {
             feed.send(&status(&ticket("old", 1), 1, Some("old boot")))

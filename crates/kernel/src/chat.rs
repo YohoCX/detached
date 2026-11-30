@@ -883,20 +883,13 @@ pub fn locals(cx: &App) -> impl Iterator<Item = &Entity<Chat>> {
         .flat_map(|(_, chats)| chats.values())
 }
 
-pub fn remotes(cx: &App) -> impl Iterator<Item = &Entity<Chat>> {
-    cx.try_global::<Chats>()
-        .into_iter()
-        .flat_map(|chats| &chats.chats)
-        .filter(|(scope, _)| !scope.is_local())
-        .flat_map(|(_, chats)| chats.values())
-}
-
 pub fn by_host_id(host: &str, id: &str, cx: &App) -> Option<Entity<Chat>> {
     cx.try_global::<Chats>()?
         .chats
         .iter()
         .filter(|(scope, _)| {
             matches!(&scope.machine, crate::calls::Machine::Host(h) if h == host)
+                && Workspace::get(cx).scope_in(scope).is_some()
         })
         .find_map(|(_, chats)| chats.get(id))
         .cloned()

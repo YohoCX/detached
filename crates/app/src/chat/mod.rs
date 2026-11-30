@@ -27,10 +27,10 @@ use detached_core::adapters::{CLAUDE, Provider};
 use detached_core::error::{Error, Result};
 use detached_core::sessions::{self, MAIN, Workset};
 use kernel::activity::Activity;
-use kernel::calls::{AskAnswer, ChatAction, OpenChat, Scope, ScopeId, WriteOutcome};
-use kernel::session::{PromptState, Session};
+use kernel::calls::{AskAnswer, ChatAction, Machine, OpenChat, Scope, ScopeId, WriteOutcome};
 use kernel::chat::{self as model, Chats};
 use kernel::doc::Doc;
+use kernel::session::{PromptState, Session};
 use kernel::workspace::Workspace;
 
 struct CreatingMission;
@@ -147,13 +147,39 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_app(cx, chats);
     dock::register_doc(cx, "chat", ChatDocs);
     cx.on_system_notification_response(|r, cx| {
-        let chat = r.tag.strip_prefix("chat:").and_then(|id| {
-            model::locals(cx).find(|chat| chat.read(cx).id() == id).cloned()
-        });
-        if let Some(chat) = chat {
-            show_chat(&chat, cx);
-            cx.activate(true);
+        if crate::shell::popups::waiting_hud::notification_response(&r.tag, cx) {
+            return;
         }
+        let Some(target) = r
+            .tag
+            .strip_prefix("chat:")
+            .or_else(|| r.tag.strip_prefix("waiting-chat:"))
+        else {
+            return;
+        };
+        let Ok((host, id)) = serde_json::from_str::<(Option<String>, String)>(target) else {
+            return;
+        };
+        let shown = crate::owner::show(crate::owner::current_display(), cx);
+        cx.spawn(async move |cx| {
+            let result = shown.await;
+            cx.update(|cx| {
+                if let Err(err) = result {
+                    say(err, cx);
+                    return;
+                }
+                let chat = match host {
+                    Some(host) => model::by_host_id(&host, &id, cx),
+                    None => model::locals(cx)
+                        .find(|chat| chat.read(cx).id() == id)
+                        .cloned(),
+                };
+                if let Some(chat) = chat {
+                    show_chat(&chat, cx);
+                }
+            });
+        })
+        .detach();
     });
     vec![
         actions::register(
@@ -1143,6 +1169,36 @@ impl DocKind for ChatDocs {
     }
 }
 
+pub(crate) fn alert_waiting(chat: &Entity<Chat>, summary: &str, cx: &App) -> String {
+    let chat = chat.read(cx);
+    let topic = first_line(chat.topic(cx).unwrap_or("New chat"));
+    let (title, body) = if chat.scope().is_local() {
+        (
+            format!("{} is waiting for you", chat.provider.name),
+            format!("{} · {topic}", chat_place(chat, cx)),
+        )
+    } else {
+        let host = crate::waiting::machine_name(Some(chat.scope()), cx);
+        (format!("{host} — {topic}"), summary.into())
+    };
+    notify_chat("waiting-chat", chat, title, body, cx)
+}
+
+fn notify_chat(kind: &str, chat: &Chat, title: String, body: String, cx: &App) -> String {
+    let host = match &chat.scope().machine {
+        Machine::Local => None,
+        Machine::Host(id) => Some(id.as_str()),
+    };
+    let tag = format!("{kind}:{}", serde_json::json!([host, chat.id()]));
+    cx.show_system_notification(SystemNotification {
+        tag: tag.clone().into(),
+        title: title.into(),
+        body: body.into(),
+        actions: vec![],
+    });
+    tag
+}
+
 fn alert_completion(chat: &Entity<Chat>, cx: &mut App) {
     let chat = chat.read(cx);
     let name = chat.provider.name;
@@ -1151,12 +1207,7 @@ fn alert_completion(chat: &Entity<Chat>, cx: &mut App) {
         chat_place(chat, cx),
         chat.topic(cx).unwrap_or("New chat")
     );
-    cx.show_system_notification(SystemNotification {
-        tag: format!("chat:{}", chat.id()).into(),
-        title: format!("{name} is done").into(),
-        body: body.into(),
-        actions: vec![],
-    });
+    notify_chat("chat", chat, format!("{name} is done"), body, cx);
     if let Some(w) = crate::shell::main_window(cx) {
         w.update(cx, |_, w, _| w.request_attention()).ok();
     }

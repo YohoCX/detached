@@ -427,6 +427,15 @@ pub(crate) fn capture(scope: &ScopeId, cx: &App) -> Snapshot {
     Snapshot { entries, sessions }
 }
 
+pub(crate) fn clear_scope(scope: &ScopeId, cx: &mut App) {
+    Waiting::global(cx).update(cx, |waiting, cx| {
+        waiting.mirror_sessions.remove(scope);
+        if waiting.mirrors.remove(scope).is_some() {
+            cx.notify();
+        }
+    });
+}
+
 pub(crate) fn project(scope: &ScopeId, snapshot: Snapshot, cx: &mut App) {
     let old: BTreeMap<_, _> = Waiting::get(cx).mirrors.get(scope).into_iter()
         .flat_map(|entries| entries.values())

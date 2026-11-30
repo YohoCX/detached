@@ -12,8 +12,9 @@ use detached_remote::SecretKey;
 use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui_kit::{ElementId, TestAppContext, VisualTestContext};
+use kernel::activity::Activity;
 use kernel::calls::{self, Pipe};
-use kernel::remote::devices::{self, Command, Reply};
+use kernel::remote::devices::{self, Access, Command, Reply};
 use kernel::remote::{LinkState, Remote, knock};
 use kernel::workspace::Workspace;
 
@@ -423,6 +424,69 @@ fn paired_remote_client_can_invite_and_approve_a_new_device(cx: &mut TestAppCont
             .as_deref(),
         Some("Second Laptop")
     );
+}
+
+#[gpui_kit::test]
+fn a_pair_broadcast_can_revoke_the_new_device_from_another_workspace(cx: &mut TestAppContext) {
+    let (host, _dir, home) = boot_host(cx, |_| {});
+    let mut office = open_app(cx);
+    manage(&host, Command::SetEnabled(true));
+    let pair = |app: &mut VisualTestContext,
+                open: &dyn Fn() -> detached_core::error::Result<Pipe>,
+                name: &str| {
+        let Reply::Invite(invite) = manage(&host, Command::Invite) else {
+            panic!("expected invitation");
+        };
+        let pipe = open().unwrap();
+        let name = name.to_owned();
+        let task = app.update(|_, cx| {
+            cx.spawn(async move |cx| knock(pipe, invite.code, name, cx).await)
+        });
+        let pairing = app.foreground_executor().block_test(task).unwrap();
+        manage(&host, Command::Approve { knock: pairing.knock.id.clone() });
+        app.foreground_executor().block_test(pairing.wait()).unwrap();
+    };
+    let office_pipe = host_device_pipe(&host, "office-key");
+    pair(&mut office, &office_pipe, "Office");
+    let office_remote = office.update(|_, cx| {
+        Remote::connect(
+            "home-key".into(),
+            home.clone(),
+            move || std::future::ready(office_pipe()),
+            cx,
+        )
+    });
+    wait_until(&mut office, |app| {
+        app.update(|_, cx| office_remote.read(cx).state() == &LinkState::Online)
+    });
+    assert!(office.find("toast.action").is_none(), "the initial roster is silent");
+
+    let mut laptop_app = cx.new_app();
+    let mut laptop = open_app(&mut laptop_app);
+    let laptop_pipe = host_device_pipe(&host, "laptop-key");
+    pair(&mut laptop, &laptop_pipe, "Laptop");
+    let laptop_remote = laptop.update(|_, cx| {
+        Remote::connect("home-key".into(), home, move || std::future::ready(laptop_pipe()), cx)
+    });
+    wait_until(&mut laptop, |app| {
+        app.update(|_, cx| laptop_remote.read(cx).state() == &LinkState::Online)
+    });
+    wait_until(&mut office, |app| {
+        app.update(|_, cx| {
+            Activity::global(cx).read(cx).notices.iter().any(|n| n.title == "New device paired: Laptop")
+        }) && label(app, "toast.action").as_deref() == Some("Revoke")
+    });
+    assert!(office.workspace(|w, _| w.scope().id().is_local()));
+    office.click("toast.action");
+    wait_until(&mut laptop, |app| {
+        app.update(|_, cx| laptop_remote.read(cx).state() == &LinkState::Refused(Access::Revoked))
+    });
+    wait_until(&mut office, |app| {
+        app.update(|_, cx| {
+            Activity::global(cx).read(cx).notices.iter().any(|n| n.title == "Device revoked: Laptop")
+        })
+    });
+    assert!(office.find("toast.action").is_none());
 }
 
 #[gpui_kit::test]
