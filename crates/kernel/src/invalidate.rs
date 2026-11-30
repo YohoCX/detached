@@ -177,6 +177,13 @@ pub(crate) fn refs(cx: &mut App, scope: &ScopeId, repo: &str) {
     });
 }
 
+pub(crate) fn saved_file(cx: &mut App, scope: &ScopeId, path: &Path, repo: Option<&str>) {
+    publish(cx, scope, [On::File(path.to_string_lossy().into_owned())].into());
+    if let Some(repo) = repo {
+        status_in(cx, scope, repo).detach();
+    }
+}
+
 fn publish(cx: &mut App, scope: &ScopeId, inputs: BTreeSet<On>) {
     resource::input(cx, Input::Scoped(scope, &inputs));
     for entry in interests(cx).filter(|entry| &entry.scope == scope) {

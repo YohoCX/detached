@@ -1,10 +1,9 @@
 //! The viewer's editor, and the languages it colors.
 
-use std::path::PathBuf;
 use std::sync::Once;
 
-use detached_core::api;
-use detached_core::drafts::{self, Draft};
+use detached_core::drafts::Draft;
+use detached_core::git::diff::{format_text, text_version};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::highlighter::{LanguageConfig, LanguageRegistry};
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, Position, RopeExt};
@@ -19,19 +18,20 @@ use crate::ui::{self, theme};
 use crate::util::base_name;
 use kernel::activity::Activity;
 use kernel::blocking;
+use kernel::calls::{FileSource, Scope, TextWrite, WriteOutcome};
 
 pub(super) struct Code {
     editor: Entity<EditorState>,
     /// A line to center once the editor is laid out.
     center: Option<u32>,
     restored: Option<ViewPosition>,
-    file: Option<PathBuf>,
+    file: Option<(Scope, FileSource)>,
     editable: bool,
     dirty: bool,
-    /// The text on disk as last read or written.
-    disk: String,
-    /// A newer text on disk that the edited buffer has not taken.
-    external: Option<String>,
+    saving: bool,
+    kept: Option<Draft>,
+    disk: Option<String>,
+    external: Option<Option<String>>,
     _change: Subscription,
 }
 
@@ -51,13 +51,15 @@ impl Code {
             file: None,
             editable: false,
             dirty: false,
-            disk: String::new(),
+            saving: false,
+            kept: None,
+            disk: None,
             external: None,
             _change: change,
         }
     }
 
-    pub(super) fn set_file(&mut self, file: Option<PathBuf>) {
+    pub(super) fn set_file(&mut self, file: Option<(Scope, FileSource)>) {
         self.file = file;
     }
 
@@ -67,7 +69,7 @@ impl Code {
     }
 
     pub(super) fn unsaved(&self) -> bool {
-        self.dirty
+        self.dirty || self.saving
     }
 
     pub(super) fn draft(&self, cx: &App) -> Option<Draft> {
@@ -77,12 +79,17 @@ impl Code {
         })
     }
 
-    fn remove_draft(&self, cx: &App) -> Task<()> {
-        let Some(file) = self.file.clone() else {
+    fn draft_key(&self) -> Option<detached_core::drafts::Key> {
+        let (scope, source) = self.file.as_ref()?;
+        Some(scope.id().draft_key(source.draft_path()?))
+    }
+
+    fn remove_draft(&mut self, cx: &App) -> Task<()> {
+        let (Some(key), Some(draft)) = (self.draft_key(), self.kept.take()) else {
             return Task::ready(());
         };
         let data_dir = kernel::core(cx).data_dir.clone();
-        blocking::run(cx, move || drafts::remove(&data_dir, &file))
+        blocking::run(cx, move || key.remove(&data_dir, &draft))
     }
 
     pub(super) fn discard(&mut self, cx: &mut Context<Self>) -> Task<()> {
@@ -95,53 +102,87 @@ impl Code {
         removed
     }
 
-    /// Writes the buffer to `file`; false when it could not, which it says.
-    pub(super) fn save(&mut self, file: PathBuf, cx: &mut Context<Self>) -> Task<bool> {
+    pub(super) fn save(&mut self, cx: &mut Context<Self>) -> Task<bool> {
+        if self.saving {
+            return Task::ready(false);
+        }
         if !self.dirty {
             return Task::ready(true);
         }
+        let Some((scope, source)) = self.file.clone() else {
+            return Task::ready(false);
+        };
+        let remote = !scope.id().is_local();
+        if remote && self.external.is_some() {
+            say_save_error("The host file changed. Choose Reload or Keep mine.", cx);
+            return Task::ready(false);
+        }
+        self.saving = true;
         let text = self.text(cx);
-        let body = text.clone();
-        let data_dir = kernel::core(cx).data_dir.clone();
-        let write = blocking::run(cx, move || {
-            api::write_text(&file, &body)
-                .inspect(|_| drafts::remove(&data_dir, &file))
-                .map_err(|e| e.to_string())
-        });
-        cx.spawn(async move |this, cx| match write.await {
-            Ok(written) => this
-                .update(cx, |c, cx| {
-                    c.dirty = c.text(cx) != text;
-                    c.disk = written;
-                    c.external = None;
-                    cx.notify();
-                })
-                .is_ok(),
-            Err(e) => {
-                cx.update(|cx| {
-                    let said = format!("Could not save: {e}");
-                    Activity::global(cx).update(cx, |a, cx| a.say(said, true, cx));
-                });
-                false
+        let base = self.disk.as_deref().filter(|_| remote).map(text_version);
+        let write = scope.save_file(cx, source, text.clone(), base);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = write.await;
+            let update = this.update(cx, |c, cx| {
+                c.saving = false;
+                let result = match result {
+                    WriteOutcome::Confirmed(TextWrite::Saved(written)) => {
+                        let current = c.text(cx);
+                        c.dirty = current != text && current != written;
+                        c.disk = Some(written);
+                        c.external = None;
+                        Ok(())
+                    }
+                    WriteOutcome::Confirmed(TextWrite::Conflict(current)) => {
+                        c.external = Some(current);
+                        Err("The host file changed. Choose Reload or Keep mine.".into())
+                    }
+                    WriteOutcome::Refused(e) => Err(e.to_string()),
+                    WriteOutcome::Unknown => Err("The host did not confirm the save.".into()),
+                };
+                if let Err(e) = &result {
+                    say_save_error(e, cx);
+                }
+                cx.notify();
+                (result.is_ok() && !c.dirty).then(|| c.remove_draft(cx))
+            });
+            if let Ok(Some(remove)) = update {
+                remove.await;
+                return this.read_with(cx, |c, _| !c.unsaved()).unwrap_or(false);
             }
+            false
+        })
+    }
+
+    fn matches_disk(&self, text: &str, base: Option<&str>, disk: Option<&str>) -> bool {
+        disk.is_some_and(|disk| {
+            disk == text
+                || (self.file.as_ref().is_some_and(|(scope, _)| !scope.id().is_local())
+                    && disk == format_text(base.unwrap_or_default(), text))
         })
     }
 
     pub(super) fn set_draft(
         &mut self,
         path: &str,
-        disk: Option<&str>,
+        observed: Option<Option<&str>>,
         draft: Draft,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if disk == Some(draft.text.as_str()) {
-            self.set(path, &draft.text, false, window, cx);
+        self.kept = Some(draft.clone());
+        if let Some(Some(disk)) = observed
+            && self.matches_disk(&draft.text, draft.base.as_deref(), Some(disk))
+        {
+            self.set(path, Some(disk), false, window, cx);
             self.remove_draft(cx).detach();
             return;
         }
-        self.disk = draft.base.clone();
-        self.external = disk.filter(|&d| d != draft.base).map(String::from);
+        self.external = observed
+            .filter(|&disk| disk != draft.base.as_deref())
+            .map(|disk| disk.map(String::from));
+        self.disk = draft.base;
         self.dirty = true;
         let lang = language_for(path);
         self.editor.update(cx, |e, cx| {
@@ -153,28 +194,28 @@ impl Code {
         cx.notify();
     }
 
-    /// Shows `text` colored for `path`; the same text changes nothing. `keep` holds the cursor
-    /// and the scroll when it changes.
     pub(super) fn set(
         &mut self,
         path: &str,
-        text: &str,
+        text: Option<&str>,
         keep: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.dirty {
-            let same = *self.editor.read(cx).text() == text;
-            if same {
-                (self.dirty, self.disk) = (false, text.to_string());
-                self.remove_draft(cx).detach();
+            if !self.matches_disk(&self.text(cx), self.disk.as_deref(), text) {
+                self.external =
+                    (text != self.disk.as_deref()).then(|| text.map(String::from));
+                cx.notify();
+                return;
             }
-            self.external = (!same && text != self.disk).then(|| text.to_string());
+            self.dirty = false;
+            self.remove_draft(cx).detach();
             cx.notify();
-            return;
         }
-        self.disk = text.to_string();
+        self.disk = text.map(String::from);
         self.external = None;
+        let text = text.unwrap_or_default();
         let lang = language_for(path);
         self.editor.update(cx, |e, cx| {
             if e.language_name() != lang {
@@ -245,6 +286,10 @@ impl Code {
     }
 }
 
+fn say_save_error(error: &str, cx: &mut App) {
+    Activity::global(cx).update(cx, |a, cx| a.say(format!("Could not save: {error}"), true, cx));
+}
+
 impl Render for Code {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(at) = self.restored
@@ -276,23 +321,23 @@ impl Render for Code {
                 None => window.request_animation_frame(),
             }
         }
-        let bar = self.external.is_some().then(|| {
+        let bar = (!self.saving && self.external.is_some()).then(|| {
             let t = theme(cx);
             let text = "Changed on disk";
             let reload = ui::button("code.reload", "Reload", cx)
                 .test_support()
                 .on_click(cx.listener(|this, _, window, cx| {
-                    let text = this.external.take().unwrap_or_default();
-                    this.editor
-                        .update(cx, |e, cx| e.set_value(text.clone(), window, cx));
-                    (this.dirty, this.disk) = (false, text);
+                    let disk = this.external.take().flatten();
+                    let text = disk.clone().unwrap_or_default();
+                    this.editor.update(cx, |e, cx| e.set_value(text, window, cx));
+                    (this.dirty, this.disk) = (false, disk);
                     this.remove_draft(cx).detach();
                     cx.notify();
                 }));
             let keep = ui::button("code.keep", "Keep mine", cx)
                 .test_support()
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.disk = this.external.take().unwrap_or_default();
+                    this.disk = this.external.take().flatten();
                     cx.notify();
                 }));
             div()

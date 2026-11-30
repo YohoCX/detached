@@ -36,7 +36,7 @@ pub struct Version {
 impl Version {
     pub fn current() -> Self {
         Self {
-            protocol: 4,
+            protocol: 5,
             build: env!("CARGO_PKG_VERSION").into(),
         }
     }
@@ -946,14 +946,14 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_version_mismatch_refuses_calls_before_a_snapshot(cx: &mut TestAppContext) {
+    fn a_protocol_mismatch_refuses_calls_even_with_the_same_build(cx: &mut TestAppContext) {
         let _client = crate::boot(cx);
         let (remote, mut pipes) = mock(cx);
         let foreground = cx.foreground_executor();
         let mut feed = foreground.block_test(pipes.next()).unwrap();
         let version = Version {
-            protocol: Version::current().protocol,
-            build: "older".into(),
+            protocol: 4,
+            ..Version::current()
         };
         foreground.block_test(async {
             assert!(matches!(feed.recv().await.unwrap(), Request::Subscribe { .. }));

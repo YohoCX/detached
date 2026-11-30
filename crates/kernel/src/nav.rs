@@ -93,7 +93,7 @@ pub fn recent(cx: &mut App) -> Task<Vec<Location>> {
     let scope = Workspace::get(cx).scope().id().clone();
     let recent = nav(cx, &scope).recent.clone();
     let w = Workspace::get(cx);
-    let mut recent: Vec<_> = recent
+    let recent: Vec<_> = recent
         .into_iter()
         .filter_map(|mut loc| {
             let key = w.path_key(&loc.repo);
@@ -105,16 +105,14 @@ pub fn recent(cx: &mut App) -> Task<Vec<Location>> {
             Some(loc)
         })
         .collect();
-    if !scope.is_local() {
-        return Task::ready(recent);
+    if recent.is_empty() {
+        return Task::ready(vec![]);
     }
-    crate::blocking::run(cx, move || {
-        recent.retain(file_available);
-        recent
-    })
+    let available = w.scope().available_files(cx, recent.clone());
+    cx.spawn(async move |_| available.await.unwrap_or(recent))
 }
 
-pub fn file_available(loc: &Location) -> bool {
+pub(crate) fn file_available(loc: &Location) -> bool {
     loc.rev.is_some()
         || loc.doc.is_some()
         || detached_core::git::files::working_file(std::path::Path::new(&loc.repo), &loc.path)
@@ -123,7 +121,11 @@ pub fn file_available(loc: &Location) -> bool {
 /// Records `loc`.
 pub fn visit(cx: &mut App, loc: &Location) {
     let scope = Workspace::get(cx).scope().id().clone();
-    let n = nav(cx, &scope);
+    visit_in(cx, &scope, loc);
+}
+
+pub fn visit_in(cx: &mut App, scope: &ScopeId, loc: &Location) {
+    let n = nav(cx, scope);
     n.visit(loc);
     if loc.doc.is_none() {
         let recent = n.recent.clone();

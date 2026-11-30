@@ -1340,3 +1340,69 @@ fn open_in_browser_without_a_forge_says_no_page_is_known(cx: &mut TestAppContext
     wait_until(cx, |cx| said(cx) == none);
     assert_eq!(cx.opened_url(), None);
 }
+
+#[gpui_kit::test]
+fn loopback_history_opens_host_details_and_links_and_creates_a_host_branch(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+
+    use detached_core::api;
+    use detached_forge_fake::Seed;
+    use kernel::remote::{LinkState, Remote};
+
+    let host = cx.new_app();
+    let sb = Sandbox::new();
+    let forge = forge(&sb, Seed { user: "tester".into(), projects: vec![] });
+    let path = repo(&sb, "project").canonicalize().unwrap();
+    let repo = path.display().to_string();
+    let url = format!("{}/group/project", forge.gitlab());
+    sb.git(&path, &["remote", "add", "origin", &format!("{url}.git")]);
+    let sha = sb.commit(&path, "host.txt", "host content\n", "host change");
+    let (workspace, _) = api::add_folder_in(&sb.state, None, repo.clone()).unwrap();
+    let Sandbox { dir: _host, state } = sb;
+    let core = Arc::new(state);
+    host.update(|cx| kernel::init(core.clone(), cx));
+
+    let cx = &mut open_app_with(cx, |sb| {
+        let path = sb.path("repos/project");
+        std::fs::create_dir(&path).unwrap();
+        sb.git(&path, &["init", "-q"]);
+        sb.commit(&path, "client.txt", "client content\n", "client change");
+    });
+    let remote = host.read(|server| {
+        cx.update(|_, cx| Remote::loopback("host".into(), workspace, server, cx))
+    });
+    wait_until(cx, |cx| cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online));
+    let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
+    let client = cx.sb.path("repos/project");
+    cx.update(|_, cx| {
+        kernel::core(cx).env.write().unwrap().vars.extend([
+            ("GIT_DIR".into(), client.join(".git").display().to_string()),
+            ("GIT_WORK_TREE".into(), client.display().to_string()),
+        ]);
+    });
+    cx.workspace(|w, cx| {
+        w.switch_scope(&scope, cx);
+        w.set_current(Some(repo.clone()), cx);
+    });
+
+    open_tall(cx);
+    wait_for_status(cx, "2 commits");
+    assert_eq!(subjects(cx), ["host change", "initial"]);
+    click_row(cx, 0, Modifiers::none());
+    assert_eq!(side(cx), sha);
+    assert_eq!(files(cx), [file("A", "host.txt", "host.txt")]);
+    cx.click(("details.file", 0usize));
+    assert!(matches!(shown(cx), Some(Doc::Diff(d)) if d.repo == repo && d.path == "host.txt"));
+
+    right_click(cx, 0, "Open in Browser");
+    let want = format!("{url}/-/commit/{sha}");
+    wait_until(cx, |cx| cx.opened_url().as_ref() == Some(&want));
+    right_click(cx, 0, "New Branch…");
+    cx.input("from-history");
+    cx.press("enter");
+    wait_until(cx, |cx| said(cx) == Some(("Checked out from-history".into(), false)));
+    let status = api::repo_status(&core, &repo).unwrap();
+    assert_eq!(status.branch.as_deref(), Some("from-history"));
+    assert_eq!(status.head.as_deref(), Some(sha.as_str()));
+    assert_eq!(cx.sb.git(&client, &["branch", "--list"]), "* main");
+}

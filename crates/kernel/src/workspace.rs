@@ -254,6 +254,10 @@ impl Workspace {
         self.source().loaded
     }
 
+    pub fn loaded_in(&self, scope: &ScopeId) -> bool {
+        self.sources.get(scope).is_some_and(|source| source.loaded)
+    }
+
     pub fn repos(&self) -> &[RepoInfo] {
         &self.source().repos
     }
@@ -270,12 +274,16 @@ impl Workspace {
         &self.source().sessions
     }
 
-    pub(crate) fn sessions_in(&self, id: &ScopeId) -> &[Workset] {
-        self.sources.get(id).map_or(&[], |source| &source.sessions)
+    pub fn sessions_in(&self, scope: &ScopeId) -> &[Workset] {
+        self.sources.get(scope).map_or(&[], |source| &source.sessions)
     }
 
     pub fn session_id(&self) -> &str {
         &self.source().session
+    }
+
+    pub fn session_id_in(&self, scope: &ScopeId) -> &str {
+        self.sources.get(scope).map_or(MAIN, |source| &source.session)
     }
 
     pub fn session_tab_only(&self) -> bool {
@@ -402,7 +410,7 @@ impl Workspace {
         self.sources.get(scope)?.current.as_deref()
     }
 
-    pub(crate) fn repos_in(&self, scope: &ScopeId) -> &[RepoInfo] {
+    pub fn repos_in(&self, scope: &ScopeId) -> &[RepoInfo] {
         self.sources.get(scope).map_or(&[], |source| &source.repos)
     }
 

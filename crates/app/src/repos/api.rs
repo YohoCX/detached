@@ -48,11 +48,11 @@ pub(crate) fn checkout_in(
     })
 }
 
-pub(super) fn branch_before(cx: &App, scope: &ScopeId, repo: &str) -> Option<String> {
+pub(crate) fn branch_before(cx: &App, scope: &ScopeId, repo: &str) -> Option<String> {
     Repo::get_in(cx, scope, repo).and_then(|r| r.status()?.branch.clone())
 }
 
-pub(super) fn finish_checkout(
+pub(crate) fn finish_checkout(
     cx: &mut App,
     scope: &ScopeId,
     repo: &str,

@@ -4,35 +4,40 @@ covers:
   - crates/app/src/dock/panes.rs
   - crates/core/src/forge/mod.rs
 ---
-# Session switcher
+# Search palettes
 
 ## Purpose
 
-The session switcher opens waiting entries, sessions and tabs from a single search field.
+Quick Open and Search Everywhere find files in the active session. The session switcher opens
+waiting entries, sessions and tabs.
 
 ## Public API
 
 - `session.switch` opens or closes the palette.
+- `file.goto` opens Quick Open. `search.everywhere` also searches branch names and actions.
 - `dock::recent_tabs(cx)` lists visited chat and terminal tabs in the current workspace, newest first.
-- `api::sessions_for_mr(state, sets, number, op_id)` returns the IDs of worksets that match the MR.
+- `Scope::sessions_for_mr(cx, number)` returns the IDs of worksets that match the MR.
 
 ## Flow
 
-1. Tab selection and pane focus record a visit in the dock
+1. Quick Open ranks paths on the selected workspace's kernel. Search Everywhere also loads
+   branch names from that kernel. The selected file opens within the current workspace.
+2. Tab selection and pane focus record a visit in the dock
    (`crates/app/src/dock/panes.rs:93`).
-2. With an empty query, the palette lists the global waiting queue, then visited chat and terminal
+3. With an empty session query, the palette lists the global waiting queue, then visited chat and terminal
    tabs across live sessions in the current workspace. The first six waiting or recent rows have
    numbered shortcuts that apply while the query is empty.
-3. With a query like `!123` or `#123`, the palette reads the MR once per member repository and
+4. With a query like `!123` or `#123`, the selected kernel reads the MR once per member repository and
    matches its source project and branch to the checkout's Git push or upstream branch
    (`crates/core/src/forge/mod.rs:218`). A match can open a live session or resume an archived one.
-4. An unmatched query offers to open New Session with the query in its name field.
-5. An empty mission is reachable through its chat tab. A visited tab appears once in the
+5. An unmatched session query offers to open New Session with the query in its name field.
+6. An empty mission is reachable through its chat tab. A visited tab appears once in the
    empty-query list and remains searchable by its title.
 
 ## Gotchas
 
 - Recency is scoped to open tabs and resets on relaunch.
+- Switching scopes drops pending reads and file and branch results from the previous workspace.
 - A chat with a pending ask appears as a waiting entry. MR numbers are scoped to each repository's forge project.
 
 ## Tests
@@ -42,3 +47,4 @@ The session switcher opens waiting entries, sessions and tabs from a single sear
 - `crates/app/tests/terminal.rs` covers recent chat and terminal order and a numbered jump.
 - `crates/app/tests/shell_overview.rs` covers empty mission recency and reopening by title.
 - `crates/core/src/forge/tests.rs` covers matching the source branch and fork.
+- `crates/app/tests/search.rs` covers Quick Open and selecting a result from a loopback host.

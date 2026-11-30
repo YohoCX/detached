@@ -2,16 +2,13 @@
 
 use std::ops::Range;
 
-use detached_core::api;
-use detached_core::error;
-use detached_core::state::AppState;
-use detached_core::types::{self, FileChange, Side};
+use detached_core::types;
 use gpui_kit::base::{ObservedElement, SelectableText, TestSupportExt};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Context, Div, FocusHandle, FontWeight, InteractiveElement,
     IntoElement, KeyDownEvent, ParentElement, Render, Role, ScrollStrategy, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div,
+    StatefulInteractiveElement, Styled, Task, UniformListScrollHandle, Window, div,
     prelude::FluentBuilder, px, relative, uniform_list,
 };
 
@@ -19,55 +16,10 @@ use super::message;
 use crate::files::{self, DiffDoc};
 use crate::ui::{self, space, text, theme};
 use crate::util::{self, Status, base_name, dir_name, status_of, when};
-use kernel::blocking;
-
-/// The left side of a root commit.
-const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+use kernel::calls::{CommitComparison, CommitView, EMPTY_TREE, Scope};
+use kernel::workspace::Workspace;
 
 const BRANCHES: &str = "Show branches containing this commit";
-
-struct Loaded {
-    /// The oldest commit's.
-    commit: types::CommitDetails,
-    left: Side,
-    right: Side,
-    files: Vec<FileChange>,
-}
-
-fn load(core: &AppState, repo: &str, shas: &[String], worktree: bool) -> error::Result<Loaded> {
-    let [newest, oldest] = [shas.first(), shas.last()].map(|s| s.map_or("", String::as_str));
-    let commit = api::commit_details(core, repo, oldest)?;
-    let rev = |rev: &str| Side::Rev { rev: rev.into() };
-    let (left, right) = match worktree {
-        true => (rev(&commit.sha), Side::Worktree),
-        false => {
-            let parent = commit.parents.first().map_or(EMPTY_TREE, String::as_str);
-            (rev(parent), rev(newest))
-        }
-    };
-    let mut files = api::list_changes(core, repo, &left, &right)?;
-    files.sort_by_cached_key(|c| collate(&c.path));
-    Ok(Loaded {
-        commit,
-        left,
-        right,
-        files,
-    })
-}
-
-/// The order of JS `localeCompare` on ASCII: punctuation in ICU's order, digits, letters, and
-/// lowercase first when only case differs.
-fn collate(path: &str) -> (Vec<u32>, Vec<bool>) {
-    const PUNCT: &str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
-    let primary = path.chars().map(|c| match PUNCT.find(c) {
-        Some(i) => i as u32,
-        None => PUNCT.len() as u32 + c.to_ascii_lowercase() as u32,
-    });
-    (
-        primary.collect(),
-        path.chars().map(char::is_uppercase).collect(),
-    )
-}
 
 fn short(sha: &str) -> &str {
     &sha[..sha.len().min(10)]
@@ -99,46 +51,55 @@ fn field(name: &'static str, value: impl IntoElement, cx: &App) -> Div {
 
 /// The details of one or more commits: the log's side panel and the MR page's Commits tab.
 pub struct CommitDetails {
+    scope: Scope,
     repo: String,
     /// Newest first.
     shas: Vec<String>,
     worktree: bool,
     /// None while loading.
-    data: Option<Result<Loaded, String>>,
+    data: Option<Result<Box<CommitView>, String>>,
     /// None until asked for; an Err shows muted: "Searching…" or the error.
     branches: Option<Result<String, String>>,
     sel: Option<usize>,
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
+    load: Task<()>,
 }
 
 impl CommitDetails {
     /// Several commits show the changes from the oldest's first parent to the newest.
     pub fn new(repo: String, shas: Vec<String>, cx: &mut Context<Self>) -> Self {
-        Self::with(repo, shas, false, cx)
+        Self::in_scope(Workspace::get(cx).scope().clone(), repo, shas, false, cx)
     }
 
     /// One commit compared with the working tree, for Compare with Local.
     pub fn worktree(repo: String, sha: String, cx: &mut Context<Self>) -> Self {
-        Self::with(repo, vec![sha], true, cx)
+        Self::in_scope(Workspace::get(cx).scope().clone(), repo, vec![sha], true, cx)
     }
 
-    fn with(repo: String, shas: Vec<String>, worktree: bool, cx: &mut Context<Self>) -> Self {
-        let core = kernel::core(cx).clone();
-        let (r, s) = (repo.clone(), shas.clone());
-        let job = blocking::run(cx, move || {
-            load(&core, &r, &s, worktree).map_err(|e| e.to_string())
-        });
-        cx.spawn(async move |this, cx| {
+    pub(super) fn in_scope(
+        scope: Scope,
+        repo: String,
+        shas: Vec<String>,
+        worktree: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let comparison = if worktree {
+            CommitComparison::Worktree
+        } else {
+            CommitComparison::Range
+        };
+        let job = scope.commit_details(cx, repo.clone(), shas.clone(), comparison);
+        let load = cx.spawn(async move |this, cx| {
             let data = job.await;
             this.update(cx, |this, cx| {
-                this.data = Some(data);
+                this.data = Some(data.map_err(|e| e.to_string()));
                 cx.notify();
             })
             .ok();
-        })
-        .detach();
+        });
         CommitDetails {
+            scope,
             repo,
             shas,
             worktree,
@@ -147,15 +108,15 @@ impl CommitDetails {
             sel: None,
             focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
+            load,
         }
     }
 
     fn find_branches(&mut self, sha: String, cx: &mut Context<Self>) {
         self.branches = Some(Err("Searching…".into()));
         cx.notify();
-        let (core, repo) = (kernel::core(cx).clone(), self.repo.clone());
-        let job = blocking::run(cx, move || api::branches_containing(&core, &repo, &sha));
-        cx.spawn(async move |this, cx| {
+        let job = self.scope.branches_containing(cx, self.repo.clone(), sha);
+        self.load = cx.spawn(async move |this, cx| {
             let found = match job.await {
                 Ok(b) if b.is_empty() => Ok("None".into()),
                 Ok(b) => Ok(b.join(", ")),
@@ -166,12 +127,14 @@ impl CommitDetails {
                 cx.notify();
             })
             .ok();
-        })
-        .detach();
+        });
     }
 
     /// Selects file `i` and shows its diff, which takes focus with `focus`.
     fn open(&mut self, i: usize, focus: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if Workspace::get(cx).scope().id() != self.scope.id() {
+            return;
+        }
         let Some(Ok(d)) = &self.data else { return };
         let Some(c) = d.files.get(i) else { return };
         let doc = DiffDoc {
@@ -190,6 +153,9 @@ impl CommitDetails {
     /// Arrows select and show the next or previous file, Enter shows the selected one with focus,
     /// Space opens Quick Look on the selected file.
     fn key(&mut self, key: &str, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if Workspace::get(cx).scope().id() != self.scope.id() {
+            return false;
+        }
         if key == "space" {
             let Some(Ok(d)) = &self.data else {
                 return false;
@@ -198,9 +164,7 @@ impl CommitDetails {
                 return false;
             }
             let idx = self.sel.unwrap_or(0).min(d.files.len() - 1);
-            let repo_name = kernel::workspace::Workspace::get(cx)
-                .name_of(&self.repo)
-                .to_string();
+            let repo_name = Workspace::get(cx).name_of(&self.repo).to_string();
             let items: Vec<_> = d
                 .files
                 .iter()
@@ -467,32 +431,5 @@ impl Render for CommitDetails {
                         .px(space::SM),
                 ),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sorts_paths_as_locale_compare() {
-        let mut paths = [
-            "src/a.ts",
-            "src_test/b.ts",
-            "a-b.txt",
-            "a_b.txt",
-            "A.txt",
-            "a.txt",
-        ];
-        paths.sort_by_cached_key(|p| collate(p));
-        let want = [
-            "a_b.txt",
-            "a-b.txt",
-            "a.txt",
-            "A.txt",
-            "src_test/b.ts",
-            "src/a.ts",
-        ];
-        assert_eq!(paths, want);
     }
 }

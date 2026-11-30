@@ -1,11 +1,13 @@
 use std::future::{Future, pending};
+use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use detached_core::error::{Error, Result};
-use detached_core::types::{LogEvent, LogQuery, LogRow, PullResult, RepoStatus, WorkingLineCounts};
+use detached_core::types::{
+    FileMatch, FindQuery, LogQuery, LogRow, PullResult, RepoStatus, WorkingLineCounts,
+};
 use detached_core::{api, state::AppState};
 use futures::channel::{mpsc, oneshot};
 use futures::future::{AbortHandle, AbortRegistration, Abortable, Either, LocalBoxFuture, select};
@@ -15,18 +17,29 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use crate::activity::Activity;
 use crate::blocking::{self, QueryId};
+use crate::doc::{DiffDoc, Location};
 use crate::remote::{self, Connection, Gate, Ticket, Version, within};
+use crate::workspace::Workspace;
 
+mod files;
 mod git;
+mod history;
 mod repos;
 mod worksets;
+
+pub use detached_core::git::diff::TextWrite;
 pub use detached_core::types::Folders;
+pub use files::{FileData, FileRead, FileSettingsEdit, FileSource, OpenedFile};
 pub use git::{SyncOp, WorktreeEdit, WorktreeRecipe};
+pub use history::{CommitComparison, CommitView, EMPTY_TREE, FindMatch};
 pub use repos::{BranchEdit, BranchResult, WorkspaceEdit};
-pub use worksets::{EditSession, InspectWorktrees, ProvisionPreview, RunWorkset, WorksetQuery, WorksetRun};
+pub use worksets::{
+    EditSession, InspectWorktrees, ProvisionPreview, RunWorkset, WorksetQuery, WorksetRun,
+};
 use worksets::WorksetReply;
 
 const BUFFER: usize = 4;
+const BATCH_ITEMS: usize = 512;
 const MAX_FRAME: usize = 32 * 1024 * 1024;
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 const ACK_TIMEOUT: Duration = Duration::from_secs(12);
@@ -37,9 +50,58 @@ pub enum Call {
     Status { repo: String },
     WorkingLineCounts { repo: String },
     Log { repo: String, query: LogQuery },
+    CommitDetails {
+        repo: String,
+        shas: Vec<String>,
+        comparison: CommitComparison,
+    },
+    BranchesContaining { repo: String, sha: String },
+    CommitUrl { repo: String, sha: String },
+    Find {
+        repos: Vec<String>,
+        rev: Option<String>,
+        query: FindQuery,
+    },
+    QuickOpen {
+        repos: Vec<String>,
+        rev: Option<String>,
+        query: String,
+        limit: u32,
+    },
+    AvailableFiles(Vec<Location>),
+    FileTree {
+        repo: String,
+        rev: Option<String>,
+        dir: Option<String>,
+    },
+    ReadFile {
+        source: FileSource,
+        image: bool,
+    },
+    InlineImage {
+        root: String,
+        rev: Option<String>,
+        path: String,
+    },
+    FilePatch(DiffDoc),
+    CompareFiles {
+        repo: String,
+        base: String,
+    },
+    ResolveFiles {
+        paths: Vec<PathBuf>,
+        places: Vec<(String, String)>,
+    },
+    SessionsForMr { number: u64 },
     Folders { path: Option<String> },
     Branches { repo: String },
     WorktreeRecipe { repo: String },
+    SaveFile {
+        source: FileSource,
+        text: String,
+        base: Option<[u8; 32]>,
+    },
+    EditFileSettings(FileSettingsEdit),
     EditWorkspace(WorkspaceEdit),
     EditBranch { repo: String, edit: BranchEdit },
     Sync { repo: String, op: SyncOp },
@@ -65,11 +127,26 @@ impl Call {
             Self::Status { .. }
             | Self::WorkingLineCounts { .. }
             | Self::Log { .. }
+            | Self::CommitDetails { .. }
+            | Self::BranchesContaining { .. }
+            | Self::CommitUrl { .. }
+            | Self::Find { .. }
+            | Self::QuickOpen { .. }
+            | Self::AvailableFiles(_)
+            | Self::FileTree { .. }
+            | Self::ReadFile { .. }
+            | Self::InlineImage { .. }
+            | Self::FilePatch(_)
+            | Self::CompareFiles { .. }
+            | Self::ResolveFiles { .. }
+            | Self::SessionsForMr { .. }
             | Self::Folders { .. }
             | Self::Branches { .. }
             | Self::WorktreeRecipe { .. }
             | Self::WorksetQuery(_) => false,
-            Self::EditWorkspace(_)
+            Self::SaveFile { .. }
+            | Self::EditFileSettings(_)
+            | Self::EditWorkspace(_)
             | Self::EditBranch { .. }
             | Self::Sync { .. }
             | Self::EditWorktree { .. }
@@ -119,6 +196,10 @@ impl ScopeId {
 
     pub fn is_local(&self) -> bool {
         self.machine.is_local()
+    }
+
+    pub fn draft_key(&self, path: PathBuf) -> detached_core::drafts::Key {
+        detached_core::drafts::Key::new(self.ui_key("file.draft", &[]), path, self.is_local())
     }
 
     pub fn ui_key(&self, prefix: &str, tail: &[&str]) -> String {
@@ -218,6 +299,10 @@ impl Scope {
             .transpose()
     }
 
+    pub fn is_connected(&self) -> bool {
+        self.connection().is_ok()
+    }
+
     pub(crate) fn stamp(&self) -> Option<Option<Ticket>> {
         self.connection().ok().map(|connection| connection.map(|c| c.ticket))
     }
@@ -242,7 +327,7 @@ impl Scope {
         call: Call,
         result: impl FnOnce(Reply) -> Result<T> + 'static,
     ) -> Task<Result<T>> {
-        let (query, reply) = self.invoke(cx, call, |_, _| {});
+        let (query, reply) = self.invoke::<()>(cx, call, |_| None, |_, _| {});
         cx.spawn(async move |_| {
             let _query = query;
             result(reply.await?)
@@ -256,23 +341,42 @@ impl Scope {
         query: LogQuery,
         on_batch: impl FnMut(Vec<LogRow>, &mut App) + 'static,
     ) -> (QueryId, Task<Result<bool>>) {
-        let (query, reply) = self.invoke(cx, Call::Log { repo, query }, on_batch);
+        self.stream(
+            cx,
+            Call::Log { repo, query },
+            |reply| match reply {
+                Reply::Rows(rows) => Some(std::mem::take(rows)),
+                _ => None,
+            },
+            on_batch,
+        )
+    }
+
+    fn stream<T: 'static>(
+        &self,
+        cx: &App,
+        call: Call,
+        chunk: fn(&mut Reply) -> Option<Vec<T>>,
+        on_batch: impl FnMut(Vec<T>, &mut App) + 'static,
+    ) -> (QueryId, Task<Result<bool>>) {
+        let (query, reply) = self.invoke(cx, call, chunk, on_batch);
         let task = cx.spawn(async move |_| match reply.await? {
-            Reply::Log { truncated } => Ok(truncated),
+            Reply::StreamDone { truncated } => Ok(truncated),
             _ => Err(invalid()),
         });
         (query, task)
     }
 
-    fn invoke(
+    fn invoke<T: 'static>(
         &self,
         cx: &App,
         call: Call,
-        on_batch: impl FnMut(Vec<LogRow>, &mut App) + 'static,
+        chunk: fn(&mut Reply) -> Option<Vec<T>>,
+        on_batch: impl FnMut(Vec<T>, &mut App) + 'static,
     ) -> (QueryId, Task<Result<Reply>>) {
         if self.id.is_local() {
-            let (op, replies) = dispatch(cx, self.id.workspace.clone(), call, false);
-            let task = cx.spawn(async move |cx| receive(cx, replies.map(Ok), on_batch).await);
+            let (op, replies) = dispatch(cx, &self.id, call, false);
+            let task = cx.spawn(async move |cx| receive(cx, replies.map(Ok), chunk, on_batch).await);
             return (op, task);
         }
         let scope = self.clone();
@@ -294,7 +398,7 @@ impl Scope {
                     pending().await
                 };
                 let replies = rx.map(|frame| response(id, decode(&frame)?));
-                let read = receive(cx, replies, on_batch);
+                let read = receive(cx, replies, chunk, on_batch);
                 pin_mut!(read, control);
                 select(read, control).await.factor_first().0
             };
@@ -341,7 +445,7 @@ impl Scope {
         if self.id.is_local() && boot.is_none() {
             let scope = self.id.clone();
             return cx.spawn(async move |cx| {
-                let done = cx.update(|cx| dispatch_write(call, &scope, cx));
+                let done = cx.update(|cx| dispatch_write(call, &scope, false, cx));
                 match done.await.and_then(result) {
                     Ok(value) => WriteOutcome::Confirmed(value),
                     Err(error) => WriteOutcome::Refused(error),
@@ -472,12 +576,26 @@ struct Response {
 #[serde(rename_all = "camelCase")]
 enum Reply {
     Rows(Vec<LogRow>),
+    Matches(Vec<FindMatch>),
     Status(RepoStatus),
     WorkingLineCounts(WorkingLineCounts),
-    Log { truncated: bool },
+    StreamDone { truncated: bool },
+    CommitDetails(Box<CommitView>),
+    BranchesContaining(Vec<String>),
+    CommitUrl(Option<String>),
+    QuickOpen(Vec<FileMatch>),
+    FileTree(Vec<detached_core::types::FileEntry>),
+    FileRead(FileRead),
+    InlineImage(Option<String>),
+    FilePatch(detached_core::git::patch::FilePatch),
+    ComparedFiles(detached_core::types::CompareBase, Vec<detached_core::types::FileChange>),
+    OpenedFiles(Vec<OpenedFile>),
+    AvailableFiles(Vec<Location>),
+    SessionsForMr(Vec<String>),
     Folders(Folders),
     Branches(detached_core::types::Branches),
     WorktreeRecipe(Option<WorktreeRecipe>),
+    FileSaved(TextWrite),
     WorkspaceEdited(Option<String>),
     BranchEdited(BranchResult),
     Synced(Option<PullResult>),
@@ -586,7 +704,7 @@ pub fn serve(cx: &App, mut pipe: Pipe) -> Task<Result<()>> {
             if cancelled {
                 return Err(invalid());
             }
-            let work = cx.update(|cx| dispatch_write(call, &scope, cx));
+            let work = cx.update(|cx| dispatch_write(call, &scope, true, cx));
             let (ack, wait) = oneshot::channel();
             // The reply pipe can close before accepted work finishes.
             cx.spawn(async move |_| {
@@ -614,7 +732,7 @@ pub fn serve(cx: &App, mut pipe: Pipe) -> Task<Result<()>> {
             };
             return until_disconnect(connection.as_ref(), run).await?;
         }
-        let (op, replies) = cx.update(|cx| dispatch(cx, scope.workspace, call, cancelled));
+        let (op, replies) = cx.update(|cx| dispatch(cx, &scope, call, cancelled));
         let control = async {
             while let Some(frame) = rx.next().await {
                 check_cancel(&frame, id)?;
@@ -646,8 +764,12 @@ pub fn serve(cx: &App, mut pipe: Pipe) -> Task<Result<()>> {
     })
 }
 
-fn dispatch_write(call: Call, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>> {
+fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Task<Result<Reply>> {
     match call {
+        Call::SaveFile { source, text, base } => {
+            files::save(source, text, remote.then_some(base), scope, cx)
+        }
+        Call::EditFileSettings(edit) => files::edit_settings(edit, cx),
         Call::EditWorkspace(edit) => repos::edit_workspace(edit, scope, cx),
         Call::EditBranch { repo, edit } => repos::edit_branch(repo, edit, scope, cx),
         Call::Sync { repo, op } => git::sync(repo, op, scope, cx),
@@ -684,7 +806,7 @@ fn check_cancel(frame: &[u8], id: u64) -> Result<()> {
 
 fn dispatch(
     cx: &App,
-    workspace: String,
+    scope: &ScopeId,
     call: Call,
     cancelled: bool,
 ) -> (QueryId, impl Stream<Item = Reply> + use<>) {
@@ -697,6 +819,11 @@ fn dispatch(
     let id = op.id;
     let cancel = core.ops.start(id);
     let (tx, rx) = mpsc::channel(BUFFER);
+    let sessions = match call {
+        Call::SessionsForMr { .. } => Workspace::get(cx).sessions_in(scope).to_vec(),
+        _ => vec![],
+    };
+    let workspace = scope.workspace.clone();
     let done = blocking::run(cx, move || {
         let result = if cancel.load(Ordering::SeqCst) {
             Err(Error::Cancelled)
@@ -706,7 +833,55 @@ fn dispatch(
                 Call::WorkingLineCounts { repo } => {
                     api::working_line_counts(&core, &repo).map(Reply::WorkingLineCounts)
                 }
-                Call::Log { repo, query } => log(&core, &repo, &query, id, tx, stop),
+                Call::Log { repo, query } => {
+                    history::log(&repo, &query, StreamOutput::new(&core, id, tx, stop))
+                }
+                Call::CommitDetails {
+                    repo,
+                    shas,
+                    comparison,
+                } => history::details(&core, &repo, &shas, comparison),
+                Call::BranchesContaining { repo, sha } => {
+                    api::branches_containing(&core, &repo, &sha).map(Reply::BranchesContaining)
+                }
+                Call::CommitUrl { repo, sha } => {
+                    api::commit_url(&core, &repo, &sha).map(Reply::CommitUrl)
+                }
+                Call::Find { repos, rev, query } => history::find(
+                    &repos,
+                    rev.as_deref(),
+                    &query,
+                    StreamOutput::new(&core, id, tx, stop),
+                ),
+                Call::QuickOpen {
+                    repos,
+                    rev,
+                    query,
+                    limit,
+                } => api::quick_open(&core, &repos, rev.as_deref(), &query, limit)
+                    .map(Reply::QuickOpen),
+                Call::FileTree { repo, rev, dir } => {
+                    files::tree(&core, &repo, rev.as_deref(), dir.as_deref())
+                }
+                Call::ReadFile { source, image } => files::read(&core, source, image),
+                Call::InlineImage { root, rev, path } => {
+                    files::inline_image(&core, &root, rev.as_deref(), &path)
+                }
+                Call::FilePatch(doc) => files::patch(&core, doc),
+                Call::CompareFiles { repo, base } => files::compare(&core, &repo, &base),
+                Call::ResolveFiles { paths, places } => Ok(Reply::OpenedFiles(
+                    paths
+                        .iter()
+                        .filter_map(|path| files::resolve(path, &places))
+                        .collect(),
+                )),
+                Call::AvailableFiles(mut files) => {
+                    files.retain(crate::nav::file_available);
+                    Ok(Reply::AvailableFiles(files))
+                }
+                Call::SessionsForMr { number } => {
+                    Ok(Reply::SessionsForMr(api::sessions_for_mr(&core, &sessions, number, id)))
+                }
                 Call::Folders { path } => api::browse_folders(&core, path).map(Reply::Folders),
                 Call::Branches { repo } => api::list_branches(&core, &repo).map(Reply::Branches),
                 Call::WorktreeRecipe { repo } => git::worktree_recipe(&core, &repo),
@@ -721,66 +896,87 @@ fn dispatch(
             result.unwrap_or_else(Reply::from)
         }
     });
-    (op, rx.map(Reply::Rows).chain(stream::once(done)))
+    (op, rx.chain(stream::once(done)))
 }
 
-fn log(
-    core: &AppState,
-    repo: &str,
-    query: &LogQuery,
+struct StreamOutput<'a> {
+    core: &'a AppState,
     id: u64,
-    tx: mpsc::Sender<Vec<LogRow>>,
-    stop: AbortRegistration,
-) -> Result<Reply> {
-    let output = Mutex::new((tx, Abortable::new(pending::<()>(), stop), Err(invalid())));
-    api::log(core, repo, query, id, &|event| {
-        let (tx, stop, result) = &mut *output.lock().unwrap();
-        match event {
-            LogEvent::Rows { rows, .. } => {
-                let sent = futures::executor::block_on(select(stop, tx.send(rows)));
-                if !matches!(sent, Either::Right((Ok(()), _))) {
-                    core.ops.cancel(id);
-                }
-            }
-            LogEvent::Done { truncated, .. } => *result = Ok(Reply::Log { truncated }),
-            LogEvent::Error { error, .. } => *result = Err(Error::Other(error)),
-        }
-    });
-    let (_, _, result) = output.into_inner().unwrap();
-    result
+    tx: mpsc::Sender<Reply>,
+    stop: Abortable<std::future::Pending<()>>,
+    result: Result<Reply>,
 }
 
-async fn receive(
+impl<'a> StreamOutput<'a> {
+    fn new(
+        core: &'a AppState,
+        id: u64,
+        tx: mpsc::Sender<Reply>,
+        stop: AbortRegistration,
+    ) -> Self {
+        Self {
+            core,
+            id,
+            tx,
+            stop: Abortable::new(pending(), stop),
+            result: Err(invalid()),
+        }
+    }
+
+    fn send(&mut self, chunk: Reply) {
+        let sent = futures::executor::block_on(select(&mut self.stop, self.tx.send(chunk)));
+        if !matches!(sent, Either::Right((Ok(()), _))) {
+            self.core.ops.cancel(self.id);
+        }
+    }
+}
+
+async fn receive<T>(
     cx: &AsyncApp,
     replies: impl Stream<Item = Result<Reply>>,
-    mut on_batch: impl FnMut(Vec<LogRow>, &mut App),
+    chunk: fn(&mut Reply) -> Option<Vec<T>>,
+    mut on_batch: impl FnMut(Vec<T>, &mut App),
 ) -> Result<Reply> {
-    let batches = replies.ready_chunks(BUFFER);
-    pin_mut!(batches);
-    while let Some(batch) = batches.next().await {
-        let mut rows = Vec::new();
-        let mut done = None;
-        for reply in batch {
-            done = Some(match reply {
-                Ok(Reply::Rows(chunk)) => {
-                    rows.extend(chunk);
-                    continue;
-                }
-                Ok(Reply::Cancelled) => Err(Error::Cancelled),
-                Ok(Reply::Refused(message)) => Err(Error::Other(message)),
-                reply => reply,
-            });
-            break;
-        }
-        if !rows.is_empty() {
-            cx.update(|cx| on_batch(rows, cx));
+    pin_mut!(replies);
+    let mut next = replies.next().await;
+    loop {
+        let frame = cx.background_executor().timer(blocking::FRAME);
+        pin_mut!(frame);
+        let mut batch = Vec::new();
+        let done = loop {
+            let mut reply = match next.take() {
+                Some(Ok(reply)) => reply,
+                Some(Err(error)) => break Some(Err(error)),
+                None => break Some(Err(closed())),
+            };
+            let Some(rows) = chunk(&mut reply) else {
+                break Some(match reply {
+                    Reply::Cancelled => Err(Error::Cancelled),
+                    Reply::Refused(message) => Err(Error::Other(message)),
+                    reply => Ok(reply),
+                });
+            };
+            batch.extend(rows);
+            if batch.len() >= BATCH_ITEMS {
+                (&mut frame).await;
+                break None;
+            }
+            match select(&mut frame, replies.next()).await {
+                Either::Left(_) => break None,
+                Either::Right((reply, _)) => next = reply,
+            }
+        };
+        if !batch.is_empty() {
+            if done.is_some() {
+                frame.await;
+            }
+            cx.update(|cx| on_batch(batch, cx));
         }
         if let Some(result) = done {
             return result;
         }
-        cx.background_executor().timer(blocking::FRAME).await;
+        next = replies.next().await;
     }
-    Err(closed())
 }
 
 #[cfg(test)]

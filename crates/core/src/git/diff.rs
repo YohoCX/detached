@@ -2,10 +2,12 @@
 
 use std::fs;
 use std::io::Read;
-use std::path::{Component, Path};
+use std::path::Path;
+use std::sync::Mutex;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use sha2::{Digest, Sha256};
 
 use crate::env::Env;
 use crate::error::{Error, Result};
@@ -211,6 +213,9 @@ pub fn file_diff(
 }
 
 pub fn content(state: &AppState, repo: &Path, side: &Side, path: &str) -> Result<Content> {
+    if !super::files::relative_path(Path::new(path)) {
+        return Ok(Content::Missing);
+    }
     let env = state.env();
     if *side == Side::Worktree {
         return worktree(&env, repo, path);
@@ -314,10 +319,7 @@ pub fn image_bytes(
     rev: Option<&str>,
     path: &str,
 ) -> Result<Option<Vec<u8>>> {
-    if !Path::new(path)
-        .components()
-        .all(|c| matches!(c, Component::Normal(_)))
-    {
+    if !super::files::relative_path(Path::new(path)) {
         return Ok(None);
     }
     let bytes = match rev {
@@ -390,7 +392,11 @@ fn classify(bytes: Vec<u8>) -> Content {
 
 /// A file outside any repo: UTF-8 text, else binary.
 pub fn loose(path: &Path) -> Result<Content> {
-    let size = fs::metadata(path)?.len();
+    let meta = fs::metadata(path)?;
+    if !meta.is_file() {
+        return Err(Error::Other(format!("Not a file: {}", path.display())));
+    }
+    let size = meta.len();
     if size > MAX_SIZE {
         return Ok(Content::TooLarge { size });
     }
@@ -401,21 +407,13 @@ pub fn loose(path: &Path) -> Result<Content> {
     })
 }
 
-/// Writes `text` over the file, keeping its CRLF line endings and final newline; returns what it wrote.
-/// A symlink or a file that is not UTF-8 is refused, as the editor never showed it whole.
-pub fn write_text(path: &Path, text: &str) -> Result<String> {
-    let refuse = |why: &str| Err(Error::Other(format!("not saved: {why}")));
-    if fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink()) {
-        return refuse("the file is a symlink");
-    }
-    let old = match fs::read(path) {
-        Ok(bytes) => match String::from_utf8(bytes) {
-            Ok(old) => old,
-            Err(_) => return refuse("the file on disk is not UTF-8"),
-        },
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e.into()),
-    };
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub enum TextWrite {
+    Saved(String),
+    Conflict(Option<String>),
+}
+
+pub fn format_text(old: &str, text: &str) -> String {
     let mut out = text.replace("\r\n", "\n");
     if old.ends_with('\n') && !out.ends_with('\n') {
         out.push('\n');
@@ -423,8 +421,48 @@ pub fn write_text(path: &Path, text: &str) -> Result<String> {
     if old.contains("\r\n") {
         out = out.replace('\n', "\r\n");
     }
+    out
+}
+
+/// Writes text with the file's line endings and final newline.
+pub fn write_text(path: &Path, text: &str) -> Result<String> {
+    match save_text(path, text, None)? {
+        TextWrite::Saved(text) => Ok(text),
+        TextWrite::Conflict(_) => unreachable!("an unconditional save has no conflict"),
+    }
+}
+
+pub fn text_version(text: &str) -> [u8; 32] {
+    Sha256::digest(text.as_bytes()).into()
+}
+
+pub fn save_text(path: &Path, text: &str, base: Option<Option<[u8; 32]>>) -> Result<TextWrite> {
+    static SAVES: Mutex<()> = Mutex::new(());
+    let _guard = SAVES.lock().unwrap_or_else(|e| e.into_inner());
+    let refuse = |why: &str| Err(Error::Other(format!("not saved: {why}")));
+    let old = match fs::symlink_metadata(path) {
+        Ok(meta) if !meta.is_file() => return refuse("the path is not a regular file"),
+        Ok(meta) if base.is_some() && meta.len() > MAX_SIZE => {
+            return refuse("the file on disk is too large");
+        }
+        Ok(_) => match String::from_utf8(fs::read(path)?) {
+            Ok(old) if !old.as_bytes()[..old.len().min(8192)].contains(&0) => Some(old),
+            _ => return refuse("the file on disk is not text"),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let out = format_text(old.as_deref().unwrap_or_default(), text);
+    if let Some(base) = base {
+        if old.as_deref() == Some(&out) {
+            return Ok(TextWrite::Saved(out));
+        }
+        if old.as_deref().map(text_version) != base {
+            return Ok(TextWrite::Conflict(old));
+        }
+    }
     fs::write(path, &out)?;
-    Ok(out)
+    Ok(TextWrite::Saved(out))
 }
 
 fn worktree(env: &Env, repo: &Path, path: &str) -> Result<Content> {
@@ -452,6 +490,9 @@ fn worktree(env: &Env, repo: &Path, path: &str) -> Result<Content> {
         return Ok(Content::Text {
             text: target.to_string_lossy().into_owned(),
         });
+    }
+    if !meta.is_file() {
+        return Ok(Content::Missing);
     }
     if meta.len() > MAX_SIZE {
         return Ok(Content::TooLarge { size: meta.len() });
@@ -833,6 +874,66 @@ mod tests {
             assert_eq!(img(None, "nested/out.svg"), None);
             assert_eq!(img(None, "alias.svg"), svg);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repo_reads_keep_symlinks_at_the_checkout_boundary_and_skip_special_files() {
+        use std::os::unix::{fs::symlink, net::UnixListener};
+
+        let sb = Sandbox::new();
+        let work = sb.clone_pair("work");
+        let outside = sb.path("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("secret.svg"), "<svg/>").unwrap();
+        symlink(&outside, work.join("linked")).unwrap();
+        symlink(outside.join("secret.svg"), work.join("linked.svg")).unwrap();
+        let socket = work.join("socket");
+        let _listener = UnixListener::bind(&socket).unwrap();
+        let read = |path| content(&sb.state, &work, &Side::Worktree, path).unwrap();
+        assert_eq!(read("linked/secret.svg"), Content::Missing);
+        assert_eq!(
+            read("linked.svg"),
+            Content::Text {
+                text: outside.join("secret.svg").display().to_string(),
+            }
+        );
+        assert_eq!(
+            image_bytes(&sb.state, &work, None, "linked.svg").unwrap(),
+            None
+        );
+        assert_eq!(read(".git/config"), Content::Missing);
+        assert_eq!(read("socket"), Content::Missing);
+        assert!(loose(&socket).is_err());
+    }
+
+    #[test]
+    fn a_checked_save_keeps_a_changed_or_deleted_file_and_accepts_an_already_written_edit() {
+        let sb = Sandbox::new();
+        let file = sb.path("notes.txt");
+        fs::write(&file, "newer\r\n").unwrap();
+        let base = Some(Some(text_version("old\r\n")));
+
+        assert!(matches!(
+            save_text(&file, "edit", base).unwrap(),
+            TextWrite::Conflict(Some(text)) if text == "newer\r\n"
+        ));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "newer\r\n");
+        fs::remove_file(&file).unwrap();
+        assert!(matches!(
+            save_text(&file, "edit", base).unwrap(),
+            TextWrite::Conflict(None)
+        ));
+        assert!(!file.exists());
+
+        assert!(matches!(
+            save_text(&file, "edit", Some(None)).unwrap(),
+            TextWrite::Saved(text) if text == "edit"
+        ));
+        assert!(matches!(
+            save_text(&file, "edit", base).unwrap(),
+            TextWrite::Saved(text) if text == "edit"
+        ));
     }
 
     #[test]

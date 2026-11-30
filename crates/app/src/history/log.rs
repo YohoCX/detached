@@ -1,12 +1,12 @@
 //! The Log panel: the current repo's commits with their graph, streamed in batches, its filters, and
 //! the rows' context menu with its New Branch bar.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::Duration;
 
-use detached_core::api;
-use detached_core::types::{LogEvent, LogQuery, LogRefs, LogRow};
+use detached_core::error::Error;
+use detached_core::types::{LogQuery, LogRefs, LogRow};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
@@ -29,12 +29,14 @@ use crate::repos::{self, CheckoutTarget};
 use crate::ui::{self, Edge, Icon, radius, space, text, theme};
 use crate::util::{ago, now, when};
 use kernel::activity::{Activity, Level, Notice};
-use kernel::blocking::{self, QueryId};
+use kernel::blocking::QueryId;
+use kernel::calls::{BranchEdit, BranchResult, Scope, ScopeId};
 use kernel::doc::Doc;
+use kernel::invalidate;
 use kernel::repo::Repo;
 use kernel::workspace::{Event, Workspace};
 
-/// The filters of the session, kept while the panel is closed.
+/// Filters kept while the panel is closed.
 #[derive(Clone, PartialEq)]
 struct Filters {
     repo: Option<String>,
@@ -53,7 +55,10 @@ impl Default for Filters {
     }
 }
 
-impl Global for Filters {}
+#[derive(Default)]
+struct LogFilters(HashMap<ScopeId, Filters>);
+
+impl Global for LogFilters {}
 
 const PATH: usize = 2;
 
@@ -84,7 +89,8 @@ fn file_history(window: &mut Window, cx: &mut App) {
             });
         }
     };
-    let f = cx.default_global::<Filters>();
+    let scope = workspace.read(cx).scope().id().clone();
+    let f = cx.default_global::<LogFilters>().0.entry(scope).or_default();
     f.repo = Some(repo.clone());
     f.fields[PATH] = path;
     workspace.update(cx, |w, cx| w.set_current(Some(repo), cx));
@@ -119,8 +125,8 @@ fn choices(names: &[String]) -> Vec<Refs> {
 /// What reloads the log when it changes: HEAD moving or a fetch bringing commits.
 type Head = Option<(Option<String>, Option<String>, u32)>;
 
-fn head(cx: &App, repo: &str) -> Head {
-    Repo::get(cx, repo)?
+fn head(cx: &App, scope: &ScopeId, repo: &str) -> Head {
+    Repo::get_in(cx, scope, repo)?
         .status()
         .map(|st| (st.head.clone(), st.branch.clone(), st.behind))
 }
@@ -138,15 +144,18 @@ struct NewBranch {
 type Item = fn(&mut Log, &str, &str, &mut Window, &mut Context<Log>);
 
 pub struct Log {
+    scope: Scope,
     rows: Vec<LogRow>,
     /// The most lanes a row needs.
     lanes: usize,
     /// Whether the rows came with lanes: not under a text or author filter.
     graph: bool,
+    fresh: bool,
     loading: bool,
     truncated: bool,
     error: Option<String>,
     head: Head,
+    seq: u64,
     query: Option<(QueryId, Task<()>)>,
     scroll: UniformListScrollHandle,
     /// The list's width, which decides whether rows show the author.
@@ -191,7 +200,7 @@ impl Log {
             cx.subscribe_in(&workspace, window, |this, _, e: &Event, window, cx| {
                 if let Event::Status(repo) = e
                     && this.filters.repo.as_ref() == Some(repo)
-                    && head(cx, repo) != this.head
+                    && head(cx, this.scope.id(), repo) != this.head
                 {
                     this.load(cx);
                 }
@@ -226,13 +235,16 @@ impl Log {
             subscriptions.push(typed);
         }
         let mut log = Log {
+            scope: workspace.read(cx).scope().clone(),
             rows: vec![],
             lanes: 0,
             graph: true,
+            fresh: true,
             loading: false,
             truncated: false,
             error: None,
             head: None,
+            seq: 0,
             query: None,
             scroll: UniformListScrollHandle::new(),
             width: px(0.),
@@ -261,12 +273,23 @@ impl Log {
     fn edit_filters<'a>(&'a mut self, cx: &'a mut App) -> &'a mut Filters {
         self.own
             .as_mut()
-            .unwrap_or_else(|| cx.default_global::<Filters>())
+            .unwrap_or_else(|| {
+                cx.default_global::<LogFilters>()
+                    .0
+                    .entry(self.scope.id().clone())
+                    .or_default()
+            })
     }
 
     /// Resets refs and path when the repo changes, brings the widgets to the filters and the
     /// repo's branches, and reloads when the filters changed.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = Workspace::get(cx).scope();
+        let switched = self.own.is_none() && self.scope.id() != active.id();
+        if switched {
+            self.scope = active.clone();
+            self.timers = Default::default();
+        }
         let repo = self
             .own
             .as_ref()
@@ -274,7 +297,7 @@ impl Log {
             .or_else(|| Workspace::get(cx).current().map(String::from));
         let names = repo
             .as_ref()
-            .and_then(|r| Repo::get(cx, r)?.branch_names.as_ref());
+            .and_then(|r| Repo::get_in(cx, self.scope.id(), r)?.branch_names.as_ref());
         let names = (names.map_or(&[][..], Vec::as_slice) != self.names)
             .then(|| names.cloned().unwrap_or_default());
         let f = self.edit_filters(cx);
@@ -294,7 +317,7 @@ impl Log {
             self.refs
                 .update(cx, |r, cx| r.set_selected_value(&f.refs, window, cx));
         }
-        if f == self.filters {
+        if f == self.filters && !switched {
             return;
         }
         let fields = self.filters.fields.iter().zip(&f.fields);
@@ -303,11 +326,13 @@ impl Log {
                 input.update(cx, |i, cx| i.set_value(new.clone(), window, cx));
             }
         }
-        if f.repo != self.filters.repo {
+        if f.repo != self.filters.repo || switched {
+            self.rows.clear();
             self.sel.clear();
             self.details = None;
+            self.branch = None;
             if let Some(repo) = f.repo.clone() {
-                Repo::update(cx, &repo, |r, cx| r.load_branch_names(cx));
+                Repo::update_in(cx, self.scope.id(), &repo, |r, cx| r.load_branch_names(cx));
             }
         }
         self.filters = f;
@@ -318,6 +343,9 @@ impl Log {
     /// so a reload neither flickers nor loses the scroll position.
     fn load(&mut self, cx: &mut Context<Self>) {
         self.query = None;
+        self.seq += 1;
+        let seq = self.seq;
+        (self.loading, self.error, self.truncated) = (false, None, false);
         cx.notify();
         let f = &self.filters;
         let Some(repo) = f.repo.clone() else { return };
@@ -332,55 +360,55 @@ impl Log {
             text,
             author,
         };
-        self.head = head(cx, &repo);
-        let (id, core) = (QueryId::new(cx), kernel::core(cx).clone());
-        let qid = id.id;
+        self.head = head(cx, self.scope.id(), &repo);
         let this = cx.weak_entity();
-        let mut fresh = true;
-        let task = blocking::stream(
-            cx,
-            move |send| api::log(&core, &repo, &query, qid, send),
-            move |events, cx| {
-                this.update(cx, |this, cx| {
-                    for e in events {
-                        this.take(qid, graph, e, &mut fresh);
-                    }
-                    if !this.loading {
-                        this.show(cx);
-                    }
-                    cx.notify();
-                })
-                .ok();
-            },
-        );
+        self.fresh = true;
+        let (id, done) = self.scope.log(cx, repo, query, move |rows, cx| {
+            this.update(cx, |this, cx| {
+                if this.seq != seq {
+                    return;
+                }
+                if std::mem::take(&mut this.fresh) {
+                    this.clear_rows(graph);
+                }
+                this.lanes = rows.iter().map(lanes).fold(this.lanes, usize::max);
+                this.rows.extend(rows);
+                cx.notify();
+            })
+            .ok();
+        });
+        let task = cx.spawn(async move |this, cx| {
+            let done = done.await;
+            this.update(cx, |this, cx| {
+                if this.seq != seq {
+                    return;
+                }
+                if this.fresh {
+                    this.clear_rows(graph);
+                }
+                this.loading = false;
+                match done {
+                    Ok(truncated) => this.truncated = truncated,
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                this.show(cx);
+                cx.notify();
+            })
+            .ok();
+        });
         self.loading = true;
         self.query = Some((id, task));
     }
 
-    fn take(&mut self, qid: u64, graph: bool, e: LogEvent, fresh: &mut bool) {
-        if self.query.as_ref().map(|q| q.0.id) != Some(qid) {
-            return;
-        }
-        if std::mem::take(fresh) {
-            self.rows.clear();
-            self.lanes = 0;
-            self.graph = graph;
-        }
-        (self.error, self.truncated) = match e {
-            LogEvent::Rows { rows, .. } => {
-                self.lanes = rows.iter().map(lanes).fold(self.lanes, usize::max);
-                self.rows.extend(rows);
-                return;
-            }
-            LogEvent::Done { truncated, .. } => (None, truncated),
-            LogEvent::Error { error, .. } => (Some(error), false),
-        };
-        self.loading = false;
+    fn clear_rows(&mut self, graph: bool) {
+        self.rows.clear();
+        self.lanes = 0;
+        self.graph = graph;
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if let Some(repo) = self.filters.repo.clone() {
-            Repo::update(cx, &repo, |r, cx| r.load_branch_names(cx));
+            Repo::update_in(cx, self.scope.id(), &repo, |r, cx| r.load_branch_names(cx));
         }
         self.load(cx);
     }
@@ -429,9 +457,8 @@ impl Log {
         }
         let repo = self.filters.repo.clone().unwrap_or_default();
         self.details = (!shas.is_empty()).then(|| {
-            let view = cx.new(|cx| match worktree {
-                true => CommitDetails::worktree(repo, shas[0].clone(), cx),
-                false => CommitDetails::new(repo, shas.clone(), cx),
+            let view = cx.new(|cx| {
+                CommitDetails::in_scope(self.scope.clone(), repo, shas.clone(), worktree, cx)
             });
             (shas, worktree, view)
         });
@@ -446,12 +473,18 @@ impl Log {
             self.choose(i, Pick::One, false, cx);
         }
         let sha = sha.to_string();
+        let scope = self.scope.id().clone();
         let log = cx.weak_entity();
         let item = move |f: Item| {
             let (log, repo, sha) = (log.clone(), repo.clone(), sha.clone());
+            let scope = scope.clone();
             move |window: &mut Window, cx: &mut App| {
-                log.update(cx, |this, cx| f(this, &repo, &sha, window, cx))
-                    .ok();
+                log.update(cx, |this, cx| {
+                    if this.scope.id() == &scope && this.filters.repo.as_ref() == Some(&repo) {
+                        f(this, &repo, &sha, window, cx);
+                    }
+                })
+                .ok();
             }
         };
         ui::Menu::default()
@@ -482,7 +515,7 @@ impl Log {
     }
 
     fn checkout(&mut self, repo: &str, sha: &str, _: &mut Window, cx: &mut Context<Self>) {
-        repos::checkout(cx, repo, CheckoutTarget::Rev { sha: sha.into() }).detach();
+        repos::checkout_in(cx, &self.scope, repo, CheckoutTarget::Rev { sha: sha.into() }).detach();
     }
 
     fn compare(&mut self, _: &str, sha: &str, _: &mut Window, cx: &mut Context<Self>) {
@@ -492,9 +525,7 @@ impl Log {
     }
 
     fn browse(&mut self, repo: &str, sha: &str, _: &mut Window, cx: &mut Context<Self>) {
-        let core = kernel::core(cx).clone();
-        let (repo, sha) = (repo.to_string(), sha.to_string());
-        let url = blocking::run(cx, move || api::commit_url(&core, &repo, &sha));
+        let url = self.scope.commit_url(cx, repo.into(), sha.into());
         cx.spawn(async move |_, cx| {
             let url = url.await;
             cx.update(|cx| match url {
@@ -517,19 +548,39 @@ impl Log {
             return;
         };
         cx.notify();
-        let core = kernel::core(cx).clone();
-        let (r, n) = (repo.clone(), name.clone());
-        let made = blocking::run(cx, move || api::create_branch(&core, &r, &n, &sha, false));
+        let scope = self.scope.id().clone();
+        let from = repos::branch_before(cx, &scope, &repo);
+        let made = self.scope.edit_branch(
+            cx,
+            repo.clone(),
+            BranchEdit::Create {
+                name: name.clone(),
+                start: sha,
+                checkout,
+            },
+        );
         cx.spawn(async move |this, cx| {
-            let made = made.await;
+            let made = made.await.and_then(|reply| match reply {
+                BranchResult::Created(checkout) => Ok(checkout),
+                _ => Err(Error::Other("Invalid branch creation result".into())),
+            });
             cx.update(|cx| match made {
-                Ok(()) => {
+                Ok(checkout) => {
                     say(cx, format!("Created branch {name}"), false);
-                    if checkout {
-                        repos::checkout(cx, &repo, CheckoutTarget::Local { name }).detach();
-                    } else {
-                        this.update(cx, |this, cx| this.refresh(cx)).ok();
+                    if let Some(result) = checkout {
+                        repos::finish_checkout(
+                            cx, &scope, &repo, &name, from, false, result.map_err(Error::Other),
+                        );
                     }
+                    if !scope.is_local() {
+                        invalidate::status_in(cx, &scope, &repo).detach();
+                    }
+                    this.update(cx, |this, cx| {
+                        if this.scope.id() == &scope && this.filters.repo.as_ref() == Some(&repo) {
+                            this.refresh(cx);
+                        }
+                    })
+                    .ok();
                 }
                 Err(e) => {
                     let failed = Notice {

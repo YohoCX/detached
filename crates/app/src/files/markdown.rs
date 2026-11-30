@@ -12,7 +12,7 @@ use base64::Engine;
 use detached_core::error::{Error, Result as CoreResult};
 use detached_core::git::files::{revision_file, slashed, working_file};
 use detached_core::state::AppState;
-use detached_core::{api, os};
+use detached_core::os;
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use futures::channel::oneshot;
@@ -25,7 +25,7 @@ use gpui_kit::{
     AnyElement, App, AppContext, BoxShadow, ClipboardItem, Context, Entity, FontWeight, Global,
     HighlightStyle, Image, ImageFormat, ImageSource, InteractiveElement, IntoElement, ListOffset,
     Overflow, ParentElement, Pixels, Render, SharedString, SharedUri, StatefulInteractiveElement,
-    StyleRefinement, Styled, Task, WeakEntity, Window, div, img, px, relative,
+    StyleRefinement, Styled, Subscription, Task, WeakEntity, Window, div, img, px, relative,
 };
 use markdown::ParseOptions;
 use percent_encoding::percent_decode_str;
@@ -33,14 +33,19 @@ use url::Url;
 
 use super::api::{Links, Location, open};
 use super::code::fence_language;
+use super::content::{file_input, repo_inputs};
+use super::open::{OpenFrom, open_in};
 use crate::ui::theme::{self, doc, radius, space, text, theme};
 use crate::ui::{self, Icon};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::blocking;
+use kernel::calls::Scope;
+use kernel::resource::{self, Interest, Policy};
 use kernel::workspace::Workspace;
 
 type Diagram = Result<Arc<Image>, SharedString>;
 type Fetched = Option<Arc<Image>>;
+type InlineImage = (Interest<Fetched>, Subscription);
 
 /// How web images load, set as a global in place of the network; tests record with it.
 #[derive(Clone)]
@@ -50,6 +55,7 @@ impl Global for ImageFetch {}
 
 pub struct Markdown {
     links: Links,
+    scope: Scope,
     breaks: bool,
     chat: bool,
     wide: bool,
@@ -69,11 +75,23 @@ pub struct Markdown {
     fed: usize,
     _prepare: Task<()>,
     _images: Task<()>,
+    inline: Vec<InlineImage>,
 }
 
 impl Markdown {
     /// `breaks` renders a lone newline as a line break, as MR text does.
     pub fn new(
+        text: impl Into<SharedString>,
+        links: Links,
+        breaks: bool,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let scope = Workspace::get(cx).scope().clone();
+        Self::new_in(scope, text, links, breaks, cx)
+    }
+
+    pub(crate) fn new_in(
+        scope: Scope,
         text: impl Into<SharedString>,
         links: Links,
         breaks: bool,
@@ -89,6 +107,7 @@ impl Markdown {
         });
         let mut md = Markdown {
             links,
+            scope,
             breaks,
             chat: false,
             wide: false,
@@ -103,6 +122,7 @@ impl Markdown {
             fed: 0,
             _prepare: Task::ready(()),
             _images: images,
+            inline: vec![],
         };
         md.set_text(text.into(), cx);
         md
@@ -169,22 +189,78 @@ impl Markdown {
         let Some(from) = image_url(&self.links, &url) else {
             return;
         };
-        let job = if from.to_ascii_lowercase().starts_with("https:") {
+        let lower = from.to_ascii_lowercase();
+        let job = if lower.starts_with("https:") {
             web_image(cx, from)
+        } else if lower.starts_with("data:") {
+            blocking::run(cx, move || data_image(&from))
         } else {
-            let core = kernel::core(cx).clone();
-            let links = self.links.clone();
-            blocking::run(cx, move || fetch(&core, &links, &from))
+            return self.load_inline(url, from, cx);
         };
         cx.spawn(async move |this, cx| {
             let image = job.await;
-            this.update(cx, |m, cx| {
-                Arc::make_mut(&mut m.images).insert(url, image);
-                m.state.update(cx, |s, cx| s.invalidate_inline_layout(cx));
-            })
-            .ok();
+            this.update(cx, |m, cx| m.image_loaded(url, image, cx)).ok();
         })
         .detach();
+    }
+
+    fn load_inline(&mut self, url: String, from: String, cx: &mut Context<Self>) {
+        let (root, rev, path, on) = match &self.links {
+            Links::Repo { repo, rev, .. } => {
+                let on = repo_inputs(repo, rev.as_deref(), &from);
+                (repo.clone(), rev.clone(), from, on)
+            }
+            Links::Loose { path } => {
+                let Some(relative) = loose_image_path(&from, path) else {
+                    return;
+                };
+                let Some(root) = path.parent().and_then(Path::to_str) else {
+                    return;
+                };
+                let on = vec![file_input(root, &relative)];
+                (root.into(), None, relative, on)
+            }
+            _ => return,
+        };
+        let repo = matches!(self.links, Links::Repo { .. });
+        let assets = resource::named_for_view(
+            cx,
+            self.scope.clone(),
+            format!("file.image\0{root}\0{rev:?}\0{path}\0{repo}"),
+            Policy {
+                fresh_for: None,
+                poll: None,
+            },
+            on,
+            move |scope, cx| {
+                let image = scope.inline_image(cx, root.clone(), rev.clone(), path.clone());
+                cx.spawn(async move |cx| {
+                    let Some(data) = image.await? else {
+                        return Ok(None);
+                    };
+                    Ok(cx
+                        .update(|cx| blocking::run(cx, move || data_image(&data)))
+                        .await)
+                })
+            },
+        );
+        let sub = cx.observe(&assets, move |this, assets, cx| {
+            let resource = assets.read(cx);
+            if !resource.loading() {
+                let image = if resource.error.is_none() || !this.scope.is_connected() {
+                    resource.value.clone().flatten()
+                } else {
+                    None
+                };
+                this.image_loaded(url.clone(), image, cx);
+            }
+        });
+        self.inline.push((Interest::new(assets, cx), sub));
+    }
+
+    fn image_loaded(&mut self, url: String, image: Fetched, cx: &mut Context<Self>) {
+        Arc::make_mut(&mut self.images).insert(url, image);
+        self.state.update(cx, |s, cx| s.invalidate_inline_layout(cx));
     }
 
     fn draw(&mut self, source: String, dark: bool, cx: &mut Context<Self>) {
@@ -229,14 +305,37 @@ impl Markdown {
                 cx.notify();
             });
         } else if let Links::Agent { folder, rev } = &self.links {
-            if Workspace::get(cx).scope().id().is_local() {
+            if Workspace::get(cx).scope().id() != self.scope.id() {
+                return;
+            }
+            if self.scope.id().is_local() {
                 open_agent_link(&url, folder, rev.clone(), cx).detach();
+            } else if let Some((path, line)) = agent_path(&url) {
+                if let Some((rev, path)) = rev.as_ref().zip(review_path(&path)) {
+                    open(
+                        cx,
+                        Location {
+                            repo: folder.to_string_lossy().into_owned(),
+                            rev: Some(rev.clone()),
+                            path: path.to_string_lossy().into_owned(),
+                            line,
+                            doc: None,
+                        },
+                    );
+                } else {
+                    open_in(
+                        cx,
+                        vec![folder.join(path)],
+                        OpenFrom::Link(self.scope.clone(), line),
+                    );
+                }
             }
         } else if let Links::Loose { path } = &self.links {
             if let Some(file) = loose_path(&url, path) {
-                super::open_paths(cx, vec![file]);
+                open_in(cx, vec![file], OpenFrom::Link(self.scope.clone(), None));
             }
         } else if let Links::Repo { repo, rev, path } = &self.links
+            && Workspace::get(cx).scope().id() == self.scope.id()
             && !url.is_empty()
             && !has_scheme(&url)
             && let Some(path) = repo_path(&url, path)
@@ -762,22 +861,6 @@ fn image_url(links: &Links, url: &str) -> Option<String> {
     }
 }
 
-/// A data or repo image.
-fn fetch(core: &AppState, links: &Links, from: &str) -> Option<Arc<Image>> {
-    if from.to_ascii_lowercase().starts_with("data:") {
-        return data_image(from);
-    }
-    let data = match links {
-        Links::Repo { repo, rev, .. } => api::read_image(core, repo, rev.as_deref(), from),
-        Links::Loose { path } => {
-            let relative = loose_image_path(from, path)?;
-            api::read_image(core, path.parent()?.to_str()?, None, &relative)
-        }
-        _ => return None,
-    };
-    data_image(&data.ok()??)
-}
-
 /// Web images load a few at a time on threads of their own, so a slow host cannot hold core's
 /// pool.
 fn web_image(cx: &App, url: String) -> Task<Fetched> {
@@ -943,20 +1026,23 @@ fn review_path(path: &Path) -> Option<OsString> {
     Some(parts.join(OsStr::new("/")))
 }
 
-fn agent_file(
-    url: &str,
-    folder: &Path,
-    repos: &[String],
-    review: Option<(&AppState, &str)>,
-) -> CoreResult<Option<AgentFile>> {
+fn agent_path(url: &str) -> Option<(PathBuf, Option<u32>)> {
     let (url, anchor) = url.split_once('#').unwrap_or((url, ""));
     let line = anchor.strip_prefix('L').and_then(|n| n.parse().ok());
     let (url, suffix) = url
         .rsplit_once(':')
         .and_then(|(path, n)| n.parse().ok().map(|line| (path, Some(line))))
         .unwrap_or((url, None));
-    let line = line.or(suffix);
-    let Some(path) = local_path(url) else {
+    Some((local_path(url)?, line.or(suffix)))
+}
+
+fn agent_file(
+    url: &str,
+    folder: &Path,
+    repos: &[String],
+    review: Option<(&AppState, &str)>,
+) -> CoreResult<Option<AgentFile>> {
+    let Some((path, line)) = agent_path(url) else {
         return Ok(None);
     };
     let location = |repo, rev, path| {
@@ -1049,7 +1135,7 @@ fn is_data(path: &Path) -> bool {
 fn open_agent_link(url: &str, folder: &Path, rev: Option<String>, cx: &mut App) -> Task<()> {
     let workspace = Workspace::get(cx);
     let origin = (
-        workspace.id().map(str::to_owned),
+        workspace.scope().id().clone(),
         workspace.session_id().to_owned(),
     );
     let repos: Vec<_> = workspace
@@ -1072,7 +1158,7 @@ fn open_agent_link(url: &str, folder: &Path, rev: Option<String>, cx: &mut App) 
         let result = job.await;
         let external = cx.update(|cx| {
             let current = Workspace::get(cx);
-            if (current.id(), current.session_id()) != (origin.0.as_deref(), origin.1.as_str()) {
+            if (current.scope().id(), current.session_id()) != (&origin.0, origin.1.as_str()) {
                 return None;
             }
             match result {
@@ -1099,7 +1185,7 @@ fn open_agent_link(url: &str, folder: &Path, rev: Option<String>, cx: &mut App) 
     })
 }
 
-fn link_error(error: Error, cx: &mut App) {
+pub(super) fn link_error(error: Error, cx: &mut App) {
     Activity::global(cx).update(cx, |a, cx| {
         a.notify(
             Notice {
@@ -1114,16 +1200,21 @@ fn link_error(error: Error, cx: &mut App) {
 }
 
 fn repo_path(url: &str, from: &str) -> Option<String> {
-    let joined = Url::parse(&format!("file:///{from}"))
+    let mut base = Url::parse("file:///").ok()?;
+    base.path_segments_mut()
         .ok()?
-        .join(url)
-        .ok()?;
+        .pop_if_empty()
+        .extend(from.split('/'));
+    let joined = base.join(url).ok()?;
     if joined.has_host() || network_path(url.as_bytes()) {
         return None;
     }
     let path = joined.path().strip_prefix('/')?;
     let path = percent_decode_str(path).decode_utf8().ok()?;
-    (!network_path(path.as_bytes())).then(|| path.into_owned())
+    let relative = Path::new(path.as_ref())
+        .components()
+        .all(|part| matches!(part, Component::Normal(name) if name != ".git"));
+    (!path.is_empty() && !network_path(path.as_bytes()) && relative).then(|| path.into_owned())
 }
 
 fn loose_path(url: &str, from: &Path) -> Option<PathBuf> {
@@ -1203,6 +1294,7 @@ pub(crate) fn is_markdown(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use detached_core::api;
     use gpui_kit::TestAppContext;
 
     fn prepare(text: &str, links: &Links, breaks: bool) -> String {
@@ -1647,33 +1739,14 @@ mod tests {
     }
 
     #[test]
-    fn a_repo_image_loads_through_read_image_in_the_worktree_and_at_a_rev() {
-        let sb = detached_core::git::testutil::Sandbox::new();
-        let r = sb.path("r");
-        std::fs::create_dir_all(r.join("docs/img")).unwrap();
-        sb.git(&r, &["init", "-q"]);
-        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#;
-        sb.commit(&r, "docs/img/logo.svg", svg, "logo");
-        for rev in [None, Some("main".to_string())] {
-            let links = Links::Repo {
-                repo: r.display().to_string(),
-                rev,
-                path: "docs/guide.md".into(),
-            };
-            let from = image_url(&links, "img/logo.svg").unwrap();
-            let image = fetch(&sb.state, &links, &from).unwrap();
-            assert_eq!(
-                (image.format, &image.bytes[..]),
-                (ImageFormat::Svg, svg.as_bytes())
-            );
-        }
-    }
-
-    #[test]
     fn resolves_repo_links_and_heading_anchors() {
         assert_eq!(
             repo_path("b.md#part", "docs/a.md").as_deref(),
             Some("docs/b.md")
+        );
+        assert_eq!(
+            repo_path("b.md", "docs/a#b%2Fc/guide.md").as_deref(),
+            Some("docs/a#b%2Fc/b.md")
         );
         assert_eq!(
             repo_path("../src/x%20y.ts?plain=1", "docs/a.md").as_deref(),
@@ -1780,10 +1853,14 @@ mod tests {
         cx.update(gpui_kit::init);
         cx.executor().allow_parking();
         let long = "para\n\n".repeat(PIECE);
-        let m = cx.new(|cx| Markdown::new(long.clone(), repo("a.md"), false, cx));
+        let m = cx.new(|cx| {
+            Markdown::new_in(Scope::local(String::new()), long.clone(), repo("a.md"), false, cx)
+        });
         m.update(cx, |m, cx| m.set_text("short".into(), cx));
         // Queued later and longer, so its prepare ends after the first one's.
-        let probe = cx.new(|cx| Markdown::new(long.repeat(2), repo("a.md"), false, cx));
+        let probe = cx.new(|cx| {
+            Markdown::new_in(Scope::local(String::new()), long.repeat(2), repo("a.md"), false, cx)
+        });
         while probe.read_with(cx, |p, _| p.fed == 0) {
             let tick = cx.executor().timer(Duration::from_millis(10));
             cx.foreground_executor().block_test(tick);

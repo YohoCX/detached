@@ -27,7 +27,7 @@ const HANG: &str = "say Working; wait never";
 const ASK: &str = r#"ask Bash {"command":"rm -rf build"}"#;
 
 #[gpui_kit::test]
-fn a_host_chat_renders_the_full_permission_card(cx: &mut TestAppContext) {
+fn a_host_chat_shows_the_full_permission_card_and_opens_host_files(cx: &mut TestAppContext) {
     use std::sync::Arc;
 
     use kernel::chat as model;
@@ -36,7 +36,7 @@ fn a_host_chat_renders_the_full_permission_card(cx: &mut TestAppContext) {
 
     let host = cx.new_app();
     let sb = Sandbox::new();
-    let path = repo(&sb, "api").display().to_string();
+    let path = repo(&sb, "api").canonicalize().unwrap().display().to_string();
     sb.state.add_folder(None, path.clone()).unwrap();
     claude(&sb, &detached_core::testutil::claude::fake());
     let ws = sb.state.get_settings().workspaces[0].id.clone();
@@ -50,31 +50,55 @@ fn a_host_chat_renders_the_full_permission_card(cx: &mut TestAppContext) {
     wait_until(app, |app| {
         app.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
     });
-    let command = format!("echo {}", "full command ".repeat(30).trim_end());
-    let input = json!({"command": command, "description": "Run on the host"});
     let chat = host.update(|cx| {
         let chat = model::local(ws, detached_core::sessions::MAIN.into(), path.clone(), 0, vec![], cx);
-        chat.update(cx, |c, cx| assert!(c.send(format!("ask Bash {input}"), cx)));
+        chat.update(cx, |c, cx| {
+            assert!(c.send("say [Open the host readme](README.md#L1)", cx));
+        });
         chat
     });
     let scope = app.update(|_, cx| remote.read(cx).scope().id().clone());
-    wait_until(app, |app| {
+    let mirrored_state = |app: &mut VisualTestContext, state| {
         app.update(|_, cx| {
             model::find(&scope, detached_core::sessions::MAIN, &path, 0, cx)
-                .is_some_and(|chat| chat.read(cx).state(cx) == model::State::Waiting)
+                .is_some_and(|chat| chat.read(cx).state(cx) == state)
+        })
+    };
+    let show_chat = |app: &mut VisualTestContext| {
+        app.update(|_, cx| {
+            Workspace::global(cx).update(cx, |w, cx| {
+                w.show_in_scope(
+                    scope.clone(),
+                    detached_core::sessions::MAIN.into(),
+                    Doc::Chat {
+                        repo: path.clone(),
+                        n: 0,
+                    },
+                    false,
+                    cx,
+                )
+            })
+        });
+    };
+    wait_until(app, |app| mirrored_state(app, model::State::Done));
+    show_chat(app);
+    click_agent_link(app, "Open the host readme");
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            let w = Workspace::get(cx);
+            w.scope().id() == &scope
+                && matches!(w.shown(), Some(Doc::File(loc))
+                    if loc.repo == path && loc.path == "README.md" && loc.line == Some(1))
         })
     });
-    app.update(|_, cx| {
-        Workspace::global(cx).update(cx, |w, cx| {
-            w.show_in_scope(
-                scope,
-                detached_core::sessions::MAIN.into(),
-                Doc::Chat { repo: path.clone(), n: 0 },
-                false,
-                cx,
-            )
-        })
+
+    let command = format!("echo {}", "full command ".repeat(30).trim_end());
+    let input = json!({"command": command, "description": "Run on the host"});
+    host.update(|cx| {
+        chat.update(cx, |c, cx| assert!(c.send(format!("ask Bash {input}"), cx)));
     });
+    wait_until(app, |app| mirrored_state(app, model::State::Waiting));
+    show_chat(app);
 
     wait_for_item(app, "waiting");
     let i = index_of(app, "waiting");

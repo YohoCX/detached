@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 
 use common::*;
 use detached_app::{actions, dock, files, shell};
-use detached_core::drafts;
 use detached_core::os::canonical;
 use detached_core::sessions;
 use gpui_kit::base::test_support::texts;
@@ -384,6 +383,9 @@ fn an_unprompted_quit_keeps_drafts_across_restarts_and_save_or_discard_clears_th
     std::fs::write(&loose, "loose on disk").unwrap();
     let mut second = TestAppContext::single();
     let mut cx = boot_app(&mut second, &sb);
+    let scope = cx.workspace(|w, _| w.scope().id().clone());
+    let loose_draft = scope.draft_key(loose.clone());
+    let repo_draft = scope.draft_key(repo_file);
     wait_until(&mut cx, |cx| {
         editor_text(cx).as_deref() == Some("Lloose text")
     });
@@ -392,7 +394,7 @@ fn an_unprompted_quit_keeps_drafts_across_restarts_and_save_or_discard_clears_th
     cx.press("secondary-s");
     wait_until(&mut cx, |cx| !changed(cx, &loose));
     assert_eq!(std::fs::read_to_string(&loose).unwrap(), "Lloose text");
-    assert_eq!(drafts::load(&sb.state.data_dir, &loose), None);
+    assert_eq!(loose_draft.load(&sb.state.data_dir), None);
 
     cx.click("doc.file.a.txt");
     wait_until(&mut cx, |cx| {
@@ -405,7 +407,7 @@ fn an_unprompted_quit_keeps_drafts_across_restarts_and_save_or_discard_clears_th
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("Discard");
     wait_until(&mut cx, |_| {
-        drafts::load(&sb.state.data_dir, &repo_file).is_none()
+        repo_draft.load(&sb.state.data_dir).is_none()
     });
     assert!(!repo_dirty(&mut cx));
     drop(cx);

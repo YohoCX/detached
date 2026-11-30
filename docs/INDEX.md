@@ -6,10 +6,12 @@ PLAN-AGENT-HOST §12 defines the layout.
 
 - docs/crates/acp/src/history.md — crates/acp/src/history.rs — read when changing the parser for Antigravity's transcript files.
 - docs/crates/app/src/chat.md — crates/app/src/chat, crates/kernel/src/chat.rs, crates/kernel/src/session.rs — read when changing chat ownership, mirrored feeds, mission tabs, worker approval cards, restart, hibernation or terminal handoff.
-- docs/crates/app/src/files/content.md — file tabs, image loading, loose Markdown — read when changing how files open or render in a tab.
+- docs/crates/app/src/files/content.md — crates/app/src/files — read when changing file views, saves, drafts, file settings or Markdown navigation.
+- docs/crates/app/src/history.md — Git log, commit details and history actions — read when changing filters, commit selection, preview or actions on a commit.
 - docs/crates/app/src/plugins.md — Settings, plugin dock tabs, commands, and terminal isolation — read when opening a plugin tab, confirming an action, or managing an install.
 - docs/crates/app/src/repos.md — workspace edits, folder picking, branch actions and sync — read when changing where these actions run or how their results reach the UI.
-- docs/crates/app/src/search/palette.md — session switcher, dock recency, MR number search — read when changing switcher order, shortcuts or session lookup.
+- docs/crates/app/src/search/find.md — Find in Files — read when changing search scope, streamed matches or match navigation.
+- docs/crates/app/src/search/palette.md — Quick Open, Search Everywhere, session switcher and dock recency — read when changing query routing, switcher order, shortcuts or session lookup.
 - docs/crates/app/src/sessions/overview/changes/notes.md — crates/app/src/sessions/overview/changes, crates/app/src/files/diff.rs, crates/kernel/src/diff_notes.rs, crates/core/src/git/patch.rs — read when changing Diff Notes, their line anchors or sending a review to chat.
 - docs/crates/app/src/settings/worktrees.md — crates/app/src/settings/worktrees.rs — read when changing Worktrees settings, recipe summaries, creation or removal.
 - docs/crates/core/src/codex.md — crates/core/src/codex.rs, crates/core/src/codex — read when changing how direct Codex starts, switches settings, streams a turn, handles approvals or Stop, or finds and resumes a conversation.

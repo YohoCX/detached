@@ -1,11 +1,9 @@
 //! The Changes tool: the working tree's changes, or the branch's since it left a base branch.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::rc::Rc;
 
-use detached_core::api;
-use detached_core::state::AppState;
 use detached_core::types::{CompareBase, FileChange};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
@@ -20,6 +18,7 @@ use super::api::{DiffDoc, Location, Side, show_companion_diff};
 use crate::ui::suggest::Commit;
 use crate::ui::{self, Icon, Suggest, space, text, theme};
 use crate::util::{Status, base_name, dir_name, status_of};
+use kernel::calls::ScopeId;
 use kernel::doc::Doc;
 use kernel::invalidate;
 use kernel::repo::Repo;
@@ -30,7 +29,8 @@ use kernel::workspace::{Event, Workspace};
 const CONTEXT: &str = "Changes";
 
 /// The change last selected in Changes and its repo; it outlives the tool.
-struct Selected(String, FileChange);
+#[derive(Default)]
+struct Selected(HashMap<ScopeId, (String, FileChange)>);
 
 impl Global for Selected {}
 
@@ -52,7 +52,7 @@ pub struct Changes {
     /// Group titles collapsed.
     collapsed: HashSet<String>,
     /// In Compare, the current repo and its base.
-    key: Option<(String, String)>,
+    key: Option<(ScopeId, String, String)>,
     compare: Option<(Interest<Compared>, Subscription)>,
     /// The compare before, of the same repo, shown until the current one loads.
     prev: Option<Entity<Resource<Compared>>>,
@@ -101,21 +101,23 @@ impl Changes {
 
     /// Starts a compare when the current repo or its base changed.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let key = Repo::current(cx).and_then(|r| Some((r.path.clone(), r.compare.clone()?)));
+        let scope = Workspace::get(cx).scope().id().clone();
+        let key =
+            Repo::current(cx).and_then(|r| Some((scope, r.path.clone(), r.compare.clone()?)));
         if key == self.key {
             return;
         }
         let same = key
             .as_ref()
             .zip(self.key.as_ref())
-            .is_some_and(|(a, b)| a.0 == b.0);
+            .is_some_and(|(a, b)| a.0 == b.0 && a.1 == b.1);
         let prev = self
             .compare
             .take()
             .filter(|(c, _)| same && c.loaded(cx).is_some());
         self.prev = prev.map(|(c, _)| c.resource().clone());
         self.key = key;
-        if let Some((repo, base)) = self.key.clone() {
+        if let Some((_, repo, base)) = self.key.clone() {
             self.base.update(cx, |b, cx| b.set_value(&base, window, cx));
             Repo::update(cx, &repo, |r, cx| r.load_branch_names(cx));
             let compare = compared(cx, &repo, &base);
@@ -143,7 +145,9 @@ impl Changes {
 
     fn done<'a>(&self, cx: &'a App) -> Option<&'a Compared> {
         let shown = self.shown(cx)?;
-        shown.value.as_ref().filter(|_| shown.error.is_none())
+        shown.value.as_ref().filter(|_| {
+            shown.error.is_none() || !Workspace::get(cx).scope().is_connected()
+        })
     }
 
     fn rows(&self, cx: &App) -> Vec<Row> {
@@ -174,8 +178,8 @@ impl Changes {
         {
             return Some(d.path.clone());
         }
-        let sel = cx.try_global::<Selected>()?;
-        (sel.0 == current).then(|| sel.1.path.clone())
+        let (repo, change) = cx.try_global::<Selected>()?.0.get(w.scope().id())?;
+        (repo == current).then(|| change.path.clone())
     }
 
     /// Selects `c` and shows its diff against HEAD, or the merge base in Compare.
@@ -186,7 +190,10 @@ impl Changes {
         let left = self.done(cx).map_or(Side::Head, |(info, _)| Side::Rev {
             rev: info.merge_base.clone(),
         });
-        cx.set_global(Selected(repo.clone(), c.clone()));
+        let scope = Workspace::get(cx).scope().id().clone();
+        cx.default_global::<Selected>()
+            .0
+            .insert(scope, (repo.clone(), c.clone()));
         let doc = DiffDoc {
             repo,
             path: c.path,
@@ -555,7 +562,8 @@ pub(super) fn branch_names(cx: &App) -> Vec<SharedString> {
 /// Show Diff's first case: the selected change against HEAD, when focus is in Changes or no file
 /// is shown.
 pub(super) fn selected_diff(window: &Window, cx: &App) -> Option<(DiffDoc, bool)> {
-    let Selected(repo, c) = cx.try_global::<Selected>()?;
+    let scope = Workspace::get(cx).scope().id();
+    let (repo, c) = cx.try_global::<Selected>()?.0.get(scope)?;
     let inside = window.context_stack().iter().any(|k| k.contains(CONTEXT));
     let file = matches!(Workspace::get(cx).shown(), Some(Doc::File(_)));
     (inside || !file).then(|| {
@@ -570,30 +578,20 @@ pub(super) fn selected_diff(window: &Window, cx: &App) -> Option<(DiffDoc, bool)
     })
 }
 
-/// `repo`'s changes since it left `base`, reloaded with its status.
 fn compared(cx: &mut App, repo: &str, base: &str) -> Entity<Resource<Compared>> {
-    let (r, b) = (repo.to_string(), base.to_string());
-    let policy = Policy {
-        fresh_for: None,
-        poll: None,
-    };
-    resource::get(cx, format!("changes\0{repo}\0{base}"), || {
-        let load = move |cx: &App| {
-            let (core, repo, base) = (kernel::core(cx).clone(), r.clone(), b.clone());
-            move || compare(&core, &repo, &base)
-        };
-        Resource::new(policy, load).on(On::Status(repo.into()))
-    })
-}
-
-fn compare(core: &AppState, repo: &str, base: &str) -> detached_core::error::Result<Compared> {
-    let info = api::compare_base(core, repo, Some(base).filter(|b| !b.is_empty()))?;
-    let from = Side::Rev {
-        rev: info.merge_base.clone(),
-    };
-    let mut changes = api::list_changes(core, repo, &from, &Side::Worktree)?;
-    sort(&mut changes);
-    Ok((info, changes))
+    let (repo, base) = (repo.to_string(), base.to_string());
+    let scope = Workspace::get(cx).scope().clone();
+    resource::named_for_view(
+        cx,
+        scope,
+        format!("changes\0{repo}\0{base}"),
+        Policy {
+            fresh_for: None,
+            poll: None,
+        },
+        vec![On::Status(repo.clone())],
+        move |scope, cx| scope.compare_files(cx, repo.clone(), base.clone()),
+    )
 }
 
 /// Case-insensitive first, as localeCompare orders paths.

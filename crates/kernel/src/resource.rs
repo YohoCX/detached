@@ -6,7 +6,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use detached_core::error::Result;
-use gpui::{AnyEntity, App, AppContext, Context, Entity, Global, Subscription, Task};
+use gpui::{
+    AnyEntity, AnyWeakEntity, App, AppContext, Context, Entity, Global, Subscription, Task,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::blocking;
@@ -106,7 +108,13 @@ type Apply = fn(AnyEntity, &Input<'_>, &mut App);
 type Key = (Option<ScopeId>, String);
 
 #[derive(Default)]
-struct Resources(HashMap<Key, (AnyEntity, Apply)>);
+struct Resources(HashMap<Key, Entry>);
+
+struct Entry {
+    entity: AnyWeakEntity,
+    apply: Apply,
+    _retained: Option<AnyEntity>,
+}
 
 impl Global for Resources {}
 
@@ -115,7 +123,7 @@ pub fn find<T: Send + 'static>(cx: &App, key: &str) -> Option<Entity<Resource<T>
     cx.try_global::<Resources>()?
         .0
         .get(&(None, key.into()))
-        .and_then(|(e, _)| e.clone().downcast().ok())
+        .and_then(|entry| entry.entity.upgrade()?.downcast().ok())
 }
 
 /// The resource under `key`, made by `make` the first time.
@@ -124,7 +132,7 @@ pub fn get<T: Send + 'static>(
     key: String,
     make: impl FnOnce() -> Resource<T>,
 ) -> Entity<Resource<T>> {
-    get_key(cx, (None, key), make)
+    get_key(cx, (None, key), true, make)
 }
 
 /// Shares a resource and its named call loader within the captured workspace.
@@ -136,22 +144,49 @@ pub fn named<T: Send + 'static>(
     on: Vec<On>,
     load: impl Fn(&Scope, &App) -> Task<Result<T>> + 'static,
 ) -> Entity<Resource<T>> {
-    get_key(cx, (Some(scope.id().clone()), key), || {
-        let task = move |scope: Option<&Scope>, cx: &App| load(scope.expect("named scope"), cx);
-        let mut resource = Resource::with_task(policy, Box::new(task));
-        resource.scope = Some(scope);
-        resource.on = on;
-        resource
-    })
+    let key = (Some(scope.id().clone()), key);
+    get_key(cx, key, true, || scoped(scope, policy, on, load))
+}
+
+/// Shares a named loader while a view holds the resource.
+pub fn named_for_view<T: Send + 'static>(
+    cx: &mut App,
+    scope: Scope,
+    key: String,
+    policy: Policy<T>,
+    on: Vec<On>,
+    load: impl Fn(&Scope, &App) -> Task<Result<T>> + 'static,
+) -> Entity<Resource<T>> {
+    let key = (Some(scope.id().clone()), key);
+    get_key(cx, key, false, || scoped(scope, policy, on, load))
+}
+
+fn scoped<T: Send + 'static>(
+    scope: Scope,
+    policy: Policy<T>,
+    on: Vec<On>,
+    load: impl Fn(&Scope, &App) -> Task<Result<T>> + 'static,
+) -> Resource<T> {
+    let task = move |scope: Option<&Scope>, cx: &App| load(scope.expect("named scope"), cx);
+    let mut resource = Resource::with_task(policy, Box::new(task));
+    resource.scope = Some(scope);
+    resource.on = on;
+    resource
 }
 
 fn get_key<T: Send + 'static>(
     cx: &mut App,
     key: Key,
+    keep: bool,
     make: impl FnOnce() -> Resource<T>,
 ) -> Entity<Resource<T>> {
-    if let Some((e, _)) = cx.default_global::<Resources>().0.get(&key) {
-        return e.clone().downcast().expect("one type per key");
+    if let Some(entity) = cx
+        .default_global::<Resources>()
+        .0
+        .get(&key)
+        .and_then(|entry| entry.entity.upgrade())
+    {
+        return entity.downcast().expect("one type per key");
     }
     let e = cx.new(|_| make());
     let apply: Apply = |e, input, cx| {
@@ -159,7 +194,25 @@ fn get_key<T: Send + 'static>(
             e.update(cx, |r, cx| r.input(input, cx));
         }
     };
-    let entry = (e.clone().into_any(), apply);
+    let entity = e.clone().into_any();
+    let entry = Entry {
+        entity: entity.downgrade(),
+        apply,
+        _retained: keep.then_some(entity),
+    };
+    if !keep {
+        let (id, key) = (e.entity_id(), key.clone());
+        cx.observe_release(&e, move |_, cx| {
+            let entries = &mut cx.default_global::<Resources>().0;
+            if entries
+                .get(&key)
+                .is_some_and(|entry| entry.entity.entity_id() == id)
+            {
+                entries.remove(&key);
+            }
+        })
+        .detach();
+    }
     cx.default_global::<Resources>().0.insert(key, entry);
     e
 }
@@ -175,7 +228,7 @@ pub(crate) fn input(cx: &mut App, input: Input<'_>) {
                     Input::Activated => true,
                     Input::On(_) | Input::Reset(_) => scope.is_none(),
                 })
-                .map(|(_, entry)| entry.clone())
+                .filter_map(|(_, entry)| Some((entry.entity.upgrade()?, entry.apply)))
                 .collect()
         });
     for (e, apply) in all {
@@ -714,6 +767,35 @@ mod tests {
         settle(cx, &r);
         let got = r.read_with(cx, |r, _| (r.value, r.error.clone()));
         assert_eq!(got, (Some(2), None));
+    }
+
+    #[gpui::test]
+    fn named_view_resources_share_while_held_and_release_their_value(cx: &mut TestAppContext) {
+        let _dir = crate::boot(cx);
+        let make = |cx: &mut App| {
+            named_for_view(
+                cx,
+                Scope::local("workspace".into()),
+                "file".into(),
+                Policy {
+                    fresh_for: None,
+                    poll: None,
+                },
+                vec![],
+                |_, _| Task::ready(Ok(1)),
+            )
+        };
+        let first = cx.update(make);
+        let held = interest(cx, &first);
+        assert_eq!(cx.update(make), first);
+        settle(cx, &first);
+        assert_eq!(value(cx, &first), Some(1));
+        let weak = first.downgrade();
+        drop(first);
+        assert!(weak.upgrade().is_some());
+        drop(held);
+        assert!(weak.upgrade().is_none());
+        assert_ne!(cx.update(make).entity_id(), weak.entity_id());
     }
 
     #[gpui::test]

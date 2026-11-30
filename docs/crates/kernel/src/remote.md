@@ -35,7 +35,8 @@ worksets, chats, repository status, settings and running operations to the exist
    an earlier drop, the client closes calls and reconnects. At 30 seconds since last contact it
    reports the host down and keeps retrying.
 6. Dropping or timing out a subscription releases its host queries. Accepted writes complete on
-   the host. A lost acknowledgment yields an unknown outcome that the next snapshot can reconcile.
+   the host. A lost acknowledgment yields an unknown outcome. Held file resources reread host
+   text after reconnect, which lets the editor reconcile an accepted save with its local draft.
 7. Each client sends changes to its held repo and file watch set over the subscription and replays
    the set after reconnecting. The host watches the union and drops each subscription's contribution
    on disconnect. The client refreshes held resources after a fresh connection.

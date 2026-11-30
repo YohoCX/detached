@@ -1313,6 +1313,9 @@ impl ChatView {
     /// Lays out each whole text once, and drops what is gone.
     fn lay_out(&mut self, cx: &mut Context<Self>) {
         let chat = self.session.read(cx);
+        let Some(scope) = Workspace::get(cx).scope_in(chat.scope()).cloned() else {
+            return;
+        };
         let links = Links::Agent {
             folder: chat.repo.clone().into(),
             rev: None,
@@ -1333,7 +1336,9 @@ impl ChatView {
         for (key, text) in whole {
             let md = match texts.remove(&key) {
                 Some((was, md)) if was == text => md,
-                _ => cx.new(|cx| Markdown::new(text.clone(), links.clone(), true, cx).chat()),
+                _ => cx.new(|cx| {
+                    Markdown::new_in(scope.clone(), text.clone(), links.clone(), true, cx).chat()
+                }),
             };
             self.texts.insert(key, (text, md));
         }

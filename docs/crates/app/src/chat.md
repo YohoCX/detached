@@ -43,7 +43,8 @@ Main checkouts.
    live conversation in a tab in the owning session.
 7. A host workspace's Chats list and tabs use the same kernel read accessors on passive mirrors.
    The feed includes the ask ID, full tool input, checkout, workset and Always scope.
-   Closing the mirrored tab leaves the host chat running.
+   Closing the mirrored tab leaves the host chat running. File links in the feed resolve on the
+   chat's machine.
 
 ## Gotchas
 
@@ -69,5 +70,5 @@ opens up the session Overview while keeping the same chat selected.
 a declined launch and a report in the conductor's inbox.
 `crates/kernel/src/session/tests.rs` compares the host and mirrored feeds for two worksets,
 checks the full permission card, and verifies that a resume and reconnect keep the earlier
-session entity. `crates/app/tests/chat.rs` checks the mirrored card and closes its tab while
-the host still waits.
+session entity. `crates/app/tests/chat.rs` opens a file link from the mirrored reply in the
+host workspace, checks the permission card and closes its tab while the host still waits.

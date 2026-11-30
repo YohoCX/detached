@@ -2,7 +2,6 @@
 
 use std::rc::Rc;
 
-use detached_core::api;
 use detached_core::git::patch::FilePatch;
 use detached_core::types::{Content, DiffSide as PatchSide, FileDiff};
 use gpui_kit::base::TestSupportExt;
@@ -19,14 +18,17 @@ use gpui_kit::{
 
 use super::api::{Annotation, DiffDoc, DiffOptions, DiffSide, OnAdd, Side};
 use super::code::{Code, language_for};
+use super::content::file_input;
 use super::goto::{Goto, GotoLine};
 use super::viewer;
 use crate::actions::{self, Group, Registration};
 use crate::keymap;
 use crate::ui::{self, Icon, radius, text, theme};
 use kernel::blocking;
+use kernel::calls::Scope;
+use kernel::resource::{self, Interest, On, Policy};
 use kernel::ui_state;
-use kernel::workspace::{Event, Workspace};
+use kernel::workspace::Workspace;
 
 /// A run of changed lines as Monaco reports it: a side without lines has end 0 and the line
 /// before the change as start.
@@ -54,6 +56,7 @@ enum Loaded {
 
 pub struct DiffView {
     doc: DiffDoc,
+    scope: Scope,
     side_by_side: Option<bool>,
     annotations: Vec<Annotation>,
     review_annotations: Vec<(Annotation, String)>,
@@ -81,7 +84,7 @@ pub struct DiffView {
     _numbers: Option<Subscription>,
     _load: Task<()>,
     _actions: Vec<Registration>,
-    _status: Subscription,
+    _patch: Option<(Interest<FilePatch>, Subscription)>,
 }
 
 impl DiffView {
@@ -124,13 +127,10 @@ impl DiffView {
             actions::register(cx, "diff.prev", "Previous Change", Group::Diff, step(false)),
             actions::register(cx, "editor.gotoLine", "Go to Line", Group::Navigate, goto),
         ];
-        let status = cx.subscribe(&Workspace::global(cx), |this: &mut Self, _, e, cx| {
-            if matches!(e, Event::Status(repo) if *repo == this.doc.repo) {
-                this.load(cx);
-            }
-        });
+        let scope = Workspace::get(cx).scope().clone();
         let mut view = DiffView {
             doc,
+            scope,
             side_by_side: options.side_by_side,
             annotations: options.annotations,
             review_annotations: vec![],
@@ -151,7 +151,7 @@ impl DiffView {
             _numbers: None,
             _load: Task::ready(()),
             _actions: actions,
-            _status: status,
+            _patch: None,
         };
         view.load(cx);
         view
@@ -192,15 +192,59 @@ impl DiffView {
         self.load(cx);
     }
 
-    /// Replacing the task drops a load still running, so stale results never land.
     fn load(&mut self, cx: &mut Context<Self>) {
-        let core = kernel::core(cx).clone();
-        let d = self.doc.clone();
+        let doc = self.doc.clone();
+        let mut on = vec![On::Refs(doc.repo.clone()), On::Head(doc.repo.clone())];
+        if [&doc.left, &doc.right]
+            .iter()
+            .any(|side| matches!(side, Side::Worktree | Side::Index))
+        {
+            on.push(On::Status(doc.repo.clone()));
+        }
+        if doc.left == Side::Worktree {
+            on.push(file_input(
+                &doc.repo,
+                doc.orig_path.as_deref().unwrap_or(&doc.path),
+            ));
+        }
+        if doc.right == Side::Worktree {
+            on.push(file_input(&doc.repo, &doc.path));
+        }
+        let resource = resource::named_for_view(
+            cx,
+            self.scope.clone(),
+            format!("file.patch\0{doc:?}"),
+            Policy {
+                fresh_for: None,
+                poll: None,
+            },
+            on,
+            move |scope, cx| scope.file_patch(cx, doc.clone()),
+        );
+        let sub = cx.observe(&resource, |this, resource, cx| {
+            let r = resource.read(cx);
+            if r.loading() {
+                return;
+            }
+            let patch = match &r.error {
+                Some(error) if r.value.is_none() || this.scope.is_connected() => Err(error.clone()),
+                _ => match &r.value {
+                    Some(patch) => Ok(patch.clone()),
+                    None => return,
+                },
+            };
+            if this.reveal || this.last.as_ref() != Some(&patch) {
+                this.parse(patch, cx);
+            }
+        });
+        self._load = Task::ready(());
+        self._patch = Some((Interest::new(resource, cx), sub));
+    }
+
+    fn parse(&mut self, patch: Result<FilePatch, String>, cx: &mut Context<Self>) {
+        let doc = self.doc.clone();
         let job = blocking::run(cx, move || {
-            let (orig, left, right) = (d.orig_path.as_deref(), &d.left, &d.right);
-            let patch = api::file_patch(&core, &d.repo, &d.path, orig, left, right)
-                .map_err(|e| e.to_string());
-            let loaded = parse(&d, &patch);
+            let loaded = parse(&doc, &patch);
             (patch, loaded)
         });
         self._load = cx.spawn(async move |this, cx| {
@@ -368,7 +412,7 @@ impl DiffView {
         });
         let n = starts(&self.changes).len();
         let count = format!("{n} change{}", if n == 1 { "" } else { "s" });
-        let repo = Workspace::get(cx).name_of(&d.repo).to_string();
+        let repo = Workspace::get(cx).name_of_in(self.scope.id(), &d.repo).to_string();
         viewer::header(&d.path, repo, cx)
             .min_w_0()
             .flex_wrap()
@@ -534,7 +578,7 @@ impl Render for DiffView {
             let code = self
                 .code
                 .get_or_insert_with(|| cx.new(|cx| Code::new(window, cx)));
-            code.update(cx, |c, cx| c.set(&self.doc.path, &text, keep, window, cx));
+            code.update(cx, |c, cx| c.set(&self.doc.path, Some(&text), keep, window, cx));
         }
         if matches!(self.body, Body::Conflict)
             && let Some(code) = &self.code

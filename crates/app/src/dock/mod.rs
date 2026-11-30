@@ -654,8 +654,8 @@ fn save_drafts(cx: &App) {
     }
     let data_dir = &kernel::core(cx).data_dir;
     for tab in tabs {
-        if let Some((path, draft)) = tab.read(cx).draft(cx) {
-            let _ = detached_core::drafts::save(data_dir, &path, &draft);
+        if let Some((key, draft)) = tab.read(cx).draft(cx) {
+            let _ = key.save(data_dir, &draft);
         }
     }
 }

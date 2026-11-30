@@ -5,8 +5,7 @@ use std::iter;
 use std::ops::Range;
 use std::time::Duration;
 
-use detached_core::api;
-use detached_core::types::{FindEvent, FindQuery};
+use detached_core::types::FindQuery;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Enter, Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
@@ -23,7 +22,8 @@ use crate::actions::{self, Group, Registration};
 use crate::files;
 use crate::ui::{self, radius, space, text, theme};
 use crate::util::{base_name, dir_name};
-use kernel::blocking::{self, QueryId};
+use kernel::blocking::QueryId;
+use kernel::calls::{FindMatch, ScopeId};
 use kernel::doc::Location;
 use kernel::repo::Repo;
 use kernel::workspace::Workspace;
@@ -56,8 +56,7 @@ enum Row {
     Hit(usize, usize),
 }
 
-/// The query, repos and rev a search runs over.
-type Ask = (FindQuery, Vec<String>, Option<String>);
+type Ask = (FindQuery, (ScopeId, Vec<String>, Option<String>));
 
 pub struct Find {
     open: bool,
@@ -67,9 +66,9 @@ pub struct Find {
     all: bool,
     /// The search running or waiting for the debounce.
     asked: Option<Ask>,
+    seq: u64,
     wait: Option<Task<()>>,
-    query: Option<QueryId>,
-    run: Option<Task<()>>,
+    run: Option<(QueryId, Task<()>)>,
     running: bool,
     truncated: bool,
     error: Option<String>,
@@ -122,8 +121,8 @@ impl Find {
             toggles: [false; 3],
             all: true,
             asked: None,
+            seq: 0,
             wait: None,
-            query: None,
             run: None,
             running: false,
             truncated: false,
@@ -179,7 +178,7 @@ impl Find {
         let rev = (repos.len() == 1)
             .then(|| Repo::get(cx, &repos[0]).and_then(|r| r.tree_ref.clone()))
             .flatten();
-        (q, repos, rev)
+        (q, (w.scope().id().clone(), repos, rev))
     }
 
     fn changed(&mut self, cx: &mut Context<Self>) {
@@ -187,8 +186,7 @@ impl Find {
         if ask.is_none() || ask == self.asked {
             return;
         }
-        let scope_changed =
-            self.asked.as_ref().map(|a| (&a.1, &a.2)) != ask.as_ref().map(|a| (&a.1, &a.2));
+        let scope_changed = self.asked.as_ref().map(|a| &a.1) != ask.as_ref().map(|a| &a.1);
         self.asked = ask;
         if scope_changed {
             self.wait = None;
@@ -204,80 +202,79 @@ impl Find {
 
     /// Drops the last search and its rows, then runs `asked` unless its text or repos are empty.
     fn start(&mut self, cx: &mut Context<Self>) {
-        (self.query, self.run, self.running) = (None, None, false);
+        (self.run, self.running) = (None, false);
+        self.seq += 1;
+        let seq = self.seq;
         (self.truncated, self.error) = (false, None);
         self.files.clear();
         self.index.clear();
         self.rows.clear();
         (self.count, self.sel, self.scroll) = (0, None, UniformListScrollHandle::new());
         cx.notify();
-        let Some((q, repos, rev)) = self.asked.clone() else {
+        let Some((q, (scope, repos, rev))) = self.asked.clone() else {
             return;
         };
         if q.text.is_empty() || repos.is_empty() {
             return;
         }
-        let (query, core) = (QueryId::new(cx), kernel::core(cx).clone());
-        let (id, at) = (query.id, rev.clone());
+        let Some(scope) = Workspace::get(cx).scope_in(&scope) else {
+            return;
+        };
         let this = cx.weak_entity();
-        self.run = Some(blocking::stream(
-            cx,
-            move |send| api::find_in_files(&core, &repos, at.as_deref(), &q, id, send),
-            move |batch, cx| {
-                this.update(cx, |this, cx| this.take(batch, cx)).ok();
-            },
-        ));
-        (self.query, self.running, self.rev) = (Some(query), true, rev);
+        let (query, done) = scope.find(cx, repos, rev.clone(), q, move |batch, cx| {
+            this.update(cx, |this, cx| {
+                if this.seq == seq {
+                    this.take(batch, cx);
+                }
+            })
+            .ok();
+        });
+        let run = cx.spawn(async move |this, cx| {
+            let done = done.await;
+            this.update(cx, |this, cx| {
+                if this.seq != seq {
+                    return;
+                }
+                this.running = false;
+                match done {
+                    Ok(truncated) => this.truncated = truncated,
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        (self.run, self.running, self.rev) = (Some((query, run)), true, rev);
     }
 
-    fn take(&mut self, batch: Vec<FindEvent>, cx: &mut Context<Self>) {
-        let current = self.query.as_ref().map(|q| q.id);
-        let mut found = false;
-        for e in batch {
-            match e {
-                FindEvent::Match {
-                    query_id,
+    fn take(&mut self, batch: Vec<FindMatch>, cx: &mut Context<Self>) {
+        for FindMatch {
+            repo,
+            path,
+            line,
+            text,
+            ranges,
+        } in batch
+        {
+            let files = &mut self.files;
+            let key = format!("{repo}\0{path}");
+            let f = *self.index.entry(key).or_insert_with(|| {
+                files.push(File {
                     repo,
                     path,
-                    line,
-                    text,
-                    ranges,
-                } if Some(query_id) == current => {
-                    let files = &mut self.files;
-                    let key = format!("{repo}\0{path}");
-                    let f = *self.index.entry(key).or_insert_with(|| {
-                        files.push(File {
-                            repo,
-                            path,
-                            hits: vec![],
-                        });
-                        files.len() - 1
-                    });
-                    files[f].hits.push(Hit { line, text, ranges });
-                    self.count += 1;
-                    found = true;
-                }
-                FindEvent::Done {
-                    query_id,
-                    truncated,
-                } if Some(query_id) == current => {
-                    (self.running, self.truncated) = (false, truncated)
-                }
-                FindEvent::Error { query_id, error } if Some(query_id) == current => {
-                    (self.running, self.error) = (false, Some(error))
-                }
-                _ => {}
-            }
+                    hits: vec![],
+                });
+                files.len() - 1
+            });
+            files[f].hits.push(Hit { line, text, ranges });
+            self.count += 1;
         }
-        if found {
-            self.rows = (self.files.iter().enumerate())
-                .flat_map(|(f, file)| {
-                    iter::once(Row::File(f))
-                        .chain((0..file.hits.len()).map(move |h| Row::Hit(f, h)))
-                })
-                .collect();
-            self.sel.get_or_insert(1);
-        }
+        self.rows = self.files.iter().enumerate()
+            .flat_map(|(f, file)| {
+                iter::once(Row::File(f)).chain((0..file.hits.len()).map(move |h| Row::Hit(f, h)))
+            })
+            .collect();
+        self.sel.get_or_insert(1);
         cx.notify();
     }
 
@@ -296,6 +293,14 @@ impl Find {
     }
 
     fn choose(&mut self, i: usize, cx: &mut Context<Self>) {
+        let scope = Workspace::get(cx).scope().id();
+        if !self
+            .asked
+            .as_ref()
+            .is_some_and(|(_, (asked, _, _))| asked == scope)
+        {
+            return;
+        }
         let Some(&Row::Hit(f, h)) = self.rows.get(i) else {
             return;
         };

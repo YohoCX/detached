@@ -33,22 +33,24 @@ fn checkout(dir: &Path) -> bool {
     dir.join(".git").symlink_metadata().is_ok()
 }
 
+pub(super) fn relative_path(path: &Path) -> bool {
+    !path.as_os_str().is_empty()
+        && path.components().all(|c| matches!(c, Component::Normal(name) if name != ".git"))
+}
+
 pub(super) fn working_path(repo: &Path, path: &Path) -> bool {
+    if !relative_path(path) {
+        return false;
+    }
     let mut dir = repo.to_path_buf();
     let mut parts = path.components().peekable();
     while let Some(part) = parts.next() {
-        let Component::Normal(name) = part else {
-            return false;
-        };
-        if name == ".git" {
-            return false;
-        }
-        dir.push(name);
+        dir.push(part);
         if parts.peek().is_some() && (dir.is_symlink() || checkout(&dir)) {
             return false;
         }
     }
-    dir != repo
+    true
 }
 
 pub fn working_file(repo: &Path, path: &str) -> bool {
@@ -169,8 +171,21 @@ pub fn hide(state: &crate::state::AppState, name: &str) -> Result<()> {
         }
         pattern.push(c);
     }
+    change_hidden(state, pattern, true)
+}
+
+pub fn change_hidden(
+    state: &crate::state::AppState,
+    pattern: String,
+    add: bool,
+) -> Result<()> {
+    if add {
+        rule(&pattern)?;
+    }
     state.change_block("files", |settings: &mut TreeSettings| {
-        if !settings.hidden.contains(&pattern) {
+        if !add {
+            settings.hidden.retain(|p| p != &pattern);
+        } else if !pattern.is_empty() && !settings.hidden.contains(&pattern) {
             settings.hidden.push(pattern);
         }
     })?;
@@ -259,13 +274,14 @@ pub fn tree(
 
 /// One level beneath an ignored folder; descendants stay lazy.
 pub fn children(repo: &Path, dir: &str, settings: &TreeSettings) -> Result<Vec<FileEntry>> {
+    let path = Path::new(dir);
+    if !relative_path(path) {
+        return Err(Error::Other("Invalid tree directory".into()));
+    }
     let mut folder = repo.to_path_buf();
-    for part in Path::new(dir).components() {
-        let std::path::Component::Normal(name) = part else {
-            return Err(Error::Other("Invalid tree directory".into()));
-        };
-        folder.push(name);
-        if name == ".git" || !folder.symlink_metadata()?.is_dir() || checkout(&folder) {
+    for part in path.components() {
+        folder.push(part);
+        if !folder.symlink_metadata()?.is_dir() || checkout(&folder) {
             return Ok(vec![]);
         }
     }

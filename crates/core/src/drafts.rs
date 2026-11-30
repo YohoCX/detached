@@ -1,7 +1,8 @@
-//! Unsaved file edits kept across an unprompted quit, one JSON file per path under `data/drafts/`.
+//! Unsaved edits kept across an unprompted quit, keyed by workspace and path.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -9,11 +10,12 @@ use sha2::{Digest, Sha256};
 use crate::error::Result;
 use crate::os;
 
+static DRAFTS: Mutex<()> = Mutex::new(());
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Draft {
     pub text: String,
-    /// What was on disk when the edit started, so an external change meanwhile still shows.
-    pub base: String,
+    pub base: Option<String>,
 }
 
 fn normalize(path: &Path) -> PathBuf {
@@ -28,29 +30,61 @@ fn normalize(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-fn slot(data_dir: &Path, path: &Path) -> PathBuf {
-    let key = hex::encode(Sha256::digest(normalize(path).to_string_lossy().as_bytes()));
-    data_dir.join("drafts").join(format!("{key}.json"))
+#[derive(Clone)]
+pub struct Key {
+    scope: String,
+    path: PathBuf,
+    local: bool,
 }
 
-pub fn load(data_dir: &Path, path: &Path) -> Option<Draft> {
-    let bytes = fs::read(slot(data_dir, path)).ok()?;
-    serde_json::from_slice(&bytes).ok()
-}
-
-pub fn save(data_dir: &Path, path: &Path, draft: &Draft) -> Result<()> {
-    let file = slot(data_dir, path);
-    if let Some(dir) = file.parent() {
-        fs::create_dir_all(dir)?;
+impl Key {
+    pub fn new(scope: String, path: PathBuf, local: bool) -> Self {
+        Self { scope, path, local }
     }
-    let tmp = file.with_extension("json.tmp");
-    fs::write(&tmp, serde_json::to_vec(draft)?)?;
-    fs::rename(tmp, file)?;
-    Ok(())
+
+    fn slot(&self, data_dir: &Path) -> PathBuf {
+        let path = if self.local {
+            normalize(&self.path)
+        } else {
+            self.path.clone()
+        };
+        let key = format!("{}\0{}", self.scope, path.display());
+        slot(data_dir, &key)
+    }
+
+    pub fn load(&self, data_dir: &Path) -> Option<Draft> {
+        let _guard = DRAFTS.lock().unwrap_or_else(|e| e.into_inner());
+        let file = self.slot(data_dir);
+        if self.local && !file.exists() {
+            let old = slot(data_dir, &normalize(&self.path).to_string_lossy());
+            let _ = fs::rename(old, &file);
+        }
+        read(&file)
+    }
+
+    pub fn save(&self, data_dir: &Path, draft: &Draft) -> Result<()> {
+        let _guard = DRAFTS.lock().unwrap_or_else(|e| e.into_inner());
+        let file = self.slot(data_dir);
+        fs::create_dir_all(data_dir.join("drafts"))?;
+        crate::store::atomic(&file, &serde_json::to_vec(draft)?)
+    }
+
+    pub fn remove(&self, data_dir: &Path, draft: &Draft) {
+        let _guard = DRAFTS.lock().unwrap_or_else(|e| e.into_inner());
+        let file = self.slot(data_dir);
+        if read(&file).as_ref() == Some(draft) {
+            let _ = fs::remove_file(file);
+        }
+    }
 }
 
-pub fn remove(data_dir: &Path, path: &Path) {
-    let _ = fs::remove_file(slot(data_dir, path));
+fn read(file: &Path) -> Option<Draft> {
+    serde_json::from_slice(&fs::read(file).ok()?).ok()
+}
+
+fn slot(data_dir: &Path, key: &str) -> PathBuf {
+    let key = hex::encode(Sha256::digest(key.as_bytes()));
+    data_dir.join("drafts").join(format!("{key}.json"))
 }
 
 #[cfg(test)]
@@ -64,25 +98,26 @@ mod tests {
         let file = dir.path().join("notes.txt");
         fs::write(&file, "orig").unwrap();
 
-        assert_eq!(load(&data, &file), None);
+        let key = Key::new("local".into(), file, true);
+        assert_eq!(key.load(&data), None);
 
         let first = Draft {
             text: "edited".into(),
-            base: "orig".into(),
+            base: Some("orig".into()),
         };
-        save(&data, &file, &first).unwrap();
-        assert_eq!(load(&data, &file), Some(first));
+        key.save(&data, &first).unwrap();
+        assert_eq!(key.load(&data), Some(first));
 
         let second = Draft {
             text: "edited again".into(),
-            base: "orig".into(),
+            base: Some("orig".into()),
         };
-        save(&data, &file, &second).unwrap();
-        assert_eq!(load(&data, &file), Some(second));
+        key.save(&data, &second).unwrap();
+        assert_eq!(key.load(&data).as_ref(), Some(&second));
 
-        remove(&data, &file);
-        assert_eq!(load(&data, &file), None);
-        remove(&data, &file);
+        key.remove(&data, &second);
+        assert_eq!(key.load(&data), None);
+        key.remove(&data, &second);
     }
 
     #[test]
@@ -91,13 +126,41 @@ mod tests {
         let data = dir.path().join("data");
         let file = dir.path().join("gone.txt");
         fs::write(&file, "orig").unwrap();
+        let key = Key::new("local".into(), file.clone(), true);
         let draft = Draft {
             text: "kept".into(),
-            base: "orig".into(),
+            base: Some("orig".into()),
         };
-        save(&data, &file, &draft).unwrap();
+        key.save(&data, &draft).unwrap();
         fs::remove_file(&file).unwrap();
-        assert_eq!(load(&data, &file), Some(draft));
+        assert_eq!(key.load(&data), Some(draft));
+    }
+
+    #[test]
+    fn claims_a_legacy_draft_locally_and_keeps_equal_host_paths_apart() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let file = dir.path().join("notes.txt");
+        fs::write(&file, "local").unwrap();
+        fs::create_dir_all(data.join("drafts")).unwrap();
+        let old = slot(&data, &normalize(&file).to_string_lossy());
+        fs::write(old, r#"{"text":"edited","base":"local"}"#).unwrap();
+
+        let local = Key::new("local workspace".into(), file.clone(), true);
+        let home = Key::new("home workspace".into(), file.clone(), false);
+        let other = Key::new("home another workspace".into(), file, false);
+        assert_eq!(home.load(&data), None);
+        let legacy = local.load(&data).unwrap();
+        assert_eq!(legacy.base.as_deref(), Some("local"));
+        let remote = Draft {
+            text: "host edits".into(),
+            base: None,
+        };
+        home.save(&data, &remote).unwrap();
+        assert_eq!(other.load(&data), None);
+        home.remove(&data, &legacy);
+        assert_eq!(home.load(&data), Some(remote));
+        assert_eq!(local.load(&data), Some(legacy));
     }
 
     #[test]
@@ -106,9 +169,10 @@ mod tests {
         let data = dir.path().join("data");
         let file = dir.path().join("bad.txt");
         fs::write(&file, "orig").unwrap();
-        let path = slot(&data, &file);
+        let key = Key::new("local".into(), file, true);
+        let path = key.slot(&data);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, "{not json").unwrap();
-        assert_eq!(load(&data, &file), None);
+        assert_eq!(key.load(&data), None);
     }
 }

@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::str::Chars;
 
-use detached_core::git::files::{self as git_files, TreeSettings};
+use detached_core::git::files::TreeSettings;
 use detached_core::sessions::MemberState;
 use detached_core::types::{FileChange, FileEntry};
 use gpui_kit::base::TestSupportExt;
@@ -27,6 +27,8 @@ use crate::ui::suggest::{Commit, Focused};
 use crate::ui::{self, Icon, Suggest, segmented, space, text, theme};
 use crate::util::{Status, base_name, dir_name, status_of};
 use crate::{actions, chat};
+use kernel::blocking;
+use kernel::calls::ScopeId;
 use kernel::repo::Repo;
 use kernel::resource::{self, Interest, On, Policy, Resource};
 use kernel::settings::Settings;
@@ -208,6 +210,7 @@ pub struct Tree {
     fade: Option<Task<()>>,
     key: Option<(String, Option<String>)>,
     roots: HashMap<String, Listing>,
+    scope: ScopeId,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -261,6 +264,7 @@ impl Tree {
             fade: None,
             key: None,
             roots: HashMap::new(),
+            scope: workspace.read(cx).scope().id().clone(),
             _subscriptions: subscriptions,
         };
         this.sync(window, cx);
@@ -269,6 +273,14 @@ impl Tree {
 
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let w = Workspace::get(cx);
+        if w.scope().id() != &self.scope {
+            self.scope = w.scope().id().clone();
+            self.roots.clear();
+            self.sel = None;
+            self.opened = None;
+            self.fade = None;
+            self.key = None;
+        }
         let revision = |path: &str| Repo::get(cx, path).and_then(|r| r.tree_ref.clone());
         let key = w
             .session_current()
@@ -326,7 +338,9 @@ impl Tree {
         let Some(listed) = listing.listed(cx) else {
             return vec![];
         };
-        if let Some(error) = &listed.error {
+        if let Some(error) = &listed.error
+            && (listed.value.is_none() || Workspace::get(cx).scope().is_connected())
+        {
             return vec![Row {
                 path: String::new(),
                 depth: 0,
@@ -344,24 +358,27 @@ impl Tree {
             return vec![];
         };
         let nest = ui_state::get("tree.nesting", cx).unwrap_or(true);
-        let nesting = &Settings::get(cx).file_nesting;
-        let rules = if nest { rules(nesting) } else { vec![] };
-        let expanded: HashSet<String> =
-            ui_state::get(&format!("tree.expanded.{repo}"), cx).unwrap_or_default();
+        let settings = Settings::in_scope(cx, &self.scope);
+        let rules = settings
+            .filter(|_| nest)
+            .map_or_else(Vec::new, |s| rules(&s.file_nesting));
+        let expanded: HashSet<String> = tree_state("tree.expanded", repo, cx).unwrap_or_default();
         let loaded = listing
             .children
             .iter()
             .filter_map(|(path, interest)| {
                 let r = interest.loaded(cx)?;
                 let dir = match &r.error {
-                    Some(e) => Err(e.as_str()),
-                    None => Ok(directory(r.value.as_ref()?, path)?),
+                    Some(e) if r.value.is_none() || Workspace::get(cx).scope().is_connected() => {
+                        Err(e.as_str())
+                    }
+                    _ => Ok(directory(r.value.as_ref()?, path)?),
                 };
                 Some((path.as_str(), dir))
             })
             .collect();
-        let hidden = Settings::get(cx)
-            .block::<TreeSettings>("files")
+        let hidden = settings
+            .and_then(|s| s.block::<TreeSettings>("files"))
             .unwrap_or_default()
             .matcher();
         flatten(root, &expanded, &rules, &loaded, &hidden)
@@ -468,11 +485,12 @@ impl Tree {
 
     fn expand(&mut self, repo: &str, path: &str, on: bool, cx: &mut Context<Self>) {
         if path.is_empty() {
-            ui_state::set(&format!("tree.root.{repo}"), on, cx);
+            ui_state::set(&self.scope.ui_key("tree.root", &[repo]), on, cx);
             self.sync_roots(cx);
         } else {
-            let key = format!("tree.expanded.{repo}");
-            let mut set: HashSet<String> = ui_state::get(&key, cx).unwrap_or_default();
+            let key = self.scope.ui_key("tree.expanded", &[repo]);
+            let mut set: HashSet<String> =
+                tree_state("tree.expanded", repo, cx).unwrap_or_default();
             if on {
                 set.insert(path.into());
                 self.opened = Some((repo.into(), path.into()));
@@ -1050,7 +1068,9 @@ impl Tree {
                 d.text_color(t.muted).aria_description("ignored")
             })
             .when(
-                !r.dir && self.roots.get(&entry.repo).is_some_and(|l| l.rev.is_none()),
+                self.scope.is_local()
+                    && !r.dir
+                    && self.roots.get(&entry.repo).is_some_and(|l| l.rev.is_none()),
                 |d| {
                     let file = DragFile(std::path::Path::new(&repo).join(&r.path));
                     d.on_drag(file, |file, _, _, cx| cx.new(|_| file.clone()))
@@ -1058,14 +1078,16 @@ impl Tree {
             )
             .on_aux_click({
                 let name = name.clone();
+                let scope = Workspace::get(cx).scope().clone();
                 move |e, window, cx| {
                     if name.starts_with('.') {
                         let hidden = name.clone();
+                        let scope = scope.clone();
                         ui::Menu::default()
                             .item(
                                 format!("Hide '{name}' in every repository"),
                                 move |_, cx| {
-                                    super::settings::hide(hidden.clone(), cx);
+                                    super::settings::hide(&scope, hidden.clone(), cx);
                                 },
                             )
                             .show(e.position(), window, cx);
@@ -1242,60 +1264,60 @@ fn rules(user: &BTreeMap<String, Vec<String>>) -> Vec<(&str, Vec<&str>)> {
     rules
 }
 
-fn root_open(repo: &str, current: Option<&str>, cx: &App) -> bool {
-    ui_state::get(&format!("tree.root.{repo}"), cx).unwrap_or(current == Some(repo))
-}
-
-/// `repo`'s files at `rev`; the working tree's reload with the repo's status.
-fn files(cx: &mut App, repo: &str, rev: Option<String>) -> Entity<Resource<Dir>> {
-    let key = format!("tree\0{repo}\0{rev:?}");
-    let worktree = rev.is_none();
-    let r = repo.to_string();
-    resource::get(cx, key, || {
-        let policy = Policy {
-            fresh_for: None,
-            poll: None,
-        };
-        let load = move |cx: &App| {
-            let (core, repo, rev) = (kernel::core(cx).clone(), r.clone(), rev.clone());
-            move || {
-                git_files::tree(
-                    &core.env(),
-                    std::path::Path::new(&repo),
-                    rev.as_deref(),
-                    &Default::default(),
-                )
-                .map(build_tree)
-            }
-        };
-        let files = Resource::new(policy, load);
-        match worktree {
-            true => files.on(On::Status(repo.into())),
-            false => files,
+fn tree_state<T: serde::de::DeserializeOwned>(prefix: &str, repo: &str, cx: &App) -> Option<T> {
+    let scope = Workspace::get(cx).scope().id();
+    ui_state::get(&scope.ui_key(prefix, &[repo]), cx).or_else(|| {
+        if scope.is_local() {
+            ui_state::get(&format!("{prefix}.{repo}"), cx)
+        } else {
+            None
         }
     })
 }
 
+fn root_open(repo: &str, current: Option<&str>, cx: &App) -> bool {
+    tree_state("tree.root", repo, cx).unwrap_or(current == Some(repo))
+}
+
+fn files(cx: &mut App, repo: &str, rev: Option<String>) -> Entity<Resource<Dir>> {
+    listing(cx, repo, rev, None)
+}
+
 fn children(cx: &mut App, repo: &str, path: &str) -> Entity<Resource<Dir>> {
-    let key = format!("tree.children\0{repo}\0{path}");
-    let (repo, path) = (repo.to_string(), path.to_string());
-    resource::get(cx, key, || {
-        let on = On::Status(repo.clone());
-        Resource::new(
-            Policy {
-                fresh_for: None,
-                poll: None,
-            },
-            move |_: &App| {
-                let (repo, path) = (repo.clone(), path.clone());
-                move || {
-                    git_files::children(std::path::Path::new(&repo), &path, &Default::default())
-                        .map(build_tree)
-                }
-            },
-        )
-        .on(on)
-    })
+    listing(cx, repo, None, Some(path.into()))
+}
+
+fn listing(
+    cx: &mut App,
+    repo: &str,
+    rev: Option<String>,
+    dir: Option<String>,
+) -> Entity<Resource<Dir>> {
+    let key = format!("tree\0{repo}\0{rev:?}\0{dir:?}");
+    let on = if rev.is_some() {
+        vec![On::Refs(repo.into()), On::Head(repo.into())]
+    } else {
+        vec![On::Status(repo.into())]
+    };
+    let scope = Workspace::get(cx).scope().clone();
+    let repo = repo.to_string();
+    resource::named_for_view(
+        cx,
+        scope,
+        key,
+        Policy {
+            fresh_for: None,
+            poll: None,
+        },
+        on,
+        move |scope, cx| {
+            let list = scope.file_tree(cx, repo.clone(), rev.clone(), dir.clone());
+            cx.spawn(async move |cx| {
+                let entries = list.await?;
+                Ok(cx.update(|cx| blocking::run(cx, move || build_tree(entries))).await)
+            })
+        },
+    )
 }
 
 fn directory<'a>(root: &'a Dir, path: &str) -> Option<&'a Dir> {

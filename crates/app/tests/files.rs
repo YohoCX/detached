@@ -1954,3 +1954,179 @@ fn a_change_row_spans_the_explorer(cx: &mut TestAppContext) {
     );
     assert!(row.bounds().size.width > rows.bounds().size.width - px(16.));
 }
+
+#[gpui_kit::test]
+fn host_files_follow_links_and_reload_in_the_host_workspace(cx: &mut TestAppContext) {
+    use detached_core::api;
+    use kernel::remote::{LinkState, Remote};
+
+    let host = cx.new_app();
+    let sb = Sandbox::new();
+    let path = repo(&sb, "host").canonicalize().unwrap();
+    let workspace_path = path.display().to_string();
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>"#;
+    sb.commit_files(&path, "files", [("notes.txt", "host before\n"), ("logo.svg", svg)]);
+    let guide = sb.path("guide.md");
+    std::fs::write(&guide, "# Host guide\n\n[Read notes](repos/host/notes.txt)").unwrap();
+    let (workspace, _) = api::add_folder_in(&sb.state, None, workspace_path).unwrap();
+    let Sandbox { dir: _host_dir, state } = sb;
+    host.update(|cx| kernel::init(Arc::new(state), cx));
+
+    let cx = &mut open_app_with(cx, |sb| {
+        let client = repo(sb, "client");
+        write(&client, [("notes.txt", "client text\n"), ("local.txt", "client only")]);
+    });
+    let remote = host.read(|server| {
+        cx.update(|_, cx| Remote::loopback("home".into(), workspace, server, cx))
+    });
+    wait_until(cx, |cx| cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online));
+    let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
+    cx.workspace(|w, cx| w.switch_scope(&scope, cx));
+    make_current(cx, &path);
+    if cx.find("tree.files").is_none() {
+        cx.click("sessions.row.main");
+    }
+    cx.click("tree.files");
+    wait_until(cx, |cx| tree(cx).iter().any(|name| name == "logo.svg"));
+    assert!(!tree(cx).iter().any(|name| name == "local.txt"));
+    click_row(cx, "logo.svg");
+    wait_until(cx, |cx| cx.find("file.image").is_some());
+
+    let guide_path = guide.canonicalize().unwrap().display().to_string();
+    cx.workspace(|w, cx| w.show_tab(Doc::Loose(guide_path), true, cx));
+    wait_until(cx, |cx| visible(cx, "Host guide"));
+    std::fs::write(&guide, "# Revised guide\n\n[Read notes](repos/host/notes.txt)").unwrap();
+    wait_watched(cx, |cx| visible(cx, "Revised guide") && visible(cx, "Read notes"));
+    click_text(cx, "Read notes", 0.5);
+    wait_until(cx, |cx| editor_text(cx).as_deref() == Some("host before\n"));
+    assert_eq!(shown_file(cx).unwrap().repo, path.display().to_string());
+
+    write(&path, [("notes.txt", "host after\n")]);
+    wait_watched(cx, |cx| editor_text(cx).as_deref() == Some("host after\n"));
+    show(
+        cx,
+        DiffDoc {
+            repo: path.display().to_string(),
+            path: "notes.txt".into(),
+            orig_path: None,
+            left: Side::Head,
+            right: Side::Worktree,
+        },
+        false,
+    );
+    wait_until(cx, |cx| text(cx, "new", 1).as_deref() == Some("host after"));
+    write(&path, [("notes.txt", "host again\n")]);
+    wait_watched(cx, |cx| text(cx, "new", 1).as_deref() == Some("host again"));
+
+    let local = cx.sb.repo("client").join("local.txt");
+    cx.update(|_, cx| files::open_paths(cx, vec![local]));
+    wait_until(cx, |cx| editor_text(cx).as_deref() == Some("client only"));
+    assert!(cx.workspace(|w, _| w.scope().id().is_local()));
+}
+
+#[gpui_kit::test]
+fn host_edits_survive_a_drop_and_reopen_until_saved_by_the_user(outer: &mut TestAppContext) {
+    use detached_app::shell;
+    use detached_core::{api, error::Error};
+    use futures::{StreamExt, channel::mpsc};
+    use kernel::calls::{Pipe, serve};
+    use kernel::remote::{LinkState, Remote};
+
+    let host = outer.new_app();
+    let sb = Sandbox::new();
+    let path = repo(&sb, "host").canonicalize().unwrap();
+    sb.commit_files(&path, "files", [("notes.txt", "host before\n")]);
+    let loose = sb.path("loose.txt");
+    std::fs::write(&loose, "loose before").unwrap();
+    let loose = loose.canonicalize().unwrap();
+    let (workspace, _) = api::add_folder_in(&sb.state, None, path.display().to_string()).unwrap();
+    let Sandbox { dir: _host_dir, state } = sb;
+    host.update(|cx| kernel::init(Arc::new(state), cx));
+
+    let TestApp { mut cx, sb } = open_app(outer);
+    let online = Rc::new(Cell::new(true));
+    let subscribe = Rc::new(Cell::new(true));
+    let feed = Rc::new(RefCell::new(None));
+    let (tx, mut incoming) = mpsc::unbounded();
+    host.update(|cx| {
+        let feed = feed.clone();
+        cx.spawn(async move |cx| {
+            while let Some((pipe, subscription)) = incoming.next().await {
+                let task = cx.update(|cx| serve(cx, pipe));
+                if subscription {
+                    *feed.borrow_mut() = Some(task);
+                } else {
+                    task.detach();
+                }
+            }
+        })
+        .detach();
+    });
+    let remote = cx.update(|_, cx| {
+        let online = online.clone();
+        let subscribe = subscribe.clone();
+        Remote::connect(
+            "home".into(),
+            workspace,
+            move || {
+                if !online.get() {
+                    return std::future::ready(Err(Error::Other("offline".into())));
+                }
+                let (client, host) = Pipe::pair();
+                tx.unbounded_send((host, subscribe.replace(false))).unwrap();
+                std::future::ready(Ok(client))
+            },
+            cx,
+        )
+    });
+    let connected = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    };
+    wait_until(&mut cx, connected);
+    let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
+    cx.workspace(|w, cx| w.switch_scope(&scope, cx));
+    make_current(&mut cx, &path);
+    open(&mut cx, &path, None, "notes.txt", Some(1));
+    shown(&mut cx, "host before");
+    cx.input("X");
+    let notes = path.join("notes.txt");
+    std::fs::write(&notes, "host changed\n").unwrap();
+    cx.press("secondary-s");
+    wait_watched(&mut cx, |cx| cx.find("code.changed").is_some());
+    assert_eq!(editor_text(&mut cx).as_deref(), Some("Xhost before\n"));
+    assert_eq!(std::fs::read_to_string(&notes).unwrap(), "host changed\n");
+    cx.click("code.keep");
+    cx.press("secondary-s");
+    wait_until(&mut cx, |_| std::fs::read_to_string(&notes).unwrap() == "Xhost before\n");
+
+    let doc = Doc::Loose(loose.display().to_string());
+    cx.workspace(|w, cx| w.show_tab(doc.clone(), true, cx));
+    shown(&mut cx, "loose before");
+    cx.input("Y");
+    online.set(false);
+    drop(feed.borrow_mut().take());
+    wait_until(&mut cx, |cx| !connected(cx));
+    cx.press("secondary-s");
+    assert_eq!(editor_text(&mut cx).as_deref(), Some("Yloose before"));
+    assert_eq!(std::fs::read_to_string(&loose).unwrap(), "loose before");
+
+    cx.update(|w, _| w.remove_window());
+    settle(&cx);
+    let draft = scope.draft_key(loose.clone());
+    assert_eq!(draft.load(&sb.state.data_dir).unwrap().text, "Yloose before");
+    let w = cx.cx.update(shell::open).unwrap();
+    let mut next = VisualTestContext::from_window(w, &cx.cx);
+    next.workspace(|w, cx| w.show_tab(doc, true, cx));
+    shown(&mut next, "Yloose before");
+
+    subscribe.set(true);
+    online.set(true);
+    next.executor().advance_clock(std::time::Duration::from_secs(1));
+    wait_until(&mut next, connected);
+    assert_eq!(std::fs::read_to_string(&loose).unwrap(), "loose before");
+    next.press("secondary-s");
+    wait_until(&mut next, |_| {
+        std::fs::read_to_string(&loose).unwrap() == "Yloose before"
+            && draft.load(&sb.state.data_dir).is_none()
+    });
+}

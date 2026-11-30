@@ -39,7 +39,8 @@ use the same scope to keep their state with the workspace that owns it.
    A newer invalidation, projection or subscription supersedes an older read. Path-based facade
    events describe the active source. The subscription applies host status failures and removals.
 4. The dock restores the scoped layout. Navigation uses a workspace-local history and persists
-   recent files in that scope. It checks working-file availability on disk for local paths.
+   recent files in that scope. The selected kernel checks recent paths against checkout boundaries.
+   The client keeps the recent list when the host is offline.
 
 ## Gotchas
 
