@@ -15,7 +15,7 @@ use gpui_kit::{
 use kernel::activity::Activity;
 use kernel::calls::{HostUpdateTarget, Scope, SettingsEdit, WriteOutcome};
 use kernel::remote::devices::{self, Access, Command, Devices};
-use kernel::remote::{HostInfo, LinkState, NetEndpoint, Remote, Version};
+use kernel::remote::{HostInfo, LinkState, NetEndpoint, Version};
 use kernel::settings::Settings;
 use kernel::update::{self, HostAction, HostStatus};
 use kernel::workspace::Workspace;
@@ -97,9 +97,10 @@ impl RemotePage {
                 });
             });
         });
+        let hosts = Hosts::global(cx);
         let global_subs = vec![
             Workspace::observe(cx, Self::follow),
-            cx.observe(&Hosts::global(cx), |this, _, cx| this.on_host_change(cx)),
+            cx.observe(&hosts, |this, _, cx| this.on_host_change(cx)),
             cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
             dev_sub,
         ];

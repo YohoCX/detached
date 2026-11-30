@@ -596,14 +596,12 @@ impl Render for AskSheet {
                 secondary = "Dismiss fix";
                 detail = detail.child(format!("Fix branch · {}", review.branch));
             }
-            WaitingKind::Doc { .. } => {
+            WaitingKind::Doc { details, .. } => {
                 primary = "Update doc";
                 secondary = "Ignore";
-                if let Some(doc) = data::stale_doc(entry, cx) {
-                    detail = detail.child(data::stale_detail(doc));
-                    if !doc.covers.is_empty() {
-                        detail = detail.child(doc.covers.join(" · "));
-                    }
+                detail = detail.child(data::stale_detail(details));
+                if !details.covers.is_empty() {
+                    detail = detail.child(details.covers.join(" · "));
                 }
             }
         }

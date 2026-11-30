@@ -33,6 +33,9 @@ preview use the same captured workspace as the open tab.
    client's draft store. Opening the tab can recover its draft even with the host offline.
 7. The Files settings page and the tree's Hide action edit the selected machine's rules. The
    file tree reads hidden and nesting rules from that machine's settings snapshot.
+8. The session room uses the captured scope for its working diff and Markdown preview. The
+   Preview lens loads indexed document paths and README availability through a named resource.
+   It reads the selected Markdown file and resolves its links in the same workspace.
 
 ## Gotchas
 
@@ -54,6 +57,8 @@ preview use the same captured workspace as the open tab.
   loose, working-tree and historical image tabs.
 - `crates/app/tests/settings.rs` checks hidden and nesting rules against separate host and
   client settings stores.
+- `crates/app/tests/remote.rs` compares the home and remote session-room previews and opens
+  Quick Look with a dropping link while the host's path is readable in the test process.
 - `crates/kernel/src/calls/files.rs` exercises file calls and a lost save acknowledgment over
   loopback. Core tests in `crates/core/src/git/diff.rs` and `crates/core/src/drafts.rs` cover
   file validation, conditional writes and draft isolation.

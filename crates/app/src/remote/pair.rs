@@ -9,7 +9,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use detached_core::error::{Error, Result};
 use detached_remote::{
-    EndpointAddr, EndpointId, OwnedRelay, PathKind, RelayGrant, RelayUrl, Relays, TransportAddr,
+    EndpointAddr, EndpointId, Link, OwnedRelay, PathKind, RelayGrant, RelayUrl, Relays, TransportAddr,
 };
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -21,7 +21,7 @@ use gpui_kit::{
 };
 use kernel::activity::Activity;
 use kernel::calls::{Pipe, ScopeId, WriteOutcome};
-use kernel::remote::devices::{self, Command, Invite, Knock, Reply};
+use kernel::remote::devices::{self, AdmissionGrant, Command, Invite, InviteRoutes, Knock, Reply};
 use kernel::remote::{LinkState, Remote, knock};
 use kernel::settings::Settings;
 use kernel::waiting::Waiting;
@@ -68,13 +68,6 @@ pub fn clear_pipe_opener(cx: &mut App) {
 
 fn pipe_opener(cx: &App) -> Option<PipeOpener> {
     cx.try_global::<PairConfig>()?.pipe_opener.clone()
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AdmissionGrant {
-    pub url: String,
-    pub id: String,
-    pub grant: serde_json::Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2028,98 +2021,114 @@ async fn open_knock_pipe(
     open(&link, addr).await
 }
 
+fn relay_urls(relays: &Relays) -> Vec<String> {
+    relays
+        .urls()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|url| url.to_string())
+        .collect()
+}
+
+pub(super) fn invite_routes(
+    link: &Link,
+    config: &Relays,
+    revision: u64,
+    expires_at: SystemTime,
+) -> InviteRoutes {
+    let mut relays = Vec::new();
+    let mut addrs = Vec::new();
+    for addr in link.addr().addrs {
+        match addr {
+            TransportAddr::Relay(url) => relays.push(url.to_string()),
+            TransportAddr::Ip(ip) => addrs.push(ip.to_string()),
+            _ => {}
+        }
+    }
+    for url in relay_urls(config) {
+        if !relays.contains(&url) {
+            relays.push(url);
+        }
+    }
+    let grants = config
+        .owned
+        .iter()
+        .filter_map(|relay| {
+            let signed = link.grant(relay, revision, expires_at).ok()?;
+            Some(AdmissionGrant {
+                url: relay.url.to_string(),
+                id: relay.id.to_string(),
+                grant: serde_json::to_value(signed).ok()?,
+            })
+        })
+        .collect();
+    InviteRoutes { relays, addrs, grants }
+}
+
+pub(crate) async fn local_invitation(
+    name: String,
+    host_id: Option<String>,
+    workspace: String,
+    cx: &AsyncApp,
+) -> Result<(Invite, Invitation)> {
+    let reply = cx.update(|cx| devices::local(cx, Command::Invite)).await?;
+    let Reply::Invite(invite) = reply else {
+        return Err(Error::Other("Host returned an unexpected invite reply.".into()));
+    };
+    let (relays_cfg, revision, data_dir) = cx.update(|cx| {
+        let relays = Settings::global(cx)
+            .read(cx)
+            .block::<Relays>(RELAY_BLOCK)
+            .unwrap_or_default();
+        let rev = devices::snapshot(cx).map_or(0, |d| d.revision);
+        (relays, rev, core(cx).data_dir.clone())
+    });
+    let (resolved_id, routes) = if let Ok(link) = cx.update(|cx| host(cx)).await {
+        (
+            link.id().to_string(),
+            invite_routes(&link, &relays_cfg, revision, invite.expires_at),
+        )
+    } else {
+        let id = match host_id {
+            Some(id) => id,
+            None => cx
+                .update(|cx| {
+                    blocking::run(cx, move || host_key(&data_dir).map(|k| k.public().to_string()))
+                })
+                .await?,
+        };
+        (
+            id,
+            InviteRoutes {
+                relays: relay_urls(&relays_cfg),
+                addrs: vec![],
+                grants: vec![],
+            },
+        )
+    };
+    let invitation = Invitation {
+        name,
+        host: resolved_id,
+        code: invite.code.clone(),
+        workspace,
+        relays: routes.relays,
+        addrs: routes.addrs,
+        grants: routes.grants,
+        expires_at: unix_secs(invite.expires_at),
+    };
+    Ok((invite, invitation))
+}
+
 pub(crate) async fn build_invitation(
     target: &InviteTarget,
     cx: &AsyncApp,
 ) -> Result<(Invite, String, QrMatrix, String)> {
-    match target {
+    let (invite, invitation) = match target {
         InviteTarget::Local {
             name,
             host_id,
             workspace,
-        } => {
-            let reply = cx.update(|cx| devices::local(cx, Command::Invite)).await?;
-            let Reply::Invite(invite) = reply else {
-                return Err(Error::Other("Host returned an unexpected invite reply.".into()));
-            };
-            let (relays_cfg, revision, data_dir) = cx.update(|cx| {
-                let relays = Settings::global(cx)
-                    .read(cx)
-                    .block::<Relays>(RELAY_BLOCK)
-                    .unwrap_or_default();
-                let rev = devices::snapshot(cx).map_or(0, |d| d.revision);
-                (relays, rev, core(cx).data_dir.clone())
-            });
-            let (resolved_id, relays, addrs, grants) = if let Some(explicit) = host_id {
-                let relays = relays_cfg
-                    .urls()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|u| u.to_string())
-                    .collect();
-                (explicit.clone(), relays, vec![], vec![])
-            } else if let Ok(link) = cx.update(|cx| host(cx)).await {
-                let addr = link.addr();
-                let mut relays = Vec::new();
-                let mut addrs = Vec::new();
-                for a in addr.addrs {
-                    if let TransportAddr::Relay(url) = a {
-                        relays.push(url.to_string());
-                    } else if let TransportAddr::Ip(ip) = a {
-                        addrs.push(ip.to_string());
-                    }
-                }
-                if relays.is_empty() {
-                    relays = relays_cfg
-                        .urls()
-                        .unwrap_or_default()
-                        .into_iter()
-                        .map(|u| u.to_string())
-                        .collect();
-                }
-                let mut grants = Vec::new();
-                for owned in &relays_cfg.owned {
-                    if let Ok(signed) = link.grant(owned, revision, invite.expires_at)
-                        && let Ok(grant) = serde_json::to_value(&signed)
-                    {
-                        grants.push(AdmissionGrant {
-                            url: owned.url.to_string(),
-                            id: owned.id.to_string(),
-                            grant,
-                        });
-                    }
-                }
-                (link.id().to_string(), relays, addrs, grants)
-            } else {
-                let id = cx
-                    .update(|cx| {
-                        blocking::run(cx, move || {
-                            host_key(&data_dir).map(|k| k.public().to_string())
-                        })
-                    })
-                    .await?;
-                let relays = relays_cfg
-                    .urls()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|u| u.to_string())
-                    .collect();
-                (id, relays, vec![], vec![])
-            };
-            let inv = Invitation {
-                name: name.clone(),
-                host: resolved_id.clone(),
-                code: invite.code.clone(),
-                workspace: workspace.clone(),
-                relays,
-                addrs,
-                grants,
-                expires_at: unix_secs(invite.expires_at),
-            };
-            let encoded = inv.encode()?;
-            let qr = qr::encode(encoded.as_bytes())?;
-            Ok((invite, encoded, qr, resolved_id))
-        }
+        } => local_invitation(name.clone(), host_id.clone(), workspace.clone(), cx).await?,
         InviteTarget::Remote {
             name,
             host_id,
@@ -2129,7 +2138,7 @@ pub(crate) async fn build_invitation(
             let outcome = cx
                 .update(|cx| remote.read(cx).manage(Command::Invite, cx))
                 .await;
-            let invite = match outcome {
+            let mut invite = match outcome {
                 WriteOutcome::Confirmed(Reply::Invite(invite)) => invite,
                 WriteOutcome::Confirmed(_) => {
                     return Err(Error::Other("Host returned an unexpected invite reply.".into()));
@@ -2139,31 +2148,32 @@ pub(crate) async fn build_invitation(
                     return Err(Error::Other("Host reply was lost before confirmation.".into()));
                 }
             };
-            let relays = cx.update(|cx| {
-                let scope = remote.read(cx).scope().id().clone();
-                Settings::in_scope(cx, &scope)
-                    .and_then(|s| s.block::<Relays>(RELAY_BLOCK))
-                    .and_then(|r| r.urls().ok())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|u| u.to_string())
-                    .collect()
+            let routes = invite.routes.take().unwrap_or_else(|| InviteRoutes {
+                relays: cx.update(|cx| {
+                    let scope = remote.read(cx).scope().id();
+                    Settings::in_scope(cx, scope)
+                        .and_then(|s| s.block::<Relays>(RELAY_BLOCK))
+                        .map_or_else(Vec::new, |r| relay_urls(&r))
+                }),
+                addrs: vec![],
+                grants: vec![],
             });
             let inv = Invitation {
                 name: name.clone(),
                 host: host_id.clone(),
                 code: invite.code.clone(),
                 workspace: workspace.clone(),
-                relays,
-                addrs: vec![],
-                grants: vec![],
+                relays: routes.relays,
+                addrs: routes.addrs,
+                grants: routes.grants,
                 expires_at: unix_secs(invite.expires_at),
             };
-            let encoded = inv.encode()?;
-            let qr = qr::encode(encoded.as_bytes())?;
-            Ok((invite, encoded, qr, host_id.clone()))
+            (invite, inv)
         }
-    }
+    };
+    let encoded = invitation.encode()?;
+    let qr = qr::encode(encoded.as_bytes())?;
+    Ok((invite, encoded, qr, invitation.host))
 }
 
 pub(crate) fn sheet_header(

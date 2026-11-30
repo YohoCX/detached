@@ -39,7 +39,15 @@ pub enum Kind {
     Doc {
         path: String,
         title: String,
+        details: DocDetails,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DocDetails {
+    pub covers: Vec<String>,
+    pub newer: usize,
+    pub latest: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -185,6 +193,11 @@ impl Waiting {
                         entry(Kind::Doc {
                             path: d.path.clone(),
                             title: d.title.clone(),
+                            details: DocDetails {
+                                covers: d.covers.clone(),
+                                newer: d.newer.len(),
+                                latest: d.newer[0].subject.clone(),
+                            },
                         })
                     }),
             );
@@ -356,7 +369,7 @@ struct Row {
 enum RowKind {
     Ask { entry: String, title: String, question: bool },
     Fix { task: String, round: String, finding: String, title: String, review: FixReview },
-    Doc { path: String, title: String },
+    Doc { path: String, title: String, details: DocDetails },
 }
 
 pub(crate) fn capture(scope: &ScopeId, cx: &App) -> Snapshot {
@@ -402,9 +415,9 @@ pub(crate) fn capture(scope: &ScopeId, cx: &App) -> Snapshot {
                         review: review.clone(),
                     },
                 ),
-                Kind::Doc { path, title } => (
+                Kind::Doc { path, title, details } => (
                     serde_json::json!(["doc", repo, path]).to_string(),
-                    RowKind::Doc { path: path.clone(), title: title.clone() },
+                    RowKind::Doc { path: path.clone(), title: title.clone(), details: details.clone() },
                 ),
                 Kind::Ask { .. } => continue,
             };
@@ -440,7 +453,7 @@ pub(crate) fn project(scope: &ScopeId, snapshot: Snapshot, cx: &mut App) {
                 id: id.clone(), session: sessions.get(&entry)?.downgrade(), title, question,
             },
             RowKind::Fix { task, round, finding, title, review } => Kind::Fix { task, round, finding, title, review },
-            RowKind::Doc { path, title } => Kind::Doc { path, title },
+            RowKind::Doc { path, title, details } => Kind::Doc { path, title, details },
         };
         Some((id, Entry { repo: row.repo, kind, scope: Some(scope.clone()), worksets: row.worksets }))
     }).collect();

@@ -149,6 +149,7 @@ fn host_tty_recovers_remote_access_without_paired_clients(cx: &mut TestAppContex
     use std::io::{Read, Write};
     use std::time::{Duration, Instant};
 
+    use detached_app::remote::{fingerprint_for, pair::Invitation};
     use detached_core::git::testutil::Sandbox;
     use detached_core::proc::pty::{self, CommandBuilder, PtySize};
     use kernel::calls::{self, Pipe};
@@ -221,11 +222,13 @@ fn host_tty_recovers_remote_access_without_paired_clients(cx: &mut TestAppContex
     };
     wait_for_tty(cx, || saw(&mut text, "Waiting for a device to knock"));
     let transcript = String::from_utf8_lossy(&text);
-    let code = transcript
+    let encoded = transcript
         .lines()
         .find_map(|line| line.strip_prefix("Invitation: "))
-        .unwrap()
-        .to_owned();
+        .unwrap();
+    let invite = Invitation::decode(encoded).unwrap();
+    assert!(transcript.contains(&invite.fingerprint().join(" · ")));
+    let code = invite.code;
     let (client, host) = Pipe::pair();
     let pairing = cx.update(|cx| {
         calls::serve(cx, host, "replacement-endpoint".into()).detach();
@@ -234,6 +237,7 @@ fn host_tty_recovers_remote_access_without_paired_clients(cx: &mut TestAppContex
     let pairing = cx.foreground_executor().block_test(pairing).unwrap();
     wait_for_tty(cx, || saw(&mut text, "Approve this device? [y/N]:"));
     assert!(saw(&mut text, "replacement-endpoint"));
+    assert!(saw(&mut text, &fingerprint_for("replacement-endpoint").join(" · ")));
     assert!(cx.read(|cx| devices::snapshot(cx).unwrap().paired.is_empty()));
     writer.write_all(b"y\n").unwrap();
     wait_for_tty(cx, || saw(&mut text, "Paired \"Replacement laptop\"."));

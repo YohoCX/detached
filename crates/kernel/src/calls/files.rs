@@ -54,6 +54,12 @@ pub struct FileRead {
     pub repo: Option<PathBuf>,
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct PreviewDocs {
+    pub paths: Vec<String>,
+    pub readme: bool,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct OpenedFile {
     pub session: Option<String>,
@@ -110,6 +116,13 @@ impl Scope {
     pub fn read_file(&self, cx: &App, source: FileSource, image: bool) -> Task<Result<FileRead>> {
         self.query(cx, Call::ReadFile { source, image }, |reply| match reply {
             Reply::FileRead(file) => Ok(file),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn preview_docs(&self, cx: &App, repo: String) -> Task<Result<PreviewDocs>> {
+        self.query(cx, Call::PreviewDocs(repo), |reply| match reply {
+            Reply::PreviewDocs(docs) => Ok(docs),
             _ => Err(invalid()),
         })
     }
@@ -176,6 +189,19 @@ fn absolute(path: &Path) -> Result<&Path> {
             path.display()
         )))
     }
+}
+
+pub(super) fn preview_docs(repo: &str) -> Result<Reply> {
+    let repo = absolute(Path::new(repo))?;
+    let paths = detached_core::docs::Docs::read(repo)
+        .all
+        .into_iter()
+        .map(|doc| doc.path)
+        .collect();
+    Ok(Reply::PreviewDocs(PreviewDocs {
+        paths,
+        readme: repo.join("README.md").is_file(),
+    }))
 }
 
 pub(super) fn save(
@@ -365,6 +391,27 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
+
+    #[test]
+    fn preview_candidates_keep_index_order_and_report_readme_availability() {
+        let sb = Sandbox::new();
+        let repo = sb.path("repo");
+        let docs = repo.join("docs");
+        fs::create_dir_all(&docs).unwrap();
+        fs::write(
+            docs.join("INDEX.md"),
+            "- docs/b.md — src/b — read when editing B.\n- docs/a.md — src/a — read when editing A.\n",
+        )
+        .unwrap();
+        fs::write(docs.join("a.md"), "# A\n").unwrap();
+        fs::write(docs.join("b.md"), "# B\n").unwrap();
+        fs::write(repo.join("README.md"), "# Home\n").unwrap();
+        let Reply::PreviewDocs(preview) = preview_docs(repo.to_str().unwrap()).unwrap() else {
+            panic!("Expected preview candidates");
+        };
+        assert_eq!(preview.paths, ["docs/b.md", "docs/a.md"]);
+        assert!(preview.readme);
+    }
 
     #[test]
     fn resolves_to_the_deepest_checkout_and_keeps_ties_in_order() {

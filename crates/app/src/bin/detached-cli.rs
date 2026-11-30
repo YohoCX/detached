@@ -10,6 +10,8 @@ use std::process::{Command, ExitCode};
 #[cfg(unix)]
 use std::time::Duration;
 
+#[cfg(unix)]
+use detached_app::remote::{fingerprint_for, pair::Invitation};
 use detached_core::error::{Error, Result};
 #[cfg(unix)]
 use detached_core::owner::Recovery;
@@ -153,10 +155,10 @@ fn pair(socket: &Path) -> Result<()> {
     if !stdin.is_terminal() || !std::io::stdout().is_terminal() {
         return Err(Error::Other("Pairing requires an interactive terminal.".into()));
     }
-    let Reply::Invite(invite) = request(socket, Recovery::Invite)? else {
-        return Err(Error::Other("Expected an invitation.".into()));
-    };
-    println!("Invitation: {}", invite.code);
+    let encoded: String = request(socket, Recovery::Invite)?;
+    let invite = Invitation::decode(&encoded)?;
+    println!("Invitation: {encoded}");
+    println!("Host fingerprint: {}", invite.fingerprint().join(" · "));
     println!("Waiting for a device to knock (Ctrl+C to stop waiting).");
     let knock = loop {
         let pending: Option<Knock> = request(
@@ -171,7 +173,11 @@ fn pair(socket: &Path) -> Result<()> {
         std::thread::sleep(Duration::from_millis(250));
     };
     println!("Device: {:?}\nEndpoint: {:?}", knock.name, knock.endpoint);
-    println!("Compare this endpoint with the one shown on the joining device.");
+    println!(
+        "Device fingerprint: {}",
+        fingerprint_for(&knock.endpoint).join(" · ")
+    );
+    println!("Compare this fingerprint with the one shown on the joining device.");
     println!("Pairing grants full owner access to this host.");
     print!("Approve this device? [y/N]: ");
     std::io::stdout().flush()?;

@@ -2,7 +2,6 @@ mod notes;
 
 use std::collections::{HashMap, HashSet};
 
-use detached_core::api;
 use detached_core::git::patch::FilePatch;
 use detached_core::types::{Content, FileChange, InProgress, WorkingLineCounts};
 use gpui_kit::base::TestSupportExt;
@@ -14,7 +13,6 @@ use gpui_kit::{
 };
 use kernel::workspace::{Event, Workspace};
 use kernel::{
-    blocking,
     calls::Machine,
     diff_notes::Review,
     doc::Doc,
@@ -221,21 +219,9 @@ impl WorkingChanges {
             return;
         }
         let selection = self.selection;
-        let core = kernel::core(cx).clone();
-        let job = blocking::run(cx, move || {
-            api::file_patch(
-                &core,
-                &doc.repo,
-                &doc.path,
-                doc.orig_path.as_deref(),
-                &doc.left,
-                &doc.right,
-            )
-            .map(Preview::from_patch)
-            .map_err(|e| e.to_string())
-        });
+        let job = Workspace::get(cx).scope().file_patch(cx, doc);
         self.load = Some(cx.spawn(async move |this, cx| {
-            let preview = job.await;
+            let preview = job.await.map(Preview::from_patch).map_err(|e| e.to_string());
             this.update(cx, |this, cx| {
                 this.load = None;
                 if this.selection == selection {

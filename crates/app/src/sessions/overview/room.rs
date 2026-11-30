@@ -5,9 +5,7 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use detached_core::api;
 use detached_core::council::track::Fate;
-use detached_core::docs::Docs;
 use detached_core::git::snapshot::Skip;
 use detached_core::processes::{Agents, Entry as ProcEntry};
 use detached_core::types::{Content, FileChange, RepoInfo, Side};
@@ -17,13 +15,13 @@ use gpui_kit::{
     InteractiveElement, IntoElement, ParentElement, Role, StatefulInteractiveElement, Styled, Task,
     div, prelude::FluentBuilder,
 };
-use kernel::blocking;
+use kernel::calls::{FileData, FileSource, PreviewDocs};
 use kernel::council::live;
 use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::inbox::{DETACHED, Messages, Watch};
 use kernel::proc::{self as procs, State as ProcState};
 use kernel::repo::Repo;
-use kernel::resource::Interest;
+use kernel::resource::{self, Interest, On, Policy};
 use kernel::session::{Back, Item, RestoreAction, State as RunState};
 use kernel::session::plan_loop::{self, StepState, StepView};
 use kernel::workspace::Workspace;
@@ -1016,7 +1014,7 @@ pub(super) fn commits_section(commits: &[SessionCommit], cx: &App) -> AnyElement
 /// View-only markdown preview loader for Lens 2 (Preview).
 #[derive(Default)]
 pub(super) struct PreviewPane {
-    docs: HashMap<String, Interest<Docs>>,
+    docs: HashMap<String, Interest<PreviewDocs>>,
     selected: Option<(String, String)>,
     loaded: Option<((String, String), Result<Entity<Markdown>, String>)>,
     load: Option<Task<()>>,
@@ -1026,10 +1024,20 @@ impl PreviewPane {
     pub(super) fn sync(&mut self, repos: &[RepoInfo], cx: &mut Context<Overview>) {
         let active: HashSet<&str> = repos.iter().map(|r| r.path.as_str()).collect();
         self.docs.retain(|p, _| active.contains(p.as_str()));
+        let scope = Workspace::get(cx).scope().clone();
         for r in repos {
-            self.docs
-                .entry(r.path.clone())
-                .or_insert_with(|| Interest::view(kernel::docs::get(cx, &r.path), cx));
+            self.docs.entry(r.path.clone()).or_insert_with(|| {
+                let repo = r.path.clone();
+                let docs = resource::named_for_view(
+                    cx,
+                    scope.clone(),
+                    format!("preview.docs:{repo}"),
+                    Policy { fresh_for: Some(Duration::ZERO), poll: None },
+                    vec![On::Status(repo.clone())],
+                    move |scope, cx| scope.preview_docs(cx, repo.clone()),
+                );
+                Interest::view(docs, cx)
+            });
         }
         let candidates = self.candidates(repos, cx);
         if self.selected.as_ref().is_none_or(|sel| {
@@ -1072,25 +1080,26 @@ impl PreviewPane {
                 }
             }
         }
-        for repo in repos {
-            if let Some(docs) = self
+        let docs = |repo: &RepoInfo| {
+            self
                 .docs
                 .get(&repo.path)
                 .and_then(|i| i.loaded(cx))
                 .filter(|r| r.error.is_none())
                 .and_then(|r| r.value.as_ref())
-            {
-                for d in &docs.all {
-                    if is_markdown(&d.path) && seen.insert((repo.path.clone(), d.path.clone())) {
-                        out.push((repo.path.clone(), d.path.clone(), repo.name.clone()));
+        };
+        for repo in repos {
+            if let Some(docs) = docs(repo) {
+                for path in &docs.paths {
+                    if is_markdown(path) && seen.insert((repo.path.clone(), path.clone())) {
+                        out.push((repo.path.clone(), path.clone(), repo.name.clone()));
                     }
                 }
             }
         }
         if out.is_empty() {
             for repo in repos {
-                let readme = std::path::Path::new(&repo.path).join("README.md");
-                if readme.is_file() && seen.insert((repo.path.clone(), "README.md".into())) {
+                if docs(repo).is_some_and(|docs| docs.readme) {
                     out.push((repo.path.clone(), "README.md".into(), repo.name.clone()));
                 }
             }
@@ -1099,28 +1108,26 @@ impl PreviewPane {
     }
 
     fn start_load(&mut self, key: (String, String), cx: &mut Context<Overview>) {
-        let core = kernel::core(cx).clone();
+        let scope = Workspace::get(cx).scope().clone();
         let (repo, path) = key.clone();
-        let job = blocking::run(cx, move || {
-            api::read_file(&core, &repo, None, &path).map_err(|e| e.to_string())
-        });
+        let job = scope.read_file(cx, FileSource::Repo { repo, rev: None, path }, false);
         self.load = Some(cx.spawn(async move |this, cx| {
-            let result = job.await;
+            let result = job.await.map(|read| read.data);
             this.update(cx, |this, cx| {
                 if let Some(named) = this.named.as_mut() {
                     named.preview.load = None;
                     if named.preview.selected.as_ref() == Some(&key) {
                         let built = match result {
-                            Ok(Content::Text { text }) => {
+                            Ok(FileData::Content(Content::Text { text })) => {
                                 let links = Links::Repo {
                                     repo: key.0.clone(),
                                     rev: None,
                                     path: key.1.clone(),
                                 };
-                                Ok(cx.new(|cx| Markdown::new(text, links, false, cx)))
+                                Ok(cx.new(|cx| Markdown::new_in(scope, text, links, false, cx)))
                             }
                             Ok(_) => Err("This file cannot be previewed as markdown.".into()),
-                            Err(e) => Err(e),
+                            Err(e) => Err(e.to_string()),
                         };
                         named.preview.loaded = Some((key, built));
                     }
@@ -1204,6 +1211,7 @@ impl PreviewPane {
         let body: AnyElement = match &self.loaded {
             Some((_, Ok(md))) => div()
                 .id("room.preview.markdown")
+                .test_support()
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()

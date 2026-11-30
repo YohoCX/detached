@@ -11,7 +11,7 @@ use gpui_kit::{
     Window, div, prelude::FluentBuilder,
 };
 use kernel::activity::Activity;
-use kernel::council::live;
+use kernel::calls::{CouncilAction, CouncilRef};
 use kernel::doc::Doc;
 use kernel::waiting::{Entry, Kind as WaitingKind};
 use kernel::workspace::Workspace;
@@ -264,7 +264,7 @@ impl EventPopover {
             ),
         };
         let scope = ci.scope.id().clone();
-        let can_send = scope.is_local();
+        let can_send = ci.scope.is_connected();
         let send_repo = ci.repo.clone();
         let pid = ci.pipeline.id;
         let toggle_label = if self.show_full_log {
@@ -386,12 +386,10 @@ impl EventPopover {
             )
             .into_any_element();
 
-        let (d_repo, d_task, d_round, d_finding) = (
-            c.repo.clone(),
-            c.task.clone(),
-            c.round.clone(),
-            c.finding.clone(),
-        );
+        let run = CouncilRef { repo: c.repo.clone(), task: c.task.clone(), run: c.round.clone() };
+        let finding = c.finding.clone();
+        let scope = c.scope.clone();
+        let fix_scope = scope.id().clone();
         let (f_repo, f_task, f_round, f_id) = (
             c.repo.clone(),
             c.task.clone(),
@@ -408,15 +406,13 @@ impl EventPopover {
                     .test_support()
                     .h(segment::HEIGHT)
                     .on_click(move |_, w, cx| {
-                        let row = track::techdebt(&d_finding, &d_round);
+                        let row = track::techdebt(&finding, &run.run);
                         cx.write_to_clipboard(ClipboardItem::new_string(row));
-                        let ids = [
-                            d_repo.as_str(),
-                            d_task.as_str(),
-                            d_round.as_str(),
-                            d_finding.id.as_str(),
-                        ];
-                        let task = live::dispose(ids, Disposition::Deferred, None, cx);
+                        let task = scope.council_action(cx, run.clone(), CouncilAction::Dispose {
+                            finding: finding.id.clone(),
+                            disposition: Disposition::Deferred,
+                            reason: None,
+                        });
                         cx.spawn(async move |cx| {
                             let res = task.await;
                             cx.update(|cx| match res {
@@ -437,6 +433,9 @@ impl EventPopover {
                     .h(segment::HEIGHT)
                     .px(space::LG)
                     .on_click(move |_, w, cx| {
+                        if Workspace::get(cx).scope().id() != &fix_scope {
+                            return;
+                        }
                         crate::shell::close_overlay(w, cx);
                         crate::shell::enter_session(w, cx);
                         council::show_finding(&f_repo, &f_task, &f_round, Some(&f_id), cx);
@@ -449,20 +448,22 @@ impl EventPopover {
 
     fn render_stale_doc(&self, entry: &Entry, cx: &App) -> (AnyElement, AnyElement) {
         let t = theme(cx);
-        let (WaitingKind::Doc { path, .. }, Some(doc)) = (&entry.kind, data::stale_doc(entry, cx))
-        else {
+        let WaitingKind::Doc { path, details, .. } = &entry.kind else {
             return (
                 ui::placeholder("This document is up to date.", cx).into_any_element(),
                 div().into_any_element(),
             );
         };
         let body = ui::card(div(), cx)
+            .id("event.popover.docDetails")
+            .test_support()
+            .aria_label(data::stale_detail(details))
             .flex()
             .flex_col()
             .gap(space::SM)
             .p(space::LG)
-            .child(data::stale_detail(doc))
-            .when(!doc.covers.is_empty(), |card| {
+            .child(data::stale_detail(details))
+            .when(!details.covers.is_empty(), |card| {
                 card.child(
                     ui::card_inset(div(), cx)
                         .px(space::MD)
@@ -470,11 +471,11 @@ impl EventPopover {
                         .font_family(mono(cx))
                         .text_size(text::LABEL)
                         .text_color(t.muted)
-                        .child(doc.covers.join(" · ")),
+                        .child(details.covers.join(" · ")),
                 )
             })
             .into_any_element();
-        let (repo, path) = (entry.repo.clone(), path.clone());
+        let (repo, path) = (crate::waiting::repo_key(entry), path.clone());
         let update = entry.clone();
         let foot = div()
             .flex()

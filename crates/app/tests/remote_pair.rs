@@ -11,7 +11,6 @@ use detached_core::error::Error;
 use detached_remote::SecretKey;
 use futures::StreamExt;
 use futures::channel::mpsc;
-use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, TestAppContext, VisualTestContext};
 use kernel::calls::{self, Pipe};
 use kernel::remote::devices::{self, Command, Reply};
@@ -258,6 +257,7 @@ fn invite_sheet_copies_code_renders_quad_qr_and_replaces_with_confirm_on_knock(
     let qr_bounds = app.find("remote.invite.qr").unwrap().bounds();
     let qr_quads = app.update(|w, cx| {
         let fg = detached_app::ui::theme(cx).fg;
+        let qr_bounds = qr_bounds.scale(w.scale_factor());
         w.painted_quads()
             .iter()
             .filter(|q| {
@@ -332,6 +332,22 @@ fn paired_remote_client_can_invite_and_approve_a_new_device(cx: &mut TestAppCont
 
     let mut app = open_app(cx);
     let owner_pipe = host_device_pipe(&host, &owner_key);
+    host.update(|cx| {
+        devices::serve_invite_routes(
+            |_, _, _| {
+                Some(devices::InviteRoutes {
+                    relays: vec!["https://relay.example.dev/".into()],
+                    addrs: vec!["127.0.0.1:443".into()],
+                    grants: vec![devices::AdmissionGrant {
+                        url: "https://relay.example.dev/".into(),
+                        id: "relay-key".into(),
+                        grant: serde_json::json!({"payload":"opaque relay grant"}),
+                    }],
+                })
+            },
+            cx,
+        );
+    });
     let Reply::Invite(seed_invite) = manage(&host, Command::Invite) else {
         panic!("expected invite");
     };
@@ -379,6 +395,9 @@ fn paired_remote_client_can_invite_and_approve_a_new_device(cx: &mut TestAppCont
     });
     wait_until(&mut app, |cx| cx.find("remote.invite.code").is_some());
     let decoded = Invitation::decode(&label(&mut app, "remote.invite.code").unwrap()).unwrap();
+    assert_eq!(decoded.relays, ["https://relay.example.dev/"]);
+    assert_eq!(decoded.addrs, ["127.0.0.1:443"]);
+    assert_eq!(decoded.grants[0].id, "relay-key");
 
     let joiner_pipe = host_device_pipe(&host, &joiner_key)();
     let pipe = joiner_pipe.unwrap();

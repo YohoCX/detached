@@ -264,6 +264,49 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
             sessions::select(&sid, window, cx);
             dock::open_doc(kernel::doc::Doc::SessionOverview, true, window, cx);
         }
+        ToastAction::RevokeDevice {
+            host,
+            endpoint,
+            name,
+        } => {
+            use kernel::calls::WriteOutcome;
+            use kernel::remote::devices::{self, Command};
+
+            if host.is_some() && crate::remote::client_id(cx).as_ref() == Some(&endpoint) {
+                Activity::global(cx).update(cx, |a, cx| {
+                    a.say("Confirm revoking this device in Settings › Remote", true, cx);
+                });
+                return;
+            }
+            let cmd = Command::Revoke { endpoint };
+            let task = match host {
+                Some(id) => {
+                    let Some(host) = crate::remote::hosts(cx).into_iter().find(|h| h.id == id) else {
+                        Activity::global(cx).update(cx, |a, cx| a.say("Host is unavailable", true, cx));
+                        return;
+                    };
+                    let task = host.remote.read(cx).manage(cmd, cx);
+                    cx.spawn(async move |_| match task.await {
+                        WriteOutcome::Confirmed(reply) => Ok(reply),
+                        WriteOutcome::Refused(err) => Err(err),
+                        WriteOutcome::Unknown => Err(detached_core::error::Error::Other(
+                            "The host did not confirm the revocation".into(),
+                        )),
+                    })
+                }
+                None => devices::local(cx, cmd),
+            };
+            cx.spawn(async move |cx| {
+                let result = task.await;
+                cx.update(|cx| {
+                    Activity::global(cx).update(cx, |a, cx| match result {
+                        Ok(_) => a.say(format!("Revoked {name}"), false, cx),
+                        Err(err) => a.say(err.to_string(), true, cx),
+                    });
+                });
+            })
+            .detach();
+        }
     }
 }
 

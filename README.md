@@ -139,6 +139,76 @@ the Updates page of Settings: there it downloads with its progress, its signatur
 it installs when you click Restart now, which first names the chats and shells a restart ends. A
 deb is updated by installing the new `.deb`.
 
+## Remote development
+
+Install Detached on a Linux host and on your Mac or Linux desktop, using matching releases.
+Use the desktop `.deb` on a systemd host to keep Detached running with its window closed.
+
+1. **Turn remote on.** On the Linux host, open **Settings › Remote › Set up remote…** and
+   enable remote access. Public relays are ready by default. Enable **Start at login** to
+   enable the user service and linger, which lets it start at boot and run after logout.
+   If you set this up in a standalone window, quit Detached once, run
+   `systemctl --user start detached.service` as that user, then launch Detached again.
+   The service opens the home window on request and keeps running when it closes.
+2. **Invite your desktop.** On the host, choose **Invite device** and copy the one-time
+   invitation. It expires in five minutes.
+3. **Connect.** On your desktop, choose **Connect to a host…** and paste the invitation.
+   Compare the host fingerprint, name the device, then compare the new device's fingerprint
+   on the host and approve it. Open the host from the workspace switcher
+   (Cmd+Shift+H on macOS, Ctrl+Shift+H on Linux).
+
+**Pairing grants full owner access.** A paired desktop can read and edit host files, use Git,
+review merge requests and pipelines, run chats, Council, the plan loop, processes and plugins,
+open host plugin and agent terminals, and change host Settings. That access includes credentials
+and environment values, and lets a paired device invite or revoke others. Approve only devices
+you control.
+The host runs the work and resolves its filesystem paths. Browser links open on the desktop
+you are using, and appearance and keybindings belong to that desktop. A connection drop leaves
+accepted work running. The client keeps drafts and cached reads and pauses new writes until
+it reconnects.
+
+### Bring your own relay
+
+Detached has no central account service. iroh can connect directly over UDP and fall back to
+encrypted relay traffic on TCP 443. Relays see encrypted traffic and routing metadata.
+Public relays are provided by n0. In **Settings › Remote**, you can add your own
+`detached-server` relays and switch public relays off. With no relays enabled, the devices need
+a direct route.
+
+Install the relay `.deb` or load the Docker image from the release on a server with a publicly
+reachable DNS name and TCP 443 open for HTTPS and Let's Encrypt. Get the one-time enrollment
+code and fingerprint from the service journal or container logs. In **Settings › Remote ›
+Add server…**, paste the code, check the fingerprint and pair the server. The host syncs the
+relay's allowlist as devices join or are revoked. Keep the old relay reachable during a
+migration so offline devices can reconnect and learn the new route. A device that loses its
+route can use a fresh invitation. [Relay installation commands](docs/crates/server/src.md#flow)
+
+### Host updates and TTY recovery
+
+In a host workspace, **Settings › Remote › Update host…** checks for a signed Debian update.
+An administrator must first enable the installed update rule with
+`sudo visudo -f /etc/sudoers.d/detached-update`, using the template at
+`/usr/share/doc/detached/detached-update.sudoers.example` and replacing `HOST_USER` with the
+Linux user running the service. You can also install a new desktop `.deb` on the host.
+An update or **Restart host…** asks before dropping the connection and ending active turns
+and shells. If the host is unavailable, check `systemctl --user status detached.service` on
+Linux. A locked Secret Service can leave forge credentials unavailable until unlocked there.
+
+If you lose access from every paired device, use an interactive terminal on the host as the
+same Linux user, while the service is running.
+
+```sh
+detached-cli devices
+detached-cli revoke '<device name or endpoint>'
+detached-cli remote on
+detached-cli pair
+```
+
+Revoke missing devices, then use the invitation printed by `pair` in **Connect to a host…**
+and compare the host fingerprint. Compare the joining device's fingerprint on both screens
+before approving it at the TTY. For custom data directories, give `detached-cli` the same
+`DETACHED_CONFIG_DIR` and `DETACHED_DATA_DIR` as the service.
+
 ## License
 
 [GPL-3.0-or-later](LICENSE). The license does not cover the Detached name and icon; forks should use their own.

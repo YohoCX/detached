@@ -43,8 +43,8 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 - `Scope::quick_open(cx, repos, rev, query, limit)` — ranks matching paths on the selected kernel.
 - `Scope::available_files(cx, files)` — checks recent file locations against checkout boundaries.
 - `Scope::file_tree`, `read_file`, `inline_image`, `file_patch` and `compare_files` read and
-  compare files on the named kernel. `Scope::resolve_files` matches absolute paths to session
-  checkouts or loose files on that machine.
+  compare files. `Scope::preview_docs` lists indexed docs and README availability.
+  `Scope::resolve_files` matches absolute paths to checkouts or loose files on that machine.
 - `Scope::save_file` and `Scope::edit_file_settings` write through the same scope and return a
   `WriteOutcome`. Remote saves check the editor's base digest against the file on the host.
 - `Scope::sessions_for_mr(cx, number)` — matches the serving workspace's sessions by MR number.

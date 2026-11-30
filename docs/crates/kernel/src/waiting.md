@@ -44,7 +44,8 @@ The Needs you sheet and HUD, Overview, the session switcher, and the macOS Dock 
 5. The sheet keeps its selected entry by key when the queue changes. It reads the whole input and
    Always scope from that ask's feed item. A Fix row carries the branch and reviewed commit.
    Its actions go to the serving workspace, which rechecks the record before merging or discarding.
-   Stale-doc actions read the current checkout details.
+   A stale-doc row carries its covered paths, newer commit count and latest subject for Needs you
+   and the event popover. Update doc resolves the current details on the owning machine.
 6. A new waiting item while Detached is in the background opens a non-activating
    `WindowKind::PopUp`. The HUD uses the same card and actions, with arrows to move through the
    queue. Open Detached hands the selected item to the sheet for tasks such as typing a custom
@@ -80,4 +81,5 @@ The Needs you sheet and HUD, Overview, the session switcher, and the macOS Dock 
   multi-choice and custom answers, and HUD dismissal after the queue clears.
   `crates/app/tests/council.rs` covers removal on merge. `crates/app/tests/shell_overview.rs`
   covers working and done chats from another workspace. `crates/app/tests/settings.rs` covers
-  saving the background-alert preference.
+  saving the background-alert preference. `crates/app/tests/remote.rs` checks the same stale-doc
+  details in the home and remote event popovers.

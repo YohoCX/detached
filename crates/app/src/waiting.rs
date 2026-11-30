@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, ElementId, Entity, EntityId, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Styled, div, prelude::FluentBuilder, px,
+    ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
 use kernel::calls::{Machine, ScopeId};
 use kernel::council::{fixes, live};
@@ -119,6 +119,7 @@ pub(crate) fn machine_filters(entries: &[Entry], cx: &App) -> Vec<MachineFilter>
         if !seen.insert(host.id.clone()) {
             continue;
         }
+        let signal = host.signal();
         let machine = Machine::Host(host.id);
         let count = entries
             .iter()
@@ -127,7 +128,7 @@ pub(crate) fn machine_filters(entries: &[Entry], cx: &App) -> Vec<MachineFilter>
         rows.push(MachineFilter {
             machine: Some(machine),
             label: host.name,
-            signal: Some(host.signal()),
+            signal: Some(signal),
             count,
         });
     }
@@ -372,7 +373,7 @@ pub(crate) fn open(entry: &Entry, cx: &mut App) {
     let doc = match &entry.kind {
         Kind::Ask { session, .. } => {
             let id = session.entity_id();
-            if let Some(chat) = owning_chat(entry, id, cx) {
+            if let Some(chat) = entry_chat(entry, cx) {
                 chat::show_chat(&chat, cx);
                 return;
             }

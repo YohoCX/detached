@@ -61,6 +61,32 @@ pub struct Devices {
 pub struct Invite {
     pub code: String,
     pub expires_at: SystemTime,
+    pub routes: Option<InviteRoutes>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct InviteRoutes {
+    pub relays: Vec<String>,
+    pub addrs: Vec<String>,
+    pub grants: Vec<AdmissionGrant>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdmissionGrant {
+    pub url: String,
+    pub id: String,
+    pub grant: serde_json::Value,
+}
+
+struct InviteRouting(fn(u64, SystemTime, &App) -> Option<InviteRoutes>);
+
+impl Global for InviteRouting {}
+
+pub fn serve_invite_routes(
+    routes: fn(u64, SystemTime, &App) -> Option<InviteRoutes>,
+    cx: &mut App,
+) {
+    cx.set_global(InviteRouting(routes));
 }
 
 #[derive(Serialize, Deserialize)]
@@ -289,6 +315,9 @@ async fn command_on_host(cx: &AsyncApp, peer: Option<String>, command: Command) 
             let code = random_code()?;
             let deadline = cx.background_executor().now() + LIFETIME;
             let expires_at = SystemTime::now() + LIFETIME;
+            let routes = peer.as_ref().and_then(|_| {
+                cx.update(|cx| (cx.try_global::<InviteRouting>()?.0)(next.revision, expires_at, cx))
+            });
             cx.update(|cx| {
                 cx.global_mut::<Authority>().invites.insert(
                     code.clone(),
@@ -301,7 +330,7 @@ async fn command_on_host(cx: &AsyncApp, peer: Option<String>, command: Command) 
                 );
                 expire(cx, code.clone(), deadline);
             });
-            return Ok(Reply::Invite(Invite { code, expires_at }));
+            return Ok(Reply::Invite(Invite { code, expires_at, routes }));
         }
         Command::Approve { ref knock } | Command::Deny { ref knock } => {
             let now = cx.background_executor().now();

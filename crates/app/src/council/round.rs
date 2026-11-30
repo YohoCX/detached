@@ -371,7 +371,8 @@ impl RunView {
                 format!("### Suggested fix\n\n{}", f.fix)
             }
         );
-        self.markdown = Some(cx.new(|cx| Markdown::new(body, links, true, cx)));
+        let scope = self.scope.clone();
+        self.markdown = Some(cx.new(|cx| Markdown::new_in(scope, body, links, true, cx)));
         self.range = range.clone();
         let (left, right) = range.map_or((Side::Head, Side::Worktree), |(a, b)| {
             (Side::Rev { rev: a }, Side::Rev { rev: b })

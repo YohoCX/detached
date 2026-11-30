@@ -21,7 +21,8 @@ use gpui_kit::{
     relative, size,
 };
 use kernel::activity::Activity;
-use kernel::council::{fixes, live};
+use kernel::calls::ScopeId;
+use kernel::council::{self as kernel_council, Rounds, fixes, live};
 use kernel::doc::Doc;
 use kernel::resource::Interest;
 use kernel::waiting::{Entry, Kind, Waiting};
@@ -537,6 +538,7 @@ pub struct Shell {
     plugin_tabs: Vec<Registration>,
     plugin_keys: Vec<(String, String)>,
     observed: HashMap<EntityId, Subscription>,
+    remote_rounds: HashMap<(ScopeId, String), Interest<Rounds>>,
     status: Entity<StatusBar>,
     notices: Entity<Notices>,
     focus: FocusHandle,
@@ -558,6 +560,7 @@ impl Shell {
         let scope = Workspace::get(cx).scope().clone();
         let plugin_scope = scope.id().clone();
         let plugins_interest = Interest::view(kernel::plugins::list(cx, scope), cx);
+        let hosts = crate::remote::Hosts::global(cx);
         window.on_window_should_close(cx, dock::confirm_window_close);
         let mut subscriptions = vec![
             // The app's chords need focus inside the shell's key context.
@@ -582,7 +585,7 @@ impl Shell {
             }),
             cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
             cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
-            cx.observe(&crate::remote::Hosts::global(cx), |_, _, cx| cx.notify()),
+            cx.observe(&hosts, |_, _, cx| cx.notify()),
             cx.observe(&overview_state, |_, _, cx| cx.notify()),
             chat::observe_open(cx),
             proc::observe_runs(cx),
@@ -676,6 +679,7 @@ impl Shell {
             plugin_tabs: vec![],
             plugin_keys: vec![],
             observed: HashMap::new(),
+            remote_rounds: HashMap::new(),
             status: cx.new(StatusBar::new),
             notices: cx.new(Notices::new),
             focus,
@@ -688,7 +692,7 @@ impl Shell {
         if &self.plugins.0 != scope.id() {
             self.plugins = (
                 scope.id().clone(),
-                Interest::view(kernel::plugins::list(cx, scope), cx),
+                Interest::view(kernel::plugins::list(cx, scope.clone()), cx),
             );
         }
         let plugins = self.plugins.1.read(cx).value.as_deref().unwrap_or_default();
@@ -703,9 +707,18 @@ impl Shell {
             self.plugin_tabs = crate::plugins::register_tabs(&plugins, cx);
         }
         let mut seen = HashSet::new();
-        for (path, ..) in data::workspace_repos(cx) {
+        let repos = data::workspace_repos(cx);
+        self.remote_rounds.retain(|(id, path), _| {
+            id == scope.id() && repos.iter().any(|(repo, ..)| repo == path)
+        });
+        for (path, ..) in repos {
             if let Some(res) = kernel_forge::loaded_pipelines(cx, &path) {
                 self.watch(&res, &mut seen, cx);
+            }
+            if !scope.id().is_local() {
+                self.remote_rounds
+                    .entry((scope.id().clone(), path.clone()))
+                    .or_insert_with(|| Interest::view(kernel_council::rounds(cx, &path), cx));
             }
         }
 

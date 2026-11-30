@@ -66,15 +66,16 @@ and operations, including agent adapter progress. The host authorizes connection
    revision refreshes its held log resource through a separate call.
 9. The host issues a five-minute, single-use invitation. The first valid knock binds the invitation
    to the authenticated endpoint. A paired client or the local host approves or denies that exact
-   knock. An expired, denied or used invitation cannot admit a device.
+   knock. The host supplies dial addresses and its own relay admission grants for invitations
+   issued from either desktop. An expired, denied or used invitation cannot admit a device.
 10. The host commits device changes by atomic replacement of `remote-devices.json` in its data directory,
    then publishes the roster to the subscribed clients. Revocation and remote off invalidate the
    affected subscriptions, queries and PTY attachments immediately. On revocation the client drops
    its workspace and live mirrors, including chats and waiting entries.
 11. On a Unix host, `detached-cli devices`, `revoke <name or endpoint>`, `remote on`, and `pair`
     use the running host's owner socket in the data directory. The socket checks the peer's UID
-    against the host process's effective UID. `pair` prints the authority's invitation code,
-    waits for its knock, and asks the owner to compare the endpoint and approve it in the terminal.
+    against the host process's effective UID. `pair` prints a desktop Connect invitation with the
+    host fingerprint, waits for its knock, and asks the owner to compare the endpoint and approve it.
     Approval and denial use the exact knock ID.
 12. The Linux desktop .deb installs `packaging/detached.service` under `/usr/lib/systemd/user`.
     The unit runs `detached --host-service`, which claims the data directory before boot and
@@ -109,8 +110,8 @@ and operations, including agent adapter progress. The host authorizes connection
 - Host op IDs belong to a workspace and a boot. Cancellation checks the ticket and the host's
   current operation list. The status bar displays the selected host workspace's progress and sends
   cancellation with the scope and boot ID captured from the row.
-- Captured scopes keep their cache when the caller releases `Remote`. Protocol 11 combines the
-  authenticated link with the chat, Council, workset and process feeds. A mismatch shows both versions.
+- Captured scopes keep their cache when the caller releases `Remote`. Protocol 13 carries
+  session preview queries and stale-doc details. A mismatch shows both versions.
 - Remote access defaults to off. The enabled flag, roster, revoked keys and revision survive a
   restart. Invitations and pending knocks expire on the host clock and are cleared on restart.
   Turning remote off cancels invitations. Revocation cancels invitations issued by that device.
@@ -161,3 +162,6 @@ enrollment, path/NAT network checks, device markers and fingerprints, guarded co
 feeds, full permission payloads, competing commands and prompt receipts after reconnect.
 `crates/kernel/src/session/plan_loop.rs` releases a fake worker with the client disconnected,
 then checks step progress, group membership and the report after reconnect and host restart.
+`crates/app/tests/remote.rs` pairs two headless desktops, compares home and client popup reads,
+checks a host settings save from both windows and reconnects before reading a host file.
+`crates/app/tests/plugins.rs` checks host plugin installation, table actions and TUI input.

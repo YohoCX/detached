@@ -112,7 +112,16 @@ fn recover(request: Recovery, cx: &mut App) -> Task<Result<Value>> {
 
     let command = match request {
         Recovery::Devices => Command::List,
-        Recovery::Invite => Command::Invite,
+        Recovery::Invite => {
+            use crate::remote::pair::{default_host_name, local_invitation};
+
+            let workspace = kernel::workspace::Workspace::get(cx).local_id().workspace.clone();
+            return cx.spawn(async move |cx| {
+                let (_, invitation) =
+                    local_invitation(default_host_name(), None, workspace, &cx).await?;
+                Ok(Value::String(invitation.encode()?))
+            });
+        }
         Recovery::Pending { code } => {
             return Task::ready(
                 devices::pending_invite(cx, &code)

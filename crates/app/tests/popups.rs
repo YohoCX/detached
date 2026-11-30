@@ -443,7 +443,10 @@ fn event_popover_anchors_to_ci_failure_council_finding_and_stale_doc(cx: &mut Te
     write(
         &gl_repo,
         [
-            ("docs/INDEX.md", "- docs/src.md — src — core docs.\n"),
+            (
+                "docs/INDEX.md",
+                "- docs/src.md — src — read when changing the source.\n",
+            ),
             (
                 "docs/src.md",
                 "---\ncovers:\n  - src\n---\n# src\n\n## Purpose\nCore.\n",

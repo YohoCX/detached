@@ -19,7 +19,7 @@ use kernel::doc::Doc;
 use kernel::repo::Repo;
 use kernel::session::{self, Answer, Item, Session, State as RunState};
 use kernel::settings::Settings;
-use kernel::waiting::{Entry, Kind, Waiting};
+use kernel::waiting::{DocDetails, Entry, Kind, Waiting};
 use kernel::workspace::Workspace;
 
 use crate::ui::Signal;
@@ -234,29 +234,10 @@ pub(crate) fn act_on_fix(entry: &Entry, merge: bool, cx: &mut App) {
     .detach();
 }
 
-pub(crate) fn stale_doc<'a>(entry: &Entry, cx: &'a App) -> Option<&'a detached_core::docs::Doc> {
-    let Kind::Doc { path, .. } = &entry.kind else {
-        return None;
-    };
-    if entry.scope.is_some() {
-        return None;
-    }
-    Waiting::get(cx)
-        .docs(&entry.repo, cx)?
-        .all
-        .iter()
-        .find(|d| d.path == *path && !d.newer.is_empty())
-}
-
-pub(crate) fn stale_detail(doc: &detached_core::docs::Doc) -> String {
-    let n = doc.newer.len();
+pub(crate) fn stale_detail(doc: &DocDetails) -> String {
+    let n = doc.newer;
     let plural = if n == 1 { "" } else { "s" };
-    let latest = doc
-        .newer
-        .first()
-        .map(|c| format!(" (latest: {})", c.subject))
-        .unwrap_or_default();
-    format!("{n} newer commit{plural} in covered files{latest}.")
+    format!("{n} newer commit{plural} in covered files (latest: {}).", doc.latest)
 }
 
 pub(crate) fn update_stale_doc(entry: &Entry, cx: &mut App) {
@@ -268,7 +249,12 @@ pub(crate) fn update_stale_doc(entry: &Entry, cx: &mut App) {
         }, cx);
         return;
     }
-    let Some(doc) = stale_doc(entry, cx) else {
+    let Kind::Doc { path, .. } = &entry.kind else {
+        return;
+    };
+    let Some(doc) = Waiting::get(cx).docs(&entry.repo, cx)
+        .and_then(|docs| docs.all.iter().find(|d| d.path == *path && !d.newer.is_empty()))
+    else {
         return;
     };
     let need = Need {
@@ -915,7 +901,7 @@ pub(crate) fn mission_peek_data(cx: &App, card: &MissionCard) -> MissionPeekData
             } else {
                 "Clean".into()
             };
-            if let Some(rd) = Waiting::get(cx).rounds(&m.path, cx) {
+            if let Some(rd) = rounds(cx, &m.path) {
                 council_runs += rd.runs.len();
                 let gates = rd.records.values().filter_map(|round| {
                     let subject = &round.started.as_ref()?.subject;
@@ -1061,6 +1047,7 @@ pub struct CiFailureEvent {
 
 #[derive(Clone)]
 pub struct CouncilFindingEvent {
+    pub scope: kernel::calls::Scope,
     pub repo: String,
     pub repo_name: String,
     pub session_label: String,
@@ -1086,6 +1073,14 @@ pub struct RailEvent {
     pub label: String,
     pub detail: String,
     pub kind: RailEventKind,
+}
+
+fn rounds<'a>(cx: &'a App, repo: &str) -> Option<&'a kernel::council::Rounds> {
+    if Workspace::get(cx).scope().id().is_local() {
+        Waiting::get(cx).rounds(repo, cx)
+    } else {
+        kernel::council::loaded_rounds(cx, repo)
+    }
 }
 
 pub(crate) fn right_rail_events(cx: &App, waiting_entries: &[Entry]) -> Vec<RailEvent> {
@@ -1119,7 +1114,7 @@ pub(crate) fn right_rail_events(cx: &App, waiting_entries: &[Entry]) -> Vec<Rail
             }
         }
 
-        if let Some(rd) = Waiting::get(cx).rounds(repo, cx) {
+        if let Some(rd) = rounds(cx, repo) {
             for (task, entry) in &rd.tasks {
                 let Some(track) = entry.track.as_ref() else {
                     continue;
@@ -1168,6 +1163,7 @@ pub(crate) fn right_rail_events(cx: &App, waiting_entries: &[Entry]) -> Vec<Rail
                         label,
                         detail: util::clip(&finding.title, 72),
                         kind: RailEventKind::CouncilFinding(CouncilFindingEvent {
+                            scope: Workspace::get(cx).scope().clone(),
                             repo: repo.clone(),
                             repo_name: repo_name.clone(),
                             session_label: session_label.clone(),
@@ -1182,11 +1178,14 @@ pub(crate) fn right_rail_events(cx: &App, waiting_entries: &[Entry]) -> Vec<Rail
         }
     }
 
+    let scope = Workspace::get(cx).scope().id();
     for entry in waiting_entries {
-        let Some(doc) = stale_doc(entry, cx) else {
+        let Kind::Doc { path, details, .. } = &entry.kind else {
             continue;
         };
-        if !repos.iter().any(|(repo, ..)| repo == &entry.repo) {
+        if !entry.scope.as_ref().map_or_else(|| scope.is_local(), |id| id == scope)
+            || !repos.iter().any(|(repo, ..)| repo == &entry.repo)
+        {
             continue;
         }
         let (_, detail, signal) = waiting::label(entry, cx);
@@ -1194,8 +1193,8 @@ pub(crate) fn right_rail_events(cx: &App, waiting_entries: &[Entry]) -> Vec<Rail
             id: waiting::key(entry),
             at: now,
             signal,
-            label: format!("Stale doc — {}", doc.path),
-            detail: format!("{detail} · {} newer", doc.newer.len()),
+            label: format!("Stale doc — {path}"),
+            detail: format!("{detail} · {} newer", details.newer),
             kind: RailEventKind::StaleDoc(entry.clone()),
         });
     }

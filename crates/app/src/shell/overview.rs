@@ -112,6 +112,7 @@ pub(super) fn render(
         let list = if filtered.is_empty()
             && let Some(machine) = &filter
         {
+            let state = state.clone();
             ui::card(div(), cx)
                 .id("overview.needs.emptyFilter")
                 .test_support()
@@ -134,7 +135,12 @@ pub(super) fn render(
                     ui::quiet_button("overview.needs.showAll", "Show all machines", cx)
                         .test_support()
                         .h(segment::HEIGHT)
-                        .on_click(|_, w, cx| super::set_machine_filter(None, w, cx)),
+                        .on_click(move |_, _, cx| {
+                            state.update(cx, |s, cx| {
+                                s.machine_filter = None;
+                                cx.notify();
+                            });
+                        }),
                 )
                 .into_any_element()
         } else {
@@ -497,7 +503,7 @@ fn waiting_card(
             .filter(|_| choice.is_none())
             .map(|q| q.question.clone()),
         Kind::Fix { review, .. } => Some(review.branch.clone()),
-        Kind::Doc { .. } => data::stale_doc(entry, cx).map(data::stale_detail),
+        Kind::Doc { details, .. } => Some(data::stale_detail(details)),
     };
     let open = entry.clone();
     ui::card_button(SharedString::from(key.clone()), cx)

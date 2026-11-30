@@ -161,6 +161,15 @@ pub fn rounds_view(cx: &mut App, repo: &str, read_only: bool) -> Entity<Resource
     rounds_in(cx, Workspace::get(cx).scope().clone(), repo, read_only)
 }
 
+pub fn loaded_rounds<'a>(cx: &'a App, repo: &str) -> Option<&'a Rounds> {
+    let workspace = Workspace::get(cx);
+    let scope = workspace.scope().id();
+    let repo = workspace.path_key_in(scope, repo);
+    let rounds = resource::find_named::<Rounds>(cx, scope, &format!("council.false\0{repo}"))?;
+    let value = rounds.read(cx);
+    value.value.as_ref().filter(|_| value.error.is_none())
+}
+
 pub(crate) fn rounds_in(
     cx: &mut App,
     scope: Scope,

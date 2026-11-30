@@ -42,7 +42,7 @@ pub use chat::{AskAnswer, Attachment, ChatAction, ChatQuery, ChatRef, HistoryEdi
 pub use council::{CouncilAction, CouncilRef};
 pub use detached_core::git::diff::TextWrite;
 pub use detached_core::types::Folders;
-pub use files::{FileData, FileRead, FileSettingsEdit, FileSource, OpenedFile};
+pub use files::{FileData, FileRead, FileSettingsEdit, FileSource, OpenedFile, PreviewDocs};
 pub use forge::{
     ForgeEdit, ForgeRead, ForgeView, MrComparison, MrDetail, PipelineHosts, PipelineRunOptions,
 };
@@ -96,6 +96,7 @@ pub enum Call {
         source: FileSource,
         image: bool,
     },
+    PreviewDocs(String),
     InlineImage {
         root: String,
         rev: Option<String>,
@@ -229,6 +230,7 @@ impl Call {
             | Self::AvailableFiles(_)
             | Self::FileTree { .. }
             | Self::ReadFile { .. }
+            | Self::PreviewDocs(_)
             | Self::InlineImage { .. }
             | Self::FilePatch(_)
             | Self::CompareFiles { .. }
@@ -1005,6 +1007,7 @@ pub(crate) enum Reply {
     CommitUrl(Option<String>),
     QuickOpen(Vec<FileMatch>),
     FileTree(Vec<detached_core::types::FileEntry>),
+    PreviewDocs(files::PreviewDocs),
     FileRead(FileRead),
     InlineImage(Option<String>),
     FilePatch(detached_core::git::patch::FilePatch),
@@ -1460,6 +1463,7 @@ fn dispatch(
                     files::tree(&core, &repo, rev.as_deref(), dir.as_deref())
                 }
                 Call::ReadFile { source, image } => files::read(&core, source, image),
+                Call::PreviewDocs(repo) => files::preview_docs(&repo),
                 Call::InlineImage { root, rev, path } => {
                     files::inline_image(&core, &root, rev.as_deref(), &path)
                 }

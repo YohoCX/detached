@@ -839,6 +839,19 @@ pub fn install(cx: &mut App) {
         },
         cx,
     );
+    devices::serve_invite_routes(
+        |revision, expires_at, cx| {
+            let transport = cx.global::<Transport>();
+            let guard = transport.host.try_lock()?;
+            let link = guard.as_ref()?;
+            let relays = Settings::global(cx)
+                .read(cx)
+                .block::<Relays>(RELAY_BLOCK)
+                .unwrap_or_default();
+            Some(pair::invite_routes(link, &relays, revision, expires_at))
+        },
+        cx,
+    );
     kernel::remote::serve_relay_enroll(
         |url, id, code, cx| {
             let link = host(cx);
