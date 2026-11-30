@@ -133,6 +133,22 @@ setup, RM34 notifications, RM35 terminal tabs, RM36 docs and parity.
 6. **Gate:** `make check`, `make smoke`, `make agent-test`, the owner on macOS and on the home Linux, the office Mac
    driving home over the relay. Then the debugging.
 
+## Phase 7: from shellio (`080/extras`)
+
+[Decision](docs/decisions/2026-12-01-from-shellio.md).
+
+1. **X1 Agent limits:** the limits core already reads (`claude.rs` `Update::Limits`, `shell/data.rs`) as chips in
+   the status line with the 5-hour and weekly windows, 80 % warn, 90 % alarm, dimmed after 30 minutes; Codex's from
+   its `token_count` events where `core::codex` gets them.
+2. **X2 Keep awake:** `core::os` holds an idle-sleep inhibitor while any session's turn runs or waits, window or
+   not; Auto, On, Off in Settings; released on quit and on crash.
+3. **X3 AI commit message:** in acceptance (M8), a one-shot agent call drafts the message from the staged diff; tied
+   to HEAD and the tree OID, marked stale when either moves, never replaces typed text, cancellable.
+4. **X4 Which-key and labels:** after a leader chord a quiet hint of the next keys; `f` (from navigation, not text
+   fields) puts two-letter labels on every visible target; both from `keymap.rs`, docs/KEYMAP.md updated.
+5. **X5 Agent resources:** CPU and memory per agent process tree (procfs on Linux, `proc_pid_rusage` on macOS),
+   sampled cheaply, shown in the room and Working now.
+
 ## Triage: docs/TECHDEBT.md
 
 | Row | Verdict |
