@@ -1,0 +1,11 @@
+[package]
+name = "detached-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+iroh-relay = { version = "=1.5.0", features = ["server"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
