@@ -442,6 +442,24 @@ impl Chat {
         self.current().is_some_and(|s| s.read(cx).busy())
     }
 
+    pub fn can_stop(&self, cx: &App) -> bool {
+        if self.busy(cx) {
+            return true;
+        }
+        let Some(id) = self.current().and_then(|s| s.read(cx).id.as_deref()) else {
+            return false;
+        };
+        let messages = crate::inbox::Messages::in_scope(&self.scope, cx);
+        let group = messages.and_then(|m| m.group(id));
+        let includes = |member: &str| {
+            member == id || group.is_some_and(|g| g.members.iter().any(|m| m == member))
+        };
+        session::plan_loop::plans(&self.scope, cx).any(|p| {
+            p.state != session::plan_loop::StepState::Stopping
+                && (includes(&p.conductor) || p.step.worker.as_deref().is_some_and(includes))
+        }) || messages.is_some_and(|m| m.has_worker(id, &self.scope, cx))
+    }
+
     /// Stops the group's turns, returns queued prompts, and closes sessions without per-task stop.
     pub fn stop(&self, cx: &mut Context<Self>) {
         if self.is_mirror() {

@@ -18,6 +18,8 @@ defined check and the run-record store.
 - `report_step` takes the full commit `sha` and a `summary`. Each worker attempt can submit one.
 - `resume_loop` takes the returned `plan` id and an optional retry `hint`. Patience and budget
   pauses and trust checkpoints require approval in the conductor chat. Reports go to its inbox.
+- `plans(scope, cx)` reads active steps on the local kernel or the subscribed host. Each
+  `StepView` carries the workset, conductor, step, total and current state.
 
 ## Flow
 
@@ -47,6 +49,9 @@ defined check and the run-record store.
    that dispatch is reused. If the worktree is dirty, save the index and working tree to backup
    refs, restore the worktree to its current HEAD and rerun the step in a fresh conversation.
    A clean checkout at the dispatched HEAD with no report also reruns the step.
+8. Remote clients send prompts and approvals through the host chat and use its Stop action.
+   The host publishes active step state to the room. On reconnect the client takes a fresh
+   snapshot, including reports saved while its link was down.
 
 ## Gotchas
 
@@ -70,6 +75,8 @@ defined check and the run-record store.
 - `active.json` beside STATE holds the approved plan, current dispatch or result, and retry
   state. Stop and completion remove it. A checkout or trust refusal pauses recovery until
   `resume_loop` can recheck it.
+- Recovery reuses the saved step record ID and the attempt's inbox report ID. If the inbox
+  save fails, the settled checkpoint remains available for recovery.
 - Backup refs end in `/tree` and `/index` under `refs/detached/loop/`. Ignored files stay
   in place unless already tracked or staged. Backup and cleanup leave the stage branch at its
   current commit. A check interrupted before it records a result can run again.
@@ -89,5 +96,7 @@ defined check and the run-record store.
   priority before retry, and checkpointing a running step on trust revocation.
 - `crates/kernel/src/session/plan_loop.rs` replays saved dispatches and checks that a landed
   commit reuses its gate result and a dirty checkout starts the step again with a backup.
+  Its loopback test finishes a worker during a drop, restarts from a saved pause and checks
+  that the gate ran once and the record and inbox each contain one result.
 - `crates/app/tests/chat.rs` covers the budget on the launch and continuation cards, the reason
   for a trust checkpoint and declining either action.

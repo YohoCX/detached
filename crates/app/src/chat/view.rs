@@ -42,7 +42,7 @@ use kernel::blocking;
 use kernel::calls::{AskAnswer, Attachment, ChatAction, ChatQuery, IMAGE_MAX, ScopeId, WriteOutcome};
 use kernel::council::launch;
 use kernel::doc::{DiffDoc, Doc, Location};
-use kernel::inbox::{self, Messages};
+use kernel::inbox::{MessageAction, Messages};
 use kernel::repo::Repo;
 use kernel::resource::Interest;
 use kernel::session::{Answer, Back, Item, PromptState, RestoreAction, State};
@@ -1111,7 +1111,7 @@ impl ChatView {
             .children(usage)
             .children(limits)
             .children(unknown);
-        let more = if chat.is_mirror() { more } else { self.messages(more, cx) };
+        let more = self.messages(more, cx);
         let session = self.session.clone();
         let me = self.me.clone();
         let mut more = more.child(meters).separator().item("Save as default", move |window, cx| {
@@ -1124,13 +1124,12 @@ impl ChatView {
                 super::session::continue_in_terminal(&chat, window, cx);
             });
         }
-        let busy = chat.busy(cx);
         let empty = self.input.read(cx).value().trim().is_empty()
             && self.pasted.is_empty()
             && self.attached.is_empty();
         // A pill puts its label first.
         let online = super::connected(chat, cx);
-        let stop = (busy && online).then(|| {
+        let stop = (chat.can_stop(cx) && online).then(|| {
             ui::button("chat.stop", "Stop", cx)
                 .role(Role::Button)
                 .aria_label("Stop")
@@ -1396,48 +1395,53 @@ impl ChatView {
     /// The groups this chat's agent can message, and whether new messages wake it, in `menu`.
     fn messages(&self, menu: DrawnMenu, cx: &App) -> DrawnMenu {
         let chat = self.session.read(cx);
-        let id = chat.current().and_then(|s| s.read(cx).id.clone());
-        let m = Messages::get(cx);
-        let mine = (id.as_deref())
-            .and_then(|id| m.group(id))
-            .map(|g| g.name.clone());
-        let wake = id.as_deref().is_some_and(|id| m.saved.wake.contains(id));
-        let on = id.is_some();
-        let id = id.unwrap_or_default();
-        let join = |name: Option<String>| {
-            let (id, me) = (id.clone(), self.me.clone());
+        let menu = menu.section("Messages between agents");
+        let Some(m) = Messages::in_scope(chat.scope(), cx) else {
+            return menu;
+        };
+        let run = chat.current().map(|s| s.read(cx));
+        let id = run.and_then(|s| s.id.as_deref());
+        let mine = id.and_then(|id| m.group(id));
+        let wake = id.is_some_and(|id| m.saved.wake.contains(id));
+        let on = id.is_some() && super::connected(chat, cx);
+        let entry = run.map(|s| s.entry_id().to_owned()).unwrap_or_default();
+        let edit = |action: MessageAction| {
+            let (entry, chat, me) = (entry.clone(), self.session.clone(), self.me.clone());
             move |window: &mut Window, cx: &mut App| {
-                inbox::join(cx, &id, name.clone());
+                super::command(
+                    &chat,
+                    ChatAction::Messages {
+                        entry: entry.clone(),
+                        action: action.clone(),
+                    },
+                    cx,
+                );
                 me.update(cx, |this, cx| this.focus(window, cx)).ok();
             }
         };
-        let mut menu = menu.section("Messages between agents");
+        let mut menu = menu;
         for g in m
             .saved
             .groups
             .iter()
-            .filter(|g| Some(&g.name) != mine.as_ref())
+            .filter(|g| Some(*g) != mine)
         {
             let label = format!("Join {} ({})", g.name, g.members.len());
-            menu = menu.item_if(on, label, join(Some(g.name.clone())));
+            menu = menu.item_if(on, label, edit(MessageAction::Join(Some(g.name.clone()))));
         }
         let fresh = m.fresh_name();
-        let (member, me) = (id.clone(), self.me.clone());
-        menu = menu.item_if(on, format!("New group: {fresh}"), move |window, cx| {
-            inbox::new_group(cx, &member);
-            me.update(cx, |this, cx| this.focus(window, cx)).ok();
-        });
-        if let Some(g) = &mine {
-            menu = menu.item(format!("Leave {g}"), join(None));
+        menu = menu.item_if(
+            on,
+            format!("New group: {fresh}"),
+            edit(MessageAction::NewGroup),
+        );
+        if let Some(g) = mine {
+            menu = menu.item_if(on, format!("Leave {}", g.name), edit(MessageAction::Join(None)));
         }
-        let me = self.me.clone();
         menu.item_if(
             on && chat.live(cx).is_some(),
             "Wake on messages",
-            move |window, cx| {
-                inbox::set_wake(cx, &id, !wake);
-                me.update(cx, |this, cx| this.focus(window, cx)).ok();
-            },
+            edit(MessageAction::Wake(!wake)),
         )
         .checked(wake)
     }

@@ -18,6 +18,7 @@ use crate::calls::{Pipe, Request, Scope, ScopeId, closed};
 use crate::chat::{self, Chats};
 use crate::council::fixes;
 use crate::council::live::{self as council, Councils};
+use crate::inbox::{self, Messages};
 use crate::invalidate::{self, Interests, WatchSet};
 use crate::resource::{self, Input, On};
 use crate::session::HistoryRevision;
@@ -41,7 +42,7 @@ pub struct Version {
 impl Version {
     pub fn current() -> Self {
         Self {
-            protocol: 9,
+            protocol: 10,
             build: env!("CARGO_PKG_VERSION").into(),
         }
     }
@@ -372,6 +373,7 @@ struct Snapshot {
     waiting: waiting::Snapshot,
     acceptance: acceptance::Snapshot,
     fixes: fixes::Snapshot,
+    messages: inbox::View,
     history: u64,
 }
 
@@ -386,6 +388,7 @@ struct Patch {
     waiting: Option<waiting::Snapshot>,
     acceptance: Option<acceptance::Snapshot>,
     fixes: Option<fixes::Snapshot>,
+    messages: Option<inbox::View>,
     history_changed: bool,
 }
 
@@ -400,6 +403,7 @@ impl Patch {
             && self.waiting.is_none()
             && self.acceptance.is_none()
             && self.fixes.is_none()
+            && self.messages.is_none()
             && !self.history_changed
     }
 }
@@ -418,6 +422,7 @@ impl Snapshot {
             waiting: waiting::capture(scope, cx),
             acceptance: acceptance::capture(scope, cx),
             fixes: fixes::capture(scope, cx),
+            messages: inbox::capture(scope, cx),
             history: cx.try_global::<HistoryRevision>().map_or(0, |h| h.0),
         })
     }
@@ -454,6 +459,7 @@ impl Snapshot {
             councils: self.councils.patch(&before.councils),
             acceptance: (before.acceptance != self.acceptance).then(|| self.acceptance.clone()),
             fixes: (before.fixes != self.fixes).then(|| self.fixes.clone()),
+            messages: (before.messages != self.messages).then(|| self.messages.clone()),
             waiting: (before.waiting != self.waiting).then(|| self.waiting.clone()),
             history_changed: before.history != self.history,
             listing: (before.listing != self.listing).then(|| self.listing.clone()),
@@ -480,6 +486,7 @@ fn apply(scope: &Scope, ticket: &Ticket, body: Body, opening: bool, cx: &mut App
                 waiting: Some(snapshot.waiting),
                 acceptance: Some(snapshot.acceptance),
                 fixes: Some(snapshot.fixes),
+                messages: Some(snapshot.messages),
                 councils: snapshot.councils.full(),
                 history_changed: false,
                 chats: snapshot
@@ -529,6 +536,9 @@ fn apply(scope: &Scope, ticket: &Ticket, body: Body, opening: bool, cx: &mut App
         });
     }
     chat::project(id, patch.chats, fresh, cx);
+    if let Some(messages) = patch.messages {
+        inbox::project(id, messages, cx);
+    }
     if let Some(acceptance) = patch.acceptance {
         acceptance::project(id, acceptance, cx);
     }
@@ -707,6 +717,10 @@ pub(crate) async fn subscribe(
         let fixes = cx.observe_global::<fixes::Fixes>(move |_| {
             let _ = signal.borrow_mut().try_send(());
         });
+        let signal = tx.clone();
+        let messages = cx.observe(&Messages::global(cx), move |_, _| {
+            let _ = signal.borrow_mut().try_send(());
+        });
         let queue = pending.clone();
         let watch_client = invalidate::watch_client(
             scope.clone(),
@@ -721,7 +735,7 @@ pub(crate) async fn subscribe(
             Subscription::new(scope.clone(), cx),
             dirty,
             watch_client,
-            (changed, settings, ops, chats, councils, waiting, history, acceptance, fixes),
+            (changed, settings, ops, chats, councils, waiting, history, acceptance, fixes, messages),
         )
     });
     let capture = || cx.update(|cx| Snapshot::capture(&scope, cx)).ok_or_else(protocol);
@@ -894,6 +908,7 @@ mod tests {
             waiting: waiting::Snapshot::default(),
             acceptance: acceptance::Snapshot::default(),
             fixes: fixes::Snapshot::default(),
+            messages: inbox::View::default(),
             history: 0,
         }
     }

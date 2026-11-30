@@ -51,6 +51,8 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 - `Scope::open_chat`, `chat_action` and `answer_ask` open a host conversation and apply commands
   using chat, session-entry and ask IDs. `Scope::chat_history`, `chat_archive`,
   `chat_transcript` and `edit_chat_history` read and change its history.
+- `ChatAction::Messages` changes group membership or wake preference for the current entry.
+  The host resolves the conversation and confirms the write after saving it.
 - `Scope::chat_attachments` loads attachments selected from the host's files.
 - `Scope::start_council`, `council_action` and `council_history` start a host run, control it by
   its scoped ID and read its history.

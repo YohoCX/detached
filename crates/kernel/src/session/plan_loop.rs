@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use super::{End, Item, Session, Sessions, State, Worker, all, work};
 use crate::activity::Activity;
+use crate::calls::ScopeId;
 use crate::{blocking, inbox};
 
 pub const KIND: &str = "loop";
@@ -27,13 +28,48 @@ const STOPPED: &str = "The plan loop was stopped.";
 const MAX_ATTEMPTS: usize = 5;
 
 pub(super) struct Control {
-    repo: String,
-    conductor: String,
+    workspace: String,
+    view: StepView,
     stop: Option<oneshot::Sender<()>>,
     resume: Option<Pause>,
     worker: Option<WeakEntity<Session>>,
     gate: Option<blocking::QueryId>,
     workers: HashSet<String>,
+    _run: Task<()>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StepView {
+    pub repo: String,
+    pub workset: String,
+    pub conductor: String,
+    pub total: usize,
+    pub step: PlanStep,
+    pub state: StepState,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum StepState {
+    Ready,
+    Working,
+    Checking,
+    Paused(String),
+    Sleeping(u64),
+    Settled(Option<GateResult>),
+    Stopping,
+}
+
+pub fn plans<'a>(scope: &'a ScopeId, cx: &'a App) -> impl Iterator<Item = &'a StepView> {
+    cx.global::<Sessions>()
+        .loops
+        .values()
+        .filter(|c| scope.is_local() && c.workspace == scope.workspace)
+        .map(|c| &c.view)
+        .chain(
+            inbox::Messages::in_scope(scope, cx)
+                .into_iter()
+                .flat_map(|view| &view.plans),
+        )
 }
 
 struct Pause {
@@ -43,7 +79,7 @@ struct Pause {
 
 pub(super) fn busy(cx: &App, repo: &str) -> bool {
     let sessions = cx.global::<Sessions>();
-    sessions.recovering_plans || sessions.loops.values().any(|c| c.repo == repo)
+    sessions.recovering_plans || sessions.loops.values().any(|c| c.view.repo == repo)
 }
 
 pub(crate) fn recover(cx: &mut App) {
@@ -121,25 +157,28 @@ pub(crate) fn recover(cx: &mut App) {
 }
 
 pub(crate) fn stop(cx: &mut App, group: &[String]) -> Vec<Entity<Session>> {
-    cx.global_mut::<Sessions>()
+    let workers = cx.global_mut::<Sessions>()
         .loops
         .values_mut()
         .filter(|c| {
             group
                 .iter()
-                .any(|id| *id == c.conductor || c.workers.contains(id))
+                .any(|id| *id == c.view.conductor || c.workers.contains(id))
         })
         .filter_map(|c| {
             if let Some(stop) = c.stop.take() {
                 _ = stop.send(());
             }
+            c.view.state = StepState::Stopping;
             c.resume = None;
             if let Some(gate) = &c.gate {
                 gate.cancel();
             }
             c.worker.as_ref().and_then(WeakEntity::upgrade)
         })
-        .collect()
+        .collect();
+    inbox::changed(cx);
+    workers
 }
 
 pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Result<Value, String>> {
@@ -237,35 +276,47 @@ fn launch_run(
     spec.mode = Mode::Full.as_str().into();
     spec.local_git = true;
     let (stop, cancelled) = oneshot::channel();
-    cx.global_mut::<Sessions>().loops.insert(
-        id.clone(),
-        Control {
-            repo: launch.plan.repo.clone(),
-            conductor: launch.conductor.clone(),
-            stop: Some(stop),
-            resume: None,
-            worker: None,
-            gate: None,
-            workers: progress.step.worker.clone().into_iter().collect(),
-        },
-    );
+    let workspace = launch.owner.0.clone();
+    let view = StepView {
+        repo: launch.plan.repo.clone(),
+        workset: launch.owner.1.clone(),
+        conductor: launch.conductor.clone(),
+        total: launch.plan.steps.len(),
+        step: progress.step.clone(),
+        state: progress.state(),
+    };
+    let workers = progress.step.worker.clone().into_iter().collect();
     let run = Run {
-        id,
+        id: id.clone(),
         launch: Arc::new(launch),
         spec,
         store,
         cancelled: cancelled.shared(),
     };
-    cx.spawn(async move |cx| {
+    let task = cx.spawn(async move |cx| {
         let result = run.execute(progress, cx).await;
         cx.update(|cx| {
             cx.global_mut::<Sessions>().loops.remove(&run.id);
+            inbox::changed(cx);
             if let Err(e) = result {
                 notice(cx, format!("Plan {} could not continue. {e}", run.id));
             }
         });
-    })
-    .detach();
+    });
+    cx.global_mut::<Sessions>().loops.insert(
+        id,
+        Control {
+            workspace,
+            view,
+            stop: Some(stop),
+            resume: None,
+            worker: None,
+            gate: None,
+            workers,
+            _run: task,
+        },
+    );
+    inbox::changed(cx);
 }
 
 pub(super) fn resume(
@@ -289,7 +340,7 @@ pub(super) fn resume(
         .global::<Sessions>()
         .loops
         .get(&act.plan)
-        .filter(|c| id == Some(&c.conductor) && c.stop.is_some())
+        .filter(|c| id == Some(&c.view.conductor) && c.stop.is_some())
         .and_then(|c| c.resume.as_ref());
     let Some(pause) = pause else {
         return Task::ready(Err(
@@ -430,6 +481,33 @@ enum Next {
 }
 
 impl Progress {
+    fn state(&self) -> StepState {
+        if let Some(reason) = &self.checkpoint {
+            return StepState::Paused(reason.clone());
+        }
+        match &self.phase {
+            Phase::Ready { reset: Some(at), .. } => StepState::Sleeping(*at),
+            Phase::Ready { .. } => StepState::Ready,
+            Phase::Dispatched { .. } if self.step.report.is_some() => StepState::Checking,
+            Phase::Dispatched { .. } => StepState::Working,
+            Phase::Settled {
+                next: Next::Pause { approval, .. },
+                ..
+            } => StepState::Paused(
+                approval
+                    .as_ref()
+                    .or(self.step.failure.as_ref())
+                    .cloned()
+                    .unwrap_or_default(),
+            ),
+            Phase::Settled {
+                next: Next::Sleep(at),
+                ..
+            } => StepState::Sleeping(*at),
+            Phase::Settled { gate, .. } => StepState::Settled(*gate),
+        }
+    }
+
     fn first(id: &str, launch: &Launch) -> Self {
         Self {
             step: Self::step(id, launch, 1, launch.start.clone()),
@@ -631,10 +709,13 @@ impl Run {
                             let resume = cx.update(|cx| {
                                 self.running(cx).ok()?;
                                 let (reply, resume) = oneshot::channel();
-                                self.control(cx).resume = Some(Pause {
+                                let control = self.control(cx);
+                                control.view.state = StepState::Paused(error.to_string());
+                                control.resume = Some(Pause {
                                     reply,
                                     approval: None,
                                 });
+                                inbox::changed(cx);
                                 notice(
                                     cx,
                                     format!("Plan {} paused during recovery. {error}", self.id),
@@ -699,8 +780,9 @@ impl Run {
                     } else {
                         None
                     };
+                    cx.update(|cx| self.publish(cx, &p));
                     self.deliver(cx, &p.step, self.outcome(&p.step, &next))
-                        .await;
+                        .await?;
                     let (hint, reset) = match next {
                         Next::Stop => break,
                         Next::Pause { reset, .. } => {
@@ -948,14 +1030,28 @@ impl Run {
         }
     }
 
-    fn save(&self, cx: &mut AsyncApp, progress: &Progress) -> Task<Result<(), Error>> {
-        let (store, launch, id, progress) = (
+    async fn save(&self, cx: &mut AsyncApp, progress: &Progress) -> Result<(), Error> {
+        let (store, launch, id, saved) = (
             self.store.clone(),
             self.launch.clone(),
             self.id.clone(),
             progress.clone(),
         );
-        cx.update(|cx| blocking::run(cx, move || store.save_plan(&id, &(&*launch, progress))))
+        cx.update(|cx| blocking::run(cx, move || store.save_plan(&id, &(&*launch, saved))))
+            .await?;
+        if !matches!(progress.phase, Phase::Settled { .. }) || progress.checkpoint.is_some() {
+            cx.update(|cx| self.publish(cx, progress));
+        }
+        Ok(())
+    }
+
+    fn publish(&self, cx: &mut App, progress: &Progress) {
+        let control = self.control(cx);
+        control.view.step.clone_from(&progress.step);
+        if control.stop.is_some() {
+            control.view.state = progress.state();
+        }
+        inbox::changed(cx);
     }
 
     fn save_progress(
@@ -1158,7 +1254,11 @@ impl Run {
             self.running(cx)?;
             let op = blocking::QueryId::new(cx);
             let id = op.id;
-            self.control(cx).gate = Some(op);
+            let control = self.control(cx);
+            control.gate = Some(op);
+            control.view.step.clone_from(step);
+            control.view.state = StepState::Checking;
+            inbox::changed(cx);
             let (core, launch) = (crate::core(cx).clone(), self.launch.clone());
             let (guard, provider) = (guard.clone(), self.spec.provider);
             let base = step.base_sha.clone();
@@ -1198,15 +1298,13 @@ impl Run {
         Ok(())
     }
 
-    async fn deliver(&self, cx: &mut AsyncApp, step: &PlanStep, text: String) {
-        let saved = cx.update(|cx| {
+    async fn deliver(&self, cx: &mut AsyncApp, step: &PlanStep, text: String) -> Result<(), Error> {
+        cx.update(|cx| {
             let from = step.worker.as_deref().unwrap_or(&self.launch.conductor);
             let id = format!("report:{}-{}-{}", self.id, step.index, step.attempts);
             inbox::report_as(cx, from, &self.launch.conductor, id, text)
-        });
-        if let Err(e) = saved.await {
-            cx.update(|cx| notice(cx, format!("Could not save the plan report. {e}")));
-        }
+        })
+        .await
     }
 }
 
@@ -1236,6 +1334,188 @@ fn notice(cx: &mut App, text: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn a_dropped_loop_reports_and_recovers_once_on_a_new_host(cx: &mut gpui::TestAppContext) {
+        use std::fs;
+
+        use detached_core::sessions;
+        use detached_core::state::AppState;
+
+        use super::super::Answer as SessionAnswer;
+        use super::super::tests::{Fake, boot_fake, plan_room};
+        use crate::calls::{AskAnswer, ChatAction, OpenChat, WriteOutcome};
+        use crate::chat;
+        use crate::inbox::{MessageAction, Messages};
+        use crate::remote::{LinkState, Remote};
+        use crate::wait_until;
+        use crate::workspace::Workspace;
+        let _client = crate::boot(cx);
+        let mut host = cx.new_app();
+        let f = boot_fake(&mut host, Fake::Claude);
+        let ((workspace, workset), checkout) =
+            plan_room(&f, "echo checked >> ../gate-runs", &mut host);
+        let folder = sessions::chat_root(&f.core, &workspace, &workset)
+            .unwrap()
+            .join("conductor")
+            .display()
+            .to_string();
+        let connect = |host: &gpui::TestAppContext, cx: &mut gpui::TestAppContext| {
+            let remote = host.read(|server| {
+                cx.update(|cx| Remote::loopback("home".into(), workspace.clone(), server, cx))
+            });
+            wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+            let scope = cx.read(|cx| remote.read(cx).scope().clone());
+            (remote, scope)
+        };
+        let (remote, scope) = connect(&host, cx);
+        let executor = cx.foreground_executor().clone();
+        let launch = json!({"action": "loop", "args": {
+            "repo": checkout, "branch": "loop-tree", "budget": 1, "steps": [
+                {"item": "fake: wait release-step; write result.txt done; commit Result; report-step Checked result",
+                    "check": "Check the result"},
+                {"item": "Second step", "check": "Check the second result"}
+            ]
+        }});
+        let prompt = format!("act {}", launch.to_string().replace(';', r"\u003b"));
+        let chat = executor
+            .block_test(cx.read(|cx| {
+                scope.open_chat(
+                    cx,
+                    OpenChat::New {
+                        workset: workset.clone(),
+                        repo: Some(folder.clone()),
+                        prompt: Some(("launch".into(), prompt.into())),
+                    },
+                )
+            }))
+            .unwrap();
+        let ask = |cx: &App| {
+            let chat = chat::by_id(scope.id(), &chat.id, cx)?;
+            let session = chat.read(cx).current()?.read(cx);
+            let id = session.items.iter().find_map(|item| match item {
+                Item::Ask { id, tool, .. } if tool.id == KIND => Some(id.clone()),
+                _ => None,
+            })?;
+            Some((session.entry_id().to_owned(), session.id.clone()?, id))
+        };
+        wait_until(cx, |cx| ask(cx).is_some());
+        let (entry, conductor, id) = cx.read(ask).unwrap();
+        cx.update(|cx| inbox::join(cx, &conductor, Some("Local".into())));
+        let messages = |entry, action| {
+            executor.block_test(cx.read(|cx| {
+                scope.chat_action(cx, chat.id.clone(), ChatAction::Messages { entry, action })
+            }))
+        };
+        assert!(matches!(
+            messages("old".into(), MessageAction::NewGroup),
+            WriteOutcome::Refused(_)
+        ));
+        assert!(matches!(
+            messages(entry.clone(), MessageAction::NewGroup),
+            WriteOutcome::Confirmed(())
+        ));
+        executor
+            .block_test(cx.read(|cx| {
+                scope.answer_ask(cx, entry, id, AskAnswer::Permission(SessionAnswer::Once))
+            }))
+            .unwrap();
+
+        wait_until(cx, |cx| {
+            plans(scope.id(), cx).any(|p| p.state == StepState::Working && p.step.worker.is_some())
+        });
+        let (plan, worker) = cx.read(|cx| {
+            let view = plans(scope.id(), cx).next().unwrap();
+            (view.step.plan.clone(), view.step.worker.clone().unwrap())
+        });
+        drop(remote);
+        wait_until(&mut host, |cx| crate::remote::subscribed(cx).is_empty());
+        fs::write(f.dir.path().join("claude-config/release-step"), "").unwrap();
+        wait_until(&mut host, |cx| Messages::get(cx).inbox(&conductor).len() == 1);
+        let store = Store::open(&f.core, Path::new(&checkout)).unwrap();
+        let records = store.steps().unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].gate, Some(GateResult::Passed));
+
+        let (remote, _) = connect(&host, cx);
+        let paused = |cx: &App| {
+            plans(scope.id(), cx).any(|p| {
+                p.step.plan == plan && p.step.index == 1
+                    && matches!(&p.state, StepState::Paused(reason) if reason.contains("budget"))
+                    && p.step.report.as_ref().is_some_and(|r| r.summary == "Checked result")
+            })
+        };
+        wait_until(cx, paused);
+        let expected = host.read(|cx| Messages::get(cx).inbox(&conductor).to_vec());
+        cx.read(|cx| {
+            let view = Messages::in_scope(scope.id(), cx).unwrap();
+            assert_eq!(view.inbox(&conductor), expected);
+            let group = view.group(&conductor).unwrap();
+            assert_eq!(group.name, "Group 1");
+            assert!(group.members.contains(&worker));
+            assert_eq!(Messages::get(cx).group(&conductor).unwrap().name, "Local");
+            assert!(plans(Workspace::get(cx).local_id(), cx).next().is_none());
+        });
+
+        drop(remote);
+        wait_until(&mut host, |cx| crate::remote::subscribed(cx).is_empty());
+        drop(host);
+        let mut host = cx.new_app();
+        let core = Arc::new(AppState::new(
+            f.core.config_dir.clone(),
+            f.core.get_settings(),
+            f.core.env(),
+            f.core.tokens.clone(),
+        ));
+        assert_eq!(f.core.data_dir, core.data_dir);
+        host.update(|cx| crate::init(core, cx));
+        let (_remote, scope) = connect(&host, cx);
+        wait_until(&mut host, |cx| {
+            cx.global::<Sessions>()
+                .loops
+                .get(&plan)
+                .is_some_and(|c| c.resume.is_some())
+        });
+        wait_until(cx, paused);
+        let reopened = executor
+            .block_test(cx.read(|cx| {
+                scope.open_chat(
+                    cx,
+                    OpenChat::Resume {
+                        workset,
+                        repo: folder,
+                        provider: detached_core::adapters::CLAUDE.id.into(),
+                        id: conductor.clone(),
+                    },
+                )
+            }))
+            .unwrap();
+        wait_until(cx, |cx| chat::by_id(scope.id(), &reopened.id, cx).is_some());
+        let stop = cx.read(|cx| {
+            let chat = chat::by_id(scope.id(), &reopened.id, cx).unwrap();
+            assert!(chat.read(cx).can_stop(cx));
+            assert_eq!(
+                Messages::in_scope(scope.id(), cx).unwrap().inbox(&conductor),
+                expected,
+            );
+            let entry = chat.read(cx).current().unwrap().read(cx).entry_id().to_owned();
+            scope.chat_action(cx, reopened.id, ChatAction::Stop { entry })
+        });
+        assert!(matches!(executor.block_test(stop), WriteOutcome::Confirmed(())));
+        wait_until(cx, |cx| plans(scope.id(), cx).next().is_none());
+        assert_eq!(store.steps().unwrap(), records);
+        assert_eq!(
+            fs::read_to_string(f.dir.path().join("gate-runs")).unwrap(),
+            "checked\n",
+        );
+        cx.read(|cx| {
+            assert_eq!(
+                Messages::in_scope(scope.id(), cx).unwrap().inbox(&conductor),
+                expected,
+            );
+        });
+    }
 
     #[cfg(unix)]
     #[gpui::test]

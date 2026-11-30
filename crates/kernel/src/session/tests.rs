@@ -938,6 +938,22 @@ pub(super) fn plan_chat(
     check: &str,
     cx: &mut TestAppContext,
 ) -> (Entity<Session>, String) {
+    let (owner, checkout) = plan_room(f, check, cx);
+    let root = sessions::chat_root(&f.core, &owner.0, &owner.1)
+        .unwrap()
+        .join("chat");
+    let spec = Spec::new(f.provider, root.to_str().unwrap(), Kind::Chat);
+    let chat = cx.update(|cx| Session::open_in_workset(spec, None, vec![], owner, cx));
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    (chat, checkout)
+}
+
+#[cfg(unix)]
+pub(super) fn plan_room(
+    f: &Fixture,
+    check: &str,
+    cx: &mut TestAppContext,
+) -> ((String, String), String) {
     use detached_core::adapters::CouncilStart;
     use detached_core::council::marks;
     use detached_core::git::runner::{Kind as Git, out};
@@ -976,13 +992,10 @@ pub(super) fn plan_chat(
     .unwrap();
     let changed = cx.update(|cx| crate::agents::set_council(cx, CouncilStart::Free));
     assert!(cx.foreground_executor().block_test(changed));
-    let root = sessions::chat_root(&f.core, &ws, &set.id)
-        .unwrap()
-        .join("chat");
-    let spec = Spec::new(f.provider, root.to_str().unwrap(), Kind::Chat);
-    let chat = cx.update(|cx| Session::open_in_workset(spec, None, vec![], (ws, set.id), cx));
-    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
-    (chat, checkout)
+    cx.update(|cx| {
+        crate::workset::publish(&crate::calls::ScopeId::local(ws.clone()), Some(&set), cx);
+    });
+    ((ws, set.id), checkout)
 }
 
 #[cfg(unix)]

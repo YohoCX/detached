@@ -4,7 +4,7 @@
 
 use std::any::Any;
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use detached_core::backend;
@@ -15,14 +15,18 @@ use detached_core::inbox::{Saved, Store};
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
 use gpui::{App, AppContext, AsyncApp, Entity, Global, Task};
+use serde::{Deserialize, Serialize};
 
 use crate::activity::{Activity, Notice};
 use crate::blocking;
+use crate::calls::ScopeId;
 use crate::forge;
 use crate::host::Identity;
 use crate::proc;
 use crate::resource::Interest;
+use crate::session::plan_loop::{self, StepView};
 use crate::session::{self, Session, State};
+use crate::workspace::Workspace;
 
 /// The wake prompt.
 pub const WAKE: &str = "You have new messages";
@@ -49,7 +53,7 @@ struct Budget {
 }
 
 /// An active `watch` registered by an agent session.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Watch {
     pub id: u64,
     pub watcher: String,
@@ -59,11 +63,27 @@ pub struct Watch {
 
 #[derive(Default)]
 pub struct Messages {
-    pub saved: Saved,
+    local: View,
+    mirrors: HashMap<ScopeId, View>,
     loaded: bool,
     woken: HashMap<String, Budget>,
     next: u64,
-    watches: Vec<(Watch, Box<dyn Any>)>,
+    watches: HashMap<u64, Box<dyn Any>>,
+}
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct View {
+    pub saved: Saved,
+    pub(crate) plans: Vec<StepView>,
+    watches: Vec<Watch>,
+    workers: BTreeSet<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub enum MessageAction {
+    Join(Option<String>),
+    NewGroup,
+    Wake(bool),
 }
 
 type Edit = Box<dyn FnOnce(&mut Saved) -> Result<bool>>;
@@ -98,7 +118,7 @@ pub(crate) fn init(cx: &mut App) {
                         .cloned()
                         .collect();
                     m.update(cx, |m, cx| {
-                        m.saved = saved;
+                        m.local.saved = saved;
                         m.loaded = true;
                         cx.notify();
                     });
@@ -140,7 +160,7 @@ async fn commit(
     edit: Edit,
     arrival: Option<(String, Wake)>,
 ) -> Result<()> {
-    let mut saved = cx.update(|cx| m.read(cx).saved.clone());
+    let mut saved = cx.update(|cx| m.read(cx).local.saved.clone());
     if !edit(&mut saved)? {
         return Ok(());
     }
@@ -154,7 +174,7 @@ async fn commit(
     let saved = done.await?;
     cx.update(|cx| {
         m.update(cx, |m, cx| {
-            m.saved = saved;
+            m.local.saved = saved;
             cx.notify();
         });
         if let Some((to, why)) = arrival {
@@ -193,7 +213,7 @@ fn write(
 }
 
 pub(crate) fn ready(cx: &App) -> Task<()> {
-    if Messages::get(cx).loaded {
+    if Messages::global(cx).read(cx).loaded {
         return Task::ready(());
     }
     let done = write(cx, |_| Ok(false), None);
@@ -218,10 +238,25 @@ impl Messages {
         cx.global::<GlobalMessages>().0.clone()
     }
 
-    pub fn get(cx: &App) -> &Messages {
-        cx.global::<GlobalMessages>().0.read(cx)
+    pub fn get(cx: &App) -> &View {
+        &cx.global::<GlobalMessages>().0.read(cx).local
     }
 
+    pub fn in_scope<'a>(scope: &ScopeId, cx: &'a App) -> Option<&'a View> {
+        let messages = cx.global::<GlobalMessages>().0.read(cx);
+        if scope.is_local() {
+            Some(&messages.local)
+        } else {
+            messages.mirrors.get(scope)
+        }
+    }
+
+    fn circle(&self, id: &str) -> String {
+        self.local.group(id).map_or(id.into(), |g| g.name.clone())
+    }
+}
+
+impl View {
     /// Session `id`'s group.
     pub fn group(&self, id: &str) -> Option<&Group> {
         group(&self.saved, id)
@@ -237,18 +272,76 @@ impl Messages {
     }
 
     pub fn watches(&self) -> impl Iterator<Item = &Watch> {
-        self.watches.iter().map(|(w, _)| w)
+        self.watches.iter()
     }
 
-    /// Where `id`'s woken turns count.
-    fn circle(&self, id: &str) -> String {
-        self.group(id).map_or(id.into(), |g| g.name.clone())
+    pub(crate) fn has_worker(&self, id: &str, scope: &ScopeId, cx: &App) -> bool {
+        let group = self.group(id);
+        let includes = |worker: &str| {
+            worker == id || group.is_some_and(|g| g.members.iter().any(|m| m == worker))
+        };
+        if scope.is_local() {
+            active_workers(cx).any(|worker| includes(&worker))
+        } else {
+            self.workers.iter().any(|worker| includes(worker))
+        }
     }
+}
 
-    fn next(&mut self) -> u64 {
-        self.next += 1;
-        self.next
+fn active_workers(cx: &App) -> impl Iterator<Item = String> {
+    session::all(cx).filter_map(move |s| {
+        let s = s.read(cx);
+        (s.is_worker() && s.busy()).then(|| s.id.clone()).flatten()
+    })
+}
+
+pub(crate) fn changed(cx: &mut App) {
+    Messages::global(cx).update(cx, |_, cx| cx.notify());
+}
+
+pub(crate) fn capture(scope: &ScopeId, cx: &App) -> View {
+    let local = Messages::get(cx);
+    let mut ids: HashSet<_> = crate::chat::all(scope, cx)
+        .flat_map(|chat| &chat.read(cx).sessions)
+        .filter_map(|s| s.read(cx).id.clone())
+        .collect();
+    let mut plans: Vec<_> = plan_loop::plans(scope, cx).cloned().collect();
+    plans.sort_unstable_by(|a, b| a.step.plan.cmp(&b.step.plan));
+    ids.extend(plans.iter().map(|p| p.conductor.clone()));
+    for group in &local.saved.groups {
+        if group.members.iter().any(|id| ids.contains(id)) {
+            ids.extend(group.members.iter().cloned());
+        }
     }
+    View {
+        plans,
+        saved: Saved {
+            groups: local.saved.groups.clone(),
+            inboxes: local
+                .saved
+                .inboxes
+                .iter()
+                .filter(|(id, _)| ids.contains(*id))
+                .map(|(id, inbox)| (id.clone(), inbox.clone()))
+                .collect(),
+            wake: local.saved.wake.intersection(&ids).cloned().collect(),
+        },
+        watches: local
+            .watches()
+            .filter(|w| {
+                ids.contains(&w.watcher) || Workspace::get(cx).repo_in(scope, &w.repo).is_some()
+            })
+            .cloned()
+            .collect(),
+        workers: active_workers(cx).filter(|id| ids.contains(id)).collect(),
+    }
+}
+
+pub(crate) fn project(scope: &ScopeId, view: View, cx: &mut App) {
+    Messages::global(cx).update(cx, |m, cx| {
+        m.mirrors.insert(scope.clone(), view);
+        cx.notify();
+    });
 }
 
 fn fresh_name(saved: &Saved) -> String {
@@ -273,11 +366,13 @@ fn leave(saved: &mut Saved, id: &str) {
 /// Moves session `id` into group `name`, made if new, or out of its group with None; a group left
 /// empty goes.
 pub fn join(cx: &mut App, id: &str, name: Option<String>) {
-    move_to(cx, id, move |_| name);
+    let done = action(cx, id, MessageAction::Join(name));
+    save_in_background(cx, done);
 }
 
 pub fn new_group(cx: &mut App, id: &str) {
-    move_to(cx, id, |saved| Some(fresh_name(saved)));
+    let done = action(cx, id, MessageAction::NewGroup);
+    save_in_background(cx, done);
 }
 
 pub(super) fn join_worker(cx: &App, conductor: String, worker: String) -> Task<Result<()>> {
@@ -304,12 +399,17 @@ pub(super) fn join_worker(cx: &App, conductor: String, worker: String) -> Task<R
     )
 }
 
-fn move_to(cx: &App, id: &str, name: impl FnOnce(&Saved) -> Option<String> + 'static) {
+pub(crate) fn action(cx: &App, id: &str, action: MessageAction) -> Task<Result<()>> {
     let id = id.to_string();
-    let done = write(
+    write(
         cx,
         move |saved| {
-            let name = name(saved);
+            let name = match action {
+                MessageAction::Join(name) => name,
+                MessageAction::NewGroup => Some(fresh_name(saved)),
+                MessageAction::Wake(true) => return Ok(saved.wake.insert(id)),
+                MessageAction::Wake(false) => return Ok(saved.wake.remove(&id)),
+            };
             if group(saved, &id).map(|g| &g.name) == name.as_ref() {
                 return Ok(false);
             }
@@ -326,23 +426,11 @@ fn move_to(cx: &App, id: &str, name: impl FnOnce(&Saved) -> Option<String> + 'st
             Ok(true)
         },
         None,
-    );
-    save_in_background(cx, done);
+    )
 }
 
 pub fn set_wake(cx: &mut App, id: &str, on: bool) {
-    let id = id.to_string();
-    let done = write(
-        cx,
-        move |saved| {
-            Ok(if on {
-                saved.wake.insert(id)
-            } else {
-                saved.wake.remove(&id)
-            })
-        },
-        None,
-    );
+    let done = action(cx, id, MessageAction::Wake(on));
     save_in_background(cx, done);
 }
 
@@ -508,7 +596,16 @@ pub(crate) fn mark_read(cx: &App, id: String, read: Vec<String>) -> Task<Result<
 }
 
 pub(crate) fn forget(cx: &mut App, id: String) -> Task<Result<()>> {
-    Messages::global(cx).update(cx, |m, _| m.watches.retain(|(w, _)| w.watcher != id));
+    Messages::global(cx).update(cx, |m, cx| {
+        m.local.watches.retain(|w| {
+            if w.watcher != id {
+                return true;
+            }
+            m.watches.remove(&w.id);
+            false
+        });
+        cx.notify();
+    });
     write(
         cx,
         move |saved| {
@@ -530,7 +627,7 @@ pub fn stop(cx: &mut App, s: &Entity<Session>) {
         let mates = Messages::global(cx).update(cx, |m, _| {
             let key = m.circle(&id);
             m.woken.entry(key).or_default().stopped = true;
-            m.group(&id).map_or(vec![], |g| g.members.clone())
+            m.local.group(&id).map_or(vec![], |g| g.members.clone())
         });
         all.extend(mates.iter().filter_map(|x| live(cx, x)).filter(|x| x != s));
         let mut stopped = mates;
@@ -649,7 +746,10 @@ fn on_change<T: 'static>(
     check: impl Fn(&App) -> Option<String> + 'static,
 ) {
     let (to, fired) = (watcher.to_string(), Rc::new(Cell::new(false)));
-    let n = Messages::global(cx).update(cx, |m, _| m.next());
+    let n = Messages::global(cx).update(cx, |m, _| {
+        m.next += 1;
+        m.next
+    });
     let watch = Watch {
         id: n,
         watcher: watcher.into(),
@@ -677,7 +777,8 @@ fn on_change<T: 'static>(
         save_in_background(cx, done);
         cx.defer(move |cx| {
             Messages::global(cx).update(cx, |m, cx| {
-                m.watches.retain(|(w, _)| w.id != n);
+                m.watches.remove(&n);
+                m.local.watches.retain(|w| w.id != n);
                 cx.notify();
             })
         });
@@ -685,7 +786,8 @@ fn on_change<T: 'static>(
     let on = fire.clone();
     let sub = cx.observe(e, move |_, cx| on(cx));
     Messages::global(cx).update(cx, |m, cx| {
-        m.watches.push((watch, Box::new((sub, keep))));
+        m.watches.insert(n, Box::new((sub, keep)));
+        m.local.watches.push(watch);
         cx.notify();
     });
     fire(cx);

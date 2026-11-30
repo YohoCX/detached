@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Call, Reply, Scope, ScopeId, WriteOutcome, invalid};
 use crate::chat::{self, Chat};
+use crate::inbox::{self, MessageAction};
 use crate::session::{self, Answer, Item, RestoreAction, Submission};
 use crate::waiting::{self, Waiting};
 use crate::workspace::Workspace;
@@ -44,6 +45,7 @@ pub enum OpenChat {
 pub enum ChatAction {
     Prompt { receipt: String, prompt: Prompt },
     Stop { entry: String },
+    Messages { entry: String, action: MessageAction },
     StopTask { entry: String, task: String },
     Restart { entry: String },
     Setting(Setting),
@@ -415,6 +417,15 @@ pub(super) fn action(
     let done = chat.update(cx, |chat, cx| match action {
         ChatAction::Trust { fingerprint, accept } => chat.review_settings(fingerprint, accept, cx),
         ChatAction::SaveDefaults => chat.save_defaults(cx),
+        ChatAction::Messages { entry, action } => {
+            match chat.current().map(|s| s.read(cx)) {
+                Some(s) if s.entry_id() == entry => match s.id.as_deref() {
+                    Some(id) => inbox::action(cx, id, action),
+                    None => Task::ready(Err(error("The conversation has no messages yet"))),
+                },
+                _ => Task::ready(Err(error("The chat has changed"))),
+            }
+        }
         ChatAction::Restore { entry, change, action } => {
             if chat.busy(cx) {
                 return Task::ready(Err(error("Wait for the running chat to finish")));

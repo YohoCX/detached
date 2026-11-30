@@ -25,6 +25,7 @@ use kernel::proc::{self as procs, State as ProcState};
 use kernel::repo::Repo;
 use kernel::resource::Interest;
 use kernel::session::{Back, Item, RestoreAction, State as RunState};
+use kernel::session::plan_loop::{self, StepState, StepView};
 use kernel::workspace::Workspace;
 
 use super::activity::MonitoredRepo;
@@ -218,17 +219,20 @@ pub(super) struct SessionGroup {
     pub members: Vec<String>,
     pub messages: Vec<GroupMessage>,
     pub watches: Vec<Watch>,
+    pub plans: Vec<StepView>,
 }
 
 /// Reads the saved groups and inboxes of the room's conversations.
 pub(super) fn session_group(cx: &App) -> SessionGroup {
     let w = Workspace::get(cx);
-    let Some(ws) = w.id() else {
+    let scope = w.scope().id();
+    let (Some(ws), Some(inbox)) = (w.id(), Messages::in_scope(scope, cx)) else {
         return SessionGroup {
             name: None,
             members: vec![],
             messages: vec![],
             watches: vec![],
+            plans: vec![],
         };
     };
     let sid = w.session_id();
@@ -239,7 +243,6 @@ pub(super) fn session_group(cx: &App) -> SessionGroup {
         .filter_map(|(.., c)| c.read(cx).conversation(cx).map(String::from))
         .collect();
 
-    let inbox = Messages::get(cx);
     let group = conv_ids.iter().find_map(|id| inbox.group(id));
     let mut member_ids: Vec<String> = match group {
         Some(g) => g.members.clone(),
@@ -281,11 +284,17 @@ pub(super) fn session_group(cx: &App) -> SessionGroup {
         .cloned()
         .collect();
 
+    let mut plans: Vec<_> = plan_loop::plans(scope, cx)
+        .filter(|p| p.workset == sid)
+        .cloned()
+        .collect();
+    plans.sort_by(|a, b| a.step.plan.cmp(&b.step.plan));
     SessionGroup {
         name: group.map(|g| g.name.clone()),
         members,
         messages,
         watches,
+        plans,
     }
 }
 
@@ -802,7 +811,7 @@ pub(super) fn group_section(group: &SessionGroup, cx: &App) -> AnyElement {
         1 => Some("1 watch".to_string()),
         n => Some(format!("{n} watches")),
     };
-    let empty = group.messages.is_empty() && group.watches.is_empty();
+    let empty = group.messages.is_empty() && group.watches.is_empty() && group.plans.is_empty();
     div()
         .id("room.group")
         .test_support()
@@ -843,6 +852,24 @@ pub(super) fn group_section(group: &SessionGroup, cx: &App) -> AnyElement {
                     }),
             )
         })
+        .children(group.plans.iter().enumerate().map(|(i, plan)| {
+            let state = match &plan.state {
+                StepState::Ready => "Queued",
+                StepState::Working => "Working",
+                StepState::Checking => "Checking",
+                StepState::Paused(_) => "Paused",
+                StepState::Sleeping(_) => "Waiting for quota reset",
+                StepState::Settled(_) => "Recorded",
+                StepState::Stopping => "Stopping",
+            };
+            ui::card(div(), cx)
+                .id(("room.plan", i))
+                .test_support()
+                .px(space::MD)
+                .py(space::SM)
+                .text_size(text::SMALL)
+                .child(format!("Step {} of {} · {state}", plan.step.index, plan.total))
+        }))
         .children(group.messages.iter().enumerate().map(|(i, msg)| {
             ui::card(div(), cx)
                 .id(("room.group.msg", i))

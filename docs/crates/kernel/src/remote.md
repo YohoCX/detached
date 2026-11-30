@@ -3,8 +3,8 @@
 ## Purpose
 
 `Remote` subscribes to the host kernel from a client workspace. It applies repository listings,
-worksets, chats, waiting entries, Council runs and Fix phases, acceptance results, repository status,
-settings and running operations to the existing kernel entities.
+worksets, chats, waiting entries, Council runs and Fix phases, plan steps, message groups and inboxes,
+acceptance results, repository status, settings and running operations to the existing kernel entities.
 
 ## Public API
 
@@ -28,6 +28,7 @@ settings and running operations to the existing kernel entities.
    Chat upserts and removals are keyed by scoped host IDs. Each chat reuses retained session
    entries by their IDs and keeps the feed order. Waiting rows resolve their session IDs after
    chat projection. Council upserts preserve run identity and replay ordered record events.
+   The same update carries step progress and the message view for the subscribed workspace.
    History revisions invalidate chat and Council history resources in the subscribed scope.
 3. The host batches changes per frame and waits for each state frame's acknowledgment. Dirtiness
    accumulates as one signal. A reader that falls behind receives a fresh snapshot after it acks.
@@ -56,8 +57,8 @@ settings and running operations to the existing kernel entities.
   current operation list. The status bar displays the selected host workspace's progress and sends
   cancellation with the scope and boot ID captured from the row.
 - The caller keeps the `Remote` entity alive. When it is released, captured scopes lose their
-  route and keep their cached state. Protocol 8 covers the combined forge, settings, workset,
-  chat and Council wire types. A version mismatch exposes both versions.
+  route and keep their cached state. Protocol 10 adds plan progress and messages to the
+  subscription. A version mismatch exposes both versions.
 
 ## Tests
 
@@ -69,3 +70,5 @@ host operation once.
 scoped chat feeds, including a resumed chain and the full permission payload.
 `crates/kernel/src/session/tests.rs` also sends scoped chat commands from two clients and checks
 the waiting index and prompt receipt after reconnect.
+`crates/kernel/src/session/plan_loop.rs` releases a fake worker with the client disconnected,
+then checks step progress, group membership and the report after reconnect and host restart.

@@ -95,12 +95,14 @@ impl Live {
             s.items.push(Item::User(prompt.clone()));
             s.begin(detached_core::backend::Prompt::from(prompt).into(), cx);
         });
+        inbox::changed(cx);
     }
 
     pub(super) async fn finish(&mut self, cx: &mut AsyncApp) {
         while cx.update(|cx| self.session.read(cx).busy()) {
             let _ = self.updates.next().await;
         }
+        cx.update(inbox::changed);
     }
 }
 

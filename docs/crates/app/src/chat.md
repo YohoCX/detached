@@ -53,6 +53,9 @@ Main checkouts.
 9. Restore previews belong to a turn's change entry and have their own IDs. A confirmation for
    an older preview is refused. If the checkout changed since preview, the host shows a fresh plan
    for approval. Both the transcript and the session room use the same command.
+10. The message menu reads groups and wake preference from the chat's workspace and sends edits
+    to its serving kernel. Stop stays available while a worker or plan in the chat's group is
+    active, including while the conductor is idle.
 
 ## Gotchas
 

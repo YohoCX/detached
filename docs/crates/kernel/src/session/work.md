@@ -30,6 +30,8 @@ and deliver the worker's report to that conductor.
 3. The brief's turn saves the agreed scope with its run record. After the turn, the host saves the
    report to the conductor's inbox before the notice and closes the worker. Report wake follows
    the conductor's existing preference.
+4. The host keeps the worker running across link drops. It publishes group membership,
+   worker activity and saved reports to the conductor's scoped message view.
 
 ## Gotchas
 

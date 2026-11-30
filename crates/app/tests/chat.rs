@@ -137,6 +137,25 @@ fn a_host_chat_shows_the_full_permission_card_and_opens_host_files(cx: &mut Test
     wait_for_item(app, "from the remote composer");
     wait_until(app, |app| mirrored_state(app, model::State::Done));
     wait_until(app, |app| composer(app).value().is_none_or(str::is_empty));
+
+    let conductor = host.read(|cx| chat.read(cx).conversation(cx).unwrap().to_owned());
+    pick(app, "chat.more", "New group: Group 1");
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            kernel::inbox::Messages::in_scope(&scope, cx)
+                .and_then(|view| view.group(&conductor))
+                .is_some_and(|group| group.name == "Group 1")
+        })
+    });
+    pick(app, "chat.more", "Wake on messages");
+    wait_until(app, |app| {
+        app.update(|_, cx| {
+            kernel::inbox::Messages::in_scope(&scope, cx)
+                .is_some_and(|view| view.saved.wake.contains(&conductor))
+        })
+    });
+    app.update(|_, cx| assert!(kernel::inbox::Messages::get(cx).group(&conductor).is_none()));
+    host.read(|cx| assert!(kernel::inbox::Messages::get(cx).saved.wake.contains(&conductor)));
     host.update(|cx| model::close(&chat, cx));
 }
 
