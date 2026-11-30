@@ -35,7 +35,7 @@ pub struct Version {
 impl Version {
     pub fn current() -> Self {
         Self {
-            protocol: 2,
+            protocol: 3,
             build: env!("CARGO_PKG_VERSION").into(),
         }
     }

@@ -129,7 +129,7 @@ pub fn run(line: &str, window: &mut Window, cx: &mut App) {
     if let Some(cwd) = cwd
         && let Some(session) = open_tab(cwd, window, cx)
     {
-        session.read(cx).write(format!("{line}\r").into_bytes());
+        session.update(cx, |s, _| s.write(format!("{line}\r").into_bytes()));
     }
 }
 
@@ -213,6 +213,9 @@ pub(crate) fn docked(id: u64, cx: &App) -> bool {
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
+    if let Some(ptys) = cx.try_global::<Ptys>() {
+        ptys.set_emulator(ghostty::host_emulator);
+    }
     dock::register_doc(cx, "terminal", TerminalDocs);
     vec![actions::register(
         cx,

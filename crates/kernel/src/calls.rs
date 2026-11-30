@@ -61,18 +61,61 @@ pub struct HostedPty {
     boot: String,
 }
 
+#[derive(Debug)]
+pub enum AttachError {
+    Disconnected,
+    Unavailable(String),
+}
+
 pub struct PtyLink {
     pipe: Pipe,
     connection: Connection,
+    next: u64,
+    ready: bool,
+}
+
+pub struct PtyInput {
+    tx: mpsc::Sender<Vec<u8>>,
+    connection: Connection,
+}
+
+impl PtyInput {
+    pub fn try_send(&mut self, control: pty::Control) -> bool {
+        self.connection.lost.clone().now_or_never().is_none()
+            && encode(&control).is_ok_and(|frame| self.tx.try_send(frame).is_ok())
+    }
 }
 
 impl PtyLink {
     pub async fn send(&mut self, control: pty::Control) -> Result<()> {
+        if !self.ready {
+            return Err(Error::Other("Terminal replay is still in progress".into()));
+        }
         until_disconnect(Some(&self.connection), self.pipe.send(&control)).await?
     }
 
+    pub fn input(&self) -> Option<PtyInput> {
+        self.ready.then(|| PtyInput {
+            tx: self.pipe.tx.clone(),
+            connection: self.connection.clone(),
+        })
+    }
+
     pub async fn recv(&mut self) -> Result<pty::Event> {
-        until_disconnect(Some(&self.connection), self.pipe.recv()).await?
+        let event: pty::Event = until_disconnect(Some(&self.connection), self.pipe.recv()).await??;
+        match &event {
+            pty::Event::Changed {
+                change: pty::Change::Resize(size),
+                ..
+            } if !size.valid() => {
+                return Err(invalid());
+            }
+            pty::Event::Changed { offset, .. } if *offset == self.next => self.next += 1,
+            pty::Event::Ready { next } if !self.ready && *next == self.next => self.ready = true,
+            pty::Event::Exited if self.ready => {}
+            _ => return Err(invalid()),
+        }
+        Ok(event)
     }
 }
 
@@ -322,29 +365,46 @@ impl Scope {
         self.write(cx, Some(&pty.boot), Call::ClosePty { pty: pty.id }, written)
     }
 
-    pub fn attach_pty(&self, cx: &App, pty: &HostedPty) -> Task<Result<PtyLink>> {
-        let connection = match self.connection() {
-            Ok(Some(connection)) if connection.ticket.boot == pty.boot => connection,
-            _ => return Task::ready(Err(offline())),
+    pub fn attach_pty(
+        &self,
+        cx: &App,
+        pty: &HostedPty,
+        offset: u64,
+    ) -> Task<std::result::Result<PtyLink, AttachError>> {
+        let Ok(Some(connection)) = self.connection() else {
+            return Task::ready(Err(AttachError::Disconnected));
         };
+        if connection.ticket.boot != pty.boot {
+            return Task::ready(Err(AttachError::Unavailable(
+                "The host restarted and this terminal ended".into(),
+            )));
+        }
         let scope = self.clone();
         let request = Request::AttachPty {
             workspace: self.id.workspace.clone(),
             version: Version::current(),
             ticket: connection.ticket.clone(),
             pty: pty.id,
+            offset,
         };
         cx.spawn(async move |cx| {
             let open = within(cx, OPEN_TIMEOUT, async {
                 let mut pipe = scope.open().await?;
                 pipe.send(&request).await?;
-                pipe.recv::<std::result::Result<(), String>>()
-                    .await?
-                    .map_err(Error::Other)?;
-                Ok(pipe)
+                let response = pipe.recv::<std::result::Result<(), String>>().await?;
+                Ok((pipe, response))
             });
-            let pipe = until_disconnect(Some(&connection), open).await??;
-            Ok(PtyLink { pipe, connection })
+            let (pipe, response) = until_disconnect(Some(&connection), open)
+                .await
+                .and_then(std::convert::identity)
+                .map_err(|_| AttachError::Disconnected)?;
+            response.map_err(AttachError::Unavailable)?;
+            Ok(PtyLink {
+                pipe,
+                connection,
+                next: offset,
+                ready: false,
+            })
         })
     }
 
@@ -425,12 +485,16 @@ impl Pipe {
     }
 
     pub(crate) async fn send(&mut self, value: &impl Serialize) -> Result<()> {
-        self.tx.send(encode(value)?).await.map_err(|_| closed())
+        send(&mut self.tx, value).await
     }
 
     pub(crate) async fn recv<T: DeserializeOwned>(&mut self) -> Result<T> {
         decode(&self.rx.next().await.ok_or_else(closed)?)
     }
+}
+
+pub(crate) async fn send(tx: &mut mpsc::Sender<Vec<u8>>, value: &impl Serialize) -> Result<()> {
+    tx.send(encode(value)?).await.map_err(|_| closed())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -456,6 +520,7 @@ pub(crate) enum Request {
         version: Version,
         ticket: Ticket,
         pty: pty::Id,
+        offset: u64,
     },
 }
 
@@ -539,17 +604,17 @@ pub fn serve(cx: &App, mut pipe: Pipe) -> Task<Result<()>> {
                 version,
                 ticket,
                 pty,
+                offset,
             } => {
                 let scope = ScopeId::local(workspace.clone());
                 let connection = cx.update(|cx| remote::host_connection(&ticket, &scope, cx));
                 if let Some(connection) = connection
                     && version == Version::current()
                 {
-                    let attachment = pty::serve(pipe, workspace, pty, cx);
+                    let attachment = pty::serve(pipe, workspace, pty, offset, cx);
                     return until_disconnect(Some(&connection), attachment).await?;
                 }
-                let failed = Err::<(), _>("host workspace subscription expired or version differs");
-                return within(cx, OPEN_TIMEOUT, pipe.send(&failed)).await;
+                return Err(offline());
             }
             first => first,
         };
@@ -820,6 +885,7 @@ mod tests {
         let (remote, scope) = connect(cx);
         let started = host.read(|cx| {
             let ptys = Ptys::get(cx);
+            ptys.set_emulator(|_| Ok(Box::new(|_| {})));
             let workspace = workspace.clone();
             let cwd = host_dir.path().to_path_buf();
             blocking::run(cx, move || {
@@ -848,11 +914,20 @@ mod tests {
         assert!(cx.read(|cx| Ptys::get(cx).cwd(pty.id.as_u64())).is_none());
         assert!(host.read(|cx| Ptys::get(cx).close("other", pty.id)).is_err());
 
-        let attach = |cx: &TestAppContext, scope: &Scope| {
-            let task = cx.read(|cx| scope.attach_pty(cx, &pty));
+        let attach = |cx: &TestAppContext, scope: &Scope, offset| {
+            let task = cx.read(|cx| scope.attach_pty(cx, &pty, offset));
             foreground.block_test(task).unwrap()
         };
-        let mut link = attach(cx, &scope);
+        let mut link = attach(cx, &scope, 0);
+        assert!(
+            foreground
+                .block_test(link.send(pty::Control::Input(vec![b'x'])))
+                .is_err()
+        );
+        assert!(matches!(
+            foreground.block_test(link.recv()).unwrap(),
+            pty::Event::Ready { next: 0 }
+        ));
         let size = PtySize {
             rows: 31,
             cols: 92,
@@ -869,13 +944,25 @@ mod tests {
                         let result: Result<()> = async {
                             link.send(pty::Control::Input(input.as_bytes().to_vec())).await?;
                             let mut output = Vec::new();
-                            while let pty::Event::Output(bytes) = link.recv().await? {
-                                output.extend(bytes);
-                                if String::from_utf8_lossy(&output).contains(expected) {
-                                    return Ok(());
+                            loop {
+                                match link.recv().await? {
+                                    pty::Event::Changed {
+                                        change: pty::Change::Output(bytes),
+                                        ..
+                                    } => {
+                                        output.extend(bytes);
+                                        if String::from_utf8_lossy(&output).contains(expected) {
+                                            return Ok(());
+                                        }
+                                    }
+                                    pty::Event::Exited => {
+                                        return Err(Error::Other(format!(
+                                            "PTY exited before printing {expected}"
+                                        )));
+                                    }
+                                    _ => {}
                                 }
                             }
-                            Err(Error::Other(format!("PTY exited before printing {expected}")))
                         }
                         .await;
                         finished.set(true);
@@ -886,6 +973,7 @@ mod tests {
                 foreground.block_test(reply).unwrap()
             };
         let link = send_and_read(cx, link, "alpha\n", "reply 1 alpha 31 92");
+        let next = link.next;
         drop(link);
         drop(remote);
         cx.update(|_| ());
@@ -894,11 +982,39 @@ mod tests {
         assert!(matches!(foreground.block_test(offline), WriteOutcome::Refused(_)));
 
         let (_remote, scope) = connect(cx);
-        let link = attach(cx, &scope);
+        let unavailable = cx.read(|cx| scope.attach_pty(cx, &pty, u64::MAX));
+        assert!(matches!(
+            foreground.block_test(unavailable),
+            Err(AttachError::Unavailable(_))
+        ));
+        let mut fresh = attach(cx, &scope, 0);
+        assert!(matches!(
+            foreground.block_test(fresh.recv()).unwrap(),
+            pty::Event::Changed { offset: 0, change: pty::Change::Resize(recorded) }
+                if recorded == pty::Size::from(size)
+        ));
+        drop(fresh);
+        let mut link = attach(cx, &scope, next);
+        loop {
+            match foreground.block_test(link.recv()).unwrap() {
+                pty::Event::Ready { next: replay_end } => {
+                    assert!(replay_end >= next);
+                    break;
+                }
+                pty::Event::Changed { offset, .. } => assert!(offset >= next),
+                pty::Event::Exited => panic!("PTY exited during replay"),
+            }
+        }
         let mut link = send_and_read(cx, link, "beta\n", "reply 2 beta 31 92");
         let close = cx.read(|cx| scope.close_pty(cx, &pty));
         assert!(matches!(foreground.block_test(close), WriteOutcome::Confirmed(())));
-        assert!(matches!(foreground.block_test(link.recv()).unwrap(), pty::Event::Exited));
+        loop {
+            match foreground.block_test(link.recv()).unwrap() {
+                pty::Event::Exited => break,
+                pty::Event::Changed { .. } => {}
+                pty::Event::Ready { .. } => panic!("unexpected replay boundary"),
+            }
+        }
         let invalid = cx.read(|cx| scope.open_pty(cx, host_dir.path().join("missing")));
         assert!(matches!(foreground.block_test(invalid), WriteOutcome::Refused(_)));
     }

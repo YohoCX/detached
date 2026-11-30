@@ -1,6 +1,6 @@
 //! Live PTYs and their ordered I/O on the owning kernel.
 
-use std::collections::{HashMap, hash_map::Entry};
+use std::collections::{HashMap, VecDeque, hash_map::Entry};
 use std::io::{self, Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -13,7 +13,7 @@ use detached_core::proc::pty::{self, Child, ChildKiller, CommandBuilder, Pty, Pt
 use detached_core::{os, proc::Spec};
 use futures::channel::{mpsc, oneshot};
 use futures::future::select;
-use futures::{SinkExt, StreamExt, pin_mut};
+use futures::{StreamExt, pin_mut};
 use gpui::{App, AsyncApp, Global};
 use serde::{Deserialize, Serialize};
 
@@ -38,17 +38,26 @@ impl Id {
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Control {
     Input(Vec<u8>),
-    Resize {
-        cols: u16,
-        rows: u16,
-        pixel_width: u16,
-        pixel_height: u16,
-    },
+    Resize(Size),
 }
 
-impl From<PtySize> for Control {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Size {
+    pub cols: u16,
+    pub rows: u16,
+    pub pixel_width: u16,
+    pub pixel_height: u16,
+}
+
+impl Size {
+    pub(crate) fn valid(self) -> bool {
+        self.cols > 0 && self.rows > 0 && u32::from(self.cols) * u32::from(self.rows) <= 1_000_000
+    }
+}
+
+impl From<PtySize> for Size {
     fn from(size: PtySize) -> Self {
-        Self::Resize {
+        Self {
             cols: size.cols,
             rows: size.rows,
             pixel_width: size.pixel_width,
@@ -57,9 +66,33 @@ impl From<PtySize> for Control {
     }
 }
 
+impl From<Size> for PtySize {
+    fn from(size: Size) -> Self {
+        Self {
+            cols: size.cols,
+            rows: size.rows,
+            pixel_width: size.pixel_width,
+            pixel_height: size.pixel_height,
+        }
+    }
+}
+
+impl From<PtySize> for Control {
+    fn from(size: PtySize) -> Self {
+        Self::Resize(size.into())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Change {
+    Output(Vec<u8>),
+    Resize(Size),
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub enum Event {
-    Output(Vec<u8>),
+    Changed { offset: u64, change: Change },
+    Ready { next: u64 },
     Exited,
 }
 
@@ -69,6 +102,8 @@ enum Command {
 }
 
 type Output = Box<dyn FnMut(&[u8]) + Send>;
+pub type Emulator = Box<dyn FnMut(&Change) + Send>;
+type EmulatorFactory = fn(Input) -> io::Result<Emulator>;
 
 #[derive(Clone)]
 pub struct Input(sync::Sender<Command>);
@@ -128,12 +163,89 @@ impl Global for Ptys {}
 struct State {
     runs: HashMap<Id, Run>,
     socket: Option<(PathBuf, Arc<Tabs>)>,
+    emulator: Option<EmulatorFactory>,
     closing: bool,
 }
 
-type Subscriber = (mpsc::Sender<Vec<u8>>, oneshot::Sender<()>);
-type Subscribers = Arc<Mutex<Vec<Subscriber>>>;
-type Feed = (Input, mpsc::Receiver<Vec<u8>>, oneshot::Receiver<()>);
+const HISTORY_BYTES: usize = 8 * 1024 * 1024;
+const HISTORY_EVENTS: usize = 8192;
+
+#[derive(Default)]
+struct Journal {
+    changes: VecDeque<Change>,
+    next: u64,
+    bytes: usize,
+    closed: bool,
+    readers: Vec<mpsc::Sender<()>>,
+    emulator: Option<Emulator>,
+}
+
+impl Journal {
+    fn record(&mut self, change: Change) {
+        if self.closed {
+            return;
+        }
+        if let Some(emulator) = &mut self.emulator {
+            emulator(&change);
+        }
+        self.bytes += output_len(&change);
+        self.changes.push_back(change);
+        self.next += 1;
+        while (self.bytes > HISTORY_BYTES || self.changes.len() > HISTORY_EVENTS)
+            && let Some(old) = self.changes.pop_front()
+        {
+            self.bytes -= output_len(&old);
+        }
+        self.readers
+            .retain_mut(|wake| wake.try_send(()).is_ok() || !wake.is_closed());
+    }
+
+    fn index(&self, offset: u64) -> Result<usize> {
+        let first = self.next - self.changes.len() as u64;
+        if !(first..=self.next).contains(&offset) {
+            return Err(Error::Other(
+                "Terminal replay history is unavailable at this offset".into(),
+            ));
+        }
+        Ok((offset - first) as usize)
+    }
+}
+
+fn output_len(change: &Change) -> usize {
+    match change {
+        Change::Output(bytes) => bytes.len(),
+        Change::Resize(_) => 0,
+    }
+}
+
+struct Feed {
+    journal: Arc<Mutex<Journal>>,
+    wake: mpsc::Receiver<()>,
+    offset: u64,
+    replay_end: u64,
+}
+
+impl Feed {
+    async fn recv(&mut self) -> Result<Event> {
+        loop {
+            {
+                let journal = self.journal.lock().unwrap();
+                if let Some(change) = journal.changes.get(journal.index(self.offset)?) {
+                    let offset = self.offset;
+                    self.offset += 1;
+                    return Ok(Event::Changed {
+                        offset,
+                        change: change.clone(),
+                    });
+                }
+                if journal.closed {
+                    return Ok(Event::Exited);
+                }
+            }
+            self.wake.next().await;
+        }
+    }
+}
 
 struct Run {
     workspace: String,
@@ -145,14 +257,17 @@ struct Run {
     processes: Arc<os::Session>,
     ended: Arc<AtomicBool>,
     input: Input,
-    subscribers: Subscribers,
+    journal: Option<Arc<Mutex<Journal>>>,
 }
 
 impl Drop for Run {
     fn drop(&mut self) {
         let _ = self.input.0.send(Command::Stop);
-        for (_, closed) in self.subscribers.lock().unwrap().drain(..) {
-            let _ = closed.send(());
+        if let Some(journal) = &self.journal {
+            let mut journal = journal.lock().unwrap();
+            journal.closed = true;
+            journal.readers.clear();
+            journal.emulator = None;
         }
         if let Some(stop) = self.take_stop() {
             let _ = thread("PTY close", stop);
@@ -224,6 +339,10 @@ impl Ptys {
         cx.global::<Self>().clone()
     }
 
+    pub fn set_emulator(&self, factory: EmulatorFactory) {
+        self.0.lock().unwrap().emulator = Some(factory);
+    }
+
     pub fn set_socket(&self, socket: PathBuf, tabs: Arc<Tabs>) {
         self.0.lock().unwrap().socket = Some((socket, tabs));
     }
@@ -251,7 +370,7 @@ impl Ptys {
         io: Io,
     ) -> io::Result<(Local, oneshot::Receiver<()>)> {
         let cmd = command.unwrap_or_else(shell);
-        let (id, exited) = self.spawn_shell(workspace, cwd, cmd, display, io)?;
+        let (id, exited) = self.spawn_shell(workspace, cwd, cmd, display, Some(io))?;
         Ok((Local { id, ptys: self.clone() }, exited))
     }
 
@@ -261,13 +380,12 @@ impl Ptys {
         spec: Spec,
         io: Io,
     ) -> io::Result<(Local, oneshot::Receiver<()>)> {
-        let (id, exited) = self.spawn_plugin(workspace, spec, io)?;
+        let (id, exited) = self.spawn_plugin(workspace, spec, Some(io))?;
         Ok((Local { id, ptys: self.clone() }, exited))
     }
 
     pub fn open_plugin(&self, workspace: String, spec: Spec) -> io::Result<Id> {
-        self.spawn_plugin(workspace, spec, Io::new())
-            .map(|(id, _)| id)
+        self.spawn_plugin(workspace, spec, None).map(|(id, _)| id)
     }
 
     pub(crate) fn open_shell(
@@ -282,7 +400,7 @@ impl Ptys {
             cwd,
             command.unwrap_or_else(shell),
             display,
-            Io::new(),
+            None,
         )
         .map(|(id, _)| id)
     }
@@ -293,7 +411,7 @@ impl Ptys {
         cwd: PathBuf,
         mut cmd: CommandBuilder,
         display: Option<DisplayEnv>,
-        io: Io,
+        io: Option<Io>,
     ) -> io::Result<(Id, oneshot::Receiver<()>)> {
         let socket = self.0.lock().unwrap().socket.clone();
         cmd.cwd(&cwd);
@@ -321,7 +439,7 @@ impl Ptys {
         &self,
         workspace: String,
         spec: Spec,
-        io: Io,
+        io: Option<Io>,
     ) -> io::Result<(Id, oneshot::Receiver<()>)> {
         let mut cmd = CommandBuilder::new(spec.program);
         cmd.args(spec.args);
@@ -339,7 +457,7 @@ impl Ptys {
         cwd: PathBuf,
         cmd: CommandBuilder,
         tabs: Option<Arc<Tabs>>,
-        io: Io,
+        io: Option<Io>,
         temporary: Option<Arc<tempfile::TempDir>>,
     ) -> io::Result<(Id, oneshot::Receiver<()>)> {
         if !cwd.metadata()?.is_dir() {
@@ -348,6 +466,22 @@ impl Ptys {
                 cwd.display().to_string(),
             ));
         }
+        let hosted = io.is_none();
+        let io = io.unwrap_or_default();
+        let journal = if hosted {
+            let factory = self
+                .0
+                .lock()
+                .unwrap()
+                .emulator
+                .ok_or_else(|| io::Error::other("Host terminal emulator is unavailable"))?;
+            Some(Arc::new(Mutex::new(Journal {
+                emulator: Some(factory(io.input())?),
+                ..Journal::default()
+            })))
+        } else {
+            None
+        };
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = Id(NEXT.fetch_add(1, Ordering::Relaxed));
         let pty::Spawned {
@@ -360,7 +494,8 @@ impl Ptys {
         let processes = Arc::new(os::Session::new(pid));
         let ended = Arc::new(AtomicBool::new(false));
         let master = Arc::new(Mutex::new(pty));
-        let (read_master, subscribers) = (Arc::downgrade(&master), Subscribers::default());
+        let read_master = Arc::downgrade(&master);
+        let read_journal = journal.clone();
         let run = Run {
             workspace,
             cwd,
@@ -371,7 +506,7 @@ impl Ptys {
             processes: processes.clone(),
             ended: ended.clone(),
             input: io.input,
-            subscribers: subscribers.clone(),
+            journal: journal.clone(),
         };
         {
             let mut state = self.0.lock().unwrap();
@@ -418,10 +553,9 @@ impl Ptys {
                             if let Some(output) = &mut output {
                                 output(bytes);
                             }
-                            subscribers
-                                .lock()
-                                .unwrap()
-                                .retain_mut(|(tx, _)| tx.try_send(bytes.to_vec()).is_ok());
+                            if let Some(journal) = &read_journal {
+                                journal.lock().unwrap().record(Change::Output(bytes.to_vec()));
+                            }
                         }
                         Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                         Err(_) => return,
@@ -437,20 +571,17 @@ impl Ptys {
                     };
                     let result = match control {
                         Control::Input(bytes) => writer.write_all(&bytes),
-                        Control::Resize {
-                            cols,
-                            rows,
-                            pixel_width,
-                            pixel_height,
-                        } => resize(
-                            &read_master,
-                            PtySize {
-                                cols,
-                                rows,
-                                pixel_width,
-                                pixel_height,
-                            },
-                        ),
+                        Control::Resize(size) => {
+                            if let Some(journal) = &journal {
+                                // Output from SIGWINCH must follow the resize in the journal.
+                                let mut journal = journal.lock().unwrap();
+                                resize(&read_master, size.into()).map(|()| {
+                                    journal.record(Change::Resize(size));
+                                })
+                            } else {
+                                resize(&read_master, size.into())
+                            }
+                        }
                     };
                     if let Some(ack) = ack {
                         let _ = ack.send(result);
@@ -481,19 +612,28 @@ impl Ptys {
         Ok(())
     }
 
-    fn subscribe(&self, workspace: &str, id: Id) -> Result<Feed> {
+    fn subscribe(&self, workspace: &str, id: Id, offset: u64) -> Result<(Input, Feed)> {
         let state = self.0.lock().unwrap();
         let run = state
             .runs
             .get(&id)
             .filter(|r| r.workspace == workspace)
             .ok_or_else(missing)?;
-        let (tx, rx) = mpsc::channel(16);
-        let (closed, exit) = oneshot::channel();
-        let mut subscribers = run.subscribers.lock().unwrap();
-        subscribers.retain(|(tx, _)| !tx.is_closed());
-        subscribers.push((tx, closed));
-        Ok((run.input.clone(), rx, exit))
+        let journal = run.journal.as_ref().ok_or_else(missing)?;
+        let (tx, wake) = mpsc::channel(0);
+        let mut log = journal.lock().unwrap();
+        log.index(offset)?;
+        log.readers.retain(|reader| !reader.is_closed());
+        log.readers.push(tx);
+        Ok((
+            run.input.clone(),
+            Feed {
+                journal: journal.clone(),
+                wake,
+                offset,
+                replay_end: log.next,
+            },
+        ))
     }
 }
 
@@ -553,32 +693,45 @@ fn thread(name: &str, f: impl FnOnce() + Send + 'static) -> io::Result<()> {
         .map(drop)
 }
 
-pub(crate) async fn serve(mut pipe: Pipe, workspace: String, id: Id, cx: &AsyncApp) -> Result<()> {
-    let subscription = cx.update(|cx| Ptys::get(cx).subscribe(&workspace, id));
-    let (input, mut output, exit) = match subscription {
-        Ok(subscription) => {
-            pipe.send(&Ok::<_, String>(())).await?;
-            subscription
-        }
+pub(crate) async fn serve(
+    mut pipe: Pipe,
+    workspace: String,
+    id: Id,
+    offset: u64,
+    cx: &AsyncApp,
+) -> Result<()> {
+    let subscription = cx.update(|cx| Ptys::get(cx).subscribe(&workspace, id, offset));
+    let (input, mut feed) = match subscription {
+        Ok(subscription) => subscription,
         Err(error) => return pipe.send(&Err::<(), _>(error.to_string())).await,
     };
+    pipe.send(&Ok::<_, String>(())).await?;
+    while feed.offset < feed.replay_end {
+        pipe.send(&feed.recv().await?).await?;
+    }
+    pipe.send(&Event::Ready { next: feed.offset }).await?;
     let Pipe { mut tx, mut rx } = pipe;
     let control = async {
-        while let Some(control) = rx.next().await {
-            input.apply(crate::calls::decode(&control)?).await?;
+        while let Some(bytes) = rx.next().await {
+            let control = crate::calls::decode(&bytes)?;
+            if let Control::Resize(size) = &control
+                && !size.valid()
+            {
+                return Err(Error::Other("Invalid PTY grid size".into()));
+            }
+            input.apply(control).await?;
         }
         Err(crate::calls::closed())
     };
     let send = async {
-        while let Some(bytes) = output.next().await {
-            tx.send(crate::calls::encode(&Event::Output(bytes))?)
-                .await
-                .map_err(|_| crate::calls::closed())?;
+        loop {
+            let event = feed.recv().await?;
+            let exited = matches!(event, Event::Exited);
+            crate::calls::send(&mut tx, &event).await?;
+            if exited {
+                return Ok(());
+            }
         }
-        exit.await.map_err(|_| Error::Other("PTY subscriber fell behind".into()))?;
-        tx.send(crate::calls::encode(&Event::Exited)?)
-            .await
-            .map_err(|_| crate::calls::closed())
     };
     pin_mut!(control, send);
     select(control, send).await.factor_first().0
@@ -588,14 +741,36 @@ pub(crate) async fn serve(mut pipe: Pipe, workspace: String, id: Id, cx: &AsyncA
 mod tests {
     use std::cell::RefCell;
 
+    use futures::FutureExt;
     use gpui::TestAppContext;
 
     use super::*;
+
+    #[test]
+    fn history_keeps_only_offsets_inside_both_retention_limits() {
+        let mut log = Journal::default();
+        log.record(Change::Output(vec![0; HISTORY_BYTES]));
+        log.record(Change::Output(vec![1]));
+        assert_eq!(log.bytes, 1);
+        assert!(log.index(0).is_err());
+        assert_eq!(log.index(1).unwrap(), 0);
+
+        for _ in 0..HISTORY_EVENTS {
+            log.record(Change::Resize(INITIAL_SIZE.into()));
+        }
+        assert_eq!(log.changes.len(), HISTORY_EVENTS);
+        assert_eq!(log.bytes, 0);
+        assert!(log.index(1).is_err());
+        assert_eq!(log.index(2).unwrap(), 0);
+        assert_eq!(log.index(log.next).unwrap(), HISTORY_EVENTS);
+        assert!(log.index(log.next + 1).is_err());
+    }
 
     #[gpui::test]
     fn a_hosted_plugin_uses_its_spec_and_releases_its_id_on_exit(cx: &mut TestAppContext) {
         let dir = crate::boot(cx);
         let ptys = cx.read(Ptys::get);
+        ptys.set_emulator(|_| Ok(Box::new(|_| {})));
         ptys.set_socket(dir.path().join("owner.sock"), Arc::new(Tabs::default()));
         let host = ptys.clone();
         let cwd = dir.path().to_path_buf();
@@ -619,17 +794,24 @@ mod tests {
             })
         });
         let id = cx.foreground_executor().block_test(launch).unwrap();
-        let (input, output, exit) = ptys.subscribe("workspace", id).unwrap();
+        let (input, feed) = ptys.subscribe("workspace", id, 0).unwrap();
         input.send(Control::Input(b"go\n".to_vec()));
-        let output = RefCell::new((output, Vec::new()));
+        let received = RefCell::new((feed, Vec::new()));
         crate::wait_until(cx, |_| {
-            let (rx, bytes) = &mut *output.borrow_mut();
-            while let Ok(chunk) = rx.try_recv() {
-                bytes.extend(chunk);
+            let (feed, output) = &mut *received.borrow_mut();
+            while let Some(event) = feed.recv().now_or_never() {
+                match event.unwrap() {
+                    Event::Changed {
+                        change: Change::Output(bytes),
+                        ..
+                    } => output.extend(bytes),
+                    Event::Exited => return true,
+                    _ => {}
+                }
             }
-            String::from_utf8_lossy(bytes).contains("plugin approved/none")
+            false
         });
-        cx.foreground_executor().block_test(exit).unwrap();
+        assert!(String::from_utf8_lossy(&received.into_inner().1).contains("plugin approved/none"));
         assert!(ptys.cwd(id.as_u64()).is_none());
     }
 }

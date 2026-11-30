@@ -2,14 +2,17 @@
 
 ## Purpose
 
-The kernel owns live shell and plugin PTYs. An attached client sends input and size changes
-and receives live bytes. Several clients can attach to the same hosted PTY.
+The kernel owns live shell and plugin PTYs. The host emulator answers VT queries even with no
+clients attached. Each viewer reconstructs its screen from the same ordered stream.
 
 ## Public API
 
 - `Scope::open_pty(cx, cwd)` starts a shell in a host workspace and returns its `HostedPty`.
-- `Scope::attach_pty(cx, pty)` opens a `PtyLink` on the current subscription. Use
-  `PtyLink::send` for input and resize and `PtyLink::recv` for output and exit.
+- `Scope::attach_pty(cx, pty, offset)` opens a `PtyLink` on the current subscription. Start at
+  zero with a fresh emulator or pass the next offset of an existing emulator.
+- `PtyLink::recv` yields ordered output and resize events, the replay boundary and exit.
+  `PtyLink::send` and `PtyLink::input` become available at the replay boundary.
+- `Ptys::set_emulator(factory)` installs the app's host emulator before hosted PTYs can start.
 - `Scope::close_pty(cx, pty)` explicitly stops the process by ID.
 - `Ptys::open_plugin(workspace, spec)` starts a hosted plugin TUI from a resolved core
   command spec. Local shell and plugin views hold a `Local` lease.
@@ -20,23 +23,24 @@ and receives live bytes. Several clients can attach to the same hosted PTY.
    filesystem. The kernel starts the command with `core::proc::pty::spawn`.
 2. Shells get the F2 owner socket. Its process-session registry and env directory lookup use
    the host PTY ID. Plugin TUIs use their approved command environment.
-3. Input and resize share one ordered queue. The reader drains the PTY into its live
-   subscribers. Each subscriber has its own bounded output queue.
-4. Dropping an attachment or its workspace subscription leaves the process and size in the
-   registry. The same PTY ID can be attached on a new subscription in that host boot.
+3. Input and resize share one ordered queue. The journal orders output and successful resizes.
+   It feeds the host emulator before publishing each change. Subscribers read the same journal.
+4. An attachment reads from its requested offset up to the journal's end at attachment time,
+   receives `Ready`, then continues at the next offset. A drop leaves the process running.
+   A new subscription in the same host boot can resume from the viewer's last applied change.
 5. Child exit, an explicit close or host shutdown removes the run. Closing a local tab
    releases its lease and stops its PTY.
 
 ## Gotchas
 
 - IDs belong to the host boot and workspace. Keep the `HostedPty` with its workspace scope.
-- Attach starts at live output. A reader that falls behind loses its attachment.
+- The journal retains up to 8 MiB of output or 8,192 changes per PTY, whichever fills first.
+  A request for an older offset is refused. The PTY and caught-up viewers keep running.
 - The local view's document ID is independent of the ID used by the owner socket.
 
 ## Tests
 
 `crates/kernel/src/calls.rs` connects two headless kernels and checks a scripted shell's
-output, resize, disconnect, reattach and close. `crates/kernel/src/pty.rs` checks the hosted
-plugin's environment and exit. `crates/app/tests/terminal.rs` checks that a local tab releases
-its PTY even when the shell ignores hangup. `crates/app/tests/cli.rs` exercises authorization
-on the owner socket.
+output, resize, replay boundaries, offset refusal and close. `crates/kernel/src/pty.rs` checks
+journal eviction and the hosted plugin's environment and exit.
+`crates/app/tests/cli.rs` exercises authorization on the owner socket.

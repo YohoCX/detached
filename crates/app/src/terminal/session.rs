@@ -12,18 +12,20 @@ use futures::channel::{mpsc, oneshot};
 use futures::future::Shared;
 use futures::{FutureExt, StreamExt};
 use gpui_kit::{
-    App, AppContext, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Pixels, Task,
+    App, AppContext, AsyncApp, Bounds, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
+    Pixels, Task, WeakEntity,
 };
 use parking_lot::Mutex;
 
 use super::ghostty::{Mode, Term};
 use super::keys;
 use kernel::activity::Activity;
+use kernel::calls::{AttachError, HostedPty, PtyInput, Scope};
 use kernel::pty::{self, Control, Input, Io, Local, Ptys};
 use kernel::workspace::Workspace;
 use kernel::{blocking, core};
 
-const SCROLLBACK: usize = 1000;
+pub(super) const SCROLLBACK: usize = 1000;
 const MEMORY_EVERY: Duration = Duration::from_secs(2);
 
 pub enum Event {
@@ -31,23 +33,6 @@ pub enum Event {
     Title(Option<String>),
     Clipboard(String),
     Wakeup,
-}
-
-/// Where the emulator sends its events, and its replies to the shell.
-#[derive(Clone)]
-pub struct Listener {
-    events: mpsc::UnboundedSender<Event>,
-    input: Input,
-}
-
-impl Listener {
-    pub fn send(&self, e: Event) {
-        let _ = self.events.unbounded_send(e);
-    }
-
-    pub fn write(&self, bytes: Vec<u8>) {
-        self.input.send(Control::Input(bytes));
-    }
 }
 
 /// Columns and rows of the screen.
@@ -63,7 +48,8 @@ pub struct Exited;
 pub struct Session {
     pub term: Arc<Mutex<Term>>,
     run: Option<Local>,
-    listener: Listener,
+    input: Option<Input>,
+    hosted: Option<Hosted>,
     shell: String,
     command: bool,
     /// Where it started, for a new shell in its place after a restart.
@@ -82,6 +68,13 @@ pub struct Session {
     _memory: Option<Task<()>>,
 }
 
+#[derive(Default)]
+struct Hosted {
+    input: Option<PtyInput>,
+    requested: Option<pty::Size>,
+    error: Option<String>,
+}
+
 impl EventEmitter<Exited> for Session {}
 
 type Exit = Shared<oneshot::Receiver<()>>;
@@ -97,39 +90,41 @@ pub struct Started {
 
 struct Screen {
     term: Arc<Mutex<Term>>,
-    listener: Listener,
+    input: Option<Input>,
     rx: mpsc::UnboundedReceiver<Event>,
 }
 
-const GRID: Grid = Grid {
+pub(super) const GRID: Grid = Grid {
     cols: pty::INITIAL_SIZE.cols as usize,
     rows: pty::INITIAL_SIZE.rows as usize,
 };
 
 impl Screen {
-    fn new() -> io::Result<(Self, Io)> {
-        let mut io = Io::new();
+    fn new(io: Option<&mut Io>) -> io::Result<Self> {
         let (events, rx) = mpsc::unbounded();
-        let listener = Listener {
-            events,
-            input: io.input(),
-        };
-        let term = Arc::new(Mutex::new(Term::new(GRID, SCROLLBACK, listener.clone())?));
-        let screen = term.clone();
-        let events = listener.events.clone();
-        io.on_output(move |bytes| {
-            if screen.lock().advance(bytes) {
-                let _ = events.unbounded_send(Event::Wakeup);
-            }
-        });
-        Ok((Self { term, listener, rx }, io))
+        let input = io.as_deref().map(Io::input);
+        let term = Arc::new(Mutex::new(Term::new(input.clone(), Some(events.clone()))?));
+        if let Some(io) = io {
+            let screen = term.clone();
+            io.on_output(move |bytes| {
+                if screen.lock().advance(bytes) {
+                    let _ = events.unbounded_send(Event::Wakeup);
+                }
+            });
+        }
+        Ok(Self { term, input, rx })
+    }
+
+    fn local() -> io::Result<(Self, Io)> {
+        let mut io = Io::new();
+        Ok((Self::new(Some(&mut io))?, io))
     }
 }
 
 pub(crate) fn start_plugin(ptys: Ptys, workspace: String, spec: Spec) -> io::Result<Started> {
     let program = program_name(&spec.program);
     let cwd = spec.cwd.clone();
-    let (screen, io) = Screen::new()?;
+    let (screen, io) = Screen::local()?;
     let (run, exited) = ptys.local_plugin(workspace, spec, io)?;
     Ok(Started {
         screen,
@@ -148,7 +143,7 @@ pub(super) fn start_command(
     display: Option<detached_core::owner::DisplayEnv>,
 ) -> io::Result<Started> {
     let program = program_name(Path::new(&command.get_argv()[0]));
-    let (screen, io) = Screen::new()?;
+    let (screen, io) = Screen::local()?;
     let (run, exited) = ptys.local_shell(workspace, cwd.clone(), Some(command), display, io)?;
     Ok(Started {
         screen,
@@ -168,7 +163,7 @@ fn program_name(path: &Path) -> String {
 
 impl Session {
     pub(super) fn open(cwd: PathBuf, cx: &mut App) -> io::Result<Entity<Self>> {
-        let (screen, io) = Screen::new()?;
+        let (screen, io) = Screen::local()?;
         let workspace = Workspace::get(cx).scope().id().workspace.clone();
         let host = Ptys::get(cx);
         let core = core(cx).clone();
@@ -179,6 +174,25 @@ impl Session {
         Ok(cx.new(|cx| {
             let lifecycle = lifecycle(launch, cx);
             Self::with_screen(screen, cwd, None, None, lifecycle, cx)
+        }))
+    }
+
+    pub fn attach_hosted(
+        cwd: PathBuf,
+        scope: Scope,
+        pty: HostedPty,
+        cx: &mut App,
+    ) -> io::Result<Entity<Self>> {
+        let screen = Screen::new(None)?;
+        Ok(cx.new(|cx| {
+            let term = screen.term.clone();
+            let lifecycle = cx.spawn(async move |this, cx| {
+                follow_host(this, term, scope, pty, cx).await;
+            });
+            let mut session = Self::with_screen(screen, cwd, None, None, lifecycle, cx);
+            session.shell = "Terminal".into();
+            session.hosted = Some(Hosted::default());
+            session
         }))
     }
 
@@ -202,7 +216,8 @@ impl Session {
         Self {
             term: s.term,
             run,
-            listener: s.listener,
+            input: s.input,
+            hosted: None,
             command: program.is_some(),
             shell: program.unwrap_or_else(shell_name),
             cwd,
@@ -234,26 +249,49 @@ impl Session {
         self.term.lock().mode()
     }
 
-    pub fn write(&self, bytes: Vec<u8>) {
-        if !bytes.is_empty() {
-            self.listener.write(bytes);
+    fn send(&mut self, control: Control) -> bool {
+        if let Some(input) = &self.input {
+            input.send(control);
+            true
+        } else {
+            self.hosted
+                .as_mut()
+                .and_then(|hosted| hosted.input.as_mut())
+                .is_some_and(|input| input.try_send(control))
         }
     }
 
-    /// What the user types: it scrolls back to the prompt and drops the selection.
-    pub fn input(&self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+    pub fn write(&mut self, bytes: Vec<u8>) {
+        if !bytes.is_empty() {
+            self.send(Control::Input(bytes));
+        }
+    }
+
+    pub fn input(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        if !self.send(Control::Input(bytes)) {
+            return;
+        }
         let mut term = self.term.lock();
         term.scroll_to_bottom();
         term.clear_selection();
         drop(term);
-        self.write(bytes);
         cx.notify();
     }
 
-    pub fn paste(&self, cx: &mut Context<Self>) {
+    pub fn paste(&mut self, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
             self.input(keys::paste(&text, self.mode()), cx);
         }
+    }
+
+    pub fn host_status(&self) -> Option<&str> {
+        let hosted = self.hosted.as_ref()?;
+        hosted.input.is_none().then(|| {
+            hosted
+                .error
+                .as_deref()
+                .unwrap_or("Reconnecting to host terminal…")
+        })
     }
 
     /// False when nothing is selected.
@@ -265,13 +303,29 @@ impl Session {
             .is_some()
     }
 
-    pub fn resize(&mut self, grid: Grid, cell: gpui_kit::Size<Pixels>) {
-        if grid != self.grid && grid.cols > 1 && grid.rows > 0 {
-            self.grid = grid;
-            let cell = (f32::from(cell.width) as u16, f32::from(cell.height) as u16);
-            self.term.lock().resize(grid, cell.0, cell.1);
-            self.listener.input.send(pty_size(grid, cell).into());
+    pub fn resize(&mut self, grid: Grid, cell: gpui_kit::Size<Pixels>) -> bool {
+        if grid.cols <= 1 || grid.rows == 0 {
+            return false;
         }
+        let cell = (f32::from(cell.width) as u16, f32::from(cell.height) as u16);
+        let size = pty_size(grid, cell);
+        if let Some(hosted) = &mut self.hosted {
+            let size = pty::Size::from(size);
+            if hosted.requested != Some(size)
+                && let Some(input) = &mut hosted.input
+                && input.try_send(Control::Resize(size))
+            {
+                hosted.requested = Some(size);
+            }
+            return false;
+        }
+        if grid == self.grid {
+            return false;
+        }
+        self.grid = grid;
+        self.term.lock().resize(grid, cell.0, cell.1);
+        self.send(size.into());
+        true
     }
 
     fn on(&mut self, e: Event, cx: &mut Context<Self>) {
@@ -285,7 +339,99 @@ impl Session {
 
     fn exited(&mut self, cx: &mut Context<Self>) {
         self._memory = None;
+        if let Some(hosted) = &mut self.hosted {
+            hosted.input = None;
+            hosted.error = Some("Host terminal ended".into());
+        }
         cx.emit(Exited);
+    }
+}
+
+async fn follow_host(
+    this: WeakEntity<Session>,
+    term: Arc<Mutex<Term>>,
+    scope: Scope,
+    pty: HostedPty,
+    cx: &mut AsyncApp,
+) {
+    let mut offset = 0;
+    loop {
+        let attach = cx.update(|cx| scope.attach_pty(cx, &pty, offset));
+        match attach.await {
+            Ok(mut link) => {
+                let mut replaying = true;
+                while let Ok(first) = link.recv().await {
+                    let mut batch = vec![first];
+                    while batch.len() < 16 {
+                        let Some(Ok(event)) = link.recv().now_or_never() else {
+                            break;
+                        };
+                        batch.push(event);
+                    }
+                    let term = term.clone();
+                    let (next, grid, title, ready, exited) = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let mut next = offset;
+                            let (mut ready, mut exited) = (false, false);
+                            let mut term = term.lock();
+                            for event in batch {
+                                match event {
+                                    pty::Event::Changed { offset, change } => {
+                                        term.apply(&change, replaying && !ready);
+                                        next = offset + 1;
+                                    }
+                                    pty::Event::Ready { .. } => ready = true,
+                                    pty::Event::Exited => exited = true,
+                                }
+                            }
+                            (next, term.grid(), term.title(), ready, exited)
+                        })
+                        .await;
+                    offset = next;
+                    let shown = this.update(cx, |s, cx| {
+                        s.grid = grid;
+                        s.title = title;
+                        if ready
+                            && let Some(hosted) = &mut s.hosted
+                        {
+                            hosted.input = link.input();
+                        }
+                        if exited {
+                            s.exited(cx);
+                        }
+                        cx.notify();
+                    });
+                    if shown.is_err() || exited {
+                        return;
+                    }
+                    replaying &= !ready;
+                    if !replaying {
+                        cx.background_executor().timer(blocking::FRAME).await;
+                    }
+                }
+            }
+            Err(AttachError::Unavailable(error)) => {
+                let _ = this.update(cx, |s, cx| {
+                    if let Some(hosted) = &mut s.hosted {
+                        hosted.error = Some(error);
+                    }
+                    cx.notify();
+                });
+                return;
+            }
+            Err(AttachError::Disconnected) => {}
+        }
+        let shown = this.update(cx, |s, cx| {
+            if let Some(hosted) = &mut s.hosted {
+                hosted.input = None;
+            }
+            cx.notify();
+        });
+        if shown.is_err() {
+            return;
+        }
+        cx.background_executor().timer(Duration::from_secs(1)).await;
     }
 }
 

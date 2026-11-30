@@ -5,7 +5,10 @@ use std::io;
 use std::ptr::{null, null_mut};
 use std::time::Instant;
 
-use super::session::{Event, Grid, Listener};
+use futures::channel::mpsc;
+use kernel::pty::{self, Change, Control, Input};
+
+use super::session::{Event, GRID, Grid, SCROLLBACK};
 
 #[cfg(test)]
 mod layout;
@@ -306,7 +309,7 @@ pub struct Attrs {
 }
 
 /// The DEC modes the keys, the mouse and the wheel follow.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Mode {
     pub app_cursor: bool,
     pub bracketed_paste: bool,
@@ -323,6 +326,12 @@ pub enum Gesture {
     Press = 0,
     Release = 1,
     Drag = 2,
+}
+
+struct Listener {
+    input: Option<Input>,
+    events: Option<mpsc::UnboundedSender<Event>>,
+    replaying: std::cell::Cell<bool>,
 }
 
 pub struct Term {
@@ -346,8 +355,16 @@ pub struct Term {
 unsafe impl Send for Term {}
 
 impl Term {
-    pub fn new(grid: Grid, scrollback: usize, listener: Listener) -> io::Result<Term> {
-        let listener = Box::new(listener);
+    pub fn new(
+        input: Option<Input>,
+        events: Option<mpsc::UnboundedSender<Event>>,
+    ) -> io::Result<Term> {
+        let grid = GRID;
+        let listener = Box::new(Listener {
+            input,
+            events,
+            replaying: std::cell::Cell::new(false),
+        });
         let mut term = Term {
             t: null_mut(),
             render: null_mut(),
@@ -380,10 +397,16 @@ impl Term {
             let t = term.t;
             let ud: *const Listener = &*term.listener;
             ghostty_terminal_set(t, opt::USERDATA, ud.cast());
-            ghostty_terminal_set(t, opt::WRITE_PTY, write_pty as *const c_void);
-            ghostty_terminal_set(t, opt::TITLE_CHANGED, title_changed as *const c_void);
-            ghostty_terminal_set(t, opt::CLIPBOARD_WRITE, clipboard_write as *const c_void);
-            ghostty_terminal_set(t, opt::SCROLLBACK_MAX_LINES, ptr(&scrollback));
+            if term.listener.input.is_some() {
+                ghostty_terminal_set(t, opt::WRITE_PTY, write_pty as *const c_void);
+            }
+            if term.listener.events.is_some() {
+                ghostty_terminal_set(t, opt::CLIPBOARD_WRITE, clipboard_write as *const c_void);
+                if term.listener.input.is_some() {
+                    ghostty_terminal_set(t, opt::TITLE_CHANGED, title_changed as *const c_void);
+                }
+            }
+            ghostty_terminal_set(t, opt::SCROLLBACK_MAX_LINES, ptr(&SCROLLBACK));
             // Grapheme clusters (mode 2027) on, as in Ghostty: 👍🏽 is one wide cell, not two.
             let clusters = ModeConfig {
                 mode: 2027,
@@ -391,7 +414,34 @@ impl Term {
             };
             ghostty_terminal_set(t, opt::MODE_DEFAULT, ptr(&clusters));
         }
+        term.apply(&Change::Resize(pty::INITIAL_SIZE.into()), false);
         Ok(term)
+    }
+
+    pub(super) fn apply(&mut self, change: &Change, replaying: bool) {
+        self.listener.replaying.set(replaying);
+        match change {
+            Change::Output(bytes) => {
+                self.advance(bytes);
+            }
+            Change::Resize(size) => self.resize(
+                Grid {
+                    cols: size.cols.into(),
+                    rows: size.rows.into(),
+                },
+                size.pixel_width / size.cols,
+                size.pixel_height / size.rows,
+            ),
+        }
+        self.listener.replaying.set(false);
+    }
+
+    pub(super) fn grid(&self) -> Grid {
+        self.grid
+    }
+
+    pub(super) fn title(&self) -> Option<String> {
+        terminal_title(self.t)
     }
 
     /// Parses what the shell wrote; true when the UI needs a wakeup to draw it.
@@ -433,6 +483,7 @@ impl Term {
         let (cols, rows, w, h) = (grid.cols as u16, grid.rows as u16, cell_width, cell_height);
         // SAFETY: a live handle.
         unsafe { ghostty_terminal_resize(self.t, cols, rows, w.into(), h.into()) };
+        self.mode = self.modes();
     }
 
     /// Scrolls `up` lines into the history, or down when negative.
@@ -684,33 +735,35 @@ fn attrs(bits: u16) -> Attrs {
 
 extern "C" fn write_pty(_: Handle, ud: *mut c_void, data: *const u8, len: usize) {
     // SAFETY: ud is the terminal's boxed listener and data a slice for the length of the call.
-    let (listener, bytes) = unsafe {
-        (
-            &*ud.cast::<Listener>(),
-            std::slice::from_raw_parts(data, len),
-        )
-    };
-    listener.write(bytes.to_vec());
+    let listener = unsafe { &*ud.cast::<Listener>() };
+    if let Some(input) = &listener.input
+        && !listener.replaying.get()
+    {
+        let bytes = unsafe { std::slice::from_raw_parts(data, len) };
+        input.send(Control::Input(bytes.to_vec()));
+    }
 }
 
-extern "C" fn title_changed(t: Handle, ud: *mut c_void) {
+fn terminal_title(t: Handle) -> Option<String> {
     let mut title = Str {
         ptr: null(),
         len: 0,
     };
-    // SAFETY: ud is the terminal's boxed listener; the title is borrowed until the next mutation.
-    let (listener, title) = unsafe {
+    // SAFETY: the title is borrowed until the next terminal mutation.
+    unsafe {
         ghostty_terminal_get(t, data::TITLE, out(&mut title));
-        let bytes = match title.len {
-            0 => &[][..],
-            n => std::slice::from_raw_parts(title.ptr, n),
-        };
-        (
-            &*ud.cast::<Listener>(),
-            String::from_utf8_lossy(bytes).into_owned(),
-        )
-    };
-    listener.send(Event::Title(Some(title).filter(|t| !t.is_empty())));
+        (title.len > 0).then(|| {
+            String::from_utf8_lossy(std::slice::from_raw_parts(title.ptr, title.len)).into_owned()
+        })
+    }
+}
+
+extern "C" fn title_changed(t: Handle, ud: *mut c_void) {
+    // SAFETY: userdata is the terminal's boxed listener.
+    let listener = unsafe { &*ud.cast::<Listener>() };
+    if let Some(events) = &listener.events {
+        let _ = events.unbounded_send(Event::Title(terminal_title(t)));
+    }
 }
 
 /// OSC 52 and its kin: the text they carry goes to the clipboard.
@@ -727,10 +780,14 @@ extern "C" fn clipboard_write(_: Handle, ud: *mut c_void, w: *const ClipboardWri
             c.mime.len == 0
                 || std::slice::from_raw_parts(c.mime.ptr, c.mime.len).starts_with(b"text/")
         });
-        if let Some(c) = text.filter(|c| c.data.len > 0) {
+        let listener = &*ud.cast::<Listener>();
+        if !listener.replaying.get()
+            && let Some(events) = &listener.events
+            && let Some(c) = text.filter(|c| c.data.len > 0)
+        {
             let data = std::slice::from_raw_parts(c.data.ptr, c.data.len);
             let text = String::from_utf8_lossy(data).into_owned();
-            (*ud.cast::<Listener>()).send(Event::Clipboard(text));
+            let _ = events.unbounded_send(Event::Clipboard(text));
         }
         let reply = ClipboardReply {
             size: size_of::<ClipboardReply>(),
@@ -739,4 +796,9 @@ extern "C" fn clipboard_write(_: Handle, ud: *mut c_void, w: *const ClipboardWri
         };
         (w.reply)(w, &reply);
     }
+}
+
+pub(super) fn host_emulator(input: Input) -> io::Result<pty::Emulator> {
+    let mut term = Term::new(Some(input), None)?;
+    Ok(Box::new(move |change| term.apply(change, false)))
 }

@@ -183,6 +183,7 @@ App tests use the headless harness. Use loopback first and local fakes for any a
   checkpoint or complete resize-aware replay, then stream from the next offset. Keep VT replies on the host
   and suppress replay side effects. Done when a headless comparison covers cursor, modes, alternate screen,
   resize and scrollback before and after a drop, with a bounded retention strategy. Needs RM21.
+  Implemented on loopback (2026-11-30).
 - **RM23 Agents and extensions.** Kernel `agents.rs`, `skills.rs`, `plugins.rs`; app `settings/{agents,skills}.rs`
   and `plugins/{settings,tab}.rs`. Route host settings, install progress, plugin rows and actions. Use RM21's
   PTY for plugin TUI. Done when fixtures prove install, rows, action and TUI target the host. Needs RM13, RM21.
