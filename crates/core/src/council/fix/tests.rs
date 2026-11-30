@@ -284,3 +284,23 @@ fn a_gone_subject_is_an_error_not_untrusted() {
     let e = now(&sb.state, &at, true).unwrap_err().to_string();
     assert!(e.contains("No branch feat"), "{e}");
 }
+
+#[test]
+fn a_reviewed_fix_cannot_merge_a_new_head_or_discard_a_repurposed_tree() {
+    let (sb, repo) = sandbox();
+    trust(&sb, &repo);
+    let subject = subject(&sb, &repo, "feat");
+    let fix = made(&sb, &repo, "f1-1").unwrap();
+    let reviewed = sb.commit(&fix.tree, "fixed", "first", "reviewed fix");
+    let current = sb.commit(&fix.tree, "fixed", "second", "new head");
+    let error = merge_reviewed(&sb.state, &subject, &fix.branch, &reviewed).unwrap_err();
+    assert!(error.to_string().contains("Fix commit changed"));
+    assert_eq!(sb.git(&repo, &["rev-parse", "feat"]), subject.head_sha);
+    merge_reviewed(&sb.state, &subject, &fix.branch, &current).unwrap();
+    sb.git(&fix.tree, &["switch", "-qc", "another-task"]);
+    let error = discard_reviewed(
+        &sb.state, [&repo, &fix.tree], &fix.branch, &Cancel::default(), &|_| {},
+    ).unwrap_err();
+    assert!(error.to_string().contains("changed branches"));
+    assert!(fix.tree.is_dir());
+}

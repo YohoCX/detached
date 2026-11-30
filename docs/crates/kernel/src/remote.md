@@ -3,8 +3,8 @@
 ## Purpose
 
 `Remote` subscribes to the host kernel from a client workspace. It applies repository listings,
-worksets, chats, waiting entries, Council runs, repository status, settings and running operations
-to the existing kernel entities.
+worksets, chats, waiting entries, Council runs and Fix phases, acceptance results, repository status,
+settings and running operations to the existing kernel entities.
 
 ## Public API
 

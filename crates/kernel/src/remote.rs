@@ -16,12 +16,14 @@ use serde::{Deserialize, Serialize};
 use crate::activity::{Activity, Op};
 use crate::calls::{Pipe, Request, Scope, ScopeId, closed};
 use crate::chat::{self, Chats};
+use crate::council::fixes;
 use crate::council::live::{self as council, Councils};
 use crate::invalidate::{self, Interests, WatchSet};
 use crate::resource::{self, Input, On};
 use crate::session::HistoryRevision;
 use crate::settings::Settings;
 use crate::waiting::{self, Waiting};
+use crate::workset::acceptance;
 use crate::workspace::{ProjectionChanged, Workspace};
 
 const DIAL: Duration = Duration::from_secs(5);
@@ -39,7 +41,7 @@ pub struct Version {
 impl Version {
     pub fn current() -> Self {
         Self {
-            protocol: 8,
+            protocol: 9,
             build: env!("CARGO_PKG_VERSION").into(),
         }
     }
@@ -368,6 +370,8 @@ struct Snapshot {
     chats: BTreeMap<String, chat::Snapshot>,
     councils: council::Projection,
     waiting: waiting::Snapshot,
+    acceptance: acceptance::Snapshot,
+    fixes: fixes::Snapshot,
     history: u64,
 }
 
@@ -380,6 +384,8 @@ struct Patch {
     chats: BTreeMap<String, Option<chat::Snapshot>>,
     councils: council::Patch,
     waiting: Option<waiting::Snapshot>,
+    acceptance: Option<acceptance::Snapshot>,
+    fixes: Option<fixes::Snapshot>,
     history_changed: bool,
 }
 
@@ -392,6 +398,8 @@ impl Patch {
             && self.chats.is_empty()
             && self.councils.is_empty()
             && self.waiting.is_none()
+            && self.acceptance.is_none()
+            && self.fixes.is_none()
             && !self.history_changed
     }
 }
@@ -408,6 +416,8 @@ impl Snapshot {
             chats: chat::capture(scope, cx),
             councils: council::Projection::capture(scope, cx),
             waiting: waiting::capture(scope, cx),
+            acceptance: acceptance::capture(scope, cx),
+            fixes: fixes::capture(scope, cx),
             history: cx.try_global::<HistoryRevision>().map_or(0, |h| h.0),
         })
     }
@@ -442,6 +452,8 @@ impl Snapshot {
         Patch {
             chats,
             councils: self.councils.patch(&before.councils),
+            acceptance: (before.acceptance != self.acceptance).then(|| self.acceptance.clone()),
+            fixes: (before.fixes != self.fixes).then(|| self.fixes.clone()),
             waiting: (before.waiting != self.waiting).then(|| self.waiting.clone()),
             history_changed: before.history != self.history,
             listing: (before.listing != self.listing).then(|| self.listing.clone()),
@@ -466,6 +478,8 @@ fn apply(scope: &Scope, ticket: &Ticket, body: Body, opening: bool, cx: &mut App
                 settings: Some(snapshot.settings),
                 ops: Some(snapshot.ops),
                 waiting: Some(snapshot.waiting),
+                acceptance: Some(snapshot.acceptance),
+                fixes: Some(snapshot.fixes),
                 councils: snapshot.councils.full(),
                 history_changed: false,
                 chats: snapshot
@@ -515,6 +529,12 @@ fn apply(scope: &Scope, ticket: &Ticket, body: Body, opening: bool, cx: &mut App
         });
     }
     chat::project(id, patch.chats, fresh, cx);
+    if let Some(acceptance) = patch.acceptance {
+        acceptance::project(id, acceptance, cx);
+    }
+    if let Some(fixes) = patch.fixes {
+        fixes::project(id, fixes, cx);
+    }
     if let Some(waiting) = patch.waiting {
         waiting::project(id, waiting, cx);
     }
@@ -679,6 +699,14 @@ pub(crate) async fn subscribe(
         let history = cx.observe_global::<HistoryRevision>(move |_| {
             let _ = signal.borrow_mut().try_send(());
         });
+        let signal = tx.clone();
+        let acceptance = cx.observe_global::<acceptance::Runs>(move |_| {
+            let _ = signal.borrow_mut().try_send(());
+        });
+        let signal = tx.clone();
+        let fixes = cx.observe_global::<fixes::Fixes>(move |_| {
+            let _ = signal.borrow_mut().try_send(());
+        });
         let queue = pending.clone();
         let watch_client = invalidate::watch_client(
             scope.clone(),
@@ -693,7 +721,7 @@ pub(crate) async fn subscribe(
             Subscription::new(scope.clone(), cx),
             dirty,
             watch_client,
-            (changed, settings, ops, chats, councils, waiting, history),
+            (changed, settings, ops, chats, councils, waiting, history, acceptance, fixes),
         )
     });
     let capture = || cx.update(|cx| Snapshot::capture(&scope, cx)).ok_or_else(protocol);
@@ -864,6 +892,8 @@ mod tests {
             chats: BTreeMap::new(),
             councils: council::Projection::default(),
             waiting: waiting::Snapshot::default(),
+            acceptance: acceptance::Snapshot::default(),
+            fixes: fixes::Snapshot::default(),
             history: 0,
         }
     }

@@ -18,8 +18,9 @@ open their merge requests.
 - `Row::selection()` captures the reviewed `Commit`, base and local `Merge` preview.
 - `apply(core, job, selection, action)` revalidates a selection and returns its `Outcome`.
   `Action` selects a check, local merge or publish.
-- Kernel `preview` loads rows on the blocking pool and refreshes on status updates and while Review
-  is open. `start` runs a cancellable batch and `run` retains its results per session.
+- Kernel `preview` loads scoped rows through `Scope::preview_acceptance` and refreshes on status
+  updates and while Review is open. `Scope::accept_session` runs a cancellable batch.
+  Kernel `run` exposes its state and results by workspace and session.
 
 ## Flow
 
@@ -34,8 +35,10 @@ open their merge requests.
 4. Push & MR set confirms the selected branches and destinations. It pushes the approved SHAs
    with explicit refspecs and opens one MR per successful push through `api::create_mr`.
    An existing open MR for the same branch and target is reused.
-5. The operation retains results per repository. If a push succeeds and the MR fails, Review
-   reports both outcomes. The owner can retry the action for the same commits.
+5. The serving kernel retains results per repository and mirrors them with the running state.
+   The Activity operation belongs to that workspace and cancels on the serving kernel.
+   If a push succeeds and the MR fails, Review reports both outcomes. The owner can retry the
+   action for the same commits.
 
 ## Gotchas
 
@@ -44,11 +47,13 @@ open their merge requests.
   require a named target.
 - Publishing uses the branch's forge push source when available. A new local branch uses the
   checkout's MR remote and sets its upstream after the push. Repos with no commits ahead are skipped.
-- A batch can finish partially. Successful repo operations take effect independently.
+- The host accepts one batch at a time per session. Successful repo operations take effect
+  independently of failures elsewhere in the batch.
 
 ## Tests
 
 Core tests next to the module cover stale commits, dirty and diverged targets, pinned bases and
-checks tied to a clean commit and definition. Kernel tests cover a partial merge after a target
-changes. `crates/app/tests/review.rs` covers the confirmation and a real local push with MRs on
-the forge fake, including an unchanged member and a repeat publish.
+checks tied to a clean commit and definition. The kernel loopback test covers concurrent
+acceptance and a partial merge after a target changes. `crates/app/tests/review.rs` covers
+confirmation, a host merge and a real push with MRs on the forge fake, including an unchanged
+member and a repeat publish.

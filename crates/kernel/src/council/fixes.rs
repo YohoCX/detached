@@ -1,27 +1,32 @@
 //! A Fix as it runs: its branch and managed worktree made off the main thread, its session in
 //! orchestrator mode, and its re-check once its turn ends with commits.
 
-use std::path::{Path, PathBuf};
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::Arc;
 
 use detached_core::adapters::CLAUDE;
 use detached_core::backend::{Kind, Spec};
 use detached_core::council::fix;
-use detached_core::council::record::{Event, Of, Subject};
-use detached_core::council::run::{Preview, Start};
+use detached_core::council::record::{self, Event, State};
+use detached_core::council::run::{self, Preview, Start};
 use detached_core::error::{Error, Result};
-use detached_core::host;
-use detached_core::state::AppState;
+use detached_core::state::{AppState, Cancel};
+use futures::channel::oneshot;
 use gpui::{App, AppContext, Context, Entity, Global, Subscription, Task};
+use serde::{Deserialize, Serialize};
 
-use super::live::{self, Council};
+use super::live;
 use crate::activity::Activity;
 use crate::blocking;
+use crate::calls::{FindingRef, FixAction, ScopeId};
 use crate::host::Identity;
 use crate::session::{self, Item, Seat, Session};
+use crate::workspace::Workspace;
 
 type Progress<'a> = &'a (dyn Fn(&str) + Sync);
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Phase {
     Making,
     Working,
@@ -48,125 +53,271 @@ pub struct Fix {
     role: String,
     base: String,
     branch: String,
+    scope: ScopeId,
+    exit: Option<oneshot::Receiver<()>>,
     _watch: Option<Subscription>,
     tasks: Vec<Task<()>>,
 }
 
 #[derive(Default)]
-struct Fixes(Vec<Entity<Fix>>);
+pub(crate) struct Fixes {
+    runs: Vec<Entity<Fix>>,
+    busy: HashSet<FindingRef>,
+}
 
 impl Global for Fixes {}
 
 pub fn all(cx: &App) -> impl Iterator<Item = Entity<Fix>> + '_ {
     cx.try_global::<Fixes>()
         .into_iter()
-        .flat_map(|f| f.0.iter().cloned())
+        .flat_map(|f| &f.runs)
+        .filter(|f| {
+            let active = Workspace::get(cx).scope().id();
+            let scope = &f.read(cx).scope;
+            scope == active || (scope.is_local() && active.is_local())
+        })
+        .cloned()
 }
 
 pub fn observe_runs<V: 'static>(cx: &mut Context<V>) -> Subscription {
     cx.observe_global::<Fixes>(|_, cx| cx.notify())
 }
 
-/// The live Fix of a run's finding.
-pub fn find(cx: &App, [repo, task, run, finding]: [&str; 4]) -> Option<Entity<Fix>> {
-    let all = cx.try_global::<Fixes>()?.0.iter();
-    all.rev()
+pub fn find(cx: &App, ids: [&str; 4]) -> Option<Entity<Fix>> {
+    find_in(Workspace::get(cx).scope().id(), &FindingRef::from(ids), cx)
+}
+
+pub fn find_in(scope: &ScopeId, id: &FindingRef, cx: &App) -> Option<Entity<Fix>> {
+    cx.try_global::<Fixes>()?
+        .runs
+        .iter()
         .find(|f| {
             let f = f.read(cx);
-            (&*f.repo, &*f.task, &*f.run, &*f.finding) == (repo, task, run, finding)
+            f.scope == *scope && f.matches(id)
         })
         .cloned()
 }
 
-/// The subject as it is now with its trust, and the brief of a Fix of `f` the owner sees first.
-pub fn preview(s: Subject, f: host::Finding, cx: &mut App) -> Task<Result<(Preview, String)>> {
-    let Of::Mr { number, .. } = s.of else {
-        let core = crate::core(cx).clone();
-        return blocking::run(cx, move || {
-            fix::preview(&core, &s, &f, &s.head_sha, &Default::default())
-        });
-    };
-    // An MR's preview may fetch it: an op, which shows and cancels.
-    let (repo, label) = (s.repo.clone(), format!("Fix on !{number}"));
-    let op = move |core: &AppState, id, _: &(dyn Fn(&str) + Sync)| {
-        core.op(id, |c| fix::preview(core, &s, &f, &s.head_sha, c))
-    };
-    let a = crate::activity::Activity::global(cx);
-    a.update(cx, |a, cx| a.run_op(&repo, &label, op, cx))
+pub(crate) fn busy(id: &FindingRef, cx: &App) -> bool {
+    cx.try_global::<Fixes>().is_some_and(|fixes| {
+        fixes.busy.contains(id)
+            || fixes.runs.iter().any(|f| {
+                let f = f.read(cx);
+                f.scope.is_local() && f.matches(id) && f.phase.active()
+            })
+    })
 }
 
-/// Starts a Fix of a run's finding on the head the owner saw, with the brief as the owner left it;
-/// `role` raised the finding.
-pub fn start(
-    ids: [&str; 4],
+pub(crate) fn sessions<'a>(
+    scope: &'a ScopeId,
+    cx: &'a App,
+) -> impl Iterator<Item = &'a Entity<Session>> {
+    cx.try_global::<Fixes>()
+        .into_iter()
+        .flat_map(|fixes| &fixes.runs)
+        .map(|f| f.read(cx))
+        .filter(move |f| f.scope == *scope)
+        .filter_map(|f| f.session.as_ref())
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct View {
+    id: FindingRef,
+    phase: Phase,
+    session: Option<session::Snapshot>,
+}
+
+pub(crate) type Snapshot = Vec<View>;
+
+pub(crate) fn capture(scope: &ScopeId, cx: &App) -> Snapshot {
+    cx.try_global::<Fixes>()
+        .into_iter()
+        .flat_map(|fixes| &fixes.runs)
+        .map(|f| f.read(cx))
+        .filter(|f| f.scope == *scope)
+        .map(|f| View {
+            id: [f.repo.as_str(), &f.task, &f.run, &f.finding].into(),
+            phase: f.phase.clone(),
+            session: f.session.as_ref().map(|s| session::Snapshot::capture(s.read(cx), cx)),
+        })
+        .collect()
+}
+
+pub(crate) fn project(scope: &ScopeId, snapshot: Snapshot, cx: &mut App) {
+    let old = cx.try_global::<Fixes>()
+        .into_iter()
+        .flat_map(|fixes| &fixes.runs)
+        .filter(|f| f.read(cx).scope == *scope)
+        .cloned()
+        .collect::<Vec<_>>();
+    let mut runs = Vec::new();
+    for View { id, phase, session } in snapshot {
+        let existing = old.iter().find(|f| f.read(cx).matches(&id));
+        let prior = existing.and_then(|f| f.read(cx).session.clone());
+        let session = session.map(|s| s.project(scope, prior.as_ref(), cx));
+        let f = existing
+            .cloned()
+            .unwrap_or_else(|| cx.new(|_| Fix::new(scope.clone(), id, phase.clone())));
+        f.update(cx, |f, cx| {
+            if f.phase != phase || f.session != session {
+                f.phase = phase;
+                f.session = session;
+                cx.notify();
+            }
+        });
+        runs.push(f);
+    }
+    let fixes = cx.default_global::<Fixes>();
+    fixes.runs.retain(|f| !old.contains(f));
+    fixes.runs.extend(runs);
+}
+
+fn load(core: &AppState, id: &FindingRef) -> Result<State> {
+    let dir = run::dir(core, Path::new(&id.repo), &id.task, &id.run)?;
+    Ok(State::replay(&record::read(&dir)?))
+}
+
+pub(crate) fn preview_in(
+    scope: ScopeId,
+    id: FindingRef,
+    cx: &mut App,
+) -> Task<Result<(Preview, String)>> {
+    let repo = id.repo.clone();
+    Activity::global(cx).update(cx, |a, cx| {
+        a.run_op_in(
+            scope,
+            &repo,
+            "Preview Fix",
+            move |core, op, _| {
+                core.op(op, |cancel| {
+                    let s = load(core, &id)?;
+                    let (subject, finding) = subject_and_finding(&s, &id)?;
+                    fix::preview(core, subject, finding, &subject.head_sha, cancel)
+                })
+            },
+            cx,
+        )
+    })
+}
+
+fn subject_and_finding<'a>(
+    s: &'a State,
+    id: &FindingRef,
+) -> Result<(&'a record::Subject, &'a detached_core::host::Finding)> {
+    s.started
+        .as_ref()
+        .filter(|s| s.subject.repo == id.repo)
+        .zip(s.found(&id.finding).filter(|f| record::verified(f)))
+        .map(|(s, f)| (&s.subject, &f.finding))
+        .ok_or_else(|| Error::Other("The verified finding is unavailable".into()))
+}
+
+fn start(
+    scope: ScopeId,
+    id: FindingRef,
     pv: Preview,
     brief: String,
     role: String,
     cx: &mut App,
-) -> Entity<Fix> {
-    let [repo, task, run, finding] = ids.map(String::from);
-    let f = cx.new(|cx| {
-        let mut f = Fix {
-            phase: Phase::Making,
-            session: None,
-            base: pv.subject.head_sha.clone(),
-            branch: String::new(),
-            role,
-            repo,
-            task,
-            run,
-            finding,
-            _watch: None,
-            tasks: vec![],
-        };
-        let (run, finding) = (f.run.clone(), f.finding.clone());
-        let made = Activity::global(cx).update(cx, |a, cx| {
-            let op = move |core: &AppState, id, progress: Progress| {
-                core.op(id, |c| fix::make(core, &pv, [&run, &finding], c, progress))
-            };
-            a.run_op(&f.repo, "Make the Fix's worktree", op, cx)
-        });
-        f.tasks.push(cx.spawn(async move |this, cx| {
-            let made = made.await;
-            cx.update(crate::invalidate::rescan);
-            this.update(cx, |f: &mut Fix, cx| match made {
-                Ok(m) => f.made(m, brief, cx),
-                Err(e) => {
-                    f.phase = Phase::Failed(e.to_string());
-                    cx.notify();
-                }
-            })
-            .ok();
-        }));
-        f
+) -> Task<Result<()>> {
+    let repo = id.repo.clone();
+    let f = owner(&scope, &id, Phase::Making, cx);
+    f.update(cx, |f, cx| {
+        f.phase = Phase::Making;
+        f.base = pv.subject.head_sha.clone();
+        f.role = role;
+        cx.notify();
     });
-    cx.default_global::<Fixes>().0.push(f.clone());
-    let repo = f.read(cx).repo.clone();
-    crate::waiting::fix_changed(cx, &repo);
-    cx.observe(&f, move |_, cx| crate::waiting::fix_changed(cx, &repo))
-        .detach();
+    let made = Activity::global(cx).update(cx, |a, cx| {
+        a.run_op_in(
+            scope.clone(),
+            &repo,
+            "Make the Fix's worktree",
+            move |core, op, progress| {
+                core.op(op, |c| fix::make(core, &pv, [&id.run, &id.finding], c, progress))
+            },
+            cx,
+        )
+    });
+    cx.spawn(async move |cx| {
+        let result = async {
+            let m = made.await?;
+            let recorded = f.update(cx, |f, cx| {
+                let e = Event::Fix {
+                    finding: f.finding.clone(),
+                    branch: m.branch.clone(),
+                    tree: m.tree.display().to_string(),
+                    base: f.base.clone(),
+                };
+                live::append_in(&scope, f.ids(), cx, move |_, _| Ok(e))
+            });
+            if let Err(error) = recorded.await {
+                let core = cx.update(|cx| crate::core(cx).clone());
+                let cleanup = cx.update(|cx| blocking::run(cx, move || {
+                    fix::discard(&core, [Path::new(&repo), &m.tree], &Cancel::default(), &|_| {})
+                })).await;
+                return match cleanup {
+                    Ok(()) => Err(error),
+                    Err(cleanup) => Err(Error::Other(format!("{error}. Discard failed: {cleanup}"))),
+                };
+            }
+            f.update(cx, |f, cx| f.made(m, brief, cx));
+            Ok::<_, Error>(())
+        }.await;
+        cx.update(crate::invalidate::rescan);
+        if let Err(e) = &result {
+            f.update(cx, |f, cx| f.failed(e.to_string(), cx));
+        }
+        result
+    })
+}
+
+fn owner(scope: &ScopeId, id: &FindingRef, phase: Phase, cx: &mut App) -> Entity<Fix> {
+    if let Some(f) = find_in(scope, id, cx) {
+        return f;
+    }
+    let f = cx.new(|_| Fix::new(scope.clone(), id.clone(), phase));
+    cx.default_global::<Fixes>().runs.push(f.clone());
+    let repo = id.repo.clone();
+    cx.observe(&f, move |_, cx| {
+        cx.global_mut::<Fixes>();
+        crate::waiting::fix_changed(cx, &repo);
+    }).detach();
     f
 }
 
 impl Fix {
+    fn new(scope: ScopeId, id: FindingRef, phase: Phase) -> Self {
+        Self {
+            repo: id.repo,
+            task: id.task,
+            run: id.run,
+            finding: id.finding,
+            phase,
+            scope,
+            session: None,
+            exit: None,
+            role: String::new(),
+            base: String::new(),
+            branch: String::new(),
+            _watch: None,
+            tasks: vec![],
+        }
+    }
+
+    fn matches(&self, id: &FindingRef) -> bool {
+        self.repo == id.repo
+            && self.task == id.task
+            && self.run == id.run
+            && self.finding == id.finding
+    }
+
     fn ids(&self) -> [&str; 3] {
         [&self.repo, &self.task, &self.run]
     }
 
     fn made(&mut self, m: fix::Made, brief: String, cx: &mut Context<Self>) {
         self.branch = m.branch.clone();
-        let e = Event::Fix {
-            finding: self.finding.clone(),
-            branch: m.branch.clone(),
-            tree: m.tree.display().to_string(),
-            base: self.base.clone(),
-        };
-        let recorded = live::append(self.ids(), cx, move |_, _| Ok(e));
-        self.tasks.push(cx.spawn(async move |this, cx| {
-            if let Err(e) = recorded.await {
-                this.update(cx, |f, cx| f.failed(e.to_string(), cx)).ok();
-            }
-        }));
         let tree = m.tree.display().to_string();
         let mut spec = Spec::new(&CLAUDE, &tree, Kind::Chat);
         spec.mode = detached_core::backend::Mode::Full.as_str().into();
@@ -174,7 +325,10 @@ impl Fix {
             who: Identity::fix(),
             accept: Some(self.repo.clone()),
         };
-        let s = Session::open_as(spec, None, Some(seat), cx);
+        let (guard, exit) = oneshot::channel();
+        spec.exit_guard = Some(Arc::new(guard));
+        self.exit = Some(exit);
+        let s = Session::open_council(spec, None, seat, &self.scope, cx);
         s.update(cx, |s, cx| s.prompt(brief, cx));
         self._watch = Some(cx.observe(&s, |f, s, cx| f.watch(s, cx)));
         (self.session, self.phase) = (Some(s), Phase::Working);
@@ -194,38 +348,69 @@ impl Fix {
         }
     }
 
+    fn recheck(&mut self, cx: &mut Context<Self>) -> Task<Result<()>> {
+        let start = Start {
+            repo: self.repo.clone(),
+            branch: self.branch.clone(),
+            base: self.base.clone(),
+            mode: "recheck".into(),
+            roles: vec![self.role.clone()],
+            ..Start::default()
+        };
+        let p = live::start_in(self.scope.clone(), start, cx);
+        let event = Event::Recheck {
+            finding: self.finding.clone(),
+            run: p.read(cx).run.clone(),
+        };
+        let recorded = live::append_in(&self.scope, self.ids(), cx, move |_, _| Ok(event));
+        self.phase = Phase::Checking;
+        self._watch = Some(cx.observe(&p, |f, p, cx| {
+            let p = p.read(cx);
+            if p.state.ended.is_some() || matches!(p.phase, live::Phase::Failed(_)) {
+                f._watch = None;
+                f.phase = Phase::Ended("Its re-check ended".into());
+                cx.notify();
+            }
+        }));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = recorded.await;
+            if let Err(error) = &result {
+                p.update(cx, |p, cx| p.cancel(cx));
+                this.update(cx, |f, cx| f.failed(error.to_string(), cx)).ok();
+            }
+            result
+        })
+    }
+
     /// Its one turn ended: the commits it made go to their re-check.
     fn watch(&mut self, s: Entity<Session>, cx: &mut Context<Self>) {
         let s = s.read(cx);
         let ended = matches!(s.state, session::State::Ended(_))
             || s.items.iter().any(|i| matches!(i, Item::End { .. }));
-        if !ended || self.phase != Phase::Working {
+        if self.phase != Phase::Working {
+            return;
+        }
+        if !ended {
+            cx.global_mut::<Fixes>();
             return;
         }
         let failure = s.failure.as_ref().map(|f| f.text.clone());
         self.close(cx);
         let core = crate::core(cx).clone();
         let (repo, base, branch) = (self.repo.clone(), self.base.clone(), self.branch.clone());
-        let commits = blocking::run(cx, move || {
-            fix::commits(&core.env(), Path::new(&repo), &base, &branch)
-        });
+        let exit = self.exit.take();
+        self.phase = Phase::Checking;
+        cx.notify();
         self.tasks.push(cx.spawn(async move |this, cx| {
-            let commits = commits.await;
+            if let Some(exit) = exit {
+                _ = exit.await;
+            }
+            let commits = cx.update(|cx| blocking::run(cx, move || {
+                fix::commits(&core.env(), Path::new(&repo), &base, &branch)
+            })).await;
             this.update(cx, |f: &mut Fix, cx| match commits {
-                Ok(c) if !c.is_empty() => {
-                    let ids = [&*f.repo, &f.task, &f.run, &f.finding];
-                    let p = recheck(ids, &f.branch, &f.base, &f.role, cx);
-                    f.phase = Phase::Checking;
-                    f._watch = Some(cx.observe(&p, |f, p, cx| {
-                        let p = p.read(cx);
-                        if p.state.ended.is_some() || matches!(p.phase, live::Phase::Failed(_)) {
-                            f._watch = None;
-                            f.phase = Phase::Ended("Its re-check ended".into());
-                            cx.notify();
-                        }
-                    }));
-                    cx.notify();
-                }
+                Ok(c) if !c.is_empty() => f.recheck(cx).detach(),
                 Ok(_) => {
                     let why = failure.unwrap_or_else(|| "It made no commits".into());
                     f.phase = Phase::Ended(why);
@@ -238,97 +423,152 @@ impl Fix {
     }
 }
 
-/// Re-checks a Fix: the impl lens on its commits, plus the role that raised the finding, in a run
-/// of its own that the finding's run records.
-pub fn recheck(
-    [repo, task, run, finding]: [&str; 4],
-    branch: &str,
-    base: &str,
-    role: &str,
-    cx: &mut App,
-) -> Entity<Council> {
-    let s = Start {
-        repo: repo.into(),
-        branch: branch.into(),
-        remote: false,
-        base: base.into(),
-        mode: "recheck".into(),
-        untrusted: false,
-        budget: None,
-        codex: false,
-        roles: vec![role.into()],
-        over: Default::default(),
-        head: None,
-    };
-    let p = live::start(s, cx);
-    let e = Event::Recheck {
-        finding: finding.into(),
-        run: p.read(cx).run.clone(),
-    };
-    live::append([repo, task, run], cx, move |_, _| Ok(e)).detach();
-    p
-}
-
-/// Fast-forwards the local subject to the Fix's branch, hooks off, and records it; refused unless
-/// its re-check passed or `force`.
-pub fn merge(
-    ids: [&str; 4],
-    s: Subject,
-    branch: String,
-    force: bool,
+pub(crate) fn action(
+    scope: ScopeId,
+    id: FindingRef,
+    action: FixAction,
     cx: &mut App,
 ) -> Task<Result<()>> {
-    let [task, run, finding] = [ids[1], ids[2], ids[3]].map(String::from);
-    let done = live::append([ids[0], ids[1], ids[2]], cx, move |core, repo| {
-        if !force && fix::checked(core, repo, [&task, &run, &finding]) != Some(true) {
-            return Err(Error::Other("The Fix has not passed its re-check".into()));
-        }
-        fix::merge(core, &s, &branch)?;
-        Ok(Event::FixMerged { finding })
+    let active = cx
+        .try_global::<Fixes>()
+        .into_iter()
+        .flat_map(|fixes| &fixes.runs)
+        .find(|f| {
+            let f = f.read(cx);
+            f.scope.is_local() && f.matches(&id) && f.phase.active()
+        })
+        .cloned();
+    let may_discard = matches!(action, FixAction::Discard { .. })
+        && active.as_ref().is_some_and(|f| f.read(cx).phase == Phase::Working);
+    if (active.is_some() && !may_discard) || !cx.default_global::<Fixes>().busy.insert(id.clone()) {
+        return Task::ready(Err(Error::Other("The Fix is already working".into())));
+    }
+    crate::waiting::fix_changed(cx, &id.repo);
+    let core = crate::core(cx).clone();
+    let read = blocking::run(cx, {
+        let id = id.clone();
+        move || load(&core, &id)
     });
-    let repo = ids[0].to_string();
     cx.spawn(async move |cx| {
-        done.await?;
-        cx.update(|cx| crate::invalidate::status(cx, &repo).detach());
-        Ok(())
+        let result = async {
+            let s = read.await?;
+            let (subject, _) = subject_and_finding(&s, &id)?;
+            let kept = s.fixes.get(&id.finding).filter(|f| !f.discarded);
+            let done = match action {
+                FixAction::Start { mut preview, brief } if kept.is_none() => {
+                    if preview.subject.repo != subject.repo {
+                        return Err(stale());
+                    }
+                    preview.subject = record::Subject {
+                        head_sha: preview.subject.head_sha,
+                        ..subject.clone()
+                    };
+                    let role = s.role_of(&id.finding);
+                    cx.update(|cx| start(scope.clone(), id.clone(), *preview, brief, role, cx))
+                }
+                FixAction::Trust => cx.update(|cx| {
+                    let core = crate::core(cx).clone();
+                    let repo = id.repo.clone();
+                    blocking::run(cx, move || detached_core::council::marks::mark_repo(&core, &repo))
+                }),
+                FixAction::Merge { branch, head, force }
+                    if kept.is_some_and(|f| f.branch == branch && !f.merged) =>
+                {
+                    let subject = subject.clone();
+                    let [_, task, run] = id.ids().map(str::to_owned);
+                    let finding = id.finding.clone();
+                    cx.update(|cx| change(&scope, &id, "Merge the Fix", cx, move |core, cancel, _| {
+                        if !force && fix::checked_at(core, Path::new(&subject.repo),
+                            [&task, &run, &finding], &head) != Some(true)
+                        {
+                            return Err(Error::Other("The Fix has not passed its re-check at this commit".into()));
+                        }
+                        detached_core::git::worktree::cancelled(cancel)?;
+                        fix::merge_reviewed(core, &subject, &branch, &head)?;
+                        Ok(Event::FixMerged { finding })
+                    }))
+                }
+                FixAction::Discard { branch } => {
+                    let f = kept.filter(|f| f.branch == branch).ok_or_else(stale)?;
+                    if let Some(active) = active {
+                        let exit = active.update(cx, |f, cx| {
+                            if f.phase == Phase::Checking {
+                                return Err(Error::Other("The Fix is already working".into()));
+                            }
+                            f.close(cx);
+                            f.phase = Phase::Ended("Stopped".into());
+                            cx.notify();
+                            Ok(f.exit.take())
+                        })?;
+                        if let Some(exit) = exit {
+                            _ = exit.await;
+                        }
+                    }
+                    let (repo, tree, finding) = (id.repo.clone(), f.tree.clone(), id.finding.clone());
+                    let done = cx.update(|cx| {
+                        change(&scope, &id, "Discard the Fix", cx, move |core, cancel, progress| {
+                            fix::discard_reviewed(core, [Path::new(&repo), Path::new(&tree)], &branch, cancel, progress)?;
+                            Ok(Event::FixDiscarded { finding })
+                        })
+                    });
+                    let result = done.await;
+                    cx.update(crate::invalidate::rescan);
+                    return result;
+                }
+                FixAction::Recheck { branch } => {
+                    let f = kept.filter(|f| f.branch == branch && !f.merged).ok_or_else(stale)?;
+                    cx.update(|cx| {
+                        owner(&scope, &id, Phase::Checking, cx).update(cx, |this, cx| {
+                            this.branch = branch;
+                            this.base.clone_from(&f.base);
+                            this.role = s.role_of(&id.finding);
+                            this.recheck(cx)
+                        })
+                    })
+                }
+                _ => return Err(stale()),
+            };
+            done.await
+        }.await;
+        cx.update(|cx| {
+            cx.global_mut::<Fixes>().busy.remove(&id);
+            if result.is_err() {
+                crate::waiting::fix_changed(cx, &id.repo);
+            } else {
+                super::refresh_in(cx, &scope, &id.repo);
+                let places = crate::waiting::Waiting::get(cx).places(&id.repo).to_vec();
+                for (workspace, _) in places {
+                    if workspace != scope.workspace {
+                        super::refresh_in(cx, &ScopeId::local(workspace), &id.repo);
+                    }
+                }
+            }
+        });
+        result
     })
 }
 
-/// Ends the Fix's session if it runs, removes its worktree and keeps its branch.
-pub fn discard(ids: [&str; 4], tree: PathBuf, cx: &mut App) -> Task<Result<()>> {
-    if let Some(f) = find(cx, ids) {
-        f.update(cx, |f, cx| {
-            f.close(cx);
-            f.phase = Phase::Ended("Discarded".into());
-            cx.notify();
-        });
-    }
-    let repo = ids[0].to_string();
-    let op = move |core: &AppState, id, progress: Progress| {
-        let paths = [Path::new(&repo), &tree];
-        core.op(id, |c| fix::discard(core, paths, c, progress))
-    };
-    let removed =
-        Activity::global(cx).update(cx, |a, cx| a.run_op(ids[0], "Discard the Fix", op, cx));
-    let e = Event::FixDiscarded {
-        finding: ids[3].to_string(),
-    };
-    let ids = [ids[0], ids[1], ids[2]].map(String::from);
+fn change(
+    scope: &ScopeId,
+    id: &FindingRef,
+    label: &str,
+    cx: &mut App,
+    op: impl FnOnce(&AppState, &Cancel, Progress) -> Result<Event> + Send + 'static,
+) -> Task<Result<()>> {
+    let done = Activity::global(cx).update(cx, |a, cx| {
+        a.run_op_in(scope.clone(), &id.repo, label, move |core, id, progress| {
+            core.op(id, |cancel| op(core, cancel, progress))
+        }, cx)
+    });
+    let scope = scope.clone();
+    let id = id.clone();
     cx.spawn(async move |cx| {
-        let removed = removed.await;
-        let recorded = cx.update(|cx| {
-            crate::invalidate::rescan(cx);
-            let ids = ids.each_ref().map(|s| s.as_str());
-            removed.map(|()| live::append(ids, cx, move |_, _| Ok(e)))
-        })?;
+        let event = done.await?;
+        let recorded = cx.update(|cx| live::append_in(&scope, id.ids(), cx, move |_, _| Ok(event)));
         recorded.await
     })
 }
 
-/// Marks the repo trusted unless a mark already covers it.
-pub fn mark(repo: &str, cx: &App) -> Task<Result<()>> {
-    let (core, repo) = (crate::core(cx).clone(), repo.to_string());
-    blocking::run(cx, move || {
-        detached_core::council::marks::mark_repo(&core, &repo)
-    })
+fn stale() -> Error {
+    Error::Other("The Fix changed. Review it again.".into())
 }

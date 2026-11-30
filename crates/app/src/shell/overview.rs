@@ -427,7 +427,7 @@ fn waiting_card(i: usize, entry: &Entry, state: &Entity<OverviewState>, cx: &App
             .and_then(|(_, _, questions)| questions.first())
             .filter(|_| choice.is_none())
             .map(|q| q.question.clone()),
-        Kind::Fix { .. } => data::fix_details(entry, cx).map(|(_, branch, _)| branch.to_owned()),
+        Kind::Fix { review, .. } => Some(review.branch.clone()),
         Kind::Doc { .. } => data::stale_doc(entry, cx).map(data::stale_detail),
     };
     let open = entry.clone();
@@ -517,29 +517,34 @@ fn waiting_card(i: usize, entry: &Entry, state: &Entity<OverviewState>, cx: &App
                         }
                         buttons
                     }
-                    Kind::Fix { .. } if entry.scope.is_some() => vec![],
-                    Kind::Fix { .. } => {
+                    Kind::Fix { review, .. } => {
                         let merge = entry.clone();
                         let dismiss = entry.clone();
-                        vec![
-                            ui::quiet_button(("needs.dismissFix", i), "Dismiss", cx)
+                        let online = entry.scope.as_ref().is_none_or(|scope| {
+                            crate::chat::route(scope, cx).is_some_and(|route| route.is_connected())
+                        });
+                        let mut buttons = vec![open_button(("needs.diffFix", i), "Diff", open, cx)];
+                        if online {
+                            buttons.insert(0, ui::quiet_button(("needs.dismissFix", i), "Dismiss", cx)
                                 .test_support()
                                 .h(segment::HEIGHT)
                                 .on_click(move |_, _, cx| {
                                     cx.stop_propagation();
                                     data::act_on_fix(&dismiss, false, cx);
                                 })
-                                .into_any_element(),
-                            open_button(("needs.diffFix", i), "Diff", open, cx),
-                            ui::primary_button(("needs.mergeFix", i), "Merge fix", cx)
+                                .into_any_element());
+                        }
+                        if online && review.mergeable {
+                            buttons.push(ui::primary_button(("needs.mergeFix", i), "Merge fix", cx)
                                 .test_support()
                                 .h(segment::HEIGHT)
                                 .on_click(move |_, _, cx| {
                                     cx.stop_propagation();
                                     data::act_on_fix(&merge, true, cx);
                                 })
-                                .into_any_element(),
-                        ]
+                                .into_any_element());
+                        }
+                        buttons
                     }
                     Kind::Doc { path, .. } => {
                         let (repo, path) = (waiting::repo_key(entry), path.clone());

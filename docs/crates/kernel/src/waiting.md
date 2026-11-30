@@ -42,8 +42,9 @@ The Needs you sheet and HUD, Overview, the session switcher, and the macOS Dock 
    permissions and questions in place, merge or dismiss a ready fix, update or ignore a stale doc,
    or open an entry in its own workspace and session.
 5. The sheet keeps its selected entry by key when the queue changes. It reads the whole input and
-   Always scope from that ask's feed item. Fix and stale-doc actions read the current checkout
-   details for the selected entry.
+   Always scope from that ask's feed item. A Fix row carries the branch and reviewed commit.
+   Its actions go to the serving workspace, which rechecks the record before merging or discarding.
+   Stale-doc actions read the current checkout details.
 6. A new waiting item while Detached is in the background opens a non-activating
    `WindowKind::PopUp`. The HUD uses the same card and actions, with arrows to move through the
    queue. Open Detached hands the selected item to the sheet for tasks such as typing a custom

@@ -1,5 +1,5 @@
 use super::*;
-use kernel::calls::Scope;
+use kernel::calls::{Scope, ScopeId};
 use detached_core::council::track::Track;
 use detached_core::council::{Counts, ThreadMark};
 use gpui_kit::{Bounds, ContentMask, PathBuilder, canvas, fill, point, relative, size};
@@ -46,11 +46,13 @@ struct TaskView {
 }
 
 pub(crate) fn open(repo: &str, task: &str, round: &str, finding: Option<&str>, cx: &mut App) {
-    let doc = round_doc(repo, task, round, finding, cx);
+    let scope = Workspace::get(cx).scope().id().clone();
+    let doc = round_doc(&scope, repo, task, round, finding, cx);
     Workspace::global(cx).update(cx, |w, cx| w.show(doc, cx));
 }
 
 pub(crate) fn round_doc(
+    scope: &ScopeId,
     repo: &str,
     task: &str,
     round: &str,
@@ -58,7 +60,7 @@ pub(crate) fn round_doc(
     cx: &mut App,
 ) -> Doc {
     if let Some(finding) = finding {
-        kernel::ui_state::set(&selection_key(repo, task, round), finding, cx);
+        kernel::ui_state::set(&selection_key(scope, repo, task, round), finding, cx);
         kernel::ui_state::set("council.mode", 2usize, cx);
     }
     Doc::Council {
@@ -70,7 +72,7 @@ pub(crate) fn round_doc(
 
 impl TaskView {
     fn open_round(&self, round: &str, finding: Option<&str>, w: &mut Window, cx: &mut App) {
-        let doc = round_doc(&self.repo, &self.task, round, finding, cx);
+        let doc = round_doc(self.scope.id(), &self.repo, &self.task, round, finding, cx);
         if self.read_only {
             crate::dock::open_archived(doc, w, cx);
         } else if Workspace::get(cx).scope().id() == self.scope.id() {

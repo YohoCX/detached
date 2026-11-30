@@ -30,6 +30,7 @@ mod forge;
 mod git;
 mod history;
 mod repos;
+mod review;
 mod settings;
 mod worksets;
 
@@ -44,6 +45,7 @@ pub use forge::{
 pub use git::{SyncOp, WorktreeEdit, WorktreeRecipe};
 pub use history::{CommitComparison, CommitView, EMPTY_TREE, FindMatch};
 pub use repos::{BranchEdit, BranchResult, WorkspaceEdit};
+pub use review::{FixAction, FindingRef};
 pub use settings::{SettingsEdit, SettingsPage};
 pub use worksets::{
     EditSession, InspectWorktrees, ProvisionPreview, RunWorkset, WorksetQuery, WorksetRun,
@@ -127,6 +129,13 @@ pub enum Call {
     Sync { repo: String, op: SyncOp },
     EditWorktree { repo: String, edit: WorktreeEdit },
     WorksetQuery(WorksetQuery),
+    PreviewAcceptance(String),
+    AcceptSession {
+        id: String,
+        rows: Vec<detached_core::sessions::acceptance::Selection>,
+        action: detached_core::sessions::acceptance::Action,
+    },
+    FixAction { finding: FindingRef, action: FixAction },
     EditSession(EditSession),
     RunWorkset { tag: String, run: RunWorkset },
     ChatQuery(ChatQuery),
@@ -193,6 +202,7 @@ impl Call {
             | Self::Folders { .. }
             | Self::Branches { .. }
             | Self::WorktreeRecipe { .. }
+            | Self::PreviewAcceptance(_)
             | Self::WorksetQuery(_)
             | Self::ChatQuery(_)
             | Self::CouncilHistory { .. } => false,
@@ -205,6 +215,8 @@ impl Call {
             | Self::EditBranch { .. }
             | Self::Sync { .. }
             | Self::EditWorktree { .. }
+            | Self::AcceptSession { .. }
+            | Self::FixAction { .. }
             | Self::EditSession(_)
             | Self::RunWorkset { .. }
             | Self::OpenChat(_)
@@ -710,6 +722,8 @@ enum Reply {
     Synced(Option<PullResult>),
     WorktreeEdited(String),
     Workset(WorksetReply),
+    AcceptanceRows(Vec<detached_core::sessions::acceptance::Row>),
+    FixPreview(Box<(detached_core::council::run::Preview, String)>),
     ChatOpened(ChatRef),
     ChatHistory(Vec<detached_core::backend::Past>),
     ChatArchive(detached_core::backend::History),
@@ -913,6 +927,11 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
         Call::EditBranch { repo, edit } => repos::edit_branch(repo, edit, scope, cx),
         Call::Sync { repo, op } => git::sync(repo, op, scope, cx),
         Call::EditWorktree { repo, edit } => git::edit_worktree(repo, edit, scope, cx),
+        Call::AcceptSession { id, rows, action } => {
+            let done = crate::workset::acceptance::start(cx, scope.clone(), id, rows, action);
+            cx.spawn(async move |_| done.await.map(|()| Reply::Written))
+        }
+        Call::FixAction { finding, action } => review::fix(finding, action, scope, remote, cx),
         Call::EditSession(edit) => worksets::edit(edit, scope, cx),
         Call::RunWorkset { tag, run } => worksets::run(run, tag, scope, cx),
         Call::OpenChat(open) => chat::open(open, scope, cx),
@@ -1045,6 +1064,7 @@ fn dispatch(
                 Call::Folders { path } => api::browse_folders(&core, path).map(Reply::Folders),
                 Call::Branches { repo } => api::list_branches(&core, &repo).map(Reply::Branches),
                 Call::WorktreeRecipe { repo } => git::worktree_recipe(&core, &repo),
+                Call::PreviewAcceptance(id) => review::preview(&core, &workspace, &id),
                 Call::WorksetQuery(query) => worksets::query(&core, &workspace, query),
                 Call::ChatQuery(query) => chat::query(&core, &workspace, query),
                 Call::CouncilHistory { repo, read_only } => {

@@ -5,6 +5,7 @@ use detached_core::council::record::{self, State};
 use detached_core::council::run::Preview;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::{AnyElement, ClickEvent, Task};
+use kernel::calls::{FixAction, Scope};
 use kernel::council::fixes::{self, Phase};
 use kernel::council::live;
 use kernel::doc::Location;
@@ -20,14 +21,14 @@ enum Sure {
 /// Whether the finding takes a Fix now: verified, its subject trusted or not readable, and no Fix
 /// of it making, working or kept.
 pub(super) fn fixable(
+    scope: &Scope,
     ids: [&str; 4],
     s: &State,
     task: Option<&kernel::council::Task>,
     cx: &App,
 ) -> bool {
-    let phase = fixes::find(cx, ids).map(|f| f.read(cx).phase.clone());
-    let kept = s.fixes.get(ids[3]).is_some_and(|f| !f.discarded)
-        && !matches!(phase, Some(Phase::Failed(_)));
+    let phase = fixes::find_in(scope.id(), &ids.into(), cx).map(|f| f.read(cx).phase.clone());
+    let kept = s.fixes.get(ids[3]).is_some_and(|f| !f.discarded);
     !kept
         && !matches!(phase, Some(Phase::Making | Phase::Working))
         && s.found(ids[3]).is_some_and(record::verified)
@@ -49,6 +50,8 @@ fn card(ready: bool, cx: &App) -> gpui_kit::Div {
 }
 
 pub(super) struct FixCard {
+    scope: Scope,
+    _fixes: Subscription,
     repo: String,
     task: String,
     round: String,
@@ -66,9 +69,16 @@ pub(super) struct FixCard {
 }
 
 impl FixCard {
-    pub fn new([repo, task, round, finding]: [&str; 4], cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        scope: Scope,
+        [repo, task, round, finding]: [&str; 4],
+        rounds: Entity<kernel::resource::Resource<Rounds>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         FixCard {
-            rounds: Interest::view(kernel::council::rounds(cx, repo), cx),
+            rounds: Interest::view(rounds, cx),
+            scope,
+            _fixes: fixes::observe_runs(cx),
             repo: repo.into(),
             task: task.into(),
             round: round.into(),
@@ -86,7 +96,7 @@ impl FixCard {
     }
 
     fn record(&self, cx: &App) -> Option<State> {
-        if let Some(p) = live::find(cx, &self.repo, &self.task, &self.round) {
+        if let Some(p) = live::find_in(self.scope.id(), cx, &self.repo, &self.task, &self.round) {
             return Some(p.read(cx).state.clone());
         }
         let rounds = self.rounds.read(cx).value.as_ref()?;
@@ -102,11 +112,7 @@ impl FixCard {
     }
 
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(s) = self.record(cx) else { return };
-        let (Some(started), Some(f)) = (s.started.clone(), s.found(&self.finding)) else {
-            return;
-        };
-        let t = fixes::preview(started.subject, f.finding.clone(), cx);
+        let t = super::live::current_route(&self.scope, cx).preview_fix(cx, self.ids().into());
         self.opening = true;
         self._tasks.push(cx.spawn_in(window, async move |this, cx| {
             let r = t.await;
@@ -127,33 +133,29 @@ impl FixCard {
     }
 
     fn start(&mut self, cx: &mut Context<Self>) {
-        let (Some(Ok((pv, text))), Some(s)) = (self.form.take(), self.record(cx)) else {
+        let Some(Ok((pv, text))) = self.form.take() else {
             return;
         };
         let brief = text.read(cx).value().to_string();
-        fixes::start(self.ids(), pv, brief, s.role_of(&self.finding), cx);
+        self.act(FixAction::Start { preview: Box::new(pv), brief }, cx);
         cx.notify();
     }
 
-    fn after(&mut self, t: Task<detached_core::error::Result<()>>, cx: &mut Context<Self>) {
-        let repo = self.repo.clone();
-        self._tasks.push(cx.spawn(async move |this, cx| {
+    fn act(&self, action: FixAction, cx: &App) {
+        let t = super::live::current_route(&self.scope, cx).fix_action(cx, self.ids().into(), action);
+        cx.spawn(async move |cx| {
             let r = t.await;
-            cx.update(|cx| kernel::council::refresh(cx, &repo));
-            this.update(cx, |_, cx| {
+            cx.update(|cx| {
                 if let Err(e) = r {
                     let a = kernel::activity::Activity::global(cx);
                     a.update(cx, |a, cx| a.say(e.to_string(), true, cx));
                 }
-                cx.notify();
-            })
-            .ok();
-        }));
+            });
+        }).detach();
     }
 
     /// The two offers on an untrusted subject.
     fn untrusted(&self, cx: &Context<Self>) -> AnyElement {
-        let repo = self.repo.clone();
         let rounds = self.rounds.read(cx).value.as_ref();
         let marked = rounds
             .and_then(|r| r.tasks.get(&self.task))
@@ -188,8 +190,7 @@ impl FixCard {
                     ui::button("council.fix.mark", "Mark the repo trusted", cx)
                         .test_support()
                         .on_click(cx.listener(move |v, _, _, cx| {
-                            let t = fixes::mark(&repo, cx);
-                            v.after(t, cx);
+                            v.act(FixAction::Trust, cx);
                         })),
                 )
             })
@@ -270,9 +271,8 @@ impl FixCard {
                 ui::button("council.fix.accept", "Accept these settings", cx)
                     .test_support()
                     .on_click(cx.listener(move |v, _, window, cx| {
-                        let accepted = live::accept(shown.clone(), cx);
+                        let accepted = super::live::current_route(&v.scope, cx).accept_council(cx, shown.clone());
                         v.form = None;
-                        let repo = v.repo.clone();
                         v._tasks.push(cx.spawn_in(window, async move |this, cx| {
                             let r = accepted.await;
                             this.update_in(cx, |v, window, cx| match r {
@@ -280,7 +280,6 @@ impl FixCard {
                                 Err(e) => v.form = Some(Err(e.to_string())),
                             })
                             .ok();
-                            cx.update(|_, cx| kernel::council::refresh(cx, &repo)).ok();
                         }));
                     })),
             );
@@ -304,7 +303,7 @@ impl FixCard {
 impl Render for FixCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let live_fix = fixes::find(cx, self.ids());
+        let live_fix = fixes::find_in(self.scope.id(), &self.ids().into(), cx);
         if let Some(f) = &live_fix
             && self.watched.as_ref().is_none_or(|w| w.0 != *f)
         {
@@ -325,7 +324,7 @@ impl Render for FixCard {
         let fixing = s.fixes.get(&self.finding).filter(|f| !f.discarded);
         let phase = live_fix.as_ref().map(|f| f.read(cx).phase.clone());
         let busy = matches!(phase, Some(Phase::Making | Phase::Working));
-        let Some(fixing) = fixing.filter(|_| !matches!(phase, Some(Phase::Failed(_)))) else {
+        let Some(fixing) = fixing else {
             let mut out = out;
             if let Some(Phase::Failed(e)) = &phase {
                 let e = format!("The Fix failed: {e}");
@@ -371,7 +370,7 @@ impl Render for FixCard {
             return out;
         };
         let check = state.and_then(|s| s.check.as_ref());
-        let council = check.and_then(|c| live::find(cx, &self.repo, &c.task, &c.run));
+        let council = check.and_then(|c| live::find_in(self.scope.id(), cx, &self.repo, &c.task, &c.run));
         let failed = council.as_ref().and_then(|p| match &p.read(cx).phase {
             live::Phase::Failed(e) => Some(e.clone()),
             _ => None,
@@ -379,8 +378,8 @@ impl Render for FixCard {
         let going =
             check.is_some_and(|c| c.passed.is_none() && failed.is_none() && council.is_some());
         let checking = going || matches!((&phase, check), (Some(Phase::Checking), None));
-        let passed = check.is_some_and(|c| c.passed == Some(true));
         let commits = state.map_or(&[][..], |s| &s.commits[..]);
+        let passed = check.is_some_and(|c| c.passed == Some(true));
         let found = check
             .and_then(|c| {
                 let runs = &rounds?.runs;
@@ -390,6 +389,7 @@ impl Render for FixCard {
         let (said, ink) = match (&phase, check) {
             (Some(Phase::Working), _) => ("working".to_string(), t.muted),
             (Some(Phase::Making), _) => ("making its worktree".into(), t.muted),
+            (Some(Phase::Failed(e)), _) => (e.clone(), t.error),
             _ if let Some(e) = &failed => (format!("the re-check could not start: {e}"), t.error),
             _ if checking => ("re-check running…".into(), t.muted),
             _ if passed => ("re-check passed: fix ready".into(), t.success),
@@ -470,19 +470,17 @@ impl Render for FixCard {
         };
         let mut row = div().flex().flex_wrap().gap(space::SM).items_center();
         let subject = s.started.as_ref().map(|s| s.subject.clone());
-        let subject = subject.filter(|_| !busy && !commits.is_empty());
-        let ids = || self.ids().map(String::from);
+        let subject = subject.filter(|_| !busy && !checking && !commits.is_empty());
         let local = subject.as_ref().is_some_and(|s| !s.remote) && !fixing.merged;
         let merge = {
-            let (branch, ids, subject) = (fixing.branch.clone(), ids(), subject.clone());
+            let branch = fixing.branch.clone();
+            let head = commits.first().map(|c| c[0].clone());
             move |v: &mut Self, force: bool, cx: &mut Context<Self>| {
-                let Some(subject) = subject.clone() else {
-                    return;
-                };
-                v.confirm = None;
-                let ids = ids.each_ref().map(|s| s.as_str());
-                let t = fixes::merge(ids, subject, branch.clone(), force, cx);
-                v.after(t, cx);
+                if let Some(head) = &head {
+                    v.confirm = None;
+                    v.act(FixAction::Merge { branch: branch.clone(), head: head.clone(), force }, cx);
+                    cx.notify();
+                }
             }
         };
         if local && passed {
@@ -518,8 +516,7 @@ impl Render for FixCard {
         }
         let settled = !checking && !passed && !matches!(phase, Some(Phase::Checking));
         if subject.is_some() && settled {
-            let (branch, base, ids) = (fixing.branch.clone(), fixing.base.clone(), ids());
-            let role = s.role_of(&self.finding);
+            let branch = fixing.branch.clone();
             let again = if check.is_some() {
                 "Re-check again"
             } else {
@@ -528,10 +525,8 @@ impl Render for FixCard {
             row = row.child(
                 ui::button("council.fix.recheck", again, cx)
                     .test_support()
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        let ids = ids.each_ref().map(|s| s.as_str());
-                        fixes::recheck(ids, &branch, &base, &role, cx);
-                        cx.notify();
+                    .on_click(cx.listener(move |v, _, _, cx| {
+                        v.act(FixAction::Recheck { branch: branch.clone() }, cx);
                     })),
             );
         }
@@ -551,21 +546,22 @@ impl Render for FixCard {
                     .into_any_element(),
             });
         }
-        let (tree, ids) = (fixing.tree.clone(), ids());
-        let discard = cx.listener(move |v, _, _, cx| {
-            v.confirm = None;
-            let ids = ids.each_ref().map(|s| s.as_str());
-            let t = fixes::discard(ids, tree.clone().into(), cx);
-            v.after(t, cx);
-        });
-        row = row.child(match self.confirm == Some(Sure::Discard) {
-            true => super::confirm("council.fix.discard", "Discard", ask(None), discard, cx)
-                .into_any_element(),
-            false => ui::button("council.fix.discard", "Discard", cx)
-                .test_support()
-                .on_click(ask(Some(Sure::Discard)))
-                .into_any_element(),
-        });
+        if !checking {
+            let branch = fixing.branch.clone();
+            let discard = cx.listener(move |v, _, _, cx| {
+                v.confirm = None;
+                v.act(FixAction::Discard { branch: branch.clone() }, cx);
+                cx.notify();
+            });
+            row = row.child(match self.confirm == Some(Sure::Discard) {
+                true => super::confirm("council.fix.discard", "Discard", ask(None), discard, cx)
+                    .into_any_element(),
+                false => ui::button("council.fix.discard", "Discard", cx)
+                    .test_support()
+                    .on_click(ask(Some(Sure::Discard)))
+                    .into_any_element(),
+            });
+        }
         out.child(out_card.child(row))
     }
 }

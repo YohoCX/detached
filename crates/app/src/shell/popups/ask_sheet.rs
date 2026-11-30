@@ -590,12 +590,11 @@ impl Render for AskSheet {
                     }
                 }
             }
-            WaitingKind::Fix { .. } => {
+            WaitingKind::Fix { review, .. } => {
+                can_submit = review.mergeable;
                 primary = "Merge fix";
                 secondary = "Dismiss fix";
-                if let Some((_, branch, _)) = data::fix_details(entry, cx) {
-                    detail = detail.child(format!("Fix branch · {branch}"));
-                }
+                detail = detail.child(format!("Fix branch · {}", review.branch));
             }
             WaitingKind::Doc { .. } => {
                 primary = "Update doc";
@@ -613,7 +612,7 @@ impl Render for AskSheet {
         });
         can_submit &= online;
         always &= online;
-        let fix_available = entry.scope.is_none() || !matches!(entry.kind, WaitingKind::Fix { .. });
+        let merge_available = !matches!(&entry.kind, WaitingKind::Fix { review, .. } if !review.mergeable);
         let main_block = ui::card(div(), cx)
             .flex()
             .flex_col()
@@ -639,7 +638,7 @@ impl Render for AskSheet {
             .flex()
             .items_center()
             .gap(space::SM)
-            .when(!self.native && fix_available, |d| {
+            .when(!self.native, |d| {
                 let label = if matches!(&entry.kind, WaitingKind::Fix { .. }) {
                     "Diff"
                 } else {
@@ -655,7 +654,7 @@ impl Render for AskSheet {
                         }),
                 )
             })
-            .when(fix_available, |d| d.child(
+            .child(
                 ui::quiet_button("ask.sheet.deny", secondary, cx)
                     .test_support()
                     .h(segment::HEIGHT)
@@ -664,7 +663,7 @@ impl Render for AskSheet {
                         b.on_click(cx.listener(move |this, _, w, cx| this.act_deny(&deny, w, cx)))
                     })
                     .when(!self.native, |b| b.child(ui::kbd("D", cx))),
-            ))
+            )
             .when(always, |d| {
                 d.child(
                     ui::button("ask.sheet.always", "Always", cx)
@@ -677,7 +676,7 @@ impl Render for AskSheet {
                         .when(!self.native, |b| b.child(ui::kbd("W", cx))),
                 )
             })
-            .when(fix_available, |d| d.child(
+            .when(merge_available, |d| d.child(
                 ui::primary_button("ask.sheet.allow", primary, cx)
                     .test_support()
                     .h(segment::HEIGHT)

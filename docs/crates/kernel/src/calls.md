@@ -54,6 +54,9 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 - `Scope::chat_attachments` loads attachments selected from the host's files.
 - `Scope::start_council`, `council_action` and `council_history` start a host run, control it by
   its scoped ID and read its history.
+- `Scope::preview_fix` and `fix_action` preview and apply Council Fix actions by finding ID.
+- `Scope::preview_acceptance` and `accept_session` review a session's commits on its serving
+  kernel and apply the selected check, local merge or push and MR set.
 - `Scope::create_mr`, `edit_forge` and `mr_comparison` — submit forge forms and actions or compare an
   MR on the selected kernel, with a named fetch for missing refs.
 - `Scope::read_settings`, `edit_settings` and `verify_account` — load account and Git page data,

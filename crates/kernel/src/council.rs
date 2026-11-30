@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::calls::{Scope, ScopeId};
 use crate::resource::{self, Input, On, Policy, Resource};
+use crate::waiting::FixReview;
 use crate::workspace::Workspace;
 
 pub mod fixes;
@@ -75,7 +76,7 @@ impl Rounds {
         &'a self,
         repo: &'a str,
         cx: &'a App,
-    ) -> impl Iterator<Item = (&'a str, &'a str, &'a str, &'a str)> + 'a {
+    ) -> impl Iterator<Item = (&'a str, &'a str, &'a str, &'a str, FixReview)> + 'a {
         self.tasks.iter().flat_map(move |(task, entry)| {
             entry.track.iter().flat_map(move |track| {
                 track
@@ -92,18 +93,24 @@ impl Rounds {
                                 if fix.merged || fix.discarded || subject.repo != repo {
                                     return None;
                                 }
-                                let check = entry
-                                    .fixing
-                                    .get(&(round.clone(), finding.into()))?
-                                    .check
-                                    .as_ref()?;
-                                let running = fixes::find(cx, [repo, task, round, finding])
-                                    .is_some_and(|fix| fix.read(cx).phase.active());
-                                (check.passed == Some(true) && !running).then_some((
+                                let status = entry.fixing.get(&(round.clone(), finding.into()))?;
+                                let check = status.check.as_ref()?;
+                                let [head, _, _] = status.commits.first()?;
+                                if check.passed != Some(true)
+                                    || fixes::busy(&[repo, task, round, finding].into(), cx)
+                                {
+                                    return None;
+                                }
+                                Some((
                                     task.as_str(),
                                     round.as_str(),
                                     finding,
                                     thread.title.as_str(),
+                                    FixReview {
+                                        branch: fix.branch.clone(),
+                                        head: head.clone(),
+                                        mergeable: !subject.remote,
+                                    },
                                 ))
                             },
                         )
@@ -227,20 +234,22 @@ pub(crate) fn history(core: &AppState, repo: &str, read_only: bool) -> Result<Ro
         for (run, s) in &runs {
             for (id, f) in &s.fixes {
                 let key = format!("{run}/{id}");
+                let commits = fix::commits(&env, path, &f.base, &f.branch).unwrap_or_default();
                 let check = f.recheck.as_ref().map(|r| {
                     let task = run::task(&f.branch);
                     let c = records.get(&(task.clone(), r.clone()));
                     let ended = c.is_some_and(|c| c.ended.is_some());
+                    let current = c.and_then(|c| c.started.as_ref()).zip(commits.first())
+                        .is_some_and(|(start, commit)| start.subject.head_sha == commit[0]);
                     Check {
                         recorded: c.is_some(),
-                        passed: ended.then(|| ready.contains(&key)),
+                        passed: ended.then(|| current && ready.contains(&key)),
                         task,
                         run: r.clone(),
                     }
                 });
                 let state = FixState {
-                    commits: fix::commits(&env, path, &f.base, &f.branch)
-                        .unwrap_or_default(),
+                    commits,
                     hooks: fix::hooks(&env, path, &f.base, &f.branch)
                         .unwrap_or_default(),
                     check,

@@ -8,7 +8,7 @@ use gpui::{App, AppContext, Context, Entity, EntityId, Global, Subscription, Wea
 
 use crate::calls::ScopeId;
 use crate::chat;
-use crate::council::{self, Rounds};
+use crate::council::{self, Rounds, fixes};
 use crate::invalidate::RepoList;
 use crate::resource::Interest;
 use crate::session::{self, Session};
@@ -34,11 +34,19 @@ pub enum Kind {
         round: String,
         finding: String,
         title: String,
+        review: FixReview,
     },
     Doc {
         path: String,
         title: String,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FixReview {
+    pub branch: String,
+    pub head: String,
+    pub mergeable: bool,
 }
 
 type Place = (String, String);
@@ -151,12 +159,13 @@ impl Waiting {
             entries.extend(
                 rounds
                     .ready_fixes(repo, cx)
-                    .map(|(task, round, finding, title)| {
+                    .map(|(task, round, finding, title, review)| {
                         entry(Kind::Fix {
                             task: task.into(),
                             round: round.into(),
                             finding: finding.into(),
                             title: title.into(),
+                            review,
                         })
                     }),
             );
@@ -346,13 +355,14 @@ struct Row {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 enum RowKind {
     Ask { entry: String, title: String, question: bool },
-    Fix { task: String, round: String, finding: String, title: String },
+    Fix { task: String, round: String, finding: String, title: String, review: FixReview },
     Doc { path: String, title: String },
 }
 
 pub(crate) fn capture(scope: &ScopeId, cx: &App) -> Snapshot {
     let projected: HashSet<_> = chat::all(scope, cx)
         .flat_map(|chat| &chat.read(cx).sessions)
+        .chain(fixes::sessions(scope, cx))
         .map(Entity::entity_id)
         .collect();
     let waiting = Waiting::get(cx);
@@ -385,10 +395,11 @@ pub(crate) fn capture(scope: &ScopeId, cx: &App) -> Snapshot {
         }
         for entry in &checkout.entries {
             let (id, kind) = match &entry.kind {
-                Kind::Fix { task, round, finding, title } => (
+                Kind::Fix { task, round, finding, title, review } => (
                     serde_json::json!(["fix", repo, task, round, finding]).to_string(),
                     RowKind::Fix {
                         task: task.clone(), round: round.clone(), finding: finding.clone(), title: title.clone(),
+                        review: review.clone(),
                     },
                 ),
                 Kind::Doc { path, title } => (
@@ -415,6 +426,7 @@ pub(crate) fn project(scope: &ScopeId, snapshot: Snapshot, cx: &mut App) {
         }).collect();
     let mut sessions: BTreeMap<_, _> = chat::all(scope, cx)
         .flat_map(|chat| &chat.read(cx).sessions)
+        .chain(fixes::sessions(scope, cx))
         .map(|s| (s.read(cx).entry_id().to_owned(), s.clone()))
         .collect();
     let standalone: Vec<_> = snapshot.sessions.into_iter().map(|(id, session)| {
@@ -427,7 +439,7 @@ pub(crate) fn project(scope: &ScopeId, snapshot: Snapshot, cx: &mut App) {
             RowKind::Ask { entry, title, question } => Kind::Ask {
                 id: id.clone(), session: sessions.get(&entry)?.downgrade(), title, question,
             },
-            RowKind::Fix { task, round, finding, title } => Kind::Fix { task, round, finding, title },
+            RowKind::Fix { task, round, finding, title, review } => Kind::Fix { task, round, finding, title, review },
             RowKind::Doc { path, title } => Kind::Doc { path, title },
         };
         Some((id, Entry { repo: row.repo, kind, scope: Some(scope.clone()), worksets: row.worksets }))

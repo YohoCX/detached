@@ -632,7 +632,7 @@ pub(crate) fn finish(
     Ok(())
 }
 
-pub(crate) fn cancelled(cancel: &Cancel) -> Result<()> {
+pub fn cancelled(cancel: &Cancel) -> Result<()> {
     if cancel.load(Ordering::SeqCst) {
         return Err(Error::Cancelled);
     }

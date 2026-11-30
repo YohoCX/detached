@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use detached_core::backend::{Question, Tool};
 use detached_core::council::Finding;
-use detached_core::council::record::{End, Gate, Subject};
+use detached_core::council::record::{End, Gate};
 use detached_core::council::track::Fate;
 use detached_core::docs::Need;
 use detached_core::run_record::Metrics;
@@ -13,6 +13,7 @@ use detached_core::sessions::{MAIN, MemberState, Workset};
 use detached_core::types::{Pipeline, PipelineStatus};
 use gpui_kit::{App, Entity, Window};
 use kernel::activity::{Activity, Level, Logged};
+use kernel::calls::{FixAction, Scope};
 use kernel::council::{fixes, live};
 use kernel::doc::Doc;
 use kernel::repo::Repo;
@@ -214,50 +215,30 @@ fn report_result(
     }
 }
 
-pub(crate) fn fix_details<'a>(
-    entry: &Entry,
-    cx: &'a App,
-) -> Option<(&'a Subject, &'a str, &'a str)> {
-    let Kind::Fix {
-        task,
-        round,
-        finding,
-        ..
-    } = &entry.kind
-    else {
-        return None;
-    };
-    if entry.scope.is_some() {
-        return None;
-    }
-    let rounds = Waiting::get(cx).rounds(&entry.repo, cx)?;
-    let record = rounds.records.get(&(task.clone(), round.clone()))?;
-    let fix = record.fixes.get(finding)?;
-    Some((&record.started.as_ref()?.subject, &fix.branch, &fix.tree))
-}
-
 pub(crate) fn act_on_fix(entry: &Entry, merge: bool, cx: &mut App) {
-    let Kind::Fix {
-        task,
-        round,
-        finding,
-        ..
-    } = &entry.kind
-    else {
+    let Kind::Fix { task, round, finding, review, .. } = &entry.kind else {
         return;
     };
-    if !Waiting::get(cx).entries().any(|pending| pending == entry) {
+    let waiting = Waiting::get(cx);
+    if !waiting.entries().any(|pending| pending == entry) || (merge && !review.mergeable) {
         return;
     }
-    let Some((subject, branch, tree)) = fix_details(entry, cx) else {
-        return;
-    };
-    let ids = [&*entry.repo, task, round, finding];
-    let job = if merge {
-        fixes::merge(ids, subject.clone(), branch.into(), false, cx)
+    let scope = if let Some(scope) = &entry.scope {
+        chat::route(scope, cx)
     } else {
-        fixes::discard(ids, tree.into(), cx)
+        let places = waiting.places(&entry.repo);
+        let local = Workspace::get(cx).local_id();
+        places.iter().find(|(ws, _)| ws == &local.workspace).or_else(|| places.first())
+            .map(|(ws, _)| Scope::local(ws.clone()))
     };
+    let Some(scope) = scope.filter(Scope::is_connected) else { return };
+    let branch = review.branch.clone();
+    let action = if merge {
+        FixAction::Merge { branch, head: review.head.clone(), force: false }
+    } else {
+        FixAction::Discard { branch }
+    };
+    let job = scope.fix_action(cx, [&*entry.repo, task, round, finding].into(), action);
     cx.spawn(async move |cx| {
         let result = job.await;
         cx.update(|cx| report_result(result, merge.then_some("Council fix merged"), cx));

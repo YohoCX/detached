@@ -1,6 +1,6 @@
 # Detached — remote development plan
 
-**Status (2026-12-01): full desktop access ships in 0.8.0. RM1–RM14 and RM16–RM18 are implemented on loopback. Spikes A and B gate the real network path.**
+**Status (2026-12-01): full desktop access ships in 0.8.0. RM1–RM14 and RM16–RM19 are implemented on loopback. Spikes A and B gate the real network path.**
 
 Decisions: [scope](docs/decisions/2026-11-30-remote-scope.md), [relay](docs/decisions/2026-11-30-remote-relay.md),
 [full access](docs/decisions/2026-11-30-remote-full-access.md), [transport](docs/decisions/2026-11-27-remote-transport.md),

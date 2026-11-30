@@ -23,7 +23,10 @@ impl DocKind for CouncilDocs {
             read_only,
             scope: Workspace::get(cx).scope().clone(),
             live: None,
-            _runs: live::observe_runs(cx),
+            _runs: Subscription::join(
+                live::observe_runs(cx),
+                kernel::council::fixes::observe_runs(cx),
+            ),
             confirm: None,
             reason: None,
             fix: None,
@@ -173,14 +176,14 @@ impl RunView {
 
     /// Whether `id` takes a Fix now, and its card, when selected, is not already on its way.
     fn can_fix(&self, id: &str, cx: &App) -> bool {
-        if self.read_only || !self.scope.id().is_local() {
+        if self.read_only {
             return false;
         }
         let idle = self.selected.as_deref() != Some(id)
             || self.fix.as_ref().is_some_and(|(c, _)| c.read(cx).idle());
         let task = (self.rounds.read(cx).value.as_ref()).and_then(|r| r.tasks.get(&self.task));
         let ids = [&*self.repo, &self.task, &self.round, id];
-        idle && (self.record(cx)).is_some_and(|s| super::fix::fixable(ids, s, task, cx))
+        idle && (self.record(cx)).is_some_and(|s| super::fix::fixable(&self.scope, ids, s, task, cx))
     }
 
     fn open_fix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -287,7 +290,7 @@ impl RunView {
     }
 
     fn sync_selection(&mut self, cx: &mut Context<Self>) {
-        let key = selection_key(&self.repo, &self.task, &self.round);
+        let key = selection_key(self.scope.id(), &self.repo, &self.task, &self.round);
         let id: Option<String> = kernel::ui_state::get(&key, cx);
         if let Some(id) = id {
             // The run as the view draws it: a live run's state leads its record's reload.
@@ -331,10 +334,17 @@ impl RunView {
             self.show_aside = true;
         }
         if self.selected.as_ref() != Some(&f.id) {
-            self.fix = (!self.read_only && self.scope.id().is_local() && self.record(cx).is_some())
+            self.fix = (!self.read_only && self.record(cx).is_some())
                 .then(|| {
                     let ids = [&*self.repo, &self.task, &self.round, &f.id];
-                    let card = cx.new(|cx| super::fix::FixCard::new(ids, cx));
+                    let card = cx.new(|cx| {
+                        super::fix::FixCard::new(
+                            self.scope.clone(),
+                            ids,
+                            self.rounds.resource().clone(),
+                            cx,
+                        )
+                    });
                     let watch = cx.observe(&card, |_, _, cx| cx.notify());
                     (card, watch)
                 });
@@ -344,7 +354,7 @@ impl RunView {
         self.mode = 2;
         kernel::ui_state::set("council.mode", self.mode, cx);
         kernel::ui_state::set(
-            &selection_key(&self.repo, &self.task, &self.round),
+            &selection_key(self.scope.id(), &self.repo, &self.task, &self.round),
             &f.id,
             cx,
         );
@@ -392,8 +402,8 @@ impl RunView {
             let on = self.selected.as_ref() == Some(&f.id);
             let fate = self.mark(&f.id, cx).map(|(_, fate)| fate);
             let ids = [&*self.repo, &self.task, &self.round, &f.id];
-            let running = self.scope.id().is_local()
-                && kernel::council::fixes::find(cx, ids).is_some_and(|x| {
+            let running = kernel::council::fixes::find_in(self.scope.id(), &ids.into(), cx)
+                .is_some_and(|x| {
                     use kernel::council::fixes::Phase;
                     matches!(
                         x.read(cx).phase,

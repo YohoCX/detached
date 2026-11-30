@@ -174,3 +174,46 @@ fn explicit_publish_pushes_ahead_members_and_reuses_their_merge_requests(cx: &mu
     wait_until(app, |app| app.find("review.publish").is_some());
     assert_eq!(created(), 2);
 }
+
+#[gpui_kit::test]
+fn review_merges_the_host_checkout(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+
+    use kernel::remote::{LinkState, Remote};
+
+    let host = cx.new_app();
+    let sb = Sandbox::new();
+    let (repo, tree) = member(&sb, "api", true);
+    let reviewed = sb.git(&tree, &["rev-parse", "HEAD"]);
+    sb.state.add_folder(None, repo.display().to_string()).unwrap();
+    adopt(&sb, &[&tree]);
+    let home = sb.state.get_settings().workspaces[0].id.clone();
+    let Sandbox { dir: _host, state } = sb;
+    host.update(|cx| kernel::init(Arc::new(state), cx));
+
+    let mut app = open_app_with(cx, |sb| {
+        let (_, checkout) = member(sb, "api", true);
+        adopt(sb, &[&checkout]);
+    });
+    let remote = host.read(|server| {
+        app.update(|_, cx| Remote::loopback("home".into(), home, server, cx))
+    });
+    wait_until(&mut app, |app| {
+        app.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    });
+    let scope = app.update(|_, cx| remote.read(cx).scope().id().clone());
+    app.workspace(|w, cx| w.switch_scope(&scope, cx));
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click("rail.review");
+    wait_until(&mut app, |app| app.find("review.merge").is_some());
+    app.click("review.merge");
+    wait_until(&mut app, |app| {
+        app.find(("review.result", 0usize))
+            .is_some_and(|row| row.label() == Some("Already merged"))
+    });
+    assert_eq!(app.sb.git(&repo, &["rev-parse", "HEAD"]), reviewed);
+    assert_eq!(
+        app.sb.git(&app.sb.path("repos/api"), &["rev-list", "--count", "HEAD"]),
+        "1"
+    );
+}

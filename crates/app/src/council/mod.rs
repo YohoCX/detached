@@ -367,6 +367,10 @@ fn severity(s: &str, cx: &App) -> gpui_kit::Hsla {
     }
 }
 
-fn selection_key(repo: &str, task: &str, round: &str) -> String {
-    format!("council.selection.{repo}.{task}.{round}")
+fn selection_key(scope: &kernel::calls::ScopeId, repo: &str, task: &str, round: &str) -> String {
+    if scope.is_local() {
+        format!("council.selection.{repo}.{task}.{round}")
+    } else {
+        scope.ui_key("council.selection", &[repo, task, round])
+    }
 }

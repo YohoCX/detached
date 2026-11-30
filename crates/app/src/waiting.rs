@@ -215,10 +215,8 @@ pub(crate) fn open(entry: &Entry, cx: &mut App) {
             finding,
             ..
         } => {
-            if entry.scope.is_some() {
-                return;
-            }
-            council::round_doc(repo, task, round, Some(finding), cx)
+            let scope = entry.scope.as_ref().unwrap_or_else(|| Workspace::get(cx).local_id()).clone();
+            council::round_doc(&scope, repo, task, round, Some(finding), cx)
         }
         Kind::Doc { path, .. } => Doc::File(Location {
             repo: repo.into(),

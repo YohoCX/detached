@@ -3,6 +3,8 @@ covers:
   - crates/kernel/src/council/live.rs
   - crates/kernel/src/council/live/mirror.rs
   - crates/kernel/src/council/launch.rs
+  - crates/kernel/src/council/fixes.rs
+  - crates/kernel/src/calls/review.rs
   - crates/kernel/src/council.rs
   - crates/kernel/src/calls/council.rs
 ---
@@ -24,6 +26,8 @@ The serving kernel retains each run independently of the windows and subscribers
   disposition, or closes an interrupted record.
 - `Scope::preview_council`, `accept_council` and `mark_council_branch` — run the form's checkout
   preview and trust actions on the serving kernel.
+- `Scope::preview_fix` loads a verified finding's brief and subject preview by record ID.
+  `Scope::fix_action` starts, re-checks, merges or discards its Fix on the serving kernel.
 - `Scope::council_history` — reads imported rounds and replayed records on the serving kernel.
   `rounds_view` shares that read through the workspace's resource cache.
 - `observe_runs(cx)` — subscribes to changes in the run registry.
@@ -58,11 +62,17 @@ The serving kernel retains each run independently of the windows and subscribers
    reuses the run entity when a fresh subscription replays the full record.
 7. A persisted run or stage change invalidates the scoped history resource. The host computes
    history, including the imported rounds and comparisons, from its own checkout.
+8. The serving kernel resolves the finding and latest Fix from the Council record. It validates
+   the subject head and trust files before starting the agent. Merge checks the reviewed Fix
+   commit and its re-check. Discard waits for a working Fix's agent to exit before removing its
+   worktree. The host publishes the Fix phase, Waiting row and Activity operations.
 
 ## Gotchas
 - The run stays in `Ending` until the CLIs are reaped. On Windows, exit also waits for the process
   job to empty (`crates/core/src/proc.rs:155`).
 - The untrusted root lock stays held until the queued record writes finish.
+- Fix actions on the same finding exclude one another until their work and record update finish.
+  Different findings can run in parallel.
 - Named controls resolve a stable run ID in the captured workspace. Passive Council entities
   have no participant sessions and do not start timers or write records.
 - The direct backend caches sandbox passes in the cache directory. The fingerprint includes the
@@ -80,4 +90,6 @@ The serving kernel retains each run independently of the windows and subscribers
 - Rate-limit tests advance the GPUI clock through a reported reset and the fallback back-off.
 - The loopback test in `crates/kernel/src/council/tests.rs` advances a stalled fake run with
   no clients, then checks the reconnected entity, event order, persisted history and remote Stop.
+- `crates/kernel/src/council/tests/fixes.rs` covers concurrent Fixes, stale starts, and the
+  host and client Waiting and Activity updates during a discard.
 - `crates/app/tests/council.rs` opens a host round from the Council list over loopback.

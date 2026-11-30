@@ -116,7 +116,7 @@ pub(super) fn edit(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> T
     cx.spawn(async move |_| done.await.map(|()| Reply::Written))
 }
 
-fn component(value: &str) -> bool {
+pub(super) fn component(value: &str) -> bool {
     matches!(Path::new(value).components().next(), Some(Component::Normal(part)) if part == value)
 }
 
