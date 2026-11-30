@@ -14,7 +14,8 @@ revocation and workspace authorization.
 - `Link::id()` and `Link::addr()` provide the local identity and the current invitation hints.
 - `Link::set_relays(relays)` changes the relay map while keeping the endpoint and its live connections.
 - `Link::relay_latencies()` reports the latest HTTPS measurements for the configured relay URLs.
-- `Link::path(peer)` reports the selected address and QUIC RTT of an outbound connection.
+- `Link::path(peer)` reports the selected address and QUIC RTT of an outbound connection
+  with `PathKind::Relayed`, `Direct` or `Predicted`.
 - `Link::close()` closes the endpoint and its connections.
 - `Relays` and `OwnedRelay` describe the maintained relay list. `Relays::urls()` returns its URLs
   after checking the own-relay addresses.
@@ -37,6 +38,10 @@ revocation and workspace authorization.
    submit the signed proof. A joining device submits its own-relay grant before dialing that relay.
 3. iroh probes the relay list, selects a reachable home relay by latency and discovers direct
    UDP paths in the background. A QUIC connection can carry requests while the path migrates.
+   If ordinary traversal leaves a connection relayed, the client reads iroh's IPv4 QUIC
+   address-discovery report and registers up to 128 consecutive ports above that mapping.
+   The host probes the candidates on the open connection. The client reports a predicted
+   path when the host's observation for the selected path ID matches a guessed address.
 4. Each request gets an independent bidirectional stream on the connection. The bridge reads
    the four-byte kernel frame length and caps payloads at the kernel's frame limit.
    The host passes the authenticated peer key to `calls::serve`.
@@ -55,6 +60,12 @@ revocation and workspace authorization.
   The desktop client stores its key through the existing token store.
 - Own-relay control requests use HTTPS with the endpoint's TLS trust anchors. The full relay
   key binds the signature. The fingerprint supports visual comparison.
+- Prediction uses an IPv4 mapping observed from iroh's UDP socket. It skips mappings reported
+  as destination-independent. A private-only relay set needs a QUIC address-discovery listener
+  on UDP 7842 to supply a mapping. `detached-server` currently serves WSS on TCP 443.
+- Guess registration is ascending and serialized per endpoint. Iroh 1.5 controls the order
+  of traversal frames and probes. The guesses expire after the traversal window and are
+  filtered from invitation hints.
 - The relay cutover waits up to the kernel subscription deadline for online acknowledgments.
   A device that missed a private relay change may need a fresh invitation.
 
@@ -63,6 +74,9 @@ revocation and workspace authorization.
 `crates/remote/src/link/tests.rs` uses local endpoints and TLS fixtures for direct-only and
 relay-only paths, a dead relay, live direct upgrade from relay bootstrap, relay replacement
 and rejoin, framed data and limits, and signed enrollment, admission and roster retry.
+`crates/remote/src/link/tests/nat.rs` uses Linux loopback proxies to model sequential
+per-destination mapping and exact address-and-port filtering. It checks the predicted path
+classification and exchanges frames on the original stream after stopping the relay.
 `crates/kernel/src/remote.rs` tests the settings acknowledgment barrier on the GPUI clock.
 `crates/app/src/remote.rs` covers host-key persistence and damaged keys. The owner's spikes A
 and B qualify the office route and installed headless host.

@@ -20,6 +20,8 @@ use tokio_rustls::TlsAcceptor;
 use super::*;
 use crate::{OwnedRelay, Roster};
 
+mod nat;
+
 const WAIT: Duration = Duration::from_secs(20);
 
 fn own(url: RelayUrl) -> OwnedRelay {
@@ -71,10 +73,14 @@ async fn exchange(
 
 async fn connection(client: &Link, id: EndpointId) -> Connection {
     let peer = client.0.peers.lock().unwrap()[&id].clone();
-    peer.lock().await.clone().unwrap()
+    peer.lock().await.as_ref().unwrap().connection.clone()
 }
 
-async fn selected(client: &Link, id: EndpointId, route: impl Fn(&TransportAddr) -> bool) -> Path {
+async fn selected(
+    client: &Link,
+    id: EndpointId,
+    route: impl Fn(&TransportAddr) -> bool,
+) -> TransportAddr {
     timeout(WAIT, async {
         let conn = connection(client, id).await;
         let mut paths = conn.paths_stream();
@@ -83,7 +89,7 @@ async fn selected(client: &Link, id: EndpointId, route: impl Fn(&TransportAddr) 
                 .iter()
                 .find(|path| path.is_selected() && route(path.remote_addr()))
             {
-                return Path { route: path.remote_addr().clone(), latency: path.rtt() };
+                return path.remote_addr().clone();
             }
         }
         panic!("Connection closed before selecting the expected path");
@@ -98,7 +104,8 @@ async fn direct_only_uses_the_invitation_address_and_checks_the_frame_limit() {
     let (client, _) = loopback(builder(), relays(vec![])).await;
     let addr = EndpointAddr::new(host.id()).with_ip_addr(host.0.endpoint.bound_sockets()[0]);
     exchange(&client, addr.clone(), &mut incoming).await;
-    assert!(selected(&client, host.id(), TransportAddr::is_ip).await.route.is_ip());
+    assert!(selected(&client, host.id(), TransportAddr::is_ip).await.is_ip());
+    assert_eq!(client.path(host.id()).unwrap().kind, PathKind::Direct);
     assert!(client.relay_latencies().is_empty());
 
     let mut bad = client.open(addr).await.unwrap();
@@ -120,7 +127,7 @@ async fn relay_only_skips_a_dead_relay_and_rejoins_after_a_change() {
     timeout(WAIT, host.0.endpoint.online()).await.unwrap();
     exchange(&client, host.addr(), &mut incoming).await;
     let route = TransportAddr::Relay(first.clone());
-    assert_eq!(selected(&client, host.id(), |addr| addr == &route).await.route, route);
+    assert_eq!(selected(&client, host.id(), |addr| addr == &route).await, route);
     assert!(host.relay_latencies()[&first].is_some());
 
     let next = relays(vec![own(second.clone())]);
@@ -144,6 +151,7 @@ async fn relay_only_skips_a_dead_relay_and_rejoins_after_a_change() {
     exchange(&client, host.addr(), &mut incoming).await;
     let path = client.path(host.id()).unwrap();
     assert_eq!(path.route, TransportAddr::Relay(second));
+    assert_eq!(path.kind, PathKind::Relayed);
     assert!(!path.latency.is_zero());
 }
 
@@ -164,7 +172,7 @@ async fn a_relay_bootstrap_upgrades_the_live_connection_to_direct_udp() {
     assert_eq!(timeout(WAIT, call.pipe.rx.next()).await.unwrap(), Some(frame.clone()));
     call.pipe.tx.send(frame.clone()).await.unwrap();
     assert_eq!(timeout(WAIT, pipe.rx.next()).await.unwrap(), Some(frame.clone()));
-    assert!(selected(&client, host.id(), TransportAddr::is_ip).await.route.is_ip());
+    assert!(selected(&client, host.id(), TransportAddr::is_ip).await.is_ip());
     pipe.tx.send(frame.clone()).await.unwrap();
     assert_eq!(timeout(WAIT, call.pipe.rx.next()).await.unwrap(), Some(frame));
 }

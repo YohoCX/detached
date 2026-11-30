@@ -1,6 +1,6 @@
 # Detached — remote development plan
 
-**Status (2026-12-01): full desktop access ships in 0.8.0. RM1–RM4 and RM24–RM25 are implemented on loopback. RM26's host unit and lifecycle and RM27's host update and restart actions are implemented. Spikes A and B gate the real network path.**
+**Status (2026-12-01): full desktop access ships in 0.8.0. RM1–RM4 and RM24–RM25 are implemented on loopback. RM26's host unit and lifecycle and RM27's host update and restart actions are implemented. RM37 registers predicted ports and reports the selected path. Wire ordering remains open. Spikes A and B gate the real network path.**
 
 Decisions: [scope](docs/decisions/2026-11-30-remote-scope.md), [relay](docs/decisions/2026-11-30-remote-relay.md),
 [full access](docs/decisions/2026-11-30-remote-full-access.md), [transport](docs/decisions/2026-11-27-remote-transport.md),
@@ -211,6 +211,10 @@ App tests use the headless harness. Use loopback first and local fakes for any a
   sync the own relay's allowlist on changes and after a drop. Done with two local endpoints and local relay
   fixtures covering direct, relay-only, direct-only, bootstrap, relay change and rejoin. A/B qualify the real
   route. Needs RM24, RM28.
+- **RM37 Port prediction.** Remote `link/prediction.rs`. Register consecutive candidates above the
+  client's observed IPv4 mapping after ordinary traversal. Let iroh probe them on the live connection
+  and report a selected predicted path. The two-NAT fixture covers the upgrade from relay. Iroh 1.5
+  stores candidates in hash sets, so ordered probes need an upstream change. Needs RM29.
 - **RM30 Packages.** `crates/server/{Dockerfile,packaging/}`, `scripts/package.sh`, `.github/workflows/release.yml`.
   Build a versioned Docker image and relay .deb. Install the host unit and update action in the host .deb.
   Keep relay artifacts separate from the desktop update feed. Done when package checks and local TLS smoke cover both relay

@@ -21,6 +21,9 @@ use tokio_util::task::AbortOnDropHandle;
 
 use crate::relay::{Relays, Sync, sync};
 
+mod prediction;
+use prediction::{MAX_CANDIDATES, Observation, Prediction};
+
 const ALPN: &[u8] = b"detached/1";
 const DIAL: Duration = Duration::from_secs(4);
 const BUFFER: usize = 4;
@@ -39,6 +42,14 @@ pub struct Incoming {
 pub struct Path {
     pub route: TransportAddr,
     pub latency: Duration,
+    pub kind: PathKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathKind {
+    Relayed,
+    Direct,
+    Predicted,
 }
 
 struct Reactor(Option<Runtime>);
@@ -51,11 +62,17 @@ impl Drop for Reactor {
     }
 }
 
-type Peer = Arc<AsyncMutex<Option<Connection>>>;
+struct Outbound {
+    connection: Connection,
+    observation: watch::Sender<Observation>,
+}
+
+type Peer = Arc<AsyncMutex<Option<Outbound>>>;
 
 struct Inner {
     endpoint: Endpoint,
     peers: Mutex<HashMap<EndpointId, Peer>>,
+    prediction: Arc<Prediction>,
     relays: RelayMap,
     configuring: AsyncMutex<()>,
     max_frame: usize,
@@ -98,6 +115,7 @@ impl Link {
                 QuicTransportConfig::builder()
                     .max_idle_timeout(Some(Duration::from_secs(10).try_into()?))
                     .keep_alive_interval(Duration::from_secs(3))
+                    .max_remote_nat_traversal_addresses(MAX_CANDIDATES)
                     .build(),
             )
             .net_report_config(net_report)
@@ -110,6 +128,7 @@ impl Link {
         let link = Self(Arc::new(Inner {
             endpoint,
             peers: Mutex::default(),
+            prediction: Arc::default(),
             relays: relays_map,
             configuring: AsyncMutex::new(()),
             max_frame,
@@ -135,7 +154,7 @@ impl Link {
     }
 
     pub fn addr(&self) -> EndpointAddr {
-        let mut addr = self.0.endpoint.addr();
+        let mut addr = self.0.prediction.addr(&self.0.endpoint);
         addr.addrs.retain(|addr| match addr {
             TransportAddr::Relay(url) => self.0.relays.contains(url),
             _ => true,
@@ -204,12 +223,23 @@ impl Link {
     pub fn path(&self, peer: EndpointId) -> Option<Path> {
         let peer = self.0.peers.lock().unwrap().get(&peer)?.clone();
         let connection = peer.try_lock().ok()?;
-        let connection = connection.as_ref().filter(|conn| conn.close_reason().is_none())?;
-        let paths = connection.paths();
+        let outbound = connection.as_ref()?;
+        if outbound.connection.close_reason().is_some() {
+            return None;
+        }
+        let paths = outbound.connection.paths();
         let selected = paths.iter().find(|path| path.is_selected())?;
+        let kind = if selected.is_relay() {
+            PathKind::Relayed
+        } else if outbound.observation.borrow().is_predicted(selected.id()) {
+            PathKind::Predicted
+        } else {
+            PathKind::Direct
+        };
         Some(Path {
             route: selected.remote_addr().clone(),
             latency: selected.rtt(),
+            kind,
         })
     }
 
@@ -227,10 +257,27 @@ impl Link {
                     .or_default()
                     .clone();
                 let mut conn = peer.lock().await;
-                if conn.as_ref().is_none_or(|conn| conn.close_reason().is_some()) {
-                    *conn = Some(link.0.endpoint.connect(addr, ALPN).await?);
+                if conn
+                    .as_ref()
+                    .is_none_or(|outbound| outbound.connection.close_reason().is_some())
+                {
+                    let connection = link.0.endpoint.connect(addr, ALPN).await?;
+                    let endpoint = link.0.endpoint.clone();
+                    let prediction = link.0.prediction.clone();
+                    let observation = watch::Sender::new(Observation::default());
+                    let (conn_task, observed) = (connection.clone(), observation.clone());
+                    tokio::spawn(async move {
+                        _ = tokio::join!(
+                            prediction.run(&endpoint, &conn_task, &observed),
+                            prediction::observe(&conn_task, &observed),
+                        );
+                    });
+                    *conn = Some(Outbound {
+                        connection,
+                        observation,
+                    });
                 }
-                let conn = conn.as_ref().unwrap().clone();
+                let conn = &conn.as_ref().unwrap().connection;
                 let (send, recv) = conn.open_bi().await?;
                 Ok(bridge(send, recv, link.0.max_frame))
             })
@@ -291,6 +338,10 @@ async fn accept(endpoint: Endpoint, incoming: queue::Sender<Incoming>, max_frame
                 connections.spawn(async move {
                     let Ok(Ok(connection)) = timeout(DIAL, connecting).await else { return };
                     let peer = connection.remote_id();
+                    let _report = AbortOnDropHandle::new(tokio::spawn({
+                        let connection = connection.clone();
+                        async move { prediction::report(&connection).await }
+                    }));
                     while let Ok((send, recv)) = connection.accept_bi().await {
                         let pipe = bridge(send, recv, max_frame);
                         if incoming.send(Incoming { peer, pipe }).await.is_err() {

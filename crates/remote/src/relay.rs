@@ -51,10 +51,7 @@ impl Relays {
         };
         for relay in &self.owned {
             route(&relay.url, ALLOWLIST_PATH)?;
-            map.insert(
-                relay.url.clone(),
-                Arc::new(RelayConfig::new(relay.url.clone(), None)),
-            );
+            map.insert(relay.url.clone(), Arc::new(RelayConfig::from(relay.url.clone())));
         }
         Ok(map)
     }
