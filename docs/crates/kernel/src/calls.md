@@ -22,6 +22,10 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
   or when adding a folder through the default workspace.
 - `Scope::edit_branch(cx, repo, edit)` — applies a `BranchEdit` and returns a `BranchResult` with the
   checkout or delete details when applicable.
+- `Scope::sync(cx, repo, op)` — fetches, pulls or prunes, returning a `PullResult` for a pull.
+- `Scope::worktree_recipe(cx, repo)` — reads a worktree recipe's path and trust status.
+- `Scope::edit_worktree(cx, repo, edit)` — creates or removes a worktree and returns its
+  `WriteOutcome`.
 - `Scope::log(cx, repo, query, on_batch)` — returns a cancellation handle and a task for the log's
   truncation flag. Calls `on_batch` on the client's app context.
 - `Pipe` — bounded send and receive channels of complete byte frames.
@@ -44,6 +48,10 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 5. A remote write requires a live subscription. The host acknowledges acceptance separately
    from the result, then runs the work independently of the reply task. A drop before the result
    leaves the client with an unknown outcome. Repository edits refresh the host's scoped projection.
+6. Git sync and worktree writes start an Activity operation on the serving kernel and use its
+   core locks and cancellation flag. Confirmed pulls compare the preview against the live checkout
+   under the Git locks. Worktree creation resolves the main checkout and managed root from the
+   host's listing. Worktree edits trigger a host rescan, including after a partial failure.
 
 ## Gotchas
 
@@ -61,3 +69,5 @@ ordered Git log batches, final results and refusals, early cancellation, cancell
 ID, malformed frames, and write retention and host-op cancellation after a lost acknowledgment.
 `crates/kernel/src/calls/repos.rs` covers folder browsing, workspace edits and checkout through an
 inactive host workspace. The owner's kernel test gate runs these tests.
+`crates/kernel/src/calls/git.rs` covers stale confirmation, fetch, fast-forward and prune through
+an inactive host workspace.

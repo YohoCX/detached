@@ -424,9 +424,14 @@ impl Workspace {
     }
 
     pub fn name_of<'a>(&'a self, repo: &'a str) -> &'a str {
-        self.session_repos()
-            .iter()
-            .chain(self.repos())
+        self.name_of_in(self.scope().id(), repo)
+    }
+
+    pub fn name_of_in<'a>(&'a self, scope: &ScopeId, repo: &'a str) -> &'a str {
+        self.sources
+            .get(scope)
+            .into_iter()
+            .flat_map(|s| s.session_repos.iter().chain(&s.repos))
             .find(|r| r.path == repo)
             .map_or(repo, |r| &r.name)
     }

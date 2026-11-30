@@ -38,7 +38,7 @@ pub(crate) use sync::pull as pull_repo;
 use sync::{Bulk, Kind};
 
 struct State {
-    sync: Option<Bulk>,
+    sync: HashMap<ScopeId, Bulk>,
     /// Per repo, newest first; in memory only.
     recent: HashMap<(ScopeId, String), Vec<String>>,
     hosts: HashMap<ScopeId, Entity<Remote>>,
@@ -58,7 +58,7 @@ impl State {
             return g.0.clone();
         }
         let state = cx.new(|cx| State {
-            sync: None,
+            sync: HashMap::new(),
             recent: HashMap::new(),
             hosts: HashMap::new(),
             selection: None,
@@ -117,10 +117,10 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
             "vcs.fetchAll",
             "Fetch All Repositories",
             Vcs,
-            |_, cx| sync::sync_repos(Kind::Fetch, None, cx),
+            |_, cx| sync::sync_repos(Kind::Fetch, cx),
         ),
         register(cx, "vcs.pullAll", "Pull All Repositories", Vcs, |_, cx| {
-            sync::sync_repos(Kind::Pull, None, cx)
+            sync::sync_repos(Kind::Pull, cx)
         }),
         register(cx, "vcs.checkout", "Checkout Branch…", Vcs, |_, cx| {
             branches::open(Some(Intent::Checkout), cx)

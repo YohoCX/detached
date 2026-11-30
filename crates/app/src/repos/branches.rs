@@ -516,7 +516,7 @@ impl Popup {
             }
             Item::Prune => {
                 open(None, cx);
-                sync::prune(repo, cx);
+                sync::prune_in(self.scope.clone(), repo, cx);
             }
             Item::Branch(Branch::Local(b), _) if self.intent == Intent::Delete => {
                 self.del(b.name, false, window, cx)

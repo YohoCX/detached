@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use detached_core::error::{Error, Result};
-use detached_core::types::{LogEvent, LogQuery, LogRow, RepoStatus, WorkingLineCounts};
+use detached_core::types::{LogEvent, LogQuery, LogRow, PullResult, RepoStatus, WorkingLineCounts};
 use detached_core::{api, state::AppState};
 use futures::channel::{mpsc, oneshot};
 use futures::future::{AbortHandle, AbortRegistration, Abortable, Either, LocalBoxFuture, select};
@@ -17,8 +17,10 @@ use crate::activity::Activity;
 use crate::blocking::{self, QueryId};
 use crate::remote::{self, Connection, Gate, Ticket, Version, within};
 
+mod git;
 mod repos;
 pub use detached_core::types::Folders;
+pub use git::{SyncOp, WorktreeEdit, WorktreeRecipe};
 pub use repos::{BranchEdit, BranchResult, WorkspaceEdit};
 
 const BUFFER: usize = 4;
@@ -34,8 +36,11 @@ pub enum Call {
     Log { repo: String, query: LogQuery },
     Folders { path: Option<String> },
     Branches { repo: String },
+    WorktreeRecipe { repo: String },
     EditWorkspace(WorkspaceEdit),
     EditBranch { repo: String, edit: BranchEdit },
+    Sync { repo: String, op: SyncOp },
+    EditWorktree { repo: String, edit: WorktreeEdit },
     CancelOp { op: u64 },
     #[cfg(test)]
     TestWrite,
@@ -55,8 +60,13 @@ impl Call {
             | Self::WorkingLineCounts { .. }
             | Self::Log { .. }
             | Self::Folders { .. }
-            | Self::Branches { .. } => false,
-            Self::EditWorkspace(_) | Self::EditBranch { .. } | Self::CancelOp { .. } => true,
+            | Self::Branches { .. }
+            | Self::WorktreeRecipe { .. } => false,
+            Self::EditWorkspace(_)
+            | Self::EditBranch { .. }
+            | Self::Sync { .. }
+            | Self::EditWorktree { .. }
+            | Self::CancelOp { .. } => true,
             #[cfg(test)]
             Self::TestWrite => true,
         }
@@ -363,6 +373,22 @@ impl Scope {
             }
         })
     }
+
+    fn edit<T: 'static>(
+        &self,
+        cx: &App,
+        call: Call,
+        decode: impl FnOnce(Reply) -> Result<T> + 'static,
+    ) -> Task<Result<T>> {
+        let done = self.write_call(cx, None, call, decode);
+        cx.spawn(async move |_| match done.await {
+            WriteOutcome::Confirmed(value) => Ok(value),
+            WriteOutcome::Refused(error) => Err(error),
+            WriteOutcome::Unknown => {
+                Err(Error::Other("The host did not confirm the outcome".into()))
+            }
+        })
+    }
 }
 
 fn request_id() -> u64 {
@@ -442,8 +468,11 @@ enum Reply {
     Log { truncated: bool },
     Folders(Folders),
     Branches(detached_core::types::Branches),
+    WorktreeRecipe(Option<WorktreeRecipe>),
     WorkspaceEdited(Option<String>),
     BranchEdited(BranchResult),
+    Synced(Option<PullResult>),
+    WorktreeEdited(String),
     Accepted,
     Written,
     Cancelled,
@@ -611,6 +640,8 @@ fn dispatch_write(call: Call, scope: &ScopeId, cx: &mut App) -> Task<Result<Repl
     match call {
         Call::EditWorkspace(edit) => repos::edit_workspace(edit, scope, cx),
         Call::EditBranch { repo, edit } => repos::edit_branch(repo, edit, scope, cx),
+        Call::Sync { repo, op } => git::sync(repo, op, scope, cx),
+        Call::EditWorktree { repo, edit } => git::edit_worktree(repo, edit, scope, cx),
         Call::CancelOp { op } => {
             if Activity::global(cx)
                 .read(cx)
@@ -661,6 +692,7 @@ fn dispatch(cx: &App, call: Call, cancelled: bool) -> (QueryId, impl Stream<Item
                 Call::Log { repo, query } => log(&core, &repo, &query, id, tx, stop),
                 Call::Folders { path } => api::browse_folders(&core, path).map(Reply::Folders),
                 Call::Branches { repo } => api::list_branches(&core, &repo).map(Reply::Branches),
+                Call::WorktreeRecipe { repo } => git::worktree_recipe(&core, &repo),
                 _ => unreachable!("a query call was checked before dispatch"),
             }
         };

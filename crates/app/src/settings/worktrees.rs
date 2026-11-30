@@ -1,8 +1,7 @@
-use detached_core::api;
-use detached_core::error::Result;
+use std::time::Duration;
+
+use detached_core::error::Error;
 use detached_core::git::worktree::RECIPE;
-use detached_core::state::AppState;
-use detached_core::store::Kind;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::InputState;
 use gpui_kit::{
@@ -11,10 +10,9 @@ use gpui_kit::{
     div, prelude::FluentBuilder, px,
 };
 use kernel::activity::Activity;
-use kernel::invalidate;
+use kernel::calls::{ScopeId, WorktreeEdit, WorktreeRecipe, WriteOutcome};
 use kernel::repo::Repo;
-use kernel::resource::Interest;
-use kernel::sharing::Sharing;
+use kernel::resource::{self, Interest, On, Policy};
 use kernel::workspace::Workspace;
 
 use crate::ui::{
@@ -25,8 +23,8 @@ use crate::ui::{
 pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
         let mut page = Page {
-            repo: None,
-            sharing: None,
+            target: None,
+            recipe: None,
             branch: cx.new(|cx| InputState::new(window, cx).placeholder("Branch")),
             busy: false,
             error: None,
@@ -41,8 +39,8 @@ pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
 }
 
 struct Page {
-    repo: Option<String>,
-    sharing: Option<Interest<Sharing>>,
+    target: Option<(ScopeId, String)>,
+    recipe: Option<Interest<Option<WorktreeRecipe>>>,
     branch: Entity<InputState>,
     busy: bool,
     /// What failed, by the op's label, and why.
@@ -57,49 +55,72 @@ struct Page {
 const CREATE: &str = "New worktree";
 const REMOVE: &str = "Remove worktree";
 
-type Progress<'a> = &'a (dyn Fn(&str) + Sync);
-
 impl Page {
     fn follow(&mut self, cx: &mut Context<Self>) {
-        let repo = Workspace::get(cx).current().map(String::from);
-        if self.repo != repo {
-            self.repo = repo.clone();
+        let w = Workspace::get(cx);
+        let scope = w.scope().clone();
+        let target = w.current().map(|repo| (scope.id().clone(), repo.to_owned()));
+        if self.target != target {
+            self.recipe = target.as_ref().map(|(_, repo)| {
+                let repo = repo.clone();
+                let resource = resource::named(
+                    cx,
+                    scope,
+                    format!("worktree recipe:{repo}"),
+                    Policy {
+                        fresh_for: Some(Duration::ZERO),
+                        poll: None,
+                    },
+                    vec![On::Status(repo.clone())],
+                    move |scope, cx| scope.worktree_recipe(cx, repo.clone()),
+                );
+                Interest::view(resource, cx)
+            });
+            self.target = target;
             self.error = None;
             (self.refused, self.confirm) = (None, None);
-            self.sharing = repo.map(|r| Interest::view(kernel::sharing::get(cx, &r), cx));
         }
         cx.notify();
     }
 
-    /// Runs `f` as an op on the current repo; what it returns goes to the status message, and a
-    /// failure marks `refused` as refused.
     fn run(
         &mut self,
         label: &'static str,
         refused: Option<String>,
-        f: impl FnOnce(&AppState, u64, Progress) -> Result<String> + Send + 'static,
+        edit: WorktreeEdit,
         cx: &mut Context<Self>,
     ) {
-        let Some(repo) = self.repo.clone() else {
+        let Some((id, repo)) = self.target.clone() else {
             return;
         };
+        let scope = Workspace::get(cx).scope();
+        if self.busy || scope.id() != &id {
+            return;
+        }
+        let done = scope.edit_worktree(cx, repo.clone(), edit);
         self.busy = true;
         self.error = None;
         (self.refused, self.confirm) = (None, None);
-        let done = Activity::global(cx).update(cx, |a, cx| a.run_op(&repo, label, f, cx));
         cx.spawn(async move |this, cx| {
             let result = done.await;
             this.update(cx, |this, cx| {
                 this.busy = false;
+                let same = this.target == Some((id, repo));
                 match result {
-                    Ok(said) => Activity::global(cx).update(cx, |a, cx| a.say(said, false, cx)),
-                    Err(e) if this.repo.as_ref() == Some(&repo) => {
-                        this.error = Some((label, e.to_string()));
-                        this.refused = refused;
+                    WriteOutcome::Confirmed(said) => {
+                        Activity::global(cx).update(cx, |a, cx| a.say(said, false, cx));
                     }
-                    Err(_) => {}
+                    WriteOutcome::Refused(e) if same => {
+                        this.error = Some((label, e.to_string()));
+                        if !matches!(e, Error::Cancelled) {
+                            this.refused = refused;
+                        }
+                    }
+                    WriteOutcome::Unknown if same => {
+                        this.error = Some((label, "The host did not confirm the outcome".into()));
+                    }
+                    _ => {}
                 }
-                invalidate::rescan(cx);
                 cx.notify();
             })
             .ok();
@@ -108,51 +129,19 @@ impl Page {
         cx.notify();
     }
 
-    /// The current repo's main checkout and the folder it was found under.
-    fn main(&self, cx: &App) -> Option<(String, String)> {
-        let w = Workspace::get(cx);
-        let info = w
-            .repos()
-            .iter()
-            .find(|r| Some(&r.path) == self.repo.as_ref())?;
-        let main = info.worktree_of.clone().unwrap_or(info.path.clone());
-        let folder = w.repos().iter().find(|r| r.path == main).unwrap_or(info);
-        Some((main, folder.folder.clone()))
-    }
-
     fn create(&mut self, cx: &mut Context<Self>) {
         let branch = self.branch.read(cx).value().trim().to_string();
-        let (Some(repo), Some((main, folder))) = (self.repo.clone(), self.main(cx)) else {
-            return;
-        };
-        if branch.is_empty() {
-            return;
+        if !branch.is_empty() {
+            self.run(CREATE, None, WorktreeEdit::Create { branch }, cx);
         }
-        self.run(
-            CREATE,
-            None,
-            move |core, id, p| {
-                let path = api::create_worktree(core, &repo, &main, &folder, &branch, id, p)?;
-                Ok(format!("Created {path}"))
-            },
-            cx,
-        );
     }
 
     fn remove(&mut self, path: String, force: bool, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else {
+        if force && self.confirm.as_ref() != Some(&path) {
             return;
-        };
+        }
         let refused = (!force).then(|| path.clone());
-        self.run(
-            REMOVE,
-            refused,
-            move |core, id, p| {
-                api::remove_worktree(core, &repo, &path, force, id, p)?;
-                Ok(format!("Removed {path}; its branch stays"))
-            },
-            cx,
-        );
+        self.run(REMOVE, refused, WorktreeEdit::Remove { path, force }, cx);
     }
 }
 
@@ -160,28 +149,24 @@ impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let about = "Extra checkouts of this repository, each on its own branch.";
         let mut page = layout("settings.worktrees", "Worktrees", about, None, cx);
-        if self.repo.is_none() {
+        let Some((scope, repo)) = &self.target else {
             return page.child(
                 muted("Select a repository to manage its worktrees.", cx)
                     .id("worktrees.empty")
                     .test_support(),
             );
-        }
+        };
         let recipe = self
-            .sharing
+            .recipe
             .as_ref()
-            .and_then(|s| s.read(cx).value.as_ref());
-        let recipe = recipe.and_then(|s| {
-            let mut items = s.items.iter();
-            items.find(|i| i.kind == Kind::Recipes && i.name == RECIPE)
-        });
+            .and_then(|s| s.read(cx).value.as_ref()?.as_ref());
         let said = match recipe {
             None => format!("No {RECIPE}: worktrees get no copies, install or teardown."),
             Some(i) if !i.trusted => format!(
                 "{} needs acceptance on the Sharing page before it runs.",
-                i.path.display()
+                i.path
             ),
-            Some(i) => format!("Recipe: {}", i.path.display()),
+            Some(i) => format!("Recipe: {}", i.path),
         };
         let detail = recipe.is_none().then(|| {
             SharedString::from("None: a new worktree gets no copies, install or teardown")
@@ -190,18 +175,18 @@ impl Render for Page {
             .id("worktrees.recipe")
             .test_support()
             .aria_label(said)
-            .children(
-                recipe.map(|i| path("worktrees.recipe.path", i.path.display().to_string(), cx)),
-            )
+            .children(recipe.map(|i| path("worktrees.recipe.path", i.path.clone(), cx)))
             .when(recipe.is_some_and(|i| !i.trusted), |r| {
                 r.child(state("needs acceptance", Tone::Warn, cx))
-                    .child(button(
-                        "worktrees.sharing",
-                        "Open Sharing",
-                        true,
-                        cx,
-                        |_, _, cx| super::open(cx, "sharing"),
-                    ))
+                    .when(scope.is_local(), |r| {
+                        r.child(button(
+                            "worktrees.sharing",
+                            "Open Sharing",
+                            true,
+                            cx,
+                            |_, _, cx| super::open(cx, "sharing"),
+                        ))
+                    })
             });
         let create = item(
             div()
@@ -224,9 +209,12 @@ impl Render for Page {
         let rows = [recipe_row.into_any_element(), create.into_any_element()];
         let rows = rows.into_iter().chain(failed(CREATE));
         page = page.child(card(Some("New worktree"), None, rows, cx));
-        let main = self.main(cx).map(|m| m.0);
-        let trees = Workspace::get(cx).repos().iter();
-        let trees = trees.filter(|r| main.is_some() && r.worktree_of == main);
+        let repos = Workspace::get(cx).repos();
+        let main = repos
+            .iter()
+            .find(|r| &r.path == repo)
+            .map(|r| r.worktree_of.as_ref().unwrap_or(&r.path));
+        let trees = repos.iter().filter(|r| main.is_some() && r.worktree_of.as_ref() == main);
         let trees: Vec<_> = trees.map(|r| (r.path.clone(), r.name.clone())).collect();
         let rows: Vec<_> = trees
             .into_iter()

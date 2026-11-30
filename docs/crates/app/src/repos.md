@@ -19,6 +19,9 @@ and `checkout` use the same named kernel calls for local and host checkouts.
    directory, lists subfolders, and accepts an absolute host path on Enter.
 3. The branches popup lists and edits branches through its captured scope. Create and checkout share
    one request. Checkout results feed the original success, warning, refusal and stash notices.
+4. Fetch, pull and prune send named writes to the captured workspace. A bulk sync runs up to four
+   repositories at once and updates their outcomes in that workspace. Session pull sends the status
+   shown for each checkout so the host can recheck it before applying the pull.
 
 ## Gotchas
 
@@ -30,3 +33,4 @@ and `checkout` use the same named kernel calls for local and host checkouts.
 `crates/app/tests/repos.rs` covers the local picker, workspace edits and branch actions. Its loopback
 case creates a host workspace, browses a host-only folder, checks out a branch, and observes the notice
 and the original client branch. The owner's UI test gate runs the case.
+The session pull case changes a host checkout after the prompt and verifies that the host refuses it.

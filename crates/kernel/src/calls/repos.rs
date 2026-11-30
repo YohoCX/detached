@@ -1,10 +1,10 @@
 use detached_core::api;
-use detached_core::error::{Error, Result};
+use detached_core::error::Result;
 use detached_core::types::{Branches, CheckoutResult, CheckoutTarget, DeleteResult, Folders};
 use gpui::{App, Task};
 use serde::{Deserialize, Serialize};
 
-use super::{Call, Reply, Scope, ScopeId, WriteOutcome, invalid};
+use super::{Call, Reply, Scope, ScopeId, invalid};
 use crate::activity::Activity;
 use crate::blocking;
 use crate::invalidate::{self, RepoList};
@@ -83,22 +83,6 @@ impl Scope {
         self.edit(cx, Call::EditBranch { repo, edit }, |reply| match reply {
             Reply::BranchEdited(result) => Ok(result),
             _ => Err(invalid()),
-        })
-    }
-
-    fn edit<T: 'static>(
-        &self,
-        cx: &App,
-        call: Call,
-        decode: impl FnOnce(Reply) -> Result<T> + 'static,
-    ) -> Task<Result<T>> {
-        let done = self.write_call(cx, None, call, decode);
-        cx.spawn(async move |_| match done.await {
-            WriteOutcome::Confirmed(value) => Ok(value),
-            WriteOutcome::Refused(error) => Err(error),
-            WriteOutcome::Unknown => {
-                Err(Error::Other("The host did not confirm the outcome".into()))
-            }
         })
     }
 }

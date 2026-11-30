@@ -130,3 +130,104 @@ fn two_repo_folder_workspaces_with_one_basename_each_show_their_own_worktrees(
     }
     assert_ne!(trees[0], trees[1]);
 }
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn host_worktrees_use_the_host_recipe_and_the_status_bar_cancels_teardown(
+    cx: &mut TestAppContext,
+) {
+    use std::sync::Arc;
+
+    use kernel::activity::Activity;
+    use kernel::remote::{LinkState, Remote};
+
+    let host = cx.new_app();
+    let sandbox = Sandbox::new();
+    let main = repo(&sandbox, "main");
+    let folder = sandbox.path("repos").display().to_string();
+    api::add_folder(&sandbox.state, None, folder).unwrap();
+    let home = sandbox.state.get_settings().workspaces[0].id.clone();
+    sandbox.commit(&main, ".gitignore", "installed.log\n", "ignore");
+    let fifo = sandbox.path("teardown");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let recipe = format!(
+        "install = 'echo installed > installed.log'\nteardown = \"if test -p '{0}'; then echo waiting-in-teardown; cat '{0}'; fi\"\n",
+        fifo.display()
+    );
+    let store = RepoStore::open(&sandbox.state, &main).unwrap();
+    store
+        .write(
+            &sandbox.state,
+            Kind::Recipes,
+            RECIPE,
+            &[(PathBuf::new(), recipe.into_bytes())].into(),
+        )
+        .unwrap();
+    let tree = sandbox.path("repos/worktrees/main/feat");
+    let Sandbox { dir: _host, state } = sandbox;
+    let core = Arc::new(state);
+    host.update(|cx| kernel::init(core.clone(), cx));
+
+    let cx = &mut open_app_with(cx, |sb| {
+        repo(sb, "main");
+    });
+    let remote = host.read(|server| {
+        cx.update(|_, cx| Remote::loopback("host".into(), home, server, cx))
+    });
+    wait_until(cx, |cx| cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online));
+    let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
+    cx.workspace(|w, cx| {
+        w.switch_scope(&scope, cx);
+        w.set_current(Some(main.display().to_string()), cx);
+    });
+    cx.update(|_, cx| settings::open(cx, "worktrees"));
+    wait_until(cx, |cx| {
+        cx.find("worktrees.recipe")
+            .is_some_and(|e| e.label().is_some_and(|l| l.starts_with("Recipe:")))
+    });
+    cx.click("worktrees.branch");
+    cx.input("feat");
+    cx.click("worktrees.create");
+    wait_until(cx, |cx| listed_worktree(cx).is_some_and(|p| real(p) == real(&tree)));
+    wait_until(cx, |cx| {
+        cx.activity(|a, _| a.message.as_ref().is_some_and(|m| m.text.starts_with("Created ")))
+    });
+    assert_eq!(fs::read_to_string(tree.join("installed.log")).unwrap(), "installed\n");
+    fs::write(tree.join("draft"), "keep me").unwrap();
+
+    let force_remove = |cx: &mut VisualTestContext| {
+        cx.click("worktrees.remove.0");
+        wait_until(cx, |cx| cx.find("worktrees.force.0").is_some());
+        cx.click("worktrees.force.0");
+        cx.click("worktrees.confirm.0");
+    };
+    force_remove(cx);
+    let waiting = |cx: &mut VisualTestContext| {
+        cx.activity(|a, _| {
+            assert!(a.ops.is_empty());
+            a.ops_in(&scope)
+                .find(|op| op.line == "waiting-in-teardown")
+                .map(|op| op.id as usize)
+        })
+    };
+    wait_until(cx, |cx| waiting(cx).is_some());
+    let id = waiting(cx).unwrap();
+    cx.click(("op.cancel", id));
+    wait_until(cx, |cx| {
+        cx.find("worktrees.error").is_some_and(|e| e.label() == Some("cancelled"))
+    });
+    assert!(tree.join("draft").is_file());
+    host.read(|cx| assert!(Activity::global(cx).read(cx).ops.is_empty()));
+
+    fs::remove_file(fifo).unwrap();
+    force_remove(cx);
+    wait_until(cx, |cx| listed_worktree(cx).is_none());
+    assert!(!tree.exists());
+    assert!(cx.sb.git(&cx.sb.repo("main"), &["branch", "--list", "feat"]).is_empty());
+}

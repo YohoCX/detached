@@ -1,9 +1,9 @@
 //! Fetch, pull and prune, with per-repository outcomes.
 
-use std::fmt::Display;
+use std::{collections::HashMap, fmt::Display};
 
+use detached_core::error::{Error, Result as CoreResult};
 use detached_core::types::{PullResult, RepoStatus};
-use detached_core::{api, error};
 use futures::{FutureExt, StreamExt, stream};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
@@ -16,6 +16,7 @@ use super::State;
 use crate::ui::theme::control;
 use crate::ui::{self, Icon, theme};
 use kernel::activity::{Activity, Level, Notice};
+use kernel::calls::{Scope, ScopeId, SyncOp};
 use kernel::repo::{Outcome, Repo};
 use kernel::workspace::Workspace;
 
@@ -90,102 +91,118 @@ async fn sync_all<E: Display, F: Future<Output = Result<Option<PullResult>, E>>>
 }
 
 fn run(
+    scope: &Scope,
     kind: Kind,
     repo: String,
     expected: Option<RepoStatus>,
     cx: &mut App,
-) -> Task<error::Result<Option<PullResult>>> {
-    let label = match kind {
-        Kind::Fetch => "Fetch",
-        Kind::Pull => "Pull",
+) -> Task<CoreResult<Option<PullResult>>> {
+    let op = match (kind, expected) {
+        (Kind::Fetch, _) => SyncOp::Fetch,
+        (Kind::Pull, None) => SyncOp::Pull,
+        (Kind::Pull, Some(status)) => SyncOp::PullConfirmed(Box::new(status)),
     };
-    let r = repo.clone();
-    Activity::global(cx).update(cx, |a, cx| {
-        a.run_op(
-            &repo,
-            label,
-            move |core, id, progress| match kind {
-                Kind::Fetch => api::fetch(core, &r, id, progress).map(|()| None),
-                Kind::Pull => match expected {
-                    Some(expected) => api::pull_confirmed(core, &r, &expected, id, progress),
-                    None => api::pull(core, &r, id, progress),
-                }
-                .map(Some),
-            },
-            cx,
-        )
-    })
+    scope.sync(cx, repo, op)
 }
 
-fn show_outcome(repo: &str, o: &Outcome, cx: &mut App) {
-    Repo::update(cx, repo, |r, cx| r.set_outcome(o.clone(), cx));
+fn show_outcome(scope: &ScopeId, repo: &str, o: &Outcome, cx: &mut App) {
+    Repo::update_in(cx, scope, repo, |r, cx| r.set_outcome(o.clone(), cx));
 }
 
-pub(crate) fn pull(repo: String, expected: RepoStatus, cx: &mut App) {
-    sync(Kind::Pull, repo, Some(expected), cx);
+pub(crate) fn pull(scope: Scope, repo: String, expected: RepoStatus, cx: &mut App) {
+    sync(scope, Kind::Pull, repo, Some(expected), cx);
 }
 
 pub fn sync_one(kind: Kind, repo: String, cx: &mut App) {
-    sync(kind, repo, None, cx);
+    sync_one_in(Workspace::get(cx).scope().clone(), kind, repo, cx);
 }
 
-fn sync(kind: Kind, repo: String, expected: Option<RepoStatus>, cx: &mut App) {
-    let done = run(kind, repo.clone(), expected, cx);
+pub(super) fn sync_one_in(scope: Scope, kind: Kind, repo: String, cx: &mut App) {
+    sync(scope, kind, repo, None, cx);
+}
+
+fn sync(scope: Scope, kind: Kind, repo: String, expected: Option<RepoStatus>, cx: &mut App) {
+    let name = Workspace::get(cx).name_of_in(scope.id(), &repo).to_owned();
+    let done = run(&scope, kind, repo.clone(), expected, cx);
     cx.spawn(async move |cx| {
         let o = outcome(done.await);
         cx.update(|cx| {
-            show_outcome(&repo, &o, cx);
-            let text = format!("{}: {}", Workspace::get(cx).name_of(&repo), o.text);
+            show_outcome(scope.id(), &repo, &o, cx);
+            let text = format!("{name}: {}", o.text);
             Activity::global(cx).update(cx, |a, cx| a.say(text, !o.ok, cx));
         });
     })
     .detach();
 }
 
-/// Fetches or pulls `repos`, by default all; does nothing while another bulk sync runs.
-pub fn sync_repos(kind: Kind, repos: Option<Vec<String>>, cx: &mut App) {
+pub fn sync_repos(kind: Kind, cx: &mut App) {
+    let w = Workspace::get(cx);
+    let repos = w.repos().iter().map(|r| r.path.clone()).collect();
+    sync_repos_in(w.scope().clone(), kind, repos, cx);
+}
+
+pub(super) fn sync_repos_in(scope: Scope, kind: Kind, repos: Vec<String>, cx: &mut App) {
+    sync_batch(scope, kind, repos, None, cx);
+}
+
+fn sync_batch(
+    scope: Scope,
+    kind: Kind,
+    repos: Vec<String>,
+    expected: Option<HashMap<String, RepoStatus>>,
+    cx: &mut App,
+) {
     let state = State::global(cx);
-    if state.read(cx).sync.is_some() {
+    if state.read(cx).sync.contains_key(scope.id()) {
         return;
     }
-    let repos = repos.unwrap_or_else(|| {
-        Workspace::get(cx)
-            .repos()
-            .iter()
-            .map(|r| r.path.clone())
-            .collect()
-    });
     let total = repos.len();
-    kernel::autofetch::set_manual_batch(true, cx);
+    if scope.id().is_local() {
+        kernel::autofetch::set_manual_batch(true, cx);
+    }
     state.update(cx, |s, cx| {
-        s.sync = Some(Bulk {
-            kind,
-            done: 0,
-            total,
-        });
+        s.sync.insert(
+            scope.id().clone(),
+            Bulk {
+                kind,
+                done: 0,
+                total,
+            },
+        );
         cx.notify();
     });
     cx.spawn(async move |cx| {
         let cx = &*cx;
         let on_done = |repo: &str, o: &Outcome| {
             cx.update(|cx| {
-                show_outcome(repo, o, cx);
+                show_outcome(scope.id(), repo, o, cx);
                 state.update(cx, |s, cx| {
-                    if let Some(b) = &mut s.sync {
+                    if let Some(b) = s.sync.get_mut(scope.id()) {
                         b.done += 1;
                     }
                     cx.notify();
                 });
             })
         };
-        let results = sync_all(repos, |r| cx.update(|cx| run(kind, r, None, cx)), on_done).await;
+        let run_repo = |repo: String| {
+            let status = expected.as_ref().and_then(|statuses| statuses.get(&repo)).cloned();
+            if expected.is_some() && status.is_none() {
+                return Task::ready(Err(Error::Other(
+                    "Status unavailable. Review the checkout before pulling again.".into(),
+                )));
+            }
+            cx.update(|cx| run(&scope, kind, repo, status, cx))
+        };
+        let results = sync_all(repos, run_repo, on_done).await;
         cx.update(|cx| {
-            kernel::autofetch::set_manual_batch(false, cx);
-            state.update(cx, |s, cx| {
-                s.sync = None;
+            let local_running = state.update(cx, |s, cx| {
+                s.sync.remove(scope.id());
                 cx.notify();
+                s.sync.keys().any(ScopeId::is_local)
             });
-            let w = Workspace::get(cx);
+            if scope.id().is_local() {
+                kernel::autofetch::set_manual_batch(local_running, cx);
+            }
             let failed: Vec<_> = results.iter().filter(|(_, o)| !o.ok).collect();
             let (verb, noun) = match kind {
                 Kind::Fetch => ("Fetched", "Fetch"),
@@ -194,9 +211,10 @@ pub fn sync_repos(kind: Kind, repos: Option<Vec<String>>, cx: &mut App) {
             let n = results.len();
             let said = format!("{verb} {} of {n} repositories", n - failed.len());
             let notice = (!failed.is_empty()).then(|| {
+                let w = Workspace::get(cx);
                 let lines = failed
                     .iter()
-                    .map(|(r, o)| format!("{}: {}", w.name_of(r), o.text));
+                    .map(|(r, o)| format!("{}: {}", w.name_of_in(scope.id(), r), o.text));
                 Notice {
                     level: Level::Warn,
                     title: format!("{noun} all: {} not updated", failed.len()),
@@ -216,23 +234,17 @@ pub fn sync_repos(kind: Kind, repos: Option<Vec<String>>, cx: &mut App) {
 }
 
 pub fn prune(repo: String, cx: &mut App) {
-    let r = repo.clone();
-    let done = Activity::global(cx).update(cx, |a, cx| {
-        a.run_op(
-            &repo,
-            "Prune",
-            move |core, id, p| api::prune(core, &r, id, p),
-            cx,
-        )
-    });
+    prune_in(Workspace::get(cx).scope().clone(), repo, cx);
+}
+
+pub(super) fn prune_in(scope: Scope, repo: String, cx: &mut App) {
+    let name = Workspace::get(cx).name_of_in(scope.id(), &repo).to_owned();
+    let done = scope.sync(cx, repo, SyncOp::Prune);
     cx.spawn(async move |cx| {
         let pruned = done.await;
         cx.update(|cx| {
             let (text, error) = match pruned {
-                Ok(()) => {
-                    let name = Workspace::get(cx).name_of(&repo).to_string();
-                    (format!("{name}: pruned stale remote branches"), false)
-                }
+                Ok(_) => (format!("{name}: pruned stale remote branches"), false),
                 Err(e) => (e.to_string(), true),
             };
             Activity::global(cx).update(cx, |a, cx| a.say(text, error, cx));
@@ -243,16 +255,22 @@ pub fn prune(repo: String, cx: &mut App) {
 
 fn sync_session(kind: Kind, window: &mut Window, cx: &mut App) {
     let w = Workspace::get(cx);
+    let scope = w.scope().clone();
     let repos: Vec<_> = w.session_repos().iter().map(|r| r.path.clone()).collect();
     if kind == Kind::Fetch {
-        sync_repos(kind, Some(repos), cx);
+        sync_repos_in(scope, kind, repos, cx);
         return;
     }
+    let mut expected = HashMap::new();
     let preview = w
         .session_repos()
         .iter()
         .map(|r| {
-            let detail = match Repo::get(cx, &r.path).and_then(Repo::status) {
+            let status = Repo::get(cx, &r.path).and_then(Repo::status);
+            if let Some(status) = status {
+                expected.insert(r.path.clone(), status.clone());
+            }
+            let detail = match status {
                 None => "Status unavailable".into(),
                 Some(s) if s.in_progress.is_some() => "Operation in progress".into(),
                 Some(s) if s.upstream.is_none() => "No upstream".into(),
@@ -276,7 +294,7 @@ fn sync_session(kind: Kind, window: &mut Window, cx: &mut App) {
     window
         .spawn(cx, async move |cx| {
             if matches!(prompt.await, Ok(0)) {
-                let _ = cx.update(|_, cx| sync_repos(kind, Some(repos), cx));
+                let _ = cx.update(|_, cx| sync_batch(scope, kind, repos, Some(expected), cx));
             }
         })
         .detach();
@@ -308,8 +326,9 @@ struct SyncButtons {
 
 impl Render for SyncButtons {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let bulk = State::global(cx).read(cx).sync;
+        let state = State::global(cx);
         let w = Workspace::get(cx);
+        let bulk = state.read(cx).sync.get(w.scope().id()).copied();
         let idle = bulk.is_none() && !w.session_repos().is_empty();
         let t = theme(cx);
         let button = |kind, id: &'static str, icon: Icon, verb: &str, action: &str| {

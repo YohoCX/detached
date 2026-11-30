@@ -143,10 +143,11 @@ impl Activity {
         cx.notify();
     }
 
-    pub(crate) fn ops_in(&self, scope: &ScopeId) -> impl Iterator<Item = &Op> {
+    pub fn ops_in(&self, scope: &ScopeId) -> impl Iterator<Item = &Op> {
         self.ops
             .iter()
             .filter(move |op| self.op_scopes.get(&op.id) == Some(scope))
+            .chain(self.host_ops(scope).into_iter().flat_map(|(_, ops)| ops))
     }
 
     /// The single status message slot, for 10 s or until replaced or clicked away; an error stays

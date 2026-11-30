@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 
 use super::branches::{self, Intent};
-use super::sync::{Kind, sync_one, sync_repos};
+use super::sync::{Kind, sync_one_in, sync_repos_in};
 use super::{State, add_folders, say, workspace_then};
 use crate::dock;
 use crate::ui::tree::{chevron, nest, slot};
@@ -477,11 +477,14 @@ impl Sidebar {
                     .map(|s| changed(s.changes.len(), &t)),
             )
             .children((!ab.is_empty()).then(|| div().flex_none().child(ab.join(" "))));
+        let scope = Workspace::get(cx).scope().clone();
         let one = |kind| {
             let r = path.clone();
-            move |_: &ClickEvent, _: &mut Window, cx: &mut App| sync_one(kind, r.clone(), cx)
+            let scope = scope.clone();
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                sync_one_in(scope.clone(), kind, r.clone(), cx)
+            }
         };
-        let scope = Workspace::get(cx).scope().clone();
         let actions = div().flex().gap(ui::space::XXS).children([
             ui::hover_button("fetch", Icon::Fetch.size(px(12.)), "Fetch", cx)
                 .test_support()
@@ -698,8 +701,9 @@ fn empty(text: &'static str, cx: &App) -> ObservedElement<Stateful<Div>> {
 
 /// The menu of an added folder or one in the tree.
 fn folder_menu(this: WeakEntity<Sidebar>, path: &str, open: bool, cx: &mut App) -> Menu {
-    let local = Workspace::get(cx).scope().id().is_local();
-    let idle = State::global(cx).read(cx).sync.is_none();
+    let scope = Workspace::get(cx).scope().clone();
+    let local = scope.id().is_local();
+    let idle = !State::global(cx).read(cx).sync.contains_key(scope.id());
     let repos: Vec<_> = Workspace::get(cx)
         .repos()
         .iter()
@@ -708,7 +712,8 @@ fn folder_menu(this: WeakEntity<Sidebar>, path: &str, open: bool, cx: &mut App) 
         .collect();
     let all = |kind| {
         let repos = repos.clone();
-        move |_: &mut Window, cx: &mut App| sync_repos(kind, Some(repos.clone()), cx)
+        let scope = scope.clone();
+        move |_: &mut Window, cx: &mut App| sync_repos_in(scope.clone(), kind, repos.clone(), cx)
     };
     let (chat, key) = (path.to_string(), path.to_string());
     Menu::default()
@@ -798,7 +803,8 @@ fn repo_menu(scope: Scope, repo: &str, solo: bool) -> Menu {
     };
     let one = |kind| {
         let r = repo.to_string();
-        move |_: &mut Window, cx: &mut App| sync_one(kind, r.clone(), cx)
+        let scope = scope.clone();
+        move |_: &mut Window, cx: &mut App| sync_one_in(scope.clone(), kind, r.clone(), cx)
     };
     let branches = |intent| {
         let r = repo.to_string();

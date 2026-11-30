@@ -15,6 +15,7 @@ use crate::dock;
 use crate::settings;
 use crate::ui::{self, Icon, radius, space, text, theme};
 use kernel::activity::{Activity, Level};
+use kernel::calls::WriteOutcome;
 use kernel::doc::Doc;
 use kernel::update::{State, Update};
 use kernel::workspace::Workspace;
@@ -68,8 +69,16 @@ impl Render for StatusBar {
             Some(Doc::Diff(diff)) => Some(format!("{}/{}", w.name_of(&diff.repo), diff.path)),
             _ => None,
         };
-        let ops = a.ops.iter().map(|op| {
+        let scope = w.scope();
+        let (boot, active) = if scope.id().is_local() {
+            (None, a.ops.as_slice())
+        } else {
+            a.host_ops(scope.id())
+                .map_or((None, &[][..]), |(boot, ops)| (Some(boot), ops))
+        };
+        let ops = active.iter().map(|op| {
             let (id, line) = (op.id, op.line.clone());
+            let target = boot.map(|boot| (scope.clone(), boot.to_owned()));
             let row = div()
                 .id(("op", id as usize))
                 .flex()
@@ -105,7 +114,27 @@ impl Render for StatusBar {
                         .min_w(px(16.))
                         .px(space::XXS)
                         .tooltip(|window, cx| Tooltip::new("Cancel").build(window, cx))
-                        .on_click(move |_, _, cx| Activity::cancel_op(id, cx)),
+                        .on_click(move |_, _, cx| {
+                            if let Some((scope, boot)) = &target {
+                                let done = Activity::cancel_host_op(scope, boot, id, cx);
+                                cx.spawn(async move |cx| {
+                                    let error = match done.await {
+                                        WriteOutcome::Confirmed(()) => return,
+                                        WriteOutcome::Refused(error) => error.to_string(),
+                                        WriteOutcome::Unknown => {
+                                            "The host did not confirm cancellation".into()
+                                        }
+                                    };
+                                    cx.update(|cx| {
+                                        Activity::global(cx)
+                                            .update(cx, |a, cx| a.say(error, true, cx))
+                                    });
+                                })
+                                .detach();
+                            } else {
+                                Activity::cancel_op(id, cx);
+                            }
+                        }),
                 );
             ui::appear(("op.in", id as usize), row, 3., ui::motion::BASE)
         });
@@ -143,7 +172,7 @@ impl Render for StatusBar {
         let update = update(cx);
         if focused.is_none()
             && message.is_none()
-            && a.ops.is_empty()
+            && active.is_empty()
             && councils.is_empty()
             && update.is_none()
             && events.is_none()

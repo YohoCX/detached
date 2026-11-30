@@ -44,7 +44,8 @@ sessions, repository status, settings and running operations to the existing ker
   Pending invalidations are deduplicated by kind and watched path. Calls have independent pipes for
   ordered rows and final results.
 - Host op IDs belong to a workspace and a boot. Cancellation checks the ticket and the host's
-  current operation list. A cached Activity row retains its original boot ID.
+  current operation list. The status bar displays the selected host workspace's progress and sends
+  cancellation with the scope and boot ID captured from the row.
 - The caller keeps the `Remote` entity alive. When it is released, captured scopes lose their
   route and keep their cached state. A version mismatch exposes both versions.
 

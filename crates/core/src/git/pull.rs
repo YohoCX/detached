@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, TryLockError};
+use std::sync::atomic::Ordering;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -138,11 +139,7 @@ pub(crate) fn pull_with_status(
             return Ok(());
         };
         let actual = status(&env, repo)?;
-        if actual.head.is_some()
-            && actual.branch.is_some()
-            && actual.upstream.is_some()
-            && !actual.upstream_gone
-            && actual.in_progress.is_none()
+        if actual.in_progress.is_none()
             && actual.head == expected.head
             && actual.branch == expected.branch
             && actual.upstream == expected.upstream
@@ -199,6 +196,9 @@ pub(crate) fn pull_with_status(
             ..Default::default()
         };
         verify()?;
+        if cancel.load(Ordering::SeqCst) {
+            return Err(Error::Cancelled);
+        }
         run(
             &env,
             repo,
@@ -213,7 +213,7 @@ pub(crate) fn pull_with_status(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::AtomicBool;
 
     use super::*;
     use crate::git::testutil::Sandbox;
@@ -318,6 +318,28 @@ mod tests {
         assert_eq!(sb.git(&work, &["rev-parse", "main"]), original);
         assert_eq!(sb.git(&work, &["rev-parse", "alternate"]), original);
         assert_eq!(sb.git(&work, &["rev-parse", "origin/main"]), remote);
+    }
+
+    #[test]
+    fn confirmed_pull_preserves_local_edits_and_reports_a_checkout_without_upstream() {
+        let sb = Sandbox::new();
+        let work = sb.clone_pair("work");
+        let editor = sb.clone_pair("editor");
+        let head = sb.git(&work, &["rev-parse", "HEAD"]);
+        sb.commit(&editor, "f", "incoming\n", "remote");
+        sb.git(&editor, &["push", "-q"]);
+        let file = work.join("f");
+        std::fs::write(&file, "local\n").unwrap();
+        let confirm = || {
+            let expected = status(&sb.state.env(), &work).unwrap();
+            pull_with_status(&sb.state, &work, Some(&expected), &Cancel::default(), &|_| {})
+        };
+        assert!(matches!(confirm(), Err(Error::Git { .. })));
+        assert_eq!(sb.git(&work, &["rev-parse", "HEAD"]), head);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "local\n");
+        assert!(sb.git(&work, &["stash", "list"]).is_empty());
+        sb.git(&work, &["switch", "-qc", "local-only"]);
+        assert_eq!(confirm().unwrap(), PullResult::NoUpstream);
     }
 
     #[test]

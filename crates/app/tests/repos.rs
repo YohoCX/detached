@@ -876,6 +876,49 @@ fn a_host_folder_and_checkout_change_only_the_host_and_show_a_notice(cx: &mut Te
     wait_until(cx, |cx| label(cx, "workspaces") == "Default");
 }
 
+#[gpui_kit::test]
+fn a_host_session_pull_checks_each_checkout_again_after_the_prompt(cx: &mut TestAppContext) {
+    let host = cx.new_app();
+    let sandbox = Sandbox::new();
+    let project = sandbox.clone_pair("project");
+    let editor = sandbox.clone_pair("editor");
+    let before = sandbox.git(&project, &["rev-parse", "HEAD"]);
+    sandbox.commit(&editor, "g", "incoming\n", "remote");
+    sandbox.git(&editor, &["push", "-q"]);
+    let repo_path = path(&project);
+    api::add_folder(&sandbox.state, None, repo_path.clone()).unwrap();
+    let home = sandbox.state.get_settings().workspaces[0].id.clone();
+    let Sandbox { dir: _host, state } = sandbox;
+    let core = Arc::new(state);
+    host.update(|cx| kernel::init(core.clone(), cx));
+
+    let cx = &mut open_app_with(cx, |sb| {
+        repo(sb, "project");
+    });
+    let remote = host.read(|server| {
+        cx.update(|_, cx| Remote::loopback("host".into(), home, server, cx))
+    });
+    wait_until(cx, |cx| cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online));
+    let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
+    cx.workspace(|w, cx| w.switch_scope(&scope, cx));
+    cx.click("sync.fetch");
+    says(cx, "Fetched 1 of 1 repositories", false);
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            Repo::get(cx, &repo_path)
+                .and_then(Repo::status)
+                .is_some_and(|s| s.behind == 1)
+        })
+    });
+    cx.click("sync.pull");
+    assert!(cx.has_pending_prompt());
+    std::fs::write(project.join("local"), "new since preview\n").unwrap();
+    cx.simulate_prompt_answer("Pull");
+    says(cx, "Pulled 0 of 1 repositories", true);
+    assert!(outcome(cx, &repo_path).unwrap().contains("checkout changed"));
+    assert_eq!(api::repo_status(&core, &repo_path).unwrap().head, Some(before));
+}
+
 /// Labels of the rows with ids `(id, 0..)`, and whether each is selected.
 fn listed(cx: &mut VisualTestContext, id: &'static str) -> Vec<(String, bool)> {
     cx.update(|w, cx| {

@@ -74,7 +74,7 @@ impl Overview {
     pub(super) fn checkouts(&self, cx: &Context<Self>) -> AnyElement {
         let workspace = Workspace::get(cx);
         let activity = Activity::global(cx);
-        let ops = &activity.read(cx).ops;
+        let ops: Vec<_> = activity.read(cx).ops_in(workspace.scope().id()).collect();
         let mut rows = workspace
             .session_repos()
             .iter()
@@ -85,7 +85,7 @@ impl Overview {
                     index,
                     info,
                     repo,
-                    operations: ops.iter().filter(|o| o.repo == info.path).collect(),
+                    operations: ops.iter().copied().filter(|o| o.repo == info.path).collect(),
                     conflicts: repo
                         .and_then(Repo::status)
                         .map_or(0, |s| s.changes.iter().filter(|c| c.conflicted).count()),
@@ -582,8 +582,7 @@ fn pull_context(repo: &str, cx: &App) -> bool {
         && workspace.session_repos().iter().any(|r| r.path == repo)
         && !Activity::global(cx)
             .read(cx)
-            .ops
-            .iter()
+            .ops_in(workspace.scope().id())
             .any(|op| op.repo == repo)
 }
 
@@ -612,6 +611,7 @@ fn preview_pull(repo: &str, window: &mut Window, cx: &mut App) {
         );
     }
     let (repo, shown) = (repo.to_owned(), status.clone());
+    let scope = Workspace::get(cx).scope().clone();
     let prompt = window.prompt(
         PromptLevel::Info,
         &title,
@@ -625,8 +625,8 @@ fn preview_pull(repo: &str, window: &mut Window, cx: &mut App) {
                 return;
             }
             let _ = cx.update(|_, cx| {
-                if pull_context(&repo, cx) {
-                    repos::pull_repo(repo, shown, cx);
+                if Workspace::get(cx).scope().id() == scope.id() && pull_context(&repo, cx) {
+                    repos::pull_repo(scope, repo, shown, cx);
                 }
             });
         })
