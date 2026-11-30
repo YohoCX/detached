@@ -18,6 +18,8 @@ The host authorizes connections and manages paired devices.
 - `devices::pending_invite(cx, code)` — finds the knock for a live invitation or reports that the invitation has expired or been resolved.
 - `devices::snapshot(cx)` and `devices::observe(cx, changed)` — read and watch the host authority for local settings and relay synchronization.
 - `owner::service::set_start_at_login(enabled)` — enables linger and the user unit on Linux, or disables the unit's boot startup. Call it from a blocking job.
+- `Scope::check_host_update(cx)` — checks the host service's version and signed release offer. It returns the captured `HostUpdateTarget` for confirmation.
+- `HostUpdateTarget::confirm(cx, action)` — submits an update to the named version or a service restart. Remote confirmation is bound to the checked host boot.
 - `remote::knock(pipe, code, name, cx)` — submits an invitation on a pipe to the authenticated host. `Pairing::wait()` returns the decision.
 - `Remote::last_seen()` — returns the client's monotonic time of the last accepted frame.
 - `Version::current()` — returns the protocol and build versions used for the handshake.
@@ -71,6 +73,14 @@ The host authorizes connections and manages paired devices.
 14. The service checks Secret Service without requesting an unlock. A locked or unavailable
     keyring is reported in `systemctl --user status detached.service` and in Activity. The owner
     socket stays up. The status is refreshed every 30 seconds.
+15. Settings › Updates shows a separate host section when a host workspace is selected. The
+    service's local window shows the same controls. Both actions ask for confirmation and explain
+    that active turns and host terminal sessions end. Cancel closes the sheet before any write.
+16. The host checks the confirmed version against the signed Debian entry in `latest.json`.
+    The privileged `detached-cli host-update` action independently checks the feed, the installed
+    version, the downloaded package signature, and its Debian package name, version and architecture.
+    It installs the package from a private temporary directory through dpkg. A successful install
+    queues a user service restart. Restart on its own skips the package manager.
 
 ## Gotchas
 
@@ -91,6 +101,15 @@ The host authorizes connections and manages paired devices.
 - A custom data directory must match in the service and in launchers. Disabling boot startup
   leaves linger enabled for the user's other services. The service's clean Quit leaves it
   stopped until started again.
+- A Debian administrator opts in with the fixed command in
+  [detached-update.sudoers.example](../../../../packaging/detached-update.sudoers.example).
+  Use `visudo -f /etc/sudoers.d/detached-update` and replace `HOST_USER` with the service account.
+  The command receives only a release version on stdin. It chooses the source, signing key and
+  package path itself.
+- Cancel in Activity stops an update before dpkg begins. Once dpkg starts, it runs to completion.
+  An install failure leaves the service running. If the update installed but restart failed, use
+  Restart host to start the installed version. A lost reply leaves the outcome unknown until
+  the client checks the host again.
 
 ## Tests
 
@@ -107,3 +126,7 @@ host operation once.
 `crates/app/src/owner.rs` uses fake windowing to exercise show, display propagation and close to
 headless. `crates/app/src/main.rs` covers a competing owner, graphical launch and reclaim after a
 stale socket. `crates/app/src/owner/service.rs` checks the unit, linger commands and keyring status.
+`crates/kernel/src/update.rs` runs host update calls over loopback with a fake installer and
+covers version changes, cancellation, install failure and restart after success.
+`crates/core/src/update/deb.rs` checks signed package verification and the installed version guard.
+`crates/app/tests/settings.rs` covers cancelling and confirming the host controls.

@@ -1,6 +1,6 @@
 # Detached — remote development plan
 
-**Status (2026-12-01): full desktop access ships in 0.8.0. RM1–RM4 and RM24–RM25 are implemented on loopback. RM26's host unit and lifecycle are implemented. Spikes A and B gate the real network path.**
+**Status (2026-12-01): full desktop access ships in 0.8.0. RM1–RM4 and RM24–RM25 are implemented on loopback. RM26's host unit and lifecycle and RM27's host update and restart actions are implemented. Spikes A and B gate the real network path.**
 
 Decisions: [scope](docs/decisions/2026-11-30-remote-scope.md), [relay](docs/decisions/2026-11-30-remote-relay.md),
 [full access](docs/decisions/2026-11-30-remote-full-access.md), [transport](docs/decisions/2026-11-27-remote-transport.md),
@@ -275,9 +275,6 @@ App tests use the headless harness. Use loopback first and local fakes for any a
 
 The design's questions are settled ([remote-ui](docs/decisions/2026-11-30-remote-ui.md)).
 
-- **Debian update.** The host runs as the user, a `.deb` install needs root. Recommend an admin-enabled,
-  fixed-purpose package-manager action (a polkit rule) that installs only a verified Detached release. Keep the host
-  service at user privileges.
 - **Home sleep and keyring.** Recommend OS sleep settings and linger with a boot-readable key store if B passes.
   If B finds locked forge credentials, choose the headless credential backend before shipping.
 - **Office link if A fails.** Recommend a nearer relay (Tashkent), then rerunning A.

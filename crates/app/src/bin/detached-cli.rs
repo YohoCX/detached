@@ -38,6 +38,11 @@ fn main() -> ExitCode {
             println!("detached-cli {}", env!("CARGO_PKG_VERSION"));
             return ExitCode::SUCCESS;
         }
+        #[cfg(target_os = "linux")]
+        ["host-update"] => match detached_core::update::deb::run_as_admin() {
+            Err(Error::Cancelled) => return ExitCode::from(2),
+            result => result.map(|()| ExitCode::SUCCESS),
+        },
         ["q", query @ ..] if !query.is_empty() => ask(Ask::Q(query.join(" "))).map(|v| {
             println!("{v:#}");
             ExitCode::SUCCESS

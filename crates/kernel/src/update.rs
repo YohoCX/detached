@@ -1,22 +1,26 @@
-//! The updater: checks at launch and daily, the download and the restart into a new release. It
-//! alone holds the download's progress and its cancel; neither is a job in `Activity`.
+//! Local release checks, downloads and relaunch, plus host service updates in Activity.
 
 use std::env;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use detached_core::error::Error;
+use detached_core::error::{Error, Result};
 use detached_core::state::Cancel;
 use detached_core::update::{self, Install, Progress, Release};
 use gpui::{App, AppContext, Context, Entity, Global, Task};
+use serde::{Deserialize, Serialize};
 use tempfile::TempPath;
 
+use crate::activity::Activity;
 use crate::blocking;
+use crate::calls::ScopeId;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Where releases come from and where a package downloads to.
+#[derive(Clone)]
 pub struct Feed {
     pub base: String,
     pub key: String,
@@ -34,6 +38,70 @@ impl Default for Feed {
             dir: env::temp_dir(),
         }
     }
+}
+
+impl Feed {
+    fn check(&self, deb: bool) -> Result<Option<Release>> {
+        let check = if deb { update::check_deb } else { update::check };
+        check(&self.base, &self.version, &self.key)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct HostStatus {
+    pub version: String,
+    pub offer: std::result::Result<Option<String>, String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum HostAction {
+    Install { version: String },
+    Restart,
+}
+
+pub trait HostInstaller: Send + Sync {
+    fn install(&self, version: &str, cancel: &Cancel) -> Result<()>;
+    fn restart(&self) -> Result<()>;
+}
+
+pub fn serve_host(installer: impl HostInstaller + 'static, cx: &mut App) {
+    Update::global(cx).update(cx, |update, cx| {
+        update.host = Some(Arc::new(installer));
+        cx.notify();
+    });
+}
+
+pub fn serving_host(cx: &App) -> bool {
+    Update::global(cx).read(cx).host.is_some()
+}
+
+fn offline_service() -> Error {
+    Error::Other("Detached is not running as a host service".into())
+}
+
+pub(crate) fn host_status(cx: &App) -> impl FnOnce() -> Result<HostStatus> + Send + use<> {
+    let update = Update::global(cx);
+    let update = update.read(cx);
+    let feed = update.host.as_ref().map(|_| update.feed.clone());
+    let deb = update.install == Some(Install::Deb);
+    move || {
+        let feed = feed.ok_or_else(offline_service)?;
+        let offer = if deb {
+            feed.check(true)
+                .map(|release| release.map(|r| r.version.to_string()))
+                .map_err(|e| e.to_string())
+        } else {
+            Ok(None)
+        };
+        Ok(HostStatus {
+            version: feed.version,
+            offer,
+        })
+    }
+}
+
+pub(crate) fn host_action(scope: ScopeId, action: HostAction, cx: &mut App) -> Task<Result<()>> {
+    Update::global(cx).update(cx, |update, cx| update.host_action(scope, action, cx))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -74,6 +142,8 @@ pub struct Update {
     pub release: Option<Release>,
     cancel: Option<Cancel>,
     package: Option<TempPath>,
+    host: Option<Arc<dyn HostInstaller>>,
+    host_busy: bool,
 }
 
 struct GlobalUpdate(Entity<Update>);
@@ -88,6 +158,8 @@ pub(crate) fn init(cx: &mut App) {
         release: None,
         cancel: None,
         package: None,
+        host: None,
+        host_busy: false,
     });
     cx.set_global(GlobalUpdate(update));
 }
@@ -124,9 +196,9 @@ impl Update {
         }
         self.state = State::Checking;
         cx.notify();
-        let f = &self.feed;
-        let (base, version, key) = (f.base.clone(), f.version.clone(), f.key.clone());
-        let found = blocking::run(cx, move || update::check(&base, &version, &key));
+        let feed = self.feed.clone();
+        let deb = self.install == Some(Install::Deb);
+        let found = blocking::run(cx, move || feed.check(deb));
         cx.spawn(async move |this, cx| {
             let found = found.await;
             this.update(cx, |u, cx| {
@@ -140,6 +212,79 @@ impl Update {
             .ok();
         })
         .detach();
+    }
+
+    fn host_action(
+        &mut self,
+        scope: ScopeId,
+        action: HostAction,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<()>> {
+        let Some(host) = self.host.clone() else {
+            return Task::ready(Err(offline_service()));
+        };
+        if self.host_busy {
+            return Task::ready(Err(Error::Other(
+                "A host update or restart is in progress".into(),
+            )));
+        }
+        if matches!(action, HostAction::Install { .. }) && self.install != Some(Install::Deb) {
+            return Task::ready(Err(Error::Other(
+                "A Detached .deb installation is required for host updates".into(),
+            )));
+        }
+        self.host_busy = true;
+        let feed = self.feed.clone();
+        let label = match action {
+            HostAction::Install { .. } => "Update host",
+            HostAction::Restart => "Restart host",
+        };
+        let done = Activity::global(cx).update(cx, |activity, cx| {
+            activity.run_op_in(
+                scope,
+                "",
+                label,
+                move |core, id, progress| {
+                    let cancel = core.ops.start(id);
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(Error::Cancelled);
+                    }
+                    let failure = if let HostAction::Install { version } = action {
+                        progress("Checking the signed release");
+                        let release = feed.check(true);
+                        if cancel.load(Ordering::Relaxed) {
+                            return Err(Error::Cancelled);
+                        }
+                        if !release?.is_some_and(|r| r.version.to_string() == version) {
+                            return Err(Error::Other(
+                                "The confirmed release is no longer offered".into(),
+                            ));
+                        }
+                        progress("Installing the signed .deb");
+                        host.install(&version, &cancel)?;
+                        "The update installed. Host restart failed"
+                    } else {
+                        "Host restart failed"
+                    };
+                    progress("Restarting detached.service");
+                    host.restart()
+                        .map_err(|error| Error::Other(format!("{failure}: {error}")))
+                },
+                cx,
+            )
+        });
+        cx.spawn(async move |this, cx| {
+            let result = done.await;
+            // A queued restart keeps the service busy until it exits.
+            if result.is_err() {
+                this.update(cx, |update, cx| {
+                    update.host_busy = false;
+                    cx.notify();
+                })
+                .ok();
+            }
+            result
+        })
     }
 
     /// Downloads and verifies the offered release; a `.deb` never downloads.
@@ -243,13 +388,134 @@ impl Update {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::sync::{Mutex, mpsc};
 
     use detached_core::update::testutil::{Server, keys};
     use gpui::TestAppContext;
     use tempfile::TempDir;
 
     use super::*;
+    use crate::calls::WriteOutcome;
+    use crate::remote::{LinkState, Remote};
     use crate::wait_until;
+    use crate::workspace::Workspace;
+
+    #[derive(Clone, Default)]
+    struct FakeInstaller {
+        events: Arc<Mutex<Vec<String>>>,
+        fail: Arc<std::sync::atomic::AtomicBool>,
+        hold: Arc<Mutex<Option<mpsc::Receiver<()>>>>,
+    }
+
+    impl HostInstaller for FakeInstaller {
+        fn install(&self, version: &str, cancel: &Cancel) -> Result<()> {
+            self.events.lock().unwrap().push(format!("install {version}"));
+            if let Some(hold) = self.hold.lock().unwrap().take() {
+                hold.recv().unwrap();
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            if self.fail.load(Ordering::Relaxed) {
+                return Err(Error::Other("fake dpkg failure".into()));
+            }
+            Ok(())
+        }
+
+        fn restart(&self) -> Result<()> {
+            self.events.lock().unwrap().push("restart".into());
+            Ok(())
+        }
+    }
+
+    #[gpui::test]
+    fn remote_updates_check_versions_and_restart_only_after_install(cx: &mut TestAppContext) {
+        let mut host = cx.new_app();
+        let (key, sign) = keys();
+        let server = Server::start(&sign, "9.9.9", b"deb", &sign(b"deb"));
+        let _host_dirs = boot(&mut host, &server, &key, Install::Deb);
+        let _client_dir = crate::boot(cx);
+        let fake = FakeInstaller::default();
+        host.update(|cx| serve_host(fake.clone(), cx));
+        let workspace = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+        let remote =
+            host.read(|host| cx.update(|cx| Remote::loopback("home".into(), workspace, host, cx)));
+        wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+        let scope = cx.read(|cx| remote.read(cx).scope().clone());
+        let foreground = cx.foreground_executor().clone();
+        let checked = cx.read(|cx| scope.check_host_update(cx));
+        let (target, status) = foreground.block_test(checked).unwrap();
+        assert_eq!(status.version, "0.3.0");
+        assert_eq!(status.offer.unwrap().as_deref(), Some("9.9.9"));
+        let install = |cx: &mut TestAppContext, version: &str| {
+            cx.update(|cx| {
+                target.confirm(
+                    cx,
+                    HostAction::Install {
+                        version: version.into(),
+                    },
+                )
+            })
+        };
+        assert!(matches!(
+            foreground.block_test(install(cx, "0.3.0")),
+            WriteOutcome::Refused(_)
+        ));
+        assert!(fake.events.lock().unwrap().is_empty());
+        server.offer(&sign, "10.0.0", b"deb", &sign(b"deb"));
+        assert!(matches!(
+            foreground.block_test(install(cx, "9.9.9")),
+            WriteOutcome::Refused(_)
+        ));
+        assert!(fake.events.lock().unwrap().is_empty());
+
+        let (release, held) = mpsc::channel();
+        *fake.hold.lock().unwrap() = Some(held);
+        let pending = install(cx, "10.0.0");
+        wait_until(cx, |cx| {
+            fake.events.lock().unwrap().len() == 1
+                && Activity::global(cx)
+                    .read(cx)
+                    .host_ops(scope.id())
+                    .is_some_and(|(_, ops)| ops.len() == 1)
+        });
+        let (boot, op) = cx.read(|cx| {
+            let activity = Activity::global(cx);
+            let (boot, ops) = activity.read(cx).host_ops(scope.id()).unwrap();
+            (boot.to_string(), ops[0].id)
+        });
+        let cancel = cx.read(|cx| scope.cancel_host_op(cx, &boot, op));
+        assert!(matches!(
+            foreground.block_test(cancel),
+            WriteOutcome::Confirmed(())
+        ));
+        release.send(()).unwrap();
+        assert!(matches!(
+            foreground.block_test(pending),
+            WriteOutcome::Refused(Error::Cancelled)
+        ));
+        assert_eq!(*fake.events.lock().unwrap(), ["install 10.0.0"]);
+
+        fake.fail.store(true, Ordering::Relaxed);
+        assert!(matches!(
+            foreground.block_test(install(cx, "10.0.0")),
+            WriteOutcome::Refused(error) if error.to_string() == "fake dpkg failure"
+        ));
+        assert_eq!(*fake.events.lock().unwrap(), ["install 10.0.0"; 2]);
+
+        fake.fail.store(false, Ordering::Relaxed);
+        assert!(matches!(
+            foreground.block_test(install(cx, "10.0.0")),
+            WriteOutcome::Confirmed(())
+        ));
+        assert_eq!(
+            *fake.events.lock().unwrap(),
+            ["install 10.0.0", "install 10.0.0", "install 10.0.0", "restart"]
+        );
+        assert!(!cx.read(serving_host));
+        let repeat = cx.update(|cx| target.confirm(cx, HostAction::Restart));
+        assert!(matches!(foreground.block_test(repeat), WriteOutcome::Refused(_)));
+    }
 
     /// The kernel with an update feed on `server`, as an install of `install` at version 0.3.0;
     /// the second dir is where packages download.

@@ -103,7 +103,8 @@ impl Server {
         let platform = super::platform();
         let url = format!("{}/package", self.base);
         let entry = serde_json::json!({"url": url, "signature": signature});
-        let latest = serde_json::json!({"version": version, "platforms": {platform: entry}});
+        let deb = format!("{platform}-deb");
+        let latest = serde_json::json!({"version": version, "platforms": {platform: entry, deb: entry}});
         let latest = latest.to_string().into_bytes();
         *self.files.lock().unwrap() = HashMap::from([
             ("/latest.json.minisig".into(), sign(&latest).into_bytes()),

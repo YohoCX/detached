@@ -23,6 +23,8 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 - `serve(cx, pipe, endpoint)` — serves one request from an endpoint authenticated by the transport.
 - `serve_local(cx, pipe)` — serves a trusted, in-process pipe.
 - `Scope::open_pty`, `attach_pty` and `close_pty` open, subscribe to and stop a [hosted terminal](pty.md).
+- `Scope::check_host_update` and `HostUpdateTarget::confirm` read the host release offer and
+  submit a confirmed update or restart through the authenticated subscription.
 - `WriteOutcome<T>` — confirmed result, refusal, or unknown outcome after a lost acknowledgment.
 
 ## Flow
@@ -39,7 +41,9 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 4. Dropping the query handle marks a call cancelled before it is sent or sends a cancellation
    frame with the request ID. The host cancels its operation and wakes any blocked log sender.
 5. A write requires a live subscription. The host runs accepted work independently of the
-   reply task, whose client can resolve to `WriteOutcome::Unknown` on loss or timeout.
+   reply task, whose client can resolve to `WriteOutcome::Unknown` on loss or timeout. An
+   installation can take longer than the ordinary write timeout, so its caller waits while the
+   subscription stays alive.
 
 ## Gotchas
 

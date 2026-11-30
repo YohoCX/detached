@@ -19,6 +19,7 @@ use crate::blocking::{self, QueryId};
 use crate::pty::{self, Ptys};
 use crate::remote::devices;
 use crate::remote::{self, Connection, Gate, Ticket, Version, within};
+use crate::update::{self, HostAction, HostStatus};
 
 const BUFFER: usize = 4;
 const MAX_FRAME: usize = 32 * 1024 * 1024;
@@ -34,6 +35,8 @@ pub enum Call {
     CancelOp { op: u64 },
     OpenPty { cwd: PathBuf },
     ClosePty { pty: pty::Id },
+    HostUpdateStatus,
+    HostUpdate { action: HostAction },
     #[cfg(test)]
     TestWrite,
 }
@@ -48,8 +51,14 @@ pub enum WriteOutcome<T> {
 impl Call {
     fn is_write(&self) -> bool {
         match self {
-            Self::Status { .. } | Self::WorkingLineCounts { .. } | Self::Log { .. } => false,
-            Self::CancelOp { .. } | Self::OpenPty { .. } | Self::ClosePty { .. } => true,
+            Self::Status { .. }
+            | Self::WorkingLineCounts { .. }
+            | Self::Log { .. }
+            | Self::HostUpdateStatus => false,
+            Self::CancelOp { .. }
+            | Self::OpenPty { .. }
+            | Self::ClosePty { .. }
+            | Self::HostUpdate { .. } => true,
             #[cfg(test)]
             Self::TestWrite => true,
         }
@@ -180,6 +189,33 @@ pub struct Scope {
     gate: Option<Gate>,
 }
 
+#[derive(Clone)]
+pub struct HostUpdateTarget {
+    scope: Scope,
+    boot: Option<String>,
+}
+
+impl HostUpdateTarget {
+    pub fn confirm(&self, cx: &mut App, action: HostAction) -> Task<WriteOutcome<()>> {
+        if self.scope.id.is_local() {
+            let task = update::host_action(self.scope.id.clone(), action, cx);
+            return cx.spawn(async move |_| match task.await {
+                Ok(()) => WriteOutcome::Confirmed(()),
+                Err(error) => WriteOutcome::Refused(error),
+            });
+        }
+        if self.scope.stamp().flatten().is_some_and(|ticket| {
+            self.boot.as_deref() != Some(ticket.boot.as_str())
+        }) {
+            return Task::ready(WriteOutcome::Refused(Error::Other(
+                "The host restarted. Check for updates again".into(),
+            )));
+        }
+        self.scope
+            .write(cx, self.boot.as_deref(), Call::HostUpdate { action }, written)
+    }
+}
+
 impl Scope {
     pub fn local(workspace: String) -> Self {
         Self {
@@ -263,6 +299,24 @@ impl Scope {
     pub fn working_line_counts(&self, cx: &App, repo: String) -> Task<Result<WorkingLineCounts>> {
         self.query(cx, Call::WorkingLineCounts { repo }, |reply| match reply {
             Reply::WorkingLineCounts(counts) => Ok(counts),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn check_host_update(&self, cx: &App) -> Task<Result<(HostUpdateTarget, HostStatus)>> {
+        let boot = if self.id.is_local() {
+            None
+        } else if let Some(Some(ticket)) = self.stamp() {
+            Some(ticket.boot)
+        } else {
+            return Task::ready(Err(offline()));
+        };
+        let target = HostUpdateTarget {
+            scope: self.clone(),
+            boot,
+        };
+        self.query(cx, Call::HostUpdateStatus, move |reply| match reply {
+            Reply::HostUpdateStatus(status) => Ok((target, status)),
             _ => Err(invalid()),
         })
     }
@@ -430,11 +484,24 @@ impl Scope {
                 Err(error) => return WriteOutcome::Refused(error),
             };
             let id = request_id();
+            let long = matches!(
+                &call,
+                Call::HostUpdate {
+                    action: HostAction::Install { .. }
+                }
+            );
             let request = scope.request(id, call, false, Some(&connection));
-            let send = within(cx, ACK_TIMEOUT, async {
+            let send = async {
                 pipe.send(&request).await?;
                 response(id, pipe.recv().await?)
-            });
+            };
+            let send = async {
+                if long {
+                    send.await
+                } else {
+                    within(cx, ACK_TIMEOUT, send).await
+                }
+            };
             match until_disconnect(Some(&connection), send).await {
                 Ok(Ok(Reply::Refused(message))) => WriteOutcome::Refused(Error::Other(message)),
                 Ok(Ok(Reply::Cancelled)) => WriteOutcome::Refused(Error::Cancelled),
@@ -549,6 +616,7 @@ enum Reply {
     Log { truncated: bool },
     Written,
     PtyOpened(pty::Id),
+    HostUpdateStatus(HostStatus),
     Cancelled,
     Refused(String),
 }
@@ -791,6 +859,10 @@ fn dispatch_write(call: Call, scope: &ScopeId, cx: &mut App) -> Task<Result<Repl
             let workspace = scope.workspace.clone();
             blocking::run(cx, move || ptys.close(&workspace, pty).map(|()| Reply::Written))
         }
+        Call::HostUpdate { action } => {
+            let done = update::host_action(scope.clone(), action, cx);
+            cx.spawn(async move |_| done.await.map(|()| Reply::Written))
+        }
         #[cfg(test)]
         Call::TestWrite => {
             let write = tests::test_write(cx, scope);
@@ -816,6 +888,7 @@ fn dispatch(cx: &App, call: Call, cancelled: bool) -> (QueryId, impl Stream<Item
     let core = crate::core(cx).clone();
     let id = op.id;
     let cancel = core.ops.start(id);
+    let host_status = matches!(&call, Call::HostUpdateStatus).then(|| update::host_status(cx));
     let (tx, rx) = mpsc::channel(BUFFER);
     let done = blocking::run(cx, move || {
         let result = if cancel.load(Ordering::SeqCst) {
@@ -827,6 +900,9 @@ fn dispatch(cx: &App, call: Call, cancelled: bool) -> (QueryId, impl Stream<Item
                     api::working_line_counts(&core, &repo).map(Reply::WorkingLineCounts)
                 }
                 Call::Log { repo, query } => log(&core, &repo, &query, id, tx, stop),
+                Call::HostUpdateStatus => {
+                    host_status.expect("host status request")().map(Reply::HostUpdateStatus)
+                }
                 _ => unreachable!("a query call was checked before dispatch"),
             }
         };

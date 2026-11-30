@@ -39,6 +39,18 @@ pub fn start(signals: async_signal::Signals, cx: &mut gpui_kit::App) {
     use kernel::activity::Activity;
     use kernel::{blocking, core};
 
+    struct Installer;
+    impl kernel::update::HostInstaller for Installer {
+        fn install(&self, version: &str, cancel: &detached_core::state::Cancel) -> Result<()> {
+            detached_core::update::deb::install(version, cancel)
+        }
+
+        fn restart(&self) -> Result<()> {
+            detached_core::update::deb::restart_service()
+        }
+    }
+    kernel::update::serve_host(Installer, cx);
+
     if let Err(e) = notify(READY) {
         eprintln!("detached: systemd notification: {e}");
     }

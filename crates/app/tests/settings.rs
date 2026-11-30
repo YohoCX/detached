@@ -99,6 +99,68 @@ fn each_page_opens_by_its_id(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn host_update_and_restart_each_require_confirmation(cx: &mut TestAppContext) {
+    use std::sync::{Arc, Mutex};
+
+    use detached_core::error::{Error, Result};
+    use detached_core::state::Cancel;
+    use detached_core::update::Install;
+    use detached_core::update::testutil::{Server, keys};
+    use kernel::update::{HostInstaller, Update, serve_host};
+
+    struct Installer(Arc<Mutex<Vec<String>>>);
+
+    impl HostInstaller for Installer {
+        fn install(&self, version: &str, _: &Cancel) -> Result<()> {
+            self.0.lock().unwrap().push(version.into());
+            Err(Error::Other("Fake package manager refused the update".into()))
+        }
+
+        fn restart(&self) -> Result<()> {
+            self.0.lock().unwrap().push("restart".into());
+            Ok(())
+        }
+    }
+
+    let (key, sign) = keys();
+    let server = Server::start(&sign, "9.9.9", b"deb", &sign(b"deb"));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let app = &mut open_app(cx);
+    app.update(|_, cx| {
+        Update::global(cx).update(cx, |update, _| {
+            update.install = Some(Install::Deb);
+            update.feed.base = server.base.clone();
+            update.feed.key = key;
+        });
+        serve_host(Installer(calls.clone()), cx);
+        settings::open(cx, "updates");
+    });
+    wait_until(app, |cx| cx.find("settings.hostUpdate.install").is_some());
+    app.click("settings.hostUpdate.install");
+    assert!(app.find("settings.hostUpdate.accept").is_some());
+    app.click("settings.hostUpdate.cancel");
+    assert!(calls.lock().unwrap().is_empty());
+    assert!(app.find("settings.hostUpdate.accept").is_none());
+
+    app.click("settings.hostUpdate.install");
+    app.click("settings.hostUpdate.accept");
+    wait_until(app, |cx| {
+        cx.find("settings.hostUpdate.state").is_some_and(|state| {
+            state.label() == Some("Fake package manager refused the update")
+        })
+    });
+    assert_eq!(*calls.lock().unwrap(), ["9.9.9"]);
+
+    app.click("settings.hostUpdate.restart");
+    app.click("settings.hostUpdate.cancel");
+    assert_eq!(*calls.lock().unwrap(), ["9.9.9"]);
+    app.click("settings.hostUpdate.restart");
+    app.click("settings.hostUpdate.accept");
+    wait_until(app, |_| calls.lock().unwrap().len() == 2);
+    assert_eq!(*calls.lock().unwrap(), ["9.9.9", "restart"]);
+}
+
+#[gpui_kit::test]
 fn the_pages_list_by_group_and_a_registered_one_shows_in_its_own(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
     cx.update(|_, cx| {
