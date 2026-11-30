@@ -7,7 +7,7 @@ use detached_core::council::tree;
 use detached_core::docs::{Doc, Docs, Section};
 use detached_core::env::Env;
 use detached_core::playbooks;
-use detached_core::processes::Agents;
+use detached_core::processes::{Agents, gate};
 use detached_core::skills::{Skill, Source};
 use detached_core::state::AppState;
 use detached_core::types::{FileChange, MergeRequest, MrState, RepoInfo, RepoStatus};
@@ -37,6 +37,7 @@ pub struct Snap {
     pub councils: Vec<CouncilSnap>,
     pub env: Option<Env>,
     pub core: Option<Arc<AppState>>,
+    pub gate_logs: bool,
     /// The asking session's messages, and the ids of the others in its group.
     pub inbox: Vec<Message>,
     pub group: Vec<String>,
@@ -166,6 +167,7 @@ enum Out<'a> {
     Value(Value),
     Node(Node<'a>),
     List(Vec<Node<'a>>),
+    Row(Value),
     /// Values a resolver built, each with its fields.
     Rows(Vec<Value>),
 }
@@ -329,6 +331,19 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     ("Repo", "skills", |c, n, _| c.skills(n.repo())),
     ("Repo", "docs", |c, n, a| c.docs(n.repo(), text(a, "query"))),
     ("Repo", "processes", |c, n, _| c.processes(n.repo())),
+    ("Repo", "gateLog", |c, n, a| {
+        if !c.snap.gate_logs {
+            return Err("This session cannot read check logs.".into());
+        }
+        let core = c.snap.core.as_deref().ok_or("The repo's store is unavailable")?;
+        let id = text(a, "id").unwrap_or_default();
+        let offset = u64::try_from(int(a, "offset").unwrap_or_default())
+            .map_err(|_| "The log offset must be nonnegative.")?;
+        let page = gate::log(core, c.path(n), id, offset).map_err(|e| e.to_string())?;
+        Ok(Out::Row(json!({"text": page.text, "nextOffset": page.next_offset})))
+    }),
+    ("GateLog", "text", |_, n, _| Ok(Out::Value(n.row()["text"].clone()))),
+    ("GateLog", "nextOffset", |_, n, _| Ok(Out::Value(n.row()["nextOffset"].clone()))),
     ("Status", "changed", |_, n, _| val(n.status().changes.len())),
     ("Status", "staged", |_, n, _| {
         val(n
@@ -684,6 +699,13 @@ fn object<'a, 'q>(
                 v
             }
             Ok(Out::Node(n)) => object(c, named(&field.field_type), n, &f.selection_set, path),
+            Ok(Out::Row(r)) => object(
+                c,
+                named(&field.field_type),
+                Node::Row(&r),
+                &f.selection_set,
+                path,
+            ),
             Ok(Out::List(nodes)) => {
                 c.charge("[]".len());
                 let items = nodes.into_iter().enumerate().map(|(i, n)| {

@@ -20,6 +20,7 @@ use detached_core::docs::{Docs, Need};
 use detached_core::error::{Error, Result};
 use detached_core::git::snapshot::Restore;
 use detached_core::host::{self as tools, Act, Call};
+use detached_core::processes::gate;
 use detached_core::sessions;
 use detached_core::skills::Skills;
 use detached_core::state::AppState;
@@ -207,6 +208,7 @@ pub struct Session {
     /// Waiting asks by id, with their keys; dropped before `open`, so their answers go out first.
     replies: HashMap<String, (backend::Reply, Option<String>)>,
     pub(crate) assembly: Option<blocking::QueryId>,
+    gate_op: Option<blocking::QueryId>,
     /// Dropped, it closes on its backend.
     open: Option<Box<dyn backend::Session>>,
     access: Access,
@@ -326,6 +328,60 @@ fn host_tools(
                             done.map(serde_json::Value::String)
                                 .map_err(|e| e.to_string()),
                         );
+                    })
+                    .detach();
+                })
+            }
+            Call::Act(Act::Gate(check)) => {
+                who.may(&Act::Gate(check.clone()))?;
+                Box::new(move |cx| {
+                    let Some(session) = me.upgrade() else {
+                        _ = said.send(Err("The session is gone.".into()));
+                        return;
+                    };
+                    if who.subject.is_some()
+                        || !who.repos(cx).iter().any(|r| r.path == check.repo)
+                    {
+                        _ = said.send(Err(format!(
+                            "This session has no checkout {}.",
+                            check.repo
+                        )));
+                        return;
+                    }
+                    let s = session.read(cx);
+                    if s.state != State::Running || s.cancelled || s.gate_op.is_some() {
+                        _ = said.send(Err("The session cannot start a check right now.".into()));
+                        return;
+                    }
+                    let op = blocking::QueryId::new(cx);
+                    let id = op.id;
+                    session.update(cx, |s, _| s.gate_op = Some(op));
+                    let (core, repo) = (crate::core(cx).clone(), check.repo.clone());
+                    let done = blocking::run(cx, move || gate::run(&core, Path::new(&repo), id));
+                    cx.spawn(async move |cx| {
+                        let done = done.await;
+                        let repo = check.repo.clone();
+                        me.update(cx, |s, cx| {
+                            s.gate_op = None;
+                            if done.is_ok() && !s.cancelled {
+                                s.acted(Act::Gate(check), cx);
+                            }
+                        })
+                        .ok();
+                        let result = done.map(|r| {
+                            let path = serde_json::json!(repo);
+                            let log = serde_json::json!(r.log_id);
+                            serde_json::json!({
+                                "passed": r.exit_code == Some(0),
+                                "exitCode": r.exit_code,
+                                "summary": r.summary,
+                                "logPath": r.log_path.display().to_string(),
+                                "logQuery": format!(
+                                    "{{ repo(path: {path}) {{ gateLog(id: {log}) {{ text nextOffset }} }} }}"
+                                ),
+                            })
+                        });
+                        _ = said.send(result.map_err(|e| e.to_string()));
                     })
                     .detach();
                 })
@@ -620,6 +676,7 @@ impl Session {
             rules: vec![],
             replies: HashMap::new(),
             assembly: None,
+            gate_op: None,
             turn: None,
             ending: None,
             cancelled: false,
@@ -1624,6 +1681,9 @@ impl Session {
 
     fn drop_replies(&mut self) {
         if let Some(op) = &self.assembly {
+            op.cancel();
+        }
+        if let Some(op) = &self.gate_op {
             op.cancel();
         }
         if self.replies.is_empty() {

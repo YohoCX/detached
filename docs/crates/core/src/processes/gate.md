@@ -1,0 +1,40 @@
+---
+covers:
+  - crates/core/src/processes/gate.rs
+  - crates/core/src/processes.rs
+  - crates/core/src/council/marks.rs
+---
+# core::processes::gate
+
+## Purpose
+Runs a checkout's configured check for the host and saves its diagnostics and redacted log.
+
+## Public API
+- `NAME` is `check`, the name to use in Processes or in a `check.toml` definition.
+- `run(state, repo, op)` waits for the check and returns a `Report` or a launch, capture or
+  cancellation error.
+- `Report` carries the exit code, the failure summary and the log's id and path.
+- `log(state, repo, id, offset)` reads the checkout's log if its definition allows agent reads.
+- `LogPage` carries the text and the next byte offset, if more log text follows.
+
+## Flow
+1. Load `check` through the process store and require `agents = "start"`. Configure its
+   command, working folder and env profile in Processes.
+2. The process runner checks the active branch against the existing subject trust rules.
+   Linked worktrees can use the main checkout's marks. A detached checkout is refused.
+   The rule also applies to manual starts of `check`. See `crates/core/src/council/marks.rs:170`.
+3. The PTY runner spools its usual plain-text, redacted lines to a file on the host. The
+   exit code determines success. A failure summary keeps diagnostic lines and nearby stack
+   frames, with a short tail for output it cannot recognize.
+4. Publish the complete captured log under `data/gate-logs`. Its id identifies this run
+   across subsequent checks. See `crates/core/src/processes/gate.rs:44`.
+
+## Gotchas
+- The definition must be accepted in Sharing if it comes from an unaccepted shared item.
+- The log retains every line the process reader emits, including its usual long-line cuts.
+  Scoped tool reads return up to 64 KiB at a time.
+- A failed check has a normal report. A check interrupted by the caller returns cancellation.
+
+## Tests
+- `crates/core/src/processes/gate.rs` covers checkout and upstream trust, agent access,
+  cancellation before launch, early failure and stack excerpts, redaction and complete log paging.

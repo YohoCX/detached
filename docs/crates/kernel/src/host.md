@@ -7,7 +7,7 @@ covers:
 # kernel::host
 
 ## Purpose
-The host tools' identity, `detached_read` query execution and session assembly through
+The host tools' identity, `detached_read` query execution, session assembly and checks through
 `detached_act`. A query is checked against the SDL in
 `crates/kernel/src/host/schema.graphql` and run over a snapshot of the kernel's state on the pool.
 Callers: a session's host tools (`crates/kernel/src/session.rs:264`) and the owner socket that
@@ -21,7 +21,7 @@ answers `detached-cli q` (`crates/app/src/main.rs:60`). The MCP wrapping is `cor
 - `Identity::owner()` — the workspace, no action.
 - `Identity::subject(repo, mr)` — that repo alone, that MR alone, no sessions; may
   `report_finding`, `report_verdict`, `done`.
-- `Identity::of(kind, repo)` — the default chat actions include `proc`, `send`, `watch`
+- `Identity::of(kind, repo)` — the default chat actions include `proc`, `gate`, `send`, `watch`
   and `council`. `Verifier` and `Untrusted` get the repo's subject identity.
 - `Identity::may(&Act)` — `Err("This session cannot <name>.")` unless the act's name is in `can`.
 - `query(cx, who, query) -> Task<Result<Value>>` — the GraphQL answer `{data, errors?}`; `Err`
@@ -32,6 +32,8 @@ answers `detached-cli q` (`crates/app/src/main.rs:60`). The MCP wrapping is `cor
   `detached_act`'s `assemble` action. Assembly returns the session id and each requested
   worktree's repo, path, branch, state and error. An empty repo list returns the workspace's
   repo names and main checkout paths.
+- `gate` takes a checkout path in the chat's scope and returns `passed`, `exitCode`, `summary`,
+  `logPath` and `logQuery` once the check exits (`crates/kernel/src/session.rs:335`).
 
 ## Flow
 1. `query` builds a `Snap` on the main thread with an empty `Held`: repos, current repo,
@@ -80,6 +82,10 @@ Turn boundaries recheck membership and trust so the next turn can resume with th
 A scratch chat's read tool advertises the four mission playbooks. The query can return a built-in
 playbook before assembly. With a checkout path, the executor checks the scoped snapshot before
 reading the repo override on the pool. See [playbooks](../../core/src/playbooks.md).
+
+`gate` runs on the blocking pool. Stop and closing the chat cancel its operation. The returned
+`logQuery` reads `repo.gateLog`, whose `nextOffset` continues a large log. Subject-only identities
+are refused before the resolver opens the log. See [gate](../../core/src/processes/gate.md).
 
 ### Adding a field
 - Add it to `schema.graphql` and its resolver row to `RESOLVERS`
@@ -137,3 +143,5 @@ reading the repo override on the pool. See [playbooks](../../core/src/playbooks.
   and reading a newly assembled checkout before the turn ends (`crates/app/tests/chat.rs`,
   `crates/core/src/sessions/tests.rs`, `crates/core/src/claude/tests.rs`,
   `crates/kernel/src/session/tests.rs`).
+- Gate tests in `crates/kernel/src/session/tests.rs` cover scoped dispatch, Stop and the log read.
+  `crates/app/tests/chat.rs` checks the completed action and failure summary in the feed.

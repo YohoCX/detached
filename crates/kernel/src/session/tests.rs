@@ -466,6 +466,102 @@ fn a_named_chat_keeps_its_workspace_and_stop_clears_its_assembly_ask(cx: &mut Te
 }
 
 #[gpui::test]
+fn a_chat_checks_its_checkout_and_reads_the_full_log(cx: &mut TestAppContext) {
+    use detached_core::council::marks;
+    use detached_core::processes::{self, Agents, Definition};
+
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let repo = Path::new(&f.repo);
+    let command = if cfg!(windows) {
+        "echo setup output\r\necho error: check failed\r\necho   at work.rs:7\r\nexit /b 7"
+    } else {
+        "echo setup output; echo 'error: check failed'; echo '  at work.rs:7'; exit 7"
+    };
+    processes::save(
+        &f.core,
+        repo,
+        &Definition {
+            name: gate::NAME.into(),
+            command: command.into(),
+            agents: Agents::Start,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let chat = open(&f, Kind::Chat, cx);
+    let act = |repo: &str| format!("act {}", json!({"action": "gate", "args": {"repo": repo}}));
+    let out = turn(&chat, &act("another-checkout"), cx);
+    assert!(out.contains("This session has no checkout"), "{out}");
+    let out = turn(&chat, &act(&f.repo), cx);
+    assert!(out.contains("trusted checkout"), "{out}");
+    marks::mark_repo(&f.core, &f.repo).unwrap();
+    let out: Value = serde_json::from_str(&turn(&chat, &act(&f.repo), cx)).unwrap();
+    assert_eq!(out["passed"], false);
+    assert_eq!(out["exitCode"], 7);
+    let summary = out["summary"].as_str().unwrap();
+    assert!(summary.contains("error: check failed") && summary.contains("at work.rs:7"));
+    assert!(!summary.contains("setup output"));
+
+    let query = out["logQuery"].as_str().unwrap();
+    let log: Value = serde_json::from_str(&turn(&chat, &format!("query {query}"), cx)).unwrap();
+    let page = &log["data"]["repo"]["gateLog"];
+    assert!(page["text"].as_str().unwrap().contains("setup output"));
+    assert!(page["nextOffset"].is_null());
+
+    let review = Identity::subject(&f.repo, None);
+    let read = cx.update(|cx| crate::host::query(cx, &review, query));
+    let denied = cx.foreground_executor().block_test(read).unwrap();
+    assert!(
+        denied["errors"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("cannot read check logs")
+    );
+}
+
+#[gpui::test]
+fn stopping_a_chat_cancels_its_running_check(cx: &mut TestAppContext) {
+    use detached_core::council::marks;
+    use detached_core::processes::{self, Agents, Definition};
+
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let repo = Path::new(&f.repo);
+    marks::mark_repo(&f.core, &f.repo).unwrap();
+    let command = if cfg!(windows) {
+        "echo started>gate-started\r\n:wait\r\nif not exist gate-release goto wait"
+    } else {
+        "echo started >gate-started; while [ ! -f gate-release ]; do :; done"
+    };
+    let mut def = Definition {
+        name: gate::NAME.into(),
+        command: command.into(),
+        agents: Agents::Start,
+        ..Default::default()
+    };
+    processes::save(&f.core, repo, &def).unwrap();
+    let chat = open(&f, Kind::Chat, cx);
+    let args = json!({"action": "gate", "args": {"repo": f.repo}});
+    let prompt = format!("act {args}");
+    chat.update(cx, |s, cx| s.prompt(prompt.clone().into(), cx));
+    wait_until(cx, |_| repo.join("gate-started").is_file());
+    chat.update(cx, |s, _| s.cancel());
+    wait_until(cx, |cx| {
+        let s = chat.read(cx);
+        s.state == State::Idle && s.gate_op.is_none()
+    });
+    assert!(!chat.read_with(cx, |s, _| {
+        s.items.iter().any(|i| matches!(i, Item::Act(Act::Gate(_))))
+    }));
+
+    def.command = "echo checked".into();
+    processes::save(&f.core, repo, &def).unwrap();
+    let out: Value = serde_json::from_str(&turn(&chat, &prompt, cx)).unwrap();
+    assert_eq!(out["passed"], true);
+}
+
+#[gpui::test]
 fn a_start_that_fails_hands_back_its_prompt(cx: &mut TestAppContext) {
     let f = boot_on(cx, Path::new("/nowhere"), &[], &CLAUDE, |_| {});
     let s = cx.update(|cx| {

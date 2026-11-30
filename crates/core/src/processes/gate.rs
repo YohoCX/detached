@@ -1,0 +1,359 @@
+use std::collections::VecDeque;
+use std::fs::{self, File};
+use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
+use std::time::Duration;
+
+use regex::Regex;
+use sha2::{Digest, Sha256};
+
+use super::{Agents, Output, get, start_run};
+use crate::error::{Error, Result};
+use crate::git::worktree::cancelled;
+use crate::state::{AppState, Cancel};
+use crate::store;
+
+pub const NAME: &str = "check";
+const PREFIX: &str = "gate-";
+const ID_LEN: usize = 16;
+const PAGE: usize = 64 * 1024;
+const SUMMARY: usize = 8 * 1024;
+
+#[derive(Debug)]
+pub struct Report {
+    pub exit_code: Option<i32>,
+    pub summary: String,
+    pub log_id: String,
+    pub log_path: PathBuf,
+}
+
+pub struct LogPage {
+    pub text: String,
+    pub next_offset: Option<u64>,
+}
+
+fn log_dir(state: &AppState, repo: &Path) -> Result<PathBuf> {
+    let key = hex::encode(Sha256::digest(repo.canonicalize()?.as_os_str().as_encoded_bytes()));
+    let dir = store::real_root(&state.data_dir)?.join("gate-logs").join(key);
+    store::no_links(&dir)?;
+    Ok(dir)
+}
+
+/// Runs the checkout's agent-enabled check and saves its redacted output.
+pub fn run(state: &AppState, repo: &Path, op: u64) -> Result<Report> {
+    state.op(op, |cancel| run_check(state, repo, cancel))
+}
+
+fn run_check(state: &AppState, repo: &Path, cancel: &Cancel) -> Result<Report> {
+    cancelled(cancel)?;
+    let dir = log_dir(state, repo)?;
+    let lock = state.locks.get(&dir);
+    let _guard = lock
+        .try_lock()
+        .map_err(|_| Error::Other("A check is already running in this checkout.".into()))?;
+    let def = get(state, repo, NAME)?;
+    if def.agents != Agents::Start {
+        return Err(Error::Other(
+            "The check process must let agents start it.".into(),
+        ));
+    }
+    fs::create_dir_all(&dir)?;
+    let file = tempfile::Builder::new()
+        .prefix(".gate-")
+        .rand_bytes(ID_LEN)
+        .tempfile_in(&dir)?;
+    let capture = Arc::new(Mutex::new(Some(Ok(BufWriter::new(file)))));
+    let sink = capture.clone();
+    let (send, recv) = mpsc::channel();
+    let run = start_run(state, repo, &def, Some(cancel), move |out| match out {
+        Output::Line(line) => {
+            let mut capture = sink.lock().unwrap();
+            if let Some(Ok(writer)) = capture.as_mut()
+                && let Err(e) = writeln!(writer, "{line}")
+            {
+                *capture = Some(Err(e));
+            }
+        }
+        Output::Exit(code) => _ = send.send(code),
+        Output::Ready => {}
+    })?;
+    let exit_code = loop {
+        if let Err(e) = cancelled(cancel) {
+            run.stop();
+            return Err(e);
+        }
+        match recv.recv_timeout(Duration::from_millis(50)) {
+            Ok(code) => break code,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(Error::Other("The check did not report an exit.".into()));
+            }
+        }
+    };
+    drop(run);
+    let writer = capture.lock().unwrap().take().expect("one check reader")?;
+    let mut file = writer.into_inner().map_err(|e| e.into_error())?;
+    let summary = if exit_code == Some(0) {
+        String::new()
+    } else {
+        file.as_file_mut().rewind()?;
+        summarize(BufReader::new(file.as_file_mut()), cancel)?
+    };
+    let log_id = file
+        .path()
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .trim_start_matches('.')
+        .to_string();
+    let log_path = dir.join(&log_id);
+    cancelled(cancel)?;
+    file.persist_noclobber(&log_path).map_err(|e| e.error)?;
+    Ok(Report {
+        exit_code,
+        summary,
+        log_id,
+        log_path,
+    })
+}
+
+/// Reads the log for this checkout from its start or a previous page's next offset.
+pub fn log(state: &AppState, repo: &Path, id: &str, offset: u64) -> Result<LogPage> {
+    if !id.strip_prefix(PREFIX).is_some_and(|suffix| {
+        suffix.len() == ID_LEN && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+    }) {
+        return Err(Error::Other("Invalid check log id.".into()));
+    }
+    if get(state, repo, NAME)?.agents < Agents::Read {
+        return Err(Error::Other(
+            "The check process must let agents read its log.".into(),
+        ));
+    }
+    let path = log_dir(state, repo)?.join(id);
+    if !path.symlink_metadata()?.is_file() {
+        return Err(Error::Other("The check log is not a regular file.".into()));
+    }
+    let mut reader = BufReader::new(File::open(path)?);
+    reader.seek(SeekFrom::Start(offset))?;
+    let mut text = String::new();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let bytes = reader.by_ref().take(PAGE as u64 + 1).read_line(&mut line)?;
+        if bytes > PAGE {
+            return Err(Error::Other(
+                "The check log contains an oversized line.".into(),
+            ));
+        }
+        if bytes == 0 {
+            return Ok(LogPage {
+                text,
+                next_offset: None,
+            });
+        }
+        if text.len() + bytes > PAGE {
+            let next_offset = Some(offset + text.len() as u64);
+            return Ok(LogPage { text, next_offset });
+        }
+        text.push_str(&line);
+    }
+}
+
+static FAILURE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?i)^\s*(?:error\b|fatal\b|panic\b|assertion\b|goroutine \d+|",
+        r"npm ERR!|[\w.]+(?:Error|Exception):)|",
+        r"\b(?:fail(?:ed|ures?)?|panicked|traceback|stack backtrace)\b|:\s*(?:fatal )?error\b",
+    ))
+    .expect("failure pattern")
+});
+
+fn summarize(log: impl BufRead, cancel: &Cancel) -> Result<String> {
+    let mut summary = String::new();
+    let mut tail = VecDeque::new();
+    let mut context = 0;
+    for line in log.lines() {
+        cancelled(cancel)?;
+        let line = line?;
+        let hit = FAILURE.is_match(&line);
+        if hit {
+            context = 16;
+        }
+        let mut end = line.len().min(512);
+        while !line.is_char_boundary(end) {
+            end -= 1;
+        }
+        let line = if end == line.len() {
+            line
+        } else {
+            format!("{}…", &line[..end])
+        };
+        if context > 0 {
+            if hit
+                || line.starts_with(char::is_whitespace)
+                || line.is_empty()
+                || line.starts_with("at ")
+                || line.starts_with("Caused by:")
+                || line.split_once('(').is_some_and(|(frame, _)| {
+                    frame.contains('.') && !frame.contains(' ') && line.ends_with(')')
+                })
+            {
+                if summary.len() + line.len() + 1 > SUMMARY {
+                    summary.push_str("… (more in the log)\n");
+                    break;
+                }
+                summary.push_str(&line);
+                summary.push('\n');
+                context -= 1;
+            } else {
+                context = 0;
+            }
+        }
+        if tail.len() == 12 {
+            tail.pop_front();
+        }
+        tail.push_back(line);
+    }
+    if summary.is_empty() {
+        summary = tail.make_contiguous().join("\n");
+    }
+    Ok(summary.trim_end().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::council::marks;
+    use crate::git::testutil::Sandbox;
+    use crate::processes::{Definition, save, start};
+
+    #[test]
+    fn a_check_runs_only_on_a_trusted_checkout_and_respects_agent_access() {
+        let sb = Sandbox::new();
+        let main = sb.clone_pair("repo");
+        let checkout = sb.path("linked");
+        let main = crate::os::canonical(&main).unwrap();
+        sb.git(
+            &main,
+            &["worktree", "add", "-b", "topic", checkout.to_str().unwrap()],
+        );
+        let mut def = Definition {
+            name: NAME.into(),
+            command: "echo checked>gate-ran".into(),
+            agents: Agents::Start,
+            ..Default::default()
+        };
+        save(&sb.state, &main, &def).unwrap();
+        let check = || run(&sb.state, &checkout, sb.state.ops.id());
+        let marker = checkout.join("gate-ran");
+        assert!(check().unwrap_err().to_string().contains("trusted checkout"));
+        assert!(start(&sb.state, &checkout, &def, |_| {}).is_err());
+        marks::mark_repo(&sb.state, main.to_str().unwrap()).unwrap();
+        sb.git(&checkout, &["config", "branch.topic.remote", "origin"]);
+        sb.git(&checkout, &["config", "branch.topic.merge", "refs/pull/5/head"]);
+        assert!(check().unwrap_err().to_string().contains("refs/pull/5/head"));
+        sb.git(&checkout, &["config", "--unset", "branch.topic.merge"]);
+        sb.git(&checkout, &["checkout", "--detach", "HEAD"]);
+        assert!(check().unwrap_err().to_string().contains("detached HEAD"));
+        sb.git(&checkout, &["checkout", "topic"]);
+        def.agents = Agents::Read;
+        save(&sb.state, &checkout, &def).unwrap();
+        assert!(check().unwrap_err().to_string().contains("let agents start"));
+        assert!(!marker.exists());
+
+        def.agents = Agents::Start;
+        save(&sb.state, &checkout, &def).unwrap();
+        let op = sb.state.ops.id();
+        sb.state.ops.cancel(op);
+        assert!(matches!(run(&sb.state, &checkout, op), Err(Error::Cancelled)));
+        assert!(!marker.exists());
+        assert_eq!(check().unwrap().exit_code, Some(0));
+        assert!(marker.exists());
+    }
+
+    #[test]
+    fn a_failed_check_reports_early_failures_and_keeps_the_redacted_log() {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("repo");
+        let name = repo.to_str().unwrap();
+        marks::mark_repo(&sb.state, name).unwrap();
+        crate::secrets::save(
+            &sb.state,
+            "gate",
+            &[("CHECK_SECRET".into(), "gate-token-981".into())],
+        )
+        .unwrap();
+        let noise = "routine progress ".repeat(6);
+        let command = if cfg!(windows) {
+            format!(
+                "echo ordinary start\r\necho error: %CHECK_SECRET%\r\necho   at test.rs:3\r\n\
+                 for /L %%i in (1,1,2200) do @echo {noise}\r\necho ordinary end\r\nexit /b 7"
+            )
+        } else {
+            format!(
+                "echo 'ordinary start'; echo \"error: $CHECK_SECRET\"; echo '  at test.rs:3'; \
+                 i=0; while [ \"$i\" -lt 2200 ]; do echo '{noise}'; i=$((i+1)); done; \
+                 echo 'ordinary end'; exit 7"
+            )
+        };
+        let mut def = Definition {
+            name: NAME.into(),
+            command,
+            profile: Some("gate".into()),
+            agents: Agents::Start,
+            ..Default::default()
+        };
+        save(&sb.state, &repo, &def).unwrap();
+        let check = run(&sb.state, &repo, sb.state.ops.id()).unwrap();
+        assert_eq!(check.exit_code, Some(7));
+        assert!(check.summary.contains("error: [redacted]"), "{}", check.summary);
+        assert!(check.summary.contains("at test.rs:3"));
+        assert!(!check.summary.contains("ordinary") && !check.summary.contains("routine"));
+        let full = fs::read_to_string(&check.log_path).unwrap();
+        assert!(full.contains("ordinary start") && full.contains("ordinary end"));
+        assert_eq!(
+            full.lines()
+                .filter(|l| l.starts_with("routine progress"))
+                .count(),
+            2200
+        );
+        assert!(!full.contains("gate-token-981"));
+        let first = log(&sb.state, &repo, &check.log_id, 0).unwrap();
+        let mut offset = first.next_offset;
+        let mut pages = first.text;
+        assert!(offset.is_some());
+        while let Some(next) = offset {
+            let page = log(&sb.state, &repo, &check.log_id, next).unwrap();
+            assert!(page.next_offset.is_none_or(|end| end > next));
+            pages.push_str(&page.text);
+            offset = page.next_offset;
+        }
+        assert_eq!(pages, full);
+        assert!(log(&sb.state, &repo, "../settings.json", 0).is_err());
+        def.agents = Agents::Off;
+        save(&sb.state, &repo, &def).unwrap();
+        assert!(log(&sb.state, &repo, &check.log_id, 0).is_err());
+    }
+
+    #[test]
+    fn summary_keeps_tracebacks_and_bounds_unrecognized_output() {
+        let cancel = Cancel::default();
+        let text = b"spinning\nTraceback (most recent call last):\n\
+                     \x20 File \"test.py\", line 3\nValueError: bad\nfinished\n";
+        let summary = summarize(&text[..], &cancel).unwrap();
+        assert_eq!(
+            summary,
+            "Traceback (most recent call last):\n  File \"test.py\", line 3\nValueError: bad"
+        );
+        let go = b"panic: bad\ngoroutine 7 [running]:\npkg.test()\n\tcheck.go:3\nfinished\n";
+        let summary = summarize(&go[..], &cancel).unwrap();
+        assert!(summary.contains("pkg.test()\n\tcheck.go:3"));
+        assert!(!summary.contains("finished"));
+        let line = format!("{}\n", "é".repeat(600));
+        let verbose = format!("old\n{}last\n", line.repeat(13));
+        let tail = summarize(verbose.as_bytes(), &cancel).unwrap();
+        assert!(tail.ends_with("\nlast") && !tail.contains("old"));
+        assert!(tail.len() < SUMMARY);
+    }
+}

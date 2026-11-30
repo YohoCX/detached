@@ -32,6 +32,7 @@ pub enum Act {
     ReportRank(Rank),
     Done(Done),
     Proc(ProcAct),
+    Gate(GateAct),
     Send(SendAct),
     Watch(WatchAct),
     Council(CouncilAct),
@@ -50,6 +51,7 @@ impl Act {
             Act::ReportRank(_) => "report_rank",
             Act::Done(_) => "done",
             Act::Proc(_) => "proc",
+            Act::Gate(_) => "gate",
             Act::Send(_) => "send",
             Act::Watch(_) => "watch",
             Act::Council(_) => "council",
@@ -230,6 +232,12 @@ pub struct ProcAct {
     pub op: Op,
     pub repo: String,
     pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GateAct {
+    pub repo: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -447,12 +455,13 @@ fn tools(mission: bool) -> Value {
         json!({"query": s("A GraphQL query, such as { schema }")}),
         &["query"],
     );
+    let gate = object(json!({"repo": s("The scoped checkout's absolute path")}), &["repo"]);
     let act = object(
         json!({"action": one_of(&["report_finding", "report_verdict", "report_group",
                 "report_outcome", "report_synthesis", "report_idea", "report_rank", "done", "proc",
-                "send", "watch", "council", "assemble"]),
+                "gate", "send", "watch", "council", "assemble"]),
             "args": {"anyOf": [finding, verdict, group, outcome, synthesis, idea, rank, done, proc,
-                send, watch, council, assemble],
+                gate, send, watch, council, assemble],
                 "description": "The action's arguments"}}),
         &["action", "args"],
     );
@@ -480,7 +489,9 @@ fn tools(mission: bool) -> Value {
             verdict on a finding, a group of duplicate findings or ideas, a triage's outcome, a \
             dialectic's synthesis, an idea, an idea's rank, or `done` at the end of the work, which \
             every turn of a council ends with; `proc` starts, stops or restarts a defined process where its definition \
-            lets agents; `send` messages a session of this one's group; `watch` puts one message \
+            lets agents; `gate` runs a trusted checkout's agent-enabled `check` process and waits \
+            for its exit result and failure summary. Use the returned `logQuery` in `detached_read` \
+            for its log. `send` messages a session of this one's group; `watch` puts one message \
             into this session's inbox when a process is ready or a pipeline ends; `council` starts a \
             Council, several agents that review a branch, MR, issue or document or argue a question, as \
             the person's setting allows: it may ask them first, and the answer is the run's id, \
@@ -533,6 +544,25 @@ mod tests {
         let sent: Value =
             serde_json::from_str(answer["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(sent, args);
+    }
+
+    #[test]
+    fn the_gate_action_takes_only_the_checkout_path() {
+        let tools = server(|call| match call {
+            Call::Act(Act::Gate(gate)) => Ok(json!(gate.repo)),
+            _ => Err("Expected gate".into()),
+        });
+        let described = tools(json!({"id": 1, "method": "tools/list"}));
+        let action = &described["result"]["tools"][1];
+        let actions = action["inputSchema"]["properties"]["action"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(actions.contains(&json!("gate")));
+        assert!(action["description"].as_str().unwrap().contains("logQuery"));
+        let args = json!({"action": "gate", "args": {"repo": "/api"}});
+        assert_eq!(call(&tools, ACT, args)["content"][0]["text"], "/api");
+        let extra = json!({"action": "gate", "args": {"repo": "/api", "command": "echo replaced"}});
+        assert_eq!(call(&tools, ACT, extra)["isError"], true);
     }
 
     #[test]

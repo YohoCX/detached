@@ -134,7 +134,6 @@ fn whole<'a>(core: &AppState, p: &'a Council, repo: &str) -> Option<(&'a Mark, S
 }
 
 pub fn classify(core: &AppState, p: &Council, s: &Subject) -> Result<Trust> {
-    let env = core.env();
     let repo = Path::new(&s.repo);
     if let Of::Mr { remote, fork, .. } = &s.of {
         let Some((m, why)) = whole(core, p, &s.repo) else {
@@ -147,44 +146,65 @@ pub fn classify(core: &AppState, p: &Council, s: &Subject) -> Result<Trust> {
             _ => yes(why),
         };
     }
-    let mark = |why: String| match branch_mark(&env, p, s) {
-        Some(Ok(())) => yes("marked trusted by you".into()),
-        Some(Err(dropped)) => no(format!("your mark dropped: {dropped}")),
+    if !s.remote {
+        return local(core, p, repo, &[&s.repo], &s.branch);
+    }
+    let Some((m, why)) = whole(core, p, &s.repo) else {
+        return no("a remote branch of a repo not marked trusted".into());
+    };
+    let env = core.env();
+    let own = m.remote.as_deref().unwrap_or("origin");
+    let (remote, branch) = split_remote(&env, repo, &s.branch)?;
+    if remote != own {
+        return no(format!("a branch of {remote}, not of {own}"));
+    }
+    match from_heads(&env, repo, &remote, &branch)? {
+        true => yes(why),
+        false => no(format!(
+            "{own}'s fetch refspecs map something other than branches to it"
+        )),
+    }
+}
+
+/// Classifies the checked-out branch, including the main checkout's marks for a linked tree.
+pub(crate) fn checkout(core: &AppState, repo: &Path) -> Result<Trust> {
+    let trees = crate::git::worktree::all_linked(&core.env(), repo)?;
+    let root = crate::os::canonical(repo)?;
+    let Some(tree) = trees
+        .iter()
+        .find(|t| t.prunable.is_none() && crate::os::canonical(&t.path).is_ok_and(|p| p == root))
+    else {
+        return no("the path is not a registered checkout".into());
+    };
+    let Some(branch) = &tree.branch else {
+        return no("the checkout has a detached HEAD".into());
+    };
+    let owners = [repo.to_string_lossy(), trees[0].path.to_string_lossy()];
+    local(core, &load(core), repo, &[&owners[0], &owners[1]], branch)
+}
+
+fn local(core: &AppState, p: &Council, repo: &Path, owners: &[&str], branch: &str) -> Result<Trust> {
+    let env = core.env();
+    let marked = p
+        .branches
+        .iter()
+        .find(|m| m.branch == branch && owners.contains(&m.repo.as_str()));
+    let mark = |why: String| match marked {
+        Some(m) => match holds(&env, p, repo, m) {
+            Ok(()) => yes("marked trusted by you".into()),
+            Err(dropped) => no(format!("your mark dropped: {dropped}")),
+        },
         None => no(why),
     };
-    let Some((m, why)) = whole(core, p, &s.repo) else {
-        return match s.remote {
-            true => no("a remote branch of a repo not marked trusted".into()),
-            false => mark("not marked trusted".into()),
-        };
+    let Some((m, why)) = owners.iter().find_map(|owner| whole(core, p, owner)) else {
+        return mark("not marked trusted".into());
     };
     let own = m.remote.as_deref().unwrap_or("origin");
-    if s.remote {
-        let (remote, branch) = split_remote(&env, repo, &s.branch)?;
-        if remote != own {
-            return no(format!("a branch of {remote}, not of {own}"));
-        }
-        return match from_heads(&env, repo, &remote, &branch)? {
-            true => yes(why),
-            false => no(format!(
-                "{own}'s fetch refspecs map something other than branches to it"
-            )),
-        };
-    }
-    match upstream(&env, repo, &s.branch)? {
+    match upstream(&env, repo, branch)? {
         None => yes(format!("{why}, your local branch")),
         Some((r, merge)) if r == own && merge.starts_with("refs/heads/") => yes(why),
         Some((r, merge)) => mark(format!("its upstream is {merge} on {r}")),
     }
-}
-
-/// The marked branch's check: None when unmarked, else whether the mark holds and why not.
-fn branch_mark(env: &Env, p: &Council, s: &Subject) -> Option<std::result::Result<(), String>> {
-    let m = p
-        .branches
-        .iter()
-        .find(|b| b.repo == s.repo && b.branch == s.branch)?;
-    Some(holds(env, p, Path::new(&s.repo), m))
 }
 
 /// A mark holds while every reflog entry since its head is a commit or an amend by the owner, and

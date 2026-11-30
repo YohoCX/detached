@@ -28,6 +28,7 @@ and the plan loop. The host's `detached_read` query executor loads them
   Local overrides apply to all checkouts sharing the git common directory.
 - The brainstorm and plan-review playbooks describe how the conductor calls Council. Council's
   participant prompts and stage graphs live under `crates/core/src/council/builtin/`.
+- The work playbook points the conductor to `gate` for a trusted checkout's configured check.
 
 ## Tests
 - Core tests in `crates/core/src/playbooks.rs` cover the built-ins, local precedence and

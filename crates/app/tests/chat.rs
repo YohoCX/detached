@@ -3938,6 +3938,41 @@ fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut
 }
 
 #[gpui_kit::test]
+fn a_chat_shows_its_completed_check_and_failure_summary(cx: &mut TestAppContext) {
+    use detached_core::council::marks;
+    use detached_core::processes::{self, Agents, Definition, gate};
+
+    let cx = &mut open_seeded(cx, |sb| {
+        let solo = sb.solo();
+        marks::mark_repo(&sb.state, solo.to_str().unwrap()).unwrap();
+        let command = if cfg!(windows) {
+            "echo ordinary output\r\necho error: smoke check\r\nexit /b 5"
+        } else {
+            "echo ordinary output; echo 'error: smoke check'; exit 5"
+        };
+        processes::save(
+            &sb.state,
+            &solo,
+            &Definition {
+                name: gate::NAME.into(),
+                command: command.into(),
+                agents: Agents::Start,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    });
+    let repo = cx.sb.solo().display().to_string();
+    let args = json!({"action": "gate", "args": {"repo": repo}});
+    say(cx, &format!("act {args}"));
+    wait_for_item(cx, &format!("Checked {repo}"));
+    let i = index_of(cx, "error: smoke check");
+    let result = &items(cx)[i];
+    assert!(result.contains("logQuery"));
+    assert!(!result.contains("ordinary output"));
+}
+
+#[gpui_kit::test]
 fn an_agent_s_council_asks_first_and_starts_declines_or_stops_asking(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     let asks = format!("{} asks to start a Council", CLAUDE.name);

@@ -1764,6 +1764,7 @@ impl ChatView {
             Item::Act(act) => {
                 let text = match act {
                     Act::Proc(p) => format!("{:?} the process {} in {}", p.op, p.name, p.repo),
+                    Act::Gate(g) => format!("Checked {}", g.repo),
                     Act::Send(m) => format!("To {}: {}", super::name_of(&m.to, cx), m.text),
                     Act::Watch(w) => match &w.process {
                         Some(p) => format!("Watching the process {p} in {}", w.repo),

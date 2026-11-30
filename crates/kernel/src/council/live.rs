@@ -851,7 +851,12 @@ impl Council {
                 },
                 cx,
             ),
-            Act::Proc(_) | Act::Send(_) | Act::Watch(_) | Act::Council(_) | Act::Assemble(_) => {}
+            Act::Proc(_)
+            | Act::Gate(_)
+            | Act::Send(_)
+            | Act::Watch(_)
+            | Act::Council(_)
+            | Act::Assemble(_) => {}
         }
     }
 

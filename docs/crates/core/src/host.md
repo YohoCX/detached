@@ -18,7 +18,7 @@ Streamable HTTP on 127.0.0.1 with a secret path per session.
 - `Call` — a parsed tool call: `Read(query)` or `Act(Act)`.
 - `Act` — `ReportFinding(Finding)`, `ReportVerdict(Verdict)`, `ReportGroup(Group)`,
   `ReportOutcome(Outcome)`, `ReportSynthesis(Synthesis)`, `ReportIdea(Idea)`, `ReportRank(Rank)`,
-  `Done(Done)`, `Proc(ProcAct)`, `Send(SendAct)`, `Watch(WatchAct)`,
+  `Done(Done)`, `Proc(ProcAct)`, `Gate(GateAct)`, `Send(SendAct)`, `Watch(WatchAct)`,
   `Council(CouncilAct)`, `Assemble(AssembleAct)`;
   serde-tagged as `{"action": "<snake_case>", "args": {...}}` (`crates/core/src/host.rs:23`).
 - `Act::name()` — the action's snake_case name, such as `"report_rank"`; what `Identity::may`
@@ -35,6 +35,8 @@ Streamable HTTP on 127.0.0.1 with a secret path per session.
 - `Done` — `nothing_found`, optional note.
 - `ProcAct` — `op` (`Op`: `start`, `stop`, `restart`), the repo's path and the process's name; the
   kernel runs it only where the definition's `agents` is `start` (`crates/core/src/host.rs:223`).
+- `GateAct` — `repo` takes the checkout's path. The kernel returns the exit result, diagnostic
+  summary and log references.
 - `SendAct` — `to` (a session's id), `text`, optional `reply_to` (a message's id); the kernel
   delivers it only within the sender's group (`kernel::inbox::send`).
 - `WatchAct` — the repo's path and `process` (a running one's name) or `pipeline` (an id; the
@@ -80,6 +82,7 @@ Streamable HTTP on 127.0.0.1 with a secret path per session.
   and the typed round trip for shared branch, worktree branch and base.
 - `a_mission_s_read_tool_advertises_the_playbooks` checks that discovery advertises playbooks to
   a conductor.
+- `the_gate_action_takes_only_the_checkout_path` checks discovery and rejects command overrides.
 - Run: `cargo test -p detached-core host::`. How `Tools` reach the CLI is tested with a stub, not
   this server: `the_host_tools_answer_on_the_session_s_own_pipes_with_nothing_in_argv`
   (`crates/core/src/claude/tests.rs:168`); over HTTP by `crates/acp`'s

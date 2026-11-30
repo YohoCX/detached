@@ -20,7 +20,9 @@ type Repo {
   log(range: String!, limit: Int): [Commit!]
   search(pattern: String!, rev: String!, limit: Int): [Match!] # git grep over raw blobs
   processes: [Process!]                      # null: not loaded; the definitions that load
+  gateLog(id: String!, offset: Int): GateLog   # offset is a byte cursor from nextOffset
 }
+type GateLog { text: String!  nextOffset: Int }
 type Commit { sha: String!  author: String!  subject: String! }
 type Match { path: String!  line: Int!  text: String! }
 type Council { run: String!  mode: String!  stage: String  participants: [Participant!]!

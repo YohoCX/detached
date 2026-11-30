@@ -13,8 +13,10 @@ use serde::{Deserialize, Serialize};
 use crate::error::{Error, Result};
 use crate::proc::pty::{self, CommandBuilder, Pty, PtySize};
 use crate::secrets;
-use crate::state::AppState;
+use crate::state::{AppState, Cancel};
 use crate::store::{self, Item, Kind, RepoStore};
+
+pub mod gate;
 
 const EXT: &str = ".toml";
 /// A line longer than this keeps its start alone.
@@ -200,6 +202,16 @@ pub fn start(
     def: &Definition,
     out: impl Fn(Output) + Send + Sync + 'static,
 ) -> Result<Run> {
+    start_run(state, repo, def, None, out)
+}
+
+fn start_run(
+    state: &AppState,
+    repo: &Path,
+    def: &Definition,
+    cancel: Option<&Cancel>,
+    out: impl Fn(Output) + Send + Sync + 'static,
+) -> Result<Run> {
     check(def)?;
     let values = match &def.profile {
         Some(p) => secrets::values(state, p)?,
@@ -259,6 +271,18 @@ pub fn start(
         cols: 200,
         ..Default::default()
     };
+    if def.name == gate::NAME {
+        let trust = crate::council::marks::checkout(state, repo)?;
+        if !trust.trusted {
+            return Err(Error::Other(format!(
+                "The check needs a trusted checkout: {}.",
+                trust.why
+            )));
+        }
+    }
+    if let Some(cancel) = cancel {
+        crate::git::worktree::cancelled(cancel)?;
+    }
     let pty::Spawned {
         pty,
         mut reader,

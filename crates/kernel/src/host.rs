@@ -100,7 +100,7 @@ impl Identity {
     pub fn of(kind: Kind, repo: &str) -> Identity {
         match kind {
             Kind::Chat => Identity {
-                can: &["proc", "send", "watch", "council"],
+                can: &["proc", "gate", "send", "watch", "council"],
                 ..Identity::owner()
             },
             Kind::Verifier | Kind::Untrusted => Identity::subject(repo, None),
@@ -110,7 +110,7 @@ impl Identity {
     /// A Fix's agent: a chat's, without a Council of its own.
     pub fn fix() -> Identity {
         Identity {
-            can: &["proc", "send", "watch"],
+            can: &["proc", "gate", "send", "watch"],
             ..Identity::owner()
         }
     }
@@ -317,6 +317,7 @@ fn snapshot(cx: &App, who: &Identity, held: &Held) -> Snap {
         councils: councils(cx, who),
         env: Some(crate::core(cx).env()),
         core: Some(crate::core(cx).clone()),
+        gate_logs: who.subject.is_none(),
     }
 }
 
