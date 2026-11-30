@@ -2,26 +2,52 @@ use std::future::{Future, pending};
 use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use detached_core::error::{Error, Result};
 use detached_core::types::{LogEvent, LogQuery, LogRow, RepoStatus};
 use detached_core::{api, state::AppState};
-use futures::channel::mpsc;
+use futures::channel::{mpsc, oneshot};
 use futures::future::{AbortHandle, AbortRegistration, Abortable, Either, LocalBoxFuture, select};
 use futures::{FutureExt, SinkExt, Stream, StreamExt, pin_mut, stream};
 use gpui::{App, AsyncApp, Task};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
+use crate::activity::Activity;
 use crate::blocking::{self, QueryId};
+use crate::remote::{self, Connection, Gate, Ticket, Version, within};
 
 const BUFFER: usize = 4;
 const MAX_FRAME: usize = 32 * 1024 * 1024;
+const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
+const ACK_TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Call {
     Status { repo: String },
     Log { repo: String, query: LogQuery },
+    CancelOp { op: u64 },
+    #[cfg(test)]
+    TestWrite,
+}
+
+#[derive(Debug)]
+pub enum WriteOutcome<T> {
+    Confirmed(T),
+    Refused(Error),
+    Unknown,
+}
+
+impl Call {
+    fn is_write(&self) -> bool {
+        match self {
+            Self::Status { .. } | Self::Log { .. } => false,
+            Self::CancelOp { .. } => true,
+            #[cfg(test)]
+            Self::TestWrite => true,
+        }
+    }
 }
 
 type Open = dyn Fn() -> LocalBoxFuture<'static, Result<Pipe>>;
@@ -81,6 +107,7 @@ impl ScopeId {
 pub struct Scope {
     id: ScopeId,
     link: Link,
+    gate: Option<Gate>,
 }
 
 impl Scope {
@@ -88,6 +115,7 @@ impl Scope {
         Self {
             id: ScopeId::local(workspace),
             link: Link::Local,
+            gate: None,
         }
     }
 
@@ -101,6 +129,7 @@ impl Scope {
                 workspace,
             },
             link: Link::Remote(Rc::new(move || open().boxed_local())),
+            gate: None,
         }
     }
 
@@ -124,6 +153,34 @@ impl Scope {
 
     pub fn id(&self) -> &ScopeId {
         &self.id
+    }
+
+    pub(crate) fn with_gate(mut self, gate: Gate) -> Self {
+        self.gate = Some(gate);
+        self
+    }
+
+    pub(crate) async fn open(&self) -> Result<Pipe> {
+        match &self.link {
+            Link::Remote(open) => open().await,
+            Link::Local => Err(invalid()),
+        }
+    }
+
+    fn connection(&self) -> Result<Option<Connection>> {
+        self.gate
+            .as_ref()
+            .map(|gate| {
+                gate.borrow()
+                    .as_ref()
+                    .map(|(connection, _)| connection.clone())
+                    .ok_or_else(offline)
+            })
+            .transpose()
+    }
+
+    pub(crate) fn stamp(&self) -> Option<Option<Ticket>> {
+        self.connection().ok().map(|connection| connection.map(|c| c.ticket))
     }
 
     pub fn status(&self, cx: &App, repo: String) -> Task<Result<RepoStatus>> {
@@ -158,43 +215,105 @@ impl Scope {
         call: Call,
         on_batch: impl FnMut(Vec<LogRow>, &mut App) + 'static,
     ) -> (QueryId, Task<Result<Reply>>) {
-        let Link::Remote(open) = &self.link else {
+        if self.id.is_local() {
             let (op, replies) = dispatch(cx, call, false);
             let task = cx.spawn(async move |cx| receive(cx, replies.map(Ok), on_batch).await);
             return (op, task);
-        };
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        }
+        let scope = self.clone();
+        let connection = self.connection();
+        let id = request_id();
         let (query, mut cancel) = QueryId::remote(id);
-        let (open, workspace) = (open.clone(), self.id.workspace.clone());
         let task = cx.spawn(async move |cx| {
-            let Pipe { mut tx, rx } = open().await?;
-            let cancelled = matches!(cancel.try_recv(), Ok(Some(())));
-            let request = Request::Start {
-                id,
-                workspace,
-                call,
-                cancelled,
+            let connection = connection?;
+            let run = async {
+                let mut pipe = within(cx, OPEN_TIMEOUT, scope.open()).await?;
+                let cancelled = matches!(cancel.try_recv(), Ok(Some(())));
+                let request = scope.request(id, call, cancelled, connection.as_ref());
+                within(cx, OPEN_TIMEOUT, pipe.send(&request)).await?;
+                let Pipe { mut tx, rx } = pipe;
+                let control = async move {
+                    if !cancelled && cancel.await.is_ok() {
+                        let _ = tx.send(encode(&Request::Cancel { id })?).await;
+                    }
+                    pending().await
+                };
+                let replies = rx.map(|frame| response(id, decode(&frame)?));
+                let read = receive(cx, replies, on_batch);
+                pin_mut!(read, control);
+                select(read, control).await.factor_first().0
             };
-            tx.send(encode(&request)?).await.map_err(|_| closed())?;
-            let control = async move {
-                if !cancelled && cancel.await.is_ok() {
-                    let _ = tx.send(encode(&Request::Cancel { id })?).await;
-                }
-                pending().await
-            };
-            let replies = rx.map(|frame| {
-                let Response { id: request, reply } = decode(&frame)?;
-                if id != request {
-                    return Err(invalid());
-                }
-                Ok(reply)
-            });
-            let read = receive(cx, replies, on_batch);
-            pin_mut!(read, control);
-            select(read, control).await.factor_first().0
+            until_disconnect(connection.as_ref(), run).await?
         });
         (query, task)
+    }
+
+    fn request(
+        &self,
+        id: u64,
+        call: Call,
+        cancelled: bool,
+        connection: Option<&Connection>,
+    ) -> Request {
+        Request::Start {
+            id,
+            workspace: self.id.workspace.clone(),
+            version: Version::current(),
+            ticket: connection.map(|c| c.ticket.clone()),
+            call,
+            cancelled,
+        }
+    }
+
+    pub(crate) fn cancel_host_op(&self, cx: &App, boot: &str, op: u64) -> Task<WriteOutcome<()>> {
+        self.write(cx, boot, Call::CancelOp { op })
+    }
+
+    fn write(&self, cx: &App, boot: &str, call: Call) -> Task<WriteOutcome<()>> {
+        let connection = match self.connection() {
+            Ok(Some(connection)) if connection.ticket.boot == boot => connection,
+            _ => return Task::ready(WriteOutcome::Refused(offline())),
+        };
+        let scope = self.clone();
+        cx.spawn(async move |cx| {
+            let open = within(cx, OPEN_TIMEOUT, scope.open());
+            let mut pipe = match until_disconnect(Some(&connection), open).await.and_then(|r| r) {
+                Ok(pipe) => pipe,
+                Err(error) => return WriteOutcome::Refused(error),
+            };
+            let id = request_id();
+            let request = scope.request(id, call, false, Some(&connection));
+            let send = within(cx, ACK_TIMEOUT, async {
+                pipe.send(&request).await?;
+                response(id, pipe.recv().await?)
+            });
+            match until_disconnect(Some(&connection), send).await {
+                Ok(Ok(Reply::Written)) => WriteOutcome::Confirmed(()),
+                Ok(Ok(Reply::Refused(message))) => WriteOutcome::Refused(Error::Other(message)),
+                Ok(Ok(Reply::Cancelled)) => WriteOutcome::Refused(Error::Cancelled),
+                _ => WriteOutcome::Unknown,
+            }
+        })
+    }
+}
+
+fn request_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+async fn until_disconnect<T>(
+    connection: Option<&Connection>,
+    task: impl Future<Output = T>,
+) -> Result<T> {
+    if let Some(connection) = connection {
+        pin_mut!(task);
+        match select(connection.lost.clone(), task).await {
+            Either::Left(_) => Err(offline()),
+            Either::Right((result, _)) => Ok(result),
+        }
+    } else {
+        Ok(task.await)
     }
 }
 
@@ -210,19 +329,33 @@ impl Pipe {
         let (b_tx, b_rx) = mpsc::channel(BUFFER);
         (Self { tx: a_tx, rx: b_rx }, Self { tx: b_tx, rx: a_rx })
     }
+
+    pub(crate) async fn send(&mut self, value: &impl Serialize) -> Result<()> {
+        self.tx.send(encode(value)?).await.map_err(|_| closed())
+    }
+
+    pub(crate) async fn recv<T: DeserializeOwned>(&mut self) -> Result<T> {
+        decode(&self.rx.next().await.ok_or_else(closed)?)
+    }
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-enum Request {
+pub(crate) enum Request {
     Start {
         id: u64,
         workspace: String,
+        version: Version,
+        ticket: Option<Ticket>,
         call: Call,
         cancelled: bool,
     },
     Cancel {
         id: u64,
+    },
+    Subscribe {
+        workspace: String,
+        version: Version,
     },
 }
 
@@ -238,6 +371,7 @@ enum Reply {
     Rows(Vec<LogRow>),
     Status(RepoStatus),
     Log { truncated: bool },
+    Written,
     Cancelled,
     Refused(String),
 }
@@ -251,8 +385,20 @@ impl From<Error> for Reply {
     }
 }
 
-fn closed() -> Error {
+pub(crate) fn closed() -> Error {
     Error::Other("call pipe closed".into())
+}
+
+fn offline() -> Error {
+    Error::Other("host workspace is disconnected".into())
+}
+
+fn response(id: u64, response: Response) -> Result<Reply> {
+    if response.id == id {
+        Ok(response.reply)
+    } else {
+        Err(invalid())
+    }
 }
 
 fn invalid() -> Error {
@@ -278,19 +424,43 @@ fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     serde_json::from_slice(body).map_err(|_| invalid())
 }
 
-/// Serve one request on the owning kernel.
-pub fn serve(cx: &App, Pipe { mut tx, mut rx }: Pipe) -> Task<Result<()>> {
+/// Serve one call or workspace subscription on the owning kernel.
+pub fn serve(cx: &App, mut pipe: Pipe) -> Task<Result<()>> {
     cx.spawn(async move |cx| {
-        let first = rx.next().await.ok_or_else(closed)?;
+        let first = within(cx, OPEN_TIMEOUT, pipe.recv()).await?;
+        let first = match first {
+            Request::Subscribe { workspace, version } => {
+                return remote::subscribe(pipe, workspace, version, cx).await;
+            }
+            first => first,
+        };
         let Request::Start {
             id,
+            workspace,
+            version,
+            ticket,
             call,
             mut cancelled,
-            ..
-        } = decode(&first)?
+        } = first
         else {
             return Err(invalid());
         };
+        let scope = ScopeId::local(workspace);
+        let connection = ticket
+            .as_ref()
+            .and_then(|ticket| cx.update(|cx| remote::host_connection(ticket, &scope, cx)));
+        let refusal = if version != Version::current() {
+            Some("host protocol or build version differs")
+        } else if (ticket.is_some() || call.is_write()) && connection.is_none() {
+            Some("host workspace subscription expired")
+        } else {
+            None
+        };
+        if let Some(message) = refusal {
+            let reply = Reply::Refused(message.into());
+            return within(cx, OPEN_TIMEOUT, pipe.send(&Response { id, reply })).await;
+        }
+        let Pipe { mut tx, mut rx } = pipe;
         match rx.try_recv() {
             Ok(frame) => {
                 check_cancel(&frame, id)?;
@@ -298,6 +468,35 @@ pub fn serve(cx: &App, Pipe { mut tx, mut rx }: Pipe) -> Task<Result<()>> {
             }
             Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Closed) => return Err(closed()),
+        }
+        if call.is_write() {
+            if cancelled {
+                return Err(invalid());
+            }
+            let work = cx.update(|cx| dispatch_write(call, &scope, cx));
+            let (ack, wait) = oneshot::channel();
+            // The reply pipe can close before accepted work finishes.
+            cx.spawn(async move |_| {
+                let _ = ack.send(work.await);
+            })
+            .detach();
+            let send = async {
+                let reply = wait
+                    .await
+                    .map_err(|_| closed())?
+                    .map_or_else(Reply::from, |()| Reply::Written);
+                tx.send(encode(&Response { id, reply })?)
+                    .await
+                    .map_err(|_| closed())
+            };
+            pin_mut!(send);
+            let run = async {
+                match select(rx.next(), send).await {
+                    Either::Left(_) => Err(closed()),
+                    Either::Right((result, _)) => result,
+                }
+            };
+            return until_disconnect(connection.as_ref(), run).await?;
         }
         let (op, replies) = cx.update(|cx| dispatch(cx, call, cancelled));
         let control = async {
@@ -326,8 +525,29 @@ pub fn serve(cx: &App, Pipe { mut tx, mut rx }: Pipe) -> Task<Result<()>> {
             Ok(())
         };
         pin_mut!(control, send);
-        select(control, send).await.factor_first().0
+        let run = async { select(control, send).await.factor_first().0 };
+        until_disconnect(connection.as_ref(), run).await?
     })
+}
+
+fn dispatch_write(call: Call, scope: &ScopeId, cx: &mut App) -> Task<Result<()>> {
+    match call {
+        Call::CancelOp { op } => {
+            if Activity::global(cx)
+                .read(cx)
+                .ops_in(scope)
+                .any(|current| current.id == op)
+            {
+                Activity::cancel_op(op, cx);
+                Task::ready(Ok(()))
+            } else {
+                Task::ready(Err(Error::Other("host operation has ended".into())))
+            }
+        }
+        #[cfg(test)]
+        Call::TestWrite => tests::test_write(cx, scope),
+        _ => unreachable!("a write call was checked before dispatch"),
+    }
 }
 
 fn check_cancel(frame: &[u8], id: u64) -> Result<()> {
@@ -354,6 +574,7 @@ fn dispatch(cx: &App, call: Call, cancelled: bool) -> (QueryId, impl Stream<Item
             match call {
                 Call::Status { repo } => api::repo_status(&core, &repo).map(Reply::Status),
                 Call::Log { repo, query } => log(&core, &repo, &query, id, tx, stop),
+                _ => unreachable!("a query call was checked before dispatch"),
             }
         };
         core.ops.finish(id);
@@ -430,14 +651,160 @@ mod tests {
     use std::cell::RefCell;
     use std::fmt::Write;
     use std::path::PathBuf;
-    use std::sync::Arc;
+    use std::sync::{Arc, mpsc as sync};
 
     use detached_core::git::runner::{self, Kind, Opts};
     use detached_core::git::testutil::Sandbox;
     use detached_core::types::LogRefs;
-    use gpui::TestAppContext;
+    use gpui::{Global, TestAppContext};
 
     use super::*;
+    use crate::remote::{LinkState, Remote};
+    use crate::workspace::Workspace;
+
+    struct TestWrite {
+        started: usize,
+        release: Option<sync::Receiver<()>>,
+        cancelled: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Global for TestWrite {}
+
+    pub(super) fn test_write(cx: &mut App, scope: &ScopeId) -> Task<Result<()>> {
+        let fixture = cx.global_mut::<TestWrite>();
+        fixture.started += 1;
+        let release = fixture.release.take().unwrap();
+        let cancelled = fixture.cancelled.clone();
+        let done = Activity::global(cx).update(cx, |activity, cx| {
+            activity.run_op_in(
+                scope.clone(),
+                "/repo",
+                "Write",
+                move |core, id, _| {
+                    let flag = core.ops.start(id);
+                    let _ = release.recv();
+                    cancelled.store(flag.load(Ordering::SeqCst), Ordering::SeqCst);
+                },
+                cx,
+            )
+        });
+        cx.spawn(async move |_| {
+            done.await;
+            Ok(())
+        })
+    }
+
+    #[gpui::test]
+    fn an_accepted_write_survives_a_lost_ack_and_reconnect_without_replay(cx: &mut TestAppContext) {
+        let mut host = cx.new_app();
+        let _host = crate::boot(&mut host);
+        let _client = crate::boot(cx);
+        let workspace = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+        let (release, wait) = sync::channel();
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        host.update(|cx| {
+            cx.set_global(TestWrite {
+                started: 0,
+                release: Some(wait),
+                cancelled: cancelled.clone(),
+            });
+        });
+        let (tx, mut pipes) = mpsc::unbounded();
+        let remote = cx.update(|cx| {
+            Remote::connect(
+                "host".into(),
+                workspace,
+                move || {
+                    let (client, host) = Pipe::pair();
+                    tx.unbounded_send(host).unwrap();
+                    std::future::ready(Ok(client))
+                },
+                cx,
+            )
+        });
+        let foreground = cx.foreground_executor();
+        let pipe = foreground.block_test(pipes.next()).unwrap();
+        let feed = host.update(|cx| serve(cx, pipe));
+        cx.run_until_parked();
+        let (scope, boot) = cx.read(|cx| {
+            let route = remote.read(cx);
+            assert_eq!(route.state(), &LinkState::Online);
+            let scope = route.scope().clone();
+            let activity = Activity::global(cx);
+            let (boot, ops) = activity.read(cx).host_ops(scope.id()).unwrap();
+            assert!(ops.is_empty());
+            (scope, boot.to_owned())
+        });
+        let old_ticket = scope.stamp().flatten().unwrap();
+        let write = cx.read(|cx| scope.write(cx, &boot, Call::TestWrite));
+        let pipe = foreground.block_test(pipes.next()).unwrap();
+        let ack = host.update(|cx| serve(cx, pipe));
+        cx.run_until_parked();
+        let id = host.read(|cx| {
+            assert_eq!(cx.global::<TestWrite>().started, 1);
+            Activity::global(cx).read(cx).ops[0].id
+        });
+        drop(ack);
+        drop(feed);
+        assert!(matches!(foreground.block_test(write), WriteOutcome::Unknown));
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Reconnecting));
+        let offline = cx.read(|cx| scope.write(cx, &boot, Call::TestWrite));
+        assert!(matches!(foreground.block_test(offline), WriteOutcome::Refused(_)));
+
+        cx.executor().advance_clock(Duration::from_secs(1));
+        let pipe = foreground.block_test(pipes.next()).unwrap();
+        let _feed = host.update(|cx| serve(cx, pipe));
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(remote.read(cx).state(), &LinkState::Online);
+            let activity = Activity::global(cx);
+            let (seen, ops) = activity.read(cx).host_ops(scope.id()).unwrap();
+            assert_eq!((seen, ops[0].id), (boot.as_str(), id));
+            assert!(activity.read(cx).ops.is_empty());
+        });
+
+        let (mut stale, pipe) = Pipe::pair();
+        let _stale = host.update(|cx| serve(cx, pipe));
+        let outcome = foreground.block_test(async {
+            stale.send(&Request::Start {
+                id: request_id(),
+                workspace: scope.id().workspace.clone(),
+                version: Version::current(),
+                ticket: Some(old_ticket),
+                call: Call::CancelOp { op: id },
+                cancelled: false,
+            })
+            .await
+            .unwrap();
+            stale.recv::<Response>().await.unwrap()
+        });
+        assert!(matches!(outcome.reply, Reply::Refused(_)));
+
+        let cancel = cx.read(|cx| Activity::cancel_host_op(&scope, &boot, id, cx));
+        let pipe = foreground.block_test(pipes.next()).unwrap();
+        let _ack = host.update(|cx| serve(cx, pipe));
+        assert!(matches!(
+            foreground.block_test(cancel),
+            WriteOutcome::Confirmed(())
+        ));
+        release.send(()).unwrap();
+        crate::wait_until(&mut host, |cx| Activity::global(cx).read(cx).ops.is_empty());
+        assert!(cancelled.load(Ordering::SeqCst));
+        assert_eq!(host.read(|cx| cx.global::<TestWrite>().started), 1);
+        cx.executor().advance_clock(blocking::FRAME);
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(
+                Activity::global(cx)
+                    .read(cx)
+                    .host_ops(scope.id())
+                    .unwrap()
+                    .1
+                    .is_empty()
+            );
+        });
+    }
 
     fn boot(cx: &mut TestAppContext, sb: Sandbox) -> tempfile::TempDir {
         cx.update(|cx| crate::init(Arc::new(sb.state), cx));
@@ -575,7 +942,7 @@ mod tests {
         assert!(matches!(
             decode::<Request>(&request).unwrap(),
             Request::Start { id, workspace, cancelled: false, .. }
-                if id == query.id && workspace == "host"
+                if id == query.id && workspace == "workspace"
         ));
         let id = query.id;
         drop(query);

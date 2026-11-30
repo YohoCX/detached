@@ -33,6 +33,8 @@ pub enum Event {
     SessionChanged,
 }
 
+pub(crate) struct ProjectionChanged(pub(crate) ScopeId);
+
 type Held = (Entity<Repo>, Subscription);
 
 pub struct Workspace {
@@ -63,6 +65,7 @@ struct GlobalWorkspace(Entity<Workspace>);
 impl Global for GlobalWorkspace {}
 
 impl EventEmitter<Event> for Workspace {}
+impl EventEmitter<ProjectionChanged> for Workspace {}
 
 /// Makes the workspace global and lists the repos of the one current at the last quit.
 pub(crate) fn init(cx: &mut App) {
@@ -193,6 +196,29 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn projection(
+        &self,
+        id: &ScopeId,
+        cx: &App,
+    ) -> Option<(crate::remote::Listing, crate::remote::Statuses)> {
+        let source = self.sources.get(id).filter(|source| source.loaded)?;
+        Some((
+            crate::remote::Listing {
+                repos: source.repos.clone(),
+                aliases: source.aliases.clone(),
+                sessions: source.sessions.clone(),
+            },
+            source
+                .entities
+                .values()
+                .filter_map(|(repo, _)| {
+                    let repo = repo.read(cx);
+                    Some((repo.path.clone(), repo.status.clone()?))
+                })
+                .collect(),
+        ))
+    }
+
     /// Selects a local workspace or an installed host projection.
     pub fn switch_scope(&mut self, id: &ScopeId, cx: &mut Context<Self>) {
         if id.is_local() {
@@ -288,6 +314,9 @@ impl Workspace {
         source.session = id.into();
         source.restore_selection(cx);
         source.apply_repos(cx);
+        if scope.is_local() {
+            cx.emit(ProjectionChanged(scope.clone()));
+        }
         for repo in &source.session_repos {
             if Some(&repo.path) == source.current.as_ref()
                 || source
@@ -327,6 +356,7 @@ impl Workspace {
             source.sessions.push(session);
         }
         source.apply_repos(cx);
+        cx.emit(ProjectionChanged(scope.clone()));
         if select && visible {
             self.switch_session_in(&scope, &id, cx);
         } else if source.session == id && !visible {
@@ -495,15 +525,23 @@ impl Workspace {
         let Some(source) = self.sources.get(scope) else {
             return Task::ready(false);
         };
+        let Some(stamp) = source.scope.stamp() else {
+            return Task::ready(false);
+        };
         let seq = crate::invalidate::bump_status(cx, scope, source.path_key(&repo));
         let status = source.scope.status(cx, repo.clone());
         let scope = scope.clone();
         cx.spawn(async move |this, cx| {
-            let status = status.await.map_err(|e| e.to_string());
+            let status = match status.await {
+                Ok(status) => Ok(status),
+                Err(_) if stamp.is_some() => return false,
+                Err(error) => Err(error.to_string()),
+            };
             this.update(cx, |w, cx| {
                 let key = w.path_key_in(&scope, &repo).to_string();
-                crate::invalidate::accept_status(cx, &scope, &key, seq)
-                    && w.apply_status(&scope, &repo, status, cx)
+                w.scope_in(&scope).and_then(Scope::stamp) == Some(stamp)
+                    && crate::invalidate::accept_status(cx, &scope, &key, seq)
+                    && w.apply_status(&scope, &repo, Some(status), cx)
             })
             .unwrap_or(false)
         })
@@ -516,6 +554,16 @@ impl Workspace {
         status: Result<RepoStatus, String>,
         cx: &mut Context<Self>,
     ) {
+        self.project_status_value(scope, repo, Some(status), cx);
+    }
+
+    pub(crate) fn project_status_value(
+        &mut self,
+        scope: &ScopeId,
+        repo: &str,
+        status: Option<Result<RepoStatus, String>>,
+        cx: &mut Context<Self>,
+    ) {
         crate::invalidate::bump_status(cx, scope, self.path_key_in(scope, repo));
         self.apply_status(scope, repo, status, cx);
     }
@@ -524,7 +572,7 @@ impl Workspace {
         &self,
         scope: &ScopeId,
         repo: &str,
-        status: Result<RepoStatus, String>,
+        status: Option<Result<RepoStatus, String>>,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(source) = self.sources.get(scope) else {
@@ -534,11 +582,11 @@ impl Workspace {
         let head = |s: Option<&RepoStatus>| {
             s.map(|s| (s.head.clone(), s.branch.clone(), s.upstream.clone()))
         };
-        let new = head(status.as_ref().ok());
+        let new = head(status.as_ref().and_then(|status| status.as_ref().ok()));
         let moved = source.repo(repo).is_some_and(|r| {
             r.update(cx, |r, cx| {
                 let moved = head(r.status()) != new;
-                r.status = Some(status);
+                r.status = status;
                 cx.notify();
                 moved
             })
@@ -559,6 +607,9 @@ impl Workspace {
             if scope.is_local() {
                 crate::invalidate::status_loaded(cx, path, moved);
             }
+        }
+        if scope.is_local() {
+            cx.emit(ProjectionChanged(scope.clone()));
         }
         true
     }
@@ -595,6 +646,7 @@ impl Workspace {
         };
         let session = source.session.clone();
         source.apply_listing(list, sessions, complete, cx);
+        cx.emit(ProjectionChanged(id.clone()));
         if select && self.active != id {
             self.activate(id, cx);
         } else if self.active == id {

@@ -7,16 +7,17 @@ use std::time::Duration;
 
 use detached_core::state::AppState;
 use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, Task};
+use serde::{Deserialize, Serialize};
 
 use crate::blocking;
-use crate::calls::ScopeId;
+use crate::calls::{Scope, ScopeId, WriteOutcome};
 use crate::doc::Doc;
 use crate::workspace::Workspace;
 
 const TOAST_TICK_MS: u64 = 250;
 
 /// A running network op, shown in the status bar with its latest progress line.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Op {
     pub id: u64,
     pub repo: String,
@@ -99,6 +100,8 @@ pub struct Activity {
     pub log: Vec<Logged>,
     /// Log entries since the Events app was last on screen.
     pub unread: usize,
+    op_scopes: HashMap<u64, ScopeId>,
+    host_ops: HashMap<ScopeId, (String, Vec<Op>)>,
     last_notice: u64,
     timers: HashMap<u64, (u64, u64)>,
     paused: HashSet<u64>,
@@ -118,6 +121,32 @@ pub(crate) fn init(cx: &mut App) {
 impl Activity {
     pub fn global(cx: &App) -> Entity<Activity> {
         cx.global::<GlobalActivity>().0.clone()
+    }
+
+    pub fn host_ops(&self, scope: &ScopeId) -> Option<(&str, &[Op])> {
+        let (boot, ops) = self.host_ops.get(scope)?;
+        Some((boot, ops))
+    }
+
+    pub fn cancel_host_op(scope: &Scope, boot: &str, id: u64, cx: &App) -> Task<WriteOutcome<()>> {
+        scope.cancel_host_op(cx, boot, id)
+    }
+
+    pub(crate) fn project_ops(
+        &mut self,
+        scope: ScopeId,
+        boot: String,
+        ops: Vec<Op>,
+        cx: &mut Context<Self>,
+    ) {
+        self.host_ops.insert(scope, (boot, ops));
+        cx.notify();
+    }
+
+    pub(crate) fn ops_in(&self, scope: &ScopeId) -> impl Iterator<Item = &Op> {
+        self.ops
+            .iter()
+            .filter(move |op| self.op_scopes.get(&op.id) == Some(scope))
     }
 
     /// The single status message slot, for 10 s or until replaced or clicked away; an error stays
@@ -302,8 +331,21 @@ impl Activity {
         f: impl FnOnce(&AppState, u64, &(dyn Fn(&str) + Sync)) -> R + Send + 'static,
         cx: &mut Context<Self>,
     ) -> Task<R> {
+        let scope = Workspace::get(cx).local_id().clone();
+        self.run_op_in(scope, repo, label, f, cx)
+    }
+
+    pub(crate) fn run_op_in<R: Send + 'static>(
+        &mut self,
+        scope: ScopeId,
+        repo: &str,
+        label: &str,
+        f: impl FnOnce(&AppState, u64, &(dyn Fn(&str) + Sync)) -> R + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<R> {
         let core = crate::core(cx).clone();
         let id = core.ops.id();
+        self.op_scopes.insert(id, scope.clone());
         self.ops.push(Op {
             id,
             repo: repo.into(),
@@ -315,7 +357,11 @@ impl Activity {
         let weak = cx.weak_entity();
         let done = blocking::stream(
             cx,
-            move |send| f(&core, id, &|line: &str| send(line.to_string())),
+            move |send| {
+                let result = f(&core, id, &|line: &str| send(line.to_string()));
+                core.ops.finish(id);
+                result
+            },
             move |lines: Vec<String>, cx| {
                 weak.update(cx, |a, cx| {
                     if let (Some(op), Some(line)) =
@@ -332,11 +378,11 @@ impl Activity {
             },
         );
         let repo = repo.to_string();
-        let scope = Workspace::get(cx).local_id().clone();
         cx.spawn(async move |this, cx| {
             let r = done.await;
             this.update(cx, |a, cx| {
                 a.ops.retain(|o| o.id != id);
+                a.op_scopes.remove(&id);
                 cx.emit(OpEnded { scope, repo });
                 cx.notify();
             })

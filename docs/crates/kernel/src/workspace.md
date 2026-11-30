@@ -32,8 +32,8 @@ use the same scope to keep their state with the workspace that owns it.
 2. A switch changes the source and emits `Event::Switched` on the existing facade. The client
    keeps the selected session, repo and document in scope-specific `ui_state` keys.
 3. Status reads dispatch through the source's named status call and land in that same source.
-   A newer invalidation or projection supersedes an older read. Path-based facade events
-   describe the active source.
+   A newer invalidation, projection or subscription supersedes an older read. Path-based facade
+   events describe the active source. The subscription applies host status failures and removals.
 4. The dock restores the scoped layout. Navigation uses a workspace-local history and persists
    recent files in that scope. It checks working-file availability on disk for local paths.
 
@@ -43,8 +43,8 @@ use the same scope to keep their state with the workspace that owns it.
   and live session holds use that identity even when another workspace is visible.
 - The local workspace selection, watcher, settings snapshot and automatic fetch stay on the
   local backing source during a host switch.
-- Host settings revisions are per machine. The subscription controls the order of host settings
-  and listing projections.
+- Host settings revisions are per machine and host boot. A fresh subscription can apply a
+  lower revision after the host restarts.
 - Existing local workspace, session and dock keys retain their format. The first local listing
   imports the old shared recent-file list into that workspace.
 

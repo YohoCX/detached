@@ -2,28 +2,30 @@
 
 ## Purpose
 
-`kernel::calls` dispatches repository status and log queries to the kernel captured by a `Scope`.
-Both routes use the same handlers on `blocking::run` workers.
+`kernel::calls` dispatches named requests to the kernel captured by a `Scope`. Local and remote
+queries share handlers on `blocking::run` workers. Activity cancellation runs on the host GPUI context.
 
 ## Public API
 
-- `Call` — serde variants for repository status and log arguments.
+- `Call` — serde variants for repository status, logs and host operation cancellation.
 - `Machine` and `ScopeId` — identifies a local or host workspace. `ScopeId::ui_key` gives it a
   persistent client key.
 - `Scope` — clonable workspace identity and route captured when a query starts.
 - `Scope::local(workspace)` — dispatches against the calling kernel.
-- `Scope::remote(machine, workspace, open)` — opens a fresh byte pipe for each request.
-- `Scope::loopback(machine, workspace, host)` — connects to a host kernel in the same process.
+- `Scope::remote(machine, workspace, open)` — constructs a byte-pipe route.
+- `Scope::loopback(machine, workspace, host)` — constructs a route to a kernel in the same process.
 - `Scope::status(cx, repo)` — returns a task for the repository status or an error.
 - `Scope::log(cx, repo, query, on_batch)` — returns a cancellation handle and a task for the log's
   truncation flag. Calls `on_batch` on the client's app context.
 - `Pipe` — bounded send and receive channels of complete byte frames.
 - `Pipe::pair()` — creates two connected ends.
-- `serve(cx, pipe)` — handles one request on the owning kernel and reports transport failures.
+- `serve(cx, pipe)` — serves one named request or one workspace subscription on the owning kernel.
+- `WriteOutcome<T>` — confirmed result, refusal, or unknown outcome after a lost acknowledgment.
 
 ## Flow
 
-1. A remote query opens a pipe and sends its request ID, workspace and call arguments.
+1. A remote query opens a pipe and sends its request ID, workspace, version and call arguments.
+   A route from `Remote::scope()` includes the current subscription ticket.
 2. The serving kernel allocates its own core operation ID and dispatches the call on a blocking
    worker. The machine selects the client's route and the workspace travels with the request.
    Status and log use the supplied repository path.
@@ -32,17 +34,21 @@ Both routes use the same handlers on `blocking::run` workers.
    task after the last batch.
 4. Dropping the query handle marks a call cancelled before it is sent or sends a cancellation
    frame with the request ID. The host cancels its operation and wakes any blocked log sender.
+5. A write requires a live subscription. The host runs accepted work independently of the
+   reply task, whose client can resolve to `WriteOutcome::Unknown` on loss or timeout.
 
 ## Gotchas
 
 - Frames use a four-byte big-endian payload length and JSON, with a 32 MiB payload limit.
 - The byte pipe is ordered and carries one request. The serving kernel requires matching
   cancellation IDs and the client requires matching reply IDs.
-- An early cancellation skips the Git call and returns `Error::Cancelled`. A dropped pipe
-  cancels the operation and releases the receiver. A status read already inside Git can finish.
+- An early cancellation skips the Git call and returns `Error::Cancelled`. A dropped pipe or
+  expired subscription cancels a query and releases the receiver. A status read inside Git can finish.
+- `Remote::connect` and `Remote::loopback` provide the subscription and readiness gate for workspace calls.
 
 ## Tests
 
 `crates/kernel/src/calls.rs` covers distinct host and client repos in two headless kernels,
 ordered Git log batches, final results and refusals, early cancellation, cancellation by request
-ID and malformed frames. The owner's kernel test gate runs these tests.
+ID, malformed frames, and write retention and host-op cancellation after a lost acknowledgment.
+The owner's kernel test gate runs these tests.

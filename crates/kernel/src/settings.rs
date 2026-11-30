@@ -18,6 +18,7 @@ pub struct Settings {
     /// Core's revision when `value` was read; None before the first load.
     revision: Option<u64>,
     loading: bool,
+    host_boot: Option<String>,
 }
 
 struct Snapshot(Entity<Settings>);
@@ -58,14 +59,48 @@ impl Settings {
 
     /// Applies a host snapshot in the order established by its subscription.
     pub fn project(cx: &mut App, machine: &Machine, revision: u64, value: settings::Settings) {
+        Self::project_snapshot(cx, machine, None, revision, value);
+    }
+
+    pub(crate) fn project_remote(
+        cx: &mut App,
+        machine: &Machine,
+        boot: &str,
+        revision: u64,
+        value: settings::Settings,
+        opening: bool,
+    ) {
+        Self::project_snapshot(cx, machine, Some((boot, opening)), revision, value);
+    }
+
+    fn project_snapshot(
+        cx: &mut App,
+        machine: &Machine,
+        remote: Option<(&str, bool)>,
+        revision: u64,
+        value: settings::Settings,
+    ) {
         let Machine::Host(host) = machine else {
             return;
         };
         let snapshot = cx.default_global::<HostSettings>().0.get(host).cloned();
+        if let Some((boot, opening)) = remote
+            && let Some(snapshot) = &snapshot
+        {
+            let snapshot = snapshot.read(cx);
+            if snapshot.host_boot.as_deref() == Some(boot) {
+                if snapshot.revision >= Some(revision) {
+                    return;
+                }
+            } else if !opening {
+                return;
+            }
+        }
         let next = Settings {
             value,
             revision: Some(revision),
             loading: false,
+            host_boot: remote.map(|(boot, _)| boot.to_owned()),
         };
         if let Some(snapshot) = snapshot {
             snapshot.update(cx, |s, cx| {
@@ -104,6 +139,7 @@ pub(crate) fn init(cx: &mut App) {
         value: Default::default(),
         revision: None,
         loading: false,
+        host_boot: None,
     });
     cx.set_global(Snapshot(s));
     refresh(cx);
@@ -168,6 +204,7 @@ pub(crate) fn refresh(cx: &mut App) {
                     value,
                     revision: Some(revision),
                     loading: false,
+                    host_boot: None,
                 };
                 cx.notify();
             });

@@ -1,0 +1,868 @@
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::future::Future;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use detached_core::error::{Error, Result};
+use detached_core::sessions::Workset;
+use detached_core::types::{RepoInfo, RepoStatus};
+use futures::channel::{mpsc, oneshot};
+use futures::future::{Either, LocalBoxFuture, Shared, select};
+use futures::{FutureExt, StreamExt, pin_mut};
+use gpui::{App, AppContext, AsyncApp, Context, Entity, Global, Task, WeakEntity};
+use serde::{Deserialize, Serialize};
+
+use crate::activity::{Activity, Op};
+use crate::calls::{Pipe, Request, Scope, ScopeId, closed};
+use crate::settings::Settings;
+use crate::workspace::{ProjectionChanged, Workspace};
+
+const DIAL: Duration = Duration::from_secs(5);
+const HEARTBEAT: Duration = Duration::from_secs(3);
+const SILENCE: Duration = Duration::from_secs(12);
+const DOWN_AFTER: Duration = Duration::from_secs(30);
+const RETRY: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Version {
+    pub protocol: u32,
+    pub build: String,
+}
+
+impl Version {
+    pub fn current() -> Self {
+        Self {
+            protocol: 1,
+            build: env!("CARGO_PKG_VERSION").into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkState {
+    Connecting,
+    Online,
+    Reconnecting,
+    Down,
+    Incompatible { client: Version, host: Version },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Ticket {
+    pub(crate) boot: String,
+    stream: u64,
+}
+
+type Lost = Shared<LocalBoxFuture<'static, ()>>;
+
+#[derive(Clone)]
+pub(crate) struct Connection {
+    pub(crate) ticket: Ticket,
+    pub(crate) lost: Lost,
+}
+
+impl Connection {
+    fn new(ticket: Ticket) -> (Self, oneshot::Sender<()>) {
+        let (keep, lost) = oneshot::channel();
+        (
+            Self {
+                ticket,
+                lost: lost.map(|_| ()).boxed_local().shared(),
+            },
+            keep,
+        )
+    }
+}
+
+pub(crate) type Gate = Rc<RefCell<Option<(Connection, oneshot::Sender<()>)>>>;
+
+#[derive(Default)]
+struct Remotes(HashMap<ScopeId, WeakEntity<Remote>>);
+
+impl Global for Remotes {}
+
+pub struct Remote {
+    scope: Scope,
+    gate: Gate,
+    state: LinkState,
+    last_seen: Option<Instant>,
+    _follow: Task<()>,
+}
+
+impl Remote {
+    pub fn connect<F>(
+        host: String,
+        workspace: String,
+        open: impl Fn() -> F + 'static,
+        cx: &mut App,
+    ) -> Entity<Self>
+    where
+        F: Future<Output = Result<Pipe>> + 'static,
+    {
+        Self::start(Scope::remote(host, workspace, open), cx)
+    }
+
+    pub fn loopback(host: String, workspace: String, server: &App, cx: &mut App) -> Entity<Self> {
+        Self::start(Scope::loopback(host, workspace, server), cx)
+    }
+
+    fn start(scope: Scope, cx: &mut App) -> Entity<Self> {
+        let id = scope.id().clone();
+        if let Some(existing) = cx
+            .default_global::<Remotes>()
+            .0
+            .get(&id)
+            .and_then(WeakEntity::upgrade)
+        {
+            return existing;
+        }
+        let gate = Gate::default();
+        let scope = scope.with_gate(gate.clone());
+        let entity = cx.new(|cx: &mut Context<Self>| {
+            let route = scope.clone();
+            Self {
+                scope,
+                gate,
+                state: LinkState::Connecting,
+                last_seen: None,
+                _follow: cx.spawn(async move |this, cx| follow(this, route, cx).await),
+            }
+        });
+        cx.global_mut::<Remotes>().0.insert(id, entity.downgrade());
+        entity
+    }
+
+    pub fn scope(&self) -> &Scope {
+        &self.scope
+    }
+
+    pub fn state(&self) -> &LinkState {
+        &self.state
+    }
+
+    pub fn last_seen(&self) -> Option<Instant> {
+        self.last_seen
+    }
+
+    fn set_state(&mut self, state: LinkState, cx: &mut Context<Self>) {
+        if self.state != state {
+            self.state = state;
+            cx.notify();
+        }
+    }
+}
+
+impl Drop for Remote {
+    fn drop(&mut self) {
+        self.gate.borrow_mut().take();
+    }
+}
+
+async fn follow(this: WeakEntity<Remote>, scope: Scope, cx: &mut AsyncApp) {
+    let started = cx.background_executor().now();
+    let mut retry = false;
+    loop {
+        let now = cx.background_executor().now();
+        let Ok(down_at) = this.update(cx, |remote, cx| {
+            remote.gate.borrow_mut().take();
+            let last_seen = remote.last_seen.unwrap_or(started);
+            let down_at = last_seen + DOWN_AFTER;
+            let state = if now >= down_at {
+                LinkState::Down
+            } else if remote.last_seen.is_some() {
+                LinkState::Reconnecting
+            } else {
+                LinkState::Connecting
+            };
+            remote.set_state(state, cx);
+            down_at
+        }) else {
+            return;
+        };
+        let until_down = down_at.saturating_duration_since(now);
+        if retry {
+            let delay = if until_down.is_zero() {
+                RETRY
+            } else {
+                RETRY.min(until_down)
+            };
+            cx.background_executor().timer(delay).await;
+            if cx.background_executor().now() >= down_at {
+                this.update(cx, |remote, cx| remote.set_state(LinkState::Down, cx))
+                    .ok();
+            }
+        }
+        retry = true;
+        let remaining = down_at.saturating_duration_since(cx.background_executor().now());
+        let deadline = if remaining.is_zero() {
+            DIAL
+        } else {
+            DIAL.min(remaining)
+        };
+        let client = Version::current();
+        let welcome = within(cx, deadline, async {
+            let mut pipe = scope.open().await?;
+            pipe.send(&Request::Subscribe {
+                workspace: scope.id().workspace.clone(),
+                version: client.clone(),
+            })
+            .await?;
+            let host: Version = pipe.recv().await?;
+            let snapshot = if host == client {
+                Ok(pipe.recv::<Frame>().await?)
+            } else {
+                Err(host)
+            };
+            Ok((pipe, snapshot))
+        })
+        .await;
+        let Ok((mut pipe, snapshot)) = welcome else {
+            continue;
+        };
+        let (ticket, snapshot) = match snapshot {
+            Ok(Frame {
+                ticket,
+                seq: 0,
+                body: snapshot @ Body::Snapshot(_),
+            }) => (ticket, snapshot),
+            Ok(_) => continue,
+            Err(host) => {
+                this.update(cx, |remote, cx| {
+                    remote.set_state(LinkState::Incompatible { client, host }, cx);
+                })
+                .ok();
+                return;
+            }
+        };
+        if this
+            .update(cx, |remote, cx| {
+                apply(&scope, &ticket, snapshot, true, cx);
+                *remote.gate.borrow_mut() = Some(Connection::new(ticket.clone()));
+                remote.last_seen = Some(cx.background_executor().now());
+                remote.set_state(LinkState::Online, cx);
+            })
+            .is_err()
+        {
+            return;
+        }
+        let _ = receive(&mut pipe, &this, &scope, &ticket, cx).await;
+    }
+}
+
+async fn receive(
+    pipe: &mut Pipe,
+    this: &WeakEntity<Remote>,
+    scope: &Scope,
+    ticket: &Ticket,
+    cx: &mut AsyncApp,
+) -> Result<()> {
+    let mut seq = 0;
+    loop {
+        within(cx, SILENCE, pipe.send(&seq)).await?;
+        let body = within(cx, SILENCE, async {
+            loop {
+                let Frame {
+                    ticket: next,
+                    seq: n,
+                    body,
+                } = pipe.recv().await?;
+                if next != *ticket || n <= seq {
+                    continue;
+                }
+                if n != seq + 1 {
+                    return Err(protocol());
+                }
+                return Ok(body);
+            }
+        })
+        .await?;
+        seq += 1;
+        this.update(cx, |remote, cx| {
+            apply(scope, ticket, body, false, cx);
+            remote.last_seen = Some(cx.background_executor().now());
+        })
+        .map_err(|_| closed())?;
+    }
+}
+
+pub(crate) async fn within<T>(
+    cx: &AsyncApp,
+    duration: Duration,
+    future: impl Future<Output = Result<T>>,
+) -> Result<T> {
+    let timer = cx.background_executor().timer(duration);
+    pin_mut!(future);
+    match select(timer, future).await {
+        Either::Left(_) => Err(Error::Other("host connection timed out".into())),
+        Either::Right((result, _)) => result,
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Listing {
+    pub(crate) repos: Vec<RepoInfo>,
+    pub(crate) aliases: HashMap<String, String>,
+    pub(crate) sessions: Vec<Workset>,
+}
+
+type Status = std::result::Result<RepoStatus, String>;
+pub(crate) type Statuses = HashMap<String, Status>;
+type SettingsView = (u64, detached_core::settings::Settings);
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Snapshot {
+    listing: Listing,
+    statuses: Statuses,
+    settings: SettingsView,
+    ops: Vec<Op>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct Patch {
+    listing: Option<Listing>,
+    statuses: HashMap<String, Option<Status>>,
+    settings: Option<SettingsView>,
+    ops: Option<Vec<Op>>,
+}
+
+impl Patch {
+    fn is_empty(&self) -> bool {
+        self.listing.is_none()
+            && self.statuses.is_empty()
+            && self.settings.is_none()
+            && self.ops.is_none()
+    }
+}
+
+impl Snapshot {
+    fn capture(scope: &ScopeId, cx: &App) -> Option<Self> {
+        let (listing, statuses) = Workspace::get(cx).projection(scope, cx)?;
+        let settings = Settings::global(cx).read(cx);
+        Some(Self {
+            listing,
+            statuses,
+            settings: (settings.revision()?, (**settings).clone()),
+            ops: Activity::global(cx).read(cx).ops_in(scope).cloned().collect(),
+        })
+    }
+
+    fn patch(&self, before: &Self) -> Patch {
+        let mut statuses: HashMap<_, _> = self
+            .statuses
+            .iter()
+            .filter(|(path, status)| before.statuses.get(*path) != Some(*status))
+            .map(|(path, status)| (path.clone(), Some(status.clone())))
+            .collect();
+        statuses.extend(
+            before
+                .statuses
+                .keys()
+                .filter(|path| !self.statuses.contains_key(*path))
+                .map(|path| (path.clone(), None)),
+        );
+        Patch {
+            listing: (before.listing != self.listing).then(|| self.listing.clone()),
+            statuses,
+            settings: (before.settings.0 != self.settings.0).then(|| self.settings.clone()),
+            ops: (before.ops != self.ops).then(|| self.ops.clone()),
+        }
+    }
+}
+
+fn apply(scope: &Scope, ticket: &Ticket, body: Body, opening: bool, cx: &mut App) {
+    let id = scope.id();
+    let (mut patch, fresh) = match body {
+        Body::Snapshot(snapshot) => (
+            Patch {
+                listing: Some(snapshot.listing),
+                statuses: snapshot
+                    .statuses
+                    .into_iter()
+                    .map(|(path, status)| (path, Some(status)))
+                    .collect(),
+                settings: Some(snapshot.settings),
+                ops: Some(snapshot.ops),
+            },
+            true,
+        ),
+        Body::Update(patch) => (patch, false),
+        Body::Pulse => return,
+    };
+    if let Some((revision, value)) = patch.settings {
+        Settings::project_remote(cx, &id.machine, &ticket.boot, revision, value, opening);
+    }
+    if patch.listing.is_some() || !patch.statuses.is_empty() {
+        Workspace::global(cx).update(cx, |workspace, cx| {
+            if fresh && let Some((_, old)) = workspace.projection(id, cx) {
+                for path in old.into_keys() {
+                    patch.statuses.entry(path).or_insert(None);
+                }
+            }
+            if let Some(listing) = patch.listing {
+                workspace.project(
+                    scope.clone(),
+                    listing.repos,
+                    listing.aliases,
+                    listing.sessions,
+                    cx,
+                );
+            }
+            let mut statuses = HashMap::new();
+            for (path, value) in patch.statuses {
+                let status = statuses
+                    .entry(workspace.path_key_in(id, &path).to_owned())
+                    .or_insert(None);
+                if value.is_some() {
+                    *status = value;
+                }
+            }
+            for (path, status) in statuses {
+                if workspace.repo_in(id, &path).is_some() {
+                    workspace.project_status_value(id, &path, status, cx);
+                }
+            }
+        });
+    }
+    if let Some(ops) = patch.ops {
+        Activity::global(cx).update(cx, |activity, cx| {
+            activity.project_ops(id.clone(), ticket.boot.clone(), ops, cx);
+        });
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Frame {
+    ticket: Ticket,
+    seq: u64,
+    body: Body,
+}
+
+#[derive(Serialize, Deserialize)]
+enum Body {
+    Snapshot(Snapshot),
+    Update(Patch),
+    Pulse,
+}
+
+type Subscribers = Rc<RefCell<HashMap<u64, (ScopeId, Connection)>>>;
+
+struct Host {
+    boot: String,
+    next: u64,
+    subscribers: Subscribers,
+}
+
+impl Global for Host {}
+
+impl Default for Host {
+    fn default() -> Self {
+        Self {
+            boot: detached_core::backend::random(),
+            next: 0,
+            subscribers: Subscribers::default(),
+        }
+    }
+}
+
+struct Subscription {
+    ticket: Ticket,
+    subscribers: Subscribers,
+    _keep: oneshot::Sender<()>,
+}
+
+impl Subscription {
+    fn new(scope: ScopeId, cx: &mut App) -> Self {
+        let host = cx.default_global::<Host>();
+        host.next += 1;
+        let ticket = Ticket {
+            boot: host.boot.clone(),
+            stream: host.next,
+        };
+        let (connection, keep) = Connection::new(ticket.clone());
+        host.subscribers
+            .borrow_mut()
+            .insert(ticket.stream, (scope, connection));
+        Self {
+            ticket,
+            subscribers: host.subscribers.clone(),
+            _keep: keep,
+        }
+    }
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        self.subscribers.borrow_mut().remove(&self.ticket.stream);
+    }
+}
+
+pub(crate) fn host_connection(ticket: &Ticket, scope: &ScopeId, cx: &App) -> Option<Connection> {
+    let host = cx.try_global::<Host>()?;
+    let entries = host.subscribers.borrow();
+    let (id, connection) = entries.get(&ticket.stream)?;
+    (id == scope && connection.ticket == *ticket).then(|| connection.clone())
+}
+
+pub(crate) async fn subscribe(
+    mut pipe: Pipe,
+    workspace: String,
+    version: Version,
+    cx: &AsyncApp,
+) -> Result<()> {
+    let current = Version::current();
+    within(cx, DIAL, pipe.send(&current)).await?;
+    if version != current {
+        return Ok(());
+    }
+    let scope = ScopeId::local(workspace);
+    let (sub, mut dirty, _watch) = cx.update(|cx| {
+        let (tx, dirty) = mpsc::channel(0);
+        let tx = Rc::new(RefCell::new(tx));
+        let changed = {
+            let tx = tx.clone();
+            let scope = scope.clone();
+            cx.subscribe(
+                &Workspace::global(cx),
+                move |_, event: &ProjectionChanged, _| {
+                    if event.0 == scope {
+                        let _ = tx.borrow_mut().try_send(());
+                    }
+                },
+            )
+        };
+        let settings = {
+            let tx = tx.clone();
+            cx.observe(&Settings::global(cx), move |_, _| {
+                let _ = tx.borrow_mut().try_send(());
+            })
+        };
+        let ops = cx.observe(&Activity::global(cx), move |_, _| {
+            let _ = tx.borrow_mut().try_send(());
+        });
+        (Subscription::new(scope.clone(), cx), dirty, (changed, settings, ops))
+    });
+    let capture = || cx.update(|cx| Snapshot::capture(&scope, cx)).ok_or_else(protocol);
+    let mut last = capture()?;
+    let mut seq = 0;
+    let mut body = Body::Snapshot(last.clone());
+    loop {
+        let frame = Frame {
+            ticket: sub.ticket.clone(),
+            seq,
+            body,
+        };
+        within(cx, SILENCE, pipe.send(&frame)).await?;
+        if within(cx, SILENCE, pipe.recv::<u64>()).await? != seq {
+            return Err(protocol());
+        }
+        seq += 1;
+        let pulse_at = cx.background_executor().now() + HEARTBEAT;
+        let next = async {
+            loop {
+                let lagged = dirty.try_recv().is_ok();
+                let remaining = pulse_at.saturating_duration_since(cx.background_executor().now());
+                let timer = cx.background_executor().timer(remaining);
+                if !lagged && matches!(select(dirty.next(), timer).await, Either::Right(_)) {
+                    return Ok::<_, Error>(Body::Pulse);
+                }
+                cx.background_executor().timer(crate::blocking::FRAME).await;
+                let current = capture()?;
+                let patch = current.patch(&last);
+                if patch.is_empty() {
+                    continue;
+                }
+                last = current;
+                return Ok(if lagged {
+                    Body::Snapshot(last.clone())
+                } else {
+                    Body::Update(patch)
+                });
+            }
+        };
+        pin_mut!(next);
+        body = match select(pipe.rx.next(), next).await {
+            Either::Left((None, _)) => return Err(closed()),
+            Either::Left(_) => return Err(protocol()),
+            Either::Right((body, _)) => body?,
+        };
+    }
+}
+
+fn protocol() -> Error {
+    Error::Other("invalid host subscription".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use detached_core::git::testutil::Sandbox;
+    use gpui::TestAppContext;
+
+    use super::*;
+    use crate::calls::{WriteOutcome, serve};
+
+    const REPO: &str = "/host/repo";
+
+    fn mock(cx: &TestAppContext) -> (Entity<Remote>, mpsc::UnboundedReceiver<Pipe>) {
+        let (tx, rx) = mpsc::unbounded();
+        let remote = cx.update(|cx| {
+            Remote::connect(
+                "host".into(),
+                "workspace".into(),
+                move || {
+                    let (client, host) = Pipe::pair();
+                    tx.unbounded_send(host).unwrap();
+                    std::future::ready(Ok(client))
+                },
+                cx,
+            )
+        });
+        (remote, rx)
+    }
+
+    fn snapshot(status: &str, revision: u64, repo: &str) -> Snapshot {
+        Snapshot {
+            listing: Listing {
+                repos: vec![RepoInfo {
+                    path: repo.into(),
+                    name: "repo".into(),
+                    folder: "/host".into(),
+                    worktree_of: None,
+                }],
+                aliases: HashMap::new(),
+                sessions: Vec::new(),
+            },
+            statuses: [(repo.into(), Err(status.into()))].into(),
+            settings: (
+                revision,
+                detached_core::settings::Settings {
+                    git_path: Some(status.into()),
+                    ..Default::default()
+                },
+            ),
+            ops: Vec::new(),
+        }
+    }
+
+    async fn welcome(host: &mut Pipe, ticket: &Ticket, snapshot: Snapshot) {
+        assert!(matches!(
+            host.recv().await.unwrap(),
+            Request::Subscribe { workspace, .. } if workspace == "workspace"
+        ));
+        host.send(&Version::current()).await.unwrap();
+        host.send(&Frame {
+            ticket: ticket.clone(),
+            seq: 0,
+            body: Body::Snapshot(snapshot),
+        })
+        .await
+        .unwrap();
+        assert_eq!(host.recv::<u64>().await.unwrap(), 0);
+    }
+
+    fn ticket(boot: &str, stream: u64) -> Ticket {
+        Ticket {
+            boot: boot.into(),
+            stream,
+        }
+    }
+
+    fn tick(cx: &TestAppContext, elapsed: Duration) {
+        cx.run_until_parked();
+        cx.executor().advance_clock(elapsed);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn stale_frames_leave_the_mirror_alone_and_a_gap_takes_a_fresh_snapshot(cx: &mut TestAppContext) {
+        let _client = crate::boot(cx);
+        let (remote, mut pipes) = mock(cx);
+        let foreground = cx.foreground_executor();
+        let mut feed = foreground.block_test(pipes.next()).unwrap();
+        let first = ticket("boot-a", 1);
+        foreground.block_test(welcome(&mut feed, &first, snapshot("initial", 9, REPO)));
+        let scope = cx.read(|cx| remote.read(cx).scope().id().clone());
+        let repo = cx.update(|cx| {
+            Workspace::global(cx).update(cx, |workspace, cx| {
+                workspace.switch_scope(&scope, cx);
+                workspace.repo(REPO).unwrap().clone()
+            })
+        });
+
+        let status = |ticket: &Ticket, seq, value: Option<&str>| Frame {
+            ticket: ticket.clone(),
+            seq,
+            body: Body::Update(Patch {
+                statuses: [(REPO.to_string(), value.map(|s| Err(s.into())))].into(),
+                ..Patch::default()
+            }),
+        };
+        foreground.block_test(async {
+            feed.send(&status(&ticket("old", 1), 1, Some("old boot")))
+                .await
+                .unwrap();
+            feed.send(&status(&ticket("boot-a", 0), 1, Some("old stream")))
+                .await
+                .unwrap();
+            feed.send(&status(&first, 0, Some("old sequence")))
+                .await
+                .unwrap();
+        });
+        cx.run_until_parked();
+        cx.read(|cx| assert_eq!(repo.read(cx).status, Some(Err("initial".into()))));
+        foreground.block_test(async {
+            feed.send(&status(&first, 1, None)).await.unwrap();
+            assert_eq!(feed.recv::<u64>().await.unwrap(), 1);
+            feed.send(&status(&first, 3, Some("gap"))).await.unwrap();
+            assert!(feed.recv::<u64>().await.is_err());
+        });
+        cx.read(|cx| {
+            assert!(repo.read(cx).status.is_none());
+            assert_eq!(remote.read(cx).state(), &LinkState::Reconnecting);
+        });
+
+        tick(cx, RETRY);
+        let mut feed = foreground.block_test(pipes.next()).unwrap();
+        foreground.block_test(welcome(
+            &mut feed,
+            &ticket("boot-b", 1),
+            snapshot("fresh", 1, REPO),
+        ));
+        cx.read(|cx| {
+            assert_eq!(remote.read(cx).state(), &LinkState::Online);
+            assert_eq!(Workspace::get(cx).repo(REPO), Some(&repo));
+            assert_eq!(repo.read(cx).status, Some(Err("fresh".into())));
+            assert_eq!(
+                Settings::in_scope(cx, &scope).unwrap().git_path.as_deref(),
+                Some("fresh")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn a_silent_link_drops_calls_and_keeps_cached_state_until_the_host_is_down(cx: &mut TestAppContext) {
+        let _client = crate::boot(cx);
+        let (remote, mut pipes) = mock(cx);
+        let foreground = cx.foreground_executor();
+        let mut feed = foreground.block_test(pipes.next()).unwrap();
+        foreground.block_test(welcome(&mut feed, &ticket("boot", 1), snapshot("last", 1, REPO)));
+        let scope = cx.read(|cx| remote.read(cx).scope().clone());
+        let seen = cx.read(|cx| remote.read(cx).last_seen());
+        let query = cx.read(|cx| scope.status(cx, REPO.into()));
+        let mut call = foreground.block_test(pipes.next()).unwrap();
+        assert!(matches!(
+            foreground.block_test(call.recv()).unwrap(),
+            Request::Start {
+                ticket: Some(_),
+                ..
+            }
+        ));
+
+        tick(cx, SILENCE);
+        assert!(foreground.block_test(query).is_err());
+        assert!(foreground.block_test(call.recv::<Request>()).is_err());
+        cx.read(|cx| {
+            assert_eq!(remote.read(cx).state(), &LinkState::Reconnecting);
+            assert_eq!(remote.read(cx).last_seen(), seen);
+        });
+        tick(cx, DOWN_AFTER - SILENCE);
+        cx.read(|cx| {
+            assert_eq!(remote.read(cx).state(), &LinkState::Down);
+            let repo = Workspace::get(cx).repo_in(scope.id(), REPO).unwrap();
+            assert_eq!(repo.read(cx).status, Some(Err("last".into())));
+        });
+    }
+
+    #[gpui::test]
+    fn a_version_mismatch_refuses_calls_before_a_snapshot(cx: &mut TestAppContext) {
+        let _client = crate::boot(cx);
+        let (remote, mut pipes) = mock(cx);
+        let foreground = cx.foreground_executor();
+        let mut feed = foreground.block_test(pipes.next()).unwrap();
+        let version = Version {
+            protocol: Version::current().protocol,
+            build: "older".into(),
+        };
+        foreground.block_test(async {
+            assert!(matches!(feed.recv().await.unwrap(), Request::Subscribe { .. }));
+            feed.send(&version).await.unwrap();
+            assert!(feed.recv::<u64>().await.is_err());
+        });
+        let (query, cancel) = cx.read(|cx| {
+            let remote = remote.read(cx);
+            assert_eq!(
+                remote.state(),
+                &LinkState::Incompatible {
+                    client: Version::current(),
+                    host: version,
+                }
+            );
+            let scope = remote.scope();
+            assert!(Workspace::get(cx).scope_in(scope.id()).is_none());
+            (
+                scope.status(cx, REPO.into()),
+                Activity::cancel_host_op(scope, "old", 1, cx),
+            )
+        });
+        assert!(foreground.block_test(query).is_err());
+        assert!(matches!(foreground.block_test(cancel), WriteOutcome::Refused(_)));
+        assert!(matches!(pipes.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    }
+
+    #[gpui::test]
+    fn a_slow_reader_gets_one_fresh_snapshot_after_acknowledging(cx: &mut TestAppContext) {
+        let mut host = cx.new_app();
+        let sandbox = Sandbox::new();
+        sandbox.git(sandbox.dir.path(), &["init", "-q", "repo"]);
+        let path = sandbox.path("repo");
+        sandbox.commit(&path, "f", "content", "initial");
+        let path = path.display().to_string();
+        sandbox
+            .state
+            .add_folder(None, sandbox.dir.path().display().to_string())
+            .unwrap();
+        host.update(|cx| crate::init(Arc::new(sandbox.state), cx));
+        crate::wait_until(&mut host, |cx| {
+            crate::settings::loaded(cx) && !crate::invalidate::rescanning(cx)
+        });
+        let local = host.read(|cx| Workspace::get(cx).local_id().clone());
+        let (mut reader, writer) = Pipe::pair();
+        let _server = host.update(|cx| serve(cx, writer));
+        let foreground = cx.foreground_executor();
+        let first = foreground.block_test(async {
+            reader.send(&Request::Subscribe {
+                workspace: local.workspace.clone(),
+                version: Version::current(),
+            })
+            .await
+            .unwrap();
+            assert_eq!(reader.recv::<Version>().await.unwrap(), Version::current());
+            let Frame {
+                ticket,
+                seq: 0,
+                body: Body::Snapshot(_),
+            } = reader.recv().await.unwrap()
+            else {
+                panic!("expected first snapshot");
+            };
+            ticket
+        });
+        for n in 0..64 {
+            host.update(|cx| {
+                Workspace::global(cx).update(cx, |workspace, cx| {
+                    workspace.project_status(&local, &path, Err(n.to_string()), cx);
+                });
+            });
+        }
+        cx.run_until_parked();
+        assert!(matches!(reader.rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        foreground.block_test(reader.send(&0u64)).unwrap();
+        tick(cx, crate::blocking::FRAME);
+        let frame = foreground.block_test(reader.recv()).unwrap();
+        assert!(matches!(frame, Frame { ticket, seq: 1, body: Body::Snapshot(snapshot) }
+            if ticket == first && snapshot.statuses.get(&path) == Some(&Err("63".into()))));
+        assert!(matches!(reader.rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    }
+}

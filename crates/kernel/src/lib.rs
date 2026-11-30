@@ -19,6 +19,7 @@ pub mod invalidate;
 pub mod nav;
 pub mod plugins;
 pub mod proc;
+pub mod remote;
 pub mod repo;
 pub mod resource;
 pub mod secrets;
