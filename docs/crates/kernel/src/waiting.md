@@ -45,6 +45,11 @@ The Needs you sheet and HUD, Overview, the session switcher, and the macOS Dock 
    permissions and questions in place, merge or dismiss a ready fix, update or ignore a stale doc,
    or open an entry in its own workspace and session. Opening a chat in another session restores
    that session's layout and selects the requested chat tab (`crates/kernel/src/workspace.rs:354`).
+   Overview and Cmd+J show other waiting items first, then stale docs grouped by checkout and
+   host scope. Each group leads with the doc with the most newer commits. The muted count row
+   reveals the rest in place and becomes Show fewer. Left and Right in Cmd+J skip hidden docs
+   and select the count row, where Enter toggles it. Expansion lives in each view and the
+   waiting counts include hidden docs.
 5. The sheet keeps its selected entry by key when the queue changes. It reads the whole input and
    Always scope from that ask's feed item. A Fix row carries the branch and reviewed commit.
    Its actions go to the serving workspace, which rechecks the record before merging or discarding.
@@ -86,7 +91,8 @@ The Needs you sheet and HUD, Overview, the session switcher, and the macOS Dock 
   doc update. `crates/app/tests/popups.rs` covers the full permission input, stable selection,
   multi-choice and custom answers, and HUD dismissal after the queue clears.
   `crates/app/tests/council.rs` covers removal on merge. `crates/app/tests/shell_overview.rs`
-  covers working and done chats from another workspace. `crates/app/tests/settings.rs` covers
-  saving the background-alert preference. `crates/app/tests/remote.rs` checks the same stale-doc
+  covers working and done chats from another workspace and stale-doc grouping in both views.
+  `crates/app/tests/settings.rs` covers saving the background-alert preference.
+  `crates/app/tests/remote.rs` checks the same stale-doc
   details in the home and remote event popovers, machine filtering, notification clicks from
   another workspace, and a silent reconnect followed by a live alert.

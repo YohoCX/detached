@@ -1,7 +1,11 @@
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
+
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, ElementId, Entity, EntityId, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    AnyElement, App, Div, ElementId, Entity, EntityId, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Role, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
+    px,
 };
 use kernel::calls::{Machine, ScopeId};
 use kernel::council::{fixes, live};
@@ -188,6 +192,107 @@ pub(crate) fn repo_key(entry: &Entry) -> String {
         || entry.repo.clone(),
         |scope| scope.ui_key("waiting.repo", &[&entry.repo]),
     )
+}
+
+pub(crate) fn groups<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Vec<Vec<&'a Entry>> {
+    let mut cards = Vec::new();
+    let mut docs: Vec<Vec<_>> = Vec::new();
+    let mut by_repo = HashMap::new();
+    for entry in entries {
+        if let Kind::Doc { details, .. } = &entry.kind {
+            let i = *by_repo.entry(repo_key(entry)).or_insert_with(|| {
+                docs.push(Vec::new());
+                docs.len() - 1
+            });
+            docs[i].push((details.newer, entry));
+        } else {
+            cards.push(vec![entry]);
+        }
+    }
+    cards.extend(docs.into_iter().map(|mut group| {
+        group.sort_by_key(|(newer, _)| Reverse(*newer));
+        group.into_iter().map(|(_, entry)| entry).collect()
+    }));
+    cards
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Row<'a> {
+    Card(&'a Entry),
+    More {
+        lead: &'a Entry,
+        extra: usize,
+        expanded: bool,
+    },
+}
+
+impl<'a> Row<'a> {
+    pub fn entry(self) -> &'a Entry {
+        match self {
+            Self::Card(entry) | Self::More { lead: entry, .. } => entry,
+        }
+    }
+
+    pub fn key(self) -> String {
+        match self {
+            Self::Card(entry) => key(entry),
+            Self::More { lead, .. } => format!("waiting.more.{}", repo_key(lead)),
+        }
+    }
+}
+
+pub(crate) fn rows<'a, 'g>(
+    group: &'g [&'a Entry],
+    expanded: &HashSet<String>,
+) -> impl Iterator<Item = Row<'a>> + use<'a, 'g> {
+    let lead = group[0];
+    let rest = &group[1..];
+    let opened = !rest.is_empty() && expanded.contains(&repo_key(lead));
+    std::iter::once(Row::Card(lead))
+        .chain((!rest.is_empty()).then_some(Row::More {
+            lead,
+            extra: rest.len(),
+            expanded: opened,
+        }))
+        .chain(
+            opened
+                .then_some(rest)
+                .into_iter()
+                .flatten()
+                .copied()
+                .map(Row::Card),
+        )
+}
+
+pub(crate) fn doc_toggle(
+    id: impl Into<ElementId>,
+    extra: usize,
+    expanded: bool,
+    selected: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = theme(cx);
+    let label = if expanded {
+        "Show fewer".into()
+    } else if extra == 1 {
+        "+1 stale doc".into()
+    } else {
+        format!("+{extra} stale docs")
+    };
+    ui::row(id, selected, cx)
+        .role(Role::Button)
+        .aria_label(label.clone())
+        .aria_expanded(expanded)
+        .aria_selected(selected)
+        .focus_visible(|s| s.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
+        .cursor_pointer()
+        .flex_none()
+        .w_full()
+        .px(space::XL)
+        .py(space::SM)
+        .text_size(text::small())
+        .text_color(t.muted)
+        .child(label)
 }
 
 pub(crate) fn key(entry: &Entry) -> String {
@@ -392,5 +497,47 @@ pub(crate) fn open(entry: &Entry, cx: &mut App) {
         chat::show_scoped(kernel::calls::ScopeId::local(workspace), workset, doc, cx);
     } else if Workspace::get(cx).scope().id().is_local() {
         chat::show_owned(None, doc, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kernel::waiting::DocDetails;
+
+    #[test]
+    fn stale_docs_at_the_same_checkout_path_are_grouped_by_scope() {
+        let scope = |host: &str, workspace: &str| ScopeId {
+            machine: Machine::Host(host.into()),
+            workspace: workspace.into(),
+        };
+        let doc = |scope, path: &str, newer| Entry {
+            repo: "/work/api".into(),
+            kind: Kind::Doc {
+                path: path.into(),
+                title: path.into(),
+                details: DocDetails {
+                    covers: vec![],
+                    newer,
+                    latest: String::new(),
+                },
+            },
+            scope,
+            worksets: vec![],
+        };
+        let local = doc(None, "docs/a.md", 2);
+        let home = doc(Some(scope("home", "main")), "docs/a.md", 1);
+        let office = doc(Some(scope("office", "main")), "docs/a.md", 3);
+        let home_lead = doc(Some(scope("home", "main")), "docs/b.md", 4);
+        let other_workspace = doc(Some(scope("home", "other")), "docs/a.md", 5);
+        assert_eq!(
+            groups([&local, &home, &office, &home_lead, &other_workspace]),
+            vec![
+                vec![&local],
+                vec![&home_lead, &home],
+                vec![&office],
+                vec![&other_workspace],
+            ]
+        );
     }
 }

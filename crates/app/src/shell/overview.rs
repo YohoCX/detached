@@ -24,6 +24,7 @@ use crate::{actions, chat, keymap, sessions, util, waiting};
 #[derive(Default)]
 pub(super) struct OverviewState {
     picked: HashMap<String, String>,
+    expanded_docs: HashSet<String>,
     pub ignored_docs: HashMap<String, HashSet<String>>,
     pub machine_filter: Option<Machine>,
     pub focused_card: Option<String>,
@@ -145,15 +146,50 @@ pub(super) fn render(
                 )
                 .into_any_element()
         } else {
+            let expanded_docs = &state.read(cx).expanded_docs;
+            let groups = waiting::groups(filtered);
+            let mut cards = 0;
             div()
                 .flex()
                 .flex_col()
                 .gap(space::SM)
                 .children(
-                    filtered
+                    groups
                         .iter()
-                        .enumerate()
-                        .map(|(i, item)| waiting_card(i, item, show_machine, state, cx)),
+                        .flat_map(|group| waiting::rows(group, expanded_docs))
+                        .map(|row| match row {
+                            waiting::Row::Card(entry) => {
+                                let card = waiting_card(cards, entry, show_machine, state, cx);
+                                cards += 1;
+                                card
+                            }
+                            waiting::Row::More {
+                                lead,
+                                extra,
+                                expanded,
+                            } => {
+                                let repo = waiting::repo_key(lead);
+                                let state = state.clone();
+                                waiting::doc_toggle(
+                                    SharedString::from(row.key()),
+                                    extra,
+                                    expanded,
+                                    false,
+                                    cx,
+                                )
+                                .test_support()
+                                .tab_index(0)
+                                .on_hint_click(move |_, _, cx| {
+                                    state.update(cx, |s, cx| {
+                                        if !s.expanded_docs.remove(&repo) {
+                                            s.expanded_docs.insert(repo.clone());
+                                        }
+                                        cx.notify();
+                                    });
+                                })
+                                .into_any_element()
+                            }
+                        }),
                 )
                 .into_any_element()
         };
