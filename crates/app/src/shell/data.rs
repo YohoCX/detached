@@ -43,15 +43,22 @@ pub(crate) fn ready_count(cx: &App) -> usize {
         .iter()
         .filter(|set| {
             set.listed()
+                && has_commits_ahead(set, cx)
                 && set.members.iter().all(|m| {
                     m.state == MemberState::Ready
                         && !busy_cwds.contains(m.path.as_str())
                         && Repo::get(cx, &m.path)
                             .and_then(Repo::status)
-                            .is_none_or(|s| s.changes.is_empty() && s.in_progress.is_none())
+                            .is_some_and(|s| s.changes.is_empty() && s.in_progress.is_none())
                 })
         })
         .count()
+}
+
+fn has_commits_ahead(set: &Workset, cx: &App) -> bool {
+    set.members
+        .iter()
+        .any(|m| m.state.usable() && kernel::workset::has_commits_ahead(cx, m))
 }
 
 pub(crate) fn ask_item<'a>(
@@ -692,14 +699,18 @@ pub(crate) fn mission_cards(cx: &App) -> (Vec<MissionCard>, Vec<MissionCard>) {
         };
         let foot_right = run_summary(cx, &set.id).unwrap_or_default();
 
-        if running > 0 || asks > 0 || problems {
+        if running > 0 || asks > 0 || problems || changed > 0 || !has_commits_ahead(set, cx) {
             let (signal, pill_signal, pill_label) = if problems {
                 (Signal::Fail, Signal::Fail, "Needs attention".into())
             } else if asks > 0 {
                 let s = if asks == 1 { "" } else { "s" };
                 (Signal::Wait, Signal::Wait, format!("{asks} ask{s}"))
-            } else {
+            } else if running > 0 {
                 (Signal::Pulse, Signal::Neutral, "Working".into())
+            } else if changed > 0 {
+                (Signal::Neutral, Signal::Neutral, "Uncommitted changes".into())
+            } else {
+                (Signal::Neutral, Signal::Neutral, "Idle".into())
             };
             working.push(MissionCard {
                 session_id: set.id.clone(),
@@ -808,8 +819,10 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
         (Signal::Pulse, right, None)
     } else if changed > 0 {
         (Signal::Neutral, format!("●{changed}"), None)
-    } else {
+    } else if has_commits_ahead(set, cx) {
         (Signal::Ready, "ready".into(), Some(Signal::Ready))
+    } else {
+        (Signal::Neutral, "clean".into(), None)
     };
     SessionRowMeta {
         signal,

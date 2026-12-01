@@ -35,7 +35,7 @@ struct Selected(HashMap<ScopeId, (String, FileChange)>);
 
 impl Global for Selected {}
 
-type Compared = (CompareBase, Vec<FileChange>);
+pub(crate) type Compared = (CompareBase, Vec<FileChange>);
 
 enum Row {
     Group {
@@ -578,7 +578,7 @@ pub(super) fn selected_diff(window: &Window, cx: &App) -> Option<(DiffDoc, bool)
     })
 }
 
-fn compared(cx: &mut App, repo: &str, base: &str) -> Entity<Resource<Compared>> {
+pub(crate) fn compared(cx: &mut App, repo: &str, base: &str) -> Entity<Resource<Compared>> {
     let (repo, base) = (repo.to_string(), base.to_string());
     let scope = Workspace::get(cx).scope().clone();
     resource::named_for_view(

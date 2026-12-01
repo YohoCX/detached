@@ -21,6 +21,15 @@ use crate::dock::{self, AppSpec, DocKind};
 use crate::ui::space;
 use kernel::{doc::Doc, workspace::Workspace};
 
+pub(crate) fn open_commit(repo: &str, sha: &str, window: &mut Window, cx: &mut App) {
+    let doc = Doc::Log { repo: repo.into() };
+    if let Some(log) =
+        dock::open_doc_view(doc, window, cx).and_then(|view| view.downcast::<Log>().ok())
+    {
+        log.update(cx, |log, cx| log.select_commit(sha, cx));
+    }
+}
+
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let log = AppSpec {
         name: "log",

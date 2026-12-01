@@ -626,7 +626,7 @@ pub fn drop_doc(doc: Doc, node: Option<NodeId>, window: &mut Window, cx: &mut Ap
     crate::shell::enter_session(window, cx);
     kind.adopt(&doc, cx);
     with(cx, |a, cx| {
-        panes::show_doc(a, doc, kind, panes::Open::Keep, node, window, cx)
+        panes::show_doc(a, doc, kind, panes::Open::Keep, node, window, cx);
     });
 }
 
@@ -836,6 +836,15 @@ pub(crate) fn show(doc: Doc, window: &mut Window, cx: &mut App) {
 pub(crate) fn open_doc(doc: Doc, keep: bool, window: &mut Window, cx: &mut App) {
     crate::shell::enter_session(window, cx);
     area(window, cx).update(cx, |area, cx| show_doc(area, doc, keep, window, cx));
+}
+
+pub(crate) fn open_doc_view(doc: Doc, window: &mut Window, cx: &mut App) -> Option<AnyView> {
+    let kind = doc_kind(doc.kind(), cx)?;
+    crate::shell::enter_session(window, cx);
+    let tab = area(window, cx).update(cx, |a, cx| {
+        panes::show_doc(a, doc, kind, panes::Open::Keep, None, window, cx)
+    })?;
+    Some(tab.update(cx, |t, cx| t.mount(window, cx)))
 }
 
 pub(crate) fn archived_tabs(cx: &App) -> Vec<Doc> {

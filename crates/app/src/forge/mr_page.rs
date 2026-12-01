@@ -23,7 +23,7 @@ use crate::ui::key_hints::HintClick;
 use crate::ui::page::{self, button};
 use crate::ui::{self, Edge, Icon, radius, text, theme};
 use crate::util::{ago, ago_text, base_name, dir_name, status_of, when};
-use kernel::activity::Activity;
+use kernel::activity::{Activity, Level};
 use kernel::calls::{ForgeEdit, ForgeRead, ForgeView, MrComparison, MrDetail, Scope};
 use kernel::forge;
 use kernel::resource::Interest;
@@ -243,7 +243,16 @@ impl MrPage {
                 ready
             }
             Err(e) => {
-                self.refs = Refs::Failed(e.to_string());
+                let details = e.to_string();
+                let summary = detached_core::git::error_summary(&details);
+                Activity::global(cx).update(cx, |a, cx| {
+                    a.record(
+                        Level::Error,
+                        format!("Could not load merge request changes: {summary}\n{details}"),
+                        cx,
+                    );
+                });
+                self.refs = Refs::Failed(summary);
                 (self.file, self.draft) = (None, None);
                 return self.mount_diff(cx);
             }

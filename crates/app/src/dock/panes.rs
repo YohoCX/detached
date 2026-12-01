@@ -7,8 +7,8 @@ use gpui_kit::base::dock::{
     DockArea, DockPlacement, InsertTarget, NodeId, PaneNode, PaneRef, PanelId, PanelView,
 };
 use gpui_kit::{
-    AnyView, App, AppContext, Axis, Bounds, Context, Global, IntoElement, ParentElement, Pixels,
-    Point, PromptLevel, Render, SharedString, Styled, Window, div, px,
+    AnyView, App, AppContext, Axis, Bounds, Context, Entity, Global, IntoElement, ParentElement,
+    Pixels, Point, PromptLevel, Render, SharedString, Styled, Window, div, px,
 };
 use kernel::{activity::Activity, doc::Doc, workspace::Workspace};
 
@@ -224,7 +224,7 @@ pub(super) fn show_doc(
     target: Option<NodeId>,
     w: &mut Window,
     cx: &mut Context<DockArea>,
-) {
+) -> Option<Entity<DocTab>> {
     let keep = open != Open::Preview;
     let archived = open == Open::Archived;
     let node = target
@@ -290,6 +290,7 @@ pub(super) fn show_doc(
         }
     }
     cx.emit(gpui_kit::base::dock::DockEvent::LayoutChanged);
+    a.panel(id)?.view().downcast().ok()
 }
 
 fn remember(doc: Doc, node: NodeId, cx: &mut App) {
@@ -469,7 +470,7 @@ pub(super) fn open_beside(
     }
     if let Some(kind) = super::doc_kind(doc.kind(), cx) {
         area.update(cx, |a, cx| {
-            show_doc(a, doc, kind, Open::live(keep), other, w, cx)
+            show_doc(a, doc, kind, Open::live(keep), other, w, cx);
         });
     }
 }

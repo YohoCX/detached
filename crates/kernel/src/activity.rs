@@ -170,6 +170,10 @@ impl Activity {
         if error {
             self.record(Level::Error, text.clone(), cx);
         }
+        self.set_message(text, error, cx);
+    }
+
+    fn set_message(&mut self, text: String, error: bool, cx: &mut Context<Self>) {
         let said = Message { text, error };
         self.message = Some(said.clone());
         cx.spawn(async move |this, cx| {
@@ -220,15 +224,30 @@ impl Activity {
     }
 
     /// Adds `n` with a fresh id; info notices go away after 6 s, failures stay until dismissed.
-    pub fn notify(&mut self, mut n: Notice, cx: &mut Context<Self>) -> u64 {
+    pub fn notify(&mut self, n: Notice, cx: &mut Context<Self>) -> u64 {
+        self.notify_with_details(n, None, cx)
+    }
+
+    pub fn report(&mut self, n: Notice, details: Option<String>, cx: &mut Context<Self>) {
+        self.set_message(n.title.clone(), n.level == Level::Error, cx);
+        self.notify_with_details(n, details, cx);
+    }
+
+    pub fn notify_with_details(
+        &mut self,
+        mut n: Notice,
+        details: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> u64 {
         self.last_notice += 1;
         let id = self.last_notice;
         n.id = id;
         if n.level != Level::Info {
-            let text = match &n.body {
-                Some(body) => format!("{}\n{body}", n.title),
-                None => n.title.clone(),
-            };
+            let text = std::iter::once(n.title.as_str())
+                .chain(n.body.as_deref())
+                .chain(details.as_deref().filter(|d| Some(*d) != n.body.as_deref()))
+                .collect::<Vec<_>>()
+                .join("\n");
             self.record(n.level, text, cx);
         }
         let auto_ms = if n.level == Level::Error || n.signal == Some(ToastSignal::Fail) {
@@ -521,6 +540,32 @@ mod tests {
             a.notices.iter().map(|n| n.id).collect::<Vec<_>>()
         });
         assert_eq!(ids, [warn]);
+    }
+
+    #[gpui::test]
+    fn a_report_keeps_diagnostics_in_one_event_and_shows_the_summary(cx: &mut TestAppContext) {
+        let (_dir, activity) = boot(cx);
+        let title = "Fetch failed";
+        let details = "fatal: '/tmp/remote.git' does not appear to be a git repository";
+        activity.update(cx, |a, cx| {
+            a.report(
+                Notice {
+                    level: Level::Error,
+                    title: title.into(),
+                    ..Notice::default()
+                },
+                Some(details.into()),
+                cx,
+            );
+        });
+        activity.read_with(cx, |a, _| {
+            assert_eq!(a.notices[0].title, title);
+            assert!(a.notices[0].body.is_none());
+            assert_eq!(a.message.as_ref(), Some(&Message { text: title.into(), error: true }));
+            assert_eq!(a.log.len(), 1);
+            assert_eq!(a.log[0].level, Level::Error);
+            assert_eq!(a.log[0].text, format!("{title}\n{details}"));
+        });
     }
 
     #[gpui::test]

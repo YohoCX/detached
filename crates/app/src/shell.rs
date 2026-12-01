@@ -579,6 +579,7 @@ pub struct Shell {
     overlay_layer: Entity<ui::Overlay>,
     overview_state: Entity<overview::OverviewState>,
     review: Entity<review::Review>,
+    review_bases: HashMap<EntityId, Interest<detached_core::api::SessionBase>>,
     plugins: (kernel::calls::ScopeId, Interest<Vec<Plugin>>),
     quota: Interest<Snapshot>,
     plugin_tabs: Vec<Registration>,
@@ -750,6 +751,7 @@ impl Shell {
             overlay_layer,
             overview_state,
             review: cx.new(review::Review::new),
+            review_bases: HashMap::new(),
             plugins: (plugin_scope, plugins_interest),
             quota,
             plugin_tabs: vec![],
@@ -784,6 +786,24 @@ impl Shell {
             self.plugin_tabs = crate::plugins::register_tabs(&plugins, cx);
         }
         let mut seen = HashSet::new();
+        let members = Workspace::get(cx)
+            .sessions()
+            .iter()
+            .filter(|set| set.listed())
+            .flat_map(|set| &set.members)
+            .filter(|m| m.state.usable())
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut bases = HashSet::new();
+        for member in members {
+            let base = kernel::workset::compare_base(cx, &member);
+            let id = base.entity_id();
+            bases.insert(id);
+            self.review_bases
+                .entry(id)
+                .or_insert_with(|| Interest::shared_view(base, cx));
+        }
+        self.review_bases.retain(|id, _| bases.contains(id));
         let repos = data::workspace_repos(cx);
         self.remote_rounds.retain(|(id, path), _| {
             id == scope.id() && repos.iter().any(|(repo, ..)| repo == path)

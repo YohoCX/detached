@@ -237,8 +237,6 @@ pub mod room {
 
     pub const DIFF_MIN: Pixels = px(280.);
     pub const PROC_MIN: Pixels = px(220.);
-    /// A Diff Note's indent under a unified diff's two line-number columns.
-    pub const NOTE_INSET: Pixels = px(82.);
 }
 
 pub mod review {

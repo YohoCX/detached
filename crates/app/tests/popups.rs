@@ -31,6 +31,7 @@ fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String>
 
 fn worktree(sb: &Sandbox, name: &str, branch: &str) -> PathBuf {
     let main = repo(sb, name);
+    sb.git(&main, &["update-ref", "refs/remotes/origin/HEAD", "HEAD"]);
     let tree = sb.path(&format!("{name}-{branch}"));
     sb.git(
         &main,
@@ -120,13 +121,17 @@ fn seed_council_finding(sb: &Sandbox, repo: &Path) {
 fn mission_peek_opens_from_card_and_space_steps_cards_and_opens_room(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| {
         let ws = sb.state.get_settings().workspaces[0].id.clone();
-        let clean = worktree(sb, "api", "renewal");
-        let dirty = worktree(sb, "web", "checkout");
-        write(&dirty, [("draft.txt", "pending\n")]);
-        sessions::adopt(&sb.state, &ws, "Renewal", &[clean.display().to_string()]).unwrap();
-        sessions::adopt(&sb.state, &ws, "Checkout", &[dirty.display().to_string()]).unwrap();
+        for (repo, branch, title) in [
+            ("api", "renewal", "Renewal"),
+            ("web", "checkout", "Checkout"),
+        ] {
+            let tree = worktree(sb, repo, branch);
+            sb.commit(&tree, "work.txt", "done\n", "session work");
+            sessions::adopt(&sb.state, &ws, title, &[tree.display().to_string()]).unwrap();
+        }
     });
     app.simulate_resize(size(px(1400.), px(900.)));
+    wait_until(app, |app| app.find("overview.ready.1").is_some());
 
     app.click("overview.ready.0");
     assert!(app.find("mission.peek").is_some_and(|e| e.visible()));
@@ -443,7 +448,25 @@ fn quick_look_previews_code_markdown_image_diff_and_commit_and_opens_tab(cx: &mu
     app.click(("log.row", 0usize));
     app.press("space");
     assert!(app.find("ql.peek").is_some_and(|e| e.visible()));
-    wait_until(app, |cx| cx.find("ql.commit").is_some());
+    let line = |cx: &mut VisualTestContext, wanted| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.within("ql.commit.diff")
+                .find_all("source")
+                .into_iter()
+                .any(|e| e.label() == Some(wanted))
+        })
+    };
+    wait_until(app, |cx| {
+        cx.find("ql.commit.diff").is_some()
+            && line(cx, "pub fn greet() -> &'static str { \"hi\" }")
+    });
+    app.click(("ql.commit.file", 1usize));
+    wait_until(app, |cx| line(cx, "Rendered markdown body."));
+    assert_eq!(
+        app.find(("ql.commit.file", 1usize)).unwrap().selected(),
+        Some(true)
+    );
     app.press("space");
     assert!(app.find("ql.peek").is_none());
 }

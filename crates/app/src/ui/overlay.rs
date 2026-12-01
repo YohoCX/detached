@@ -487,6 +487,13 @@ pub fn toast_card(
 ) -> ObservedElement<Stateful<Div>> {
     let t = theme(cx);
     glass(div(), cx)
+        .shadow(
+            t.shadow
+                .iter()
+                .filter(|shadow| shadow.blur_radius > gpui_kit::px(0.))
+                .cloned()
+                .collect(),
+        )
         .id(id)
         .test_support()
         .relative()

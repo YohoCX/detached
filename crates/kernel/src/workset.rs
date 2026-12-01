@@ -60,14 +60,31 @@ pub fn commits_ahead(cx: &mut App, repo: &str, base: &str) -> Entity<Resource<Ve
     )
 }
 
-pub fn compare_base(cx: &mut App, member: &Member) -> Entity<Resource<SessionBase>> {
-    let scope = Workspace::get(cx).scope().clone();
-    let key = format!(
+fn base_key(member: &Member) -> String {
+    format!(
         "session-base\0{}\0{}\0{:?}",
         member.repo,
         member.path,
         member.base_ref()
-    );
+    )
+}
+
+pub fn has_commits_ahead(cx: &App, member: &Member) -> bool {
+    let scope = Workspace::get(cx).scope();
+    resource::find_named::<SessionBase>(cx, scope.id(), &base_key(member)).is_some_and(|r| {
+        let r = r.read(cx);
+        !r.loading()
+            && r.error.is_none()
+            && r.value
+                .as_ref()
+                .and_then(|b| b.comparison.as_ref().ok())
+                .is_some_and(|b| b.ahead > 0)
+    })
+}
+
+pub fn compare_base(cx: &mut App, member: &Member) -> Entity<Resource<SessionBase>> {
+    let scope = Workspace::get(cx).scope().clone();
+    let key = base_key(member);
     let member = member.clone();
     resource::named(
         cx,
@@ -282,6 +299,7 @@ mod tests {
                 })
         };
         wait_until(cx, |cx| check(cx, 0));
+        assert!(!cx.read(|cx| has_commits_ahead(cx, member)));
 
         let accept = cx.update(|cx| {
             blocking::run(cx, move || {
@@ -311,6 +329,7 @@ mod tests {
         let status = cx.update(|cx| invalidate::status(cx, &member.path));
         cx.foreground_executor().block_test(status);
         wait_until(cx, |cx| check(cx, 1));
+        assert!(cx.read(|cx| has_commits_ahead(cx, member)));
     }
 
     #[gpui::test]

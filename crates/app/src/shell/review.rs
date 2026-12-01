@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 
+use detached_core::git::error_summary;
 use detached_core::processes::gate::Status;
 use detached_core::sessions::acceptance::{Action, Merge, Outcome, Row, Selection};
 use detached_core::sessions::{ComparisonBase, Overlap, Workset};
-use detached_core::types::{CompareBase, FileChange, Side};
+use detached_core::types::{FileChange, Side};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FontWeight,
@@ -12,18 +13,16 @@ use gpui_kit::{
 };
 use kernel::calls::Scope;
 use kernel::doc::DiffDoc;
-use kernel::resource::{self, Interest, On, Policy};
+use kernel::resource::Interest;
 use kernel::workset::acceptance::{self, Draft, Run};
 use kernel::workspace::Workspace;
 
 use super::data;
-use crate::files::{DiffOptions, DiffView};
+use crate::files::{Compared, DiffOptions, DiffView, compared};
 use crate::ui::key_hints::HintClick;
 use crate::ui::theme::{mono, review, room};
 use crate::ui::{self, Signal, radius, space, text, theme};
 use crate::{keymap, sessions, util};
-
-type Compared = (CompareBase, Vec<FileChange>);
 
 pub(super) struct Review {
     selected: Option<String>,
@@ -412,9 +411,9 @@ impl Review {
             ComparisonBase::Selected {
                 reference,
                 sha: Ok(sha),
-            } => (format!("{reference} @ {}", short(sha)), None),
+            } => (reference.clone(), None, Some(short(sha))),
             ComparisonBase::Selected { sha: Err(e), .. } | ComparisonBase::Unavailable(e) => {
-                (e.clone(), Some(Signal::Wait))
+                (e.clone(), Some(Signal::Wait), None)
             }
         };
         let commit = match &row.commit {
@@ -496,10 +495,11 @@ impl Review {
                             ),
                         );
                     }
-                    Outcome::Published(Err(e)) => {
-                        (format!("Pushed · MR failed · {e}"), Signal::Fail)
-                    }
-                    Outcome::Failed(e) => (e.clone(), Signal::Fail),
+                    Outcome::Published(Err(e)) => (
+                        format!("Pushed · MR failed · {}", error_summary(e)),
+                        Signal::Fail,
+                    ),
+                    Outcome::Failed(e) => (error_summary(e), Signal::Fail),
                 };
                 Some(
                     div()
@@ -548,13 +548,26 @@ impl Review {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(Workspace::get(cx).name_of(&row.repo).to_owned()),
                     )
-                    .child(cell(
-                        ("review.base", i),
-                        base.0,
-                        base.1,
-                        base.1.is_none(),
-                        cx,
-                    ))
+                    .child(match base {
+                        (reference, _, Some(sha)) => div()
+                            .id(("review.base", i))
+                            .test_support()
+                            .aria_label(format!("{reference} @ {sha}"))
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .gap(space::XS)
+                            .font_family(mono(cx))
+                            .text_size(text::small())
+                            .child(div().min_w_0().truncate().child(reference))
+                            .child(div().flex_none().child(format!("@ {sha}")))
+                            .into_any_element(),
+                        (error, signal, None) => {
+                            cell(("review.base", i), error, signal, false, cx).into_any_element()
+                        }
+                    })
                     .child(cell(("review.commit", i), commit, None, true, cx))
                     .child(cell(
                         ("review.gate", i),
@@ -650,21 +663,6 @@ impl Review {
                 ),
         )
     }
-}
-
-fn compared(cx: &mut App, checkout: &str, base: &str) -> Entity<resource::Resource<Compared>> {
-    let (repo, base) = (checkout.to_owned(), base.to_owned());
-    resource::named_for_view(
-        cx,
-        Workspace::get(cx).scope().clone(),
-        format!("review-files\0{repo}\0{base}"),
-        Policy {
-            fresh_for: None,
-            poll: None,
-        },
-        vec![On::Status(repo.clone())],
-        move |scope, cx| scope.compare_files(cx, repo.clone(), base.clone()),
-    )
 }
 
 fn files(current: &Current, cx: &App) -> Vec<(DiffDoc, FileChange)> {
@@ -1008,6 +1006,11 @@ impl Render for Review {
             .map(|(i, set)| {
                 let selected = self.selected.as_ref() == Some(&set.id);
                 let meta = data::session_signal(cx, Some(set));
+                let status = if meta.changed > 0 && meta.sub_right.starts_with('●') {
+                    format!("{} changed", meta.changed)
+                } else {
+                    meta.sub_right
+                };
                 let overlap = self
                     .overlaps
                     .get(&set.id)
@@ -1053,11 +1056,16 @@ impl Render for Review {
                             .flex()
                             .flex_wrap()
                             .gap(space::XS)
-                            .child(ui::signal_pill(
-                                meta.sub_right_signal.unwrap_or(Signal::Neutral),
-                                meta.sub_right,
-                                cx,
-                            ))
+                            .child(
+                                ui::signal_pill(
+                                    meta.sub_right_signal.unwrap_or(Signal::Neutral),
+                                    status.clone(),
+                                    cx,
+                                )
+                                .id(("review.status", i))
+                                .test_support()
+                                .aria_label(status),
+                            )
                             .when_some(overlap, |d, overlap| {
                                 d.child(
                                     div()

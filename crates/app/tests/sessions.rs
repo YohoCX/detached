@@ -112,7 +112,7 @@ fn overview_previews_live_changes_from_the_sessions_exact_worktrees(cx: &mut Tes
     let session = session.unwrap();
     app.click(SharedString::from(format!("sessions.row.{}", session.id)));
     wait_until(app, |app| {
-        label(app, "overview.changeNote").as_deref() == Some("No working changes")
+        label(app, "overview.changeNote").as_deref() == Some("No changes")
     });
 
     let member = |name: &str| {
@@ -151,7 +151,7 @@ fn overview_previews_live_changes_from_the_sessions_exact_worktrees(cx: &mut Tes
     });
     assert_eq!(
         label(app, "overview.changeNote").as_deref(),
-        Some("No working changes")
+        Some("No changes")
     );
     std::fs::write(
         std::path::Path::new(&api.repo).join("api-main.txt"),

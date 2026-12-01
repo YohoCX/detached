@@ -172,6 +172,12 @@ fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut T
         label(app, "room.note.body").as_deref(),
         Some("Keep the old greeting.")
     );
+    let card = app.find("room.note.card").unwrap().bounds();
+    let resolve = app.find("room.note.resolve").unwrap().bounds();
+    assert!(resolve.right() <= card.right());
+    assert!(
+        label(app, "room.notes.place").is_some_and(|place| place.contains("/README.md"))
+    );
 
     app.update(|w, cx| w.within("diff.mode").click(1usize, cx));
     app.click("room.changes.repo.1");
@@ -581,7 +587,7 @@ fn changes_lens_follows_worktree_edits_without_a_fetch(cx: &mut TestAppContext) 
         cx.update(|_, cx| kernel::invalidate::watching(cx))
     });
     wait_until(app, |cx| {
-        label(cx, "overview.changeNote").as_deref() == Some("No working changes")
+        label(cx, "overview.changeNote").as_deref() == Some("No changes")
     });
     let has_line = |app: &mut VisualTestContext, source: &str| {
         app.update(|w, cx| {
@@ -598,4 +604,58 @@ fn changes_lens_follows_worktree_edits_without_a_fetch(cx: &mut TestAppContext) 
     });
     std::fs::write(api.join("edit.txt"), "second edit\n").unwrap();
     wait_watched(app, |cx| has_line(cx, "second edit"));
+}
+
+#[gpui_kit::test]
+fn changes_lens_lists_committed_files_and_keeps_a_diff_note_inline(cx: &mut TestAppContext) {
+    use detached_core::types::{DiffSide, Side};
+    use kernel::diff_notes::{Anchor, Review};
+    use kernel::doc::DiffDoc;
+
+    let mut tree = PathBuf::new();
+    let mut session = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        tree = worktree(sb, "api", "topic");
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        session = sessions::adopt(&sb.state, &ws, "Review", &[tree.display().to_string()])
+            .unwrap()
+            .id;
+        sb.commit(&tree, "committed.txt", "committed line\n", "topic work");
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    let repo = tree.display().to_string();
+    let committed = SharedString::from(format!("overview.file.{repo}/committed.txt"));
+    app.update(|_, cx| {
+        let workspace = kernel::workspace::Workspace::get(cx).id().unwrap();
+        Review::new(workspace, &session).save(
+            Anchor {
+                doc: DiffDoc {
+                    repo: repo.clone(),
+                    path: "committed.txt".into(),
+                    orig_path: None,
+                    left: Side::Head,
+                    right: Side::Worktree,
+                },
+                side: DiffSide::New,
+                line: 1,
+                source: "committed line".into(),
+            },
+            "A note saved before commit",
+            cx,
+        );
+    });
+    app.click(SharedString::from(format!("sessions.row.{session}")));
+    wait_until(app, |app| {
+        app.find(committed.clone()).is_some()
+            && label(app, "room.note.body").as_deref() == Some("A note saved before commit")
+    });
+    assert!(app.find("overview.changeNote").is_none());
+    let lines = SharedString::from(format!("overview.lines.{repo}/committed.txt"));
+    wait_until(app, |app| label(app, lines.clone()).as_deref() == Some("1 addition, 0 deletions"));
+
+    write(&tree, [("untracked.txt", "local line\n")]);
+    app.update(|_, cx| kernel::invalidate::status(cx, &repo).detach());
+    let untracked = SharedString::from(format!("overview.file.{repo}/untracked.txt"));
+    wait_until(app, |app| app.find(untracked.clone()).is_some());
+    assert!(app.find(committed).is_some());
 }

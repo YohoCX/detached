@@ -17,7 +17,8 @@ commit details view is used on the merge request page.
    the previous rows during a reload of the same repository until the first batch arrives.
 2. Selection loads the oldest commit and the file changes through one scoped call. The range
    spans its first parent through the newest selected commit. Selecting a file opens a diff in
-   the same workspace. Quick Look uses the commit query with a short patch preview.
+   the same workspace. Commit Quick Look lists the changed files and shows the selected file with
+   the same diff renderer. **Open in tab** selects the peeked commit in a repository Log tab.
 3. Open in Browser resolves the commit URL on the repository's machine and opens it on the
    client. New Branch uses the named branch write, with optional checkout in the same request.
 
@@ -28,5 +29,6 @@ commit details view is used on the merge request page.
 
 ## Tests
 
-`crates/app/tests/history.rs` covers local filters, selection, details, diff links and branch
-actions. Its loopback test checks host details, a diff link, a browser URL and host-only checkout.
+`crates/app/tests/history.rs` covers local filters, selection, details, diff links, opening a
+peeked commit in Log and branch actions. Its loopback test checks host details, a diff link, a
+browser URL and host-only checkout. `crates/app/tests/popups.rs` switches files in the commit peek.

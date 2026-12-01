@@ -1,6 +1,7 @@
 //! What other verticals call to check out.
 
 use detached_core::error::{Error, Result};
+use detached_core::git::error_summary;
 use detached_core::types::CheckoutResult;
 use gpui_kit::{App, Task};
 
@@ -72,18 +73,21 @@ pub(crate) fn finish_checkout(
             *list = recent(list, name, from.as_deref());
         });
     }
-    let notice = match result {
+    let (notice, details) = match result {
         Ok(result) => checkout_notice(repo, name, result),
-        Err(error) => Notice {
-            level: Level::Error,
-            title: format!("Checkout of {name} failed"),
-            body: Some(error.to_string()),
-            ..Notice::default()
-        },
+        Err(error) => {
+            let details = error.to_string();
+            let notice = Notice {
+                level: Level::Error,
+                title: format!("Checkout of {name} failed"),
+                body: Some(error_summary(&details)),
+                ..Notice::default()
+            };
+            (notice, Some(details))
+        }
     };
     Activity::global(cx).update(cx, |activity, cx| {
-        activity.say(notice.title.clone(), notice.level == Level::Error, cx);
-        activity.notify(notice, cx);
+        activity.report(notice, details, cx);
     });
 }
 
@@ -98,51 +102,62 @@ fn recent(list: &[String], name: &str, from: Option<&str>) -> Vec<String> {
     all.take(6).map(String::from).collect()
 }
 
-fn checkout_notice(repo: &str, name: &str, r: CheckoutResult) -> Notice {
-    let switched = |warning: Option<String>, carried: &str| Notice {
-        level: if warning.is_some() {
-            Level::Warn
-        } else {
-            Level::Info
-        },
-        title: format!("Checked out {name}{carried}"),
-        body: warning,
-        ..Notice::default()
+fn checkout_notice(repo: &str, name: &str, r: CheckoutResult) -> (Notice, Option<String>) {
+    let switched = |warning: Option<String>, carried: &str| {
+        let notice = Notice {
+            level: if warning.is_some() {
+                Level::Warn
+            } else {
+                Level::Info
+            },
+            title: format!("Checked out {name}{carried}"),
+            body: warning.as_deref().map(error_summary),
+            ..Notice::default()
+        };
+        (notice, warning)
     };
     match r {
         CheckoutResult::Switched { warning } => switched(warning, ""),
         CheckoutResult::Carried { warning } => switched(warning, ", local changes carried over"),
-        CheckoutResult::Refused { error } => Notice {
-            level: Level::Error,
-            title: format!("Checkout of {name} refused"),
-            body: Some(error),
-            ..Notice::default()
-        },
+        CheckoutResult::Refused { error } => (
+            Notice {
+                level: Level::Error,
+                title: format!("Checkout of {name} refused"),
+                body: Some(error_summary(&error)),
+                ..Notice::default()
+            },
+            Some(error),
+        ),
         CheckoutResult::StashKept {
             stash,
             stash_message,
             conflicts,
             on_original_branch,
             error,
-        } => Notice {
-            level: Level::Error,
-            title: match on_original_branch {
-                true => format!("Checkout of {name} failed, your changes are kept in a stash"),
-                false => format!("Checked out {name}, your changes did not apply cleanly"),
-            },
-            body: Some(format!(
-                "{error}\nStash kept: {stash_message} ({}){}",
-                stash.get(..10).unwrap_or(&stash),
-                if conflicts.is_empty() {
-                    ""
+        } => (
+            Notice {
+                level: Level::Error,
+                title: if on_original_branch {
+                    format!("Checkout of {name} failed, your changes are kept in a stash")
                 } else {
-                    "\nConflicts:"
-                }
-            )),
-            repo: Some(repo.into()),
-            files: conflicts,
-            ..Notice::default()
-        },
+                    format!("Checked out {name}, your changes did not apply cleanly")
+                },
+                body: Some(format!(
+                    "{}\nStash kept: {stash_message} ({}){}",
+                    error_summary(&error),
+                    stash.get(..10).unwrap_or(&stash),
+                    if conflicts.is_empty() {
+                        ""
+                    } else {
+                        "\nConflicts:"
+                    }
+                )),
+                repo: Some(repo.into()),
+                files: conflicts,
+                ..Notice::default()
+            },
+            Some(error),
+        ),
     }
 }
 
@@ -151,7 +166,7 @@ mod tests {
     use super::*;
 
     fn notice(r: CheckoutResult) -> (Level, String, Option<String>) {
-        let n = checkout_notice("/r", "other", r);
+        let (n, _) = checkout_notice("/r", "other", r);
         (n.level, n.title, n.body)
     }
 
@@ -193,7 +208,7 @@ mod tests {
             on_original_branch,
             error: "CONFLICT".into(),
         };
-        let n = checkout_notice("/r", "other", kept(false, &["README.md"]));
+        let (n, _) = checkout_notice("/r", "other", kept(false, &["README.md"]));
         assert_eq!(n.level, Level::Error);
         assert_eq!(
             n.title,
@@ -206,7 +221,7 @@ mod tests {
             (Some("/r"), &["README.md".to_string()][..])
         );
 
-        let n = checkout_notice("/r", "other", kept(true, &[]));
+        let (n, _) = checkout_notice("/r", "other", kept(true, &[]));
         let title = "Checkout of other failed, your changes are kept in a stash";
         assert_eq!(n.title, title);
         let body = "CONFLICT\nStash kept: detached: main -> other (0123456789)";

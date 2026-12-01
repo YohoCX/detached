@@ -404,6 +404,7 @@ impl Overview {
                 .and_then(|r| named.activity.monitors().get(&r.path))
                 .and_then(|m| m.base(cx))
                 .and_then(|r| r.value.as_ref())
+                .filter(|b| b.comparison.is_ok())
                 .map(|b| format!("{} → worktree", b.reference));
             (commits, findings, proc_rows, base_label)
         };

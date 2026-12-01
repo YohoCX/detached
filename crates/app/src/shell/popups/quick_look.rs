@@ -20,7 +20,7 @@ use kernel::workspace::Workspace;
 
 use super::mission_peek::kbd_on_primary;
 use crate::dock;
-use crate::files::{Links, Markdown, data_image, is_markdown, language_for};
+use crate::files::{DiffOptions, DiffView, Links, Markdown, data_image, is_markdown, language_for};
 use crate::shell::rails::section_label;
 use crate::ui::key_hints::HintClick;
 use crate::ui::overlay::{Kind, Layer};
@@ -126,6 +126,7 @@ pub(crate) struct QuickLook {
     items: Vec<QuickLookItem>,
     index: usize,
     loaded: Loaded,
+    commit_diff: Option<(usize, Entity<DiffView>)>,
     on_select: Option<OnSelect>,
     _load: Task<()>,
 }
@@ -144,6 +145,7 @@ impl QuickLook {
             items,
             index: idx,
             loaded: Loaded::Loading,
+            commit_diff: None,
             on_select,
             _load: Task::ready(()),
         };
@@ -173,10 +175,12 @@ impl QuickLook {
             return;
         }
         let Some(item) = self.current() else { return };
-        let doc = item.doc();
         crate::shell::close_overlay(window, cx);
-        crate::shell::enter_session(window, cx);
-        dock::open_doc(doc, true, window, cx);
+        if let QuickLookItem::Commit { repo, sha, .. } = item {
+            crate::history::open_commit(repo, sha, window, cx);
+        } else {
+            dock::open_doc(item.doc(), true, window, cx);
+        }
     }
 
     fn handle_key(
@@ -212,11 +216,12 @@ impl QuickLook {
             return;
         };
         self.loaded = Loaded::Loading;
+        self.commit_diff = None;
         let job = match item {
             QuickLookItem::Commit { repo, sha, .. } => {
                 let preview =
                     self.scope
-                        .commit_details(cx, repo, vec![sha], CommitComparison::Preview);
+                        .commit_details(cx, repo, vec![sha], CommitComparison::Range);
                 cx.spawn(async move |_, _| match preview.await {
                     Ok(preview) => RawLoaded::Commit(preview),
                     Err(error) => RawLoaded::Placeholder(error.to_string()),
@@ -276,10 +281,48 @@ impl QuickLook {
                     RawLoaded::Commit(preview) => Loaded::Commit(preview),
                     RawLoaded::Placeholder(msg) => Loaded::Placeholder(msg),
                 };
+                ql.select_commit_file(0, cx);
                 cx.notify();
             })
             .ok();
         });
+    }
+
+    fn select_commit_file(&mut self, index: usize, cx: &mut Context<Self>) {
+        let (Some(QuickLookItem::Commit { repo, .. }), Loaded::Commit(preview)) =
+            (self.current(), &self.loaded)
+        else {
+            return;
+        };
+        let Some(file) = preview.files.get(index) else {
+            return;
+        };
+        let doc = DiffDoc {
+            repo: repo.clone(),
+            path: file.path.clone(),
+            orig_path: file.orig_path.clone(),
+            left: preview.left.clone(),
+            right: preview.right.clone(),
+        };
+        let view = match self.commit_diff.take() {
+            Some((_, view)) => {
+                view.update(cx, |v, cx| v.show(doc, cx));
+                view
+            }
+            None => cx.new(|cx| {
+                DiffView::in_scope(
+                    self.scope.clone(),
+                    doc,
+                    DiffOptions {
+                        side_by_side: Some(false),
+                        ..DiffOptions::default()
+                    },
+                    cx,
+                )
+            }),
+        };
+        self.commit_diff = Some((index, view));
+        cx.notify();
     }
 
     fn meta(&self) -> String {
@@ -488,7 +531,7 @@ impl Render for QuickLook {
                     left,
                     right,
                     files,
-                    patch,
+                    ..
                 } = preview.as_ref();
                 let first_line = details
                     .message
@@ -510,13 +553,17 @@ impl Render for QuickLook {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .p(space::XL)
-                    .gap(space::LG)
+                    .overflow_hidden()
+                    .p(space::LG)
+                    .gap(space::MD)
                     .child(
                         ui::card(div(), cx)
+                            .id("ql.commit.info")
                             .flex()
+                            .flex_none()
                             .flex_col()
+                            .max_h(relative(0.3))
+                            .overflow_y_scroll()
                             .gap(space::SM)
                             .p(space::LG)
                             .child(
@@ -541,15 +588,19 @@ impl Render for QuickLook {
                     )
                     .child(
                         ui::card(div(), cx)
+                            .id("ql.commit.files")
                             .flex()
+                            .flex_none()
                             .flex_col()
+                            .max_h(relative(0.25))
+                            .overflow_y_scroll()
                             .gap(space::SM)
                             .p(space::LG)
                             .child(section_label(
                                 format!("Changed files · {}", files.len()),
                                 cx,
                             ))
-                            .children(files.iter().take(12).enumerate().map(|(i, f)| {
+                            .children(files.iter().enumerate().map(|(i, f)| {
                                 let doc = DiffDoc {
                                     repo: repo.clone(),
                                     path: f.path.clone(),
@@ -558,21 +609,31 @@ impl Render for QuickLook {
                                     right: right.clone(),
                                 };
                                 let scope = scope.clone();
+                                let selected =
+                                    self.commit_diff.as_ref().is_some_and(|(n, _)| *n == i);
+                                let pick = cx.listener(move |this, e: &gpui_kit::ClickEvent, w, cx| {
+                                    if Workspace::get(cx).scope().id() != &scope {
+                                        return;
+                                    }
+                                    if e.click_count() > 1 {
+                                        crate::shell::close_overlay(w, cx);
+                                        dock::open_doc(Doc::Diff(doc.clone()), true, w, cx);
+                                    } else {
+                                        this.select_commit_file(i, cx);
+                                    }
+                                });
                                 ui::pressable(("ql.commit.file", i))
                                     .test_support()
+                                    .aria_label(f.path.clone())
+                                    .aria_selected(selected)
+                                    .flex_none()
                                     .gap(space::MD)
                                     .px(space::MD)
                                     .py(space::XS)
                                     .rounded(radius::ITEM)
+                                    .when(selected, |d| d.bg(t.selected))
                                     .hover(|s| s.bg(t.hover))
-                                    .on_hint_click(move |_, w, cx| {
-                                        if Workspace::get(cx).scope().id() != &scope {
-                                            return;
-                                        }
-                                        crate::shell::close_overlay(w, cx);
-                                        crate::shell::enter_session(w, cx);
-                                        dock::open_doc(Doc::Diff(doc.clone()), true, w, cx);
-                                    })
+                                    .on_hint_click(pick)
                                     .child(ui::status(status_of(f), cx))
                                     .child(
                                         div()
@@ -586,24 +647,16 @@ impl Render for QuickLook {
                                     )
                             })),
                     )
-                    .when_some(patch.clone(), |d, text| {
-                        d.child(
-                            ui::card(div(), cx)
-                                .flex()
-                                .flex_col()
-                                .gap(space::SM)
-                                .p(space::LG)
-                                .child(section_label("Diff preview", cx))
-                                .child(
-                                    ui::card_inset(div(), cx)
-                                        .p(space::MD)
-                                        .font_family(mono(cx))
-                                        .text_size(text::label())
-                                        .text_color(t.fg)
-                                        .child(text),
-                                ),
-                        )
-                    })
+                    .children(self.commit_diff.as_ref().map(|(_, view)| {
+                        div()
+                            .id("ql.commit.diff")
+                            .test_support()
+                            .flex_1()
+                            .min_h_0()
+                            .rounded(radius::ITEM)
+                            .overflow_hidden()
+                            .child(view.clone())
+                    }))
                     .into_any_element()
             }
             Loaded::Placeholder(msg) => ui::placeholder(msg.clone(), cx)

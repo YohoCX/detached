@@ -586,13 +586,15 @@ impl Popup {
                 let next = match done {
                     Ok(v) => Some(then(v, cx)),
                     Err(e) => {
+                        let details = e.to_string();
                         let n = Notice {
                             level: Level::Error,
                             title: "Branch operation failed".into(),
-                            body: Some(e.to_string()),
+                            body: Some(detached_core::git::error_summary(&details)),
                             ..Notice::default()
                         };
-                        Activity::global(cx).update(cx, |a, cx| a.notify(n, cx));
+                        Activity::global(cx)
+                            .update(cx, |a, cx| a.notify_with_details(n, Some(details), cx));
                         None
                     }
                 };
@@ -705,13 +707,14 @@ impl Popup {
             activity.update(cx, |a, cx| match done {
                 Ok(_) => a.say(format!("Deleted {full} on the remote"), false, cx),
                 Err(e) => {
+                    let details = e.to_string();
                     let n = Notice {
                         level: Level::Error,
                         title: format!("Delete of {full} failed"),
-                        body: Some(e.to_string()),
+                        body: Some(detached_core::git::error_summary(&details)),
                         ..Notice::default()
                     };
-                    a.notify(n, cx);
+                    a.notify_with_details(n, Some(details), cx);
                 }
             })
         })

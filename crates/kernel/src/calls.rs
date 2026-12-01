@@ -72,6 +72,8 @@ pub enum Call {
     },
     WorkingLineCounts {
         repo: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
     },
     Log {
         repo: String,
@@ -650,7 +652,16 @@ impl Scope {
     }
 
     pub fn working_line_counts(&self, cx: &App, repo: String) -> Task<Result<WorkingLineCounts>> {
-        self.query(cx, Call::WorkingLineCounts { repo }, |reply| match reply {
+        self.compare_line_counts(cx, repo, None)
+    }
+
+    pub(crate) fn compare_line_counts(
+        &self,
+        cx: &App,
+        repo: String,
+        base: Option<String>,
+    ) -> Task<Result<WorkingLineCounts>> {
+        self.query(cx, Call::WorkingLineCounts { repo, base }, |reply| match reply {
             Reply::WorkingLineCounts(counts) => Ok(counts),
             _ => Err(invalid()),
         })
@@ -1605,9 +1616,11 @@ fn dispatch(
         } else {
             match call {
                 Call::Status { repo } => api::repo_status(&core, &repo).map(Reply::Status),
-                Call::WorkingLineCounts { repo } => {
-                    api::working_line_counts(&core, &repo).map(Reply::WorkingLineCounts)
+                Call::WorkingLineCounts { repo, base } => match base {
+                    Some(base) => api::compare_line_counts(&core, &repo, &base),
+                    None => api::working_line_counts(&core, &repo),
                 }
+                .map(Reply::WorkingLineCounts),
                 Call::Log { repo, query } => {
                     history::log(&repo, &query, StreamOutput::new(&core, id, tx, stop))
                 }
