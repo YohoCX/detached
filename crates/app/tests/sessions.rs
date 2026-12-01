@@ -1002,8 +1002,12 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
     });
     app.click("sessions.archive.confirm");
     wait_until(&mut app, |cx| {
-        cx.find(("sessions.archive.resume", 0usize)).is_some()
+        cx.find("sessions.provision").is_none()
+            && cx
+                .find(("sessions.archive.resume", 0usize))
+                .is_some_and(|e| e.visible())
     });
+    assert_eq!(app.find("sessions.archive").unwrap().selected(), Some(true));
     assert!(!in_list(&mut app, &set.id));
     app.update(|w, cx| detached_app::actions::dispatch(w, cx, "session.switch"));
     app.input("Banner copy");
@@ -1013,6 +1017,10 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
     });
     app.press("enter");
     wait_until(&mut app, |cx| in_list(cx, &set.id) && code_open(cx));
+    assert_eq!(
+        app.find("sessions.archive").unwrap().selected(),
+        Some(false)
+    );
     assert_eq!(
         std::fs::read_to_string(PathBuf::from(api).join("draft.txt")).unwrap(),
         "keep me"
@@ -1025,7 +1033,10 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
     });
     app.click("sessions.archive.confirm");
     wait_until(&mut app, |cx| {
-        cx.find(("sessions.archive.remove", 0usize)).is_some()
+        cx.find("sessions.provision").is_none()
+            && cx
+                .find(("sessions.archive.remove", 0usize))
+                .is_some_and(|e| e.visible())
     });
     app.click(("sessions.archive.remove", 0usize));
     wait_until(&mut app, |cx| {

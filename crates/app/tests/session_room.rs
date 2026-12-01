@@ -132,12 +132,14 @@ fn agent_resources_show_in_the_room_and_working_now(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut TestAppContext) {
     let mut session_id = String::new();
+    let mut base = String::new();
     let mut paths = Vec::new();
     let app = &mut open_app_with(cx, |sb| {
         let ws = sb.state.get_settings().workspaces[0].id.clone();
         let api = worktree(sb, "api", "topic");
         let web = worktree(sb, "web", "topic");
-        write(&api, [("README.md", "api changed\n")]);
+        base = sb.git(&api, &["rev-parse", "HEAD"]);
+        sb.commit(&api, "README.md", "api changed\n", "Change greeting");
         write(&web, [("web.txt", "web added\n")]);
         paths = [api, web]
             .map(|p| p.to_string_lossy().into_owned())
@@ -152,8 +154,10 @@ fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut T
     let api_file = SharedString::from(format!("overview.file.{}/README.md", paths[0]));
     let web_file = SharedString::from(format!("overview.file.{}/web.txt", paths[1]));
     wait_until(app, |cx| {
-        cx.find(api_file.clone()).is_some() && cx.find("room.changes.repo.1").is_some()
+        label(cx, "room.changes.repo.0").as_deref() == Some("api · 1 file")
+            && label(cx, "room.changes.repo.1").as_deref() == Some("web · 1 file")
     });
+    app.click("room.changes.repo.0");
     app.click(api_file);
     let has_line = |app: &mut VisualTestContext, source: &str| {
         app.update(|w, cx| {
@@ -229,7 +233,11 @@ fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut T
         first.contains(&paths[0]) && first.contains(&paths[1]),
         "{first}"
     );
-    assert!(first.contains("\"README.md\":1 (HEAD)"), "{first}");
+    assert!(
+        first.contains(&format!("\"README.md\":1 ({base})")),
+        "{first}"
+    );
+    assert!(first.contains("Reviewed line: \"hello\""), "{first}");
     assert!(first.contains("\"web.txt\":1 (working tree)"), "{first}");
     assert!(first.contains("Reviewed line: \"web added\""), "{first}");
     assert!(first.contains("Keep the old greeting.") && first.contains("Explain the web change."));

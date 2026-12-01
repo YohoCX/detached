@@ -503,7 +503,9 @@ fn fetch_reports_a_short_red_failure_and_keeps_the_git_details_in_events(cx: &mu
         assert!(entries[0].text.contains(missing));
     });
     open_repositories(cx);
-    select(cx, "repo-1");
+    let broken = path(cx.sb.root().join("repos").join("repo-1"));
+    let id = row(cx, &broken).id;
+    cx.click(id);
     assert!(cx.update(|w, cx| actions::run(w, cx, "vcs.fetch")));
     let title = "Fetch failed for repo-1: the remote is unreachable";
     says(cx, title, true);
@@ -515,6 +517,12 @@ fn fetch_reports_a_short_red_failure_and_keeps_the_git_details_in_events(cx: &mu
         cx.find(("notice", notice.id as usize))
             .is_some_and(|e| e.visible())
     );
+    cx.activity(|a, _| {
+        let entries: Vec<_> = a.log.iter().filter(|e| e.text.starts_with(title)).collect();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].level, Level::Error);
+        assert!(entries[0].text.contains(missing));
+    });
 }
 
 #[gpui_kit::test]

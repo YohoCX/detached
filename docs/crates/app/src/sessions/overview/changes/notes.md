@@ -24,8 +24,8 @@ checkouts. It sends the open notes to an agent in a single prompt.
 2. Save the note to show it inline. The footer's count opens a list across all files and
    checkouts in the review, where each note can be edited or resolved.
 3. Send to session chat targets the room's primary chat. Choose chat offers the session's open
-   chats and New chat. The selected chat receives one prompt with each checkout, file, side,
-   original line number, reviewed source text and note body.
+   chats and New chat. The selected chat receives one prompt with each checkout, file,
+   original line number, revision or working tree, reviewed source text and note body.
 4. Resolve notes as they are addressed. Each send includes the unresolved notes, including
    those sent previously.
 

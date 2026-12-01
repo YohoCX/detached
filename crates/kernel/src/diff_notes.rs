@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 
-use detached_core::types::DiffSide;
+use detached_core::types::{DiffSide, Side};
 use gpui::App;
 use serde::{Deserialize, Serialize};
 
@@ -19,9 +19,15 @@ impl Anchor {
         let (path, side) = match self.side {
             DiffSide::Old => (
                 self.doc.orig_path.as_ref().unwrap_or(&self.doc.path),
-                "HEAD",
+                &self.doc.left,
             ),
-            DiffSide::New => (&self.doc.path, "working tree"),
+            DiffSide::New => (&self.doc.path, &self.doc.right),
+        };
+        let side = match side {
+            Side::Head => "HEAD",
+            Side::Index => "index",
+            Side::Worktree => "working tree",
+            Side::Rev { rev } => rev,
         };
         format!("{path:?}:{} ({side})", self.line)
     }
@@ -95,7 +101,6 @@ impl Review {
 
 #[cfg(test)]
 mod tests {
-    use detached_core::types::Side;
     use gpui::TestAppContext;
 
     use super::*;
@@ -128,6 +133,11 @@ mod tests {
                 line: 4,
                 source: "new line".into(),
             };
+            let mut pinned = old.clone();
+            pinned.doc.left = Side::Rev {
+                rev: "abc123".into(),
+            };
+            assert_eq!(pinned.location(), "\"old.rs\":4 (abc123)");
             review.save(old.clone(), "   ", cx);
             assert!(review.prompt(cx).is_none());
             review.save(old.clone(), "Replace me", cx);
