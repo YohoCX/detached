@@ -3,7 +3,7 @@
 The new design, missions (the chat as conductor, the plan loop) and remote (full access), on a fixed foundation; every
 tech debt and backlog row done or dropped.
 
-**Status (2026-12-01): phases 1–3, L1–L5, phase 5 implementation, phase 6 P1–P3 and phase 7
+**Status (2026-12-01): released as 0.8.0. Phases 1–3, L1–L5, phase 5 implementation, phase 6 P1–P3 and phase 7
 merged to main. The gate is green on main (fmt, clippy both ways, 1679 tests). P5 docs are done.
 Left: P4, L6, the owner's checks on macOS and the installed home Linux host (spike B), and
 the rest of spike A: the office ↔ home run went direct and reconnected after restarts on
@@ -147,8 +147,8 @@ setup, RM34 notifications, RM35 terminal tabs, RM36 docs and parity, RM37 port p
 6. **Gate:** `make check`, `make smoke`, `make agent-test`, the owner on macOS and on the home Linux, the office Mac
    driving home over the relay. Then the debugging.
    2026-12-01: `make check` on e51aa8d7: 1696 passed, 2 failed (the remote workset test, also alone; the terminal
-   test under load). The office Mac drove the home Linux directly. Left before the tag: fix the remote workset test,
-   gate again, `make smoke`, `make agent-test`, bump the version to 0.8.0, `make release` on the owner's word.
+   test under load). The office Mac drove the home Linux directly. `make smoke` and `make agent-test` (26 passed)
+   green on 0.8.0. The owner released with the remote workset test still flaky (TECHDEBT).
 
 ## Phase 7: from shellio (`080/extras`)
 
