@@ -1950,6 +1950,14 @@ fn a_remote_workset_is_created_selected_renamed_and_archived_on_the_host(cx: &mu
     });
     assert!(!tree.exists());
     app.click("sessions.provision.cancel");
+    // The host's session list lands after the cleanup's reply; a stale row resumes without the recreate step.
+    wait_until(app, |app| {
+        app.workspace(|w, _| {
+            w.sessions()
+                .iter()
+                .any(|s| s.id == id && !s.members[0].state.usable())
+        })
+    });
     app.click(("sessions.archive.resume", 0usize));
     wait_until(app, |app| app.find("sessions.resume.confirm").is_some());
     app.click("sessions.resume.confirm");

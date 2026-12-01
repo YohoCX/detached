@@ -4,7 +4,6 @@ Bugs and shortcuts found after milestone 1, newest first. Features go to [BACKLO
 
 | Issue | Where | Notes |
 | --- | --- | --- |
-| A remote workset test fails alone about one run in two | `crates/app` `tests/sessions.rs` `a_remote_workset_is_created_selected_renamed_and_archived_on_the_host` | Gate on main e51aa8d7: `wait_until` timed out after 30 s at line 1956; rerun alone, 1 of 2 failed. No relay or STUN in it. Not diagnosed; 0.8.0 shipped with it. |
 | Three tests fail under load and pass alone | `tests/terminal.rs` `host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay` (line 671 or 770), `tests/sessions.rs` `provisions_repositories_archives_and_resumes_the_session_with_its_file`, `kernel::session` `headless_chats_mirror_two_worksets_and_keep_their_session_chain` ("app was released before async operation completed") | Seen in `make check` on macOS while other builds ran, and the terminal one on Linux. |
 | iroh can announce part of a prediction window | `remote::link::prediction`, iroh 1.5 `remote_state.rs` `trigger_holepunching` | It reads the newest address set (`Watcher::get`) while noq still holds the previous one, so ports in the unpublished tail get no host probe. Fix upstream (read the applied snapshot); issue not filed yet. [Decision](decisions/2026-12-01-rm37-sample-before-dial.md) |
 | A host's working NAT mapping is remembered in memory only | `remote::link::prediction` `remembered` | After an app restart prediction starts from a fresh sample; it worked on the office route, saving it would make the first window exact. |
