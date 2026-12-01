@@ -118,8 +118,9 @@ fn open_tabs(by: isize, cx: &mut App) {
     }
 }
 
-pub(crate) fn palette_open(cx: &App) -> bool {
-    cx.try_global::<Search>().is_some_and(|s| s.mode.is_some())
+pub(crate) fn overlay_open(cx: &App) -> bool {
+    cx.try_global::<Search>()
+        .is_some_and(|s| s.mode.is_some() || s.find)
 }
 
 fn close(cx: &mut App) {

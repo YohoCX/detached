@@ -56,8 +56,8 @@ A `Resource<T>` holds a value loaded through core, its last error and load time.
    including when the projected status is identical.
 4. The shell's window activation observer calls `invalidate::activated`, which sends `Input::Activated`.
 5. `Resource::input` reloads for any subscribed `On` input,
-   or on activation with `fresh_for` set, no load running and the value
-   at least that old (or never loaded). Either way only while an interest holds it.
+   or on activation with `fresh_for` set and the value at least that old or never loaded.
+   Either way only while an interest holds it.
 6. The poll ticks every period on the background clock and
    reloads while an interest is held, `When` holds for the value, no load runs and the window shows
    (`invalidate::set_visible`, from the shell's visibility observer). It stops at the first tick that
@@ -75,7 +75,8 @@ A `Resource<T>` holds a value loaded through core, its last error and load time.
 - `refresh` while a load runs lets it land and runs one more load after it, however many refreshes
   came meanwhile. A matching scoped invalidation discards the running result and queues one
   follow-up while held. A head or MR remote change also clears values that depend on it.
-  Activation and poll ticks skip a resource whose load is running.
+  Activation queues a follow-up when the held value is stale and a load is running.
+  Poll ticks skip a resource whose load is running.
 - A failed load keeps the last value and sets `error`; a later success clears it.
 - `held()` counts `Rc` clones: the resource keeps one, each interest one more.
 - Without `fresh_for` activation never reloads it; without `poll` nothing times it.
@@ -86,6 +87,7 @@ A `Resource<T>` holds a value loaded through core, its last error and load time.
 Unit tests in `crates/kernel/src/resource.rs` use GPUI's test context on a counter resource:
 - `activation_skips_a_resource_fresher_than_its_policy_and_refresh_never_skips`: `fresh_for`,
   `Interest::refresh`, and no reload once the interest is dropped.
+- `activation_queues_a_reload_when_a_stale_resource_is_loading`.
 - `a_poll_ticks_while_an_interest_is_held_and_the_window_shows`: hidden window, dropped interest
   and a new interest restarting the poll.
 - `a_failed_refresh_keeps_the_last_value_and_the_error_beside_it`.

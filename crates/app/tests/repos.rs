@@ -876,7 +876,11 @@ fn a_host_folder_and_checkout_change_only_the_host_and_show_a_notice(cx: &mut Te
         Some("topic")
     );
     assert_eq!(cx.settings(|s| s.workspaces.len()), 1);
-    assert_eq!(branch_of(cx, "project"), "main");
+    assert_eq!(
+        cx.sb
+            .git(&cx.sb.path("repos/project"), &["branch", "--show-current"]),
+        "main"
+    );
     host.read(|cx| assert_eq!(Workspace::get(cx).id(), Some(home.as_str())));
     cx.workspace(|w, cx| w.switch_scope(&local, cx));
     wait_until(cx, |cx| label(cx, "workspaces") == "Default");

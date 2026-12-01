@@ -403,19 +403,22 @@ pub enum AttachError {
 pub struct PtyLink {
     pipe: Pipe,
     connection: Connection,
+    input: PtyInput,
+    _send: Task<()>,
     next: u64,
     ready: bool,
 }
 
+#[derive(Clone)]
 pub struct PtyInput {
-    tx: mpsc::Sender<Vec<u8>>,
+    tx: mpsc::UnboundedSender<Vec<u8>>,
     connection: Connection,
 }
 
 impl PtyInput {
     pub fn try_send(&mut self, control: pty::Control) -> bool {
         self.connection.lost.clone().now_or_never().is_none()
-            && encode(&control).is_ok_and(|frame| self.tx.try_send(frame).is_ok())
+            && encode(&control).is_ok_and(|frame| self.tx.unbounded_send(frame).is_ok())
     }
 }
 
@@ -428,10 +431,7 @@ impl PtyLink {
     }
 
     pub fn input(&self) -> Option<PtyInput> {
-        self.ready.then(|| PtyInput {
-            tx: self.pipe.tx.clone(),
-            connection: self.connection.clone(),
-        })
+        self.ready.then(|| self.input.clone())
     }
 
     pub async fn recv(&mut self) -> Result<pty::Event> {
@@ -910,9 +910,27 @@ impl Scope {
                 .and_then(std::convert::identity)
                 .map_err(|_| AttachError::Disconnected)?;
             response.map_err(AttachError::Unavailable)?;
+            let (tx, mut queued) = mpsc::unbounded();
+            let mut outgoing = pipe.tx.clone();
+            let connected = connection.clone();
+            let send = cx.spawn(async move |_| {
+                _ = until_disconnect(Some(&connected), async move {
+                    while let Some(frame) = queued.next().await {
+                        if outgoing.send(frame).await.is_err() {
+                            break;
+                        }
+                    }
+                })
+                .await;
+            });
             Ok(PtyLink {
                 pipe,
+                input: PtyInput {
+                    tx,
+                    connection: connection.clone(),
+                },
                 connection,
+                _send: send,
                 next: offset,
                 ready: false,
             })
@@ -1821,6 +1839,7 @@ mod tests {
             foreground.block_test(task).unwrap()
         };
         let mut link = attach(cx, &scope, 0);
+        assert!(link.input().is_none());
         assert!(
             foreground
                 .block_test(link.send(pty::Control::Input(vec![b'x'])))
@@ -1841,13 +1860,15 @@ mod tests {
                              mut link: PtyLink,
                              input: &'static str,
                              expected: &'static str| {
+            let mut writer = link.input().unwrap();
+            for byte in input.bytes() {
+                assert!(writer.try_send(pty::Control::Input(vec![byte])));
+            }
             let done = Rc::new(Cell::new(false));
             let finished = done.clone();
             let reply = cx.read(|cx| {
                 cx.spawn(async move |_| {
                     let result: Result<()> = async {
-                        link.send(pty::Control::Input(input.as_bytes().to_vec()))
-                            .await?;
                         let mut output = Vec::new();
                         loop {
                             match link.recv().await? {

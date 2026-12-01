@@ -119,6 +119,10 @@ fn pane_item(cx: &mut VisualTestContext, name: &str) {
         cx.click("sessions.row.main");
     }
     cx.click("pane.new");
+    pick_pane_item(cx, name);
+}
+
+fn pick_pane_item(cx: &mut VisualTestContext, name: &str) {
     let item = (0usize..20)
         .map(|n| ("menu.item", n))
         .find(|&id| label(cx, id).as_deref() == Some(name))
@@ -1511,7 +1515,18 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
     });
     wait_until(cx, |cx| said(cx).as_deref() == Some("Job updated"));
 
-    pane_item(cx, "Create merge request…");
+    cx.update(|w, cx| {
+        let mr = w.find("doc.mr.1");
+        let tabs = mr
+            .path()
+            .iter()
+            .find(|id| matches!(id, ElementId::NamedInteger(name, _) if name == "tabs"))
+            .unwrap()
+            .clone();
+        w.within(tabs).click("pane.new", cx);
+    });
+    settle(cx);
+    pick_pane_item(cx, "Create merge request…");
     wait_until(cx, |cx| {
         value(cx, "mr.title").as_deref() == Some("host feature")
     });

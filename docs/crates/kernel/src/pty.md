@@ -26,8 +26,10 @@ clients attached. Each viewer reconstructs its screen from the same ordered stre
    filesystem. The kernel starts the command with `core::proc::pty::spawn`.
 2. Shells get the F2 owner socket. Its process-session registry and env directory lookup use
    the host PTY ID. Plugin TUIs use their approved command environment.
-3. Input and resize share one ordered queue. The journal orders output and successful resizes.
-   It feeds the host emulator before publishing each change. Subscribers read the same journal.
+3. Input and resize share one ordered queue. The viewer queues controls while the attachment is
+   busy sending and discards pending controls when the attachment ends. The journal orders output
+   and successful resizes. It feeds the host emulator before publishing each change.
+   Subscribers read the same journal.
 4. An attachment reads from its requested offset up to the journal's end at attachment time,
    receives `Ready`, then continues at the next offset. A drop leaves the process running.
    A new subscription in the same host boot can resume from the viewer's last applied change.
@@ -45,6 +47,6 @@ clients attached. Each viewer reconstructs its screen from the same ordered stre
 ## Tests
 
 `crates/kernel/src/calls.rs` connects two headless kernels and checks a scripted shell's
-output, resize, replay boundaries, offset refusal and close. `crates/kernel/src/pty.rs` checks
+output, input bursts, resize, replay boundaries, offset refusal and close. `crates/kernel/src/pty.rs` checks
 journal eviction and the hosted plugin's environment and exit.
 `crates/app/tests/cli.rs` exercises authorization on the owner socket.

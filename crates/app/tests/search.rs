@@ -147,24 +147,34 @@ fn loopback_search_opens_the_host_file_and_match_line(cx: &mut TestAppContext) {
 
     cx.press("secondary-shift-o");
     search(cx, "report", "host-report.txt");
-    cx.press("enter");
+    cx.update(|w, cx| {
+        w.press("enter", cx);
+        w.press("secondary-shift-f", cx);
+    });
+    settle(cx);
     assert_eq!(shown(cx), file(&repo, Some("HEAD"), "host-report.txt"));
     assert_eq!(
         cx.update(|_, cx| Workspace::get(cx).scope().id().clone()),
         scope
     );
-
-    cx.press("secondary-shift-f");
     cx.input("remote match");
     wait_status(cx, "1 match in 1 file");
     assert_eq!(headers(cx), ["host-report.txt"]);
+    wait_until(cx, |cx| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.within("viewer.code")
+                .try_find("input-state")
+                .is_some_and(|editor| editor.value() == Some("header\nremote match\n"))
+        })
+    });
+    assert!(focused(cx, "find.text"));
     cx.press("enter");
     assert!(matches!(shown(cx), Some(Doc::File(loc))
         if loc.repo == repo && loc.rev.as_deref() == Some("HEAD") && loc.line == Some(2)));
 }
 
-/// Waits for the viewer's editor to hold `text` with focus: a file takes focus once it loads, so
-/// a palette reopened sooner would lose its keys.
+/// Waits for the viewer's editor to hold `text` and take focus.
 fn opened(cx: &mut VisualTestContext, text: &str) {
     let code = ElementId::from("viewer.code");
     wait_until(cx, |cx| {
@@ -500,9 +510,10 @@ fn recent_files_persist_and_an_empty_go_to_file_lists_the_current_repos(cx: &mut
     search(cx, "index", "src/index.ts");
     cx.press("enter");
     opened(cx, "export {}");
+    let recent = cx.workspace(|w, _| w.scope().id().ui_key("nav.recent", &[]));
     let saved = std::fs::read_to_string(cx.sb.state.config_dir.join("ui.json")).unwrap();
     let saved: serde_json::Value = serde_json::from_str(&saved).unwrap();
-    assert_eq!(saved["nav.recent"][0]["path"], "src/index.ts");
+    assert_eq!(saved[recent][0]["path"], "src/index.ts");
 
     let solo = cx.sb.solo().display().to_string();
     cx.workspace(|w, cx| w.set_current(Some(solo), cx));

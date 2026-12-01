@@ -22,6 +22,7 @@ Find in Files streams matches in the selected repository or across the active se
 - A single repository follows its selected tree revision. Across repositories, the search
   uses their working trees.
 - Closing the panel or replacing the query drops its cancellation handle.
+- An open Find in Files panel keeps focus when a file tab finishes loading.
 
 ## Tests
 

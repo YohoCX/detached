@@ -307,11 +307,10 @@ impl<T: Send + 'static> Resource<T> {
     }
 
     fn stale(&self, cx: &App) -> bool {
-        self.loading.is_none()
-            && self.policy.fresh_for.is_some_and(|fresh| {
-                self.at
-                    .is_none_or(|at| cx.background_executor().now() - at >= fresh)
-            })
+        self.policy.fresh_for.is_some_and(|fresh| {
+            self.at
+                .is_none_or(|at| cx.background_executor().now() - at >= fresh)
+        })
     }
 
     /// Loads now, whatever its age; while a load runs, once it is done, every refresh meanwhile
@@ -457,7 +456,7 @@ impl<T: Send + 'static> Interest<T> {
                 let paths: BTreeSet<_> = r.on.iter().filter_map(On::watch).collect();
                 (!paths.is_empty()).then(|| invalidate::hold(scope.id().clone(), paths, cx))
             });
-            if refresh || !r.held() || r.stale(cx) {
+            if refresh || !r.held() || !r.loading() && r.stale(cx) {
                 r.refresh(cx);
             }
             r.poll(cx);
@@ -764,6 +763,25 @@ mod tests {
         drop(held);
         cx.executor().advance_clock(fresh);
         assert!(!activate(cx), "nothing holds it");
+    }
+
+    #[gpui::test]
+    fn activation_queues_a_reload_when_a_stale_resource_is_loading(cx: &mut TestAppContext) {
+        let _dir = crate::boot(cx);
+        let (r, ..) = counter(
+            cx,
+            Policy {
+                fresh_for: Some(Duration::ZERO),
+                poll: None,
+            },
+        );
+        let held = interest(cx, &r);
+        cx.update(|cx| {
+            held.refresh(cx);
+            invalidate::activated(cx);
+        });
+        settle(cx, &r);
+        assert_eq!(value(cx, &r), Some(3));
     }
 
     #[gpui::test]

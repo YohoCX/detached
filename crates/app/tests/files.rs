@@ -2035,7 +2035,7 @@ fn host_files_follow_links_and_reload_in_the_host_workspace(cx: &mut TestAppCont
     write(&path, [("notes.txt", "host again\n")]);
     wait_watched(cx, |cx| text(cx, "new", 1).as_deref() == Some("host again"));
 
-    let local = cx.sb.repo("client").join("local.txt");
+    let local = cx.sb.path("repos/client/local.txt");
     cx.update(|_, cx| files::open_paths(cx, vec![local]));
     wait_until(cx, |cx| editor_text(cx).as_deref() == Some("client only"));
     assert!(cx.workspace(|w, _| w.scope().id().is_local()));
@@ -2068,7 +2068,7 @@ fn host_edits_survive_a_drop_and_reopen_until_saved_by_the_user(outer: &mut Test
     let subscribe = Rc::new(Cell::new(true));
     let feed = Rc::new(RefCell::new(None));
     let (tx, mut incoming) = mpsc::unbounded();
-    host.update(|cx| {
+    let _server = host.update(|cx| {
         let feed = feed.clone();
         cx.spawn(async move |cx| {
             while let Some((pipe, subscription)) = incoming.next().await {
@@ -2080,7 +2080,6 @@ fn host_edits_survive_a_drop_and_reopen_until_saved_by_the_user(outer: &mut Test
                 }
             }
         })
-        .detach();
     });
     let remote = cx.update(|_, cx| {
         let online = online.clone();

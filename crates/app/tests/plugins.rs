@@ -264,6 +264,7 @@ fn host_plugins_install_read_act_and_open_a_tui_on_the_host(cx: &mut TestAppCont
     wait_until(app, |_| fs::read_to_string(&dbs).unwrap() == "[]");
     assert!(fs::read_to_string(local_db).unwrap().contains("first"));
 
+    app.click("rail.overview");
     app.click("rail.plugin.local-postgres.console");
     wait_until(app, |cx| terminal_has(cx, "Database console ready"));
     wait_until(app, |cx| {

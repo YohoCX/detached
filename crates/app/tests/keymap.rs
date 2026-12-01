@@ -84,7 +84,10 @@ fn labels_follow_the_visible_sheet_and_escape_only_cancels_the_labels(cx: &mut T
         write(
             &r,
             [
-                ("docs/INDEX.md", "- docs/src.md — src — core docs.\n"),
+                (
+                    "docs/INDEX.md",
+                    "- docs/src.md — src — read when changing core.\n",
+                ),
                 (
                     "docs/src.md",
                     "---\ncovers:\n  - src\n---\n# src\n\n## Purpose\nCore.\n",
