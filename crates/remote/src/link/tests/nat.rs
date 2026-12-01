@@ -40,7 +40,7 @@ async fn prediction_upgrades_a_live_stream_through_two_nats() {
     let qad_port = qad_ingress.local_addr().unwrap().port();
     let (qad_mapping, peer_mapping) = loop {
         let qad = UdpSocket::bind((HOST, 0)).await.unwrap();
-        let Some(next) = qad.local_addr().unwrap().port().checked_add(600) else {
+        let Some(next) = qad.local_addr().unwrap().port().checked_add(400) else {
             continue;
         };
         if let Ok(peer) = UdpSocket::bind((HOST, next)).await {
@@ -48,6 +48,7 @@ async fn prediction_upgrades_a_live_stream_through_two_nats() {
         }
     };
     let mapping = qad_mapping.local_addr().unwrap();
+    let observed = SocketAddrV4::new(HOST, peer_mapping.local_addr().unwrap().port());
     let routes = relays(vec![own(url.clone())]);
     // Each endpoint can send only to the proxies in its own loopback subnet.
     let local = |ip| {
@@ -142,6 +143,16 @@ async fn prediction_upgrades_a_live_stream_through_two_nats() {
         .unwrap()
         .unwrap();
     assert_eq!(client.path(host.id()).unwrap().kind, PathKind::Predicted);
+    let mut remembered = client.0.prediction.remembered.subscribe();
+    _ = timeout(
+        WAIT,
+        remembered.wait_for(|known| {
+            known.get(&host.id()) == Some(&prediction::Mapping::Observed(observed))
+        }),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     relay.shutdown().await.unwrap();
     call.pipe.tx.send(frame.clone()).await.unwrap();
     assert_eq!(timeout(WAIT, pipe.rx.next()).await.unwrap(), Some(frame));

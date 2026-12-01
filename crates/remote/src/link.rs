@@ -19,7 +19,7 @@ use iroh::{
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Runtime;
 use tokio::sync::{Mutex as AsyncMutex, mpsc as queue, oneshot, watch};
-use tokio::task::JoinSet;
+use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::{Instant, timeout, timeout_at};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
@@ -287,7 +287,7 @@ impl Link {
                 outbound.prediction.cancel();
                 outbound.prediction = CancellationToken::new();
                 let (checked, done) = oneshot::channel();
-                link.predict(outbound, link.stun_sample(), Some(checked));
+                link.predict(outbound, link.stun_sample(None), Some(checked));
                 (
                     outbound.connection.clone(),
                     outbound.prediction.clone(),
@@ -345,7 +345,7 @@ impl Link {
                 {
                     let endpoint = &link.0.endpoint;
                     let sample = (!link.0.relays.is_empty() || addr.relay_urls().next().is_some())
-                        .then(|| link.stun_sample())
+                        .then(|| link.stun_sample(Some(addr.id)))
                         .flatten();
                     let connection = endpoint.connect(addr, ALPN).await?;
                     let prediction = link.0.prediction.clone();
@@ -371,19 +371,29 @@ impl Link {
         .await
     }
 
-    fn stun_sample(&self) -> Option<AbortOnDropHandle<Option<SocketAddrV4>>> {
+    // Detached, so a dial that fails still leaves the host's first sample behind.
+    fn stun_sample(&self, host: Option<EndpointId>) -> Option<JoinHandle<Option<SocketAddrV4>>> {
+        let prediction = self.0.prediction.clone();
         self.0
             .endpoint
             .bound_sockets()
             .iter()
             .any(|addr| addr.is_ipv4() && !addr.ip().is_loopback())
-            .then(|| AbortOnDropHandle::new(tokio::spawn(prediction::fresh_mapping())))
+            .then(|| {
+                tokio::spawn(async move {
+                    let fresh = prediction::fresh_mapping().await;
+                    if let (Some(host), Some(fresh)) = (host, fresh) {
+                        prediction.sampled(host, fresh);
+                    }
+                    fresh
+                })
+            })
     }
 
     fn predict(
         &self,
         outbound: &Outbound,
-        sample: Option<AbortOnDropHandle<Option<SocketAddrV4>>>,
+        sample: Option<JoinHandle<Option<SocketAddrV4>>>,
         checked: Option<oneshot::Sender<()>>,
     ) {
         let endpoint = self.0.endpoint.clone();

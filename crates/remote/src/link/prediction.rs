@@ -11,19 +11,20 @@ use iroh::endpoint::{Connection, Path, PathId, RecvStream};
 use iroh::unstable_net_report::NetReport;
 use iroh::{Endpoint, EndpointAddr, EndpointId, TransportAddr, Watcher};
 use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
+use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout, timeout_at};
 use tokio_util::sync::CancellationToken;
-use tokio_util::task::AbortOnDropHandle;
 
 mod stun;
 pub(super) use stun::fresh_mapping;
 
-const PORTS: u16 = 128;
+const PORTS: u16 = 96;
 const FRESH_PORTS: u16 = 64;
 const PUNCH_WINDOW: Duration = Duration::from_secs(5);
 const ROUND: Duration = Duration::from_secs(2);
 const RETRY: Duration = Duration::from_secs(60);
-pub(super) const MAX_CANDIDATES: u8 = PORTS as u8 + 32;
+// iroh adds a new window's candidates before it drops the old ones.
+pub(super) const MAX_CANDIDATES: u8 = 2 * PORTS as u8 + 32;
 
 fn sweep(port: u16) -> impl Iterator<Item = RangeInclusive<u16>> {
     let end = port.saturating_add(4096);
@@ -40,7 +41,13 @@ fn direct(path: &Path<'_>) -> bool {
 pub(super) struct Prediction {
     lease: AsyncMutex<()>,
     active: Mutex<Arc<BTreeSet<SocketAddr>>>,
-    remembered: Mutex<BTreeMap<EndpointId, SocketAddrV4>>,
+    pub(super) remembered: watch::Sender<BTreeMap<EndpointId, Mapping>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Mapping {
+    Observed(SocketAddrV4),
+    Sampled(SocketAddrV4),
 }
 
 impl Prediction {
@@ -82,9 +89,18 @@ impl Prediction {
                 && matches!(path.remote_addr(), TransportAddr::Ip(SocketAddr::V4(_)))
                 && let Some(&addr) = reports.borrow_and_update().paths.get(&path.id())
             {
-                self.remembered.lock().unwrap().insert(host, addr);
+                self.remembered.send_if_modified(|known| {
+                    known.insert(host, Mapping::Observed(addr)) != Some(Mapping::Observed(addr))
+                });
             }
         }
+    }
+
+    // A failed or relayed-only dial pins a mapping just above the host's first sample.
+    pub(super) fn sampled(&self, host: EndpointId, fresh: SocketAddrV4) {
+        self.remembered.send_if_modified(|known| {
+            !known.contains_key(&host) && known.insert(host, Mapping::Sampled(fresh)).is_none()
+        });
     }
 
     fn initial_windows(
@@ -92,20 +108,27 @@ impl Prediction {
         host: EndpointId,
         fresh: Option<SocketAddrV4>,
     ) -> impl Iterator<Item = (Ipv4Addr, RangeInclusive<u16>)> {
-        let remembered = self.remembered.lock().unwrap().get(&host).map(|addr| {
-            let port = addr.port();
-            (
-                *addr.ip(),
-                port.saturating_sub(4).max(1)..=port.saturating_add(16),
-            )
-        });
-        remembered.into_iter().chain(fresh.and_then(|addr| {
+        let above = |addr: SocketAddrV4| {
             let port = addr.port();
             Some((
                 *addr.ip(),
                 port.checked_add(1)?..=port.saturating_add(FRESH_PORTS),
             ))
-        }))
+        };
+        let known = self.remembered.borrow().get(&host).copied();
+        let first = match known {
+            Some(Mapping::Observed(addr)) => {
+                let port = addr.port();
+                Some((
+                    *addr.ip(),
+                    port.saturating_sub(4).max(1)..=port.saturating_add(16),
+                ))
+            }
+            Some(Mapping::Sampled(addr)) => above(addr),
+            None => None,
+        };
+        let fresh = fresh.filter(|fresh| known != Some(Mapping::Sampled(*fresh)));
+        first.into_iter().chain(fresh.and_then(above))
     }
 
     pub(super) async fn run(
@@ -113,7 +136,7 @@ impl Prediction {
         endpoint: &Endpoint,
         conn: &Connection,
         observation: &watch::Sender<Observation>,
-        sample: Option<AbortOnDropHandle<Option<SocketAddrV4>>>,
+        sample: Option<JoinHandle<Option<SocketAddrV4>>>,
         stop: CancellationToken,
         mut checked: Option<oneshot::Sender<()>>,
     ) {
@@ -175,7 +198,7 @@ impl Prediction {
                     {
                         return;
                     }
-                    if mapping(reports.get()).is_none_or(|next| next.ip() != base.ip()) {
+                    if mapping(reports.get()) != Some(base) {
                         continue 'sweep;
                     }
                 }
@@ -329,11 +352,21 @@ mod tests {
         let other = iroh::SecretKey::generate().public();
         let remembered = SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 1), 20_000);
         let fresh = SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 2), 60_000);
+        prediction.sampled(host, fresh);
+        prediction.sampled(host, remembered);
+        assert!(
+            prediction
+                .initial_windows(host, Some(fresh))
+                .eq([(*fresh.ip(), 60_001..=60_064)])
+        );
+        let next = SocketAddrV4::new(*fresh.ip(), 60_500);
+        assert!(prediction.initial_windows(host, Some(next)).eq([
+            (*fresh.ip(), 60_001..=60_064),
+            (*fresh.ip(), 60_501..=60_564),
+        ]));
         prediction
             .remembered
-            .lock()
-            .unwrap()
-            .insert(host, remembered);
+            .send_modify(|known| _ = known.insert(host, Mapping::Observed(remembered)));
 
         assert!(prediction.initial_windows(host, Some(fresh)).eq([
             (*remembered.ip(), 19_996..=20_016),
@@ -368,13 +401,18 @@ mod tests {
                 .next()
                 .is_none()
         );
-        prediction.remembered.lock().unwrap().insert(host, mapping);
+        let observe = |mapping| {
+            prediction
+                .remembered
+                .send_modify(|known| _ = known.insert(host, Mapping::Observed(mapping)))
+        };
+        observe(mapping);
         assert_eq!(
             prediction.initial_windows(host, None).next(),
             Some((*mapping.ip(), u16::MAX - 4..=u16::MAX))
         );
         mapping.set_port(2);
-        prediction.remembered.lock().unwrap().insert(host, mapping);
+        observe(mapping);
         assert_eq!(
             prediction.initial_windows(host, None).next(),
             Some((*mapping.ip(), 1..=18))
