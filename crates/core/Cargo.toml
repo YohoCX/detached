@@ -73,7 +73,7 @@ windows-sys = { version = "0.61", features = [
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring-core = "1.0"
-secret-service = "5.2"
+secret-service = { version = "5.2", features = ["crypto-rust"] }
 zbus = "5.19"
 zbus-secret-service-keyring-store = "1.0"
 
