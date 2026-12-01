@@ -152,10 +152,9 @@ fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut T
     let api_file = SharedString::from(format!("overview.file.{}/README.md", paths[0]));
     let web_file = SharedString::from(format!("overview.file.{}/web.txt", paths[1]));
     wait_until(app, |cx| {
-        cx.find(api_file.clone()).is_some() && cx.find(web_file.clone()).is_some()
+        cx.find(api_file.clone()).is_some() && cx.find("room.changes.repo.1").is_some()
     });
     app.click(api_file);
-    app.click("room.changes.inlineDiff");
     let has_line = |app: &mut VisualTestContext, source: &str| {
         app.update(|w, cx| {
             w.render_frame(cx);
@@ -175,6 +174,7 @@ fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut T
     );
 
     app.update(|w, cx| w.within("diff.mode").click(1usize, cx));
+    app.click("room.changes.repo.1");
     app.click(web_file);
     wait_until(app, |cx| has_line(cx, "web added"));
     app.update(|w, cx| w.within(("new", 0usize)).hover("source", cx));
@@ -185,7 +185,11 @@ fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut T
     app.click("room.notes.save");
     assert_eq!(
         label(app, "room.notes.toggle").as_deref(),
-        Some("2 Diff Notes")
+        Some("2 Diff Notes queued")
+    );
+    assert_eq!(
+        label(app, "room.notes.send").as_deref(),
+        Some("Send 2 notes to conductor →")
     );
     write(&PathBuf::from(&paths[1]), [("web.txt", "web revised\n")]);
     app.update(|_, cx| kernel::invalidate::status(cx, &paths[1]).detach());
@@ -235,7 +239,7 @@ fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut T
     });
     assert_eq!(
         label(app, "room.notes.toggle").as_deref(),
-        Some("1 Diff Note")
+        Some("1 Diff Note queued")
     );
     app.click("room.notes.choose");
     wait_until(app, |cx| cx.find(("menu.item", 1usize)).is_some());
@@ -444,23 +448,21 @@ fn session_room_switches_all_four_lenses_in_the_right_column(cx: &mut TestAppCon
     app.click(SharedString::from(format!("sessions.row.{session_id}")));
     assert_eq!(app.find("room.lens.changes").unwrap().checked(), Some(true));
     assert!(app.find("room.pane.changes").is_some_and(|e| e.visible()));
-    wait_until(app, |cx| {
-        cx.find("room.changes.repo.all").is_some() && cx.find("room.changes.repo.0").is_some()
-    });
-    app.click("room.changes.repo.0");
+    wait_until(app, |cx| cx.find("room.changes.repo.1").is_some());
+    assert_eq!(
+        label(app, "room.changes.repo.0").as_deref(),
+        Some("api · 1 file")
+    );
     assert_eq!(
         app.find("room.changes.repo.0").unwrap().selected(),
         Some(true)
     );
-    app.click("room.changes.repo.all");
+    assert!(app.find("room.changes.diff").is_some_and(|e| e.visible()));
+    app.click("room.changes.repo.1");
     assert_eq!(
-        app.find("room.changes.repo.all").unwrap().selected(),
+        app.find("room.changes.repo.1").unwrap().selected(),
         Some(true)
     );
-    app.click("room.changes.inlineDiff");
-    assert!(app.find("room.changes.diff").is_some_and(|e| e.visible()));
-    app.click("room.changes.inlineDiff");
-    assert!(app.find("room.changes.diff").is_none());
 
     app.click("room.lens.preview");
     assert_eq!(app.find("room.lens.preview").unwrap().checked(), Some(true));
@@ -559,4 +561,41 @@ fn chat_only_centers_conversation_hides_rails_keeps_file_tree_toggle_and_returns
     assert!(app.find("session.overview").is_some_and(|e| e.visible()));
     assert!(app.find("shell.rail").is_some_and(|e| e.visible()));
     assert!(app.find("chat.only").is_none());
+}
+
+#[gpui_kit::test]
+fn changes_lens_follows_worktree_edits_without_a_fetch(cx: &mut TestAppContext) {
+    let mut session_id = String::new();
+    let mut api = PathBuf::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        api = worktree(sb, "api", "topic");
+        session_id = sessions::adopt(&sb.state, &ws, "Edits", &[api.display().to_string()])
+            .unwrap()
+            .id;
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.update(|_, cx| kernel::invalidate::watch(cx));
+    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    wait_watched(app, |cx| {
+        cx.update(|_, cx| kernel::invalidate::watching(cx))
+    });
+    wait_until(app, |cx| {
+        label(cx, "overview.changeNote").as_deref() == Some("No working changes")
+    });
+    let has_line = |app: &mut VisualTestContext, source: &str| {
+        app.update(|w, cx| {
+            w.render_frame(cx);
+            w.find_all("source")
+                .into_iter()
+                .any(|e| e.label() == Some(source))
+        })
+    };
+    let file = SharedString::from(format!("overview.file.{}/edit.txt", api.display()));
+    std::fs::write(api.join("edit.txt"), "first edit\n").unwrap();
+    wait_watched(app, |cx| {
+        cx.find(file.clone()).is_some() && has_line(cx, "first edit")
+    });
+    std::fs::write(api.join("edit.txt"), "second edit\n").unwrap();
+    wait_watched(app, |cx| has_line(cx, "second edit"));
 }

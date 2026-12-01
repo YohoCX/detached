@@ -128,9 +128,12 @@ fn overview_previews_live_changes_from_the_sessions_exact_worktrees(cx: &mut Tes
     let other_path = std::path::Path::new(&web.path);
     let row = |repo: &str, file: &str| SharedString::from(format!("overview.file.{repo}/{file}"));
     let has_line = |app: &mut VisualTestContext, wanted: &str| {
-        (0usize..)
-            .map_while(|i| label(app, ("overview.preview.line", i)))
-            .any(|line| line == wanted)
+        app.update(|w, cx| {
+            w.render_frame(cx);
+            w.find_all("source")
+                .into_iter()
+                .any(|e| e.label() == Some(wanted))
+        })
     };
     let refresh = |app: &mut VisualTestContext, worktree: &str| {
         app.update(|_, cx| kernel::invalidate::status(cx, worktree).detach());
@@ -170,54 +173,56 @@ fn overview_previews_live_changes_from_the_sessions_exact_worktrees(cx: &mut Tes
     });
     std::fs::write(path.join("api-topic.txt"), "Updated content\n").unwrap();
     refresh(app, &api.path);
-    wait_until(app, |app| has_line(app, "+Updated content"));
+    wait_until(app, |app| has_line(app, "Updated content"));
     assert!(app.find(api_file.clone()).unwrap().visible());
     assert!(app.find(outside).is_none());
-    assert_eq!(
-        label(app, "overview.lineCounts").as_deref(),
-        Some("1 addition, 1 deletion")
-    );
+    let api_stats = SharedString::from(format!("overview.lines.{}/api-topic.txt", api.path));
+    wait_until(app, |app| {
+        label(app, api_stats.clone()).as_deref() == Some("1 addition, 1 deletion")
+    });
 
     std::fs::write(path.join("api-topic.txt"), "Updated again\n").unwrap();
     refresh(app, &api.path);
-    wait_until(app, |app| has_line(app, "+Updated again"));
+    wait_until(app, |app| has_line(app, "Updated again"));
 
     std::fs::write(other_path.join("badge.bin"), b"\0binary").unwrap();
     std::fs::write(other_path.join("added.txt"), "Fresh file\nWith two lines\n").unwrap();
     std::fs::remove_file(other_path.join("web-topic.txt")).unwrap();
     refresh(app, &web.path);
     wait_until(app, |app| {
-        label(app, "overview.changeCount").as_deref()
-            == Some("4 files across 2 repositories · HEAD → working tree")
+        label(app, "room.changes.repo.1").as_deref() == Some("web · 3 files")
     });
+    app.click("room.changes.repo.1");
     let deleted_stats = SharedString::from(format!("overview.lines.{}/web-topic.txt", web.path));
     wait_until(app, |app| {
         label(app, deleted_stats.clone()).as_deref() == Some("0 additions, 1 deletion")
     });
     app.click(row(&web.path, "badge.bin"));
     wait_until(app, |app| {
-        label(app, "overview.preview.note").as_deref() == Some("New binary file")
+        label(app, "diff.placeholder").is_some_and(|s| s.contains("Binary file"))
     });
-    assert_eq!(app.find(api_file.clone()).unwrap().selected(), Some(false));
+    assert!(app.find(api_file.clone()).is_none());
     app.click(row(&web.path, "added.txt"));
-    wait_until(app, |app| has_line(app, "+With two lines"));
+    wait_until(app, |app| has_line(app, "With two lines"));
     app.click(row(&web.path, "web-topic.txt"));
-    wait_until(app, |app| has_line(app, "-Session scope marker"));
+    wait_until(app, |app| has_line(app, "Session scope marker"));
     app.sb.git(path, &["mv", "api-topic.txt", "renamed.txt"]);
     refresh(app, &api.path);
     let renamed = row(&api.path, "renamed.txt");
+    app.click("room.changes.repo.0");
     wait_until(app, |app| app.find(renamed.clone()).is_some());
     assert!(app.find(api_file).is_none());
-    app.click(renamed);
-    wait_until(app, |app| has_line(app, "+Updated again"));
+    app.click(renamed.clone());
+    wait_until(app, |app| has_line(app, "Updated again"));
     assert_eq!(
-        label(app, "overview.rename").as_deref(),
+        label(app, renamed).as_deref(),
         Some("api-topic.txt → renamed.txt")
     );
 
     app.click("overview.fullDiff");
     wait_until(app, |app| app.find("doc.diff.renamed.txt").is_some());
     app.click("doc.session-overview");
+    app.click("room.changes.repo.1");
     app.click(row(&web.path, "badge.bin"));
     app.update(|window, cx| {
         window.click_with_modifiers(
@@ -298,12 +303,17 @@ fn overview_watches_non_current_checkouts_in_main_and_named_sessions(cx: &mut Te
     assert!(current_is_other(app, &web.path));
     let member_file = std::path::Path::new(&web.path).join("new.txt");
     let line = |app: &mut VisualTestContext, expected: &str| {
-        label(app, ("overview.preview.line", 0usize)).as_deref() == Some(expected)
+        app.update(|w, cx| {
+            w.render_frame(cx);
+            w.find_all("source")
+                .into_iter()
+                .any(|e| e.label() == Some(expected))
+        })
     };
     std::fs::write(&member_file, "Saved in the session\n").unwrap();
-    wait_watched(app, |app| line(app, "+Saved in the session"));
+    wait_watched(app, |app| line(app, "Saved in the session"));
     std::fs::write(member_file, "Saved again\n").unwrap();
-    wait_watched(app, |app| line(app, "+Saved again"));
+    wait_watched(app, |app| line(app, "Saved again"));
 }
 
 #[gpui_kit::test]

@@ -83,6 +83,14 @@ impl DocKind for OverviewDoc {
         "code"
     }
 
+    fn activated(&self, view: &AnyView, _: &mut Window, cx: &mut App) {
+        if let Ok(view) = view.clone().downcast::<Overview>()
+            && let Some(named) = &view.read(cx).named
+        {
+            named.changes.read(cx).raise(cx);
+        }
+    }
+
     fn title(&self, _: &Doc, _: Option<&AnyView>, cx: &App) -> SharedString {
         if Workspace::get(cx).session_id() == MAIN {
             "Overview".into()
@@ -311,9 +319,6 @@ impl Overview {
         {
             cx.remove_global::<OpenReview>();
             named.lens = Lens::Changes;
-            named
-                .changes
-                .update(cx, |changes, cx| changes.open_inline(cx));
         }
         let repos = Workspace::get(cx).session_repos().to_vec();
         let has_repos = !repos.is_empty();

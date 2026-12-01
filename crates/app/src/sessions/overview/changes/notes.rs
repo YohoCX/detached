@@ -4,8 +4,8 @@ use detached_core::types::DiffSide as PatchSide;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::{
-    App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, WeakEntity, Window, div, prelude::FluentBuilder,
+    App, AppContext, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, StatefulInteractiveElement, Styled, WeakEntity, Window, div,
 };
 use kernel::activity::Activity;
 use kernel::diff_notes::{Anchor, Note};
@@ -14,8 +14,8 @@ use kernel::workspace::Workspace;
 use super::WorkingChanges;
 use crate::files::{Annotation, DiffOptions, DiffSide, OnAdd};
 use crate::ui::key_hints::HintClick;
-use crate::ui::theme::{mono, room};
-use crate::ui::{self, Signal, space, text, theme};
+use crate::ui::theme::{mono, room, segment};
+use crate::ui::{self, Signal, radius, space, text, theme};
 use crate::{chat, util};
 
 pub(super) struct Draft {
@@ -50,7 +50,7 @@ impl WorkingChanges {
     }
 
     fn add_note(&mut self, side: DiffSide, line: u32, w: &mut Window, cx: &mut Context<Self>) {
-        let (Some(doc), Some(diff)) = (&self.selected, &self.inline_diff) else {
+        let (Some(doc), Some(diff)) = (&self.selected, &self.diff) else {
             return;
         };
         let Some(source) = diff.read(cx).note_line(side, line) else {
@@ -105,15 +105,16 @@ impl WorkingChanges {
     }
 
     pub(super) fn annotate(&self, cx: &mut Context<Self>) {
-        let (Some(review), Some(diff)) = (&self.review, &self.inline_diff) else {
+        let (Some(review), Some(diff)) = (&self.review, &self.diff) else {
             return;
         };
         let changes = cx.weak_entity();
         let notes = review
             .notes(cx)
             .into_iter()
-            .filter(|note| Some(&note.anchor.doc) == self.selected.as_ref())
-            .map(|note| {
+            .enumerate()
+            .filter(|(_, note)| Some(&note.anchor.doc) == self.selected.as_ref())
+            .map(|(i, note)| {
                 let side = match note.anchor.side {
                     PatchSide::Old => DiffSide::Original,
                     PatchSide::New => DiffSide::Modified,
@@ -121,6 +122,7 @@ impl WorkingChanges {
                 let line = note.anchor.line;
                 let source = note.anchor.source.clone();
                 let view = cx.new(|_| NoteCard {
+                    n: i + 1,
                     note,
                     changes: changes.clone(),
                 });
@@ -218,11 +220,15 @@ impl WorkingChanges {
             div()
                 .id("room.notes.list")
                 .test_support()
+                .flex()
+                .flex_col()
+                .gap(space::XS)
                 .max_h(room::DIFF_MIN / 2.)
                 .overflow_y_scroll()
-                .children(notes.into_iter().enumerate().map(|(i, note)| {
+                .children(notes.iter().enumerate().map(|(i, note)| {
                     NoteCard {
-                        note,
+                        n: i + 1,
+                        note: note.clone(),
                         changes: changes.clone(),
                     }
                     .body(true, cx)
@@ -235,7 +241,7 @@ impl WorkingChanges {
                 .flex()
                 .flex_col()
                 .gap(space::SM)
-                .child(anchor_label(&draft.anchor, true, cx))
+                .child(anchor_label(&draft.anchor, cx))
                 .child(
                     div()
                         .id("room.notes.input")
@@ -264,26 +270,60 @@ impl WorkingChanges {
                         )),
                 )
         });
-        let controls = (count > 0 && self.draft.is_none()).then(|| {
-            let label = format!("{count} Diff {}", if count == 1 { "Note" } else { "Notes" });
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(space::XS)
-                .child(ui::signal_dot(Signal::Wait, cx))
-                .child(
-                    ui::quiet_button("room.notes.toggle", label.clone(), cx)
-                        .test_support()
-                        .aria_label(label)
-                        .aria_expanded(self.notes_open)
-                        .on_hint_click(cx.listener(|this, _, _, cx| {
-                            this.notes_open = !this.notes_open;
-                            cx.notify();
-                        })),
-                )
-                .when(self.notes_open, |d| {
-                    d.child(
+        let controls =
+            (count > 0 && self.draft.is_none()).then(|| {
+                let label = format!(
+                    "{count} Diff {} queued",
+                    if count == 1 { "Note" } else { "Notes" }
+                );
+                let send = format!(
+                    "Send {count} {} to conductor →",
+                    if count == 1 { "note" } else { "notes" }
+                );
+                let mut files: Vec<_> = notes.iter().map(|n| &n.anchor.doc).collect();
+                files.dedup();
+                let place = match files.as_slice() {
+                    [doc] => {
+                        let repo = Workspace::get(cx).name_of(&doc.repo);
+                        let lines = notes.iter().map(|n| format!("L{}", n.anchor.line));
+                        format!(
+                            "{repo}/{} ({})",
+                            doc.path,
+                            lines.collect::<Vec<_>>().join(", ")
+                        )
+                    }
+                    _ => format!("{} files", files.len()),
+                };
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(ui::signal_dot(Signal::Wait, cx))
+                    .child(
+                        ui::quiet_button("room.notes.toggle", label.clone(), cx)
+                            .test_support()
+                            .px(space::XS)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme(cx).fg)
+                            .aria_label(label)
+                            .aria_expanded(self.notes_open)
+                            .on_hint_click(cx.listener(|this, _, _, cx| {
+                                this.notes_open = !this.notes_open;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(mono(cx))
+                            .text_size(text::label())
+                            .text_color(theme(cx).muted)
+                            .child(place),
+                    )
+                    .child(
                         ui::quiet_button("room.notes.clear", "Clear", cx)
                             .test_support()
                             .on_hint_click(cx.listener(|this, _, _, cx| {
@@ -295,24 +335,24 @@ impl WorkingChanges {
                                 }
                             })),
                     )
-                })
-                .child(div().flex_1())
-                .children(picker)
-                .child(ui::page::primary(
-                    "room.notes.send",
-                    "Send to session chat",
-                    true,
-                    cx,
-                    |this, _, cx| this.send_review(Destination::Session, cx),
-                ))
-        });
+                    .children(picker)
+                    .child(
+                        ui::primary_button("room.notes.send", send.clone(), cx)
+                            .test_support()
+                            .aria_label(send)
+                            .on_hint_click(cx.listener(|this, _, _, cx| {
+                                this.send_review(Destination::Session, cx)
+                            })),
+                    )
+            });
         Some(
             div()
                 .flex()
                 .flex_none()
                 .flex_col()
                 .gap(space::SM)
-                .p(space::MD)
+                .px(space::LG)
+                .py(space::SM)
                 .border_t_1()
                 .border_color(theme(cx).line)
                 .bg(theme(cx).card)
@@ -324,37 +364,53 @@ impl WorkingChanges {
 }
 
 struct NoteCard {
+    n: usize,
     note: Note,
     changes: WeakEntity<WorkingChanges>,
 }
 
 impl NoteCard {
     fn body(&self, checkout: bool, cx: &App) -> Div {
+        let t = theme(cx);
         let edit = self.changes.clone();
         let resolve = self.changes.clone();
         let at = self.note.anchor.clone();
         let resolved = at.clone();
-        ui::card(div(), cx)
+        let place = if checkout {
+            let repo = Workspace::get(cx).name_of(&at.doc.repo);
+            format!(" · {repo} · {}", at.location())
+        } else {
+            format!(" · line {} · queued for batch", at.line)
+        };
+        div()
             .flex()
             .flex_col()
             .gap(space::XS)
-            .p(space::SM)
-            .child(anchor_label(&at, checkout, cx))
-            .child(
-                div()
-                    .id("room.note.body")
-                    .test_support()
-                    .aria_label(self.note.body.clone())
-                    .text_size(text::small())
-                    .child(self.note.body.clone()),
-            )
+            .px(space::MD)
+            .py(space::SM)
+            .rounded(radius::ITEM)
+            .bg(t.wait_bg)
             .child(
                 div()
                     .flex()
+                    .items_center()
                     .gap(space::XS)
+                    .text_size(text::label())
+                    .text_color(t.muted)
+                    .child(ui::signal_dot(Signal::Wait, cx))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.fg)
+                            .child(format!("Diff Note #{}", self.n)),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(place))
                     .child(
                         ui::quiet_button("room.note.edit", "Edit", cx)
                             .test_support()
+                            .h(segment::height())
+                            .px(space::XS)
+                            .text_size(text::label())
                             .on_hint_click(move |_, w, cx| {
                                 edit.update(cx, |this, cx| this.edit_note(at.clone(), w, cx))
                                     .ok();
@@ -363,6 +419,9 @@ impl NoteCard {
                     .child(
                         ui::quiet_button("room.note.resolve", "Resolve", cx)
                             .test_support()
+                            .h(segment::height())
+                            .px(space::XS)
+                            .text_size(text::label())
                             .on_hint_click(move |_, _, cx| {
                                 resolve
                                     .update(cx, |this, cx| {
@@ -382,24 +441,34 @@ impl NoteCard {
                             }),
                     ),
             )
+            .child(
+                div()
+                    .id("room.note.body")
+                    .test_support()
+                    .aria_label(self.note.body.clone())
+                    .text_size(text::small())
+                    .text_color(t.fg)
+                    .child(self.note.body.clone()),
+            )
     }
 }
 
 impl Render for NoteCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.body(false, cx)
+        // Inset under the code, past the line numbers.
+        div()
+            .pl(room::NOTE_INSET)
+            .pr(space::LG)
+            .py(space::XS)
+            .child(self.body(false, cx))
     }
 }
 
-fn anchor_label(anchor: &Anchor, checkout: bool, cx: &App) -> Div {
-    let mut label = anchor.location();
-    if checkout {
-        let repo = Workspace::get(cx).name_of(&anchor.doc.repo);
-        label = format!("{repo} · {label}");
-    }
+fn anchor_label(anchor: &Anchor, cx: &App) -> Div {
+    let repo = Workspace::get(cx).name_of(&anchor.doc.repo);
     div()
         .font_family(mono(cx))
         .text_size(text::label())
         .text_color(theme(cx).muted)
-        .child(label)
+        .child(format!("{repo} · {}", anchor.location()))
 }

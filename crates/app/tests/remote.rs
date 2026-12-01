@@ -13,6 +13,7 @@ use detached_forge_fake::{Job, Pipeline, Status};
 use detached_remote::SecretKey;
 use futures::StreamExt;
 use futures::channel::mpsc;
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     ElementId, SharedString, SystemNotificationResponse, TestAppContext, VisualTestContext, px,
     size,
@@ -282,8 +283,11 @@ fn the_host_session_room_previews_clean_indexed_docs_and_working_changes(cx: &mu
         app.click("doc.session-overview");
         app.click("room.lens.changes");
         wait_until(app, |cx| {
-            (0..8usize).any(|i| {
-                label(cx, ("overview.preview.line", i)).is_some_and(|s| s.contains("from_host"))
+            cx.update(|w, cx| {
+                w.render_frame(cx);
+                w.find_all("source")
+                    .into_iter()
+                    .any(|e| e.label().is_some_and(|s| s.contains("from_host")))
             })
         });
     }
