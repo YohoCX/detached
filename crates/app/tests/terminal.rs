@@ -642,7 +642,7 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
     send(
         &mut driver,
         concat!(
-            r"stty -echo; PS1=''; printf '\033[?1h\033[?2004h\033[?1002h\033[?1006h'; ",
+            r"stty -echo; PS1=''; printf '\033[3J\033[2J\033[H\033[?1h\033[?2004h\033[?1002h\033[?1006h'; ",
             r"i=1; while [ $i -le 80 ]; do printf 'history-%03d\n' $i; i=$((i+1)); done; ",
             r"printf '\033]2;history-ready\007'",
         ),
@@ -654,7 +654,10 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
                 .all(|s| s.read(cx).title() == "history-ready")
         })
     });
-    assert_eq!(scrollback(cx, &live), scrollback(cx, &reattached));
+    let history = scrollback(cx, &live);
+    let text: String = history.2.iter().map(|(_, _, c, _)| c.as_str()).collect();
+    assert!(text.contains("history-001"));
+    assert_eq!(history, scrollback(cx, &reattached));
     send(
         &mut driver,
         r"printf '\033[3;6H\033[?1049h\033[2;4Hbefore\033[2;10H\033]2;before-drop\007'",

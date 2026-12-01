@@ -2415,7 +2415,7 @@ impl Session {
         let saved = blocking::run(cx, move || {
             run_record::Store::open(&core, Path::new(&repo))?.save_turn(&to_save)
         });
-        cx.spawn(async move |cx| {
+        crate::spawn(cx, async move |cx| {
             if let Err(e) = saved.await {
                 cx.update(|cx| {
                     Activity::global(cx).update(cx, |a, cx| {

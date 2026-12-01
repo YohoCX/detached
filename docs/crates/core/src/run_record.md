@@ -44,6 +44,7 @@ its existing event log.
 2. Claude supplies a model from its turn initialization and assistant messages. An adapter that
    reports a model setting supplies the active id it confirmed when the prompt went out.
 3. Chats save to `turns/` in the local store. Council appends `turn_finished` to its run log.
+   A chat's save runs on the core pool, and its error notice follows the app lifetime.
    The `run_ended` event holds the Council's gate decision.
 4. Mission cards and the room show measured models and durations from the session records.
    Mission Peek also shows reported tokens and limit shares and the latest recorded Council gate.

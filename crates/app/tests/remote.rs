@@ -85,6 +85,7 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
     let host_id = SecretKey::generate().public().to_string();
     let client_id = SecretKey::generate().public().to_string();
     let online = Rc::new(Cell::new(true));
+    let dials = Rc::new(Cell::new(0));
     let served = Rc::new(RefCell::new(Vec::new()));
     let (tx, mut rx) = mpsc::unbounded();
     let _accept = home.update(|w, cx| {
@@ -113,8 +114,10 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
     client.update(|_, cx| {
         remote::set_client_id(client_id, cx);
         let online = online.clone();
+        let dials = dials.clone();
         pair::set_pipe_opener(
             move |_| {
+                dials.set(dials.get() + 1);
                 if !online.get() {
                     return Err(Error::Other("Test link is down".into()));
                 }
@@ -190,6 +193,11 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
         (0..12usize).find(|&i| label(cx, ("tree.row", i)).as_deref() == Some("README.md"))
     };
     wait_until(&mut client, |cx| readme_row(cx).is_some());
+    let (link, previous_snapshot) = client.update(|_, cx| {
+        let link = Remote::get(Workspace::get(cx).scope().id(), cx).unwrap();
+        let previous_snapshot = link.read(cx).snapshot_gen();
+        (link, previous_snapshot)
+    });
     online.set(false);
     served.borrow_mut().clear();
     wait_until(&mut client, |cx| {
@@ -202,9 +210,26 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
     assert!(client.find("ql.markdown").is_none());
     client.press("escape");
 
-    online.set(true);
-    client.click("shell.linkBanner.retry");
-    wait_until(&mut client, |cx| cx.find("shell.linkBanner").is_none());
+    let offline_dials = dials.get();
+    wait_until(&mut client, |cx| {
+        dials.get() > offline_dials && cx.find("ql.placeholder").is_none()
+    });
+    settle(&client);
+    let before_retry = dials.get();
+    client.update(|w, cx| {
+        w.click("shell.linkBanner.retry", cx);
+        online.set(true);
+    });
+    settle(&client);
+    assert!(dials.get() > before_retry, "Retry now did not open a pipe");
+    wait_until(&mut client, |cx| {
+        cx.update(|_, cx| {
+            let link = link.read(cx);
+            link.state() == &LinkState::Online && link.snapshot_gen() > previous_snapshot
+        })
+    });
+    assert!(client.find("shell.linkBanner").is_none());
+    wait_until(&mut client, |cx| readme_row(cx).is_some());
     let row = readme_row(&mut client).unwrap();
     client.click(("tree.row", row));
     client.press("space");

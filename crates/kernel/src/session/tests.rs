@@ -678,6 +678,7 @@ fn headless_chats_mirror_two_worksets_and_keep_their_session_chain(cx: &mut Test
     });
     assert!(!mirrored_second.update(cx, |c, cx| c.send("say on client", cx)));
     drop(remote);
+    wait_until(&mut host, |cx| crate::remote::subscribed(cx).is_empty());
     let remote =
         host.read(|server| cx.update(|cx| Remote::loopback("home".into(), ws, server, cx)));
     wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
@@ -691,7 +692,20 @@ fn headless_chats_mirror_two_worksets_and_keep_their_session_chain(cx: &mut Test
     host.update(|cx| chat::close(&first, cx));
     wait_until(cx, |cx| chat::by_id(&scope, &first_id, cx).is_none());
     cx.read(|cx| assert_eq!(chat::by_id(&scope, &second_id, cx), Some(mirrored_second)));
-    host.update(|cx| chat::close(&second, cx));
+    let interrupted = host.update(|cx| {
+        let run = second.read(cx).current().unwrap().clone();
+        chat::close(&second, cx);
+        run.read(cx).last_run().unwrap().clone()
+    });
+    assert_eq!(interrupted.outcome, TurnOutcome::Interrupted);
+    let store = run_record::Store::open(&f.core, Path::new(&second_repo)).unwrap();
+    wait_until(&mut host, |_| {
+        store
+            .turns()
+            .is_ok_and(|turns| turns.len() == 3 && turns.contains(&interrupted))
+    });
+    drop(remote);
+    wait_until(&mut host, |cx| crate::remote::subscribed(cx).is_empty());
 }
 
 #[gpui::test]
