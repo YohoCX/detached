@@ -1943,7 +1943,7 @@ fn the_session_pane_opens_the_compare_tool(cx: &mut TestAppContext) {
 fn a_change_row_spans_the_explorer(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         let repo = repo(sb, "app");
-        write(&repo, [("dirty.txt", "dirty\n")]);
+        write(&repo, [("README.md", "dirty\n")]);
     });
     cx.click("sessions.row.main");
     cx.click("tree.changes");
@@ -1953,6 +1953,7 @@ fn a_change_row_spans_the_explorer(cx: &mut TestAppContext) {
         cx.find(("tree.change", 0usize)).unwrap(),
     );
     assert!(row.bounds().size.width > rows.bounds().size.width - px(16.));
+    assert_eq!(label(cx, "tree.changeStatus").as_deref(), Some("M"));
 }
 
 #[gpui_kit::test]

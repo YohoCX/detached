@@ -174,6 +174,7 @@ pub struct Log {
     timers: [Option<Task<()>>; 3],
     /// The selected rows by SHA, so a reload keeps them.
     sel: HashSet<String>,
+    jump: Option<String>,
     /// Where Shift ranges and the arrows start.
     anchor: usize,
     focus: FocusHandle,
@@ -263,6 +264,7 @@ impl Log {
             inputs,
             timers: Default::default(),
             sel: HashSet::new(),
+            jump: None,
             anchor: 0,
             focus: cx.focus_handle(),
             worktree: false,
@@ -323,6 +325,7 @@ impl Log {
         if f == self.filters && !switched {
             return;
         }
+        self.jump = None;
         let fields = self.filters.fields.iter().zip(&f.fields);
         for (input, (old, new)) in self.inputs.iter().zip(fields) {
             if old != new && input.read(cx).value().as_ref() != new {
@@ -376,6 +379,7 @@ impl Log {
                 }
                 this.lanes = rows.iter().map(lanes).fold(this.lanes, usize::max);
                 this.rows.extend(rows);
+                this.reveal_commit();
                 cx.notify();
             })
             .ok();
@@ -420,7 +424,25 @@ impl Log {
         self.rows.iter().position(|r| r.sha == sha)
     }
 
+    pub(super) fn select_commit(&mut self, sha: &str, cx: &mut Context<Self>) {
+        self.sel = HashSet::from([sha.into()]);
+        self.jump = Some(sha.into());
+        self.worktree = false;
+        self.reveal_commit();
+        self.show(cx);
+        cx.notify();
+    }
+
+    fn reveal_commit(&mut self) {
+        if let Some(i) = self.jump.as_deref().and_then(|sha| self.index(sha)) {
+            self.jump = None;
+            self.anchor = i;
+            self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
+        }
+    }
+
     fn choose(&mut self, i: usize, how: Pick, worktree: bool, cx: &mut Context<Self>) {
+        self.jump = None;
         self.sel = pick(&self.rows, &self.sel, self.anchor, i, how);
         if how != Pick::Range {
             self.anchor = i;
@@ -447,12 +469,15 @@ impl Log {
     /// Puts the selected rows in the side panel in list order. A reload calls it once done, so
     /// the panel keeps its commits while the rows stream in.
     fn show(&mut self, cx: &mut Context<Self>) {
-        let shas: Vec<String> = self
+        let mut shas: Vec<String> = self
             .rows
             .iter()
             .filter(|r| self.sel.contains(&r.sha))
             .map(|r| r.sha.clone())
             .collect();
+        if shas.is_empty() {
+            shas.extend(self.jump.iter().cloned());
+        }
         let worktree = self.worktree;
         let same = |d: &(Vec<String>, bool, _)| d.0 == shas && d.1 == worktree;
         if self.details.as_ref().map_or(shas.is_empty(), same) {
@@ -598,13 +623,15 @@ impl Log {
                     .ok();
                 }
                 Err(e) => {
+                    let details = e.to_string();
                     let failed = Notice {
                         level: Level::Error,
                         title: format!("New branch {name} failed"),
-                        body: Some(e.to_string()),
+                        body: Some(detached_core::git::error_summary(&details)),
                         ..Default::default()
                     };
-                    Activity::global(cx).update(cx, |a, cx| a.notify(failed, cx));
+                    Activity::global(cx)
+                        .update(cx, |a, cx| a.notify_with_details(failed, Some(details), cx));
                 }
             })
         })

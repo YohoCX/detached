@@ -32,6 +32,10 @@ fn literal(path: &str) -> String {
 }
 
 pub fn working_line_counts(env: &Env, repo: &Path) -> Result<WorkingLineCounts> {
+    line_counts(env, repo, "HEAD")
+}
+
+pub(crate) fn line_counts(env: &Env, repo: &Path, base: &str) -> Result<WorkingLineCounts> {
     let text = out(
         env,
         repo,
@@ -44,7 +48,7 @@ pub fn working_line_counts(env: &Env, repo: &Path) -> Result<WorkingLineCounts> 
             "--no-textconv",
             "--diff-algorithm=histogram",
             "--ignore-submodules=all",
-            "HEAD",
+            arg(base)?,
             "--",
         ],
         Kind::Read,
@@ -555,6 +559,19 @@ mod tests {
         assert_eq!(counts["renamed file"], Some((0, 0)));
         assert_eq!(counts["image.bin"], None);
         assert_eq!(counts["tracked.txt"], Some((2, 0)));
+    }
+
+    #[test]
+    fn counts_from_a_base_include_committed_and_worktree_edits() {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("work");
+        sb.commit(&repo, "tracked.txt", "committed\n", "topic");
+        std::fs::write(repo.join("tracked.txt"), "committed\nworking\n").unwrap();
+        let env = sb.state.env();
+        let counts = line_counts(&env, &repo, "HEAD^").unwrap();
+        assert_eq!(counts["tracked.txt"], Some((2, 0)));
+        let counts = working_line_counts(&env, &repo).unwrap();
+        assert_eq!(counts["tracked.txt"], Some((1, 0)));
     }
 
     #[test]

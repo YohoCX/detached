@@ -264,6 +264,10 @@ pub fn working_line_counts(s: &AppState, repo: &str) -> Result<WorkingLineCounts
     diff::working_line_counts(&s.env(), Path::new(repo))
 }
 
+pub fn compare_line_counts(s: &AppState, repo: &str, base: &str) -> Result<WorkingLineCounts> {
+    diff::line_counts(&s.env(), Path::new(repo), base)
+}
+
 pub fn compare_base(s: &AppState, repo: &str, base: Option<&str>) -> Result<CompareBase> {
     diff::compare_base(&s.env(), Path::new(repo), base)
 }

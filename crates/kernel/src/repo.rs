@@ -14,18 +14,26 @@ use crate::workspace::Workspace;
 const FADE: Duration = Duration::from_secs(6);
 
 pub fn working_line_counts(cx: &mut App, repo: &str) -> Entity<Resource<WorkingLineCounts>> {
+    compare_line_counts(cx, repo, None)
+}
+
+pub fn compare_line_counts(
+    cx: &mut App,
+    repo: &str,
+    base: Option<String>,
+) -> Entity<Resource<WorkingLineCounts>> {
     let scope = Workspace::get(cx).scope().clone();
     let path = repo.to_owned();
     resource::named(
         cx,
         scope,
-        format!("working-line-counts\0{repo}"),
+        format!("working-line-counts\0{repo}\0{}", base.as_deref().unwrap_or("HEAD")),
         Policy {
             fresh_for: None,
             poll: None,
         },
         vec![On::Status(repo.into())],
-        move |scope, cx| scope.working_line_counts(cx, path.clone()),
+        move |scope, cx| scope.compare_line_counts(cx, path.clone(), base.clone()),
     )
 }
 

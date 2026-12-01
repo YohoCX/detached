@@ -597,6 +597,28 @@ fn selected(cx: &mut VisualTestContext, i: usize) -> Option<bool> {
 }
 
 #[gpui_kit::test]
+fn commit_quick_look_opens_log_with_the_peeked_commit_selected(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, layout);
+    let solo = cx.sb.solo();
+    let expected = want(&cx.sb, &solo, &["HEAD~1"]);
+    toggle_log(cx);
+    wait_for_status(cx, "3 commits");
+    cx.click(("log.row", 0usize));
+    cx.press("space");
+    wait_until(cx, |cx| cx.find("ql.commit").is_some());
+    cx.press("right");
+    wait_until(cx, |cx| {
+        label(cx, "ql.commit").is_some_and(|s| s.starts_with(&expected[..7]))
+    });
+    cx.click("ql.openTab");
+    wait_until(cx, |cx| {
+        cx.find("doc.log").is_some_and(|e| e.visible())
+            && field(cx, "Commit").as_deref() == Some(expected.as_str())
+            && selected(cx, 1) == Some(true)
+    });
+}
+
+#[gpui_kit::test]
 fn click_cmd_click_and_shift_click_show_the_selection_newest_first(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
     let solo = cx.sb.solo();

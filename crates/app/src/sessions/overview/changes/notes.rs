@@ -12,7 +12,7 @@ use kernel::diff_notes::{Anchor, Note};
 use kernel::workspace::Workspace;
 
 use super::WorkingChanges;
-use crate::files::{Annotation, DiffOptions, DiffSide, OnAdd};
+use crate::files::{Annotation, DiffOptions, DiffSide, OnAdd, Side};
 use crate::ui::key_hints::HintClick;
 use crate::ui::theme::{mono, room, segment};
 use crate::ui::{self, Signal, radius, space, text, theme};
@@ -113,7 +113,17 @@ impl WorkingChanges {
             .notes(cx)
             .into_iter()
             .enumerate()
-            .filter(|(_, note)| Some(&note.anchor.doc) == self.selected.as_ref())
+            .filter(|(_, note)| {
+                let doc = &note.anchor.doc;
+                self.selected.as_ref().is_some_and(|shown| {
+                    doc == shown
+                        || (doc.left == Side::Head
+                            && doc.repo == shown.repo
+                            && doc.path == shown.path
+                            && doc.orig_path == shown.orig_path
+                            && doc.right == shown.right)
+                })
+            })
             .map(|(i, note)| {
                 let side = match note.anchor.side {
                     PatchSide::Old => DiffSide::Original,
@@ -299,6 +309,19 @@ impl WorkingChanges {
                     .flex_wrap()
                     .items_center()
                     .gap(space::SM)
+                    .child(
+                        div()
+                            .id("room.notes.place")
+                            .test_support()
+                            .aria_label(place.clone())
+                            .w_full()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(mono(cx))
+                            .text_size(text::label())
+                            .text_color(theme(cx).muted)
+                            .child(place),
+                    )
                     .child(ui::signal_dot(Signal::Wait, cx))
                     .child(
                         ui::quiet_button("room.notes.toggle", label.clone(), cx)
@@ -312,16 +335,6 @@ impl WorkingChanges {
                                 this.notes_open = !this.notes_open;
                                 cx.notify();
                             })),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(mono(cx))
-                            .text_size(text::label())
-                            .text_color(theme(cx).muted)
-                            .child(place),
                     )
                     .child(
                         ui::quiet_button("room.notes.clear", "Clear", cx)
@@ -385,14 +398,16 @@ impl NoteCard {
         div()
             .flex()
             .flex_col()
+            .min_w_0()
             .gap(space::XS)
-            .px(space::MD)
+            .px(space::SM)
             .py(space::SM)
             .rounded(radius::ITEM)
-            .bg(t.wait_bg)
+            .bg(t.card)
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
                     .items_center()
                     .gap(space::XS)
                     .text_size(text::label())
@@ -404,10 +419,10 @@ impl NoteCard {
                             .text_color(t.fg)
                             .child(format!("Diff Note #{}", self.n)),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(place))
                     .child(
                         ui::quiet_button("room.note.edit", "Edit", cx)
                             .test_support()
+                            .flex_none()
                             .h(segment::height())
                             .px(space::XS)
                             .text_size(text::label())
@@ -419,6 +434,7 @@ impl NoteCard {
                     .child(
                         ui::quiet_button("room.note.resolve", "Resolve", cx)
                             .test_support()
+                            .flex_none()
                             .h(segment::height())
                             .px(space::XS)
                             .text_size(text::label())
@@ -443,6 +459,14 @@ impl NoteCard {
             )
             .child(
                 div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(text::label())
+                    .text_color(t.muted)
+                    .child(place),
+            )
+            .child(
+                div()
                     .id("room.note.body")
                     .test_support()
                     .aria_label(self.note.body.clone())
@@ -455,12 +479,12 @@ impl NoteCard {
 
 impl Render for NoteCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Inset under the code, past the line numbers.
         div()
-            .pl(room::NOTE_INSET)
-            .pr(space::LG)
+            .w_full()
+            .min_w_0()
+            .px(space::XS)
             .py(space::XS)
-            .child(self.body(false, cx))
+            .child(self.body(false, cx).id("room.note.card").test_support())
     }
 }
 

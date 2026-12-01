@@ -27,7 +27,7 @@ use crate::ui::key_hints::HintClick;
 use crate::ui::suggest::{Commit, Focused};
 use crate::ui::theme::control::ICON;
 use crate::ui::{self, Icon, Suggest, segmented, space, text, theme};
-use crate::util::{Status, base_name, dir_name, status_of};
+use crate::util::{Status, base_name, dir_name, letter, status_of};
 use crate::{actions, chat};
 use kernel::blocking;
 use kernel::calls::ScopeId;
@@ -934,6 +934,8 @@ impl Tree {
             }
             TreeRowKind::Change(change) => {
                 let (repo, change) = (entry.repo.clone(), change.clone());
+                let status = status_of(&change);
+                let color = if status == Status::Conflict { t.error } else { t.muted };
                 return ui::list_row(("tree.change", i), on, focused, cx)
                     .w_full()
                     .test_support()
@@ -943,7 +945,14 @@ impl Tree {
                     .pl(space::XXL)
                     .pr(space::MD)
                     .gap(space::SM)
-                    .child(ui::status(status_of(&change), cx))
+                    .child(
+                        ui::status(status, cx)
+                            .id("tree.changeStatus")
+                            .test_support()
+                            .aria_label(letter(status))
+                            .border_0()
+                            .text_color(color),
+                    )
                     .child(div().truncate().child(change.path.clone()))
                     .on_hint_click(
                         cx.listener(move |this, _, _, cx| this.open_change(&repo, &change, cx)),
@@ -1065,8 +1074,8 @@ impl Tree {
             .aria_label(name.clone())
             .when_some(r.status, |d, s| {
                 d.aria_description(format!("{s:?}").to_lowercase())
-                    .text_color(t.status(s))
             })
+            .when(r.status == Some(Status::Conflict), |d| d.text_color(t.error))
             .when(r.ignored, |d| {
                 d.text_color(t.muted).aria_description("ignored")
             })

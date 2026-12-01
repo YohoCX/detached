@@ -78,6 +78,10 @@ fn a_commit_message_draft_can_be_copied_until_the_staged_tree_changes(cx: &mut T
     app.simulate_resize(size(px(1400.), px(900.)));
     app.click("rail.review");
     wait_until(app, |app| app.find(("review.draft", 0usize)).is_some());
+    assert_eq!(
+        app.find(("review.status", 0usize)).unwrap().label(),
+        Some("1 changed")
+    );
     app.click(("review.draft", 0usize));
     wait_until(app, |app| app.find(("review.draft.copy", 0usize)).is_some());
     assert_eq!(
@@ -102,6 +106,31 @@ fn a_commit_message_draft_can_be_copied_until_the_staged_tree_changes(cx: &mut T
         app.find(("review.draft.stale", 0usize)).is_some()
     });
     assert!(app.find(("review.draft.copy", 0usize)).is_none());
+}
+
+#[gpui_kit::test]
+fn a_clean_session_needs_commits_ahead_of_its_base_to_count_as_ready(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        let (_, tree) = member(sb, "api", false);
+        adopt(sb, &[&tree]);
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click("rail.review");
+    wait_until(app, |app| {
+        app.find(("review.result", 0usize))
+            .is_some_and(|e| e.label() == Some("No commits ahead"))
+    });
+    assert_eq!(app.find(("review.status", 0usize)).unwrap().label(), Some("clean"));
+    assert!(app.find("rail.review.count").is_none());
+
+    let tree = detached_core::os::canonical(&app.sb.path("api-worktree")).unwrap();
+    app.sb.commit(&tree, "work", "topic", "work");
+    app.update(|_, cx| kernel::invalidate::status(cx, tree.to_str().unwrap()).detach());
+    wait_until(app, |app| {
+        app.find(("review.status", 0usize))
+            .is_some_and(|e| e.label() == Some("ready"))
+            && app.find("rail.review.count").is_some_and(|e| e.label() == Some("1"))
+    });
 }
 
 #[gpui_kit::test]

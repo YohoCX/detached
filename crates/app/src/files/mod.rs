@@ -23,6 +23,7 @@ use gpui_kit::{AnyView, App, AppContext, Window};
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, AppSpec};
 use changes::Changes;
+pub(crate) use changes::{Compared, compared};
 pub(crate) use code::language_for;
 use loose::LooseDocs;
 pub(crate) use markdown::{data_image, is_markdown};

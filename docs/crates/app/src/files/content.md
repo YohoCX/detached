@@ -19,6 +19,7 @@ preview use the same captured workspace as the open tab.
    canonicalizes paths and chooses the deepest checkout or a loose tab.
 2. `files/tree.rs` loads the root or lazy ignored-folder children from the scoped kernel. Changes
    compares against the merge base on that kernel. Quick Look reads file and diff data there too.
+   Tree names and status letters stay monochrome, with red for conflicts.
 3. File and diff tabs capture the scope when created. Working-tree files follow status and exact
    file watches, diffs follow status and refs, loose tabs follow file watches and window activation,
    and revision views follow refs. Held views reload after reconnect.
@@ -35,7 +36,7 @@ preview use the same captured workspace as the open tab.
    client's draft store. Opening the tab can recover its draft even with the host offline.
 7. The Files settings page and the tree's Hide action edit the selected machine's rules. The
    file tree reads hidden and nesting rules from that machine's settings snapshot.
-8. The session room uses the captured scope for its working diff and Markdown preview. The
+8. The session room uses the captured scope for its base-to-worktree diff and Markdown preview. The
    Preview lens loads indexed document paths and README availability through a named resource.
    It reads the selected Markdown file and resolves its links in the same workspace.
 

@@ -27,7 +27,9 @@ and `checkout` use the same named kernel calls for local and host checkouts.
    one request. Checkout results feed the original success, warning, refusal and stash notices.
 5. Fetch, pull and prune send named writes to the captured workspace. A bulk sync runs up to four
    repositories at once and updates their outcomes in that workspace. Session pull sends the status
-   shown for each checkout so the host can recheck it before applying the pull.
+   shown for each checkout so the host can recheck it before applying the pull. A failed sync or
+   checkout shows a short reason in a red toast. Bulk sync keeps one failure entry in Events with
+   the per-repo outcomes and full Git diagnostics.
 6. The Accounts, Repository and Git pages share a model owned by the settings dialog's window.
    They capture the workspace and repository on open. They read the selected machine's account
    list, Git environment and repository pickers again when that machine's settings revision moves.
@@ -45,6 +47,7 @@ and `checkout` use the same named kernel calls for local and host checkouts.
 case creates a host workspace, browses a host-only folder, checks out a branch, and observes the notice
 and the original client branch. The owner's UI test gate runs the case.
 The session pull case changes a host checkout after the prompt and verifies that the host refuses it.
+The fetch failure case checks the short toast and the full diagnostic in a single red Event.
 The settings case saves and edits an account from both windows, checks the host token against the
 fake forge, and sees a Git setting from the home window reach the remote window.
 `crates/app/tests/remote_states.rs` covers the grouped switcher, `Cmd+Shift+H` / `Cmd+Shift+C`,

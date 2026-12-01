@@ -268,6 +268,15 @@ fn say(text: String, error: bool, cx: &mut App) {
     Activity::global(cx).update(cx, |a, cx| a.say(text, error, cx));
 }
 
+fn feedback_name<'a>(workspace: &'a Workspace, scope: &ScopeId, repo: &'a str) -> &'a str {
+    let name = workspace.name_of_in(scope, repo);
+    if name == repo {
+        crate::util::folder_name(repo)
+    } else {
+        name
+    }
+}
+
 /// A top bar widget that reads `label`; `title` is its tooltip.
 fn widget(
     id: &'static str,

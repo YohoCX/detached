@@ -30,6 +30,8 @@ open their merge requests.
 
 1. Open Review from the rail or from a mission peek. Select a session to see its members. Each
    row counts commits ahead of the saved base SHA and resolves the target branch by its saved base label.
+   A session needs at least one commit ahead of a pinned base before it can show as ready or count
+   in the rail's Review badge.
 2. Local acceptance requires a passing result for the current commit when the repo has a
    configured `check`. Run it from the row or from the conductor. Both use the same trust rules
    and log store.
@@ -41,8 +43,8 @@ open their merge requests.
    An existing open MR for the same branch and target is reused.
 5. The serving kernel retains results per repository and mirrors them with the running state.
    The Activity operation belongs to that workspace and cancels on the serving kernel.
-   If a push succeeds and the MR fails, Review reports both outcomes. The owner can retry the
-   action for the same commits.
+   If a push succeeds and the MR fails, Review reports both outcomes. A failed push shows a short
+   reason and keeps the full diagnostic in Events. The owner can retry the action for the same commits.
 6. A row with staged changes offers **Draft commit message with AI**. The serving kernel sends
    the staged patch to its configured chat agent for a single turn in a temporary directory and
    mirrors the draft state. **Copy message** puts a fresh draft on the client's clipboard on
@@ -67,8 +69,8 @@ open their merge requests.
 Core tests next to the module cover stale commits, dirty and diverged targets, pinned bases and
 checks tied to a clean commit and definition. The kernel loopback test covers concurrent
 acceptance and a partial merge after a target changes. `crates/app/tests/review.rs` covers
-confirmation, a host merge and a real push with MRs on the forge fake, including an unchanged
-member and a repeat publish.
+readiness before and after a commit, confirmation, a host merge and a real push with MRs on the
+forge fake, including an unchanged member and a repeat publish.
 
 Draft tests cover the staged patch, independent HEAD and tree changes, the untouched index and
 object store, cancellation by checkout and operation ID, and Review through a fake agent on

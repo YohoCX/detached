@@ -459,9 +459,9 @@ fn fetch_all_and_pull_all_report_per_repo_and_the_diverged_repo_is_left_as_it_wa
     assert_eq!(outcome(cx, &app).as_deref(), Some("Up to date"));
     assert_eq!(outcome(cx, &lib).as_deref(), Some("No upstream"));
     let notices = cx.activity(|s, _| s.notices.clone());
-    let warned = notices.iter().filter(|n| n.level == Level::Warn);
-    let titles: Vec<_> = warned.map(|n| n.title.as_str()).collect();
-    assert_eq!(titles, ["Pull all: 1 not updated"]);
+    let errors = notices.iter().filter(|n| n.level == Level::Error);
+    let titles: Vec<_> = errors.map(|n| n.title.as_str()).collect();
+    assert_eq!(titles, ["Pulled 4 of 5 repositories"]);
 
     cx.executor().advance_clock(Duration::from_secs(6));
     settle(cx);
@@ -472,6 +472,40 @@ fn fetch_all_and_pull_all_report_per_repo_and_the_diverged_repo_is_left_as_it_wa
         rev(cx, "group/api", "origin/main")
     );
     assert_eq!(rev(cx, "group/web", "HEAD"), web_head);
+}
+
+#[gpui_kit::test]
+fn fetch_reports_a_short_red_failure_and_keeps_the_git_details_in_events(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let broken = repo(sb, "repo-1");
+        repo(sb, "repo-2");
+        let missing = sb.path("bare/repo-1.git");
+        sb.git(&broken, &["remote", "add", "origin", missing.to_str().unwrap()]);
+    });
+    cx.click("sync.fetch");
+    says(cx, "Fetched 1 of 2 repositories", true);
+    let missing = cx.sb.path("bare/repo-1.git");
+    let missing = missing.to_str().unwrap();
+    cx.activity(|a, _| {
+        let notice = a.notices.last().unwrap();
+        assert_eq!(notice.level, Level::Error);
+        assert_eq!(notice.title, "Fetched 1 of 2 repositories");
+        assert_eq!(notice.body.as_deref(), Some("repo-1: the remote is unreachable"));
+        let entries: Vec<_> = a.log.iter().filter(|e| e.text.contains("repo-1")).collect();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].level, Level::Error);
+        assert!(entries[0].text.contains(missing));
+    });
+    open_repositories(cx);
+    select(cx, "repo-1");
+    assert!(cx.update(|w, cx| actions::run(w, cx, "vcs.fetch")));
+    let title = "Fetch failed for repo-1: the remote is unreachable";
+    says(cx, title, true);
+    let notice = cx.activity(|a, _| a.notices.last().cloned()).unwrap();
+    assert_eq!(notice.level, Level::Error);
+    assert_eq!(notice.title, title);
+    assert!(notice.body.is_none());
+    assert!(cx.find(("notice", notice.id as usize)).is_some_and(|e| e.visible()));
 }
 
 #[gpui_kit::test]
@@ -549,7 +583,7 @@ fn the_bulk_buttons_count_while_a_sync_runs_and_start_no_second_one(cx: &mut Tes
     assert_eq!(label(cx, "sync.fetch"), "Fetch");
     let n = cx.activity(|s, _| s.notices.last().cloned()).unwrap();
     let text = (n.title.as_str(), n.body.as_deref());
-    assert_eq!(text, ("Fetch all: 1 not updated", Some("hang: cancelled")));
+    assert_eq!(text, ("Fetched 1 of 2 repositories", Some("hang: cancelled")));
 }
 
 fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> String {

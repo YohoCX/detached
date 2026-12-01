@@ -278,18 +278,23 @@ pub(crate) fn start(
                     );
                 }
                 if let Outcome::Failed(e) | Outcome::Published(Err(e)) = outcome {
+                    let name = Workspace::get(cx).name_of_in(&scope, &row.repo);
+                    let name = if name == row.repo {
+                        name.rsplit(['/', '\\']).next().unwrap_or(name)
+                    } else {
+                        name
+                    };
+                    let title = format!("{label} failed for {name}");
                     Activity::global(cx).update(cx, |a, cx| {
-                        a.notify(
+                        a.notify_with_details(
                             Notice {
                                 level: Level::Error,
-                                title: format!(
-                                    "{label} — {}",
-                                    Workspace::get(cx).name_of(&row.repo)
-                                ),
-                                body: Some(e.clone()),
+                                title,
+                                body: Some(detached_core::git::error_summary(e)),
                                 repo: Some(row.checkout.clone()),
                                 ..Notice::default()
                             },
+                            Some(e.clone()),
                             cx,
                         )
                     });

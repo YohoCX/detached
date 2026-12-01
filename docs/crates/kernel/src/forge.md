@@ -41,7 +41,8 @@ for failed jobs and their logs.
    reconnecting. GitHub serves final log text after completion, with steps available meanwhile.
 4. The first MR comparison checks for the Git objects on the workspace's owner. When needed, a
    named fetch resolves the MR remote and refs there and reports progress through scoped Activity.
-   Comparisons and comment hunks use that checkout's Git history.
+   Comparisons and comment hunks use that checkout's Git history. The MR page shows a short reason
+   if fetching fails and logs the full diagnostic in Events.
 5. MR and pipeline writes invalidate their scoped resources. The client shows the outcome in
    status feedback and keeps failures as notices in Events. The CI event popover can open the
    failed job or pipeline URL in the client's browser.
@@ -62,6 +63,6 @@ for failed jobs and their logs.
 `crates/kernel/src/forge.rs` compares local and loopback reads, checks refresh after a host
 review, and verifies that a host MR fetch gets the missing objects without moving refs.
 `crates/app/tests/forge.rs` covers loopback creation, approval, pipeline dispatch and cancellation,
-job retry, error notices, and job-log reconnect without a client forge account.
+job retry, fetch error feedback, and job-log reconnect without a client forge account.
 `crates/app/tests/popups.rs` checks the CI failure log and browser link.
 `crates/core/src/forge/tests.rs` checks stale creation forms and log paging.

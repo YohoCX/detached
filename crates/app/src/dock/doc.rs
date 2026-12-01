@@ -141,6 +141,23 @@ pub(super) struct Saved {
 }
 
 impl DocTab {
+    pub(super) fn mount(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyView {
+        if let Some(view) = &self.view {
+            return view.clone();
+        }
+        let kind = self.kind.clone();
+        let view = kind.view(&mut self.doc, self.archived, window, cx);
+        if let Some(at) = self.position {
+            kind.restore_position(&view, at, cx);
+        }
+        self.view = Some(view.clone());
+        if self.focus.is_focused(window) {
+            let view = view.clone();
+            window.defer(cx, move |w, cx| kind.activated(&view, w, cx));
+        }
+        view
+    }
+
     pub(super) fn new(
         doc: Doc,
         kind: Rc<dyn DocKind>,
@@ -315,17 +332,7 @@ impl Render for DocTab {
             })
             .flatten();
         if self.view.is_none() && archive.is_none() {
-            let kind = self.kind.clone();
-            let view = kind.view(&mut self.doc, self.archived, window, cx);
-            if let Some(at) = self.position {
-                kind.restore_position(&view, at, cx);
-            }
-            self.view = Some(view);
-            if self.focus.is_focused(window)
-                && let Some(view) = self.view.clone()
-            {
-                window.defer(cx, move |w, cx| kind.activated(&view, w, cx));
-            }
+            self.mount(window, cx);
         }
         div()
             .flex()

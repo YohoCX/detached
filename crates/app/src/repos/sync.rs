@@ -3,6 +3,7 @@
 use std::{collections::HashMap, fmt::Display};
 
 use detached_core::error::{Error, Result as CoreResult};
+use detached_core::git::error_summary;
 use detached_core::types::{PullResult, RepoStatus};
 use futures::{FutureExt, StreamExt, stream};
 use gpui_kit::base::TestSupportExt;
@@ -107,7 +108,23 @@ fn run(
 }
 
 fn show_outcome(scope: &ScopeId, repo: &str, o: &Outcome, cx: &mut App) {
-    Repo::update_in(cx, scope, repo, |r, cx| r.set_outcome(o.clone(), cx));
+    let mut outcome = o.clone();
+    if !outcome.ok {
+        outcome.text = error_summary(&outcome.text);
+    }
+    Repo::update_in(cx, scope, repo, |r, cx| r.set_outcome(outcome, cx));
+}
+
+fn failure(operation: &str, name: &str, error: String, cx: &mut App) {
+    let summary = error_summary(&error);
+    let notice = Notice {
+        level: Level::Error,
+        title: format!("{operation} failed for {name}: {summary}"),
+        ..Notice::default()
+    };
+    Activity::global(cx).update(cx, |a, cx| {
+        a.report(notice, (summary != error).then_some(error), cx);
+    });
 }
 
 pub(crate) fn pull(scope: Scope, repo: String, expected: RepoStatus, cx: &mut App) {
@@ -123,14 +140,21 @@ pub(super) fn sync_one_in(scope: Scope, kind: Kind, repo: String, cx: &mut App) 
 }
 
 fn sync(scope: Scope, kind: Kind, repo: String, expected: Option<RepoStatus>, cx: &mut App) {
-    let name = Workspace::get(cx).name_of_in(scope.id(), &repo).to_owned();
+    let name = super::feedback_name(Workspace::get(cx), scope.id(), &repo).to_owned();
     let done = run(&scope, kind, repo.clone(), expected, cx);
     cx.spawn(async move |cx| {
         let o = outcome(done.await);
         cx.update(|cx| {
             show_outcome(scope.id(), &repo, &o, cx);
-            let text = format!("{name}: {}", o.text);
-            Activity::global(cx).update(cx, |a, cx| a.say(text, !o.ok, cx));
+            if o.ok {
+                super::say(format!("{name}: {}", o.text), false, cx);
+            } else {
+                let operation = match kind {
+                    Kind::Fetch => "Fetch",
+                    Kind::Pull => "Pull",
+                };
+                failure(operation, &name, o.text, cx);
+            }
         });
     })
     .detach();
@@ -208,29 +232,35 @@ fn sync_batch(
                 kernel::autofetch::set_manual_batch(local_running, cx);
             }
             let failed: Vec<_> = results.iter().filter(|(_, o)| !o.ok).collect();
-            let (verb, noun) = match kind {
-                Kind::Fetch => ("Fetched", "Fetch"),
-                Kind::Pull => ("Pulled", "Pull"),
+            let verb = match kind {
+                Kind::Fetch => "Fetched",
+                Kind::Pull => "Pulled",
             };
             let n = results.len();
             let said = format!("{verb} {} of {n} repositories", n - failed.len());
-            let notice = (!failed.is_empty()).then(|| {
-                let w = Workspace::get(cx);
-                let lines = failed
-                    .iter()
-                    .map(|(r, o)| format!("{}: {}", w.name_of_in(scope.id(), r), o.text));
-                Notice {
-                    level: Level::Warn,
-                    title: format!("{noun} all: {} not updated", failed.len()),
-                    body: Some(lines.collect::<Vec<_>>().join("\n")),
-                    ..Notice::default()
+            if failed.is_empty() {
+                super::say(said, false, cx);
+                return;
+            }
+            let w = Workspace::get(cx);
+            let mut summaries = Vec::new();
+            let mut details = Vec::new();
+            for (repo, o) in failed {
+                let name = super::feedback_name(w, scope.id(), repo);
+                let summary = error_summary(&o.text);
+                summaries.push(format!("{name}: {summary}"));
+                if summary != o.text {
+                    details.push(format!("{name}: {}", o.text));
                 }
-            });
+            }
+            let notice = Notice {
+                level: Level::Error,
+                title: said,
+                body: Some(summaries.join("\n")),
+                ..Notice::default()
+            };
             Activity::global(cx).update(cx, |a, cx| {
-                a.say(said, notice.is_some(), cx);
-                if let Some(n) = notice {
-                    a.notify(n, cx);
-                }
+                a.report(notice, (!details.is_empty()).then(|| details.join("\n")), cx);
             });
         });
     })
@@ -242,16 +272,13 @@ pub fn prune(repo: String, cx: &mut App) {
 }
 
 pub(super) fn prune_in(scope: Scope, repo: String, cx: &mut App) {
-    let name = Workspace::get(cx).name_of_in(scope.id(), &repo).to_owned();
+    let name = super::feedback_name(Workspace::get(cx), scope.id(), &repo).to_owned();
     let done = scope.sync(cx, repo, SyncOp::Prune);
     cx.spawn(async move |cx| {
         let pruned = done.await;
-        cx.update(|cx| {
-            let (text, error) = match pruned {
-                Ok(_) => (format!("{name}: pruned stale remote branches"), false),
-                Err(e) => (e.to_string(), true),
-            };
-            Activity::global(cx).update(cx, |a, cx| a.say(text, error, cx));
+        cx.update(|cx| match pruned {
+            Ok(_) => super::say(format!("{name}: pruned stale remote branches"), false, cx),
+            Err(e) => failure("Prune", &name, e.to_string(), cx),
         });
     })
     .detach();

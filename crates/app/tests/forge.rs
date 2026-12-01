@@ -1090,7 +1090,11 @@ fn a_head_missing_here_is_fetched_and_its_failure_shows(cx: &mut TestAppContext)
         label(cx, "mr.refs").is_some_and(|l| l != "Loading…")
     });
     let error = label(cx, "mr.refs").unwrap();
-    assert!(error.contains("/gitlab/group/app.git"), "{error}");
+    assert_eq!(error, "the remote is unreachable");
+    assert!(cx.activity(|a, _| a.log.iter().any(|entry| {
+        entry.level == kernel::activity::Level::Error
+            && entry.text.contains("/gitlab/group/app.git")
+    })));
     assert!(cx.find(("commit", 0usize)).is_none());
 }
 

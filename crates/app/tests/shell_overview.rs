@@ -59,6 +59,7 @@ fn the_rail_loads_saved_limits_without_a_chat_and_hides_an_unsupported_backend(
 
 fn worktree(sb: &Sandbox, name: &str, branch: &str) -> PathBuf {
     let main = repo(sb, name);
+    sb.git(&main, &["update-ref", "refs/remotes/origin/HEAD", "HEAD"]);
     let tree = sb.path(&format!("{name}-{branch}"));
     sb.git(
         &main,
@@ -125,6 +126,7 @@ fn overview_renders_the_three_zone_frame_title_bar_and_left_and_right_rails(
         let ws = sb.state.get_settings().workspaces[0].id.clone();
         let clean = worktree(sb, "api", "renewal");
         let dirty = worktree(sb, "web", "checkout");
+        sb.commit(&clean, "work.txt", "done\n", "session work");
         write(&dirty, [("draft.txt", "pending\n")]);
         ready_id = sessions::adopt(&sb.state, &ws, "Renewal", &[clean.display().to_string()])
             .unwrap()
@@ -134,6 +136,7 @@ fn overview_renders_the_three_zone_frame_title_bar_and_left_and_right_rails(
             .id;
     });
     app.simulate_resize(size(px(1400.), px(900.)));
+    wait_until(app, |app| app.find("overview.ready.0").is_some());
 
     for id in [
         "workspaces",
@@ -155,7 +158,7 @@ fn overview_renders_the_three_zone_frame_title_bar_and_left_and_right_rails(
         "overview.summary",
         "overview.ready",
         "overview.ready.0",
-        "overview.ready.1",
+        "overview.working.0",
         "overview.dispatch",
         "shell.right",
         "right.working",
@@ -167,11 +170,9 @@ fn overview_renders_the_three_zone_frame_title_bar_and_left_and_right_rails(
     assert!(app.find("shell.rail").is_none());
     assert!(app.find("session.explorer").is_none());
     assert_eq!(app.find("rail.overview").unwrap().selected(), Some(true));
-    // A session with changes and nothing running waits to be accepted, not under Working.
-    assert!(app.find("overview.working").is_none());
-    assert_eq!(label(app, "rail.review.count").as_deref(), Some("2"));
+    assert_eq!(label(app, "rail.review.count").as_deref(), Some("1"));
     assert_eq!(label(app, "overview.ready.0").as_deref(), Some("Renewal"));
-    assert_eq!(label(app, "overview.ready.1").as_deref(), Some("Checkout"));
+    assert_eq!(label(app, "overview.working.0").as_deref(), Some("Checkout"));
     assert!(
         app.find(SharedString::from(format!("sessions.row.{ready_id}")))
             .is_some()
@@ -337,6 +338,7 @@ fn rails_collapse_when_entering_a_session_and_at_narrow_width(cx: &mut TestAppCo
     let app = &mut open_app_with(cx, |sb| {
         let ws = sb.state.get_settings().workspaces[0].id.clone();
         let clean = worktree(sb, "api", "renewal");
+        sb.commit(&clean, "work.txt", "done\n", "session work");
         id = sessions::adopt(&sb.state, &ws, "Renewal", &[clean.display().to_string()])
             .unwrap()
             .id;
@@ -345,6 +347,7 @@ fn rails_collapse_when_entering_a_session_and_at_narrow_width(cx: &mut TestAppCo
     assert!(app.find("sessions").is_some());
     assert!(app.find("shell.right").is_some());
 
+    wait_until(app, |app| app.find("overview.ready.0").is_some());
     app.click("overview.ready.0");
     assert!(app.find("mission.peek").is_some_and(|e| e.visible()));
     app.press("enter");

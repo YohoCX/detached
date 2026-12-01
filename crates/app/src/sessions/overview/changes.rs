@@ -2,6 +2,7 @@ mod notes;
 
 use std::collections::{HashMap, HashSet};
 
+use detached_core::sessions::ComparisonBase;
 use detached_core::types::{FileChange, InProgress, RepoStatus, WorkingLineCounts};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
@@ -15,17 +16,23 @@ use kernel::{
     calls::Machine,
     diff_notes::Review,
     doc::Doc,
-    repo::{Repo, working_line_counts},
+    repo::{Repo, compare_line_counts},
     resource::Interest,
 };
 
-use crate::files::{DiffDoc, DiffView, Side, show_diff};
+use crate::files::{Compared, DiffDoc, DiffView, Side, compared, show_diff};
 use crate::ui::theme::{mono, room, segment};
 use crate::ui::{self, radius, space, text, theme};
 use crate::{dock, keymap, util};
 
 use super::sync_line;
 use crate::ui::key_hints::HintClick;
+
+struct Comparison {
+    base: String,
+    files: Interest<Compared>,
+    _loaded: Subscription,
+}
 
 pub(super) struct WorkingChanges {
     focus: FocusHandle,
@@ -39,7 +46,8 @@ pub(super) struct WorkingChanges {
     review: Option<Review>,
     notes_open: bool,
     draft: Option<notes::Draft>,
-    counts: HashMap<String, Interest<WorkingLineCounts>>,
+    comparisons: HashMap<String, Comparison>,
+    counts: HashMap<String, (Side, Interest<WorkingLineCounts>)>,
     _workspace: Subscription,
 }
 
@@ -68,6 +76,7 @@ impl WorkingChanges {
             review,
             notes_open: false,
             draft: None,
+            comparisons: HashMap::new(),
             counts: HashMap::new(),
             _workspace: Subscription::join(observe, subscribe),
         };
@@ -84,6 +93,7 @@ impl WorkingChanges {
             if self.active {
                 self.active = false;
                 self.diff = None;
+                self.comparisons.clear();
                 self.counts.clear();
             }
             return;
@@ -96,44 +106,69 @@ impl WorkingChanges {
         {
             self.repo_filter = None;
         }
-        let changes = |repo: &str| {
-            Repo::get(cx, repo)
-                .and_then(Repo::status)
-                .map_or(&[][..], |s| &s.changes)
-        };
-        let dirty: HashSet<_> = members
+        let repos: Vec<_> = members.iter().map(|r| r.path.clone()).collect();
+        let bases: HashMap<_, _> = work
+            .sessions()
             .iter()
-            .filter(|r| {
-                Repo::get(cx, &r.path)
-                    .and_then(Repo::status)
-                    .is_some_and(|s| s.head.is_some() && !s.changes.is_empty())
+            .find(|set| set.id == self.session)
+            .into_iter()
+            .flat_map(|set| &set.members)
+            .filter(|member| repos.contains(&member.path))
+            .filter_map(|member| match member.base_ref() {
+                ComparisonBase::Selected { sha: Ok(sha), .. } => Some((member.path.clone(), sha)),
+                _ => None,
             })
-            .map(|r| r.path.clone())
             .collect();
-        let filter = self.repo_filter.as_deref();
-        let next = self
-            .selected
-            .as_ref()
-            .filter(|d| {
-                filter.is_none_or(|f| f == d.repo) && members.iter().any(|r| r.path == d.repo)
-            })
-            .and_then(|d| {
-                let change = changes(&d.repo).iter().find(|c| c.path == d.path)?;
-                Some(diff_doc(&d.repo, change))
-            })
-            .or_else(|| {
-                members
-                    .iter()
-                    .filter(|r| filter.is_none_or(|f| f == r.path))
-                    .find_map(|r| changes(&r.path).first().map(|c| diff_doc(&r.path, c)))
-            });
-        self.counts.retain(|path, _| dirty.contains(path));
-        for path in dirty {
-            self.counts.entry(path.clone()).or_insert_with(|| {
-                let counts = working_line_counts(cx, &path);
-                Interest::view(counts, cx)
+        self.comparisons
+            .retain(|repo, comparison| bases.get(repo) == Some(&comparison.base));
+        for (repo, base) in bases {
+            self.comparisons.entry(repo.clone()).or_insert_with(|| {
+                let files = compared(cx, &repo, &base);
+                let loaded = cx.observe(&files, |this, _, cx| this.sync(cx));
+                Comparison {
+                    base,
+                    files: Interest::new(files, cx),
+                    _loaded: loaded,
+                }
             });
         }
+        let filter = self.repo_filter.as_deref();
+        let mut next = None;
+        let mut first = None;
+        self.counts.retain(|repo, _| repos.contains(repo));
+        for repo in repos {
+            let changes = self.files(&repo, cx);
+            let Some((doc, _)) = changes.first() else {
+                self.counts.remove(&repo);
+                continue;
+            };
+            if self
+                .counts
+                .get(&repo)
+                .is_none_or(|(side, _)| side != &doc.left)
+            {
+                let base = match &doc.left {
+                    Side::Rev { rev } => Some(rev.clone()),
+                    _ => None,
+                };
+                let counts = compare_line_counts(cx, &repo, base);
+                self.counts
+                    .insert(repo.clone(), (doc.left.clone(), Interest::view(counts, cx)));
+            }
+            if filter.is_none_or(|f| f == repo) {
+                if first.is_none() {
+                    first = Some(doc.clone());
+                }
+                if let Some(selected) = &self.selected
+                    && let Some((doc, _)) = changes
+                        .into_iter()
+                        .find(|(doc, _)| doc.repo == selected.repo && doc.path == selected.path)
+                {
+                    next = Some(doc);
+                }
+            }
+        }
+        let next = next.or(first);
         let entered = !self.active;
         self.active = true;
         if entered || self.selected != next {
@@ -170,10 +205,37 @@ impl WorkingChanges {
             .or(self.selected.as_ref().map(|d| d.repo.as_str()))
     }
 
+    fn files(&self, repo: &str, cx: &App) -> Vec<(DiffDoc, FileChange)> {
+        let status = Repo::get(cx, repo).and_then(Repo::status);
+        let working = status.map_or(&[][..], |s| &s.changes);
+        let mut seen = HashSet::new();
+        let Some(comparison) = self.comparisons.get(repo) else {
+            return working
+                .iter()
+                .filter(|c| seen.insert(&c.path))
+                .map(|c| (diff_doc(repo, c, &Side::Head), c.clone()))
+                .collect();
+        };
+        let Some((base, compared)) = comparison.files.loaded(cx).and_then(|r| r.value.as_ref())
+        else {
+            return vec![];
+        };
+        let left = Side::Rev {
+            rev: base.merge_base.clone(),
+        };
+        working
+            .iter()
+            .filter(|c| c.conflicted || c.index == '?')
+            .chain(compared)
+            .filter(|c| seen.insert(&c.path))
+            .map(|c| (diff_doc(repo, c, &left), c.clone()))
+            .collect()
+    }
+
     fn line_counts(&self, doc: &DiffDoc, cx: &App) -> Option<Option<(usize, usize)>> {
         self.counts
             .get(&doc.repo)
-            .and_then(|counts| counts.loaded(cx))
+            .and_then(|(_, counts)| counts.loaded(cx))
             .filter(|r| !r.loading() && r.error.is_none())
             .and_then(|r| r.value.as_ref()?.get(&doc.path).copied())
     }
@@ -267,15 +329,10 @@ impl WorkingChanges {
             return;
         };
         let name = Workspace::get(cx).name_of(&repo).to_string();
-        let Some(status) = Repo::get(cx, &repo).and_then(Repo::status) else {
-            return;
-        };
-        let mut seen = HashSet::new();
-        let all: Vec<_> = status
-            .changes
-            .iter()
-            .filter(|c| seen.insert(&c.path))
-            .map(|c| (diff_doc(&repo, c), util::status_of(c)))
+        let all: Vec<_> = self
+            .files(&repo, cx)
+            .into_iter()
+            .map(|(doc, c)| (doc, util::status_of(&c)))
             .collect();
         if all.is_empty() {
             return;
@@ -331,6 +388,13 @@ impl WorkingChanges {
             .and_then(super::super::shared_branch);
         let mut groups = vec![];
         for repo in work.session_repos().iter().filter(|_| self.active) {
+            if let Some(comparison) = self.comparisons.get(&repo.path) {
+                match comparison.files.loaded(cx) {
+                    Some(r) if r.error.is_some() => unavailable = true,
+                    Some(r) if r.value.is_some() => {}
+                    _ => pending = true,
+                }
+            }
             match Repo::get(cx, &repo.path).and_then(|r| r.status.as_ref()) {
                 Some(Ok(status)) => {
                     let branch = match &status.branch {
@@ -341,7 +405,8 @@ impl WorkingChanges {
                             .map(|sha| format!("Detached at {}", sha.get(..8).unwrap_or(sha))),
                         _ => None,
                     };
-                    if status.changes.is_empty()
+                    let files = self.files(&repo.path, cx);
+                    if files.is_empty()
                         && status.ahead == 0
                         && status.behind == 0
                         && !status.upstream_gone
@@ -350,12 +415,6 @@ impl WorkingChanges {
                     {
                         continue;
                     }
-                    let mut seen = HashSet::new();
-                    let files: Vec<_> = status
-                        .changes
-                        .iter()
-                        .filter(|c| seen.insert(&c.path))
-                        .collect();
                     groups.push((repo, status, branch, files));
                 }
                 Some(Err(_)) => unavailable = true,
@@ -371,7 +430,7 @@ impl WorkingChanges {
             let on = i == shown;
             let (added, deleted) = files
                 .iter()
-                .filter_map(|c| self.line_counts(&diff_doc(&repo.path, c), cx).flatten())
+                .filter_map(|(doc, _)| self.line_counts(doc, cx).flatten())
                 .fold((0, 0), |(a, d), (x, y)| (a + x, d + y));
             let label = format!(
                 "{} · {} {}",
@@ -454,20 +513,16 @@ impl WorkingChanges {
             .children(keys)
             .children(full);
         let notes = [
-            (
-                pending,
-                "overview.changePending",
-                "Loading worktree status…",
-            ),
+            (pending, "overview.changePending", "Loading changes…"),
             (
                 unavailable,
                 "overview.changeUnavailable",
-                "Some worktree statuses are unavailable",
+                "Some changes are unavailable",
             ),
             (
                 total == 0 && !pending && !unavailable,
                 "overview.changeNote",
-                "No working changes",
+                "No changes",
             ),
         ]
         .into_iter()
@@ -484,10 +539,10 @@ impl WorkingChanges {
         let group = groups.get(shown);
         let state =
             group.and_then(|(_, status, branch, _)| self.state_line(shown, status, branch, cx));
-        let rows = group.map(|(repo, _, _, files)| {
+        let rows = group.map(|(_, _, _, files)| {
             files
                 .iter()
-                .map(|c| self.file(diff_doc(&repo.path, c), c, cx))
+                .map(|(doc, c)| self.file(doc.clone(), c, cx))
                 .collect::<Vec<_>>()
         });
         let diff = self.diff.clone().filter(|_| self.selected.is_some());
@@ -595,12 +650,12 @@ fn operation(op: &InProgress) -> &'static str {
     }
 }
 
-fn diff_doc(repo: &str, change: &FileChange) -> DiffDoc {
+fn diff_doc(repo: &str, change: &FileChange, left: &Side) -> DiffDoc {
     DiffDoc {
         repo: repo.into(),
         path: change.path.clone(),
         orig_path: change.orig_path.clone(),
-        left: Side::Head,
+        left: left.clone(),
         right: Side::Worktree,
     }
 }
