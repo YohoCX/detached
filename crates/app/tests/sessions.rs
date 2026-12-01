@@ -1014,7 +1014,10 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
         cx.find(("sessions.archive.remove", 0usize)).is_some()
     });
     app.click(("sessions.archive.remove", 0usize));
-    wait_until(&mut app, |cx| cx.find(("sessions.force", 0usize)).is_some());
+    wait_until(&mut app, |cx| {
+        cx.find("sessions.remove.clean")
+            .is_some_and(|e| e.disabled().is_none())
+    });
     app.click("sessions.remove.clean");
     let web = PathBuf::from(&set.members[1].path);
     wait_until(&mut app, |cx| {
@@ -1024,6 +1027,13 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
     assert!(PathBuf::from(api).join("draft.txt").exists());
     app.click("sessions.provision.cancel");
     wait_until(&mut app, |cx| cx.find("sessions.provision").is_none());
+    wait_until(&mut app, |cx| {
+        cx.workspace(|w, _| {
+            w.sessions()
+                .iter()
+                .any(|s| s.id == set.id && !s.members[1].state.usable())
+        })
+    });
     app.click(("sessions.archive.resume", 0usize));
     wait_until(&mut app, |cx| cx.find("sessions.resume.confirm").is_some());
     app.click("sessions.resume.confirm");
