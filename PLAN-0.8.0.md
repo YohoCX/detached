@@ -3,8 +3,9 @@
 The new design, missions (the chat as conductor, the plan loop) and remote (full access), on a fixed foundation; every
 tech debt and backlog row done or dropped.
 
-**Status (2026-11-30): phases 1–4 and phase 6 P1–P3 done and merged to main, `cargo check` and `cargo fmt`
-clean; phase 5 remote starts on loopback. Spikes A and B gate the real network path. Left: P4 (the owner's), P5 docs, the gate with L6.**
+**Status (2026-12-01): phases 1–5 and 7 and phase 6 P1–P3 done and merged to main; the gate is green on main
+(fmt, clippy both ways, 1679 tests). Left: P4 (the owner's), P5 docs, L6, the owner's checks on macOS and the home
+host, spike B and the office network test.**
 
 Decisions: [release](docs/decisions/2026-11-27-release-0.8.0.md), [missions](docs/decisions/2026-11-27-missions.md),
 [remote transport](docs/decisions/2026-11-27-remote-transport.md), [Codex app-server](docs/decisions/2026-11-27-codex-app-server.md), [design](docs/decisions/2026-11-27-design-stillness.md), [Windows paused](docs/decisions/2026-11-30-windows-paused.md). Remote details: [PLAN-REMOTE.md](PLAN-REMOTE.md).
