@@ -1,25 +1,25 @@
 # Default keymap
 
-JetBrains macOS keymap. On Windows and Linux, Cmd is Ctrl and `Meta` names the Windows/Super key.
+JetBrains macOS keymap. On Linux, Cmd maps to Ctrl and `Meta` names the Super key.
 Override chords by action id in `keymap.json` in the app's config directory
-(`~/Library/Application Support/com.w-devs.detached`, `%APPDATA%\com.w-devs.detached`,
-`~/.config/com.w-devs.detached`), e.g. `{"file.goto": "Cmd+Shift+N"}`; an override that does not
-parse unbinds the action. M3 rows keep their chords free until their actions exist. Owner is the
-[PLAN-NATIVE.md](../PLAN-NATIVE.md) vertical that registers the action's handler.
+(`~/Library/Application Support/com.w-devs.detached` or `~/.config/com.w-devs.detached`).
+For example, `{"file.goto": "Cmd+Shift+N"}` changes Go to File. An empty or invalid override
+unbinds the action. The rollback chord is reserved. The Owner column records where each
+action was introduced. [Native client plan](../PLAN-NATIVE.md)
 
 Plugin tabs use `plugin.<id>.<tab>`. A tab's commands use `plugin.<id>.<tab>.<action>` while
 the tab is active. Bind either form in `keymap.json` and restart. Installed plugins supply no
 default chords.
 
-From navigation, press Cmd+Shift+Space to see its continuations. Press a continuation to run
-its action or Esc to dismiss the hint. An override can be a sequence of chords separated by
-spaces, such as `"panel.review": "Ctrl+G R"`. Each override replaces all default chords
-for its action. Sequences, including the leader, apply in navigation outside editors, text
-fields, and terminals.
+From navigation, press Cmd+Shift+Space (Ctrl+Shift+Space on Linux) to see the which-key hint.
+Follow it with O for Overview, R for Review, S for the session switcher, T for Terminal or F
+for navigation labels. Esc dismisses the hint. An override can be a sequence of chords separated
+by spaces, such as `"panel.review": "Ctrl+G R"`. Each override replaces all default chords for
+its action. Sequences apply outside editors, text fields and terminals.
 
-Press **F** from navigation to label visible controls with two letters. The first letter narrows
-the labels, and the second activates the matching control. Esc, an unmatched letter, or a
-mouse press dismisses the labels. Focused editors, text fields, and terminals retain their keys.
+Press **`f`** from navigation to label visible, enabled controls with two letters. The first
+letter narrows the labels and the second activates the matching control. Esc, an unmatched letter,
+a mouse press, scrolling or a focus change dismisses the labels.
 
 | Action id | Action | Keys | Milestone | Owner |
 | --- | --- | --- | --- | --- |
@@ -53,7 +53,7 @@ mouse press dismisses the labels. Focused editors, text fields, and terminals re
 | `vcs.fetchAll` / `vcs.pullAll` | Fetch / pull all repos | | M1 | V1 |
 | `vcs.checkout` / `vcs.newBranch` / `vcs.deleteBranch` | Checkout, new, delete branch | | M1 | V1 |
 | `vcs.prune` | Prune remote branches | | M1 | V1 |
-| `vcs.popup` | VCS operations popup | Ctrl+V; Alt+` on Windows and Linux | M1 | V3 |
+| `vcs.popup` | VCS operations popup | Ctrl+V / `` Alt+` `` on Linux | M1 | V3 |
 | `diff.show` | Show diff | Cmd+D | M1 | V2 |
 | `diff.next` / `diff.prev` | Next / previous change | F7 / Shift+F7 | M1 | V2 |
 | `vcs.rollback` | Rollback | Cmd+Alt+Z | M3 | — |
@@ -64,7 +64,7 @@ mouse press dismisses the labels. Focused editors, text fields, and terminals re
 | `mr.create` | Create a merge request from the current branch | | M2 | V5 |
 | `pipeline.run` | Run a pipeline for a branch | | M2 | V5 |
 | `markdown.preview` | Toggle the preview of an open markdown file | | M2 | V2 |
-| `panel.terminal` | Open a new host terminal in a host workspace. In a local workspace, open or focus the current repo's terminal below | Cmd+T / Cmd+Shift+Space T | M2 | V7, RM35 |
+| `panel.terminal` | Open a new host terminal in a host workspace. Open or focus the bottom terminal in a local workspace | Cmd+T / Cmd+Shift+Space T | M2 | V7, RM35 |
 | `panel.terminalLocal` | Open a new local terminal in the current tab strip | Cmd+Shift+T | 0.8.0 | RM35 |
 | `agent.chat` | Open a session chat in a named session, or a chat about the current repo in Main checkouts | | M2 | H11 |
 | `tabs.next` / `tabs.prev` | Next / previous tab in the focused pane | Cmd+Shift+] / Cmd+Shift+[ | W4 | F |
@@ -78,33 +78,33 @@ mouse press dismisses the labels. Focused editors, text fields, and terminals re
 | `panel.rightRail` | Show or Hide Right Rail | — | 0.8.0 | F |
 | `session.chatOnly` | Chat Only | Cmd+Shift+M | 0.8.0 | F |
 | `peek.toggle` | Quick Look / Peek (contextual Space) | — | 0.8.0 | F |
-| `session.switch` | Switch Session or Tab | Cmd+K / Ctrl+Shift+K on Windows and Linux, Cmd+Shift+Space S | Sessions | F |
+| `session.switch` | Switch Session or Tab | Cmd+K / Ctrl+Shift+K on Linux, Cmd+Shift+Space S | Sessions | F |
 | `hints.open` | Show Navigation Labels | F / Cmd+Shift+Space F | 0.8.0 | X4 |
-| `waiting.show` | Needs you across sessions (ask sheet) | Cmd+J | 0.8.0 | F |
+| `waiting.show` | Needs you across sessions and connected hosts | Cmd+J | 0.8.0 | F |
 | `session.next` | Next Session | Cmd+Alt+] | Sessions | F |
 | `session.prev` | Previous Session | Cmd+Alt+[ | Sessions | F |
-| `pane.splitRight` | Split Right | Cmd+\ / Alt+Shift+= on Windows and Linux | Sessions | F |
-| `pane.splitDown` | Split Down | Cmd+Shift+\ / Alt+Shift+- on Windows and Linux | Sessions | F |
-| `pane.next` | Focus Next Pane | Alt+Tab / Ctrl+Alt+Tab on Windows and Linux | Sessions | F |
-| `pane.prev` | Focus Previous Pane | Alt+Shift+Tab / Ctrl+Alt+Shift+Tab on Windows and Linux | Sessions | F |
+| `pane.splitRight` | Split Right | Cmd+\ / Alt+Shift+= on Linux | Sessions | F |
+| `pane.splitDown` | Split Down | Cmd+Shift+\ / Alt+Shift+- on Linux | Sessions | F |
+| `pane.next` | Focus Next Pane | Alt+Tab / Ctrl+Alt+Tab on Linux | Sessions | F |
+| `pane.prev` | Focus Previous Pane | Alt+Shift+Tab / Ctrl+Alt+Shift+Tab on Linux | Sessions | F |
 | `pane.maximize` | Maximize or Restore Pane | Cmd+Shift+Enter | Sessions | F |
 | `pane.close` | Close Pane | Cmd+Shift+W | Sessions | F |
 | `tab.close` | Close Tab | Cmd+W | Sessions | F |
 | `tabs.switcher` | Switch Tab | Ctrl+Tab | Sessions | F |
 | `tabs.switcherBack` | Switch Tab Backward | Ctrl+Shift+Tab | Sessions | F |
-| `pane.focusLeft` | Focus Pane Left | Cmd+Alt+Left / Alt+Left on Windows and Linux | Sessions | F |
-| `pane.resizeLeft` | Resize Pane Left | Ctrl+Cmd+Left / Alt+Shift+Left on Windows and Linux | Sessions | F |
-| `tab.moveLeft` | Move Tab Left | Cmd+Alt+Shift+Left / Ctrl+Alt+Shift+Left on Windows and Linux | Sessions | F |
-| `pane.focusRight` | Focus Pane Right | Cmd+Alt+Right / Alt+Right on Windows and Linux | Sessions | F |
-| `pane.resizeRight` | Resize Pane Right | Ctrl+Cmd+Right / Alt+Shift+Right on Windows and Linux | Sessions | F |
-| `tab.moveRight` | Move Tab Right | Cmd+Alt+Shift+Right / Ctrl+Alt+Shift+Right on Windows and Linux | Sessions | F |
-| `pane.focusUp` | Focus Pane Up | Cmd+Alt+Up / Alt+Up on Windows and Linux | Sessions | F |
-| `pane.resizeUp` | Resize Pane Up | Ctrl+Cmd+Up / Alt+Shift+Up on Windows and Linux | Sessions | F |
-| `tab.moveUp` | Move Tab Up | Cmd+Alt+Shift+Up / Ctrl+Alt+Shift+Up on Windows and Linux | Sessions | F |
-| `pane.focusDown` | Focus Pane Down | Cmd+Alt+Down / Alt+Down on Windows and Linux | Sessions | F |
-| `pane.resizeDown` | Resize Pane Down | Ctrl+Cmd+Down / Alt+Shift+Down on Windows and Linux | Sessions | F |
-| `tab.moveDown` | Move Tab Down | Cmd+Alt+Shift+Down / Ctrl+Alt+Shift+Down on Windows and Linux | Sessions | F |
-| `workspace.switch` | Switch workspace or host | Cmd+Shift+H | 0.8.0 | RM31 |
+| `pane.focusLeft` | Focus Pane Left | Cmd+Alt+Left / Alt+Left on Linux | Sessions | F |
+| `pane.resizeLeft` | Resize Pane Left | Ctrl+Cmd+Left / Alt+Shift+Left on Linux | Sessions | F |
+| `tab.moveLeft` | Move Tab Left | Cmd+Alt+Shift+Left / Ctrl+Alt+Shift+Left on Linux | Sessions | F |
+| `pane.focusRight` | Focus Pane Right | Cmd+Alt+Right / Alt+Right on Linux | Sessions | F |
+| `pane.resizeRight` | Resize Pane Right | Ctrl+Cmd+Right / Alt+Shift+Right on Linux | Sessions | F |
+| `tab.moveRight` | Move Tab Right | Cmd+Alt+Shift+Right / Ctrl+Alt+Shift+Right on Linux | Sessions | F |
+| `pane.focusUp` | Focus Pane Up | Cmd+Alt+Up / Alt+Up on Linux | Sessions | F |
+| `pane.resizeUp` | Resize Pane Up | Ctrl+Cmd+Up / Alt+Shift+Up on Linux | Sessions | F |
+| `tab.moveUp` | Move Tab Up | Cmd+Alt+Shift+Up / Ctrl+Alt+Shift+Up on Linux | Sessions | F |
+| `pane.focusDown` | Focus Pane Down | Cmd+Alt+Down / Alt+Down on Linux | Sessions | F |
+| `pane.resizeDown` | Resize Pane Down | Ctrl+Cmd+Down / Alt+Shift+Down on Linux | Sessions | F |
+| `tab.moveDown` | Move Tab Down | Cmd+Alt+Shift+Down / Ctrl+Alt+Shift+Down on Linux | Sessions | F |
+| `workspace.switch` | Open the workspace and host switcher | Cmd+Shift+H | 0.8.0 | RM31 |
 | `remote.connect` | Connect to a host… | Cmd+Shift+C | 0.8.0 | RM31 |
 
 Chords are bound in the window's context, so a focused text field or editor keeps its own binding

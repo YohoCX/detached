@@ -1,213 +1,95 @@
 # Detached
 
-A native multi-repo git client for macOS and Linux, with AI agents beside your repos.
-
-- **Every repo in one sidebar:** fetch and pull all, branches and smart checkout, diffs, files and
-  find in files at any ref, the git log.
-- **Merge requests and pipelines** for GitLab and GitHub, self-hosted GitLab and GitHub Enterprise
-  included.
-- **Agent chats** with Claude Code, Codex and Antigravity: per-repo trust, turn snapshots you can
-  restore, skills, and a read-only view of the client.
-- **Council of agents:** review a branch, gate a merge, triage an MR or issue, review a plan, argue
-  a question. Each finding can be fixed in its own worktree and reaches your branch on your click.
-- **Docs, processes, terminals:** a repo's plans and decisions, dev servers with encrypted env
-  profiles, terminal tabs in the current repo.
-- **JetBrains git features and keymap**, GPU-drawn (no web view), themes.
-
-Default shortcuts: [docs/KEYMAP.md](docs/KEYMAP.md); Settings › Keymap lists them all, and
-`keymap.json` in the config folder overrides them.
-
-Detached itself does not commit, stage or push your code. It changes a repo only when you ask:
-switch, stash and pull; worktrees it creates and removes for you; restoring a chat's turn; and
-Council's fixes, which are committed on a branch of their own in their own worktree and reach your
-branch only when you click Merge. Agents in a chat edit files with your permission.
-
-Select **Main checkouts** to browse the workspace's repositories on their current branches.
-Create a named session to work in a separate worktree for each member repository, or adopt
-worktrees you already have. Files, Go to File and Find follow the selected session. Split its
-panes to keep a file, chat or terminal visible side by side. Archive an idle session to keep
-its worktrees and open tabs for later. Earlier chats and tabs are readable from Archive.
-
-Detached opens code and Markdown files from Finder, Explorer and the file manager (and `detached <file>`):
-a file in a workspace repo opens in the session that holds it, any other as a plain tab that offers to
-add its git repo to the workspace. These files can be edited and saved (Cmd+S); a closing tab or window asks about
-unsaved changes, and a change on disk reloads the tab or asks first.
-
-Errors and warnings collect in Events. Themes include Indigo (the default), Slate, Fleet, Classic and Catppuccin, each
-in System, Light or Dark mode. You can edit custom themes in the config folder's `themes` directory
-and see changes as you save.
-
-Folders belong to workspaces, e.g. "Office" and "Personal". Switch workspaces in the top bar.
-Each session keeps its pane layout, and open terminals and chats keep running when you switch.
-The project tree nests related files under their main file (`a.spec.ts` under `a.ts`, `bun.lock` under
-`package.json`); `fileNesting` in `settings.json` adds or replaces rules by main suffix, e.g.
-`{".vue": [".spec.ts"]}`, and an empty list drops one.
-
-## Agents
-
-Detached runs the Claude Code you installed: the `claude` command on your PATH, or a path set in
-Settings › Agents, version 2.1.322 or later, on your own login and plan. It ships no copy of Claude
-Code, never reads your login, and does not change what Claude Code sends. Settings › Agents runs
-Anthropic's installer and logs you in from a terminal tab. Detached is an independent project, not
-made or endorsed by Anthropic or OpenAI.
-
-Enable Codex in Settings › Agents to use your own `codex` CLI (0.166.0 or later) and login.
-The Codex backend defaults to Direct. Select `codex-acp` in the same settings to use the adapter
-from Detached's signed catalog.
-Antigravity is also optional (`"agents": {"antigravity": true}` or toggled in Settings › Agents) and
-runs directly on your `agy` CLI (1.5.0 or later) over its built-in `agy acp` server, with no
-separate adapter.
-Settings › Agents shows the CLI version and whether it is logged in when the CLI reports its status.
-
-- **Chats** on a repo or a whole folder, with the model, effort and permission mode you pick. A
-  chat starts its agent on the first message, and a past conversation opens as history. Paste or
-  drop images and files into a message; one sent while the agent works waits in a queue. Each
-  tool call that needs permission asks you; "Always" is kept by Detached for that exact call, never
-  written into the repo's settings. Each turn's changes are snapshotted, so you can restore them.
-  For Claude, the bar shows what is left of your plan's 5-hour and weekly limits. Past
-  conversations include chats started from the CLI. Delete is available for chats Detached identifies as its own.
-  Images in an agent's reply show as links and never load by themselves.
-- **Trust.** A repo's own agent settings (hooks, permissions, skills, commands) load only once you
-  accept them, and a change to them asks again.
-  Claude Code's Read tool and a plain `cat`, `head`, `tail` or `less` of a `.env` file are refused;
-  other commands and scripts are not, so a `.env` is not safe from an agent that runs commands
-  without asking. Codex chats have no such refusal.
-- **No third-party MCP servers.** Detached's chats and Council runs load no MCP server but Detached's
-  own: not yours, not a repo's `.mcp.json`, not a plugin's, not claude.ai connectors. Codex's are
-  turned off by name, as listed in your `~/.codex/config.toml` (or `$CODEX_HOME`'s) and the repo's
-  `.codex/config.toml`; a server Codex finds anywhere else still loads. They run outside every
-  permission rule and cost context on every turn; extend the agents with skills that run scripts
-  instead.
-- **Council** puts several agents on one subject: a review or a pre-merge gate of a branch, triage of
-  a merge request or an issue, a review of a plan or any document. On a question, a dialectic has
-  two agents argue opposite sides and rebut each other, and a judge weighs them; a brainstorm
-  collects ideas, groups them and ranks them by value and cost. Each finding is checked by another
-  agent before you see it; you Fix, Dismiss or Defer it. A Fix runs in a worktree on its own branch
-  and is checked again. A subject you have not marked trusted, such as a merge request from a fork,
-  gets a sandboxed, read-only review and no Fix. Stats shows how each role, lens and model did, and
-  past revmux rounds can be imported. With Codex on, Codex can verify the findings. A chat's
-  agent can start a Council too: Settings › Agents asks you first (the default), lets it start
-  without asking, or never; trust rules stay the same.
-- **Agents read the client, not pasted text:** branches, merge requests, pipelines, docs and
-  processes come to them through a read-only tool. Chats you put in one group can message each
-  other.
-- **Skills** from `.claude/skills`, `~/.claude/skills`, `~/.agents/skills` and the repo's own store
-  reach every chat; Settings › Skills lists them.
-- **Docs.** The Docs app reads a repo's `docs/INDEX.md`, its plans and decisions, and marks a doc
-  stale when the code it covers changed after it. Agents look up docs the same way, and a turn that
-  changed covered code says which docs may need an update.
-- **Processes.** Define a dev server or any command once and run it from the Processes app, with an
-  env profile whose values are encrypted under a key in the system's credential store and blanked
-  out of the log. Each definition says whether agents can see its log or also start it.
-- **Worktrees** from Settings › Worktrees, with a recipe of files to copy and an install command.
-- **Sharing.** Skills, Council modes, recipes and process definitions are kept in the repo's git
-  directory, or shared with your team in `.detached/` (Settings › Sharing).
-- **`detached-cli`** (Settings › Command line installs it on PATH) lets a script in a Detached
-  terminal tab ask the client what it knows, and run a command with an env profile after you
-  confirm.
+Detached is a native Git client for macOS and Linux. Browse several repositories at once, work
+in separate checkouts and run Claude Code, Codex or Antigravity beside your code.
 
 ## Install
 
-macOS 15 or later, on Apple silicon or Intel:
+On macOS 15 or later (Apple silicon or Intel), use the installer script to put Detached
+in `/Applications`.
 
 ```sh
 curl -fsSL https://github.com/YohoCX/detached/releases/latest/download/install.sh | sh
 ```
 
-Installs the package for the Mac's chip, `Detached-macos-arm64.zip` or `Detached-macos-x64.zip`, as
-`/Applications/Detached.app` (`DETACHED_DIR=~/Applications` to change). The app is signed
-with a self-signed identity and not notarized, so a copy downloaded in a browser is blocked by
-Gatekeeper; the script avoids that. Account tokens are kept in the macOS Keychain. Older Macs stay
-on v0.3.0:
+On Linux x86-64 with a Vulkan or GL driver, download `Detached-linux-amd64.deb` or
+`Detached-linux-x86_64.AppImage`. Use the `.deb` for the systemd host service. App updates appear
+in Settings › Updates. Update a Debian install with the new package.
+[Downloads and release notes](https://github.com/YohoCX/detached/releases/latest)
 
-```sh
-curl -fsSL https://github.com/YohoCX/detached/releases/download/v0.3.0/install.sh |
-  DETACHED_URL=https://github.com/YohoCX/detached/releases/download/v0.3.0/Detached-macos.zip sh
-```
+## Work with your repositories
 
-Linux (x86-64, with a Vulkan or GL driver) packages are on the
-[releases page](https://github.com/YohoCX/detached/releases/latest): `Detached-linux-x86_64.AppImage`
-and `Detached-linux-amd64.deb`. They are built but not yet tested by hand. Tokens go to the Secret
-Service (GNOME Keyring, KWallet). Windows is paused: 0.7.2 is its last package, and it gets no updates.
+- **Overview** shows what needs your attention, which missions are ready to review and which are
+  still running. Open the **Needs you** sheet with Cmd+J to answer permission requests or find
+  ready fixes and stale docs. **Working now**, **Events** and **Processes** sit on the right.
+  Stillness is the default theme.
+- **Main checkouts** shows repositories on their current branches. Create a session to work in
+  separate worktrees, or adopt existing ones. Each session keeps its panes, chats and terminals
+  when you switch. Find files and text in the selected session, browse history, inspect diffs
+  and manage merge requests and pipelines on GitHub and GitLab, including self-hosted instances.
+  Archive a session to keep its worktrees and read its tabs later.
+- **Files** open from the tree, the file manager or `detached <file>`. Save edits with Cmd+S,
+  preview Markdown and open images in tabs. Auto-fetch refreshes the selected workspace's Git
+  refs every five minutes by default. Set the interval in Settings › Git.
 
-Chats and Council need Claude Code, which Settings › Agents installs and logs in to; Codex is
-optional, and everything else works without either. The agents have been used by hand on macOS only; on Linux they have
-passed the automated tests alone.
+Use Cmd+K to find a session or tab. Cmd+Shift+Space shows the next keys in the default leader
+sequence, and `f` puts two-letter labels on visible controls when navigating. On Linux use Ctrl
+in place of Cmd, with Ctrl+Shift+K for the session switcher. Customize shortcuts in
+`keymap.json`. [Default keymap](docs/KEYMAP.md)
 
-The app looks for a new release at launch and daily and offers it in the status bar, which opens
-the Updates page of Settings: there it downloads with its progress, its signature is checked, and
-it installs when you click Restart now, which first names the chats and shells a restart ends. A
-deb is updated by installing the new `.deb`.
+## Missions and agents
+
+Enable and check your installed CLI in Settings › Agents. Use Claude Code 2.1.322 or later,
+Codex 0.166.0 or later, or Antigravity 1.5.0 or later. Repository hooks, permissions and skills
+require per-repo trust.
+
+- **New mission** (Cmd+N) opens a chat. Describe the goal and how to check it. The conductor can
+  propose repositories and worktrees for approval, hand a brief to a worker or start a Council
+  for a brainstorm or review. Workers report back to the chat. Send line-anchored Diff Notes
+  from Changes when a worker needs feedback.
+- **The plan loop** runs one step at a time in a trusted stage worktree after you approve the
+  plan. A fresh worker commits each step. Detached verifies the commit, runs the repo's
+  configured check and records the result before advancing. It can resume after an interruption
+  and pauses when retries stop making progress or the budget is spent.
+- **Review** shows each repository's base, commit and check. You can fast-forward eligible
+  branches locally or push the session's branches and open a set of merge requests. Review can
+  draft a commit message from staged changes and marks it stale when HEAD or the staged tree moves.
+- **Quotas and resources.** The rail and composer show the account limits reported by each
+  provider. The session room and Working now show agents' CPU and memory. **Keep awake** can
+  hold off idle sleep while agents work or wait for you.
 
 ## Remote development
 
-Install Detached on a Linux host and on your Mac or Linux desktop, using matching releases.
-Use the desktop `.deb` on a systemd host to keep Detached running with its window closed.
+Run Detached on a Linux host and connect from a Mac or Linux desktop on the same release.
 
-1. **Turn remote on.** On the Linux host, open **Settings › Remote › Set up remote…** and
-   enable remote access. Public relays are ready by default. Enable **Start at login** to
-   enable the user service and linger, which lets it start at boot and run after logout.
-   If you set this up in a standalone window, quit Detached once, run
-   `systemctl --user start detached.service` as that user, then launch Detached again.
-   The service opens the home window on request and keeps running when it closes.
-2. **Invite your desktop.** On the host, choose **Invite device** and copy the one-time
-   invitation. It expires in five minutes.
-3. **Connect.** On your desktop, choose **Connect to a host…** and paste the invitation.
-   Compare the host fingerprint, name the device, then compare the new device's fingerprint
-   on the host and approve it. Open the host from the workspace switcher
-   (Cmd+Shift+H on macOS, Ctrl+Shift+H on Linux).
+1. On the host, open **Settings › Remote › Set up remote…** and enable access. **Start at login**
+   enables the Debian package's user service and linger so it can run after logout and at boot.
+   If a standalone window is already running, quit it and start the service with
+   `systemctl --user start detached.service`. A desktop launch opens the host's window on request.
+2. Choose **Invite device** and copy the one-time invitation. It expires in five minutes.
+3. On the other desktop, choose **Connect to a host…** in the workspace switcher
+   (Cmd+Shift+H, or Ctrl+Shift+H on Linux). Paste the invite, compare the host fingerprint and
+   name the device. Compare the new device's fingerprint on the inviting desktop and approve it.
 
-**Pairing grants full owner access.** A paired desktop can read and edit host files, use Git,
-review merge requests and pipelines, run chats, Council, the plan loop, processes and plugins,
-open host plugin and agent terminals, and change host Settings. That access includes credentials
-and environment values, and lets a paired device invite or revoke others. Approve only devices
-you control.
-The host runs the work and resolves its filesystem paths. Browser links open on the desktop
-you are using, and appearance and keybindings belong to that desktop. A connection drop leaves
-accepted work running. The client keeps drafts and cached reads and pauses new writes until
-it reconnects.
+**Pairing grants full owner access.** A paired desktop can use host repos, files, merge requests
+and pipelines, chats, missions, Council, the plan loop, processes, plugins, Settings and terminals.
+This includes credentials, environment values and device management. In a host workspace, Cmd+T
+opens a host terminal and Cmd+Shift+T opens a local one. Host work and shells keep running through
+a dropped connection. The desktop keeps drafts and pauses new writes until it reconnects.
 
-### Bring your own relay
+Direct connections use iroh. Public relays from n0 are enabled by default and carry encrypted
+traffic over TCP 443 when a direct path is unavailable. Add one or more of your own relays in
+**Settings › Remote › Add server…** with the enrollment code and fingerprint from
+`detached-server`. The relay comes as a Debian package or Docker image, with HTTPS on TCP 443
+and an allowlist the host keeps in sync. Turn off public relays to use your own, or use a
+direct route only by disabling all relays. [Relay setup](docs/crates/server/src.md#flow)
 
-Detached has no central account service. iroh can connect directly over UDP and fall back to
-encrypted relay traffic on TCP 443. Relays see encrypted traffic and routing metadata.
-Public relays are provided by n0. In **Settings › Remote**, you can add your own
-`detached-server` relays and switch public relays off. With no relays enabled, the devices need
-a direct route.
+Paired devices can manage access in Settings › Remote. If you lose all paired devices, use
+`detached-cli devices`, `revoke`, `remote on` and `pair` from a terminal on the running Linux host
+as the service user. The host can also check for signed Debian updates and restart after
+confirmation. [Host setup, updates and recovery](docs/crates/kernel/src/remote.md#flow)
 
-Install the relay `.deb` or load the Docker image from the release on a server with a publicly
-reachable DNS name and TCP 443 open for HTTPS and Let's Encrypt. Get the one-time enrollment
-code and fingerprint from the service journal or container logs. In **Settings › Remote ›
-Add server…**, paste the code, check the fingerprint and pair the server. The host syncs the
-relay's allowlist as devices join or are revoked. Keep the old relay reachable during a
-migration so offline devices can reconnect and learn the new route. A device that loses its
-route can use a fresh invitation. [Relay installation commands](docs/crates/server/src.md#flow)
-
-### Host updates and TTY recovery
-
-In a host workspace, **Settings › Remote › Update host…** checks for a signed Debian update.
-An administrator must first enable the installed update rule with
-`sudo visudo -f /etc/sudoers.d/detached-update`, using the template at
-`/usr/share/doc/detached/detached-update.sudoers.example` and replacing `HOST_USER` with the
-Linux user running the service. You can also install a new desktop `.deb` on the host.
-An update or **Restart host…** asks before dropping the connection and ending active turns
-and shells. If the host is unavailable, check `systemctl --user status detached.service` on
-Linux. A locked Secret Service can leave forge credentials unavailable until unlocked there.
-
-If you lose access from every paired device, use an interactive terminal on the host as the
-same Linux user, while the service is running.
-
-```sh
-detached-cli devices
-detached-cli revoke '<device name or endpoint>'
-detached-cli remote on
-detached-cli pair
-```
-
-Revoke missing devices, then use the invitation printed by `pair` in **Connect to a host…**
-and compare the host fingerprint. Compare the joining device's fingerprint on both screens
-before approving it at the TTY. For custom data directories, give `detached-cli` the same
-`DETACHED_CONFIG_DIR` and `DETACHED_DATA_DIR` as the service.
+[What's new in 0.8.0](docs/releases/0.8.0.md)
 
 ## License
 

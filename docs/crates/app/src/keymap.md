@@ -7,7 +7,8 @@ to show which-key and the app's click handlers to activate two-letter navigation
 
 ## Public API
 
-- `defaults(mac)` and `bindings(overrides, mac)` list the default chords and the effective bindings.
+- `defaults(mac)` lists the platform's direct defaults. `bindings(overrides, mac)` adds the
+  default leader sequences and applies per-action overrides.
 - `parse(s, mac)` and `format(chord, mac)` translate between configuration chords and display text.
 - `load(core, cx)` reads `keymap.json` on the pool and calls `bind(overrides, cx)` once at startup.
 - `chord_for(id, cx)` and `tip(title, id, cx)` display an action's primary chord.

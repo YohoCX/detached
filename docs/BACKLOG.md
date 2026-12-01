@@ -2,15 +2,4 @@
 
 Features after milestone 1, newest first.
 
-| Feature | Notes |
-| --- | --- |
-| Browser for agents (idea) | Detached starts Chrome or Chromium on its own profile and drives it over CDP; agents get open, screenshot, click, type, console and failed requests through Detached's own MCP, localhost first, trusted repos only, never in a Council on untrusted code. A process's URL opens in it. An element picker puts the clicked element's HTML, styles and selector into the composer. Its screenshots draw inline in the chat. An in-window tab over `wry` only if a separate window proves not enough: gpui-kit has no web view. |
-| Files and images in the prompt | Drop files from Finder or the project tree onto the composer, paste an image from the clipboard; a file goes in as a path mention, an image as the agent's image content. Dropping a file on a terminal pastes its path. |
-| Several agent accounts | Add Claude Code and Codex accounts in Settings › Agents, each in its own config home (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`) and logged in by its CLI there, so adding one never signs another out; the system login stays as the default. Pick the account per chat or as the default, switch from the limits chip in the status bar. A limits popover lists every account's windows, the tightest first, with a warning at 80%. On remote dev, accounts belong to the host. |
-| A free, committing agent on untrusted code | A sandboxed full clone per agent, its result taken back as a bundle made inside the sandbox; today an untrusted subject gets a read-only review and no Fix ([decision](decisions/2026-11-12-untrusted-read-only.md)). Needs its own spike. Open questions from plan review round 08: Claude's sandbox denies `.git/hooks` and `.git/config` writes outright; toolchains under a denied `$HOME`; the CLI's login in its config dir; no git identity in the clone; deny-wins `Read` rules; no sandbox for the host's `git bundle`; `fsckObjects` on a bundle fetch only from git 2.48; a clone lacks MR commits and carries every local branch; clones filling the disk. |
-| Native Windows sandbox for councils | Isolate an untrusted subject's participants on Windows without WSL2: an AppContainer or a restricted token, with a proxy allowlist for egress. Or Claude Code's own native sandbox: 2.1.322 has one behind a feature gate, which needs `claude sandbox install` (admin) to provision a sandbox user and network filters. Today they run in WSL2 or unisolated after a consent ([PLAN-COUNCIL.md](../PLAN-COUNCIL.md) §3). |
-| Theme editor | In Settings with a live preview, saving to a theme file; one mutable preview slot, so a `Theme` does not leak per edit. |
-| Icon packs | UI and file type icons replaceable from the config directory; needs a licensed or own set of file type icons first. |
-| Plugin catalog | Plugins in GitHub Releases, a signed JSON index with a sequence number in a `detached-plugins` repo, moderated by PR, its own minisign key, a revocation list. The index URL can move to a VPS later. |
-| Plugin install with account tokens | From a private repo with a connected account's token. |
-| Process plugins and host widgets | JSON over stdio with a version handshake, host widgets `chat`, `diff`, `markdown`, `list`, `tree`, `table`. |
+No open items.

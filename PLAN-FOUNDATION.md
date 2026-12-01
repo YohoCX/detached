@@ -23,6 +23,10 @@ are left.**
 **Status (2026-11-17): the legacy `folders` and `excludedRepos` migration (§5, step 4) and the
 sidecar protocol (§8) are gone ([decision](docs/decisions/2026-11-17-cleanup-before-0.6.0.md)).**
 
+**Status (2026-12-01): 0.8.0 preserves unsaved edits across quit paths and can keep the kernel
+running with no window on a Linux host. CI now checks macOS and Linux. See
+[PLAN-0.8.0.md](PLAN-0.8.0.md) for the foundation changes since this plan.**
+
 Owner's decisions, 2026-11-10:
 - "No hurry; we do everything right, on the right architecture." The foundation comes before the
   features; shipping a feature early is not a goal.

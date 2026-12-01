@@ -1,11 +1,9 @@
 # Detached — remote development plan
 
-**Status (2026-12-01): full desktop access ships in 0.8.0. RM1–RM22 and RM24–RM25 are
-implemented on loopback. Hosted PTYs survive disconnects and replay on reattach. The Linux host
-service, guarded host updates and restarts, own relay, iroh transport and release packaging are
-implemented (RM26–RM30). RM35 adds hosted and local terminal tabs to the same dock. RM37
-registers predicted ports and reports the selected path. Wire ordering remains open. Spikes A
-and B gate the real network path.**
+**Status (2026-12-01): full desktop access ships in 0.8.0. RM1–RM35 and RM37 are implemented
+and merged to main. RM36 setup docs and desktop journey coverage are in place. The owner's
+office relay run (spike A) and installed Linux host check (spike B) are left for real-route
+acceptance. Iroh still controls the probe order for RM37.**
 
 Decisions: [scope](docs/decisions/2026-11-30-remote-scope.md), [relay](docs/decisions/2026-11-30-remote-relay.md),
 [full access](docs/decisions/2026-11-30-remote-full-access.md), [transport](docs/decisions/2026-11-27-remote-transport.md),

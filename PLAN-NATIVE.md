@@ -16,6 +16,10 @@ Decided with the owner on 2026-11-04:
 
 **Status (2026-11-09): steps 0–2 (F, V1–V6) done: the native client ships alone from 0.4.0 on the real config directory, the Tauri client and docs/native are removed. The update install is checked by hand from 0.4.0 to the next release (docs/TECHDEBT.md). Step 3, the terminal (V7), shipped in 0.4.1; a shell can move to a tab of its own in the center since 0.5.0; libghostty-vt is its only emulator on every OS since 2026-11-09.**
 
+**Status (2026-12-01): 0.8.0 ships on macOS and Linux. Windows builds and checks are paused.
+Review can fast-forward local branches and push session branches for an MR set. The scope below
+covers the original port. See [PLAN-0.8.0.md](PLAN-0.8.0.md) for the current release.**
+
 The parity bar was the Tauri client as of v0.3.0 plus the strip's Log/Pipelines buttons. What it
 did was surveyed in docs/native/: shell.md (window, top bar, sidebar, workspaces, branches, palette,
 settings, keymap, design tokens), files.md (viewer, diff, tree, Changes, find, markdown), history.md

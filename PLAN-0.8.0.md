@@ -3,9 +3,10 @@
 The new design, missions (the chat as conductor, the plan loop) and remote (full access), on a fixed foundation; every
 tech debt and backlog row done or dropped.
 
-**Status (2026-12-01): phases 1–5 and 7 and phase 6 P1–P3 done and merged to main; the gate is green on main
-(fmt, clippy both ways, 1679 tests). Left: P4 (the owner's), P5 docs, L6, the owner's checks on macOS and the home
-host, spike B and the office network test.**
+**Status (2026-12-01): phases 1–3, L1–L5, phase 5 implementation, phase 6 P1–P3 and phase 7
+merged to main. The gate is green on main (fmt, clippy both ways, 1679 tests). P5 docs are done.
+Left: P4, L6, the owner's checks on macOS and the installed home Linux host (spike B), and
+the office relay run (spike A).**
 
 Decisions: [release](docs/decisions/2026-11-27-release-0.8.0.md), [missions](docs/decisions/2026-11-27-missions.md),
 [remote transport](docs/decisions/2026-11-27-remote-transport.md), [Codex app-server](docs/decisions/2026-11-27-codex-app-server.md), [design](docs/decisions/2026-11-27-design-stillness.md), [Windows paused](docs/decisions/2026-11-30-windows-paused.md). Remote details: [PLAN-REMOTE.md](PLAN-REMOTE.md).
@@ -27,6 +28,7 @@ Decisions: [release](docs/decisions/2026-11-27-release-0.8.0.md), [missions](doc
 - **S1 PLAN-REMOTE rewrite** for the one-process host and iroh. Done.
 - **Spike A, transport (the owner):** `dumbpipe` from the office through n0's relays, then a small iroh client
   against `iroh-relay` on the VPS: direct or relayed, reconnect after sleep, throughput of a long feed.
+  The first home-to-mobile measurements are in [PLAN-REMOTE.md](PLAN-REMOTE.md#network). The office run is left.
 - **Spike B, the home Linux host (the owner):** the installed `.deb` starts; a night without a window under
   `systemd --user`; the keyring after a reboot (linger + own store key); a window handed to the running process.
 - **Spike C, Codex `app-server`:** parity with `codex-acp` (permissions, modes, cancel, resume, history, usage).
@@ -37,6 +39,8 @@ Decisions: [release](docs/decisions/2026-11-27-release-0.8.0.md), [missions](doc
   Decided go ([2026-11-27](docs/decisions/2026-11-27-codex-app-server.md)).
 
 ## Phase 1: foundation (`080/foundation`)
+
+F1–F13 done and merged.
 
 1. **F1 Quit keeps edits:** every quit path (updater restart, `cx.quit()`, the host's window close) asks Save /
    Discard / Cancel or saves drafts.
@@ -65,6 +69,8 @@ Decisions: [release](docs/decisions/2026-11-27-release-0.8.0.md), [missions](doc
 
 ## Phase 2: design (`080/design`)
 
+D1–D3 done and merged.
+
 1. **D1 The canvas:** design agents draw "Stillness": monochrome at rest, color only
    for a signal; left rail (Overview, Review, Chats, Sessions, plugins, quota), Overview (Needs you, mission cards,
    dispatch), right rail (working now, events, processes), the session room (turns, group, commits; lenses Changes,
@@ -76,6 +82,8 @@ Decisions: [release](docs/decisions/2026-11-27-release-0.8.0.md), [missions](doc
    Quick Look, event popover, action toasts); the bottom-zone drop target; space under markdown h1/h2.
 
 ## Phase 3: missions (`080/missions`)
+
+M1–M14 implementation done and merged.
 
 1. **M1 New mission is a chat** in a new, empty session that shows only as its tab until it has a repo.
 2. **M2 `detached_act` assembles a session:** repos and worktrees from the workspace, with a card.
@@ -96,7 +104,8 @@ Decisions: [release](docs/decisions/2026-11-27-release-0.8.0.md), [missions](doc
 13. **M13 Agent comfort:** Restart on an exited agent; continue a chat in the terminal (`claude --resume`, `codex
     resume`); hibernate an idle chat after 30 minutes (not while it waits or runs a task); Antigravity transcript
     tool outputs.
-14. **M14 Codex on `app-server`** (decided): drops the adapter catalog for Codex.
+14. **M14 Codex on `app-server`:** direct by default. `codex-acp` stays selectable pending the
+    separate adapter removal.
 
 ## Phase 4: the plan loop (`080/missions`)
 
@@ -113,7 +122,8 @@ Decisions: [release](docs/decisions/2026-11-27-release-0.8.0.md), [missions](doc
 
 ## Phase 5: remote (`080/remote`)
 
-[PLAN-REMOTE.md](PLAN-REMOTE.md) covers full desktop access in 0.8.0.
+[PLAN-REMOTE.md](PLAN-REMOTE.md) covers full desktop access in 0.8.0. Implementation and
+loopback coverage are merged. The owner's installed-host and office-route checks are left.
 
 Items: RM1 call seam, RM2 workspace scope, RM3 mirrors and reconnect, RM4 resources and watcher, RM5 repos and
 branches, RM6 git operations, RM7 history and search, RM8 file views, RM9 file saves, RM10 worksets, RM11 forge reads,
@@ -121,16 +131,18 @@ RM12 forge actions, RM13 accounts and settings, RM14 env and sharing, RM15 proce
 commands, RM18 Council runs, RM19 Fix and review, RM20 loop and messages, RM21 host PTYs, RM22 PTY reattach, RM23
 agents and extensions, RM24 device authority, RM25 TTY recovery, RM26 host service, RM27 host updates, RM28 relay
 service, RM29 iroh transport, RM30 packages, RM31 switcher and states, RM32 pairing sheets, RM33 remote settings and
-setup, RM34 notifications, RM35 terminal tabs, RM36 docs and parity.
+setup, RM34 notifications, RM35 terminal tabs, RM36 docs and parity, RM37 port prediction.
 
 ## Phase 6: the rest and the release
 
-1. **P1 Files:** markdown preview in a loose-file tab; image files open in a tab.
+1. **P1 Files:** markdown preview in a loose-file tab; image files open in a tab. Done.
 2. **P2 Git:** auto-fetch (300 s, quiet); the smarter switcher (recent and waiting first, `!123`). Done (2026-11-30).
 3. **P3 Plugins for DHP:** the manifest tables and TUI tabs DHP needs, the DHP plugin (`wt`, pg-dev, redis-dev as
-   an environment provider), the env store's overrides it uses.
-4. **P4 Platforms:** Linux packages started on a desktop; adapters.yml's first build (if M14 is no-go); the GitHub token pull checked.
+   an environment provider), the env store's overrides it uses. Done.
+4. **P4 Platforms:** start the Linux packages on a desktop and check a GitHub token pull.
+   The first `adapters.yml` build remains open for the optional `codex-acp` backend.
 5. **P5 Docs:** README, docs/releases/0.8.0.md, KEYMAP, plan statuses, CLAUDE.md's write list if it changed.
+   Done (2026-12-01).
 6. **Gate:** `make check`, `make smoke`, `make agent-test`, the owner on macOS and on the home Linux, the office Mac
    driving home over the relay. Then the debugging.
 
@@ -138,7 +150,7 @@ setup, RM34 notifications, RM35 terminal tabs, RM36 docs and parity.
 
 [Decision](docs/decisions/2026-12-01-from-shellio.md).
 
-**Status (2026-12-01): X1–X5 done on main and integrated into the remote worktree.**
+**Status (2026-12-01): X1–X5 done and merged to main with remote support.**
 
 1. **X1 Limits, one shape for every provider.** Core keeps the provider's reported windows and read times
    per account across chats and restarts. The rail and composer share `ui::quota_meter`, amber at 10 % left
@@ -147,8 +159,9 @@ setup, RM34 notifications, RM35 terminal tabs, RM36 docs and parity.
    not; Auto, On, Off in Settings; released on quit and on crash. Done (2026-12-01).
 3. **X3 AI commit message:** in acceptance (M8), a one-shot agent call drafts the message from the staged diff; tied
    to HEAD and the tree OID, marked stale when either moves, never replaces typed text, cancellable. Done (2026-12-01).
-4. **X4 Which-key and labels:** after a leader chord a quiet hint of the next keys; `f` (from navigation, not text
-   fields) puts two-letter labels on every visible target; both from `keymap.rs`, docs/KEYMAP.md updated.
+4. **X4 Which-key and labels:** after a leader chord a quiet hint shows the next keys. In navigation,
+   `f` puts two-letter labels on visible controls. Both use `keymap.rs` and are documented in
+   docs/KEYMAP.md. Done (2026-12-01).
 5. **X5 Agent resources:** CPU and memory per agent process tree (procfs on Linux, `proc_pid_rusage` on macOS),
    sampled cheaply, shown in the room and Working now. Done (2026-12-01).
 
@@ -176,7 +189,7 @@ setup, RM34 notifications, RM35 terminal tabs, RM36 docs and parity.
 | No space under markdown h1/h2 | D3 |
 | Owner socket's Windows side never ran | paused with Windows ([decision](docs/decisions/2026-11-30-windows-paused.md)) |
 | Packages never started on Linux | P4 |
-| adapters.yml never built an adapter | M14, else P4 |
+| adapters.yml never built an adapter | still open for the optional `codex-acp` backend |
 | Install to PATH from an AppImage | F13 |
 | Nested repo names hold `\` on Windows | F13 |
 | Token pull not checked against GitHub | P4 |

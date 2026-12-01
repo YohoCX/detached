@@ -1,9 +1,12 @@
 # Detached
 
-Multi-repo git client, native on GPUI. It writes to a repo only through switch, stash, pull, managed
-worktrees (`git worktree add`/`remove`), Council's pinned trees and finder branches with their Merge
-and Discard, a Fix's branch and worktree, an MR subject's ref under `refs/detached/subjects/`, and
-the chat's turn snapshots (private refs) and restores, and a file the person edits and saves in its tab:
+Multi-repo git client, native on GPUI. It writes to a repo only through switch, stash, pull, fetch
+(including auto-fetch) and prune, branch creation, deletion and upstream changes, managed worktrees
+(`git worktree add`/`remove`), Council's pinned trees and finder branches with their Merge and Discard,
+a Fix's branch and worktree, MR subject refs under `refs/detached/subjects/`, chat turn snapshots
+and restores, plan-loop recovery backups under `refs/detached/loop/` and checkout cleanup,
+the git-dir store and Share / Make local moves, a file saved in its tab, and Review's local
+fast-forwards and branch pushes for an MR set. The host makes the same writes on its machine.
 - `crates/core`: the backend (git, forge, accounts, search, settings, store, the agents' processes
   and PTYs in `proc`, defined processes in `processes`, plugins from a folder in `plugins`, the env store in `secrets`, the agent backend seam in `backend`, Claude's direct client in the private `claude`
   with `fake_claude`, Codex's direct client in the private `codex` with `fake_codex`, and trust), blocking

@@ -77,7 +77,9 @@ and operations, including agent adapter progress. The host authorizes connection
     Approval and denial use the exact knock ID.
 12. The Linux desktop .deb installs `packaging/detached.service` under `/usr/lib/systemd/user`.
     The unit runs `detached --host-service`, which claims the data directory before boot and
-    reports readiness when its owner socket begins serving. Quit any standalone owner, run
+    reports readiness when its owner socket begins serving. **Start at login** in Settings › Remote
+    enables the user unit and linger. To take over from a standalone instance, quit it and run
+    `systemctl --user start detached.service`. For manual setup, quit any standalone owner, run
     `loginctl enable-linger`, then run `systemctl --user enable --now detached.service`. The unit
     restarts on failure and reports a competing owner as exit status 73.
 13. A graphical launch sends its display environment to the owner, which opens or activates a
@@ -85,7 +87,8 @@ and operations, including agent adapter progress. The host authorizes connection
     while the kernel and socket keep running. Restart saves drafts through GPUI before reclaiming the data directory.
 14. The service checks Secret Service every 30 seconds without requesting an unlock. A locked or
     unavailable keyring appears in service status and Activity while the owner socket stays up.
-15. Settings › Updates shows host controls in a host workspace and in the service's local window.
+15. Settings › Remote and Settings › Updates show host controls in a host workspace and in the
+    service's local window.
     Confirmation explains that active turns and host terminal sessions end. For an update, the host
     checks the confirmed version against the signed Debian entry in `latest.json`.
     The privileged `detached-cli host-update` action independently checks the feed, the installed
