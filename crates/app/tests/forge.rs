@@ -1298,6 +1298,7 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
     use std::rc::Rc;
     use std::sync::Arc;
 
+    use detached_core::error::Error;
     use detached_forge_fake::{Job, Mr, MrState, Project, Seed};
     use futures::StreamExt;
     use futures::channel::mpsc;
@@ -1401,8 +1402,11 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
             workspace,
             move || {
                 let (client, host) = Pipe::pair();
-                tx.unbounded_send(host).unwrap();
-                std::future::ready(Ok(client))
+                std::future::ready(
+                    tx.unbounded_send(host)
+                        .map(|()| client)
+                        .map_err(|_| Error::Other("loopback host closed".into())),
+                )
             },
             cx,
         )

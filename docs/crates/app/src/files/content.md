@@ -28,6 +28,8 @@ preview use the same captured workspace as the open tab.
 5. Save sends the editor text through the tab's scoped write call. The host verifies the base
    version of a remote edit before writing and preserves line endings. When the file changed,
    Reload takes the host text and Keep mine adopts the newer base for the user's next Save.
+   A confirmed result queues a fresh read if an earlier read is still running, so the editor
+   keeps the saved version or conflict until the fresh read finishes.
 6. A disconnected tab keeps its editor buffer. After a lost acknowledgment, a fresh read can
    confirm the saved text. An unprompted window close or quit keeps dirty buffers in the
    client's draft store. Opening the tab can recover its draft even with the host offline.

@@ -2108,6 +2108,7 @@ fn host_edits_survive_a_drop_and_reopen_until_saved_by_the_user(outer: &mut Test
     open(&mut cx, &path, None, "notes.txt", Some(1));
     shown(&mut cx, "host before");
     cx.input("X");
+    assert_eq!(editor_text(&mut cx).as_deref(), Some("Xhost before\n"));
     let notes = path.join("notes.txt");
     std::fs::write(&notes, "host changed\n").unwrap();
     cx.press("secondary-s");
@@ -2115,6 +2116,7 @@ fn host_edits_survive_a_drop_and_reopen_until_saved_by_the_user(outer: &mut Test
     assert_eq!(editor_text(&mut cx).as_deref(), Some("Xhost before\n"));
     assert_eq!(std::fs::read_to_string(&notes).unwrap(), "host changed\n");
     cx.click("code.keep");
+    assert!(cx.find("code.changed").is_none());
     cx.press("secondary-s");
     wait_until(&mut cx, |_| {
         std::fs::read_to_string(&notes).unwrap() == "Xhost before\n"

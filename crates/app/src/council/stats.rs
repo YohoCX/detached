@@ -167,7 +167,12 @@ impl Render for StatsView {
                     .aria_label(say.clone())
                     .child(say),
             )
-            .child(div().pt(GAP).text_size(text::heading()).child("Dispositions"))
+            .child(
+                div()
+                    .pt(GAP)
+                    .text_size(text::heading())
+                    .child("Dispositions"),
+            )
             .when(tables.is_empty(), |d| {
                 d.child(ui::placeholder("No dispositions yet", cx))
             })

@@ -31,7 +31,10 @@ impl Render for Session {
         let line = px((f32::from(font_size) * 1.35).round());
         let id = window.text_system().resolve_font(&font);
         let advance = window.text_system().advance(id, font_size, 'm');
-        let cell = size(advance.map_or_else(|_| theme::scale(px(8.)), |a| a.width), line);
+        let cell = size(
+            advance.map_or_else(|_| theme::scale(px(8.)), |a| a.width),
+            line,
+        );
         let theme = theme(cx);
         let rows = rows(&mut self.term.lock(), self.focus.is_focused(window), &theme);
         let host = self.host_target().and_then(|(scope, pty)| {

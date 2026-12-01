@@ -725,7 +725,10 @@ impl Palette {
                 .text_color(t.muted)
                 .child(i.size(px(14.)))
         };
-        let small = div().flex_none().text_size(text::small()).text_color(t.muted);
+        let small = div()
+            .flex_none()
+            .text_size(text::small())
+            .text_color(t.muted);
         let jump = (i < 6
             && matches!(row.item, Item::Waiting(..) | Item::Recent(_))
             && self.input.read(cx).value().trim().is_empty())

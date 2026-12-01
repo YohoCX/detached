@@ -272,15 +272,31 @@ fn a_failed_forge_refresh_shows_why_and_hides_cached_results(cx: &mut TestAppCon
             && label(cx, pipeline).as_deref() == Some("Pipeline #100 · failed")
             && label(cx, "pipeline.badge").is_some()
     });
+    let (current_mr, pipelines) = app.update(|_, cx| {
+        let scope = kernel::workspace::Workspace::get(cx).scope().clone();
+        (
+            kernel::forge::current_mr(cx, scope, &path, "feature\0origin/feature"),
+            kernel::forge::loaded_pipelines(cx, &path).unwrap(),
+        )
+    });
     let loaded_at = |app: &mut VisualTestContext| {
-        app.update(|_, cx| kernel::forge::loaded_pipelines(cx, &path).and_then(|r| r.read(cx).at))
+        app.update(|_, cx| {
+            let (mr, pipelines) = (current_mr.read(cx), pipelines.read(cx));
+            if mr.loading() || pipelines.loading() {
+                return None;
+            }
+            mr.at.zip(pipelines.at)
+        })
     };
-    let before = loaded_at(&mut app).unwrap();
+    wait_until(&mut app, |app| loaded_at(app).is_some());
+    let (mr_at, pipeline_at) = loaded_at(&mut app).unwrap();
     // The title bar can load pipelines for the main checkout during boot.
     forge.reset(seed);
     app.executor().advance_clock(Duration::from_secs(30));
     app.update(|_, cx| invalidate::activated(cx));
-    wait_until(&mut app, |app| loaded_at(app).is_some_and(|at| at > before));
+    wait_until(&mut app, |app| {
+        loaded_at(app).is_some_and(|(mr, pipeline)| mr > mr_at && pipeline > pipeline_at)
+    });
     assert_eq!(
         forge
             .requests()

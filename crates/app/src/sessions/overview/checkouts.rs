@@ -261,11 +261,14 @@ impl Overview {
         let ring = BoxShadow::new(px(0.), px(0.), t.selected_ring).spread_radius(px(1.));
         let ring = ring.inset();
         let action = |id, icon: Icon, title| {
-            ui::titled(ui::icon_button((id, ix), icon.size(theme::control::ICON), cx), title)
-                .test_support()
-                .invisible()
-                .group_hover(ui::HOVER, |s| s.visible())
-                .focus_visible(|s| s.visible().shadow(vec![ring.clone()]))
+            ui::titled(
+                ui::icon_button((id, ix), icon.size(theme::control::ICON), cx),
+                title,
+            )
+            .test_support()
+            .invisible()
+            .group_hover(ui::HOVER, |s| s.visible())
+            .focus_visible(|s| s.visible().shadow(vec![ring.clone()]))
         };
         let actions = div()
             .flex()

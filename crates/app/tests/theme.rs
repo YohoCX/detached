@@ -155,10 +155,7 @@ fn text_size_persists_and_shortcuts_work_in_an_input(cx: &mut TestAppContext) {
     settle(cx);
     cx.click("text.increase");
     wait_until(cx, |cx| cx.settings(|s| s.text_size()) == 150);
-    assert_eq!(
-        cx.find("settings.textSize").unwrap().label(),
-        Some("150%")
-    );
+    assert_eq!(cx.find("settings.textSize").unwrap().label(), Some("150%"));
     assert_eq!(Settings::load(&cx.sb.state.config_dir).text_size(), 150);
     cx.update(|w, cx| {
         let kit = Kit::global(cx);

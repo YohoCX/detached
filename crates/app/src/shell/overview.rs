@@ -526,7 +526,12 @@ fn waiting_card(
                 .gap(space::XS)
                 .child(card_head(label, pill, detail, signal, cx))
                 .when_some(preview, |d, text| {
-                    d.child(div().text_size(text::small()).text_color(t.muted).child(text))
+                    d.child(
+                        div()
+                            .text_size(text::small())
+                            .text_color(t.muted)
+                            .child(text),
+                    )
                 })
                 .children(options),
         )

@@ -137,7 +137,11 @@ impl FileView {
         if !self.editable() {
             return Task::ready(true);
         }
-        self.code.update(cx, |c, cx| c.save(cx))
+        let Some((load, _)) = &self._load else {
+            return Task::ready(false);
+        };
+        let resource = load.resource().clone();
+        self.code.update(cx, |c, cx| c.save(resource, cx))
     }
 
     pub(super) fn position(&self, cx: &App) -> Option<crate::dock::ViewPosition> {

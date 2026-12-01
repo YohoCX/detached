@@ -12,6 +12,7 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, Subscription, Task, Window, div, point, px,
 };
 
+use super::content::TabContent;
 use crate::dock::ViewPosition;
 use crate::keymap;
 use crate::ui::key_hints::HintClick;
@@ -20,6 +21,7 @@ use crate::util::base_name;
 use kernel::activity::Activity;
 use kernel::blocking;
 use kernel::calls::{FileSource, Scope, TextWrite, WriteOutcome};
+use kernel::resource::Resource;
 
 pub(super) struct Code {
     editor: Entity<EditorState>,
@@ -103,7 +105,11 @@ impl Code {
         removed
     }
 
-    pub(super) fn save(&mut self, cx: &mut Context<Self>) -> Task<bool> {
+    pub(super) fn save(
+        &mut self,
+        resource: Entity<Resource<TabContent>>,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
         if self.saving {
             return Task::ready(false);
         }
@@ -126,6 +132,14 @@ impl Code {
         cx.spawn(async move |this, cx| {
             let result = write.await;
             let update = this.update(cx, |c, cx| {
+                if matches!(&result, WriteOutcome::Confirmed(_)) {
+                    resource.update(cx, |r, cx| {
+                        // A read started before the save can still report the old version.
+                        if r.loading() {
+                            r.refresh(cx);
+                        }
+                    });
+                }
                 c.saving = false;
                 let result = match result {
                     WriteOutcome::Confirmed(TextWrite::Saved(written)) => {

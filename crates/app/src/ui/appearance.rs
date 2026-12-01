@@ -20,19 +20,20 @@ use crate::shell::popups::waiting_hud;
 use crate::ui::key_hints::HintClick;
 
 pub(crate) fn register(cx: &mut App) -> Vec<Registration> {
-    let actions: [(_, _, fn(i32) -> i32); 3] = [
-        ("text.increase", "Increase Text Size", |n| n + TEXT_SIZE_STEP),
-        ("text.decrease", "Decrease Text Size", |n| n - TEXT_SIZE_STEP),
-        ("text.reset", "Reset Text Size", |_| DEFAULT_TEXT_SIZE),
-    ];
-    actions
-        .into_iter()
-        .map(|(id, title, change)| {
-            actions::register(cx, id, title, Group::View, move |_, cx| {
-                theme::change_text_size(change, cx)
-            })
+    let mut register = |id, title, change: fn(i32) -> i32| {
+        actions::register(cx, id, title, Group::View, move |_, cx| {
+            theme::change_text_size(change, cx)
         })
-        .collect()
+    };
+    vec![
+        register("text.increase", "Increase Text Size", |n| {
+            n + TEXT_SIZE_STEP
+        }),
+        register("text.decrease", "Decrease Text Size", |n| {
+            n - TEXT_SIZE_STEP
+        }),
+        register("text.reset", "Reset Text Size", |_| DEFAULT_TEXT_SIZE),
+    ]
 }
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {

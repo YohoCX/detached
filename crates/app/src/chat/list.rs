@@ -1149,9 +1149,8 @@ impl ChatList {
                 "chats.delete.cancel",
             ),
         };
-        let small = |b: gpui_kit::Stateful<Div>| {
-            b.test_support().h(theme::scale(px(20.))).px(space::MD)
-        };
+        let small =
+            |b: gpui_kit::Stateful<Div>| b.test_support().h(theme::scale(px(20.))).px(space::MD);
         let buttons = div()
             .flex()
             .flex_none()

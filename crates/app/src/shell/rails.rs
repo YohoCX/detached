@@ -109,7 +109,11 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
     }
 
     let add_session = ui::titled_action(
-        ui::icon_button("sessions.new", Icon::Plus.size(theme::control::SMALL_ICON), cx),
+        ui::icon_button(
+            "sessions.new",
+            Icon::Plus.size(theme::control::SMALL_ICON),
+            cx,
+        ),
         "New session",
         "session.new",
     )

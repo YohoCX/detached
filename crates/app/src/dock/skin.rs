@@ -416,11 +416,15 @@ impl TabGroupRenderer for Group {
             .gap(space::XS)
             .overflow_hidden()
             .children(tabs)
-            .child(div().id("tabs.end").flex_1().h(theme::scale(px(24.))).on_drop(
-                move |drag: &panes::Drag, w, cx| {
-                    panes::drop_tab(drag, node, Some(count), None, w, cx)
-                },
-            ))
+            .child(
+                div()
+                    .id("tabs.end")
+                    .flex_1()
+                    .h(theme::scale(px(24.)))
+                    .on_drop(move |drag: &panes::Drag, w, cx| {
+                        panes::drop_tab(drag, node, Some(count), None, w, cx)
+                    }),
+            )
             .children(more)
             .on_prepaint(move |b, window, _| measured(&fit.room, node, b.size.width, window));
         div()
