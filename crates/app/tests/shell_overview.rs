@@ -245,7 +245,11 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
     assert!(app.find("overview.working").is_none());
     app.click("sessions.row.main");
     assert!(app.workspace(|w, _| w.session_id() == sessions::MAIN));
-    app.press("secondary-k");
+    app.press(if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-shift-k"
+    });
     wait_until(app, |app| {
         app.find(("palette.row", 0usize))
             .is_some_and(|r| r.label() == Some("New mission") && r.description() == Some("Chat"))
