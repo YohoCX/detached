@@ -3,7 +3,7 @@
 **Status (2026-12-01): full desktop access ships in 0.8.0. RM1–RM35 and RM37 are implemented
 and merged to main. RM36 setup docs and desktop journey coverage are in place. The owner's
 office relay run (spike A) and installed Linux host check (spike B) are left for real-route
-acceptance. Iroh still controls the probe order for RM37.**
+acceptance. RM37 keeps iroh's probe order ([decision](docs/decisions/2026-12-01-rm37-probes.md)).**
 
 Decisions: [scope](docs/decisions/2026-11-30-remote-scope.md), [relay](docs/decisions/2026-11-30-remote-relay.md),
 [full access](docs/decisions/2026-11-30-remote-full-access.md), [transport](docs/decisions/2026-11-27-remote-transport.md),
@@ -218,7 +218,8 @@ App tests use the headless harness. Use loopback first and local fakes for any a
 - **RM37 Port prediction.** Remote `link/prediction.rs`. Register consecutive candidates above the
   client's observed IPv4 mapping after ordinary traversal. Let iroh probe them on the live connection
   and report a selected predicted path. The two-NAT fixture covers the upgrade from relay. Iroh 1.5
-  stores candidates in hash sets, so ordered probes need an upstream change. Needs RM29.
+  stores candidates in hash sets and probes them in that order; kept as is, and `detached-server` serves
+  QUIC address discovery on UDP 7842 ([decision](docs/decisions/2026-12-01-rm37-probes.md)). Needs RM29.
 - **RM30 Packages.** `crates/server/{Dockerfile,packaging/}`, `scripts/package.sh`, `.github/workflows/release.yml`.
   Build a versioned Docker image and relay .deb. Install the host unit and update action in the host .deb.
   Keep relay artifacts separate from the desktop update feed. Done when package checks and local TLS smoke cover both relay

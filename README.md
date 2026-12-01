@@ -80,8 +80,8 @@ a dropped connection. The desktop keeps drafts and pauses new writes until it re
 Direct connections use iroh. Public relays from n0 are enabled by default and carry encrypted
 traffic over TCP 443 when a direct path is unavailable. Add one or more of your own relays in
 **Settings › Remote › Add server…** with the enrollment code and fingerprint from
-`detached-server`. The relay comes as a Debian package or Docker image, with HTTPS on TCP 443
-and an allowlist the host keeps in sync. Turn off public relays to use your own, or use a
+`detached-server`. The relay comes as a Debian package or Docker image, with HTTPS on TCP 443,
+address discovery on UDP 7842 and an allowlist the host keeps in sync. Turn off public relays to use your own, or use a
 direct route only by disabling all relays. [Relay setup](docs/crates/server/src.md#flow)
 
 Paired devices can manage access in Settings › Remote. If you lose all paired devices, use

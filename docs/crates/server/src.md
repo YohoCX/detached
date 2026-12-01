@@ -2,7 +2,7 @@
 
 ## Purpose
 
-`detached-server` runs an owner-operated iroh relay on TCP 443. The host's device authority
+`detached-server` runs an owner-operated iroh relay on TCP 443, with QUIC address discovery on UDP 7842. The host's device authority
 supplies the allowlist. The relay admits endpoint keys for forwarding encrypted traffic.
 Device approval and workspace authorization stay with the host.
 
@@ -27,7 +27,7 @@ Device approval and workspace authorization stay with the host.
 ## Flow
 
 1. Point the domain's DNS at the relay and allow inbound TCP 443, including for ACME's TLS-ALPN
-   challenge. Run the command with permission to bind 443 and a private writable state directory
+   challenge, and UDP 7842. Run the command with permission to bind 443 and a private writable state directory
    (mode 0700). The first start creates the relay state and prints the one-time code and fingerprint.
    The directory also holds the certificate cache and is locked to one running relay.
 2. Fetch the identity over HTTPS and compare the fingerprint with the console before enrolling.
@@ -65,13 +65,16 @@ keep its state in a named volume.
 
 ```sh
 docker run -d --name detached-server --restart unless-stopped \
-  --sysctl net.ipv4.ip_unprivileged_port_start=443 -p 443:443/tcp \
+  --sysctl net.ipv4.ip_unprivileged_port_start=443 -p 443:443/tcp -p 7842:7842/udp \
   -v detached-server:/var/lib/detached-server "detached-server:$version" --domain relay.example.com
 ```
 
 Read the enrollment code and fingerprint from the service journal or `docker logs detached-server`.
 
 ## Gotchas
+
+- UDP 7842 only reports each client's public UDP mapping, which port prediction starts from.
+  It carries no traffic and admits no one; with it blocked the relay still works, without prediction.
 
 - Use the full relay public key for message binding. The four words support visual comparison.
   A signed message contains a JSON string called `payload` with `relay`, `endpoint` and `body`.

@@ -24,8 +24,11 @@ use hyper_util::rt::TokioIo;
 use iroh_relay::http::{RELAY_PROBE_RELATIVE_PATH, RELAY_RELATIVE_PATH};
 use iroh_relay::server::http_server::{BytesBody, RelayServiceWithNotify};
 use iroh_relay::server::streams::MaybeTlsStream;
-use iroh_relay::server::{Handlers, Metrics, RelayService};
-use iroh_relay::{KeyCache, defaults::DEFAULT_KEY_CACHE_CAPACITY};
+use iroh_relay::server::{Handlers, Metrics, QuicConfig, RelayService, Server, ServerConfig};
+use iroh_relay::{
+    KeyCache,
+    defaults::{DEFAULT_KEY_CACHE_CAPACITY, DEFAULT_RELAY_QUIC_PORT},
+};
 use socket2::{Domain, Protocol, Socket, Type};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -85,6 +88,14 @@ async fn main() -> Result<()> {
             .with_no_client_auth()
             .with_cert_resolver(acme.resolver()),
     );
+    // QUIC address discovery tells clients their public UDP mapping for port prediction.
+    let mut quic = QuicConfig::new((Ipv6Addr::UNSPECIFIED, DEFAULT_RELAY_QUIC_PORT));
+    quic.server_config = Some((*tls).clone());
+    let mut config = ServerConfig::default();
+    config.quic = Some(quic);
+    let discovery = Server::spawn(config)
+        .await
+        .context(format!("Bind UDP {DEFAULT_RELAY_QUIC_PORT}"))?;
     let mut reap = interval(Duration::from_millis(100));
     let mut terminate = signal(SignalKind::terminate())?;
     let interrupt = tokio::signal::ctrl_c();
@@ -116,6 +127,7 @@ async fn main() -> Result<()> {
         }
     }
     app.relay.shutdown().await;
+    discovery.shutdown().await?;
     Ok(())
 }
 
