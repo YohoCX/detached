@@ -709,11 +709,13 @@ impl Sheet {
                         save(&ws, set, resume, cx);
                         s.close(cx);
                         if resume {
-                            crate::files::choose_explorer(
-                                crate::files::ExplorerMode::Files,
-                                window,
-                                cx,
-                            );
+                            window.defer(cx, |window, cx| {
+                                crate::files::choose_explorer(
+                                    crate::files::ExplorerMode::Files,
+                                    window,
+                                    cx,
+                                );
+                            });
                         }
                         if matches!(action, Commit::Archive) {
                             super::open_archive(window, cx);

@@ -890,7 +890,7 @@ fn an_archived_council_task_opens_a_read_only_round_and_history_errors_are_visib
     assert!(cx.find(("council.merge", 0usize)).is_none());
     assert!(
         cx.sb
-            .path("repos/api/.git/detached/panels/topic/round/events.jsonl")
+            .path("repos/api/.git/detached/council/topic/round/events.jsonl")
             .is_file()
     );
 }
@@ -1145,8 +1145,8 @@ fn a_terminal_moves_live_and_restarts_in_its_pane_and_worktree(cx: &mut TestAppC
         shell::open(cx).unwrap()
     });
     let mut again = VisualTestContext::from_window(again, &app.cx.cx);
-    wait_until(&mut again, |cx| terminal(cx).is_some_and(|new| new != id));
     again.click("sessions.row.main");
+    wait_until(&mut again, |cx| terminal(cx).is_some_and(|new| new != id));
     assert_ne!(at(&mut again), moved);
     let restored_id = terminal(&mut again).unwrap();
     let tab = again
@@ -1726,7 +1726,10 @@ fn the_switcher_finds_a_session_by_mr_and_prefills_an_unmatched_name(cx: &mut Te
             label(app, row).as_deref() == Some("Search updates")
         });
         app.press("enter");
-        wait_until(app, |app| in_list(app, &set.id));
+        wait_until(app, |app| {
+            app.workspace(|w, _| w.session_id() == set.id)
+                && app.find("session.overview").is_some_and(|e| e.visible())
+        });
     }
     app.update(|w, cx| detached_app::actions::dispatch(w, cx, "session.switch"));
     app.input("Unmatched draft");
@@ -1792,7 +1795,6 @@ fn a_waiting_chat_appears_in_its_overview_and_the_global_queue(cx: &mut TestAppC
             .and_then(|id| label(app, id))
             .is_some_and(|s| s.starts_with("Permission requested"))
     });
-    let activity = ask_row(app).unwrap();
     assert!(app.find("overview.running").is_none());
     app.click(web_tab);
     wait_until(app, |app| {
@@ -1814,21 +1816,18 @@ fn a_waiting_chat_appears_in_its_overview_and_the_global_queue(cx: &mut TestAppC
     wait_until(app, |app| {
         in_list(app, &api.id) && app.find("doc.chat").is_some()
     });
-    app.click(SharedString::from(format!(
-        "sessions.row.{}",
-        sessions::MAIN
-    )));
-    wait_until(app, |app| app.find(activity.clone()).is_some());
+    app.click("sessions.row.main");
+    app.press("secondary-2");
+    app.click("rail.overview");
+    wait_until(app, |app| app.find(("needs.deny", 0usize)).is_some());
     app.press("secondary-j");
     wait_until(app, |app| app.find("ask.sheet.command").is_some());
     app.click("ask.sheet.open");
+    let chat = Doc::Chat { repo, n: 0 };
     wait_until(app, |app| {
-        in_list(app, &api.id) && app.find("doc.chat").is_some()
+        app.workspace(|w, _| w.session_id() == api.id && w.shown() == Some(&chat))
+            && app.find("chat.composer").is_some_and(|e| e.visible())
     });
-    assert_eq!(
-        app.workspace(|w, _| w.shown().cloned()),
-        Some(Doc::Chat { repo, n: 0 })
-    );
     let mut deny = None;
     wait_until(app, |app| {
         deny = app.update(|w, cx| {

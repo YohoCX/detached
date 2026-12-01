@@ -24,6 +24,7 @@ const CURRENT: &str = "workspace.current";
 pub enum Event {
     /// `show` ran, even with the same doc: its tab comes forward and focuses it.
     Shown {
+        doc: Doc,
         keep: bool,
     },
     /// A repo's status was refreshed, changed or not; views showing its files reload.
@@ -384,8 +385,8 @@ impl Workspace {
     }
 
     pub fn show_tab(&mut self, doc: Doc, keep: bool, cx: &mut Context<Self>) {
-        self.shown = Some(doc);
-        cx.emit(Event::Shown { keep });
+        self.shown = Some(doc.clone());
+        cx.emit(Event::Shown { doc, keep });
         cx.notify();
     }
 
@@ -654,6 +655,26 @@ mod tests {
 
     fn status(cx: &App, repo: &str) -> bool {
         Repo::get(cx, repo).is_some_and(|r| r.status().is_some())
+    }
+
+    #[gpui::test]
+    fn a_show_event_keeps_its_doc_when_the_dock_changes_the_shown_tab(cx: &mut TestAppContext) {
+        let _dir = crate::boot(cx);
+        let workspace = cx.read(Workspace::global);
+        let docs = Rc::new(RefCell::new(vec![]));
+        let seen = docs.clone();
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&workspace, move |_, event: &Event, _| {
+                if let Event::Shown { doc, .. } = event {
+                    seen.borrow_mut().push(doc.clone());
+                }
+            })
+        });
+        workspace.update(cx, |w, cx| {
+            w.show(Doc::NewTab, cx);
+            w.set_shown(Some(Doc::SessionOverview), cx);
+        });
+        assert_eq!(*docs.borrow(), [Doc::NewTab]);
     }
 
     /// Counts the notifications of `entity` from now on.

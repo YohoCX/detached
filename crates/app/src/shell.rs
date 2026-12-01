@@ -627,13 +627,13 @@ impl Shell {
             proc::observe_runs(cx),
             live::observe_runs(cx),
             fixes::observe_runs(cx),
-            cx.subscribe_in(&workspace, window, |this, w, e: &Event, window, cx| {
-                if let (Event::Shown { keep }, Some(doc)) = (e, w.read(cx).shown().cloned()) {
+            cx.subscribe_in(&workspace, window, |this, _, e: &Event, window, cx| {
+                if let Event::Shown { doc, keep } = e {
                     if this.view == ShellView::ChatOnly
-                        && let Doc::Chat { ref repo, n } = doc
+                        && let Doc::Chat { repo, n } = doc
                     {
-                        let chat = chat::session(repo, n, cx);
-                        let key = (repo.clone(), n);
+                        let chat = chat::session(repo, *n, cx);
+                        let key = (repo.clone(), *n);
                         if this.chat_only.as_ref().is_none_or(|(k, _)| *k != key) {
                             let v = cx.new(|cx| chat::ChatView::new(chat, window, cx));
                             this.chat_only = Some((key, v));
@@ -641,7 +641,7 @@ impl Shell {
                         cx.notify();
                     } else {
                         this.view = ShellView::Session;
-                        let keep = *keep;
+                        let (doc, keep) = (doc.clone(), *keep);
                         window.defer(cx, move |w, cx| dock::open_doc(doc, keep, w, cx));
                     }
                 } else if matches!(e, Event::SessionChanged) {

@@ -337,7 +337,10 @@ fn needs_you_shows_live_asks_and_stale_docs_with_inline_actions_and_cmd_j(cx: &m
         write(
             &r,
             [
-                ("docs/INDEX.md", "- docs/src.md — src — core docs.\n"),
+                (
+                    "docs/INDEX.md",
+                    "- docs/src.md — src — read when changing core.\n",
+                ),
                 (
                     "docs/src.md",
                     "---\ncovers:\n  - src\n---\n# src\n\n## Purpose\nCore.\n",

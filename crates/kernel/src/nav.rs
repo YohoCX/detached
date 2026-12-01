@@ -226,8 +226,11 @@ mod tests {
         let shown = Rc::new(RefCell::new(vec![]));
         let seen = shown.clone();
         cx.update(|cx| {
-            cx.subscribe(&Workspace::global(cx), move |w, e: &Event, cx| {
-                if let (Event::Shown { .. }, Some(Doc::File(l))) = (e, w.read(cx).shown()) {
+            cx.subscribe(&Workspace::global(cx), move |_, e: &Event, _| {
+                if let Event::Shown {
+                    doc: Doc::File(l), ..
+                } = e
+                {
                     seen.borrow_mut().push(l.path.clone());
                 }
             })

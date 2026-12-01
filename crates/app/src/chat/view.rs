@@ -1696,12 +1696,7 @@ impl ChatView {
                 let head = line(label, status.icon(cx), name, detail)
                     .children(stats)
                     .when(!output.is_empty(), |d| {
-                        d.cursor_pointer()
-                            .hover(|s| s.text_color(t.fg))
-                            .child(match shown {
-                                true => Icon::Down.size(px(12.)).into_any_element(),
-                                false => Icon::Chevron.size(px(12.)).into_any_element(),
-                            })
+                        d.child(if shown { Icon::Down } else { Icon::Chevron }.size(px(12.)))
                     })
                     .when(file.is_some() || !output.is_empty(), |d| {
                         let me = self.me.clone();
