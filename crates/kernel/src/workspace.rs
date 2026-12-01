@@ -152,9 +152,9 @@ impl Workspace {
     }
 
     pub(crate) fn wanted(&self) -> Option<String> {
-        self.to.clone().or_else(|| {
-            (!self.local.workspace.is_empty()).then(|| self.local.workspace.clone())
-        })
+        self.to
+            .clone()
+            .or_else(|| (!self.local.workspace.is_empty()).then(|| self.local.workspace.clone()))
     }
 
     pub fn switching(&self) -> bool {
@@ -326,7 +326,9 @@ impl Workspace {
     }
 
     pub fn sessions_in(&self, scope: &ScopeId) -> &[Workset] {
-        self.sources.get(scope).map_or(&[], |source| &source.sessions)
+        self.sources
+            .get(scope)
+            .map_or(&[], |source| &source.sessions)
     }
 
     pub fn session_id(&self) -> &str {
@@ -334,7 +336,9 @@ impl Workspace {
     }
 
     pub fn session_id_in(&self, scope: &ScopeId) -> &str {
-        self.sources.get(scope).map_or(MAIN, |source| &source.session)
+        self.sources
+            .get(scope)
+            .map_or(MAIN, |source| &source.session)
     }
 
     pub fn session_tab_only(&self) -> bool {
@@ -518,7 +522,10 @@ impl Workspace {
     }
 
     pub fn set_current(&mut self, repo: Option<String>, cx: &mut Context<Self>) {
-        let source = self.sources.get_mut(&self.active).expect("active workspace");
+        let source = self
+            .sources
+            .get_mut(&self.active)
+            .expect("active workspace");
         if let Some(repo) = &repo {
             ui_state::set(&source.repo_key(), repo, cx);
         }
@@ -598,7 +605,10 @@ impl Workspace {
     }
 
     pub fn set_shown(&mut self, doc: Option<Doc>, cx: &mut Context<Self>) {
-        let source = self.sources.get_mut(&self.active).expect("active workspace");
+        let source = self
+            .sources
+            .get_mut(&self.active)
+            .expect("active workspace");
         if source.shown != doc {
             ui_state::set(&source.doc_key(), &doc, cx);
             source.shown = doc;
@@ -1101,7 +1111,11 @@ mod tests {
 
         let (workspace, local, repos) = cx.read(|cx| {
             let w = Workspace::get(cx);
-            (Workspace::global(cx), w.local_id().clone(), w.repos().to_vec())
+            (
+                Workspace::global(cx),
+                w.local_id().clone(),
+                w.repos().to_vec(),
+            )
         });
         let scope =
             host_cx.update(|cx| Scope::loopback("home".into(), local.workspace.clone(), cx));
@@ -1508,7 +1522,10 @@ mod tests {
         workspace.update(cx, |w, cx| w.set_current(Some(b.clone()), cx));
         cx.run_until_parked();
         assert_eq!((of_w.get(), of_a.get()), (1, 0));
-        assert_eq!(cx.read(|cx| Workspace::get(cx).current().map(str::to_owned)), Some(b));
+        assert_eq!(
+            cx.read(|cx| Workspace::get(cx).current().map(str::to_owned)),
+            Some(b)
+        );
     }
 
     #[gpui::test]

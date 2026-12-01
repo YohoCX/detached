@@ -69,7 +69,12 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
     };
     let at_repo = repo.clone();
     let made = blocking::run(cx, move || run::start_of(&core, &act, &at_repo));
-    let rounds = super::rounds_in(cx, crate::calls::Scope::local(scope.workspace.clone()), &repo, false);
+    let rounds = super::rounds_in(
+        cx,
+        crate::calls::Scope::local(scope.workspace.clone()),
+        &repo,
+        false,
+    );
     let rounds = Interest::new(rounds, cx);
     let gate = {
         let me = me.clone();

@@ -299,8 +299,13 @@ fn a_reviewed_fix_cannot_merge_a_new_head_or_discard_a_repurposed_tree() {
     merge_reviewed(&sb.state, &subject, &fix.branch, &current).unwrap();
     sb.git(&fix.tree, &["switch", "-qc", "another-task"]);
     let error = discard_reviewed(
-        &sb.state, [&repo, &fix.tree], &fix.branch, &Cancel::default(), &|_| {},
-    ).unwrap_err();
+        &sb.state,
+        [&repo, &fix.tree],
+        &fix.branch,
+        &Cancel::default(),
+        &|_| {},
+    )
+    .unwrap_err();
     assert!(error.to_string().contains("changed branches"));
     assert!(fix.tree.is_dir());
 }

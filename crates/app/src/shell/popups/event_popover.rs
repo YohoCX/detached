@@ -50,7 +50,8 @@ async fn ci_log(
     let project = &ci.pipeline.project;
     let stages = cx
         .update(|cx| {
-            ci.scope.pipeline_jobs(cx, ci.repo.clone(), project.clone(), ci.pipeline.id)
+            ci.scope
+                .pipeline_jobs(cx, ci.repo.clone(), project.clone(), ci.pipeline.id)
         })
         .await?;
     let job = stages
@@ -63,7 +64,8 @@ async fn ci_log(
         loop {
             let chunk = cx
                 .update(|cx| {
-                    ci.scope.job_log(cx, ci.repo.clone(), project.clone(), job.id, offset)
+                    ci.scope
+                        .job_log(cx, ci.repo.clone(), project.clone(), job.id, offset)
                 })
                 .await?;
             raw.push_str(&chunk.text);
@@ -387,7 +389,11 @@ impl EventPopover {
             )
             .into_any_element();
 
-        let run = CouncilRef { repo: c.repo.clone(), task: c.task.clone(), run: c.round.clone() };
+        let run = CouncilRef {
+            repo: c.repo.clone(),
+            task: c.task.clone(),
+            run: c.round.clone(),
+        };
         let finding = c.finding.clone();
         let scope = c.scope.clone();
         let fix_scope = scope.id().clone();
@@ -409,11 +415,15 @@ impl EventPopover {
                     .on_hint_click(move |_, w, cx| {
                         let row = track::techdebt(&finding, &run.run);
                         cx.write_to_clipboard(ClipboardItem::new_string(row));
-                        let task = scope.council_action(cx, run.clone(), CouncilAction::Dispose {
-                            finding: finding.id.clone(),
-                            disposition: Disposition::Deferred,
-                            reason: None,
-                        });
+                        let task = scope.council_action(
+                            cx,
+                            run.clone(),
+                            CouncilAction::Dispose {
+                                finding: finding.id.clone(),
+                                disposition: Disposition::Deferred,
+                                reason: None,
+                            },
+                        );
                         cx.spawn(async move |cx| {
                             let res = task.await;
                             cx.update(|cx| match res {

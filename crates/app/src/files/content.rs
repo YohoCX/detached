@@ -38,7 +38,9 @@ pub(super) fn tab(
         .then(|| source.draft_path().map(|path| scope.id().draft_key(path)))
         .flatten();
     let (path, on, fresh_for) = match &source {
-        FileSource::Repo { repo, rev, path } => (path, repo_inputs(repo, rev.as_deref(), path), None),
+        FileSource::Repo { repo, rev, path } => {
+            (path, repo_inputs(repo, rev.as_deref(), path), None)
+        }
         FileSource::Loose(path) => (
             path,
             vec![On::File(path.clone())],
@@ -68,9 +70,8 @@ pub(super) fn tab(
                     Some(draft) => draft.await,
                     None => None,
                 };
-                let read = cx.update(|cx| {
-                    scope.read_file(cx, source, format.is_some() && draft.is_none())
-                });
+                let read = cx
+                    .update(|cx| scope.read_file(cx, source, format.is_some() && draft.is_none()));
                 let (data, repo) = match read.await {
                     Ok(read) => (read.data, read.repo),
                     Err(error) if draft.is_some() => {

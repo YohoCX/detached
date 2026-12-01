@@ -147,7 +147,9 @@ mod tests {
     fn boot_setup_enables_linger_before_enabling_the_unit() {
         let calls = RefCell::new(vec![]);
         let run = |program: &str, args: &[&str]| {
-            calls.borrow_mut().push(format!("{program} {}", args.join(" ")));
+            calls
+                .borrow_mut()
+                .push(format!("{program} {}", args.join(" ")));
             Ok(())
         };
         set_enabled(true, run).unwrap();

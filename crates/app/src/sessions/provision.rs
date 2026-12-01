@@ -673,7 +673,13 @@ impl Sheet {
         }
     }
 
-    fn commit(&mut self, scope: Scope, edit: EditSession, window: &mut Window, cx: &mut Context<Self>) {
+    fn commit(
+        &mut self,
+        scope: Scope,
+        edit: EditSession,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy {
             return;
         }
@@ -706,7 +712,8 @@ impl Sheet {
                     }
                     Ok(None) => s.close(cx),
                     Err(e) => {
-                        if e.to_string().contains("Confirm recreating the missing worktrees")
+                        if e.to_string()
+                            .contains("Confirm recreating the missing worktrees")
                             && let Some(Dialog::Manage(m)) = &mut s.dialog
                             && matches!(m.mode, Manage::Resume(false))
                         {
@@ -728,7 +735,9 @@ impl Sheet {
         let reopening = matches!(run, RunWorkset::Resume(_))
             || matches!(&self.dialog, Some(Dialog::Result(_, set, _)) if set.archived.is_some());
         let changed: Vec<_> = match &run {
-            RunWorkset::Create { requests, .. } => requests.iter().map(|r| r.repo.clone()).collect(),
+            RunWorkset::Create { requests, .. } => {
+                requests.iter().map(|r| r.repo.clone()).collect()
+            }
             RunWorkset::Add { request, .. } => vec![request.repo.clone()],
             RunWorkset::Resume(_) => vec![],
             RunWorkset::Change { repos, .. } => repos.clone(),

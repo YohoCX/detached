@@ -62,12 +62,9 @@ impl Page {
         let scope = Workspace::get(cx).scope().clone();
         let target = (scope.id().clone(), crate::dock::bound_repo(cx));
         if self.target != target {
-            self.layers = target
-                .1
-                .as_deref()
-                .map(|checkout| {
-                    Interest::view(kernel::secrets::overrides_in(cx, scope, checkout), cx)
-                });
+            self.layers = target.1.as_deref().map(|checkout| {
+                Interest::view(kernel::secrets::overrides_in(cx, scope, checkout), cx)
+            });
             self.target = target;
             (self.scope, self.form, self.error) = (None, None, None);
         }
@@ -226,13 +223,23 @@ impl Page {
                 None,
                 cx,
             )
-            .child(button("env.add", "Add variable", !self.busy, cx, |p, w, cx| {
-                p.add(w, cx)
-            }))
-            .child(button("env.cancel", "Cancel", !self.busy, cx, |p, _, cx| {
-                (p.form, p.error) = (None, None);
-                cx.notify();
-            }))
+            .child(button(
+                "env.add",
+                "Add variable",
+                !self.busy,
+                cx,
+                |p, w, cx| p.add(w, cx),
+            ))
+            .child(button(
+                "env.cancel",
+                "Cancel",
+                !self.busy,
+                cx,
+                |p, _, cx| {
+                    (p.form, p.error) = (None, None);
+                    cx.notify();
+                },
+            ))
             .child(primary("env.save", "Save", !self.busy, cx, |p, _, cx| {
                 p.save(cx)
             }))
@@ -317,9 +324,13 @@ impl Render for Page {
                         .text_size(text::SMALL)
                         .truncate(),
                 )
-                .child(button(id("edit"), "Edit", !self.busy, cx, move |p, w, cx| {
-                    p.edit(Some(edit.clone()), w, cx)
-                }))
+                .child(button(
+                    id("edit"),
+                    "Edit",
+                    !self.busy,
+                    cx,
+                    move |p, w, cx| p.edit(Some(edit.clone()), w, cx),
+                ))
                 .child(button(
                     id("remove"),
                     "Remove",

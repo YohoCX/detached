@@ -34,6 +34,7 @@ The Needs you sheet and HUD, Overview, the session switcher, and the macOS Dock 
    workspace and session-entry ID before consuming its reply.
 2. The workspace rescan lists main checkouts and usable worktrees of visible sessions across
    workspaces. The index holds their docs and Council rounds resources even with no window.
+   It uses the workspace's resolved checkout key when subscribing to Council history.
 3. A docs reload contributes each path whose covered files have newer commits. A Council reload
    contributes tracked fixes with a passing re-check that are awaiting disposition.
 4. The shell Overview, Cmd+J ask sheet, Cmd+K switcher, HUD and Dock badge read the global queue.

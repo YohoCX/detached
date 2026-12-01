@@ -21,7 +21,6 @@ use kernel::update::{self, HostAction, HostStatus};
 use kernel::workspace::Workspace;
 use kernel::{blocking, core};
 
-use crate::ui::key_hints::HintClick;
 use crate::remote::pair::{
     InviteTarget, default_device_name, default_host_name, error_line, fingerprint_pills,
     section_label, sheet_header, short_id, show_single, this_device_label,
@@ -33,6 +32,7 @@ use crate::remote::{
     set_start_at_login,
 };
 use crate::shell;
+use crate::ui::key_hints::HintClick;
 use crate::ui::overlay::{Kind, Layer};
 use crate::ui::page::{button, card, item, labeled, layout, primary};
 use crate::ui::theme::mono;
@@ -423,8 +423,9 @@ impl RemotePage {
                 self._action_task = Some(cx.spawn(async move |this, cx| {
                     let result = match remote {
                         Some(remote) => {
-                            let task = cx
-                                .update(|cx| remote.read(cx).manage(Command::SetEnabled(false), cx));
+                            let task = cx.update(|cx| {
+                                remote.read(cx).manage(Command::SetEnabled(false), cx)
+                            });
                             outcome_unit(task.await)
                         }
                         None => cx
@@ -584,10 +585,11 @@ impl Render for RemotePage {
         let active = self.active_host(cx);
         let is_remote = active.is_some();
         let devices = self.devices(cx);
-        let enabled = devices
-            .as_ref()
-            .map(|d| d.enabled)
-            .unwrap_or_else(|| active.as_ref().is_some_and(|h| h.state == LinkState::Online));
+        let enabled = devices.as_ref().map(|d| d.enabled).unwrap_or_else(|| {
+            active
+                .as_ref()
+                .is_some_and(|h| h.state == LinkState::Online)
+        });
         let relays = self.relays(cx);
         let latencies = self.merged_latencies(cx);
         let can_write = self.can_write(cx);
@@ -612,9 +614,15 @@ impl Render for RemotePage {
             )
         } else if !enabled {
             Some(
-                primary("settings.remote.setup", "Set up remote…", true, cx, |_, w, cx| {
-                    remote::open_setup(w, cx);
-                })
+                primary(
+                    "settings.remote.setup",
+                    "Set up remote…",
+                    true,
+                    cx,
+                    |_, w, cx| {
+                        remote::open_setup(w, cx);
+                    },
+                )
                 .into_any_element(),
             )
         } else {
@@ -628,8 +636,7 @@ impl Render for RemotePage {
                 default_device_name()
             )
         } else {
-            "Reach this computer from your other devices while agents and secrets stay here."
-                .into()
+            "Reach this computer from your other devices while agents and secrets stay here.".into()
         };
 
         // 1. Access status & toggle card
@@ -721,7 +728,11 @@ impl Render for RemotePage {
             .as_deref()
             .map(short_id)
             .unwrap_or_else(|| "pending".into());
-        let copy_label = if self.key_copied { "Copied" } else { "Copy key" };
+        let copy_label = if self.key_copied {
+            "Copied"
+        } else {
+            "Copy key"
+        };
         let copy_key_id = host_id.clone();
         let identity_box = ui::card(div(), cx)
             .id("settings.remote.identity")
@@ -927,7 +938,11 @@ impl Render for RemotePage {
                         .items_center()
                         .gap(space::SM)
                         .child(ui::signal_dot(
-                            if is_fastest { Signal::Ready } else { Signal::Neutral },
+                            if is_fastest {
+                                Signal::Ready
+                            } else {
+                                Signal::Neutral
+                            },
                             cx,
                         ))
                         .child(
@@ -1001,7 +1016,11 @@ impl Render for RemotePage {
                     .items_center()
                     .gap(space::SM)
                     .child(ui::signal_dot(
-                        if pub_in_use { Signal::Ready } else { Signal::Neutral },
+                        if pub_in_use {
+                            Signal::Ready
+                        } else {
+                            Signal::Neutral
+                        },
                         cx,
                     ))
                     .child(
@@ -1053,7 +1072,9 @@ impl Render for RemotePage {
                             .font_family(mono(cx))
                             .text_size(text::LABEL)
                             .text_color(t.muted)
-                            .child(format!("{active_relay_count} active · measured automatically")),
+                            .child(format!(
+                                "{active_relay_count} active · measured automatically"
+                            )),
                     ),
             )
             .child(button(
@@ -1086,7 +1107,11 @@ impl Render for RemotePage {
                             .items_center()
                             .gap(space::SM)
                             .child(ui::signal_dot(Signal::Wait, cx))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(knock.name.clone()))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(knock.name.clone()),
+                            )
                             .child(ui::signal_pill(Signal::Wait, "Knocking", cx)),
                         Some(format!("{fp} · awaiting approval").into()),
                         cx,
@@ -1111,7 +1136,9 @@ impl Render for RemotePage {
             for (i, (endpoint, name)) in devices.paired.iter().enumerate() {
                 let is_self = is_remote && my_id.as_deref() == Some(endpoint.as_str());
                 let is_online = is_self
-                    && active.as_ref().is_some_and(|h| h.state == LinkState::Online)
+                    && active
+                        .as_ref()
+                        .is_some_and(|h| h.state == LinkState::Online)
                     || devices.online.contains(endpoint);
                 let fp = fingerprint_for(endpoint).join(" · ");
                 let seen = if is_online {
@@ -1140,7 +1167,11 @@ impl Render for RemotePage {
                     .items_center()
                     .gap(space::SM)
                     .child(ui::signal_dot(
-                        if is_online { Signal::Ready } else { Signal::Neutral },
+                        if is_online {
+                            Signal::Ready
+                        } else {
+                            Signal::Neutral
+                        },
                         cx,
                     ))
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
@@ -1313,11 +1344,7 @@ impl Render for RemotePage {
                     .gap(space::SM)
                     .child(div().font_weight(FontWeight::SEMIBOLD).child("Update host"))
                     .when_some(offer.clone(), |d, v| {
-                        d.child(ui::signal_pill(
-                            Signal::Ready,
-                            format!("{v} available"),
-                            cx,
-                        ))
+                        d.child(ui::signal_pill(Signal::Ready, format!("{v} available"), cx))
                     }),
                 Some(update_detail.into()),
                 cx,
@@ -1362,7 +1389,9 @@ impl Render for RemotePage {
             };
             action_rows.push(
                 item(
-                    div().font_weight(FontWeight::SEMIBOLD).child("Restart host"),
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Restart host"),
                     Some(restart_detail.into()),
                     cx,
                 )
@@ -1399,7 +1428,9 @@ impl Render for RemotePage {
             };
             action_rows.push(
                 item(
-                    div().font_weight(FontWeight::SEMIBOLD).child("Turn remote off"),
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Turn remote off"),
                     Some(off_detail.into()),
                     cx,
                 )
@@ -1554,82 +1585,75 @@ fn open_danger_sheet(
     };
 
     let header_title = title.clone();
-    let layer = Layer::new(
-        DANGER_ID,
-        title,
-        Kind::sheet(DANGER_WIDTH),
-        move |_, cx| {
-            let t = theme(cx);
-            let action = action.clone();
-            let page = page.clone();
-            let confirm = if is_destructive {
-                ui::danger_button("remote.danger.confirm", confirm_label, cx)
-            } else {
-                ui::primary_button("remote.danger.confirm", confirm_label, cx)
-            };
-            div()
-                .id("remote.danger.sheet")
-                .test_support()
-                .flex()
-                .flex_col()
-                .child(
-                    div().p(space::XL).child(
-                        ui::card(div(), cx)
-                            .p(space::LG)
-                            .flex()
-                            .flex_col()
-                            .gap(space::SM)
-                            .child(
-                                div()
-                                    .id("remote.danger.lead")
-                                    .test_support()
-                                    .aria_label(lead.clone())
-                                    .text_size(text::BODY)
-                                    .text_color(t.fg)
-                                    .child(lead.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(text::SMALL)
-                                    .text_color(t.muted)
-                                    .child(detail.clone()),
-                            ),
-                    ),
-                )
-                .child(
-                    div()
-                        .px(space::XL)
-                        .py(space::LG)
-                        .border_t_1()
-                        .border_color(t.line)
+    let layer = Layer::new(DANGER_ID, title, Kind::sheet(DANGER_WIDTH), move |_, cx| {
+        let t = theme(cx);
+        let action = action.clone();
+        let page = page.clone();
+        let confirm = if is_destructive {
+            ui::danger_button("remote.danger.confirm", confirm_label, cx)
+        } else {
+            ui::primary_button("remote.danger.confirm", confirm_label, cx)
+        };
+        div()
+            .id("remote.danger.sheet")
+            .test_support()
+            .flex()
+            .flex_col()
+            .child(
+                div().p(space::XL).child(
+                    ui::card(div(), cx)
+                        .p(space::LG)
                         .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(space::MD)
+                        .flex_col()
+                        .gap(space::SM)
                         .child(
-                            ui::quiet_button("remote.danger.cancel", "Cancel", cx)
+                            div()
+                                .id("remote.danger.lead")
                                 .test_support()
-                                .role(Role::Button)
-                                .aria_label("Cancel")
-                                .on_hint_click(|_, w, cx| shell::close_overlay(w, cx)),
+                                .aria_label(lead.clone())
+                                .text_size(text::BODY)
+                                .text_color(t.fg)
+                                .child(lead.clone()),
                         )
                         .child(
-                            confirm
-                                .test_support()
-                                .role(Role::Button)
-                                .aria_label(confirm_label)
-                                .on_hint_click(move |_, w, cx| {
-                                    shell::close_overlay(w, cx);
-                                    _ = page.update(cx, |p, cx| p.run_danger(action.clone(), cx));
-                                }),
+                            div()
+                                .text_size(text::SMALL)
+                                .text_color(t.muted)
+                                .child(detail.clone()),
                         ),
-                )
-                .into_any_element()
-        },
-    )
-    .header(move |_, cx| {
-        sheet_header(Some(signal), header_title.clone(), String::new(), None, cx)
-    });
+                ),
+            )
+            .child(
+                div()
+                    .px(space::XL)
+                    .py(space::LG)
+                    .border_t_1()
+                    .border_color(t.line)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(space::MD)
+                    .child(
+                        ui::quiet_button("remote.danger.cancel", "Cancel", cx)
+                            .test_support()
+                            .role(Role::Button)
+                            .aria_label("Cancel")
+                            .on_hint_click(|_, w, cx| shell::close_overlay(w, cx)),
+                    )
+                    .child(
+                        confirm
+                            .test_support()
+                            .role(Role::Button)
+                            .aria_label(confirm_label)
+                            .on_hint_click(move |_, w, cx| {
+                                shell::close_overlay(w, cx);
+                                _ = page.update(cx, |p, cx| p.run_danger(action.clone(), cx));
+                            }),
+                    ),
+            )
+            .into_any_element()
+    })
+    .header(move |_, cx| sheet_header(Some(signal), header_title.clone(), String::new(), None, cx));
     show_single(layer, window, cx);
 }
 
@@ -1754,7 +1778,8 @@ impl AddServerSheet {
                 });
                 return;
             }
-            let save = cx.update(|_, cx| scope.edit_settings(cx, SettingsEdit::RemoteRelays(value)));
+            let save =
+                cx.update(|_, cx| scope.edit_settings(cx, SettingsEdit::RemoteRelays(value)));
             let result = match save {
                 Ok(task) => task.await,
                 Err(_) => return,
@@ -1870,22 +1895,17 @@ impl Render for AddServerSheet {
                                     .flex()
                                     .items_center()
                                     .gap(space::SM)
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .font_family(mono(cx))
-                                            .child(
-                                                ui::input(&self.input, cx)
-                                                    .id("remote.addServer.code"),
-                                            ),
-                                    )
+                                    .child(div().flex_1().min_w_0().font_family(mono(cx)).child(
+                                        ui::input(&self.input, cx).id("remote.addServer.code"),
+                                    ))
                                     .child(
                                         ui::button("remote.addServer.check", "Check", cx)
                                             .test_support()
                                             .role(Role::Button)
                                             .aria_label("Check")
-                                            .on_hint_click(cx.listener(|this, _, _, cx| this.check(cx))),
+                                            .on_hint_click(
+                                                cx.listener(|this, _, _, cx| this.check(cx)),
+                                            ),
                                     ),
                             ),
                     )
@@ -2015,13 +2035,23 @@ impl Render for NetCheckSheet {
                 latencies.entry(url.clone()).or_insert(*ms);
             }
         }
-        let (verdict_signal, verdict_title, verdict_detail, suggest_relay) =
-            network_verdict(active.as_ref(), &self.local, self.host.as_ref(), &relays, &latencies, cx);
+        let (verdict_signal, verdict_title, verdict_detail, suggest_relay) = network_verdict(
+            active.as_ref(),
+            &self.local,
+            self.host.as_ref(),
+            &relays,
+            &latencies,
+            cx,
+        );
         let (local_udp, local_sig, local_nat) = nat_summary(&self.local);
         let (host_udp, host_sig, host_nat) = match &self.host {
             Some(net) => nat_summary(net),
             None if self.running => ("Checking…", Signal::Pulse, "Checking NAT & UDP…"),
-            None => ("Unavailable", Signal::Neutral, "Could not query host network"),
+            None => (
+                "Unavailable",
+                Signal::Neutral,
+                "Could not query host network",
+            ),
         };
         let fastest = fastest_relay_url(&relays, &latencies);
         let mut relay_rows: Vec<AnyElement> = Vec::new();
@@ -2046,7 +2076,11 @@ impl Render for NetCheckSheet {
                     .items_center()
                     .gap(space::SM)
                     .child(ui::signal_dot(
-                        if is_fast { Signal::Ready } else { Signal::Neutral },
+                        if is_fast {
+                            Signal::Ready
+                        } else {
+                            Signal::Neutral
+                        },
                         cx,
                     ))
                     .child(
@@ -2303,9 +2337,7 @@ fn open_net_check_for(
         move |_, _| body.clone().into_any_element(),
     )
     .watch(&view)
-    .header(move |_, cx| {
-        sheet_header(None, "Network check".into(), subtitle.clone(), None, cx)
-    });
+    .header(move |_, cx| sheet_header(None, "Network check".into(), subtitle.clone(), None, cx));
     show_single(layer, window, cx);
 }
 
@@ -2478,10 +2510,10 @@ fn why_relayed(via: &str, local: &NetEndpoint, host: Option<&NetEndpoint>) -> St
             "UDP is blocked on the host's network, so Detached stays on the fastest relay ({via} over TCP 443, encrypted end to end)."
         );
     }
-    let local_varies = local.mapping_varies_v4 == Some(true) || local.mapping_varies_v6 == Some(true);
-    let host_varies = host.is_some_and(|h| {
-        h.mapping_varies_v4 == Some(true) || h.mapping_varies_v6 == Some(true)
-    });
+    let local_varies =
+        local.mapping_varies_v4 == Some(true) || local.mapping_varies_v6 == Some(true);
+    let host_varies = host
+        .is_some_and(|h| h.mapping_varies_v4 == Some(true) || h.mapping_varies_v6 == Some(true));
     if local_varies && host_varies {
         return format!(
             "Both networks change the port for every address, so direct punching could not connect. Detached stays on the fastest relay ({via} over TCP 443, encrypted end to end)."
@@ -2525,10 +2557,7 @@ fn nat_summary(ep: &NetEndpoint) -> (&'static str, Signal, &'static str) {
     }
 }
 
-fn fastest_relay_url(
-    relays: &Relays,
-    latencies: &BTreeMap<String, Option<u32>>,
-) -> Option<String> {
+fn fastest_relay_url(relays: &Relays, latencies: &BTreeMap<String, Option<u32>>) -> Option<String> {
     let mut best: Option<(u32, String)> = None;
     let owned: Vec<String> = relays.owned.iter().map(|r| r.url.to_string()).collect();
     for (url, ms) in latencies {

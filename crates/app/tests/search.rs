@@ -121,10 +121,11 @@ fn loopback_search_opens_the_host_file_and_match_line(cx: &mut TestAppContext) {
         sb.git(&path, &["init", "-q"]);
         sb.commit(&path, "client-report.txt", "local match\n", "report");
     });
-    let remote = host.read(|server| {
-        cx.update(|_, cx| Remote::loopback("host".into(), workspace, server, cx))
+    let remote = host
+        .read(|server| cx.update(|_, cx| Remote::loopback("host".into(), workspace, server, cx)));
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
     });
-    wait_until(cx, |cx| cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online));
     let client = cx.sb.path("repos/project");
     let scope = cx.update(|_, cx| {
         kernel::core(cx).env.write().unwrap().vars.extend([
@@ -148,7 +149,10 @@ fn loopback_search_opens_the_host_file_and_match_line(cx: &mut TestAppContext) {
     search(cx, "report", "host-report.txt");
     cx.press("enter");
     assert_eq!(shown(cx), file(&repo, Some("HEAD"), "host-report.txt"));
-    assert_eq!(cx.update(|_, cx| Workspace::get(cx).scope().id().clone()), scope);
+    assert_eq!(
+        cx.update(|_, cx| Workspace::get(cx).scope().id().clone()),
+        scope
+    );
 
     cx.press("secondary-shift-f");
     cx.input("remote match");

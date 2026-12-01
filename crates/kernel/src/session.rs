@@ -112,7 +112,10 @@ pub enum Back {
     Idle,
     Working,
     /// For the user to confirm.
-    Planned { id: String, plan: Restore },
+    Planned {
+        id: String,
+        plan: Restore,
+    },
     /// Restored; going back from `undo` to `after` undoes it.
     Done {
         undo: String,
@@ -209,7 +212,10 @@ pub struct Submission {
 
 impl From<Prompt> for Submission {
     fn from(prompt: Prompt) -> Self {
-        Self { prompt, receipt: None }
+        Self {
+            prompt,
+            receipt: None,
+        }
     }
 }
 
@@ -347,7 +353,7 @@ pub(crate) fn init(cx: &mut App) {
         loops: HashMap::new(),
         recovering_plans: false,
     });
-    cx.spawn(async move |cx| {
+    crate::spawn(cx, async move |cx| {
         while let Some(first) = rx.next().await {
             let mut batch = vec![first];
             batch.extend(std::iter::from_fn(|| rx.try_recv().ok()));
@@ -821,7 +827,13 @@ impl Session {
     pub fn is_waiting(&self) -> bool {
         if self.is_mirror() {
             self.items.iter().any(|item| {
-                matches!(item, Item::Ask { answer: Answer::Waiting, .. })
+                matches!(
+                    item,
+                    Item::Ask {
+                        answer: Answer::Waiting,
+                        ..
+                    }
+                )
             })
         } else {
             !self.replies.is_empty()
@@ -1713,7 +1725,12 @@ impl Session {
             .filter_map(|p| self.return_prompt(p))
             .collect();
         if !all.is_empty() {
-            self.returned = Some(all.iter().map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n\n"));
+            self.returned = Some(
+                all.iter()
+                    .map(|p| p.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n\n"),
+            );
             self.kept = all.into_iter().flat_map(|p| p.parts).collect();
         }
     }
@@ -1847,9 +1864,13 @@ impl Session {
         if questions.is_empty() {
             return Err(Error::Other("This ask has no questions.".into()));
         }
-        if questions.iter().any(|q| {
-            answers.get(&q.question).is_none_or(|a| a.trim().is_empty())
-        }) || answers.keys().any(|key| !questions.iter().any(|q| &q.question == key)) {
+        if questions
+            .iter()
+            .any(|q| answers.get(&q.question).is_none_or(|a| a.trim().is_empty()))
+            || answers
+                .keys()
+                .any(|key| !questions.iter().any(|q| &q.question == key))
+        {
             return Err(Error::Other("Answer each of the ask's questions.".into()));
         }
         let Some((reply, _)) = self.replies.remove(id) else {
@@ -2415,18 +2436,31 @@ impl Session {
         action: RestoreAction,
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
-        let stale = || Error::Other("The restore preview changed. Review the current preview.".into());
+        let stale =
+            || Error::Other("The restore preview changed. Review the current preview.".into());
         if self.is_mirror() || self.busy() {
             return Task::ready(Err(stale()));
         }
-        let Some(Item::Changes { repo, start, end, back, .. }) = self.items.iter_mut()
+        let Some(Item::Changes {
+            repo,
+            start,
+            end,
+            back,
+            ..
+        }) = self
+            .items
+            .iter_mut()
             .find(|i| matches!(i, Item::Changes { id: at, .. } if at == id))
         else {
             return Task::ready(Err(stale()));
         };
         let (to, end, approved) = match (&action, &*back) {
-            (RestoreAction::Plan, Back::Idle | Back::Failed(_)) => (start.clone(), end.clone(), None),
-            (RestoreAction::Plan, Back::Done { undo, after }) => (undo.clone(), after.clone(), None),
+            (RestoreAction::Plan, Back::Idle | Back::Failed(_)) => {
+                (start.clone(), end.clone(), None)
+            }
+            (RestoreAction::Plan, Back::Done { undo, after }) => {
+                (undo.clone(), after.clone(), None)
+            }
             (RestoreAction::Confirm(expected), Back::Planned { id, plan }) if expected == id => {
                 (plan.to.clone(), plan.end.clone(), Some(plan.clone()))
             }
@@ -2444,10 +2478,16 @@ impl Session {
             if let Some(plan) = approved
                 && let Some(after) = api::restore(&core, &repo, &plan)?
             {
-                return Ok(Back::Done { undo: plan.undo, after });
+                return Ok(Back::Done {
+                    undo: plan.undo,
+                    after,
+                });
             }
             let plan = api::plan_restore(&core, &repo, &to, &end)?;
-            Ok(Back::Planned { id: backend::random(), plan })
+            Ok(Back::Planned {
+                id: backend::random(),
+                plan,
+            })
         });
         let id = id.to_owned();
         cx.notify();
@@ -2462,14 +2502,17 @@ impl Session {
                 if confirmed && matches!(done, Ok(Back::Planned { .. })) {
                     s.note(RESTORE_STALE.into());
                 }
-                if let Some(Item::Changes { back, repo, .. }) = s.items.iter_mut()
+                if let Some(Item::Changes { back, repo, .. }) = s
+                    .items
+                    .iter_mut()
                     .find(|i| matches!(i, Item::Changes { id: at, .. } if at == &id))
                 {
                     *back = done.unwrap_or_else(|e| Back::Failed(e.to_string()));
                     crate::invalidate::status_in(cx, &s.workspace, repo).detach();
                 }
                 cx.notify();
-            }).ok();
+            })
+            .ok();
             result
         })
     }
@@ -2860,9 +2903,14 @@ pub fn scoped_past(
     key: String,
     cx: &mut App,
 ) -> Entity<Resource<Vec<backend::Past>>> {
-    resource::named_for_view(cx, scope, key, history_policy(), vec![resource::On::ChatHistory], move |scope, cx| {
-        scope.chat_history(cx, query.clone())
-    })
+    resource::named_for_view(
+        cx,
+        scope,
+        key,
+        history_policy(),
+        vec![resource::On::ChatHistory],
+        move |scope, cx| scope.chat_history(cx, query.clone()),
+    )
 }
 
 pub fn past_of(
@@ -2947,14 +2995,21 @@ pub fn archive_past(
     )
 }
 
-pub(crate) fn history(core: &AppState, provider: &'static Provider, folders: &[String]) -> backend::History {
+pub(crate) fn history(
+    core: &AppState,
+    provider: &'static Provider,
+    folders: &[String],
+) -> backend::History {
     let mut history = backend_for(core, provider).archive_past(core, provider, folders);
     apply_index(core, provider, &mut history.chats);
     history
 }
 
 pub(crate) fn read_transcript(
-    core: &AppState, provider: &'static Provider, repo: &str, id: &str,
+    core: &AppState,
+    provider: &'static Provider,
+    repo: &str,
+    id: &str,
 ) -> Result<Vec<Update>> {
     let spec = Spec::new(provider, repo, backend::Kind::Chat);
     backend_for(core, provider).transcript(core, &spec, id)
@@ -2968,7 +3023,9 @@ pub fn transcript<T: Send + 'static>(
     cx: &App,
 ) -> Task<Result<T>> {
     let core = crate::core(cx).clone();
-    blocking::run(cx, move || read_transcript(&core, provider, &repo, &id).map(map))
+    blocking::run(cx, move || {
+        read_transcript(&core, provider, &repo, &id).map(map)
+    })
 }
 
 pub fn owned(provider: &'static Provider, id: String, cx: &App) -> Task<bool> {

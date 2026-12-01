@@ -4,8 +4,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, ensure};
 use detached_server::{
     ADMISSION_DOMAIN, ADMISSION_PATH, ALLOWLIST_DOMAIN, ALLOWLIST_PATH, AllowlistRequest,
-    ENROLL_DOMAIN, ENROLL_PATH, Enroll, GRANT_DOMAIN, Grant, IDENTITY_PATH, Identity,
-    INVITE_SECONDS, Signed, parse_enrollment_code,
+    ENROLL_DOMAIN, ENROLL_PATH, Enroll, GRANT_DOMAIN, Grant, IDENTITY_PATH, INVITE_SECONDS,
+    Identity, Signed, parse_enrollment_code,
 };
 use futures::future::join_all;
 use iroh::{Endpoint, EndpointId, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey, Watcher};
@@ -51,7 +51,10 @@ impl Relays {
         };
         for relay in &self.owned {
             route(&relay.url, ALLOWLIST_PATH)?;
-            map.insert(relay.url.clone(), Arc::new(RelayConfig::from(relay.url.clone())));
+            map.insert(
+                relay.url.clone(),
+                Arc::new(RelayConfig::from(relay.url.clone())),
+            );
         }
         Ok(map)
     }
@@ -74,8 +77,12 @@ impl Link {
     }
 
     pub async fn enroll(&self, relay: OwnedRelay, code: &str) -> Result<()> {
-        let (domain, code) = parse_enrollment_code(code).context("Invalid relay enrollment code")?;
-        ensure!(relay.url.host_str() == Some(domain), "Relay domain does not match the code");
+        let (domain, code) =
+            parse_enrollment_code(code).context("Invalid relay enrollment code")?;
+        ensure!(
+            relay.url.host_str() == Some(domain),
+            "Relay domain does not match the code"
+        );
         let proof = Enroll::new(&code, relay.id, self.id());
         let signed = Signed::sign(self.key(), relay.id, ENROLL_DOMAIN, proof)?;
         let http = self.http().clone();
@@ -167,9 +174,16 @@ pub(crate) async fn sync(
 }
 
 async fn post(http: &reqwest::Client, relay: &OwnedRelay, path: &str, body: &Signed) -> Result<()> {
-    let response = http.post(route(&relay.url, path)?).json(body).send().await?;
+    let response = http
+        .post(route(&relay.url, path)?)
+        .json(body)
+        .send()
+        .await?;
     let status = response.error_for_status()?.status();
-    ensure!(status == reqwest::StatusCode::NO_CONTENT, "Unexpected relay response ({status})");
+    ensure!(
+        status == reqwest::StatusCode::NO_CONTENT,
+        "Unexpected relay response ({status})"
+    );
     Ok(())
 }
 

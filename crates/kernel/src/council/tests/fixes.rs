@@ -8,10 +8,10 @@ use gpui::App;
 use super::*;
 use crate::calls::{FindingRef, FixAction, Scope};
 use crate::council::fixes::{self, Fix, Phase as FixPhase};
-use crate::workspace::Workspace;
 use crate::resource::Interest;
 use crate::session::{Item, Session};
 use crate::wait_on;
+use crate::workspace::Workspace;
 
 fn ids(p: &Entity<Council>, cx: &mut TestAppContext) -> [String; 3] {
     p.read_with(cx, |p, _| [p.repo.clone(), p.task.clone(), p.run.clone()])
@@ -36,9 +36,14 @@ fn fixed(
     let (pv, brief) = wait(cx.read(|cx| scope.preview_fix(cx, ids.into())), cx).unwrap();
     assert!(pv.trust.trusted);
     let brief = format!("{brief}\nfake: {script}");
-    let action = FixAction::Start { preview: Box::new(pv), brief };
+    let action = FixAction::Start {
+        preview: Box::new(pv),
+        brief,
+    };
     wait(cx.read(|cx| scope.fix_action(cx, ids.into(), action)), cx).unwrap();
-    let fx = cx.read(|cx| fixes::find_in(scope.id(), &ids.into(), cx)).unwrap();
+    let fx = cx
+        .read(|cx| fixes::find_in(scope.id(), &ids.into(), cx))
+        .unwrap();
     wait_for(cx, LONG, |cx| fx.read(cx).session.is_some());
     let session = fx.read_with(cx, |f, _| f.session.clone().unwrap());
     wait_for(cx, LONG, |cx| {
@@ -191,37 +196,67 @@ fn a_fix_commits_on_its_own_branch_passes_its_recheck_and_stays_fix_ready_until_
     let _local = crate::boot(&mut client);
     let workspace = cx.read(|cx| Workspace::get(cx).local_id().workspace.clone());
     let remote = cx.read(|server| {
-        client.update(|cx| crate::remote::Remote::loopback("home".into(), workspace.clone(), server, cx))
+        client.update(|cx| {
+            crate::remote::Remote::loopback("home".into(), workspace.clone(), server, cx)
+        })
     });
-    wait_for(&mut client, LONG, |cx| remote.read(cx).state() == &crate::remote::LinkState::Online);
+    wait_for(&mut client, LONG, |cx| {
+        remote.read(cx).state() == &crate::remote::LinkState::Online
+    });
     let scope = client.read(|cx| remote.read(cx).scope().clone());
     let id = FindingRef::from([&*repo, &task, &run, "f1-1"]);
-    let review = |cx: &App| crate::waiting::Waiting::get(cx).entries()
-        .find_map(|entry| match &entry.kind {
-            crate::waiting::Kind::Fix { finding, review, .. } if finding == "f1-1" => Some(review.clone()),
-            _ => None,
-        });
+    let review = |cx: &App| {
+        crate::waiting::Waiting::get(cx)
+            .entries()
+            .find_map(|entry| match &entry.kind {
+                crate::waiting::Kind::Fix {
+                    finding, review, ..
+                } if finding == "f1-1" => Some(review.clone()),
+                _ => None,
+            })
+    };
     wait_for(&mut client, LONG, |cx| review(cx).is_some());
     assert_eq!(cx.read(review), client.read(review));
     let lock = f.core.locks.get(Path::new(&repo));
     let guard = lock.lock().unwrap();
-    let discard = |cx: &App| scope.fix_action(cx, id.clone(), FixAction::Discard {
-        branch: fixing.branch.clone(),
-    });
+    let discard = |cx: &App| {
+        scope.fix_action(
+            cx,
+            id.clone(),
+            FixAction::Discard {
+                branch: fixing.branch.clone(),
+            },
+        )
+    };
     let pending = client.read(discard);
     let client_op = |cx: &App| {
-        crate::activity::Activity::global(cx).read(cx).host_ops(scope.id())
-            .and_then(|(_, ops)| ops.iter().find(|op| op.label == "Discard the Fix")).cloned()
+        crate::activity::Activity::global(cx)
+            .read(cx)
+            .host_ops(scope.id())
+            .and_then(|(_, ops)| ops.iter().find(|op| op.label == "Discard the Fix"))
+            .cloned()
     };
     wait_for(&mut client, LONG, |cx| client_op(cx).is_some());
-    let host_op = cx.read(|cx| crate::activity::Activity::global(cx).read(cx)
-        .ops_in(&crate::calls::ScopeId::local(workspace)).next().cloned());
+    let host_op = cx.read(|cx| {
+        crate::activity::Activity::global(cx)
+            .read(cx)
+            .ops_in(&crate::calls::ScopeId::local(workspace))
+            .next()
+            .cloned()
+    });
     assert_eq!(client.read(client_op), host_op);
     let duplicate = client.read(discard);
-    assert!(wait(duplicate, &mut client).unwrap_err().to_string().contains("already working"));
+    assert!(
+        wait(duplicate, &mut client)
+            .unwrap_err()
+            .to_string()
+            .contains("already working")
+    );
     drop(guard);
     wait(pending, &mut client).unwrap();
-    wait_for(&mut client, LONG, |cx| review(cx).is_none() && client_op(cx).is_none());
+    wait_for(&mut client, LONG, |cx| {
+        review(cx).is_none() && client_op(cx).is_none()
+    });
     wait_for(cx, LONG, |cx| !indexed(cx));
     assert!(!Path::new(&fixing.tree).exists());
     assert_eq!(
@@ -305,10 +340,22 @@ fn two_findings_are_fixed_in_parallel_and_one_is_merged(cx: &mut TestAppContext)
     let first = FindingRef::from([&*repo, &task, &run, "f1-1"]);
     let (stale, brief) = wait(cx.read(|cx| scope.preview_fix(cx, first.clone())), cx).unwrap();
     on_feat(&f, &[&["commit", "--allow-empty", "-qm", "moved"]]);
-    let outdated = cx.read(|cx| scope.fix_action(cx, first.clone(), FixAction::Start {
-        preview: Box::new(stale), brief,
-    }));
-    assert!(wait(outdated, cx).unwrap_err().to_string().contains("moved since"));
+    let outdated = cx.read(|cx| {
+        scope.fix_action(
+            cx,
+            first.clone(),
+            FixAction::Start {
+                preview: Box::new(stale),
+                brief,
+            },
+        )
+    });
+    assert!(
+        wait(outdated, cx)
+            .unwrap_err()
+            .to_string()
+            .contains("moved since")
+    );
     let mut started = vec![];
     for (id, script) in [
         ("f1-1", "wait go;write a.txt let x = 2;commit fix a"),
@@ -317,7 +364,10 @@ fn two_findings_are_fixed_in_parallel_and_one_is_merged(cx: &mut TestAppContext)
         let id = FindingRef::from([&*repo, &task, &run, id]);
         let (pv, brief) = wait(cx.read(|cx| scope.preview_fix(cx, id.clone())), cx).unwrap();
         let brief = format!("{brief}\nfake: {script}");
-        let action = FixAction::Start { preview: Box::new(pv), brief };
+        let action = FixAction::Start {
+            preview: Box::new(pv),
+            brief,
+        };
         wait(cx.read(|cx| scope.fix_action(cx, id.clone(), action)), cx).unwrap();
         started.push(cx.read(|cx| fixes::find_in(scope.id(), &id, cx)).unwrap());
     }
@@ -343,9 +393,20 @@ fn two_findings_are_fixed_in_parallel_and_one_is_merged(cx: &mut TestAppContext)
         let branch = fixes[id].branch.clone();
         let head = git(&f, &["rev-parse", &branch]).trim().to_owned();
         let ids = [&*repo, &task, &run, id];
-        wait(cx.read(|cx| scope.fix_action(cx, ids.into(), FixAction::Merge {
-            branch, head, force: false,
-        })), cx)
+        wait(
+            cx.read(|cx| {
+                scope.fix_action(
+                    cx,
+                    ids.into(),
+                    FixAction::Merge {
+                        branch,
+                        head,
+                        force: false,
+                    },
+                )
+            }),
+            cx,
+        )
     };
     merge("f1-1", cx).unwrap();
     assert_eq!(
@@ -406,14 +467,31 @@ fn a_recheck_that_raises_the_finding_again_or_blocks_leaves_it_open(cx: &mut Tes
     role(&f, "bugs", &format!("fake: act {major};{}", done()));
     let ids = [&*repo, &task, &run, "f1-1"];
     let scope = cx.read(|cx| Scope::local(Workspace::get(cx).local_id().workspace.clone()));
-    wait(cx.read(|cx| scope.fix_action(cx, ids.into(), FixAction::Recheck {
-        branch: check.branch.clone(),
-    })), cx).unwrap();
-    let again = wait_on(cx, LONG, |cx| {
-        let run = p.read(cx).state.fixes["f1-1"].recheck.as_ref()?;
-        (Some(run) != check.recheck.as_ref())
-            .then(|| live::find(cx, &repo, &fix_task(&p, "f1-1", cx), run)).flatten()
-    }, Option::is_some).unwrap();
+    wait(
+        cx.read(|cx| {
+            scope.fix_action(
+                cx,
+                ids.into(),
+                FixAction::Recheck {
+                    branch: check.branch.clone(),
+                },
+            )
+        }),
+        cx,
+    )
+    .unwrap();
+    let again = wait_on(
+        cx,
+        LONG,
+        |cx| {
+            let run = p.read(cx).state.fixes["f1-1"].recheck.as_ref()?;
+            (Some(run) != check.recheck.as_ref())
+                .then(|| live::find(cx, &repo, &fix_task(&p, "f1-1", cx), run))
+                .flatten()
+        },
+        Option::is_some,
+    )
+    .unwrap();
     let s = ended(&again, cx);
     assert_eq!(
         s.ended,
@@ -428,9 +506,20 @@ fn a_recheck_that_raises_the_finding_again_or_blocks_leaves_it_open(cx: &mut Tes
     let merge = |force: bool, cx: &mut TestAppContext| {
         let branch = check.branch.clone();
         let head = git(&f, &["rev-parse", &branch]).trim().to_owned();
-        wait(cx.read(|cx| scope.fix_action(cx, ids.into(), FixAction::Merge {
-            branch, head, force,
-        })), cx)
+        wait(
+            cx.read(|cx| {
+                scope.fix_action(
+                    cx,
+                    ids.into(),
+                    FixAction::Merge {
+                        branch,
+                        head,
+                        force,
+                    },
+                )
+            }),
+            cx,
+        )
     };
     let e = merge(false, cx).unwrap_err().to_string();
     assert!(e.contains("not passed its re-check"), "{e}");

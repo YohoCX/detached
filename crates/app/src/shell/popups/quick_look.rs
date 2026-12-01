@@ -112,18 +112,9 @@ enum Loaded {
 }
 
 enum RawLoaded {
-    Code {
-        lang: &'static str,
-        text: String,
-    },
-    Markdown {
-        links: Links,
-        text: String,
-    },
-    Image {
-        ext: String,
-        image: Arc<Image>,
-    },
+    Code { lang: &'static str, text: String },
+    Markdown { links: Links, text: String },
+    Image { ext: String, image: Arc<Image> },
     Commit(Box<CommitView>),
     Placeholder(String),
 }
@@ -224,7 +215,8 @@ impl QuickLook {
         let job = match item {
             QuickLookItem::Commit { repo, sha, .. } => {
                 let preview =
-                    self.scope.commit_details(cx, repo, vec![sha], CommitComparison::Preview);
+                    self.scope
+                        .commit_details(cx, repo, vec![sha], CommitComparison::Preview);
                 cx.spawn(async move |_, _| match preview.await {
                     Ok(preview) => RawLoaded::Commit(preview),
                     Err(error) => RawLoaded::Placeholder(error.to_string()),
@@ -232,9 +224,7 @@ impl QuickLook {
             }
             QuickLookItem::File {
                 repo, rev, path, ..
-            } => {
-                load_file(&self.scope, cx, repo, rev, path)
-            }
+            } => load_file(&self.scope, cx, repo, rev, path),
             QuickLookItem::Diff { doc, .. } => {
                 let rev = match &doc.right {
                     Side::Worktree | Side::Index => None,
@@ -715,8 +705,8 @@ fn load_file(
     rev: Option<String>,
     path: String,
 ) -> Task<RawLoaded> {
-    let image = image_ext(&path)
-        .map(|_| scope.inline_image(cx, repo.clone(), rev.clone(), path.clone()));
+    let image =
+        image_ext(&path).map(|_| scope.inline_image(cx, repo.clone(), rev.clone(), path.clone()));
     let scope = scope.clone();
     cx.spawn(async move |cx| {
         if let Some(image) = image
@@ -752,9 +742,10 @@ fn load_file(
             Ok(FileData::Image(_) | FileData::Content(Content::Binary)) => {
                 RawLoaded::Placeholder("Binary file — cannot preview.".into())
             }
-            Ok(FileData::Content(Content::TooLarge { size })) => RawLoaded::Placeholder(
-                format!("File too large to preview ({}).", human_bytes(size as usize)),
-            ),
+            Ok(FileData::Content(Content::TooLarge { size })) => RawLoaded::Placeholder(format!(
+                "File too large to preview ({}).",
+                human_bytes(size as usize)
+            )),
             Ok(FileData::Content(Content::Missing)) => {
                 RawLoaded::Placeholder("File is no longer present.".into())
             }

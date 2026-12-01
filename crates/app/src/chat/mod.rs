@@ -15,8 +15,8 @@ use gpui_kit::{
     SystemNotification, Task, Window, div, px,
 };
 
-pub use kernel::chat::{Chat, State, done, provider, providers};
 pub(crate) use kernel::chat::provider_config;
+pub use kernel::chat::{Chat, State, done, provider, providers};
 pub(crate) use view::{ChatView, ask_input};
 
 use crate::actions::{self, Registration};
@@ -92,7 +92,9 @@ pub(crate) fn visibility(shown: &[(String, u32)], cx: &mut App) {
             let s = chat.read(cx);
             let visible = s.scope() == scope
                 && s.owner().is_none_or(|(_, id)| id == workset)
-                && shown.iter().any(|(path, n)| *path == s.repo && *n == s.number);
+                && shown
+                    .iter()
+                    .any(|(path, n)| *path == s.repo && *n == s.number);
             (chat.clone(), visible)
         })
         .collect();
@@ -262,13 +264,13 @@ pub(crate) fn foreground(repo: String, n: u32, cx: &mut App) {
         return;
     }
     let owner = match sessions::chat_owner(kernel::core(cx), &repo) {
-            Some((ws, id)) => Some((ws.into(), id.into())),
-            None => {
-                let Some(tab) = tabs(cx).into_iter().find(|t| t.repo == repo && t.n == n) else {
-                    return;
-                };
-                tab.owner
-            }
+        Some((ws, id)) => Some((ws.into(), id.into())),
+        None => {
+            let Some(tab) = tabs(cx).into_iter().find(|t| t.repo == repo && t.n == n) else {
+                return;
+            };
+            tab.owner
+        }
     };
     show_owned(owner, Doc::Chat { repo, n }, cx);
 }
@@ -289,7 +291,13 @@ pub(crate) fn show_chat(chat: &Entity<Chat>, cx: &mut App) {
 pub(crate) fn show_owned(owner: Option<(String, String)>, doc: Doc, cx: &mut App) {
     let active = Workspace::get(cx).scope().id().clone();
     let (scope, workset) = match owner {
-        Some((ws, id)) => (ScopeId { workspace: ws, ..active }, id),
+        Some((ws, id)) => (
+            ScopeId {
+                workspace: ws,
+                ..active
+            },
+            id,
+        ),
         None => (active, Workspace::get(cx).session_id().to_owned()),
     };
     show_scoped(scope, workset, doc, cx);
@@ -404,7 +412,10 @@ pub(crate) fn open_chat(scope: Scope, open: OpenChat, cx: &mut App) {
             }
         });
         let Some(opened) = opened else { return };
-        let target = ScopeId { workspace: opened.workspace, ..scope.id().clone() };
+        let target = ScopeId {
+            workspace: opened.workspace,
+            ..scope.id().clone()
+        };
         if scope.id().is_local() {
             cx.update(|cx| {
                 if let Some(chat) = model::by_id(&target, &opened.id, cx) {
@@ -443,7 +454,9 @@ fn projected(scope: ScopeId, id: String, cx: &mut App) -> Task<Option<Entity<Cha
     });
     cx.spawn(async move |cx| {
         let _watch = watch;
-        let deadline = cx.background_executor().timer(std::time::Duration::from_secs(12));
+        let deadline = cx
+            .background_executor()
+            .timer(std::time::Duration::from_secs(12));
         match futures::future::select(rx, deadline).await {
             futures::future::Either::Left((Ok(chat), _)) => Some(chat),
             _ => None,
@@ -462,27 +475,46 @@ pub(crate) fn send_to_host_session(
     let prompt = text.into();
     let start = if let Some(chat) = chat {
         let id = chat.read(cx).id().to_owned();
-        let done = scope.chat_action(cx, id.clone(), ChatAction::Prompt { receipt: receipt.clone(), prompt });
+        let done = scope.chat_action(
+            cx,
+            id.clone(),
+            ChatAction::Prompt {
+                receipt: receipt.clone(),
+                prompt,
+            },
+        );
         cx.spawn(async move |_| match done.await {
             WriteOutcome::Confirmed(()) => Ok(id),
             WriteOutcome::Refused(e) => Err(e),
-            WriteOutcome::Unknown => Err(Error::Other("The host did not confirm the prompt".into())),
+            WriteOutcome::Unknown => {
+                Err(Error::Other("The host did not confirm the prompt".into()))
+            }
         })
     } else {
-        let done = scope.open_chat(cx, OpenChat::New { workset, repo: None, prompt: Some((receipt.clone(), prompt)) });
+        let done = scope.open_chat(
+            cx,
+            OpenChat::New {
+                workset,
+                repo: None,
+                prompt: Some((receipt.clone(), prompt)),
+            },
+        );
         cx.spawn(async move |_| done.await.map(|opened| opened.id))
     };
     cx.spawn(async move |cx| {
         let id = start.await?;
         let wait = cx.update(|cx| projected(scope.id().clone(), id, cx));
-        let chat = wait.await.ok_or_else(|| Error::Other("Waiting for the host chat".into()))?;
+        let chat = wait
+            .await
+            .ok_or_else(|| Error::Other("Waiting for the host chat".into()))?;
         let (read, _watch) = cx.update(|cx| {
             let (tx, rx) = futures::channel::oneshot::channel();
             let state = move |chat: &Chat, cx: &App| {
                 if model::by_id(chat.scope(), chat.id(), cx).is_none() {
                     return Some(PromptState::Returned);
                 }
-                chat.prompt_state(&receipt, cx).filter(|state| *state != PromptState::Queued)
+                chat.prompt_state(&receipt, cx)
+                    .filter(|state| *state != PromptState::Queued)
             };
             if let Some(state) = state(chat.read(cx), cx) {
                 let _ = tx.send(state);
@@ -498,7 +530,8 @@ pub(crate) fn send_to_host_session(
             });
             (rx, Some(watch))
         });
-        read.await.map(|state| (chat, state))
+        read.await
+            .map(|state| (chat, state))
             .map_err(|_| Error::Other("Waiting for the host prompt".into()))
     })
 }
@@ -518,7 +551,15 @@ pub(crate) fn open_in_host(repo: Option<String>, prompt: Option<String>, cx: &mu
         return false;
     }
     let (scope, workset) = (w.scope().clone(), w.session_id().into());
-    open_chat(scope, OpenChat::New { workset, repo, prompt: prompt.map(|p| (detached_core::backend::random(), p.into())) }, cx);
+    open_chat(
+        scope,
+        OpenChat::New {
+            workset,
+            repo,
+            prompt: prompt.map(|p| (detached_core::backend::random(), p.into())),
+        },
+        cx,
+    );
     true
 }
 
@@ -604,7 +645,8 @@ pub(crate) fn ask_owned(
 ) {
     let w = Workspace::get(cx);
     let other = !w.scope().id().is_local();
-    let Some((ws, sid)) = owner.filter(|(ws, sid)| other || w.id() != Some(ws) || w.session_id() != sid)
+    let Some((ws, sid)) =
+        owner.filter(|(ws, sid)| other || w.id() != Some(ws) || w.session_id() != sid)
     else {
         if !other {
             ask(repo, prompt, cx);
@@ -661,16 +703,15 @@ pub(crate) fn command(chat: &Entity<Chat>, action: ChatAction, cx: &mut App) {
     };
     let save_defaults = matches!(action, ChatAction::SaveDefaults);
     let done = scope.chat_action(cx, chat.id().into(), action);
-    cx.spawn(async move |cx| {
-        match done.await {
-            WriteOutcome::Confirmed(()) if save_defaults => cx.update(|cx| {
-                Activity::global(cx).update(cx, |a, cx| a.say("Chat defaults saved", false, cx));
-            }),
-            WriteOutcome::Confirmed(()) => {}
-            WriteOutcome::Refused(e) => cx.update(|cx| say(e, cx)),
-            WriteOutcome::Unknown => cx.update(|cx| say("The host did not confirm the outcome", cx)),
-        }
-    }).detach();
+    cx.spawn(async move |cx| match done.await {
+        WriteOutcome::Confirmed(()) if save_defaults => cx.update(|cx| {
+            Activity::global(cx).update(cx, |a, cx| a.say("Chat defaults saved", false, cx));
+        }),
+        WriteOutcome::Confirmed(()) => {}
+        WriteOutcome::Refused(e) => cx.update(|cx| say(e, cx)),
+        WriteOutcome::Unknown => cx.update(|cx| say("The host did not confirm the outcome", cx)),
+    })
+    .detach();
 }
 
 pub(crate) fn answer(run: &Entity<Session>, id: String, answer: AskAnswer, cx: &mut App) {
@@ -683,7 +724,8 @@ pub(crate) fn answer(run: &Entity<Session>, id: String, answer: AskAnswer, cx: &
         if let Err(e) = done.await {
             cx.update(|cx| say(e, cx));
         }
-    }).detach();
+    })
+    .detach();
 }
 
 pub(crate) fn stop(chat: &Entity<Chat>, cx: &mut App) {
@@ -702,12 +744,16 @@ fn can_start(cx: &mut App) -> bool {
 pub fn resume(cwd: String, p: &'static Provider, id: String, cx: &mut App) {
     let w = Workspace::get(cx);
     if !w.scope().id().is_local() {
-        open_chat(w.scope().clone(), OpenChat::Resume {
-            workset: w.session_id().into(),
-            repo: cwd,
-            provider: p.id.into(),
-            id,
-        }, cx);
+        open_chat(
+            w.scope().clone(),
+            OpenChat::Resume {
+                workset: w.session_id().into(),
+                repo: cwd,
+                provider: p.id.into(),
+                id,
+            },
+            cx,
+        );
         return;
     }
     let (repo, n) = match open(cx)
@@ -990,7 +1036,9 @@ pub fn live(cx: &App) -> Vec<String> {
         .filter(|(.., s)| !s.read(cx).is_new(cx));
     let mut live: Vec<_> = live.collect();
     live.sort_by_cached_key(|(_, n, chat)| (chat_place(chat.read(cx), cx), *n));
-    live.into_iter().map(|(repo, n, chat)| named(repo.clone(), n, chat, cx)).collect()
+    live.into_iter()
+        .map(|(repo, n, chat)| named(repo.clone(), n, chat, cx))
+        .collect()
 }
 
 /// A chat by its place and its tab's title.
@@ -998,9 +1046,10 @@ fn named(repo: String, n: u32, chat: &Entity<Chat>, cx: &App) -> String {
     let place = chat_place(chat.read(cx), cx);
     format!(
         "{place} · {}",
-        chat.read(cx).topic(cx).map(first_line).map_or_else(
-            || tab_title(&repo, n, cx), SharedString::from,
-        )
+        chat.read(cx)
+            .topic(cx)
+            .map(first_line)
+            .map_or_else(|| tab_title(&repo, n, cx), SharedString::from,)
     )
 }
 
@@ -1045,8 +1094,8 @@ pub(crate) fn tab_title(repo: &str, n: u32, cx: &App) -> SharedString {
     }
     if Workspace::get(cx).scope().id().is_local()
         && sessions::chat_owner(kernel::core(cx), repo)
-        .and_then(|(ws, id)| session_workset(ws, id, cx))
-        .is_some_and(Workset::tab_only)
+            .and_then(|(ws, id)| session_workset(ws, id, cx))
+            .is_some_and(Workset::tab_only)
     {
         "New mission".into()
     } else {

@@ -85,10 +85,11 @@ fn the_skills_page_reads_and_edits_the_selected_host(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| {
         skill(&sb.path("home/.agents/skills/client"), "Client skill");
     });
-    let remote = host.read(|host| {
-        app.update(|_, cx| Remote::loopback("home".into(), workspace, host, cx))
+    let remote =
+        host.read(|host| app.update(|_, cx| Remote::loopback("home".into(), workspace, host, cx)));
+    wait_until(app, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
     });
-    wait_until(app, |cx| cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online));
     let scope = app.update(|_, cx| remote.read(cx).scope().id().clone());
     app.workspace(|w, cx| w.switch_scope(&scope, cx));
     app.update(|_, cx| settings::open(cx, "skills"));
@@ -99,6 +100,19 @@ fn the_skills_page_reads_and_edits_the_selected_host(cx: &mut TestAppContext) {
         cx.find("skills.agents").and_then(|toggle| toggle.checked()) == Some(false)
     });
     assert!(app.find("skills.Agents.host").is_none());
-    assert!(!host.read(|cx| kernel::core(cx).get_settings().block::<Config>(BLOCK).unwrap().agents));
-    assert!(app.sb.state.get_settings().block::<Config>(BLOCK).unwrap_or_default().agents);
+    assert!(!host.read(|cx| {
+        kernel::core(cx)
+            .get_settings()
+            .block::<Config>(BLOCK)
+            .unwrap()
+            .agents
+    }));
+    assert!(
+        app.sb
+            .state
+            .get_settings()
+            .block::<Config>(BLOCK)
+            .unwrap_or_default()
+            .agents
+    );
 }

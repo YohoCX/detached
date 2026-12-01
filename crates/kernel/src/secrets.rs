@@ -107,16 +107,15 @@ mod tests {
         let tree_path = tree.display().to_string();
         let repo_path = repo.display().to_string();
         sb.git(&repo, &["worktree", "add", "-qb", "side", &tree_path]);
-        let (workspace, _) = detached_core::api::add_folder_in(&sb.state, None, repo_path.clone())
-            .unwrap();
+        let (workspace, _) =
+            detached_core::api::add_folder_in(&sb.state, None, repo_path.clone()).unwrap();
         let keyring = Arc::new(Keyring::default());
         sb.state.tokens = keyring.clone();
         let Sandbox { dir: _host, state } = sb;
         let core = Arc::new(state);
         host.update(|cx| crate::init(core.clone(), cx));
-        let remote = host.read(|server| {
-            cx.update(|cx| Remote::loopback("home".into(), workspace, server, cx))
-        });
+        let remote = host
+            .read(|server| cx.update(|cx| Remote::loopback("home".into(), workspace, server, cx)));
         crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
         let scope = cx.read(|cx| remote.read(cx).scope().clone());
         let executor = cx.foreground_executor().clone();
@@ -163,8 +162,8 @@ mod tests {
         );
         cx.read(|cx| {
             assert!(secrets::profiles(crate::core(cx)).is_empty());
-            let settings = serde_json::to_string(Settings::in_scope(cx, scope.id()).unwrap())
-                .unwrap();
+            let settings =
+                serde_json::to_string(Settings::in_scope(cx, scope.id()).unwrap()).unwrap();
             assert!(!settings.contains(VALUE));
         });
 
@@ -179,7 +178,10 @@ mod tests {
             assert!(!error.contains(VALUE));
         }
         keyring.locked.store(false, Ordering::Relaxed);
-        assert_eq!(secrets::values_for(&core, "dev", &tree).unwrap()[1].1, "9100");
+        assert_eq!(
+            secrets::values_for(&core, "dev", &tree).unwrap()[1].1,
+            "9100"
+        );
         write(
             cx,
             EnvEdit::SaveOverride {

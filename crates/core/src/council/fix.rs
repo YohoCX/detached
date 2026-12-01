@@ -92,7 +92,9 @@ pub fn make(
         )));
     }
     if now.fingerprint != pv.fingerprint {
-        return Err(Error::Other("The agent settings changed. Review the Fix again.".into()));
+        return Err(Error::Other(
+            "The agent settings changed. Review the Fix again.".into(),
+        ));
     }
     if !now.accepted {
         return Err(Error::Other(
@@ -113,14 +115,24 @@ pub fn make(
     });
     let branch = locked(core, repo, || {
         if !matches!(s.of, Of::Mr { .. }) {
-            let name = if now.subject.remote { "refs/remotes" } else { "refs/heads" };
+            let name = if now.subject.remote {
+                "refs/remotes"
+            } else {
+                "refs/heads"
+            };
             let head = worktree::sha(&env, repo, &format!("{name}/{}", s.branch))?;
             if head != s.head_sha {
-                return Err(Error::Other(format!("{} moved since: look at the Fix again", s.branch)));
+                return Err(Error::Other(format!(
+                    "{} moved since: look at the Fix again",
+                    s.branch
+                )));
             }
         }
         worktree::cancelled(cancel)?;
-        let branch = names.into_iter().find(|b| !has(b)).unwrap_or_else(|| want.clone());
+        let branch = names
+            .into_iter()
+            .find(|b| !has(b))
+            .unwrap_or_else(|| want.clone());
         worktree::hookless(&env, repo, &["branch", &branch, brief::sha(&s.head_sha)?])?;
         Ok(branch)
     })?;
@@ -211,7 +223,9 @@ pub fn discard_reviewed(
     if tree.try_exists()? {
         let current = runner::out(&core.env(), tree, &["branch", "--show-current"], Kind::Read)?;
         if current.trim() != branch {
-            return Err(Error::Other("The Fix worktree changed branches. Review it again.".into()));
+            return Err(Error::Other(
+                "The Fix worktree changed branches. Review it again.".into(),
+            ));
         }
     }
     discard(core, [repo, tree], cancel, progress)
@@ -289,7 +303,10 @@ pub(crate) fn worktrees(common: &Path) -> Result<(BTreeSet<PathBuf>, BTreeSet<St
 /// Whether the Fix of `finding` in `task`'s `run` passed its latest re-check, as the records read
 /// now; None when a record is missing.
 pub fn checked_at(
-    core: &AppState, repo: &Path, [task, run, finding]: [&str; 3], expected: &str,
+    core: &AppState,
+    repo: &Path,
+    [task, run, finding]: [&str; 3],
+    expected: &str,
 ) -> Option<bool> {
     let read = |task: &str, run: &str| {
         let dir = run::dir(core, repo, task, run).ok()?;
@@ -303,8 +320,10 @@ pub fn checked_at(
     );
     let check = read(&run::task(&fix.branch), fix.recheck.as_deref()?)?;
     let head = &started.subject.head_sha;
-    Some(check.started.as_ref()?.subject.head_sha == expected
-        && passed(&core.env(), repo, head, &f.finding, &check))
+    Some(
+        check.started.as_ref()?.subject.head_sha == expected
+            && passed(&core.env(), repo, head, &f.finding, &check),
+    )
 }
 
 /// The findings in `all`, the records by task and run, whose Fix passed its re-check, as

@@ -155,7 +155,8 @@ impl Link {
             Ok(())
         })
         .await?;
-        link.runtime().spawn(accept(endpoint.clone(), push, max_frame));
+        link.runtime()
+            .spawn(accept(endpoint.clone(), push, max_frame));
         link.runtime().spawn(sync(endpoint, http, updates));
         Ok((link, incoming))
     }
@@ -223,7 +224,9 @@ impl Link {
             .collect();
         if let Some(report) = self.0.endpoint.net_report().get() {
             for (probe, url, latency) in report.relay_latency.iter() {
-                if probe == Probe::Https && let Some(value) = latencies.get_mut(url) {
+                if probe == Probe::Https
+                    && let Some(value) = latencies.get_mut(url)
+                {
                     *value = Some(latency);
                 }
             }

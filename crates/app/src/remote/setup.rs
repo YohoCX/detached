@@ -28,8 +28,8 @@ use super::{
     RELAY_BLOCK, RelayProbe, client_network, fingerprint_for, host_key_id, probe_relay,
     relay_display_name, set_start_at_login,
 };
-use crate::ui::key_hints::HintClick;
 use crate::shell;
+use crate::ui::key_hints::HintClick;
 use crate::ui::overlay::{Kind, Layer};
 use crate::ui::theme::mono;
 use crate::ui::{self, Signal, radius, space, text, theme};
@@ -188,9 +188,8 @@ impl SetupSheet {
             .read(cx)
             .block::<Relays>(RELAY_BLOCK)
             .unwrap_or_default();
-        let server_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("dtch-srv-1:relay.example.dev:…")
-        });
+        let server_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("dtch-srv-1:relay.example.dev:…"));
         let input_sub = cx.subscribe(&server_input, |this, _, e: &InputEvent, cx| match e {
             InputEvent::PressEnter { .. } => this.check_server(cx),
             InputEvent::Change if !matches!(this.server_check, ServerCheck::Idle) => {
@@ -321,23 +320,21 @@ impl SetupSheet {
         self.error = None;
         let scope = self.local_scope(cx);
         let save = scope.edit_settings(cx, SettingsEdit::RemoteRelays(value));
-        self._task = Some(cx.spawn(async move |this, cx| {
-            match save.await {
-                Ok(_) => {
-                    _ = this.update(cx, |this, cx| {
-                        this.busy = false;
-                        this.step = SetupStep::Invite;
-                        this.issue_invite(cx);
-                        cx.notify();
-                    });
-                }
-                Err(err) => {
-                    _ = this.update(cx, |this, cx| {
-                        this.busy = false;
-                        this.error = Some(err.to_string());
-                        cx.notify();
-                    });
-                }
+        self._task = Some(cx.spawn(async move |this, cx| match save.await {
+            Ok(_) => {
+                _ = this.update(cx, |this, cx| {
+                    this.busy = false;
+                    this.step = SetupStep::Invite;
+                    this.issue_invite(cx);
+                    cx.notify();
+                });
+            }
+            Err(err) => {
+                _ = this.update(cx, |this, cx| {
+                    this.busy = false;
+                    this.error = Some(err.to_string());
+                    cx.notify();
+                });
             }
         }));
         cx.notify();
@@ -415,7 +412,8 @@ impl SetupSheet {
                 Ok(_) => {
                     _ = this.update(cx, |this, cx| {
                         this.relays = next_relays;
-                        this.latencies.insert(url.to_string(), Some(probe.latency_ms));
+                        this.latencies
+                            .insert(url.to_string(), Some(probe.latency_ms));
                         this.own_added = true;
                         this.server_check = ServerCheck::Idle;
                         this.step = SetupStep::Invite;
@@ -531,10 +529,7 @@ impl SetupSheet {
     }
 
     fn decide_knock(&mut self, approve: bool, cx: &mut Context<Self>) {
-        let SetupInvite::Knocking {
-            knock, working, ..
-        } = &mut self.invite
-        else {
+        let SetupInvite::Knocking { knock, working, .. } = &mut self.invite else {
             return;
         };
         if *working {
@@ -1147,7 +1142,11 @@ impl Render for SetupSheet {
             SetupStep::OwnServer => {
                 let cmd = install_command(self.install_kind, "relay.example.com");
                 let copy_cmd = cmd.clone();
-                let copy_label = if self.install_copied { "Copied" } else { "Copy" };
+                let copy_label = if self.install_copied {
+                    "Copied"
+                } else {
+                    "Copy"
+                };
                 let can_pair = matches!(self.server_check, ServerCheck::Checked { .. });
                 let status_el: Option<AnyElement> = match &self.server_check {
                     ServerCheck::Idle => None,
@@ -1189,10 +1188,7 @@ impl Render for SetupSheet {
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(t.fg)
                                         .child(ui::signal_dot(Signal::Ready, cx))
-                                        .child(format!(
-                                            "{domain} · {} ms · TLS",
-                                            probe.latency_ms
-                                        )),
+                                        .child(format!("{domain} · {} ms · TLS", probe.latency_ms)),
                                 )
                                 .child(fingerprint_pills(
                                     "remote.setup.serverFingerprint",
@@ -1200,12 +1196,9 @@ impl Render for SetupSheet {
                                     &fp_label,
                                     cx,
                                 ))
-                                .child(
-                                    div()
-                                        .text_size(text::LABEL)
-                                        .text_color(t.muted)
-                                        .child("Compare these four words with what detached-server printed."),
-                                )
+                                .child(div().text_size(text::LABEL).text_color(t.muted).child(
+                                    "Compare these four words with what detached-server printed.",
+                                ))
                                 .into_any_element(),
                         )
                     }
@@ -1371,9 +1364,11 @@ impl Render for SetupSheet {
             }
             SetupStep::Invite => {
                 let body: AnyElement = match &self.invite {
-                    SetupInvite::Idle | SetupInvite::Loading => {
-                        div().h(px(160.)).flex().child(ui::loading(cx)).into_any_element()
-                    }
+                    SetupInvite::Idle | SetupInvite::Loading => div()
+                        .h(px(160.))
+                        .flex()
+                        .child(ui::loading(cx))
+                        .into_any_element(),
                     SetupInvite::Ready {
                         encoded,
                         qr,
@@ -1649,7 +1644,9 @@ impl Render for SetupSheet {
                                     .test_support()
                                     .role(Role::Button)
                                     .aria_label("Try again")
-                                    .on_hint_click(cx.listener(|this, _, _, cx| this.issue_invite(cx))),
+                                    .on_hint_click(
+                                        cx.listener(|this, _, _, cx| this.issue_invite(cx)),
+                                    ),
                             ),
                         )
                         .into_any_element(),
@@ -1853,12 +1850,7 @@ impl Render for SetupSheet {
     }
 }
 
-fn summary_row(
-    id: &'static str,
-    label: &'static str,
-    value: String,
-    cx: &App,
-) -> impl IntoElement {
+fn summary_row(id: &'static str, label: &'static str, value: String, cx: &App) -> impl IntoElement {
     let t = theme(cx);
     div()
         .id(id)
@@ -1902,8 +1894,14 @@ mod tests {
         };
         let latencies: BTreeMap<String, Option<u32>> = [
             (own_url.to_string(), Some(18)),
-            ("https://euw1-1.relay.n0.iroh-canary.iroh.link/".into(), Some(270)),
-            ("https://use1-1.relay.n0.iroh-canary.iroh.link/".into(), Some(190)),
+            (
+                "https://euw1-1.relay.n0.iroh-canary.iroh.link/".into(),
+                Some(270),
+            ),
+            (
+                "https://use1-1.relay.n0.iroh-canary.iroh.link/".into(),
+                Some(190),
+            ),
         ]
         .into();
         assert_eq!(fastest_public_ms(&relays, &latencies), Some(190));

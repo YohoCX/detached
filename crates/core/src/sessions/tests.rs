@@ -1358,7 +1358,10 @@ fn cleanup_refuses_a_member_replaced_after_inspection() {
     assert!(preview.unwrap().clean());
     drop_member(&sb.state, &ws, &set.id, &expected.repo).unwrap();
     let replacement = sb.path("replacement").display().to_string();
-    sb.git(&repo, &["worktree", "add", "-qb", "replacement", &replacement]);
+    sb.git(
+        &repo,
+        &["worktree", "add", "-qb", "replacement", &replacement],
+    );
     add_existing(&sb.state, &ws, &set.id, &replacement).unwrap();
     let cancel = crate::state::Cancel::default();
     let error = remove_checked(
@@ -1367,7 +1370,8 @@ fn cleanup_refuses_a_member_replaced_after_inspection() {
         true,
         true,
         Some(&expected),
-    ).unwrap_err();
+    )
+    .unwrap_err();
     assert!(error.to_string().contains("Inspect it again"));
     assert!(Path::new(&replacement).is_dir());
     assert!(Path::new(&expected.path).is_dir());

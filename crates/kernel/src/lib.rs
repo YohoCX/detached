@@ -39,14 +39,40 @@ pub mod workspace;
 use std::sync::Arc;
 
 use detached_core::state::AppState;
-use gpui::{App, Global};
+use futures::FutureExt;
+use futures::channel::oneshot;
+use futures::future::{Shared, select};
+use gpui::{App, AsyncApp, Global, Task};
 
 struct Core(Arc<AppState>);
 
 impl Global for Core {}
 
+struct AppLifetime {
+    _alive: oneshot::Sender<()>,
+    closed: Shared<oneshot::Receiver<()>>,
+}
+
+impl Global for AppLifetime {}
+
+fn app_closed(cx: &App) -> Shared<oneshot::Receiver<()>> {
+    cx.global::<AppLifetime>().closed.clone()
+}
+
+fn spawn(cx: &App, f: impl AsyncFnOnce(&mut AsyncApp) + 'static) -> Task<()> {
+    let closed = app_closed(cx);
+    cx.spawn(async move |cx| {
+        _ = select(closed, Box::pin(f(cx))).await;
+    })
+}
+
 pub fn init(core: Arc<AppState>, cx: &mut App) {
     cx.set_global(Core(core));
+    let (alive, closed) = oneshot::channel();
+    cx.set_global(AppLifetime {
+        _alive: alive,
+        closed: closed.shared(),
+    });
     pty::init(cx);
     activity::init(cx);
     crash::check(cx).detach();

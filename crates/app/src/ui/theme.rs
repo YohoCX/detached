@@ -520,7 +520,10 @@ pub fn init(config_dir: &Path, cx: &mut App) {
     apply(name, found, cx);
     // Ends with the workspace, which lives as long as the app.
     let workspace = Workspace::global(cx).downgrade();
-    let plugins = Interest::new(kernel::plugins::list(cx, kernel::calls::Scope::local(String::new())), cx);
+    let plugins = Interest::new(
+        kernel::plugins::list(cx, kernel::calls::Scope::local(String::new())),
+        cx,
+    );
     cx.spawn(async move |cx| {
         loop {
             cx.background_executor().timer(POLL).await;

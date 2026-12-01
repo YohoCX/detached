@@ -147,9 +147,8 @@ impl Pipelines {
         let Some(list) = list.value.as_ref() else {
             return;
         };
-        self.stages.retain(|id, (project, _)| {
-            list.iter().any(|p| p.id == *id && &p.project == project)
-        });
+        self.stages
+            .retain(|id, (project, _)| list.iter().any(|p| p.id == *id && &p.project == project));
         for (_, jobs) in self.stages.values() {
             jobs.refresh(cx);
         }
@@ -166,7 +165,8 @@ impl Pipelines {
             && let Some(repo) = self.repo.as_deref()
         {
             let jobs = forge::jobs(cx, self.scope.clone(), repo, &p.project, p.id);
-            self.stages.insert(p.id, (p.project.clone(), Interest::view(jobs, cx)));
+            self.stages
+                .insert(p.id, (p.project.clone(), Interest::view(jobs, cx)));
         }
         cx.notify();
     }
@@ -210,9 +210,7 @@ impl Pipelines {
     }
 
     fn take_run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.read_only
-            && self.mr.is_none()
-            && cx.try_global::<Session>().is_some_and(|s| s.run)
+        if !self.read_only && self.mr.is_none() && cx.try_global::<Session>().is_some_and(|s| s.run)
         {
             cx.global_mut::<Session>().run = false;
             self.open_run(window, cx);
@@ -233,15 +231,16 @@ impl Pipelines {
         let st = Repo::get_in(cx, self.scope.id(), &repo).and_then(Repo::status);
         let branch = st.and_then(|s| s.branch.clone()).unwrap_or_default();
         let scope = self.scope.id().clone();
-        let form = self.scope.forge_read(
-            cx,
-            repo.clone(),
-            ForgeRead::RunOptions(listed),
-            |view| match view {
-                ForgeView::RunOptions(form) => Some(form),
-                _ => None,
-            },
-        );
+        let form =
+            self.scope.forge_read(
+                cx,
+                repo.clone(),
+                ForgeRead::RunOptions(listed),
+                |view| match view {
+                    ForgeView::RunOptions(form) => Some(form),
+                    _ => None,
+                },
+            );
         cx.spawn_in(window, async move |this, cx| {
             let form = form.await;
             cx.update(|window, cx| {
@@ -327,11 +326,25 @@ impl Pipelines {
         a: PipelineAction,
         cx: &mut Context<Self>,
     ) {
-        self.act(ForgeEdit::Pipeline { project, id, action: a }, cx);
+        self.act(
+            ForgeEdit::Pipeline {
+                project,
+                id,
+                action: a,
+            },
+            cx,
+        );
     }
 
     fn job_action(&mut self, project: Project, id: u64, a: JobAction, cx: &mut Context<Self>) {
-        self.act(ForgeEdit::Job { project, id, action: a }, cx);
+        self.act(
+            ForgeEdit::Job {
+                project,
+                id,
+                action: a,
+            },
+            cx,
+        );
     }
 
     /// A small pill; while busy it shows disabled and does nothing.

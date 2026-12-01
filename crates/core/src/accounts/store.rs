@@ -31,7 +31,11 @@ pub fn keyring_status() -> KeyringStatus {
 
     let locked = || -> std::result::Result<bool, Error> {
         let service = SecretService::connect(EncryptionType::Dh)?;
-        if !service.search_items(HashMap::from([("service", SERVICE)]))?.locked.is_empty() {
+        if !service
+            .search_items(HashMap::from([("service", SERVICE)]))?
+            .locked
+            .is_empty()
+        {
             return Ok(true);
         }
         match service.get_default_collection() {
@@ -108,10 +112,10 @@ mod native {
 
 #[cfg(not(target_os = "macos"))]
 mod native {
-    #[cfg(target_os = "linux")]
-    use keyring_core::{Entry, Error as K, api::CredentialStoreApi};
     #[cfg(not(target_os = "linux"))]
     use keyring::{Entry, Error as K};
+    #[cfg(target_os = "linux")]
+    use keyring_core::{Entry, Error as K, api::CredentialStoreApi};
 
     use super::SERVICE;
     use crate::error::{Error, Result};

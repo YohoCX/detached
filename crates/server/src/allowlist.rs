@@ -30,7 +30,9 @@ struct Saved {
 
 impl Saved {
     fn enabled(&self) -> bool {
-        self.snapshot.as_ref().is_some_and(|snapshot| snapshot.enabled)
+        self.snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.enabled)
     }
 
     fn allows(&self, endpoint: EndpointId) -> bool {
@@ -201,7 +203,8 @@ impl Allowlist {
         }
 
         let mut next = state.saved.clone();
-        next.admissions.retain(|admission| admission.grant.expires_at > now);
+        next.admissions
+            .retain(|admission| admission.grant.expires_at > now);
         if next.allows(message.endpoint) {
             return Err(StatusCode::CONFLICT);
         }
@@ -333,7 +336,10 @@ pub(crate) fn now() -> u64 {
 }
 
 pub(crate) fn private_dir(path: &Path) -> Result<()> {
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)?;
     ensure!(
         fs::metadata(path)?.permissions().mode() & 0o077 == 0,
         "Relay directory must be private (chmod 700): {}",
@@ -391,7 +397,10 @@ mod tests {
         enroll(&relay, code.unwrap(), host.public());
         let sync = |relay: &Allowlist, revision, devices: &[EndpointId]| {
             relay
-                .update(message(relay, host.public(), snapshot(revision, true, devices)), 0)
+                .update(
+                    message(relay, host.public(), snapshot(revision, true, devices)),
+                    0,
+                )
                 .map(|_| ())
         };
         sync(&relay, 1, &[device]).unwrap();
@@ -409,15 +418,22 @@ mod tests {
         assert_eq!(relay.relay, id);
         assert!(relay.admit(device, connection(device), 0).is_ok());
         let retry = Signed::sign(&host, id, ALLOWLIST_DOMAIN, snapshot(2, true, &[])).unwrap();
-        relay.update(retry.verify(id, ALLOWLIST_DOMAIN).unwrap(), 0).unwrap();
+        relay
+            .update(retry.verify(id, ALLOWLIST_DOMAIN).unwrap(), 0)
+            .unwrap();
         drop(relay);
 
         let (relay, code) = Allowlist::open(&path).unwrap();
         assert!(code.is_none());
-        relay.update(retry.verify(id, ALLOWLIST_DOMAIN).unwrap(), 0).unwrap();
+        relay
+            .update(retry.verify(id, ALLOWLIST_DOMAIN).unwrap(), 0)
+            .unwrap();
         assert_eq!(sync(&relay, 1, &[device]), Err(StatusCode::CONFLICT));
         assert_eq!(sync(&relay, 2, &[device]), Err(StatusCode::CONFLICT));
-        assert_eq!(relay.admit(device, connection(device), 0), Err(StatusCode::FORBIDDEN));
+        assert_eq!(
+            relay.admit(device, connection(device), 0),
+            Err(StatusCode::FORBIDDEN)
+        );
     }
 
     #[test]
@@ -429,7 +445,9 @@ mod tests {
         let expired = SecretKey::generate().public();
         let joined = SecretKey::generate().public();
         enroll(&relay, code.unwrap(), host.public());
-        relay.update(message(&relay, host.public(), snapshot(1, true, &[])), 0).unwrap();
+        relay
+            .update(message(&relay, host.public(), snapshot(1, true, &[])), 0)
+            .unwrap();
 
         let reserve = |relay: &Allowlist, endpoint, nonce, now| {
             let grant = Grant {
@@ -444,7 +462,10 @@ mod tests {
         reserve(&relay, expired, 1, 99).unwrap();
         reserve(&relay, joined, 2, 99).unwrap();
         assert_eq!(reserve(&relay, expired, 1, 100), Err(StatusCode::GONE));
-        assert_eq!(relay.admit(expired, connection(expired), 100), Err(StatusCode::FORBIDDEN));
+        assert_eq!(
+            relay.admit(expired, connection(expired), 100),
+            Err(StatusCode::FORBIDDEN)
+        );
         relay.admit(joined, joined_id, 99).unwrap();
         relay.disconnect_revoked(&Clients::default(), 100);
         assert!(matches!(
@@ -455,9 +476,16 @@ mod tests {
 
         let (relay, _) = Allowlist::open(&path).unwrap();
         assert_eq!(reserve(&relay, joined, 2, 99), Err(StatusCode::CONFLICT));
-        assert_eq!(relay.admit(joined, connection(joined), 99), Err(StatusCode::FORBIDDEN));
-        relay.update(message(&relay, host.public(), snapshot(2, false, &[])), 99).unwrap();
-        relay.update(message(&relay, host.public(), snapshot(3, true, &[])), 99).unwrap();
+        assert_eq!(
+            relay.admit(joined, connection(joined), 99),
+            Err(StatusCode::FORBIDDEN)
+        );
+        relay
+            .update(message(&relay, host.public(), snapshot(2, false, &[])), 99)
+            .unwrap();
+        relay
+            .update(message(&relay, host.public(), snapshot(3, true, &[])), 99)
+            .unwrap();
         assert_eq!(reserve(&relay, joined, 3, 99), Err(StatusCode::CONFLICT));
     }
 }

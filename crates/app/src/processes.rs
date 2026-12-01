@@ -111,7 +111,8 @@ impl DocKind for ProcessDoc {
 
     fn activated(&self, view: &AnyView, _: &mut Window, cx: &mut App) {
         if let Ok(view) = view.clone().downcast::<Processes>()
-            && let Some((scope, repo, name)) = cx.try_global::<RevealRun>().and_then(|r| r.0.clone())
+            && let Some((scope, repo, name)) =
+                cx.try_global::<RevealRun>().and_then(|r| r.0.clone())
             && view.read(cx).scope.id() == &scope
             && view.read(cx).fixed.as_ref() == Some(&repo)
         {
@@ -433,7 +434,8 @@ impl Processes {
         let lines = if self.scope.id().is_local() {
             run.map_or(vec![], |p| shown(p.log.iter()))
         } else {
-            self.log.as_ref()
+            self.log
+                .as_ref()
                 .and_then(|(_, log)| log.read(cx).value.as_ref())
                 .map_or(vec![], |lines| shown(lines.iter()))
         };
@@ -724,9 +726,13 @@ impl Render for Processes {
             }
         }
         self.runs.retain(|id, _| seen.contains(id));
-        let log = self.repo.as_ref().zip(self.selected.as_ref()).filter(|(_, name)| {
-            !self.scope.id().is_local() && entries.iter().any(|e| &e.name == *name)
-        });
+        let log = self
+            .repo
+            .as_ref()
+            .zip(self.selected.as_ref())
+            .filter(|(_, name)| {
+                !self.scope.id().is_local() && entries.iter().any(|e| &e.name == *name)
+            });
         match log {
             Some((repo, name)) if self.log.as_ref().is_none_or(|(old, _)| old != name) => {
                 let log = procs::log_in(cx, self.scope.clone(), repo, name);

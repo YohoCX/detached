@@ -22,12 +22,25 @@ pub struct Sharing {
 
 #[derive(Serialize, Deserialize)]
 pub enum SharingEdit {
-    Repo { repo: String, edit: RepoEdit },
-    Trust { target: TrustTarget, edit: TrustEdit },
-    RemoveBranch { repo: String, branch: String },
+    Repo {
+        repo: String,
+        edit: RepoEdit,
+    },
+    Trust {
+        target: TrustTarget,
+        edit: TrustEdit,
+    },
+    RemoveBranch {
+        repo: String,
+        branch: String,
+    },
     AddIdentity(String),
     RemoveIdentity(String),
-    Limits { cap: usize, stall: u64, tool: u64 },
+    Limits {
+        cap: usize,
+        stall: u64,
+        tool: u64,
+    },
     Revoke(String),
 }
 
@@ -121,9 +134,9 @@ pub(crate) fn edit(core: &AppState, edit: SharingEdit) -> Result<()> {
                 _ => {}
             }
         }),
-        SharingEdit::RemoveBranch { repo, branch } => {
-            marks::change(core, |p| p.branches.retain(|b| b.repo != repo || b.branch != branch))
-        }
+        SharingEdit::RemoveBranch { repo, branch } => marks::change(core, |p| {
+            p.branches.retain(|b| b.repo != repo || b.branch != branch)
+        }),
         SharingEdit::AddIdentity(email) => {
             if !email
                 .split_once('@')
@@ -168,8 +181,8 @@ mod tests {
         let tree = sb.path("linked");
         let repo = tree.display().to_string();
         sb.git(&main, &["worktree", "add", "-qb", "side", &repo]);
-        let (workspace, _) = detached_core::api::add_folder_in(&sb.state, None, repo.clone())
-            .unwrap();
+        let (workspace, _) =
+            detached_core::api::add_folder_in(&sb.state, None, repo.clone()).unwrap();
         let store = RepoStore::open(&sb.state, &tree).unwrap();
         let item = store
             .path(&sb.state, Kind::Roles, StoreScope::Shared, "review.md")
@@ -179,9 +192,8 @@ mod tests {
         let Sandbox { dir: _host, state } = sb;
         let core = Arc::new(state);
         host.update(|cx| crate::init(core.clone(), cx));
-        let remote = host.read(|server| {
-            cx.update(|cx| Remote::loopback("home".into(), workspace, server, cx))
-        });
+        let remote = host
+            .read(|server| cx.update(|cx| Remote::loopback("home".into(), workspace, server, cx)));
         crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
         let scope = cx.read(|cx| remote.read(cx).scope().clone());
         let executor = cx.foreground_executor().clone();
@@ -189,7 +201,13 @@ mod tests {
             executor.block_test(cx.update(|cx| scope.edit_sharing(cx, edit)))
         };
         let edit_repo = |cx: &mut TestAppContext, edit| {
-            write(cx, SharingEdit::Repo { repo: repo.clone(), edit })
+            write(
+                cx,
+                SharingEdit::Repo {
+                    repo: repo.clone(),
+                    edit,
+                },
+            )
         };
         let read = |cx: &mut TestAppContext| {
             executor
@@ -234,8 +252,7 @@ mod tests {
             Settings::in_scope(cx, scope.id())
                 .and_then(|s| s.block::<marks::Council>(marks::BLOCK))
                 .is_some_and(|p| {
-                    p.identities == ["host@example.com"]
-                        && p.repos.iter().any(|m| m.name == repo)
+                    p.identities == ["host@example.com"] && p.repos.iter().any(|m| m.name == repo)
                 })
         });
         cx.read(|cx| assert!(marks::load(crate::core(cx)).identities.is_empty()));

@@ -15,14 +15,8 @@ pub enum WorkspaceEdit {
     AddFolder(String),
     RemoveFolder(String),
     ExcludeRepo(String),
-    IncludeRepo {
-        workspace: String,
-        path: String,
-    },
-    Save {
-        name: String,
-        from: Option<String>,
-    },
+    IncludeRepo { workspace: String, path: String },
+    Save { name: String, from: Option<String> },
     Remove(String),
     Refresh,
 }
@@ -79,7 +73,12 @@ impl Scope {
         })
     }
 
-    pub fn edit_branch(&self, cx: &App, repo: String, edit: BranchEdit) -> Task<Result<BranchResult>> {
+    pub fn edit_branch(
+        &self,
+        cx: &App,
+        repo: String,
+        edit: BranchEdit,
+    ) -> Task<Result<BranchResult>> {
         self.edit(cx, Call::EditBranch { repo, edit }, |reply| match reply {
             Reply::BranchEdited(result) => Ok(result),
             _ => Err(invalid()),
@@ -261,7 +260,8 @@ mod tests {
         crate::wait_until(cx, |cx| {
             Repo::get_in(cx, scope.id(), &repo)
                 .and_then(Repo::status)
-                .and_then(|s| s.branch.as_deref()) == Some("topic")
+                .and_then(|s| s.branch.as_deref())
+                == Some("topic")
         });
         assert_eq!(api::list_repos(&core, &second)[0].path, repo);
         assert!(api::list_repos(&core, &first).is_empty());

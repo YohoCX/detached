@@ -91,8 +91,7 @@ impl Page {
     fn write(&mut self, at: &'static str, cx: &mut Context<Self>, edit: SharingEdit) {
         let work = Workspace::get(cx);
         let scope = work.scope();
-        if self.busy || scope.id() != &self.target.0 || work.current() != self.target.1.as_deref()
-        {
+        if self.busy || scope.id() != &self.target.0 || work.current() != self.target.1.as_deref() {
             return;
         }
         let done = scope.edit_sharing(cx, edit);
@@ -477,7 +476,8 @@ impl Render for Page {
         let p = council(cx, &self.target.0);
         if self.form_machine != self.target.0.machine {
             self.form_machine = self.target.0.machine.clone();
-            self.email.update(cx, |input, cx| input.set_value("", window, cx));
+            self.email
+                .update(cx, |input, cx| input.set_value("", window, cx));
             for (input, value) in self.limits.iter().zip(limits(&p)) {
                 input.update(cx, |input, cx| input.set_value(value, window, cx));
             }

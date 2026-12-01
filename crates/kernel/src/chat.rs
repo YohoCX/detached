@@ -4,7 +4,9 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap};
 
 use detached_core::adapters::{self, CLAUDE, Config, PROVIDERS, Provider};
-use detached_core::backend::{Kind, Model, Prompt, Setting, SlashCommand, Spec, StopReason, Update, random};
+use detached_core::backend::{
+    Kind, Model, Prompt, Setting, SlashCommand, Spec, StopReason, Update, random,
+};
 use detached_core::chat_settings::{Choices, Preset};
 use detached_core::error::{Error, Result};
 use detached_core::trust::{self, Project};
@@ -140,7 +142,8 @@ impl Chat {
     }
 
     pub fn queued<'a>(&self, cx: &'a App) -> Vec<&'a str> {
-        self.current().map_or_else(Vec::new, |s| s.read(cx).queued_text())
+        self.current()
+            .map_or_else(Vec::new, |s| s.read(cx).queued_text())
     }
 
     pub fn unqueue(&mut self, i: usize, edit: bool, cx: &mut Context<Self>) {
@@ -288,7 +291,10 @@ impl Chat {
     }
 
     pub(crate) fn submit(&mut self, submission: Submission, cx: &mut Context<Self>) -> bool {
-        if self.is_mirror() || self.terminal || self.live(cx).is_some_and(|s| s.read(cx).is_worker()) {
+        if self.is_mirror()
+            || self.terminal
+            || self.live(cx).is_some_and(|s| s.read(cx).is_worker())
+        {
             return false;
         }
         let prompt = &submission.prompt;
@@ -367,7 +373,10 @@ impl Chat {
                 (commands.cloned(), returned, unsent, back, ended, kept)
             });
             if let Some(text) = returned {
-                cx.emit(Returned(Prompt { text, parts: std::mem::take(&mut back) }));
+                cx.emit(Returned(Prompt {
+                    text,
+                    parts: std::mem::take(&mut back),
+                }));
                 if self.first_user(cx).is_none() {
                     self.topic = None;
                 }
@@ -435,7 +444,10 @@ impl Chat {
     }
 
     pub fn prompt_state(&self, receipt: &str, cx: &App) -> Option<PromptState> {
-        self.sessions.iter().rev().find_map(|s| s.read(cx).prompt_state(receipt))
+        self.sessions
+            .iter()
+            .rev()
+            .find_map(|s| s.read(cx).prompt_state(receipt))
     }
 
     pub fn busy(&self, cx: &App) -> bool {
@@ -556,7 +568,8 @@ impl Chat {
         blocking::run(cx, move || {
             Preset::save(&core, move |preset| {
                 let effort = effort.filter(|e| {
-                    opened || cached_efforts(preset, p, model.as_deref()).is_none_or(|v| v.contains(e))
+                    opened
+                        || cached_efforts(preset, p, model.as_deref()).is_none_or(|v| v.contains(e))
                 });
                 preset.provider = p.into();
                 let choices = preset.choices(p);
@@ -696,7 +709,11 @@ impl Chat {
         cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
         let stale = || Error::Other("The agent settings changed. Review them again.".into());
-        let Some(p) = self.review.as_ref().filter(|p| p.fingerprint == fingerprint) else {
+        let Some(p) = self
+            .review
+            .as_ref()
+            .filter(|p| p.fingerprint == fingerprint)
+        else {
             return Task::ready(Err(stale()));
         };
         if self.is_mirror() {
@@ -727,7 +744,9 @@ impl Chat {
                 if saved.is_ok() {
                     if let Some(s) = c.live(cx).filter(|s| !s.read(cx).spec.trusted) {
                         s.update(cx, |s, cx| {
-                            s.note("Trusted: the repo's settings load from the next message.".into());
+                            s.note(
+                                "Trusted: the repo's settings load from the next message.".into(),
+                            );
                             s.cancel_and_end(cx);
                         });
                     }
@@ -736,7 +755,8 @@ impl Chat {
                     c.check_trust(cx);
                 }
                 cx.notify();
-            }).ok();
+            })
+            .ok();
             saved
         })
     }
@@ -929,8 +949,11 @@ pub fn local(
     if let Some(chat) = find(&scope, &workset, &repo, n, cx) {
         return chat;
     }
-    let next = cx.default_global::<Chats>()
-        .numbers.entry((scope.clone(), repo.clone())).or_default();
+    let next = cx
+        .default_global::<Chats>()
+        .numbers
+        .entry((scope.clone(), repo.clone()))
+        .or_default();
     *next = (*next).max(n.saturating_add(1));
     let owner = (!workspace.is_empty()).then_some((workspace, workset));
     let (provider, choices) = defaults(cx).unwrap_or((&CLAUDE, Choices::default()));
@@ -997,7 +1020,10 @@ pub fn providers(cx: &App) -> Vec<&'static Provider> {
 }
 
 pub fn provider(id: &str) -> &'static Provider {
-    PROVIDERS.into_iter().find(|p| p.id == id).unwrap_or(&CLAUDE)
+    PROVIDERS
+        .into_iter()
+        .find(|p| p.id == id)
+        .unwrap_or(&CLAUDE)
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -1061,8 +1087,10 @@ pub(crate) fn project(
     }
     for (id, snapshot) in patch {
         let Some(snapshot) = snapshot else {
-            if let Some(chat) = cx.default_global::<Chats>()
-                .chats.get_mut(scope)
+            if let Some(chat) = cx
+                .default_global::<Chats>()
+                .chats
+                .get_mut(scope)
                 .and_then(|chats| chats.remove(&id))
             {
                 chat.update(cx, |_, cx| cx.notify());

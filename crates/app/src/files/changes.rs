@@ -103,8 +103,7 @@ impl Changes {
     /// Starts a compare when the current repo or its base changed.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let scope = Workspace::get(cx).scope().id().clone();
-        let key =
-            Repo::current(cx).and_then(|r| Some((scope, r.path.clone(), r.compare.clone()?)));
+        let key = Repo::current(cx).and_then(|r| Some((scope, r.path.clone(), r.compare.clone()?)));
         if key == self.key {
             return;
         }
@@ -146,9 +145,10 @@ impl Changes {
 
     fn done<'a>(&self, cx: &'a App) -> Option<&'a Compared> {
         let shown = self.shown(cx)?;
-        shown.value.as_ref().filter(|_| {
-            shown.error.is_none() || !Workspace::get(cx).scope().is_connected()
-        })
+        shown
+            .value
+            .as_ref()
+            .filter(|_| shown.error.is_none() || !Workspace::get(cx).scope().is_connected())
     }
 
     fn rows(&self, cx: &App) -> Vec<Row> {

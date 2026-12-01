@@ -35,7 +35,9 @@ fn checkout(dir: &Path) -> bool {
 
 pub(super) fn relative_path(path: &Path) -> bool {
     !path.as_os_str().is_empty()
-        && path.components().all(|c| matches!(c, Component::Normal(name) if name != ".git"))
+        && path
+            .components()
+            .all(|c| matches!(c, Component::Normal(name) if name != ".git"))
 }
 
 pub(super) fn working_path(repo: &Path, path: &Path) -> bool {
@@ -174,11 +176,7 @@ pub fn hide(state: &crate::state::AppState, name: &str) -> Result<()> {
     change_hidden(state, pattern, true)
 }
 
-pub fn change_hidden(
-    state: &crate::state::AppState,
-    pattern: String,
-    add: bool,
-) -> Result<()> {
+pub fn change_hidden(state: &crate::state::AppState, pattern: String, add: bool) -> Result<()> {
     if add {
         rule(&pattern)?;
     }

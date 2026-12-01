@@ -158,7 +158,8 @@ pub(crate) fn recover(cx: &mut App) {
 }
 
 pub(crate) fn stop(cx: &mut App, group: &[String]) -> Vec<Entity<Session>> {
-    let workers = cx.global_mut::<Sessions>()
+    let workers = cx
+        .global_mut::<Sessions>()
         .loops
         .values_mut()
         .filter(|c| {
@@ -487,7 +488,9 @@ impl Progress {
             return StepState::Paused(reason.clone());
         }
         match &self.phase {
-            Phase::Ready { reset: Some(at), .. } => StepState::Sleeping(*at),
+            Phase::Ready {
+                reset: Some(at), ..
+            } => StepState::Sleeping(*at),
             Phase::Ready { .. } => StepState::Ready,
             Phase::Dispatched { .. } if self.step.report.is_some() => StepState::Checking,
             Phase::Dispatched { .. } => StepState::Working,
@@ -1451,20 +1454,23 @@ mod tests {
         drop(remote);
         wait_until(&mut host, |cx| crate::remote::subscribed(cx).is_empty());
         fs::write(f.dir.path().join("claude-config/release-step"), "").unwrap();
-        wait_until(&mut host, |cx| Messages::get(cx).inbox(&conductor).len() == 1);
+        wait_until(&mut host, |cx| {
+            Messages::get(cx).inbox(&conductor).len() == 1
+        });
         let store = Store::open(&f.core, Path::new(&checkout)).unwrap();
         let records = store.steps().unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].gate, Some(GateResult::Passed));
 
         let (remote, _) = connect(&host, cx);
-        let paused = |cx: &App| {
-            plans(scope.id(), cx).any(|p| {
+        let paused =
+            |cx: &App| {
+                plans(scope.id(), cx).any(|p| {
                 p.step.plan == plan && p.step.index == 1
                     && matches!(&p.state, StepState::Paused(reason) if reason.contains("budget"))
                     && p.step.report.as_ref().is_some_and(|r| r.summary == "Checked result")
             })
-        };
+            };
         wait_until(cx, paused);
         let expected = host.read(|cx| Messages::get(cx).inbox(&conductor).to_vec());
         cx.read(|cx| {
@@ -1515,13 +1521,24 @@ mod tests {
             let chat = chat::by_id(scope.id(), &reopened.id, cx).unwrap();
             assert!(chat.read(cx).can_stop(cx));
             assert_eq!(
-                Messages::in_scope(scope.id(), cx).unwrap().inbox(&conductor),
+                Messages::in_scope(scope.id(), cx)
+                    .unwrap()
+                    .inbox(&conductor),
                 expected,
             );
-            let entry = chat.read(cx).current().unwrap().read(cx).entry_id().to_owned();
+            let entry = chat
+                .read(cx)
+                .current()
+                .unwrap()
+                .read(cx)
+                .entry_id()
+                .to_owned();
             scope.chat_action(cx, reopened.id, ChatAction::Stop { entry })
         });
-        assert!(matches!(executor.block_test(stop), WriteOutcome::Confirmed(())));
+        assert!(matches!(
+            executor.block_test(stop),
+            WriteOutcome::Confirmed(())
+        ));
         wait_until(cx, |cx| plans(scope.id(), cx).next().is_none());
         assert_eq!(store.steps().unwrap(), records);
         assert_eq!(
@@ -1530,7 +1547,9 @@ mod tests {
         );
         cx.read(|cx| {
             assert_eq!(
-                Messages::in_scope(scope.id(), cx).unwrap().inbox(&conductor),
+                Messages::in_scope(scope.id(), cx)
+                    .unwrap()
+                    .inbox(&conductor),
                 expected,
             );
         });

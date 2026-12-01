@@ -159,7 +159,10 @@ impl Code {
     fn matches_disk(&self, text: &str, base: Option<&str>, disk: Option<&str>) -> bool {
         disk.is_some_and(|disk| {
             disk == text
-                || (self.file.as_ref().is_some_and(|(scope, _)| !scope.id().is_local())
+                || (self
+                    .file
+                    .as_ref()
+                    .is_some_and(|(scope, _)| !scope.id().is_local())
                     && disk == format_text(base.unwrap_or_default(), text))
         })
     }
@@ -205,8 +208,7 @@ impl Code {
     ) {
         if self.dirty {
             if !self.matches_disk(&self.text(cx), self.disk.as_deref(), text) {
-                self.external =
-                    (text != self.disk.as_deref()).then(|| text.map(String::from));
+                self.external = (text != self.disk.as_deref()).then(|| text.map(String::from));
                 cx.notify();
                 return;
             }
@@ -288,7 +290,9 @@ impl Code {
 }
 
 fn say_save_error(error: &str, cx: &mut App) {
-    Activity::global(cx).update(cx, |a, cx| a.say(format!("Could not save: {error}"), true, cx));
+    Activity::global(cx).update(cx, |a, cx| {
+        a.say(format!("Could not save: {error}"), true, cx)
+    });
 }
 
 impl Render for Code {
@@ -330,7 +334,8 @@ impl Render for Code {
                 .on_hint_click(cx.listener(|this, _, window, cx| {
                     let disk = this.external.take().flatten();
                     let text = disk.clone().unwrap_or_default();
-                    this.editor.update(cx, |e, cx| e.set_value(text, window, cx));
+                    this.editor
+                        .update(cx, |e, cx| e.set_value(text, window, cx));
                     (this.dirty, this.disk) = (false, disk);
                     this.remove_draft(cx).detach();
                     cx.notify();

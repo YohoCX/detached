@@ -1343,7 +1343,9 @@ fn open_in_browser_without_a_forge_says_no_page_is_known(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
-fn loopback_history_opens_host_details_and_links_and_creates_a_host_branch(cx: &mut TestAppContext) {
+fn loopback_history_opens_host_details_and_links_and_creates_a_host_branch(
+    cx: &mut TestAppContext,
+) {
     use std::sync::Arc;
 
     use detached_core::api;
@@ -1352,7 +1354,13 @@ fn loopback_history_opens_host_details_and_links_and_creates_a_host_branch(cx: &
 
     let host = cx.new_app();
     let sb = Sandbox::new();
-    let forge = forge(&sb, Seed { user: "tester".into(), projects: vec![] });
+    let forge = forge(
+        &sb,
+        Seed {
+            user: "tester".into(),
+            projects: vec![],
+        },
+    );
     let path = repo(&sb, "project").canonicalize().unwrap();
     let repo = path.display().to_string();
     let url = format!("{}/group/project", forge.gitlab());
@@ -1369,10 +1377,11 @@ fn loopback_history_opens_host_details_and_links_and_creates_a_host_branch(cx: &
         sb.git(&path, &["init", "-q"]);
         sb.commit(&path, "client.txt", "client content\n", "client change");
     });
-    let remote = host.read(|server| {
-        cx.update(|_, cx| Remote::loopback("host".into(), workspace, server, cx))
+    let remote = host
+        .read(|server| cx.update(|_, cx| Remote::loopback("host".into(), workspace, server, cx)));
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
     });
-    wait_until(cx, |cx| cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online));
     let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
     let client = cx.sb.path("repos/project");
     cx.update(|_, cx| {
@@ -1401,7 +1410,9 @@ fn loopback_history_opens_host_details_and_links_and_creates_a_host_branch(cx: &
     right_click(cx, 0, "New Branch…");
     cx.input("from-history");
     cx.press("enter");
-    wait_until(cx, |cx| said(cx) == Some(("Checked out from-history".into(), false)));
+    wait_until(cx, |cx| {
+        said(cx) == Some(("Checked out from-history".into(), false))
+    });
     let status = api::repo_status(&core, &repo).unwrap();
     assert_eq!(status.branch.as_deref(), Some("from-history"));
     assert_eq!(status.head.as_deref(), Some(sha.as_str()));

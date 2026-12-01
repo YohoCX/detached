@@ -222,7 +222,10 @@ impl WorkingChanges {
         let selection = self.selection;
         let job = Workspace::get(cx).scope().file_patch(cx, doc);
         self.load = Some(cx.spawn(async move |this, cx| {
-            let preview = job.await.map(Preview::from_patch).map_err(|e| e.to_string());
+            let preview = job
+                .await
+                .map(Preview::from_patch)
+                .map_err(|e| e.to_string());
             this.update(cx, |this, cx| {
                 this.load = None;
                 if this.selection == selection {

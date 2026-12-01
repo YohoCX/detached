@@ -104,7 +104,12 @@ pub(crate) fn answer_questions(
         return false;
     };
     if session.read(cx).is_mirror() {
-        chat::answer(&session, id.clone(), kernel::calls::AskAnswer::Questions(answers), cx);
+        chat::answer(
+            &session,
+            id.clone(),
+            kernel::calls::AskAnswer::Questions(answers),
+            cx,
+        );
         return false;
     }
     let result = session.update(cx, |s, cx| s.answer_questions(id, answers, cx));
@@ -129,7 +134,12 @@ pub(crate) fn answer(entry: &Entry, answer: Answer, cx: &mut App) -> bool {
         return false;
     }
     if run.is_mirror() {
-        chat::answer(&session, id.clone(), kernel::calls::AskAnswer::Permission(answer), cx);
+        chat::answer(
+            &session,
+            id.clone(),
+            kernel::calls::AskAnswer::Permission(answer),
+            cx,
+        );
         return false;
     }
     let save_council =
@@ -167,7 +177,14 @@ fn report_result(
 }
 
 pub(crate) fn act_on_fix(entry: &Entry, merge: bool, cx: &mut App) {
-    let Kind::Fix { task, round, finding, review, .. } = &entry.kind else {
+    let Kind::Fix {
+        task,
+        round,
+        finding,
+        review,
+        ..
+    } = &entry.kind
+    else {
         return;
     };
     let waiting = Waiting::get(cx);
@@ -179,13 +196,22 @@ pub(crate) fn act_on_fix(entry: &Entry, merge: bool, cx: &mut App) {
     } else {
         let places = waiting.places(&entry.repo);
         let local = Workspace::get(cx).local_id();
-        places.iter().find(|(ws, _)| ws == &local.workspace).or_else(|| places.first())
+        places
+            .iter()
+            .find(|(ws, _)| ws == &local.workspace)
+            .or_else(|| places.first())
             .map(|(ws, _)| Scope::local(ws.clone()))
     };
-    let Some(scope) = scope.filter(Scope::is_connected) else { return };
+    let Some(scope) = scope.filter(Scope::is_connected) else {
+        return;
+    };
     let branch = review.branch.clone();
     let action = if merge {
-        FixAction::Merge { branch, head: review.head.clone(), force: false }
+        FixAction::Merge {
+            branch,
+            head: review.head.clone(),
+            force: false,
+        }
     } else {
         FixAction::Discard { branch }
     };
@@ -200,24 +226,39 @@ pub(crate) fn act_on_fix(entry: &Entry, merge: bool, cx: &mut App) {
 pub(crate) fn stale_detail(doc: &DocDetails) -> String {
     let n = doc.newer;
     let plural = if n == 1 { "" } else { "s" };
-    format!("{n} newer commit{plural} in covered files (latest: {}).", doc.latest)
+    format!(
+        "{n} newer commit{plural} in covered files (latest: {}).",
+        doc.latest
+    )
 }
 
 pub(crate) fn update_stale_doc(entry: &Entry, cx: &mut App) {
     if let (Some(scope), Kind::Doc { path, .. }) = (&entry.scope, &entry.kind) {
-        let Some(scope) = chat::route(scope, cx) else { return };
-        let Some((_, workset)) = waiting::owner(entry, cx) else { return };
-        chat::open_chat(scope, kernel::calls::OpenChat::UpdateDoc {
-            workset, repo: entry.repo.clone(), path: path.clone(),
-        }, cx);
+        let Some(scope) = chat::route(scope, cx) else {
+            return;
+        };
+        let Some((_, workset)) = waiting::owner(entry, cx) else {
+            return;
+        };
+        chat::open_chat(
+            scope,
+            kernel::calls::OpenChat::UpdateDoc {
+                workset,
+                repo: entry.repo.clone(),
+                path: path.clone(),
+            },
+            cx,
+        );
         return;
     }
     let Kind::Doc { path, .. } = &entry.kind else {
         return;
     };
-    let Some(doc) = Waiting::get(cx).docs(&entry.repo, cx)
-        .and_then(|docs| docs.all.iter().find(|d| d.path == *path && !d.newer.is_empty()))
-    else {
+    let Some(doc) = Waiting::get(cx).docs(&entry.repo, cx).and_then(|docs| {
+        docs.all
+            .iter()
+            .find(|d| d.path == *path && !d.newer.is_empty())
+    }) else {
         return;
     };
     let need = Need {
@@ -1186,7 +1227,10 @@ pub(crate) fn right_rail_events(cx: &App, waiting_entries: &[Entry]) -> Vec<Rail
         let Kind::Doc { path, details, .. } = &entry.kind else {
             continue;
         };
-        if !entry.scope.as_ref().map_or_else(|| scope.is_local(), |id| id == scope)
+        if !entry
+            .scope
+            .as_ref()
+            .map_or_else(|| scope.is_local(), |id| id == scope)
             || !repos.iter().any(|(repo, ..)| repo == &entry.repo)
         {
             continue;

@@ -266,7 +266,10 @@ pub(super) fn announce_remote(host: &str, boot: &str, change: Change, cx: &mut A
         *seen_boot = boot.into();
         seen.clear();
     }
-    if seen.range(change.revision..).any(|(_, endpoint)| endpoint == &change.endpoint) {
+    if seen
+        .range(change.revision..)
+        .any(|(_, endpoint)| endpoint == &change.endpoint)
+    {
         return;
     }
     seen.insert(change.revision, change.endpoint.clone());
@@ -278,7 +281,10 @@ pub(super) fn announce_remote(host: &str, boot: &str, change: Change, cx: &mut A
 
 fn announce(host: Option<String>, change: Change, cx: &mut App) {
     let Change {
-        endpoint, name, paired, ..
+        endpoint,
+        name,
+        paired,
+        ..
     } = change;
     Activity::global(cx).update(cx, |a, cx| {
         let old = a.notices.iter().find(|notice| {
@@ -409,7 +415,11 @@ async fn command_on_host(cx: &AsyncApp, peer: Option<String>, command: Command) 
                 );
                 expire(cx, code.clone(), deadline);
             });
-            return Ok(Reply::Invite(Invite { code, expires_at, routes }));
+            return Ok(Reply::Invite(Invite {
+                code,
+                expires_at,
+                routes,
+            }));
         }
         Command::Approve { ref knock } | Command::Deny { ref knock } => {
             let now = cx.background_executor().now();
@@ -424,12 +434,15 @@ async fn command_on_host(cx: &AsyncApp, peer: Option<String>, command: Command) 
                                 .then(|| (code.clone(), pending.clone()))
                         })
                 })
-                .ok_or_else(|| Error::Other("Pairing request expired or was already resolved".into()))?;
+                .ok_or_else(|| {
+                    Error::Other("Pairing request expired or was already resolved".into())
+                })?;
             let approved = matches!(command, Command::Approve { .. });
             if approved {
                 next.revoked.remove(&device.endpoint);
                 next.last_seen.insert(device.endpoint.clone(), unix_now());
-                next.paired.insert(device.endpoint.clone(), device.name.clone());
+                next.paired
+                    .insert(device.endpoint.clone(), device.name.clone());
                 change = Some((device.endpoint, device.name, true));
             }
             resolved = Some((code, approved));
@@ -553,7 +566,9 @@ pub(super) async fn knock(
                     .as_ref()
                     .is_some_and(|(knock, _)| knock.endpoint == endpoint)
         }) {
-            return Err(Error::Other("This device already has a pending request".into()));
+            return Err(Error::Other(
+                "This device already has a pending request".into(),
+            ));
         }
         let invite = state
             .invites
@@ -602,10 +617,25 @@ mod tests {
         });
         cx.read(|cx| {
             let notices = &Activity::global(cx).read(cx).notices;
-            assert_eq!(notices.iter().filter(|n| n.title == "New device paired: Laptop").count(), 2);
+            assert_eq!(
+                notices
+                    .iter()
+                    .filter(|n| n.title == "New device paired: Laptop")
+                    .count(),
+                2
+            );
         });
         cx.update(|cx| {
-            announce_remote("home", "boot", Change { revision: 2, paired: false, ..pair }, cx);
+            announce_remote(
+                "home",
+                "boot",
+                Change {
+                    revision: 2,
+                    paired: false,
+                    ..pair
+                },
+                cx,
+            );
         });
         cx.read(|cx| {
             let notices = &Activity::global(cx).read(cx).notices;
@@ -621,7 +651,11 @@ mod tests {
     fn a_local_invitation_only_shows_its_own_knock(cx: &mut TestAppContext) {
         let _host = crate::boot(cx);
         let foreground = cx.foreground_executor();
-        let run = |command| foreground.block_test(cx.update(|cx| local(cx, command))).unwrap();
+        let run = |command| {
+            foreground
+                .block_test(cx.update(|cx| local(cx, command)))
+                .unwrap()
+        };
         let invite = || match run(Command::Invite) {
             Reply::Invite(invite) => invite.code,
             _ => panic!("expected an invitation"),
@@ -672,7 +706,11 @@ mod tests {
     fn peer_presence_updates_online_and_last_seen_until_revoked(cx: &mut TestAppContext) {
         let _host = crate::boot(cx);
         let foreground = cx.foreground_executor();
-        let run = |command| foreground.block_test(cx.update(|cx| local(cx, command))).unwrap();
+        let run = |command| {
+            foreground
+                .block_test(cx.update(|cx| local(cx, command)))
+                .unwrap()
+        };
         run(Command::SetEnabled(true));
         let Reply::Invite(invite) = run(Command::Invite) else {
             panic!("expected invite");

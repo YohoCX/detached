@@ -70,7 +70,9 @@ pub fn restart_service() -> Result<()> {
 pub fn run_as_admin() -> Result<()> {
     // SAFETY: geteuid has no inputs or side effects.
     if unsafe { libc::geteuid() } != 0 {
-        return Err(Error::Other("The Debian updater requires admin access".into()));
+        return Err(Error::Other(
+            "The Debian updater requires admin access".into(),
+        ));
     }
     let mut requested = String::new();
     io::stdin().lock().take(129).read_line(&mut requested)?;
@@ -105,7 +107,10 @@ pub fn run_as_admin() -> Result<()> {
         &cancel,
         |path| {
             let metadata = package_output("/usr/bin/dpkg-deb")
-                .args(["--show", "--showformat=${Package}\t${Version}\t${Architecture}"])
+                .args([
+                    "--show",
+                    "--showformat=${Package}\t${Version}\t${Architecture}",
+                ])
                 .arg(path)
                 .output()?;
             let value = format!("detached\t{expected}\t{}", installed.architecture);
@@ -169,7 +174,7 @@ fn installed_deb() -> Result<Installed> {
 struct Installed {
     version: Version,
     configured: bool,
-        architecture: String,
+    architecture: String,
 }
 
 fn install_verified(
@@ -225,7 +230,13 @@ mod tests {
         let expected = Version::new(2, 0, 0);
         let run = |expected: &Version, installed: &Installed| {
             install_verified(
-                expected, installed, &release, &key, dir.path(), &cancel, install,
+                expected,
+                installed,
+                &release,
+                &key,
+                dir.path(),
+                &cancel,
+                install,
             )
         };
         assert!(run(&Version::new(3, 0, 0), &installed).is_err());

@@ -289,7 +289,8 @@ impl Remote {
             };
             let reply = within(cx, SILENCE, async {
                 pipe.send(&request).await?;
-                pipe.recv::<std::result::Result<devices::Reply, String>>().await
+                pipe.recv::<std::result::Result<devices::Reply, String>>()
+                    .await
             })
             .await;
             match reply {
@@ -482,6 +483,7 @@ async fn follow(
                 continue;
             }
             (Welcome::Version(host), None) => {
+                drop(pipe);
                 if this
                     .update(cx, |remote, cx| {
                         remote.set_state(LinkState::Incompatible { client, host }, cx);
@@ -517,7 +519,9 @@ async fn follow(
             Err(_) => return,
         }
         if let Ok(access) = receive(&mut pipe, &this, &scope, &ticket, cx).await
-            && this.update(cx, |remote, cx| remote.refused(access, cx)).is_err()
+            && this
+                .update(cx, |remote, cx| remote.refused(access, cx))
+                .is_err()
         {
             return;
         }
@@ -558,7 +562,10 @@ async fn receive(
             loop {
                 let want = cx.update(|cx| invalidate::held_watches(scope.id(), cx));
                 if want != watches {
-                    pipe.send(&Control::Watch { watches: want.clone() }).await?;
+                    pipe.send(&Control::Watch {
+                        watches: want.clone(),
+                    })
+                    .await?;
                     watches = want;
                 }
                 let received = select(Box::pin(pipe.recv()), interests.next()).await;
@@ -668,7 +675,12 @@ pub(crate) async fn serve_knock(
     let (knock, resolution) = match result {
         Ok(pairing) => pairing,
         Err(error) => {
-            return within(cx, DIAL, pipe.send(&Err::<devices::Knock, _>(error.to_string()))).await;
+            return within(
+                cx,
+                DIAL,
+                pipe.send(&Err::<devices::Knock, _>(error.to_string())),
+            )
+            .await;
         }
     };
     within(cx, DIAL, pipe.send(&Ok::<_, String>(knock))).await?;
@@ -768,7 +780,11 @@ impl Snapshot {
             statuses,
             settings: (settings.revision()?, (**settings).clone()),
             agents: agents::Projection::capture(cx),
-            ops: Activity::global(cx).read(cx).ops_in(scope).cloned().collect(),
+            ops: Activity::global(cx)
+                .read(cx)
+                .ops_in(scope)
+                .cloned()
+                .collect(),
             processes: proc::capture(scope, cx),
             devices: devices::snapshot(cx),
             chats: chat::capture(scope, cx),
@@ -1214,7 +1230,10 @@ pub(crate) async fn subscribe(
             ),
         )
     });
-    let capture = || cx.update(|cx| Snapshot::capture(&scope, cx)).ok_or_else(protocol);
+    let capture = || {
+        cx.update(|cx| Snapshot::capture(&scope, cx))
+            .ok_or_else(protocol)
+    };
     let watch = |watches: WatchSet| {
         pending
             .borrow_mut()
@@ -1456,7 +1475,9 @@ mod tests {
             host.recv().await.unwrap(),
             Request::Subscribe { workspace, .. } if workspace == "workspace"
         ));
-        host.send(&Welcome::Version(Version::current())).await.unwrap();
+        host.send(&Welcome::Version(Version::current()))
+            .await
+            .unwrap();
         host.send(&Frame {
             ticket: ticket.clone(),
             seq: 0,
@@ -1483,7 +1504,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn stale_frames_leave_the_mirror_alone_and_a_gap_takes_a_fresh_snapshot(cx: &mut TestAppContext) {
+    fn stale_frames_leave_the_mirror_alone_and_a_gap_takes_a_fresh_snapshot(
+        cx: &mut TestAppContext,
+    ) {
         let _client = crate::boot(cx);
         let (remote, mut pipes) = mock(cx);
         let foreground = cx.foreground_executor();
@@ -1551,12 +1574,18 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_silent_link_drops_calls_and_keeps_cached_state_until_the_host_is_down(cx: &mut TestAppContext) {
+    fn a_silent_link_drops_calls_and_keeps_cached_state_until_the_host_is_down(
+        cx: &mut TestAppContext,
+    ) {
         let _client = crate::boot(cx);
         let (remote, mut pipes) = mock(cx);
         let foreground = cx.foreground_executor();
         let mut feed = foreground.block_test(pipes.next()).unwrap();
-        foreground.block_test(welcome(&mut feed, &ticket("boot", 1), snapshot("last", 1, REPO)));
+        foreground.block_test(welcome(
+            &mut feed,
+            &ticket("boot", 1),
+            snapshot("last", 1, REPO),
+        ));
         let scope = cx.read(|cx| remote.read(cx).scope().clone());
         let seen = cx.read(|cx| remote.read(cx).last_seen());
         let query = cx.read(|cx| scope.status(cx, REPO.into()));
@@ -1585,6 +1614,36 @@ mod tests {
     }
 
     #[gpui::test]
+    fn dropping_the_host_closes_its_active_subscription(cx: &mut TestAppContext) {
+        let mut host = cx.new_app();
+        let _dir = crate::boot(&mut host);
+        let workspace = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+        let (mut reader, writer) = Pipe::pair();
+        let server = host.read(|cx| serve_local(cx, writer));
+        let foreground = cx.foreground_executor();
+        foreground.block_test(async {
+            reader
+                .send(&Request::Subscribe {
+                    workspace,
+                    version: Version::current(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                reader.recv::<Welcome>().await.unwrap(),
+                Welcome::Version(Version::current())
+            );
+            assert!(matches!(
+                reader.recv::<Frame>().await.unwrap().body,
+                Body::Snapshot(_)
+            ));
+        });
+        drop(host);
+        assert!(foreground.block_test(server).is_err());
+        assert!(foreground.block_test(reader.recv::<Frame>()).is_err());
+    }
+
+    #[gpui::test]
     fn a_protocol_mismatch_refuses_calls_even_with_the_same_build(cx: &mut TestAppContext) {
         let _client = crate::boot(cx);
         let (remote, mut pipes) = mock(cx);
@@ -1595,7 +1654,10 @@ mod tests {
             ..Version::current()
         };
         foreground.block_test(async {
-            assert!(matches!(feed.recv().await.unwrap(), Request::Subscribe { .. }));
+            assert!(matches!(
+                feed.recv().await.unwrap(),
+                Request::Subscribe { .. }
+            ));
             feed.send(&Welcome::Version(version.clone())).await.unwrap();
             assert!(feed.recv::<u64>().await.is_err());
         });
@@ -1616,7 +1678,10 @@ mod tests {
             )
         });
         assert!(foreground.block_test(query).is_err());
-        assert!(matches!(foreground.block_test(cancel), WriteOutcome::Refused(_)));
+        assert!(matches!(
+            foreground.block_test(cancel),
+            WriteOutcome::Refused(_)
+        ));
         assert!(matches!(pipes.try_recv(), Err(mpsc::TryRecvError::Empty)));
     }
 
@@ -1630,7 +1695,8 @@ mod tests {
             cx.spawn(async move |cx| {
                 while let Some(pipe) = rx.next().await {
                     let endpoint = endpoint.clone();
-                    cx.update(|cx| crate::calls::serve(cx, pipe, endpoint)).detach();
+                    cx.update(|cx| crate::calls::serve(cx, pipe, endpoint))
+                        .detach();
                 }
             })
             .detach();
@@ -1663,9 +1729,8 @@ mod tests {
         code: String,
     ) -> Result<Pairing> {
         let pipe = cx.foreground_executor().block_test(open())?;
-        let task = cx.update(|cx| {
-            cx.spawn(async move |cx| knock(pipe, code, "Laptop".into(), cx).await)
-        });
+        let task =
+            cx.update(|cx| cx.spawn(async move |cx| knock(pipe, code, "Laptop".into(), cx).await));
         cx.foreground_executor().block_test(task)
     }
 
@@ -1692,7 +1757,12 @@ mod tests {
         .await
         .unwrap();
         let response: serde_json::Value = pipe.recv().await.unwrap();
-        assert!(response["reply"]["refused"].as_str().unwrap().contains(reason));
+        assert!(
+            response["reply"]["refused"]
+                .as_str()
+                .unwrap()
+                .contains(reason)
+        );
     }
 
     #[gpui::test]
@@ -1712,9 +1782,19 @@ mod tests {
                 .block_test(subscribe_from(pipe, &local.workspace))
                 .1
         };
-        assert_eq!(welcome(&owner), Welcome::Refused { refused: Access::Off });
+        assert_eq!(
+            welcome(&owner),
+            Welcome::Refused {
+                refused: Access::Off
+            }
+        );
         manage(&host, Command::SetEnabled(true)).unwrap();
-        assert_eq!(welcome(&owner), Welcome::Refused { refused: Access::Unknown });
+        assert_eq!(
+            welcome(&owner),
+            Welcome::Refused {
+                refused: Access::Unknown
+            }
+        );
         let call = foreground.block_test(stranger()).unwrap();
         foreground.block_test(refused_call(call, &local.workspace, None, "unknown"));
 
@@ -1722,14 +1802,24 @@ mod tests {
         let pairing = join(cx, &owner, code.clone()).unwrap();
         assert_eq!(pairing.knock.endpoint, "owner");
         assert!(join(cx, &stranger, code.clone()).is_err());
-        assert_eq!(welcome(&owner), Welcome::Refused { refused: Access::Unknown });
-        manage(&host, Command::Approve { knock: pairing.knock.id.clone() }).unwrap();
+        assert_eq!(
+            welcome(&owner),
+            Welcome::Refused {
+                refused: Access::Unknown
+            }
+        );
+        manage(
+            &host,
+            Command::Approve {
+                knock: pairing.knock.id.clone(),
+            },
+        )
+        .unwrap();
         foreground.block_test(pairing.wait()).unwrap();
         assert!(join(cx, &stranger, code).is_err());
 
-        let remote = cx.update(|cx| {
-            Remote::connect("home".into(), local.workspace.clone(), owner, cx)
-        });
+        let remote =
+            cx.update(|cx| Remote::connect("home".into(), local.workspace.clone(), owner, cx));
         crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
         let manage_remotely = |app: &TestAppContext, command| {
             foreground.block_test(app.read(|cx| remote.read(cx).manage(command, cx)))
@@ -1743,15 +1833,32 @@ mod tests {
         tick(cx, crate::blocking::FRAME);
         cx.read(|cx| {
             let devices = remote.read(cx).devices().unwrap();
-            assert_eq!(devices.pending.as_slice(), std::slice::from_ref(&pairing.knock));
+            assert_eq!(
+                devices.pending.as_slice(),
+                std::slice::from_ref(&pairing.knock)
+            );
         });
         assert!(matches!(
-            manage_remotely(cx, Command::Approve { knock: pairing.knock.id.clone() }),
+            manage_remotely(
+                cx,
+                Command::Approve {
+                    knock: pairing.knock.id.clone()
+                }
+            ),
             WriteOutcome::Confirmed(devices::Reply::Done)
         ));
         foreground.block_test(pairing.wait()).unwrap();
         tick(cx, crate::blocking::FRAME);
-        cx.read(|cx| assert!(remote.read(cx).devices().unwrap().paired.contains_key("joiner")));
+        cx.read(|cx| {
+            assert!(
+                remote
+                    .read(cx)
+                    .devices()
+                    .unwrap()
+                    .paired
+                    .contains_key("joiner")
+            )
+        });
 
         let chat_id = host.update(|cx| {
             let chat = chat::local(
@@ -1771,7 +1878,9 @@ mod tests {
         let viewed = cx.read(|cx| viewer.read(cx).scope().id().clone());
         assert!(cx.read(|cx| Settings::in_scope(cx, &viewed).is_some()));
         assert!(cx.read(|cx| chat::by_id(&viewed, &chat_id, cx).is_some()));
-        crate::wait_until(cx, |cx| chat::by_id(remote.read(cx).scope().id(), &chat_id, cx).is_some());
+        crate::wait_until(cx, |cx| {
+            chat::by_id(remote.read(cx).scope().id(), &chat_id, cx).is_some()
+        });
 
         let pipe = foreground.block_test(joiner()).unwrap();
         let (mut stalled, welcome) = foreground.block_test(subscribe_from(pipe, &local.workspace));
@@ -1797,10 +1906,18 @@ mod tests {
         ));
 
         assert!(matches!(
-            manage_remotely(cx, Command::Revoke { endpoint: "joiner".into() }),
+            manage_remotely(
+                cx,
+                Command::Revoke {
+                    endpoint: "joiner".into()
+                }
+            ),
             WriteOutcome::Confirmed(devices::Reply::Done)
         ));
-        assert_eq!(foreground.block_test(connection.lost), Some(Access::Revoked));
+        assert_eq!(
+            foreground.block_test(connection.lost),
+            Some(Access::Revoked)
+        );
         let last: Frame = foreground.block_test(stalled.recv()).unwrap();
         assert!(matches!(last.body, Body::Refused(Access::Revoked)));
         assert!(foreground.block_test(stalled.recv::<Frame>()).is_err());
@@ -1811,20 +1928,42 @@ mod tests {
         let pipe = foreground.block_test(joiner()).unwrap();
         let (mut stale_relay, welcome) =
             foreground.block_test(subscribe_from(pipe, &local.workspace));
-        assert_eq!(welcome, Welcome::Refused { refused: Access::Revoked });
+        assert_eq!(
+            welcome,
+            Welcome::Refused {
+                refused: Access::Revoked
+            }
+        );
         assert!(foreground.block_test(stale_relay.recv::<Frame>()).is_err());
         let stale = foreground.block_test(joiner()).unwrap();
-        foreground.block_test(refused_call(stale, &local.workspace, Some(joined_ticket), "revoked"));
+        foreground.block_test(refused_call(
+            stale,
+            &local.workspace,
+            Some(joined_ticket),
+            "revoked",
+        ));
         tick(cx, crate::blocking::FRAME);
         cx.read(|cx| {
-            assert_eq!(viewer.read(cx).state(), &LinkState::Refused(Access::Revoked));
+            assert_eq!(
+                viewer.read(cx).state(),
+                &LinkState::Refused(Access::Revoked)
+            );
             assert!(Settings::in_scope(cx, &viewed).is_none());
             assert!(Workspace::get(cx).projection(&viewed, cx).is_none());
             assert!(Activity::global(cx).read(cx).host_ops(&viewed).is_none());
             assert!(chat::by_id(&viewed, &chat_id, cx).is_none());
             assert!(chat::by_id(remote.read(cx).scope().id(), &chat_id, cx).is_some());
         });
-        cx.read(|cx| assert!(!remote.read(cx).devices().unwrap().paired.contains_key("joiner")));
+        cx.read(|cx| {
+            assert!(
+                !remote
+                    .read(cx)
+                    .devices()
+                    .unwrap()
+                    .paired
+                    .contains_key("joiner")
+            )
+        });
 
         let connection = host
             .read(|cx| host_connection(&owner_ticket, &local, Some("owner"), cx))
@@ -1852,7 +1991,10 @@ mod tests {
         };
         assert!(!devices.enabled);
         assert!(devices.paired.contains_key("owner"));
-        assert_eq!(restarted.read(|cx| devices::access(cx, "joiner")), Err(Access::Revoked));
+        assert_eq!(
+            restarted.read(|cx| devices::access(cx, "joiner")),
+            Err(Access::Revoked)
+        );
     }
 
     #[gpui::test]
@@ -1872,13 +2014,25 @@ mod tests {
         let code = invite(cx);
         let pending = join(cx, &open, code.clone()).unwrap();
         let denied = pending.knock.id.clone();
-        manage(cx, Command::Deny { knock: denied.clone() }).unwrap();
+        manage(
+            cx,
+            Command::Deny {
+                knock: denied.clone(),
+            },
+        )
+        .unwrap();
         assert!(foreground.block_test(pending.wait()).is_err());
         assert!(join(cx, &open, code).is_err());
         let fresh = join(cx, &open, invite(cx)).unwrap();
         assert!(manage(cx, Command::Approve { knock: denied }).is_err());
         assert!(manage(cx, Command::Approve { knock: old }).is_err());
-        manage(cx, Command::Approve { knock: fresh.knock.id.clone() }).unwrap();
+        manage(
+            cx,
+            Command::Approve {
+                knock: fresh.knock.id.clone(),
+            },
+        )
+        .unwrap();
         foreground.block_test(fresh.wait()).unwrap();
     }
 
@@ -1903,13 +2057,17 @@ mod tests {
         let _server = host.update(|cx| serve_local(cx, writer));
         let foreground = cx.foreground_executor();
         let first = foreground.block_test(async {
-            reader.send(&Request::Subscribe {
-                workspace: local.workspace.clone(),
-                version: Version::current(),
-            })
-            .await
-            .unwrap();
-            assert_eq!(reader.recv::<Welcome>().await.unwrap(), Welcome::Version(Version::current()));
+            reader
+                .send(&Request::Subscribe {
+                    workspace: local.workspace.clone(),
+                    version: Version::current(),
+                })
+                .await
+                .unwrap();
+            assert_eq!(
+                reader.recv::<Welcome>().await.unwrap(),
+                Welcome::Version(Version::current())
+            );
             let Frame {
                 ticket,
                 seq: 0,
@@ -1929,13 +2087,21 @@ mod tests {
             });
         }
         cx.run_until_parked();
-        assert!(matches!(reader.rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(matches!(
+            reader.rx.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
         foreground.block_test(reader.send(&0u64)).unwrap();
         tick(cx, crate::blocking::FRAME);
         let frame = foreground.block_test(reader.recv()).unwrap();
-        assert!(matches!(frame, Frame { ticket, seq: 1, body: Body::Snapshot(snapshot), .. }
-            if ticket == first && snapshot.statuses.get(&path) == Some(&Err("63".into()))));
-        assert!(matches!(reader.rx.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(
+            matches!(frame, Frame { ticket, seq: 1, body: Body::Snapshot(snapshot), .. }
+            if ticket == first && snapshot.statuses.get(&path) == Some(&Err("63".into())))
+        );
+        assert!(matches!(
+            reader.rx.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
     }
 
     #[gpui::test]
@@ -1949,7 +2115,11 @@ mod tests {
         });
         let foreground = cx.foreground_executor();
         let mut feed = foreground.block_test(pipes.next()).unwrap();
-        foreground.block_test(welcome(&mut feed, &ticket("boot", 1), snapshot("v1", 1, REPO)));
+        foreground.block_test(welcome(
+            &mut feed,
+            &ticket("boot", 1),
+            snapshot("v1", 1, REPO),
+        ));
         cx.read(|cx| assert_eq!(remote.read(cx).attempt(), 0));
 
         tick(cx, SILENCE);
@@ -1964,7 +2134,11 @@ mod tests {
             assert!(remote.read(cx).attempt() >= 1);
         });
         let mut fresh = foreground.block_test(pipes.next()).unwrap();
-        foreground.block_test(welcome(&mut fresh, &ticket("boot", 2), snapshot("v2", 2, REPO)));
+        foreground.block_test(welcome(
+            &mut fresh,
+            &ticket("boot", 2),
+            snapshot("v2", 2, REPO),
+        ));
         cx.read(|cx| {
             assert_eq!(remote.read(cx).state(), &LinkState::Online);
             assert_eq!(remote.read(cx).attempt(), 0);

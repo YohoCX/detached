@@ -119,7 +119,8 @@ impl Review {
                         .update(cx, |a, cx| a.say(error.to_string(), true, cx));
                 });
             }
-        }).detach();
+        })
+        .detach();
     }
 
     fn details(&self, name: &str, cx: &mut Context<Self>) -> Div {
@@ -169,7 +170,9 @@ impl Review {
                     ui::primary_button("review.confirm", "Confirm", cx)
                         .test_support()
                         .when(!chord.is_empty(), |b| b.child(ui::kbd(chord, cx)))
-                        .when(online, |b| b.on_hint_click(cx.listener(|this, _, _, cx| this.confirm(cx)))),
+                        .when(online, |b| {
+                            b.on_hint_click(cx.listener(|this, _, _, cx| this.confirm(cx)))
+                        }),
                 )
                 .child(
                     ui::quiet_button("review.cancel", "Cancel", cx)
@@ -415,29 +418,37 @@ fn draft_controls(current: &Current, row: &Row, i: usize, cx: &App) -> Option<Di
             Draft::Running(op) => {
                 let (id, checkout, op) = (current.id.clone(), row.checkout.clone(), *op);
                 let scope = scope.clone();
-                return Some(controls.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .text_size(text::SMALL)
-                        .child("Drafting commit message…")
-                        .when(online, |row| {
-                            row.child(
-                                ui::quiet_button(("review.draft.cancel", i), "Cancel draft", cx)
+                return Some(
+                    controls.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::SM)
+                            .text_size(text::SMALL)
+                            .child("Drafting commit message…")
+                            .when(online, |row| {
+                                row.child(
+                                    ui::quiet_button(
+                                        ("review.draft.cancel", i),
+                                        "Cancel draft",
+                                        cx,
+                                    )
                                     .test_support()
-                                    .on_hint_click(move |_, _, cx| {
-                                        let done = scope.cancel_commit_draft(
-                                            cx,
-                                            id.clone(),
-                                            checkout.clone(),
-                                            op,
-                                        );
-                                        report_draft(done, cx);
-                                    }),
-                            )
-                        }),
-                ));
+                                    .on_hint_click(
+                                        move |_, _, cx| {
+                                            let done = scope.cancel_commit_draft(
+                                                cx,
+                                                id.clone(),
+                                                checkout.clone(),
+                                                op,
+                                            );
+                                            report_draft(done, cx);
+                                        },
+                                    ),
+                                )
+                            }),
+                    ),
+                );
             }
             Draft::Ready(message) => {
                 let stale = message.stale || staged != Some(&message.staged);
@@ -485,9 +496,7 @@ fn draft_controls(current: &Current, row: &Row, i: usize, cx: &App) -> Option<Di
             )
         });
     }
-    if online
-        && let (Some(staged), Some(selection)) = (staged.cloned(), row.selection())
-    {
+    if online && let (Some(staged), Some(selection)) = (staged.cloned(), row.selection()) {
         let id = current.id.clone();
         let scope = scope.clone();
         actions = actions.child(

@@ -23,7 +23,9 @@ pub(super) fn track(chat: &Entity<Chat>, cx: &mut App) {
     if cx.default_global::<Composers>().0.contains_key(&id) {
         return;
     }
-    cx.global_mut::<Composers>().0.insert(id, Composer::default());
+    cx.global_mut::<Composers>()
+        .0
+        .insert(id, Composer::default());
     cx.subscribe(chat, move |chat, returned: &Returned, cx| {
         if let Some(composer) = cx.global_mut::<Composers>().0.get_mut(&id) {
             composer.has_draft = true;
@@ -72,7 +74,11 @@ pub(super) fn has_draft(chat: &Entity<Chat>, cx: &App) -> bool {
 }
 
 pub(super) fn set_has_draft(chat: &Entity<Chat>, has_draft: bool, cx: &mut App) {
-    if let Some(composer) = cx.default_global::<Composers>().0.get_mut(&chat.entity_id()) {
+    if let Some(composer) = cx
+        .default_global::<Composers>()
+        .0
+        .get_mut(&chat.entity_id())
+    {
         composer.has_draft = has_draft;
     }
 }
@@ -108,7 +114,9 @@ pub(super) fn continue_in_terminal(chat: &Entity<Chat>, window: &Window, cx: &mu
     let (provider, cwd) = (chat.read(cx).provider, chat.read(cx).repo.clone());
     let window = window.window_handle();
     let (core, conversation) = (kernel::core(cx).clone(), id.clone());
-    let command = blocking::run(cx, move || adapters::resume_command(&core, provider, &conversation));
+    let command = blocking::run(cx, move || {
+        adapters::resume_command(&core, provider, &conversation)
+    });
     let chat = chat.downgrade();
     cx.spawn(async move |cx| {
         let result = async {

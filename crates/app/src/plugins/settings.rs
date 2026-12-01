@@ -93,7 +93,9 @@ impl Page {
                             })
                         })
                         .map_err(|_| Error::Cancelled)?;
-                    let Ok(paths) = picked.await else { return Ok(()) };
+                    let Ok(paths) = picked.await else {
+                        return Ok(());
+                    };
                     let Some(path) = paths
                         .map_err(|e| Error::Other(e.to_string()))?
                         .and_then(|paths| paths.into_iter().next())
@@ -106,9 +108,18 @@ impl Page {
                 };
                 if let Change::Remove(p) = &change {
                     let title = format!("Remove {}?", p.manifest.id);
-                    let detail = format!("Detached deletes its installed copy at {}.", p.dir.display());
+                    let detail = format!(
+                        "Detached deletes its installed copy at {}.",
+                        p.dir.display()
+                    );
                     let prompt = page.update_in(cx, |_, w, cx| {
-                        w.prompt(PromptLevel::Warning, &title, Some(&detail), &["Remove", "Cancel"], cx)
+                        w.prompt(
+                            PromptLevel::Warning,
+                            &title,
+                            Some(&detail),
+                            &["Remove", "Cancel"],
+                            cx,
+                        )
                     });
                     let Ok(prompt) = prompt else { return Ok(()) };
                     if !matches!(prompt.await, Ok(0)) {
@@ -161,19 +172,34 @@ impl Page {
             .map(|c| format!("{c:?}"))
             .collect::<Vec<_>>()
             .join("\n");
-        let machine = if scope.id().is_local() { "this machine" } else { "the host" };
+        let machine = if scope.id().is_local() {
+            "this machine"
+        } else {
+            "the host"
+        };
         let detail = format!(
             "{} ({}) runs code as you on {machine}. It can read, change and send anything your account can.\n\n{commands}\n\nPrograms on PATH can change independently of these files.",
             plugin.manifest.id,
-            match plugin.scope { Scope::Global => "global", Scope::Workspace(_) => "workspace" },
+            match plugin.scope {
+                Scope::Global => "global",
+                Scope::Workspace(_) => "workspace",
+            },
         );
         let prompt = page.update_in(cx, |p, w, cx| {
             p.list.refresh(cx);
-            w.prompt(PromptLevel::Warning, &title, Some(&detail), &["Allow", "Cancel"], cx)
+            w.prompt(
+                PromptLevel::Warning,
+                &title,
+                Some(&detail),
+                &["Allow", "Cancel"],
+                cx,
+            )
         });
         let Ok(prompt) = prompt else { return Ok(()) };
         if matches!(prompt.await, Ok(0)) {
-            let task = page.update(cx, |_, cx| scope.edit_plugin(cx, Edit::Approve((&plugin).into())));
+            let task = page.update(cx, |_, cx| {
+                scope.edit_plugin(cx, Edit::Approve((&plugin).into()))
+            });
             if let Ok(task) = task {
                 task.await?;
             }
@@ -344,30 +370,34 @@ impl gpui_kit::Render for Page {
             page = page.child(tag(host.clone(), cx));
         }
         page.children(self.source.as_ref().map(|_| {
-            item(crate::ui::input(&self.path, cx).id("plugins.hostPath"), None, cx)
-                .child(button(
-                    "plugins.useHostPath",
-                    "Use folder",
-                    !self.busy,
-                    cx,
-                    |p, w, cx| {
-                        if let Some(change) = p.source.clone() {
-                            let folder = PathBuf::from(p.path.read(cx).value().trim());
-                            p.apply(change, Some(folder), w, cx);
-                        }
-                    },
-                ))
-                .child(button(
-                    "plugins.cancelHostPath",
-                    "Cancel",
-                    !self.busy,
-                    cx,
-                    |p, _, cx| {
-                        p.source = None;
-                        p.error = None;
-                        cx.notify();
-                    },
-                ))
+            item(
+                crate::ui::input(&self.path, cx).id("plugins.hostPath"),
+                None,
+                cx,
+            )
+            .child(button(
+                "plugins.useHostPath",
+                "Use folder",
+                !self.busy,
+                cx,
+                |p, w, cx| {
+                    if let Some(change) = p.source.clone() {
+                        let folder = PathBuf::from(p.path.read(cx).value().trim());
+                        p.apply(change, Some(folder), w, cx);
+                    }
+                },
+            ))
+            .child(button(
+                "plugins.cancelHostPath",
+                "Cancel",
+                !self.busy,
+                cx,
+                |p, _, cx| {
+                    p.source = None;
+                    p.error = None;
+                    cx.notify();
+                },
+            ))
         }))
         .child(self.section("Global", Scope::Global, cx))
         .children(self.ws.as_ref().map(|ws| {

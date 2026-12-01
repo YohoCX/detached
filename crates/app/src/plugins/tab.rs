@@ -10,8 +10,8 @@ use gpui_kit::{
 };
 use kernel::blocking;
 use kernel::calls::{HostedPty, Scope, ScopeId, WriteOutcome};
-use kernel::plugins::TabRef;
 use kernel::doc::Doc;
+use kernel::plugins::TabRef;
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
 
@@ -326,7 +326,9 @@ impl View {
                     }
                 }
             });
-            if !matches!(attached, Ok(true)) && let Some(pty) = pty {
+            if !matches!(attached, Ok(true))
+                && let Some(pty) = pty
+            {
                 let done = cx.update(|_, cx| scope.close_pty(cx, &pty));
                 if let Ok(done) = done {
                     done.await;

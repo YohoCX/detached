@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Arc, Mutex, TryLockError};
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, TryLockError};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -332,7 +332,13 @@ mod tests {
         std::fs::write(&file, "local\n").unwrap();
         let confirm = || {
             let expected = status(&sb.state.env(), &work).unwrap();
-            pull_with_status(&sb.state, &work, Some(&expected), &Cancel::default(), &|_| {})
+            pull_with_status(
+                &sb.state,
+                &work,
+                Some(&expected),
+                &Cancel::default(),
+                &|_| {},
+            )
         };
         assert!(matches!(confirm(), Err(Error::Git { .. })));
         assert_eq!(sb.git(&work, &["rev-parse", "HEAD"]), head);

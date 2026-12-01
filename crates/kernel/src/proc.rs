@@ -144,7 +144,10 @@ pub fn definitions_in(cx: &mut App, scope: Scope, repo: &str) -> Entity<Resource
             fresh_for: Some(Duration::ZERO),
             poll: None,
         },
-        vec![On::Status(repo.clone()), On::ProcessDefinitions(repo.clone())],
+        vec![
+            On::Status(repo.clone()),
+            On::ProcessDefinitions(repo.clone()),
+        ],
         move |scope, cx| scope.process_definitions(cx, repo.clone()),
     )
 }
@@ -262,7 +265,9 @@ pub(crate) fn project(scope: &ScopeId, views: Vec<RunView>, cx: &mut App) {
         }
     }
     if added || !previous.is_empty() {
-        cx.default_global::<Procs>().mirrors.insert(scope.clone(), runs);
+        cx.default_global::<Procs>()
+            .mirrors
+            .insert(scope.clone(), runs);
         for (repo, name) in previous.into_keys() {
             refresh_log(scope, &repo, &name, cx);
         }
@@ -351,7 +356,9 @@ pub(crate) fn edit(cx: &mut App, scope: &ScopeId, repo: String, edit: Edit) -> T
                     stopped.await;
                 }
                 let done = cx.update(|cx| {
-                    blocking::run(cx, move || processes::remove(&core, Path::new(&repo), &name))
+                    blocking::run(cx, move || {
+                        processes::remove(&core, Path::new(&repo), &name)
+                    })
                 });
                 let result = done.await;
                 cx.update(|cx| cx.global_mut::<Procs>().deleting.remove(&key));
@@ -700,7 +707,9 @@ mod tests {
             name: "web".into(),
             op,
         };
-        crate::wait_until(cx, |cx| defs.read(cx).value.as_ref().is_some_and(Vec::is_empty));
+        crate::wait_until(cx, |cx| {
+            defs.read(cx).value.as_ref().is_some_and(Vec::is_empty)
+        });
         let def = Definition {
             name: "web".into(),
             command: concat!(
@@ -720,14 +729,19 @@ mod tests {
         )
         .unwrap();
         crate::wait_until(cx, |cx| {
-            defs.read(cx).value.as_ref().is_some_and(|entries| {
-                entries.iter().any(|e| e.def.as_ref() == Ok(&def))
-            })
+            defs.read(cx)
+                .value
+                .as_ref()
+                .is_some_and(|entries| entries.iter().any(|e| e.def.as_ref() == Ok(&def)))
         });
         write(cx, control(Op::Start)).unwrap();
         crate::wait_until(cx, |cx| {
             get_in(cx, scope.id(), &repo, "web").is_some_and(|p| p.read(cx).ready)
-                && log.read(cx).value.as_deref().is_some_and(|lines| lines == ["up"])
+                && log
+                    .read(cx)
+                    .value
+                    .as_deref()
+                    .is_some_and(|lines| lines == ["up"])
         });
         let mirror = cx.read(|cx| get_in(cx, scope.id(), &repo, "web").unwrap());
         assert_ne!(mirror, local);
@@ -749,7 +763,10 @@ mod tests {
         std::fs::write(checkout.join("resume"), "").unwrap();
         crate::wait_until(&mut host, |cx| {
             let run = get(cx, &repo, "web").unwrap();
-            run.read(cx).log.back().is_some_and(|line| line == "resumed")
+            run.read(cx)
+                .log
+                .back()
+                .is_some_and(|line| line == "resumed")
         });
         cx.read(|cx| assert_eq!(log.read(cx).value.as_deref().unwrap(), ["up"]));
         cx.executor().advance_clock(Duration::from_secs(1));
@@ -757,7 +774,11 @@ mod tests {
         let _feed = host.update(|cx| serve_local(cx, pipe));
         crate::wait_until(cx, |cx| {
             remote.read(cx).state() == &LinkState::Online
-                && log.read(cx).value.as_deref().is_some_and(|lines| lines == ["up", "resumed"])
+                && log
+                    .read(cx)
+                    .value
+                    .as_deref()
+                    .is_some_and(|lines| lines == ["up", "resumed"])
         });
         cx.read(|cx| {
             let current = get_in(cx, scope.id(), &repo, "web").unwrap();
@@ -776,7 +797,11 @@ mod tests {
         crate::wait_until(cx, |cx| {
             mirror.read(cx).running()
                 && mirror.read(cx).ready
-                && log.read(cx).value.as_deref().is_some_and(|lines| lines == ["up"])
+                && log
+                    .read(cx)
+                    .value
+                    .as_deref()
+                    .is_some_and(|lines| lines == ["up"])
         });
         write(cx, Edit::Delete("web".into())).unwrap();
         crate::wait_until(cx, |cx| {

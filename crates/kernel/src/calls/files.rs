@@ -9,8 +9,8 @@ use gpui::{App, Task};
 use serde::{Deserialize, Serialize};
 
 use super::{Call, Reply, Scope, ScopeId, WriteOutcome, invalid};
-use crate::{blocking, invalidate};
 use crate::doc::{DiffDoc, Doc, Location};
+use crate::{blocking, invalidate};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum FileSource {
@@ -25,7 +25,11 @@ pub enum FileSource {
 impl FileSource {
     pub fn draft_path(&self) -> Option<PathBuf> {
         match self {
-            Self::Repo { repo, rev: None, path } => Some(Path::new(repo).join(path)),
+            Self::Repo {
+                repo,
+                rev: None,
+                path,
+            } => Some(Path::new(repo).join(path)),
             Self::Loose(path) => Some(PathBuf::from(path)),
             _ => None,
         }
@@ -34,7 +38,10 @@ impl FileSource {
 
 #[derive(Serialize, Deserialize)]
 pub enum FileSettingsEdit {
-    Hidden { pattern: String, add: bool },
+    Hidden {
+        pattern: String,
+        add: bool,
+    },
     HideName(String),
     Nesting {
         pattern: String,
@@ -85,15 +92,16 @@ impl Scope {
         )
     }
 
-    pub fn edit_file_settings(
-        &self,
-        cx: &App,
-        edit: FileSettingsEdit,
-    ) -> Task<WriteOutcome<()>> {
-        self.write_call(cx, None, Call::EditFileSettings(edit), |reply| match reply {
-            Reply::Written => Ok(()),
-            _ => Err(invalid()),
-        })
+    pub fn edit_file_settings(&self, cx: &App, edit: FileSettingsEdit) -> Task<WriteOutcome<()>> {
+        self.write_call(
+            cx,
+            None,
+            Call::EditFileSettings(edit),
+            |reply| match reply {
+                Reply::Written => Ok(()),
+                _ => Err(invalid()),
+            },
+        )
     }
 
     pub fn file_tree(
@@ -103,14 +111,10 @@ impl Scope {
         rev: Option<String>,
         dir: Option<String>,
     ) -> Task<Result<Vec<FileEntry>>> {
-        self.query(
-            cx,
-            Call::FileTree { repo, rev, dir },
-            |reply| match reply {
-                Reply::FileTree(entries) => Ok(entries),
-                _ => Err(invalid()),
-            },
-        )
+        self.query(cx, Call::FileTree { repo, rev, dir }, |reply| match reply {
+            Reply::FileTree(entries) => Ok(entries),
+            _ => Err(invalid()),
+        })
     }
 
     pub fn read_file(&self, cx: &App, source: FileSource, image: bool) -> Task<Result<FileRead>> {
@@ -215,7 +219,11 @@ pub(super) fn save(
     let scope = scope.clone();
     let write = blocking::run(cx, move || {
         let (file, repo, result) = match source {
-            FileSource::Repo { repo, rev: None, path } => {
+            FileSource::Repo {
+                repo,
+                rev: None,
+                path,
+            } => {
                 let root = absolute(Path::new(&repo))?;
                 let file = root.join(&path);
                 let result = git::locked(&core, &os::canonical(root)?, || {
@@ -229,8 +237,8 @@ pub(super) fn save(
             FileSource::Loose(path) => {
                 let file = absolute(Path::new(&path))?;
                 let result = diff::save_text(file, &text, base)?;
-                let repo = api::repo_root(&core, file)
-                    .and_then(|p| p.into_os_string().into_string().ok());
+                let repo =
+                    api::repo_root(&core, file).and_then(|p| p.into_os_string().into_string().ok());
                 (file.to_path_buf(), repo, result)
             }
             _ => return Err(Error::Other("Historical files are read-only".into())),
@@ -310,7 +318,9 @@ pub(super) fn read(core: &AppState, source: FileSource, image: bool) -> Result<R
             let data = match bytes {
                 Some(bytes) => FileData::Image(bytes),
                 None => FileData::Content(match api::read_loose(file) {
-                    Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Content::Missing,
+                    Err(Error::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                        Content::Missing
+                    }
                     result => result?,
                 }),
             };
@@ -424,7 +434,11 @@ mod tests {
         fs::write(&file, "tracked").unwrap();
         fs::write(&loose, "loose").unwrap();
         let place = |session: &str, path: &Path| (session.into(), path.display().to_string());
-        let places = [place("one", &outer), place("two", &inner), place("three", &inner)];
+        let places = [
+            place("one", &outer),
+            place("two", &inner),
+            place("three", &inner),
+        ];
         let opened = resolve(&file, &places).unwrap();
         assert_eq!(opened.session.as_deref(), Some("two"));
         assert!(matches!(opened.doc, Doc::File(loc) if loc.path == "a.txt"));
@@ -455,7 +469,9 @@ mod tests {
         let (workspace, _) = api::add_folder_in(&sb.state, None, repo.clone()).unwrap();
         let Sandbox { dir: _host, state } = sb;
         host.update(|cx| crate::init(Arc::new(state), cx));
-        crate::wait_until(&mut host, |cx| Workspace::get(cx).id() == Some(workspace.as_str()));
+        crate::wait_until(&mut host, |cx| {
+            Workspace::get(cx).id() == Some(workspace.as_str())
+        });
         let _client = crate::boot(cx);
         let (tx, mut incoming) = mpsc::unbounded();
         let remote = cx.update(|cx| {
@@ -482,7 +498,12 @@ mod tests {
         };
         let attempt = |cx: &TestAppContext, text: &str, base: &str| {
             cx.read(|cx| {
-                scope.save_file(cx, source.clone(), text.into(), Some(diff::text_version(base)))
+                scope.save_file(
+                    cx,
+                    source.clone(),
+                    text.into(),
+                    Some(diff::text_version(base)),
+                )
             })
         };
         let saved = attempt(cx, "edited", "base\n");
@@ -506,7 +527,10 @@ mod tests {
         assert!(matches!(executor.block_test(saved), WriteOutcome::Unknown));
         crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Reconnecting);
         let refused = attempt(cx, "offline", "edited\n");
-        assert!(matches!(executor.block_test(refused), WriteOutcome::Refused(_)));
+        assert!(matches!(
+            executor.block_test(refused),
+            WriteOutcome::Refused(_)
+        ));
         assert_eq!(fs::read_to_string(&file).unwrap(), "edited\n");
 
         cx.executor().advance_clock(Duration::from_secs(1));
@@ -556,17 +580,26 @@ mod tests {
         let loose = sb.path("loose.svg");
         fs::write(&loose, svg).unwrap();
         let repo = work.display().to_string();
-        let Sandbox { dir: _host_dir, state } = sb;
+        let Sandbox {
+            dir: _host_dir,
+            state,
+        } = sb;
         host.update(|cx| crate::init(Arc::new(state), cx));
         let scope = host.read(|cx| Scope::loopback("home".into(), "workspace".into(), cx));
 
         let client = Sandbox::new();
         let checkout = client.clone_pair("client");
         client.state.env.write().unwrap().vars.extend([
-            ("GIT_DIR".into(), checkout.join(".git").display().to_string()),
+            (
+                "GIT_DIR".into(),
+                checkout.join(".git").display().to_string(),
+            ),
             ("GIT_WORK_TREE".into(), checkout.display().to_string()),
         ]);
-        let Sandbox { dir: _client_dir, state } = client;
+        let Sandbox {
+            dir: _client_dir,
+            state,
+        } = client;
         cx.update(|cx| crate::init(Arc::new(state), cx));
         cx.executor().allow_parking();
         let task = cx.read(|cx| {

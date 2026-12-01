@@ -102,7 +102,9 @@ pub(super) fn open_in(cx: &mut App, paths: Vec<PathBuf>, from: OpenFrom) {
                         if !from_os && (w.scope().id() != &id || w.session_id() != origin) {
                             return;
                         }
-                        let session = target.session.unwrap_or_else(|| w.session_id_in(&id).into());
+                        let session = target
+                            .session
+                            .unwrap_or_else(|| w.session_id_in(&id).into());
                         if let Doc::File(loc) = &mut target.doc {
                             loc.line = line;
                             kernel::nav::visit_in(cx, &id, loc);

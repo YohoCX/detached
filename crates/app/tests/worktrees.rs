@@ -133,9 +133,7 @@ fn two_repo_folder_workspaces_with_one_basename_each_show_their_own_worktrees(
 
 #[cfg(unix)]
 #[gpui_kit::test]
-fn host_worktrees_use_the_host_recipe_and_the_status_bar_cancels_teardown(
-    cx: &mut TestAppContext,
-) {
+fn host_worktrees_use_the_host_recipe_and_the_status_bar_cancels_teardown(cx: &mut TestAppContext) {
     use std::sync::Arc;
 
     use kernel::activity::Activity;
@@ -177,10 +175,11 @@ fn host_worktrees_use_the_host_recipe_and_the_status_bar_cancels_teardown(
     let cx = &mut open_app_with(cx, |sb| {
         repo(sb, "main");
     });
-    let remote = host.read(|server| {
-        cx.update(|_, cx| Remote::loopback("host".into(), home, server, cx))
+    let remote =
+        host.read(|server| cx.update(|_, cx| Remote::loopback("host".into(), home, server, cx)));
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
     });
-    wait_until(cx, |cx| cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online));
     let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
     cx.workspace(|w, cx| {
         w.switch_scope(&scope, cx);
@@ -194,11 +193,20 @@ fn host_worktrees_use_the_host_recipe_and_the_status_bar_cancels_teardown(
     cx.click("worktrees.branch");
     cx.input("feat");
     cx.click("worktrees.create");
-    wait_until(cx, |cx| listed_worktree(cx).is_some_and(|p| real(p) == real(&tree)));
     wait_until(cx, |cx| {
-        cx.activity(|a, _| a.message.as_ref().is_some_and(|m| m.text.starts_with("Created ")))
+        listed_worktree(cx).is_some_and(|p| real(p) == real(&tree))
     });
-    assert_eq!(fs::read_to_string(tree.join("installed.log")).unwrap(), "installed\n");
+    wait_until(cx, |cx| {
+        cx.activity(|a, _| {
+            a.message
+                .as_ref()
+                .is_some_and(|m| m.text.starts_with("Created "))
+        })
+    });
+    assert_eq!(
+        fs::read_to_string(tree.join("installed.log")).unwrap(),
+        "installed\n"
+    );
     fs::write(tree.join("draft"), "keep me").unwrap();
 
     let force_remove = |cx: &mut VisualTestContext| {
@@ -220,7 +228,8 @@ fn host_worktrees_use_the_host_recipe_and_the_status_bar_cancels_teardown(
     let id = waiting(cx).unwrap();
     cx.click(("op.cancel", id));
     wait_until(cx, |cx| {
-        cx.find("worktrees.error").is_some_and(|e| e.label() == Some("cancelled"))
+        cx.find("worktrees.error")
+            .is_some_and(|e| e.label() == Some("cancelled"))
     });
     assert!(tree.join("draft").is_file());
     host.read(|cx| assert!(Activity::global(cx).read(cx).ops.is_empty()));
@@ -229,5 +238,9 @@ fn host_worktrees_use_the_host_recipe_and_the_status_bar_cancels_teardown(
     force_remove(cx);
     wait_until(cx, |cx| listed_worktree(cx).is_none());
     assert!(!tree.exists());
-    assert!(cx.sb.git(&cx.sb.repo("main"), &["branch", "--list", "feat"]).is_empty());
+    assert!(
+        cx.sb
+            .git(&cx.sb.repo("main"), &["branch", "--list", "feat"])
+            .is_empty()
+    );
 }

@@ -46,8 +46,10 @@ fn main() {
     }
     let smoke = args.iter().any(|a| a == "--smoke");
     let session = cfg!(debug_assertions) && args.iter().any(|a| a == "--session");
-    let service =
-        cfg!(target_os = "linux") && !smoke && !session && args.iter().any(|a| a == "--host-service");
+    let service = cfg!(target_os = "linux")
+        && !smoke
+        && !session
+        && args.iter().any(|a| a == "--host-service");
     let headless =
         !smoke && !session && (service || args.iter().any(|a| a == "--headless") || no_display());
     let paths = if session {

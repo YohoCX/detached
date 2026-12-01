@@ -22,8 +22,8 @@ use kernel::inbox::{DETACHED, Messages, Watch};
 use kernel::proc::{self as procs, State as ProcState};
 use kernel::repo::Repo;
 use kernel::resource::{self, Interest, On, Policy};
-use kernel::session::{Back, Item, RestoreAction, State as RunState};
 use kernel::session::plan_loop::{self, StepState, StepView};
+use kernel::session::{Back, Item, RestoreAction, State as RunState};
 use kernel::workspace::Workspace;
 
 use super::activity::MonitoredRepo;
@@ -619,9 +619,15 @@ fn snapshot_bar(
     let restore = |action: RestoreAction| {
         let (chat, entry, change) = (turn.chat.clone(), snap.entry.clone(), snap.change.clone());
         move |_: &gpui_kit::ClickEvent, _: &mut gpui_kit::Window, cx: &mut App| {
-            chat::command(&chat, kernel::calls::ChatAction::Restore {
-                entry: entry.clone(), change: change.clone(), action: action.clone(),
-            }, cx);
+            chat::command(
+                &chat,
+                kernel::calls::ChatAction::Restore {
+                    entry: entry.clone(),
+                    change: change.clone(),
+                    action: action.clone(),
+                },
+                cx,
+            );
         }
     };
     let restore_action = |label: &'static str| {
@@ -870,7 +876,10 @@ pub(super) fn group_section(group: &SessionGroup, cx: &App) -> AnyElement {
                 .px(space::MD)
                 .py(space::SM)
                 .text_size(text::SMALL)
-                .child(format!("Step {} of {} · {state}", plan.step.index, plan.total))
+                .child(format!(
+                    "Step {} of {} · {state}",
+                    plan.step.index, plan.total
+                ))
         }))
         .children(group.messages.iter().enumerate().map(|(i, msg)| {
             ui::card(div(), cx)
@@ -1037,7 +1046,10 @@ impl PreviewPane {
                     cx,
                     scope.clone(),
                     format!("preview.docs:{repo}"),
-                    Policy { fresh_for: Some(Duration::ZERO), poll: None },
+                    Policy {
+                        fresh_for: Some(Duration::ZERO),
+                        poll: None,
+                    },
                     vec![On::Status(repo.clone())],
                     move |scope, cx| scope.preview_docs(cx, repo.clone()),
                 );
@@ -1086,8 +1098,7 @@ impl PreviewPane {
             }
         }
         let docs = |repo: &RepoInfo| {
-            self
-                .docs
+            self.docs
                 .get(&repo.path)
                 .and_then(|i| i.loaded(cx))
                 .filter(|r| r.error.is_none())
@@ -1115,7 +1126,15 @@ impl PreviewPane {
     fn start_load(&mut self, key: (String, String), cx: &mut Context<Overview>) {
         let scope = Workspace::get(cx).scope().clone();
         let (repo, path) = key.clone();
-        let job = scope.read_file(cx, FileSource::Repo { repo, rev: None, path }, false);
+        let job = scope.read_file(
+            cx,
+            FileSource::Repo {
+                repo,
+                rev: None,
+                path,
+            },
+            false,
+        );
         self.load = Some(cx.spawn(async move |this, cx| {
             let result = job.await.map(|read| read.data);
             this.update(cx, |this, cx| {

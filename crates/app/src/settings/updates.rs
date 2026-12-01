@@ -54,8 +54,8 @@ impl Updates {
         {
             return;
         }
-        self.host = (!scope.id().is_local() || update::serving_host(cx))
-            .then(|| host_controls(scope, cx));
+        self.host =
+            (!scope.id().is_local() || update::serving_host(cx)).then(|| host_controls(scope, cx));
         cx.notify();
     }
 }
@@ -364,13 +364,16 @@ impl Render for HostUpdates {
         let status = self.status.as_ref().map(|(_, s)| s);
         let version = status.map(|s| format!("Detached {}", s.version));
         let offer = status.and_then(|s| s.offer.as_ref().ok()?.as_ref());
-        let message = self.message.clone().or_else(|| match status.map(|s| &s.offer) {
-            Some(Ok(Some(v))) => Some((format!("Detached {v} is available"), false)),
-            Some(Ok(None)) => Some(("No update available".into(), false)),
-            Some(Err(error)) => Some((error.clone(), true)),
-            _ if self.busy => Some(("Checking for updates…".into(), false)),
-            _ => None,
-        });
+        let message = self
+            .message
+            .clone()
+            .or_else(|| match status.map(|s| &s.offer) {
+                Some(Ok(Some(v))) => Some((format!("Detached {v} is available"), false)),
+                Some(Ok(None)) => Some(("No update available".into(), false)),
+                Some(Err(error)) => Some((error.clone(), true)),
+                _ if self.busy => Some(("Checking for updates…".into(), false)),
+                _ => None,
+            });
         let label = div()
             .flex()
             .flex_col()

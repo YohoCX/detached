@@ -1422,28 +1422,58 @@ fn a_host_council_ticks_without_clients_and_replays_its_record_on_reconnect(
         .unwrap();
     let owner = host.read(|cx| live::find_in(&home, cx, &id.repo, &id.task, &id.run).unwrap());
     let mirror = |cx: &gpui::App| live::find_in(scope.id(), cx, &id.repo, &id.task, &id.run);
-    wait_for(cx, LONG, |cx| {
-        mirror(cx).is_some_and(|p| p.read(cx).live.iter().any(|l| {
-            l.status == live::Status::Running && l.session.is_none()
-        }))
-    });
+    let (phase, running) = crate::wait_on(
+        cx,
+        LONG,
+        |cx| {
+            mirror(cx).map(|p| {
+                let p = p.read(cx);
+                let running = p
+                    .live
+                    .iter()
+                    .any(|l| l.status == live::Status::Running && l.session.is_none());
+                (p.phase.clone(), running)
+            })
+        },
+        |state| {
+            state.as_ref().is_some_and(|(phase, running)| {
+                *running || matches!(phase, Phase::Failed(_) | Phase::Ended)
+            })
+        },
+    )
+    .unwrap();
+    assert!(
+        running,
+        "the host Council reached {phase:?} before running a participant"
+    );
     let first = cx.read(|cx| mirror(cx).unwrap());
     wait_for(&mut host, LONG, |cx| {
-        owner.read(cx).live.first().and_then(|l| l.session.as_ref()).is_some_and(|s| {
-            s.read(cx).state == crate::session::State::Running
-                && s.read(cx).items.iter().any(|i| matches!(i, crate::session::Item::Text(_)))
-        })
+        owner
+            .read(cx)
+            .live
+            .first()
+            .and_then(|l| l.session.as_ref())
+            .is_some_and(|s| {
+                s.read(cx).state == crate::session::State::Running
+                    && s.read(cx)
+                        .items
+                        .iter()
+                        .any(|i| matches!(i, crate::session::Item::Text(_)))
+            })
     });
-    let entry = host.read(|cx| {
-        owner.read(cx).live[0].activity(cx).unwrap().0.to_owned()
-    });
+    let entry = host.read(|cx| owner.read(cx).live[0].activity(cx).unwrap().0.to_owned());
     wait_for(cx, LONG, |cx| {
-        first.read(cx).live[0].activity(cx).is_some_and(|(id, sample)| {
-            id == entry && (sample.is_some() || !cfg!(any(target_os = "linux", target_os = "macos")))
-        })
+        first.read(cx).live[0]
+            .activity(cx)
+            .is_some_and(|(id, sample)| {
+                id == entry
+                    && (sample.is_some() || !cfg!(any(target_os = "linux", target_os = "macos")))
+            })
     });
     drop(remote);
-    wait_for(&mut host, LONG, |cx| crate::remote::subscribed(cx).is_empty());
+    wait_for(&mut host, LONG, |cx| {
+        crate::remote::subscribed(cx).is_empty()
+    });
     let before = cx.read(|cx| first.read(cx).events().len());
     host.executor().advance_clock(Duration::from_secs(200));
     let final_state = ended(&owner, &mut host);
@@ -1453,7 +1483,9 @@ fn a_host_council_ticks_without_clients_and_replays_its_record_on_reconnect(
     let (_remote, scope) = connect(&host, cx);
     let disk = record_dir(&f, &id.task, &id.run);
     let expected = host.read(|cx| owner.read(cx).events().to_vec());
-    wait_for(&mut host, LONG, |_| record::read(&disk).is_ok_and(|events| events == expected));
+    wait_for(&mut host, LONG, |_| {
+        record::read(&disk).is_ok_and(|events| events == expected)
+    });
     cx.read(|cx| {
         let again = mirror(cx).unwrap();
         assert_eq!(again.entity_id(), first.entity_id());
@@ -1476,9 +1508,8 @@ fn a_host_council_ticks_without_clients_and_replays_its_record_on_reconnect(
     let second = executor
         .block_test(cx.read(|cx| scope.start_council(cx, start)))
         .unwrap();
-    let stopped = |cx: &gpui::App| {
-        live::find_in(scope.id(), cx, &second.repo, &second.task, &second.run)
-    };
+    let stopped =
+        |cx: &gpui::App| live::find_in(scope.id(), cx, &second.repo, &second.task, &second.run);
     wait_for(cx, LONG, |cx| {
         stopped(cx).is_some_and(|p| p.read(cx).phase == Phase::Running)
     });

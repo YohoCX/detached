@@ -36,7 +36,11 @@ fn a_host_chat_shows_the_full_permission_card_and_opens_host_files(cx: &mut Test
 
     let host = cx.new_app();
     let sb = Sandbox::new();
-    let path = repo(&sb, "api").canonicalize().unwrap().display().to_string();
+    let path = repo(&sb, "api")
+        .canonicalize()
+        .unwrap()
+        .display()
+        .to_string();
     sb.state.add_folder(None, path.clone()).unwrap();
     claude(&sb, &detached_core::testutil::claude::fake());
     let ws = sb.state.get_settings().workspaces[0].id.clone();
@@ -44,14 +48,20 @@ fn a_host_chat_shows_the_full_permission_card_and_opens_host_files(cx: &mut Test
     host.update(|cx| kernel::init(Arc::new(state), cx));
 
     let app = &mut open_app(cx);
-    let remote = host.read(|server| {
-        app.update(|_, cx| Remote::loopback("Home".into(), ws.clone(), server, cx))
-    });
+    let remote = host
+        .read(|server| app.update(|_, cx| Remote::loopback("Home".into(), ws.clone(), server, cx)));
     wait_until(app, |app| {
         app.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
     });
     let chat = host.update(|cx| {
-        let chat = model::local(ws, detached_core::sessions::MAIN.into(), path.clone(), 0, vec![], cx);
+        let chat = model::local(
+            ws,
+            detached_core::sessions::MAIN.into(),
+            path.clone(),
+            0,
+            vec![],
+            cx,
+        );
         chat.update(cx, |c, cx| {
             assert!(c.send("say [Open the host readme](README.md#L1)", cx));
         });
@@ -155,7 +165,14 @@ fn a_host_chat_shows_the_full_permission_card_and_opens_host_files(cx: &mut Test
         })
     });
     app.update(|_, cx| assert!(kernel::inbox::Messages::get(cx).group(&conductor).is_none()));
-    host.read(|cx| assert!(kernel::inbox::Messages::get(cx).saved.wake.contains(&conductor)));
+    host.read(|cx| {
+        assert!(
+            kernel::inbox::Messages::get(cx)
+                .saved
+                .wake
+                .contains(&conductor)
+        )
+    });
     host.update(|cx| model::close(&chat, cx));
 }
 

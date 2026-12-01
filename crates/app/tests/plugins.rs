@@ -208,8 +208,7 @@ fn host_plugins_install_read_act_and_open_a_tui_on_the_host(cx: &mut TestAppCont
     let sb = Sandbox::new();
     fixture(&sb);
     let cwd = sb.path("repos/api");
-    let (workspace, _) =
-        api::add_folder_in(&sb.state, None, cwd.display().to_string()).unwrap();
+    let (workspace, _) = api::add_folder_in(&sb.state, None, cwd.display().to_string()).unwrap();
     let source = sb.path("local-postgres");
     let dbs = sb.path("bin/dbs.json");
     fs::write(&dbs, r#"[{"name":"host-db","owner":"host"}]"#).unwrap();
@@ -221,10 +220,11 @@ fn host_plugins_install_read_act_and_open_a_tui_on_the_host(cx: &mut TestAppCont
 
     let app = &mut open_app_with(cx, fixture);
     let local_db = app.sb.path("bin/dbs.json");
-    let remote = host.read(|host| {
-        app.update(|_, cx| Remote::loopback("home".into(), workspace, host, cx))
+    let remote =
+        host.read(|host| app.update(|_, cx| Remote::loopback("home".into(), workspace, host, cx)));
+    wait_until(app, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
     });
-    wait_until(app, |cx| cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online));
     let scope = app.update(|_, cx| remote.read(cx).scope().id().clone());
     app.workspace(|w, cx| {
         w.switch_scope(&scope, cx);
@@ -249,10 +249,13 @@ fn host_plugins_install_read_act_and_open_a_tui_on_the_host(cx: &mut TestAppCont
     assert!(plugins::list(&app.sb.state, None).unwrap().is_empty());
     host.read(|cx| assert_eq!(plugins::list(kernel::core(cx), None).unwrap().len(), 1));
 
-    wait_until(app, |cx| cx.find("rail.plugin.local-postgres.databases").is_some());
+    wait_until(app, |cx| {
+        cx.find("rail.plugin.local-postgres.databases").is_some()
+    });
     app.click("rail.plugin.local-postgres.databases");
     wait_until(app, |cx| {
-        cx.find("plugin.row.0").is_some_and(|row| row.label() == Some("host-db · host"))
+        cx.find("plugin.row.0")
+            .is_some_and(|row| row.label() == Some("host-db · host"))
     });
     app.click("plugin.row.0");
     app.click("plugin.action.drop");
@@ -270,9 +273,13 @@ fn host_plugins_install_read_act_and_open_a_tui_on_the_host(cx: &mut TestAppCont
     app.press("enter");
     wait_until(app, |cx| terminal_has(cx, "received host input"));
     app.update(|_, cx| detached_app::settings::open(cx, "plugins"));
-    wait_until(app, |cx| cx.find("plugins.disable.local-postgres").is_some());
+    wait_until(app, |cx| {
+        cx.find("plugins.disable.local-postgres").is_some()
+    });
     app.click("plugins.disable.local-postgres");
     wait_until(app, |cx| cx.find("plugins.enable.local-postgres").is_some());
     app.update(|_, cx| detached_app::settings::close(cx));
-    wait_until(app, |cx| cx.find("plugin.manage").is_some() && cx.find("terminal").is_none());
+    wait_until(app, |cx| {
+        cx.find("plugin.manage").is_some() && cx.find("terminal").is_none()
+    });
 }

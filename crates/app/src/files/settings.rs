@@ -223,7 +223,10 @@ impl Render for Page {
                 if this.error.is_none() && !name.is_empty() {
                     this.write(
                         HIDDEN,
-                        FileSettingsEdit::Hidden { pattern: name, add: true },
+                        FileSettingsEdit::Hidden {
+                            pattern: name,
+                            add: true,
+                        },
                         cx,
                     );
                 }

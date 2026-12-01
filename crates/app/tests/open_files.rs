@@ -408,9 +408,7 @@ fn an_unprompted_quit_keeps_drafts_across_restarts_and_save_or_discard_clears_th
     settle(&cx);
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("Discard");
-    wait_until(&mut cx, |_| {
-        repo_draft.load(&sb.state.data_dir).is_none()
-    });
+    wait_until(&mut cx, |_| repo_draft.load(&sb.state.data_dir).is_none());
     assert!(!repo_dirty(&mut cx));
     drop(cx);
     second.quit();

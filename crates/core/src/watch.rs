@@ -96,7 +96,12 @@ impl Watcher {
         self.set_with_files(repos, worktrees, &BTreeSet::new());
     }
 
-    pub fn set_with_files(&self, repos: &[RepoInfo], worktrees: &[String], files: &BTreeSet<String>) {
+    pub fn set_with_files(
+        &self,
+        repos: &[RepoInfo],
+        worktrees: &[String],
+        files: &BTreeSet<String>,
+    ) {
         let inner = &self.0;
         let _setup = inner.setup.lock().unwrap();
         let dirs: Vec<Dirs> = repos.iter().filter_map(Dirs::of).collect();

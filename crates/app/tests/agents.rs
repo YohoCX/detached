@@ -246,10 +246,11 @@ fn the_agents_page_scans_and_edits_the_selected_host(cx: &mut TestAppContext) {
     let workspace = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
 
     let app = &mut open_app(cx);
-    let remote = host.read(|host| {
-        app.update(|_, cx| Remote::loopback("home".into(), workspace, host, cx))
+    let remote =
+        host.read(|host| app.update(|_, cx| Remote::loopback("home".into(), workspace, host, cx)));
+    wait_until(app, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
     });
-    wait_until(app, |cx| cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online));
     let scope = app.update(|_, cx| remote.read(cx).scope().id().clone());
     app.workspace(|w, cx| w.switch_scope(&scope, cx));
     app.update(|_, cx| settings::open(cx, "agents"));
@@ -258,7 +259,15 @@ fn the_agents_page_scans_and_edits_the_selected_host(cx: &mut TestAppContext) {
     app.click("agents.claude.enabled");
     wait_for(app, "agents.claude.cli", "Not checked while off.");
     assert!(!host.read(|cx| {
-        kernel::core(cx).get_settings().block::<Config>(adapters::BLOCK).unwrap().claude
+        kernel::core(cx)
+            .get_settings()
+            .block::<Config>(adapters::BLOCK)
+            .unwrap()
+            .claude
     }));
-    assert!(app.settings(|s| s.block::<Config>(adapters::BLOCK).unwrap_or_default().claude));
+    assert!(app.settings(|s| {
+        s.block::<Config>(adapters::BLOCK)
+            .unwrap_or_default()
+            .claude
+    }));
 }

@@ -138,12 +138,19 @@ impl FixCard {
             return;
         };
         let brief = text.read(cx).value().to_string();
-        self.act(FixAction::Start { preview: Box::new(pv), brief }, cx);
+        self.act(
+            FixAction::Start {
+                preview: Box::new(pv),
+                brief,
+            },
+            cx,
+        );
         cx.notify();
     }
 
     fn act(&self, action: FixAction, cx: &App) {
-        let t = super::live::current_route(&self.scope, cx).fix_action(cx, self.ids().into(), action);
+        let t =
+            super::live::current_route(&self.scope, cx).fix_action(cx, self.ids().into(), action);
         cx.spawn(async move |cx| {
             let r = t.await;
             cx.update(|cx| {
@@ -152,7 +159,8 @@ impl FixCard {
                     a.update(cx, |a, cx| a.say(e.to_string(), true, cx));
                 }
             });
-        }).detach();
+        })
+        .detach();
     }
 
     /// The two offers on an untrusted subject.
@@ -272,7 +280,8 @@ impl FixCard {
                 ui::button("council.fix.accept", "Accept these settings", cx)
                     .test_support()
                     .on_hint_click(cx.listener(move |v, _, window, cx| {
-                        let accepted = super::live::current_route(&v.scope, cx).accept_council(cx, shown.clone());
+                        let accepted = super::live::current_route(&v.scope, cx)
+                            .accept_council(cx, shown.clone());
                         v.form = None;
                         v._tasks.push(cx.spawn_in(window, async move |this, cx| {
                             let r = accepted.await;
@@ -371,7 +380,8 @@ impl Render for FixCard {
             return out;
         };
         let check = state.and_then(|s| s.check.as_ref());
-        let council = check.and_then(|c| live::find_in(self.scope.id(), cx, &self.repo, &c.task, &c.run));
+        let council =
+            check.and_then(|c| live::find_in(self.scope.id(), cx, &self.repo, &c.task, &c.run));
         let failed = council.as_ref().and_then(|p| match &p.read(cx).phase {
             live::Phase::Failed(e) => Some(e.clone()),
             _ => None,
@@ -479,7 +489,14 @@ impl Render for FixCard {
             move |v: &mut Self, force: bool, cx: &mut Context<Self>| {
                 if let Some(head) = &head {
                     v.confirm = None;
-                    v.act(FixAction::Merge { branch: branch.clone(), head: head.clone(), force }, cx);
+                    v.act(
+                        FixAction::Merge {
+                            branch: branch.clone(),
+                            head: head.clone(),
+                            force,
+                        },
+                        cx,
+                    );
                     cx.notify();
                 }
             }
@@ -527,7 +544,12 @@ impl Render for FixCard {
                 ui::button("council.fix.recheck", again, cx)
                     .test_support()
                     .on_hint_click(cx.listener(move |v, _, _, cx| {
-                        v.act(FixAction::Recheck { branch: branch.clone() }, cx);
+                        v.act(
+                            FixAction::Recheck {
+                                branch: branch.clone(),
+                            },
+                            cx,
+                        );
                     })),
             );
         }
@@ -551,7 +573,12 @@ impl Render for FixCard {
             let branch = fixing.branch.clone();
             let discard = cx.listener(move |v, _, _, cx| {
                 v.confirm = None;
-                v.act(FixAction::Discard { branch: branch.clone() }, cx);
+                v.act(
+                    FixAction::Discard {
+                        branch: branch.clone(),
+                    },
+                    cx,
+                );
                 cx.notify();
             });
             row = row.child(match self.confirm == Some(Sure::Discard) {

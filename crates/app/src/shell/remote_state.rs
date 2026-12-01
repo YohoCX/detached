@@ -197,7 +197,9 @@ fn down_view(host: &HostView, cx: &App) -> AnyElement {
         Some(ts) => {
             let ago = crate::util::ago_text(ts, crate::util::now());
             match host.path_label() {
-                Some(path) => format!("Last seen {ago} ({path}). Reconnect attempts timed out after 30s."),
+                Some(path) => {
+                    format!("Last seen {ago} ({path}). Reconnect attempts timed out after 30s.")
+                }
                 None => format!("Last seen {ago}. Reconnect attempts timed out after 30s."),
             }
         }
@@ -447,7 +449,12 @@ fn refused_view(host: &HostView, access: Access, cx: &App) -> AnyElement {
     let retry_remote = host.remote.clone();
     let mut card = state_card("shell.hostRefused", title.clone())
         .child(state_heading(title, cx))
-        .child(div().text_size(text::BODY).text_color(t.muted).child(detail));
+        .child(
+            div()
+                .text_size(text::BODY)
+                .text_color(t.muted)
+                .child(detail),
+        );
     if access == Access::Unknown {
         card = card.child(
             ui::card(div(), cx)
@@ -520,7 +527,10 @@ fn incompatible_view(
     let t = theme(cx);
     let title = format!("Version mismatch with {}", host.name);
     let client_text = format!("v{} (protocol {})", client.build, client.protocol);
-    let host_text = format!("v{} (protocol {})", host_version.build, host_version.protocol);
+    let host_text = format!(
+        "v{} (protocol {})",
+        host_version.build, host_version.protocol
+    );
     let summary = format!("This device: {client_text}; {}: {host_text}", host.name);
     let retry_remote = host.remote.clone();
     center_frame(
@@ -617,7 +627,13 @@ fn state_heading(title: impl Into<SharedString>, cx: &App) -> Div {
         .flex()
         .items_center()
         .gap(space::MD)
-        .child(div().flex_none().size(space::MD).rounded_full().bg(t.fail_dot))
+        .child(
+            div()
+                .flex_none()
+                .size(space::MD)
+                .rounded_full()
+                .bg(t.fail_dot),
+        )
         .child(
             div()
                 .text_size(text::PAGE)

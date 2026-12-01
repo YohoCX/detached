@@ -138,13 +138,17 @@ pub(crate) fn capture(scope: &ScopeId, cx: &App) -> Snapshot {
         .map(|f| View {
             id: [f.repo.as_str(), &f.task, &f.run, &f.finding].into(),
             phase: f.phase.clone(),
-            session: f.session.as_ref().map(|s| session::Snapshot::capture(s.read(cx), cx)),
+            session: f
+                .session
+                .as_ref()
+                .map(|s| session::Snapshot::capture(s.read(cx), cx)),
         })
         .collect()
 }
 
 pub(crate) fn project(scope: &ScopeId, snapshot: Snapshot, cx: &mut App) {
-    let old = cx.try_global::<Fixes>()
+    let old = cx
+        .try_global::<Fixes>()
         .into_iter()
         .flat_map(|fixes| &fixes.runs)
         .filter(|f| f.read(cx).scope == *scope)
@@ -234,7 +238,9 @@ fn start(
             &repo,
             "Make the Fix's worktree",
             move |core, op, progress| {
-                core.op(op, |c| fix::make(core, &pv, [&id.run, &id.finding], c, progress))
+                core.op(op, |c| {
+                    fix::make(core, &pv, [&id.run, &id.finding], c, progress)
+                })
             },
             cx,
         )
@@ -253,17 +259,29 @@ fn start(
             });
             if let Err(error) = recorded.await {
                 let core = cx.update(|cx| crate::core(cx).clone());
-                let cleanup = cx.update(|cx| blocking::run(cx, move || {
-                    fix::discard(&core, [Path::new(&repo), &m.tree], &Cancel::default(), &|_| {})
-                })).await;
+                let cleanup = cx
+                    .update(|cx| {
+                        blocking::run(cx, move || {
+                            fix::discard(
+                                &core,
+                                [Path::new(&repo), &m.tree],
+                                &Cancel::default(),
+                                &|_| {},
+                            )
+                        })
+                    })
+                    .await;
                 return match cleanup {
                     Ok(()) => Err(error),
-                    Err(cleanup) => Err(Error::Other(format!("{error}. Discard failed: {cleanup}"))),
+                    Err(cleanup) => {
+                        Err(Error::Other(format!("{error}. Discard failed: {cleanup}")))
+                    }
                 };
             }
             f.update(cx, |f, cx| f.made(m, brief, cx));
             Ok::<_, Error>(())
-        }.await;
+        }
+        .await;
         cx.update(crate::invalidate::rescan);
         if let Err(e) = &result {
             f.update(cx, |f, cx| f.failed(e.to_string(), cx));
@@ -282,7 +300,8 @@ fn owner(scope: &ScopeId, id: &FindingRef, phase: Phase, cx: &mut App) -> Entity
     cx.observe(&f, move |_, cx| {
         cx.global_mut::<Fixes>();
         crate::waiting::fix_changed(cx, &repo);
-    }).detach();
+    })
+    .detach();
     f
 }
 
@@ -377,7 +396,8 @@ impl Fix {
             let result = recorded.await;
             if let Err(error) = &result {
                 p.update(cx, |p, cx| p.cancel(cx));
-                this.update(cx, |f, cx| f.failed(error.to_string(), cx)).ok();
+                this.update(cx, |f, cx| f.failed(error.to_string(), cx))
+                    .ok();
             }
             result
         })
@@ -406,9 +426,13 @@ impl Fix {
             if let Some(exit) = exit {
                 _ = exit.await;
             }
-            let commits = cx.update(|cx| blocking::run(cx, move || {
-                fix::commits(&core.env(), Path::new(&repo), &base, &branch)
-            })).await;
+            let commits = cx
+                .update(|cx| {
+                    blocking::run(cx, move || {
+                        fix::commits(&core.env(), Path::new(&repo), &base, &branch)
+                    })
+                })
+                .await;
             this.update(cx, |f: &mut Fix, cx| match commits {
                 Ok(c) if !c.is_empty() => f.recheck(cx).detach(),
                 Ok(_) => {
@@ -439,7 +463,9 @@ pub(crate) fn action(
         })
         .cloned();
     let may_discard = matches!(action, FixAction::Discard { .. })
-        && active.as_ref().is_some_and(|f| f.read(cx).phase == Phase::Working);
+        && active
+            .as_ref()
+            .is_some_and(|f| f.read(cx).phase == Phase::Working);
     if (active.is_some() && !may_discard) || !cx.default_global::<Fixes>().busy.insert(id.clone()) {
         return Task::ready(Err(Error::Other("The Fix is already working".into())));
     }
@@ -469,24 +495,37 @@ pub(crate) fn action(
                 FixAction::Trust => cx.update(|cx| {
                     let core = crate::core(cx).clone();
                     let repo = id.repo.clone();
-                    blocking::run(cx, move || detached_core::council::marks::mark_repo(&core, &repo))
+                    blocking::run(cx, move || {
+                        detached_core::council::marks::mark_repo(&core, &repo)
+                    })
                 }),
-                FixAction::Merge { branch, head, force }
-                    if kept.is_some_and(|f| f.branch == branch && !f.merged) =>
-                {
+                FixAction::Merge {
+                    branch,
+                    head,
+                    force,
+                } if kept.is_some_and(|f| f.branch == branch && !f.merged) => {
                     let subject = subject.clone();
                     let [_, task, run] = id.ids().map(str::to_owned);
                     let finding = id.finding.clone();
-                    cx.update(|cx| change(&scope, &id, "Merge the Fix", cx, move |core, cancel, _| {
-                        if !force && fix::checked_at(core, Path::new(&subject.repo),
-                            [&task, &run, &finding], &head) != Some(true)
-                        {
-                            return Err(Error::Other("The Fix has not passed its re-check at this commit".into()));
-                        }
-                        detached_core::git::worktree::cancelled(cancel)?;
-                        fix::merge_reviewed(core, &subject, &branch, &head)?;
-                        Ok(Event::FixMerged { finding })
-                    }))
+                    cx.update(|cx| {
+                        change(&scope, &id, "Merge the Fix", cx, move |core, cancel, _| {
+                            if !force
+                                && fix::checked_at(
+                                    core,
+                                    Path::new(&subject.repo),
+                                    [&task, &run, &finding],
+                                    &head,
+                                ) != Some(true)
+                            {
+                                return Err(Error::Other(
+                                    "The Fix has not passed its re-check at this commit".into(),
+                                ));
+                            }
+                            detached_core::git::worktree::cancelled(cancel)?;
+                            fix::merge_reviewed(core, &subject, &branch, &head)?;
+                            Ok(Event::FixMerged { finding })
+                        })
+                    })
                 }
                 FixAction::Discard { branch } => {
                     let f = kept.filter(|f| f.branch == branch).ok_or_else(stale)?;
@@ -504,19 +543,34 @@ pub(crate) fn action(
                             _ = exit.await;
                         }
                     }
-                    let (repo, tree, finding) = (id.repo.clone(), f.tree.clone(), id.finding.clone());
+                    let (repo, tree, finding) =
+                        (id.repo.clone(), f.tree.clone(), id.finding.clone());
                     let done = cx.update(|cx| {
-                        change(&scope, &id, "Discard the Fix", cx, move |core, cancel, progress| {
-                            fix::discard_reviewed(core, [Path::new(&repo), Path::new(&tree)], &branch, cancel, progress)?;
-                            Ok(Event::FixDiscarded { finding })
-                        })
+                        change(
+                            &scope,
+                            &id,
+                            "Discard the Fix",
+                            cx,
+                            move |core, cancel, progress| {
+                                fix::discard_reviewed(
+                                    core,
+                                    [Path::new(&repo), Path::new(&tree)],
+                                    &branch,
+                                    cancel,
+                                    progress,
+                                )?;
+                                Ok(Event::FixDiscarded { finding })
+                            },
+                        )
                     });
                     let result = done.await;
                     cx.update(crate::invalidate::rescan);
                     return result;
                 }
                 FixAction::Recheck { branch } => {
-                    let f = kept.filter(|f| f.branch == branch && !f.merged).ok_or_else(stale)?;
+                    let f = kept
+                        .filter(|f| f.branch == branch && !f.merged)
+                        .ok_or_else(stale)?;
                     cx.update(|cx| {
                         owner(&scope, &id, Phase::Checking, cx).update(cx, |this, cx| {
                             this.branch = branch;
@@ -529,7 +583,8 @@ pub(crate) fn action(
                 _ => return Err(stale()),
             };
             done.await
-        }.await;
+        }
+        .await;
         cx.update(|cx| {
             cx.global_mut::<Fixes>().busy.remove(&id);
             if result.is_err() {
@@ -556,9 +611,13 @@ fn change(
     op: impl FnOnce(&AppState, &Cancel, Progress) -> Result<Event> + Send + 'static,
 ) -> Task<Result<()>> {
     let done = Activity::global(cx).update(cx, |a, cx| {
-        a.run_op_in(scope.clone(), &id.repo, label, move |core, id, progress| {
-            core.op(id, |cancel| op(core, cancel, progress))
-        }, cx)
+        a.run_op_in(
+            scope.clone(),
+            &id.repo,
+            label,
+            move |core, id, progress| core.op(id, |cancel| op(core, cancel, progress)),
+            cx,
+        )
     });
     let scope = scope.clone();
     let id = id.clone();

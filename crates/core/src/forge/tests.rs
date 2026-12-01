@@ -1102,7 +1102,10 @@ fn github_create_from_a_fork_uses_owner_and_branch() {
         target_branch: "main".into(),
         draft: true,
     };
-    let stale = NewMr { source_branch: "old-feature".into(), ..n };
+    let stale = NewMr {
+        source_branch: "old-feature".into(),
+        ..n
+    };
     let error = create_mr_from(&t.sb.state, &t.repo, &input, &stale).unwrap_err();
     assert!(error.to_string().contains("source or project changed"));
     assert!(t.fake.writes().is_empty());

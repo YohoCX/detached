@@ -1847,9 +1847,8 @@ fn council_lists_and_opens_a_host_round(cx: &mut TestAppContext) {
     let mut app = open_app_with(cx, |sb| {
         repo(sb, "reviewed");
     });
-    let remote = host.read(|server| {
-        app.update(|_, cx| Remote::loopback("home".into(), home, server, cx))
-    });
+    let remote =
+        host.read(|server| app.update(|_, cx| Remote::loopback("home".into(), home, server, cx)));
     wait_until(&mut app, |app| {
         app.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
     });
@@ -1863,7 +1862,9 @@ fn council_lists_and_opens_a_host_round(cx: &mut TestAppContext) {
         app.find("council.task.foundation-8-watcher").is_some()
     });
     app.click("council.task.foundation-8-watcher");
-    wait_until(&mut app, |app| app.find("council.task.round.02-after-fix").is_some());
+    wait_until(&mut app, |app| {
+        app.find("council.task.round.02-after-fix").is_some()
+    });
     app.click("council.task.open.02-after-fix");
     wait_until(&mut app, |app| {
         app.find(("council.participant", 3usize)).is_some()

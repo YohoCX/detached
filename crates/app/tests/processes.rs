@@ -190,10 +190,11 @@ fn the_process_panel_uses_the_selected_host_for_edits_controls_and_logs(cx: &mut
         processes::save(&sb.state, main, &def).unwrap();
     });
     wait_label(cx, "processes.row.local", "local · Stopped");
-    let remote = host.read(|server| {
-        cx.update(|_, cx| Remote::loopback("home".into(), workspace, server, cx))
+    let remote = host
+        .read(|server| cx.update(|_, cx| Remote::loopback("home".into(), workspace, server, cx)));
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
     });
-    wait_until(cx, |cx| cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online));
     let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
     cx.workspace(|w, cx| {
         w.switch_scope(&scope, cx);
@@ -211,7 +212,14 @@ fn the_process_panel_uses_the_selected_host_for_edits_controls_and_logs(cx: &mut
     cx.click("processes.start");
     wait_label(cx, "processes.state", "Running · ready");
     wait_label(cx, "processes.log", "from-host");
-    host.read(|cx| assert!(kernel::proc::get(cx, &path, "web").unwrap().read(cx).running()));
+    host.read(|cx| {
+        assert!(
+            kernel::proc::get(cx, &path, "web")
+                .unwrap()
+                .read(cx)
+                .running()
+        )
+    });
 
     cx.click("processes.stop");
     wait_until(cx, |cx| !label(cx, "processes.row.web").contains("Running"));

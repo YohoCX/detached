@@ -1,8 +1,8 @@
 use detached_core::council::run::Preview;
 use detached_core::error::{Error, Result};
-use detached_core::sessions::acceptance::{self, Action, Row, Selection};
-use detached_core::sessions::acceptance::draft::Staged;
 use detached_core::sessions;
+use detached_core::sessions::acceptance::draft::Staged;
+use detached_core::sessions::acceptance::{self, Action, Row, Selection};
 use detached_core::state::AppState;
 use gpui::{App, Task};
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,10 @@ pub enum DraftEdit {
         selection: Box<Selection>,
         staged: Staged,
     },
-    Cancel { checkout: String, op: u64 },
+    Cancel {
+        checkout: String,
+        op: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -112,7 +115,10 @@ impl Scope {
     pub fn preview_fix(&self, cx: &App, finding: FindingRef) -> Task<Result<(Preview, String)>> {
         self.edit(
             cx,
-            Call::FixAction { finding, action: FixAction::Preview },
+            Call::FixAction {
+                finding,
+                action: FixAction::Preview,
+            },
             |reply| match reply {
                 Reply::FixPreview(preview) => Ok(*preview),
                 _ => Err(invalid()),
@@ -125,7 +131,12 @@ impl Scope {
     }
 }
 
-pub(super) fn draft(scope: ScopeId, id: String, draft: DraftEdit, cx: &mut App) -> Task<Result<Reply>> {
+pub(super) fn draft(
+    scope: ScopeId,
+    id: String,
+    draft: DraftEdit,
+    cx: &mut App,
+) -> Task<Result<Reply>> {
     match draft {
         DraftEdit::Start { selection, staged } => {
             let done = review::start_draft(cx, scope, id, *selection, staged);
@@ -162,11 +173,16 @@ pub(super) fn fix(
         return Task::ready(Err(Error::Other("Invalid Council finding".into())));
     }
     if remote && !repo_in(scope, &finding.repo, cx) {
-        return Task::ready(Err(Error::Other("Repository is outside this workspace".into())));
+        return Task::ready(Err(Error::Other(
+            "Repository is outside this workspace".into(),
+        )));
     }
     if matches!(action, FixAction::Preview) {
         let done = fixes::preview_in(scope.clone(), finding, cx);
-        return cx.spawn(async move |_| done.await.map(|preview| Reply::FixPreview(Box::new(preview))));
+        return cx.spawn(async move |_| {
+            done.await
+                .map(|preview| Reply::FixPreview(Box::new(preview)))
+        });
     }
     let done = fixes::action(scope.clone(), finding, action, cx);
     cx.spawn(async move |_| done.await.map(|()| Reply::Written))

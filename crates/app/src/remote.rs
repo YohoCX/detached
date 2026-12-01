@@ -140,10 +140,7 @@ impl HostView {
             None => s,
         };
         match &self.state {
-            LinkState::Online => with_ws(
-                self.path_label()
-                    .unwrap_or_else(|| "direct".into()),
-            ),
+            LinkState::Online => with_ws(self.path_label().unwrap_or_else(|| "direct".into())),
             LinkState::Connecting => "connecting…".into(),
             LinkState::Reconnecting => {
                 if self.attempt > 0 {
@@ -651,10 +648,7 @@ struct RemoteHooks {
 
 impl Global for RemoteHooks {}
 
-pub fn set_relay_probe(
-    probe: impl Fn(RelayUrl) -> Result<RelayProbe> + 'static,
-    cx: &mut App,
-) {
+pub fn set_relay_probe(probe: impl Fn(RelayUrl) -> Result<RelayProbe> + 'static, cx: &mut App) {
     cx.default_global::<RemoteHooks>().relay_probe = Some(Rc::new(probe));
 }
 
@@ -662,10 +656,7 @@ pub fn set_client_network(report: Option<NetEndpoint>, cx: &mut App) {
     cx.default_global::<RemoteHooks>().client_network = report;
 }
 
-pub fn set_start_at_login_runner(
-    runner: impl Fn(bool) -> Result<()> + 'static,
-    cx: &mut App,
-) {
+pub fn set_start_at_login_runner(runner: impl Fn(bool) -> Result<()> + 'static, cx: &mut App) {
     cx.default_global::<RemoteHooks>().start_at_login = Some(Rc::new(runner));
 }
 
@@ -737,7 +728,9 @@ pub fn set_start_at_login(enabled: bool, cx: &App) -> Task<Result<()>> {
     }
     #[cfg(target_os = "linux")]
     {
-        blocking::run(cx, move || crate::owner::service::set_start_at_login(enabled))
+        blocking::run(cx, move || {
+            crate::owner::service::set_start_at_login(enabled)
+        })
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -801,7 +794,11 @@ fn collect_work(scope: &ScopeId, cx: &App) -> Vec<LastWork> {
         let n = term_titles.len();
         out.push(LastWork {
             title: format!("{n} host terminal tab{}", if n == 1 { "" } else { "s" }),
-            detail: term_titles.into_iter().take(3).collect::<Vec<_>>().join(", "),
+            detail: term_titles
+                .into_iter()
+                .take(3)
+                .collect::<Vec<_>>()
+                .join(", "),
         });
     }
     for p in proc::all_in(cx, scope) {
@@ -832,8 +829,12 @@ pub fn install(cx: &mut App) {
                 .try_global::<Transport>()
                 .and_then(|t| {
                     t.host.try_lock().and_then(|g| {
-                        g.as_ref()
-                            .map(|link| (Some(link.id().to_string()), net_endpoint(link.network_report())))
+                        g.as_ref().map(|link| {
+                            (
+                                Some(link.id().to_string()),
+                                net_endpoint(link.network_report()),
+                            )
+                        })
                     })
                 })
                 .unwrap_or_default();
@@ -905,14 +906,18 @@ pub fn install(cx: &mut App) {
                 Some((relays, roster, revision))
             });
             if let Some((relays, roster, revision)) = next
-                && !active.as_ref().is_some_and(|(r, d)| r == &relays && d == &roster)
+                && !active
+                    .as_ref()
+                    .is_some_and(|(r, d)| r == &relays && d == &roster)
                 && (roster.enabled || !relays.owned.is_empty() || active.is_some())
             {
                 match cx.update(|cx| host(cx)).await {
                     Ok(link) => {
                         link.sync_roster(relays.owned.clone(), roster.clone());
                         if roster.enabled
-                            && active.as_ref().is_some_and(|(previous, _)| previous != &relays)
+                            && active
+                                .as_ref()
+                                .is_some_and(|(previous, _)| previous != &relays)
                         {
                             let delivery =
                                 cx.update(|cx| kernel::remote::wait_for_settings(revision, cx));
@@ -988,7 +993,9 @@ fn endpoint(serve: bool, cx: &App) -> Task<Result<Link>> {
                 })
             })
             .await?;
-        let (started, mut incoming) = Link::bind(key, relays, calls::MAX_FRAME).await.map_err(other)?;
+        let (started, mut incoming) = Link::bind(key, relays, calls::MAX_FRAME)
+            .await
+            .map_err(other)?;
         if serve {
             cx.spawn(async move |cx| {
                 while let Some(request) = incoming.recv().await {
@@ -1026,7 +1033,8 @@ pub fn connect(addr: EndpointAddr, workspace: String, cx: &mut App) -> Entity<Re
                     .and_then(|relays| relays.urls().ok())
                 {
                     addr.addrs.retain(|addr| !addr.is_relay());
-                    addr.addrs.extend(urls.into_iter().map(TransportAddr::Relay));
+                    addr.addrs
+                        .extend(urls.into_iter().map(TransportAddr::Relay));
                 }
                 addr
             });
@@ -1146,14 +1154,19 @@ mod tests {
             };
             let banner = matches!(state, LinkState::Connecting | LinkState::Reconnecting)
                 || (state == LinkState::Down && browse_cached);
-            let blocks = matches!(state, LinkState::Refused(_) | LinkState::Incompatible { .. })
-                || (state == LinkState::Down && !browse_cached);
+            let blocks = matches!(
+                state,
+                LinkState::Refused(_) | LinkState::Incompatible { .. }
+            ) || (state == LinkState::Down && !browse_cached);
             (signal, banner, blocks)
         };
         assert_eq!(
             check(
                 LinkState::Online,
-                Some(PathInfo { kind: PathKind::Direct, latency_ms: Some(9) }),
+                Some(PathInfo {
+                    kind: PathKind::Direct,
+                    latency_ms: Some(9)
+                }),
                 false
             ),
             (Signal::Ready, false, false)
@@ -1161,15 +1174,30 @@ mod tests {
         assert_eq!(
             check(
                 LinkState::Online,
-                Some(PathInfo { kind: PathKind::Relayed, latency_ms: Some(48) }),
+                Some(PathInfo {
+                    kind: PathKind::Relayed,
+                    latency_ms: Some(48)
+                }),
                 false
             ),
             (Signal::Neutral, false, false)
         );
-        assert_eq!(check(LinkState::Connecting, None, false), (Signal::Pulse, true, false));
-        assert_eq!(check(LinkState::Reconnecting, None, false), (Signal::Wait, true, false));
-        assert_eq!(check(LinkState::Down, None, false), (Signal::Fail, false, true));
-        assert_eq!(check(LinkState::Down, None, true), (Signal::Fail, true, false));
+        assert_eq!(
+            check(LinkState::Connecting, None, false),
+            (Signal::Pulse, true, false)
+        );
+        assert_eq!(
+            check(LinkState::Reconnecting, None, false),
+            (Signal::Wait, true, false)
+        );
+        assert_eq!(
+            check(LinkState::Down, None, false),
+            (Signal::Fail, false, true)
+        );
+        assert_eq!(
+            check(LinkState::Down, None, true),
+            (Signal::Fail, true, false)
+        );
         assert_eq!(
             check(LinkState::Refused(Access::Revoked), None, false),
             (Signal::Fail, false, true)

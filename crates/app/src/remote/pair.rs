@@ -9,7 +9,8 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use detached_core::error::{Error, Result};
 use detached_remote::{
-    EndpointAddr, EndpointId, Link, OwnedRelay, PathKind, RelayGrant, RelayUrl, Relays, TransportAddr,
+    EndpointAddr, EndpointId, Link, OwnedRelay, PathKind, RelayGrant, RelayUrl, Relays,
+    TransportAddr,
 };
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -33,9 +34,9 @@ use super::{
     PathInfo, RELAY_BLOCK, client, client_fingerprint, connect, fingerprint_for, host, host_key,
     live_path, open, register_host, switch_to_host,
 };
-use crate::ui::key_hints::HintClick;
 use crate::keymap;
 use crate::shell;
+use crate::ui::key_hints::HintClick;
 use crate::ui::overlay::{Kind, Layer};
 use crate::ui::theme::mono;
 use crate::ui::{self, Signal, radius, space, text, theme};
@@ -284,7 +285,10 @@ enum ConnectStep {
 enum WaitStatus {
     Knocking,
     Syncing,
-    Failed { heading: &'static str, detail: String },
+    Failed {
+        heading: &'static str,
+        detail: String,
+    },
 }
 
 struct ConnectSheet {
@@ -445,7 +449,8 @@ impl ConnectSheet {
                     return;
                 }
             };
-            let pairing = match knock(pipe, invitation.code.clone(), device_name.clone(), cx).await {
+            let pairing = match knock(pipe, invitation.code.clone(), device_name.clone(), cx).await
+            {
                 Ok(pairing) => pairing,
                 Err(err) => {
                     _ = this.update(cx, |this, cx| this.fail_knock(&err.to_string(), cx));
@@ -550,7 +555,10 @@ impl ConnectSheet {
             LinkState::Incompatible { client, host } => {
                 self._remote_sub = None;
                 self.fail_knock(
-                    &format!("Version mismatch: client {} vs host {}", client.build, host.build),
+                    &format!(
+                        "Version mismatch: client {} vs host {}",
+                        client.build, host.build
+                    ),
                     cx,
                 );
             }
@@ -638,7 +646,10 @@ impl ConnectSheet {
             ConnectStep::Verify { invitation, .. } => (
                 None,
                 "Verify host fingerprint".into(),
-                format!("Step 2 of 3 · Confirm this matches {} before knocking", invitation.name),
+                format!(
+                    "Step 2 of 3 · Confirm this matches {} before knocking",
+                    invitation.name
+                ),
             ),
             ConnectStep::Waiting {
                 device_name,
@@ -1017,7 +1028,9 @@ impl Render for ConnectSheet {
                                     .test_support()
                                     .role(Role::Button)
                                     .aria_label("Close")
-                                    .on_hint_click(|_, window, cx| shell::close_overlay(window, cx)),
+                                    .on_hint_click(|_, window, cx| {
+                                        shell::close_overlay(window, cx)
+                                    }),
                             )
                             .into_any_element();
                         (body, footer)
@@ -1058,14 +1071,18 @@ impl Render for ConnectSheet {
                                     .test_support()
                                     .role(Role::Button)
                                     .aria_label("Try another code")
-                                    .on_hint_click(cx.listener(|this, _, _, cx| this.back_to_paste(cx))),
+                                    .on_hint_click(
+                                        cx.listener(|this, _, _, cx| this.back_to_paste(cx)),
+                                    ),
                             )
                             .child(
                                 ui::button("remote.connect.close", "Close", cx)
                                     .test_support()
                                     .role(Role::Button)
                                     .aria_label("Close")
-                                    .on_hint_click(|_, window, cx| shell::close_overlay(window, cx)),
+                                    .on_hint_click(|_, window, cx| {
+                                        shell::close_overlay(window, cx)
+                                    }),
                             )
                             .into_any_element();
                         (body, footer)
@@ -1427,7 +1444,11 @@ impl Render for InviteSheet {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let body: AnyElement = match &self.state {
-            InviteState::Loading => div().h(px(160.)).flex().child(ui::loading(cx)).into_any_element(),
+            InviteState::Loading => div()
+                .h(px(160.))
+                .flex()
+                .child(ui::loading(cx))
+                .into_any_element(),
             InviteState::Error(err) => ui::card(div(), cx)
                 .p(space::LG)
                 .flex()
@@ -1660,7 +1681,12 @@ struct ConfirmSheet {
 }
 
 impl ConfirmSheet {
-    fn new(target: InviteTarget, knock: Knock, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        target: InviteTarget,
+        knock: Knock,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let deadline = deadline_from(knock.expires_at, cx);
         let handle = window.window_handle();
         let watch = match &target {
@@ -1772,9 +1798,9 @@ impl ConfirmSheet {
                 Decision::Remote(task) => match task.await {
                     WriteOutcome::Confirmed(_) => Ok(()),
                     WriteOutcome::Refused(err) => Err(err),
-                    WriteOutcome::Unknown => {
-                        Err(Error::Other("Host reply was lost before confirmation.".into()))
-                    }
+                    WriteOutcome::Unknown => Err(Error::Other(
+                        "Host reply was lost before confirmation.".into(),
+                    )),
                 },
             };
             _ = this.update_in(cx, |this, window, cx| match result {
@@ -2055,7 +2081,11 @@ pub(super) fn invite_routes(
             })
         })
         .collect();
-    InviteRoutes { relays, addrs, grants }
+    InviteRoutes {
+        relays,
+        addrs,
+        grants,
+    }
 }
 
 pub(crate) async fn local_invitation(
@@ -2066,7 +2096,9 @@ pub(crate) async fn local_invitation(
 ) -> Result<(Invite, Invitation)> {
     let reply = cx.update(|cx| devices::local(cx, Command::Invite)).await?;
     let Reply::Invite(invite) = reply else {
-        return Err(Error::Other("Host returned an unexpected invite reply.".into()));
+        return Err(Error::Other(
+            "Host returned an unexpected invite reply.".into(),
+        ));
     };
     let (relays_cfg, revision, data_dir) = cx.update(|cx| {
         let relays = Settings::global(cx)
@@ -2084,11 +2116,14 @@ pub(crate) async fn local_invitation(
     } else {
         let id = match host_id {
             Some(id) => id,
-            None => cx
-                .update(|cx| {
-                    blocking::run(cx, move || host_key(&data_dir).map(|k| k.public().to_string()))
+            None => {
+                cx.update(|cx| {
+                    blocking::run(cx, move || {
+                        host_key(&data_dir).map(|k| k.public().to_string())
+                    })
                 })
-                .await?,
+                .await?
+            }
         };
         (
             id,
@@ -2134,11 +2169,15 @@ pub(crate) async fn build_invitation(
             let mut invite = match outcome {
                 WriteOutcome::Confirmed(Reply::Invite(invite)) => invite,
                 WriteOutcome::Confirmed(_) => {
-                    return Err(Error::Other("Host returned an unexpected invite reply.".into()));
+                    return Err(Error::Other(
+                        "Host returned an unexpected invite reply.".into(),
+                    ));
                 }
                 WriteOutcome::Refused(err) => return Err(err),
                 WriteOutcome::Unknown => {
-                    return Err(Error::Other("Host reply was lost before confirmation.".into()));
+                    return Err(Error::Other(
+                        "Host reply was lost before confirmation.".into(),
+                    ));
                 }
             };
             let routes = invite.routes.take().unwrap_or_else(|| InviteRoutes {
@@ -2365,7 +2404,10 @@ fn path_summary(host_id: &str, cx: &App) -> (String, String) {
         Some(PathInfo {
             latency_ms: Some(ms),
             ..
-        }) => ("Path: Direct UDP".into(), format!("{ms} ms · encrypted E2E")),
+        }) => (
+            "Path: Direct UDP".into(),
+            format!("{ms} ms · encrypted E2E"),
+        ),
         Some(_) => ("Path: Direct UDP".into(), "encrypted E2E".into()),
         None => ("Path: Live link".into(), "encrypted E2E".into()),
     }
@@ -2558,7 +2600,8 @@ mod qr {
                                 let x = ox + cell * (start + QUIET) as f32;
                                 let y = oy + cell * (r + QUIET) as f32;
                                 let w = cell * (c - start) as f32;
-                                window.paint_quad(fill(Bounds::new(point(x, y), size(w, cell)), fg));
+                                window
+                                    .paint_quad(fill(Bounds::new(point(x, y), size(w, cell)), fg));
                             }
                         }
                     },
@@ -2621,7 +2664,11 @@ mod qr {
         bits.resize((bits.len() + 4).min(cap).next_multiple_of(8), false);
         let mut out = Vec::with_capacity(total_data);
         for chunk in bits.as_chunks::<8>().0 {
-            out.push(chunk.iter().fold(0u8, |acc, &bit| (acc << 1) | u8::from(bit)));
+            out.push(
+                chunk
+                    .iter()
+                    .fold(0u8, |acc, &bit| (acc << 1) | u8::from(bit)),
+            );
         }
         let mut pad = 0usize;
         while out.len() < total_data {
@@ -2747,7 +2794,11 @@ mod qr {
             set_fn(dim, 6, i, i.is_multiple_of(2), m, f);
             set_fn(dim, i, 6, i.is_multiple_of(2), m, f);
         }
-        for (fr, fc) in [(0isize, 0isize), (0, dim as isize - 7), (dim as isize - 7, 0)] {
+        for (fr, fc) in [
+            (0isize, 0isize),
+            (0, dim as isize - 7),
+            (dim as isize - 7, 0),
+        ] {
             for dy in -1..=7isize {
                 for dx in -1..=7isize {
                     let (r, c) = (fr + dy, fc + dx);
@@ -3044,7 +3095,11 @@ mod tests {
 
         let sample = format!("{INVITE_PREFIX}{}", "A".repeat(290));
         let matrix = qr_matrix(sample.as_bytes()).unwrap();
-        assert!(matrix.size >= 57 && matrix.size <= 73, "got {}", matrix.size);
+        assert!(
+            matrix.size >= 57 && matrix.size <= 73,
+            "got {}",
+            matrix.size
+        );
         assert!(matrix.get(3, 3));
         assert!(matrix.get(matrix.size - 8, 8));
         let other = qr_matrix(format!("{INVITE_PREFIX}{}", "B".repeat(290)).as_bytes()).unwrap();

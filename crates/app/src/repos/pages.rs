@@ -414,7 +414,8 @@ impl Model {
             this.update_in(cx, |this, window, cx| {
                 match done {
                     Ok(data) => {
-                        if let Some(error) = data.accounts_error.as_ref().or(data.repo_error.as_ref())
+                        if let Some(error) =
+                            data.accounts_error.as_ref().or(data.repo_error.as_ref())
                         {
                             say(error.clone(), true, cx);
                         }
@@ -695,8 +696,8 @@ impl Model {
 
     fn removed_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let scope = &self.scope;
-        let workspaces = Snapshot::in_scope(cx, scope.id())
-            .map_or(&[][..], |s| s.workspaces.as_slice());
+        let workspaces =
+            Snapshot::in_scope(cx, scope.id()).map_or(&[][..], |s| s.workspaces.as_slice());
         let several = workspaces.len() > 1;
         let excluded = workspaces.iter().flat_map(|w| {
             w.excluded_repos
@@ -713,19 +714,13 @@ impl Model {
                     .test_support()
                     .aria_label(path_)
                     .when(several, |r| r.child(tag(ws, cx)))
-                    .child(button(
-                        "restore",
-                        "Restore",
-                        true,
-                        cx,
-                        move |_, _, cx| {
-                            let edit = WorkspaceEdit::IncludeRepo {
-                                workspace: w.clone(),
-                                path: p.clone(),
-                            };
-                            workspace_then(&scope, edit, cx, |_, _| {}).detach();
-                        },
-                    ))
+                    .child(button("restore", "Restore", true, cx, move |_, _, cx| {
+                        let edit = WorkspaceEdit::IncludeRepo {
+                            workspace: w.clone(),
+                            path: p.clone(),
+                        };
+                        workspace_then(&scope, edit, cx, |_, _| {}).detach();
+                    }))
                     .into_any_element()
             })
             .collect();

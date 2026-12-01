@@ -173,14 +173,20 @@ impl MrChip {
         cx.spawn_in(window, async move |this, cx| {
             let done = done.await;
             cx.update(|_, cx| {
-                action_notice(&done, "Merge request created", "Could not create merge request", cx)
+                action_notice(
+                    &done,
+                    "Merge request created",
+                    "Could not create merge request",
+                    cx,
+                )
             })
             .ok();
             this.update_in(cx, |this, window, cx| {
                 let Some(f) = &mut this.form else {
                     return;
                 };
-                if this.scope.id() != &scope || this.repo.as_ref() != Some(&repo) || f.title != form {
+                if this.scope.id() != &scope || this.repo.as_ref() != Some(&repo) || f.title != form
+                {
                     return;
                 }
                 match done {

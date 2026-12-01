@@ -209,7 +209,9 @@ fn open_hosted(
             }
         }
         .await;
-        if let Err(error) = result && !matches!(error, Error::Cancelled) {
+        if let Err(error) = result
+            && !matches!(error, Error::Cancelled)
+        {
             cx.update(|cx| {
                 Activity::global(cx).update(cx, |a, cx| a.say(error.to_string(), true, cx));
             });
@@ -387,10 +389,8 @@ impl DocKind for TerminalDocs {
         };
         let session = match docked_session(*id, cx) {
             Some(s) => Some(s.clone()),
-            None if Workspace::get(cx).scope().id().is_local() => {
-                Terminals::global(cx)
-                    .update(cx, |t, cx| t.open_docked(PathBuf::from(&*cwd), window, cx))
-            }
+            None if Workspace::get(cx).scope().id().is_local() => Terminals::global(cx)
+                .update(cx, |t, cx| t.open_docked(PathBuf::from(&*cwd), window, cx)),
             None => None,
         };
         match session {
@@ -460,7 +460,12 @@ impl DocKind for TerminalDocs {
                 .text_color(t.muted)
                 .text_size(text::LABEL)
                 .when(slow, |d| d.child(ui::signal_dot(ui::Signal::Wait, cx)))
-                .child(div().max_w(space::XL * 6.).truncate().child(name.to_owned()))
+                .child(
+                    div()
+                        .max_w(space::XL * 6.)
+                        .truncate()
+                        .child(name.to_owned()),
+                )
                 .children(number)
                 .into_any_element(),
         )

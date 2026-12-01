@@ -270,7 +270,10 @@ impl Find {
             files[f].hits.push(Hit { line, text, ranges });
             self.count += 1;
         }
-        self.rows = self.files.iter().enumerate()
+        self.rows = self
+            .files
+            .iter()
+            .enumerate()
             .flat_map(|(f, file)| {
                 iter::once(Row::File(f)).chain((0..file.hits.len()).map(move |h| Row::Hit(f, h)))
             })

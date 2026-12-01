@@ -91,7 +91,11 @@ fn file_history(window: &mut Window, cx: &mut App) {
         }
     };
     let scope = workspace.read(cx).scope().id().clone();
-    let f = cx.default_global::<LogFilters>().0.entry(scope).or_default();
+    let f = cx
+        .default_global::<LogFilters>()
+        .0
+        .entry(scope)
+        .or_default();
     f.repo = Some(repo.clone());
     f.fields[PATH] = path;
     workspace.update(cx, |w, cx| w.set_current(Some(repo), cx));
@@ -272,14 +276,12 @@ impl Log {
     }
 
     fn edit_filters<'a>(&'a mut self, cx: &'a mut App) -> &'a mut Filters {
-        self.own
-            .as_mut()
-            .unwrap_or_else(|| {
-                cx.default_global::<LogFilters>()
-                    .0
-                    .entry(self.scope.id().clone())
-                    .or_default()
-            })
+        self.own.as_mut().unwrap_or_else(|| {
+            cx.default_global::<LogFilters>()
+                .0
+                .entry(self.scope.id().clone())
+                .or_default()
+        })
     }
 
     /// Resets refs and path when the repo changes, brings the widgets to the filters and the
@@ -516,7 +518,13 @@ impl Log {
     }
 
     fn checkout(&mut self, repo: &str, sha: &str, _: &mut Window, cx: &mut Context<Self>) {
-        repos::checkout_in(cx, &self.scope, repo, CheckoutTarget::Rev { sha: sha.into() }).detach();
+        repos::checkout_in(
+            cx,
+            &self.scope,
+            repo,
+            CheckoutTarget::Rev { sha: sha.into() },
+        )
+        .detach();
     }
 
     fn compare(&mut self, _: &str, sha: &str, _: &mut Window, cx: &mut Context<Self>) {
@@ -570,7 +578,13 @@ impl Log {
                     say(cx, format!("Created branch {name}"), false);
                     if let Some(result) = checkout {
                         repos::finish_checkout(
-                            cx, &scope, &repo, &name, from, false, result.map_err(Error::Other),
+                            cx,
+                            &scope,
+                            &repo,
+                            &name,
+                            from,
+                            false,
+                            result.map_err(Error::Other),
                         );
                     }
                     if !scope.is_local() {

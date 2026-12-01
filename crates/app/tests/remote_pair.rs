@@ -288,9 +288,7 @@ fn invite_sheet_copies_code_renders_quad_qr_and_replaces_with_confirm_on_knock(
     });
     let knock_task = app.update(|_, cx| {
         let code = second.code.clone();
-        cx.spawn(async move |cx| {
-            knock(client_pipe, code, "Office MacBook Pro".into(), cx).await
-        })
+        cx.spawn(async move |cx| knock(client_pipe, code, "Office MacBook Pro".into(), cx).await)
     });
     let pairing = app.foreground_executor().block_test(knock_task).unwrap();
 
@@ -313,7 +311,9 @@ fn invite_sheet_copies_code_renders_quad_qr_and_replaces_with_confirm_on_knock(
 
     app.click("remote.confirm.approve");
     wait_until(&mut app, |cx| cx.find("remote.confirm.sheet").is_none());
-    app.foreground_executor().block_test(pairing.wait()).unwrap();
+    app.foreground_executor()
+        .block_test(pairing.wait())
+        .unwrap();
     assert_eq!(
         app.update(|_, cx| {
             devices::snapshot(cx).and_then(|d| d.paired.get(&joiner_key).cloned())
@@ -418,7 +418,9 @@ fn paired_remote_client_can_invite_and_approve_a_new_device(cx: &mut TestAppCont
 
     app.click("remote.confirm.approve");
     wait_until(&mut app, |cx| cx.find("remote.confirm.sheet").is_none());
-    app.foreground_executor().block_test(pairing.wait()).unwrap();
+    app.foreground_executor()
+        .block_test(pairing.wait())
+        .unwrap();
     assert_eq!(
         host.read(|cx| devices::snapshot(cx).and_then(|d| d.paired.get(&joiner_key).cloned()))
             .as_deref(),
@@ -439,12 +441,18 @@ fn a_pair_broadcast_can_revoke_the_new_device_from_another_workspace(cx: &mut Te
         };
         let pipe = open().unwrap();
         let name = name.to_owned();
-        let task = app.update(|_, cx| {
-            cx.spawn(async move |cx| knock(pipe, invite.code, name, cx).await)
-        });
+        let task =
+            app.update(|_, cx| cx.spawn(async move |cx| knock(pipe, invite.code, name, cx).await));
         let pairing = app.foreground_executor().block_test(task).unwrap();
-        manage(&host, Command::Approve { knock: pairing.knock.id.clone() });
-        app.foreground_executor().block_test(pairing.wait()).unwrap();
+        manage(
+            &host,
+            Command::Approve {
+                knock: pairing.knock.id.clone(),
+            },
+        );
+        app.foreground_executor()
+            .block_test(pairing.wait())
+            .unwrap();
     };
     let office_pipe = host_device_pipe(&host, "office-key");
     pair(&mut office, &office_pipe, "Office");
@@ -459,21 +467,33 @@ fn a_pair_broadcast_can_revoke_the_new_device_from_another_workspace(cx: &mut Te
     wait_until(&mut office, |app| {
         app.update(|_, cx| office_remote.read(cx).state() == &LinkState::Online)
     });
-    assert!(office.find("toast.action").is_none(), "the initial roster is silent");
+    assert!(
+        office.find("toast.action").is_none(),
+        "the initial roster is silent"
+    );
 
     let mut laptop_app = cx.new_app();
     let mut laptop = open_app(&mut laptop_app);
     let laptop_pipe = host_device_pipe(&host, "laptop-key");
     pair(&mut laptop, &laptop_pipe, "Laptop");
     let laptop_remote = laptop.update(|_, cx| {
-        Remote::connect("home-key".into(), home, move || std::future::ready(laptop_pipe()), cx)
+        Remote::connect(
+            "home-key".into(),
+            home,
+            move || std::future::ready(laptop_pipe()),
+            cx,
+        )
     });
     wait_until(&mut laptop, |app| {
         app.update(|_, cx| laptop_remote.read(cx).state() == &LinkState::Online)
     });
     wait_until(&mut office, |app| {
         app.update(|_, cx| {
-            Activity::global(cx).read(cx).notices.iter().any(|n| n.title == "New device paired: Laptop")
+            Activity::global(cx)
+                .read(cx)
+                .notices
+                .iter()
+                .any(|n| n.title == "New device paired: Laptop")
         }) && label(app, "toast.action").as_deref() == Some("Revoke")
     });
     assert!(office.workspace(|w, _| w.scope().id().is_local()));
@@ -483,7 +503,11 @@ fn a_pair_broadcast_can_revoke_the_new_device_from_another_workspace(cx: &mut Te
     });
     wait_until(&mut office, |app| {
         app.update(|_, cx| {
-            Activity::global(cx).read(cx).notices.iter().any(|n| n.title == "Device revoked: Laptop")
+            Activity::global(cx)
+                .read(cx)
+                .notices
+                .iter()
+                .any(|n| n.title == "Device revoked: Laptop")
         })
     });
     assert!(office.find("toast.action").is_none());
@@ -530,7 +554,10 @@ fn deny_on_confirm_sheet_rejects_the_knocking_peer(cx: &mut TestAppContext) {
         .to_string();
     assert!(denied.to_ascii_lowercase().contains("denied"), "{denied}");
     assert!(app.update(|_, cx| {
-        !devices::snapshot(cx).unwrap().paired.contains_key(&joiner_key)
+        !devices::snapshot(cx)
+            .unwrap()
+            .paired
+            .contains_key(&joiner_key)
     }));
 }
 

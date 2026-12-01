@@ -385,7 +385,13 @@ impl Ptys {
     ) -> io::Result<(Local, oneshot::Receiver<()>)> {
         let cmd = command.unwrap_or_else(shell);
         let (id, exited) = self.spawn_shell(workspace, cwd, cmd, display, Some(io))?;
-        Ok((Local { id, ptys: self.clone() }, exited))
+        Ok((
+            Local {
+                id,
+                ptys: self.clone(),
+            },
+            exited,
+        ))
     }
 
     pub fn local_plugin(
@@ -395,7 +401,13 @@ impl Ptys {
         io: Io,
     ) -> io::Result<(Local, oneshot::Receiver<()>)> {
         let (id, exited) = self.spawn_plugin(workspace, spec, Some(io))?;
-        Ok((Local { id, ptys: self.clone() }, exited))
+        Ok((
+            Local {
+                id,
+                ptys: self.clone(),
+            },
+            exited,
+        ))
     }
 
     pub fn open_plugin(&self, workspace: String, spec: Spec) -> io::Result<Id> {
@@ -409,19 +421,14 @@ impl Ptys {
         command: Option<CommandBuilder>,
         display: Option<DisplayEnv>,
     ) -> io::Result<Id> {
-        self.spawn_shell(
-            workspace,
-            cwd,
-            command.unwrap_or_else(shell),
-            display,
-            None,
-        )
-        .map(|(id, _)| id)
+        self.spawn_shell(workspace, cwd, command.unwrap_or_else(shell), display, None)
+            .map(|(id, _)| id)
     }
 
     pub(crate) fn type_line(&self, id: Id, line: String) {
         if let Some(run) = self.0.lock().unwrap().runs.get(&id) {
-            run.input.send(Control::Input(format!("{line}\r").into_bytes()));
+            run.input
+                .send(Control::Input(format!("{line}\r").into_bytes()));
         }
     }
 
@@ -574,7 +581,10 @@ impl Ptys {
                                 output(bytes);
                             }
                             if let Some(journal) = &read_journal {
-                                journal.lock().unwrap().record(Change::Output(bytes.to_vec()));
+                                journal
+                                    .lock()
+                                    .unwrap()
+                                    .record(Change::Output(bytes.to_vec()));
                             }
                         }
                         Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -688,7 +698,10 @@ fn remove(state: &Mutex<State>, id: Id) -> Option<Run> {
 
 fn resize(master: &Weak<Mutex<Pty>>, size: PtySize) -> io::Result<()> {
     if size.cols == 0 || size.rows == 0 {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty PTY size"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "empty PTY size",
+        ));
     }
     let master = master.upgrade().ok_or(io::ErrorKind::BrokenPipe)?;
     master.lock().unwrap().resize(size)

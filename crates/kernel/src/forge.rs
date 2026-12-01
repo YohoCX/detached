@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use detached_core::types::{ForgeHosts, MergeRequest, MrFilter, Pipeline, PipelineStatus, Project, Stage};
+use detached_core::types::{
+    ForgeHosts, MergeRequest, MrFilter, Pipeline, PipelineStatus, Project, Stage,
+};
 use gpui::{App, Entity};
 use serde::{Deserialize, Serialize};
 
@@ -44,10 +46,15 @@ pub fn mrs(cx: &mut App, scope: Scope, repo: &str, filter: MrFilter) -> Entity<R
     let on = vec![On::MrRemote(repo.into()), On::Mrs(repo.into())];
     let repo = repo.to_string();
     resource::named(cx, scope, key, MRS, on, move |scope, cx| {
-        scope.forge_read(cx, repo.clone(), ForgeRead::Mrs(filter.clone()), |view| match view {
-            ForgeView::Mrs(list) => Some(list),
-            _ => None,
-        })
+        scope.forge_read(
+            cx,
+            repo.clone(),
+            ForgeRead::Mrs(filter.clone()),
+            |view| match view {
+                ForgeView::Mrs(list) => Some(list),
+                _ => None,
+            },
+        )
     })
 }
 
@@ -76,7 +83,10 @@ pub fn mr(cx: &mut App, scope: Scope, repo: &str, number: u64) -> Entity<Resourc
     let key = format!("mr-detail\0{repo}\0{number}");
     let on = vec![On::MrRemote(repo.into()), On::Mrs(repo.into())];
     let repo = repo.to_string();
-    let policy = Policy { fresh_for: None, poll: None };
+    let policy = Policy {
+        fresh_for: None,
+        poll: None,
+    };
     resource::named_for_view(cx, scope, key, policy, on, move |scope, cx| {
         scope.forge_read(cx, repo.clone(), ForgeRead::Mr(number), |view| match view {
             ForgeView::Mr(detail) => Some(detail),
@@ -86,7 +96,11 @@ pub fn mr(cx: &mut App, scope: Scope, repo: &str, number: u64) -> Entity<Resourc
 }
 
 pub fn loaded_pipelines(cx: &App, repo: &str) -> Option<Entity<Resource<Vec<Pipeline>>>> {
-    resource::find_named(cx, Workspace::get(cx).scope().id(), &format!("pipelines\0{repo}\0None\0false"))
+    resource::find_named(
+        cx,
+        Workspace::get(cx).scope().id(),
+        &format!("pipelines\0{repo}\0None\0false"),
+    )
 }
 
 pub fn pipelines(
@@ -105,10 +119,15 @@ pub fn pipelines(
     ];
     let repo = repo.to_string();
     resource::named(cx, scope, key, PIPELINES, on, move |scope, cx| {
-        scope.forge_read(cx, repo.clone(), ForgeRead::Pipelines { mr, all }, |view| match view {
-            ForgeView::Pipelines(list) => Some(list),
-            _ => None,
-        })
+        scope.forge_read(
+            cx,
+            repo.clone(),
+            ForgeRead::Pipelines { mr, all },
+            |view| match view {
+                ForgeView::Pipelines(list) => Some(list),
+                _ => None,
+            },
+        )
     })
 }
 
@@ -116,12 +135,20 @@ pub fn pipeline_hosts(cx: &mut App, scope: Scope, repo: &str) -> Entity<Resource
     let key = format!("pipeline-hosts\0{repo}");
     let on = vec![On::MrRemote(repo.into())];
     let repo = repo.to_string();
-    let policy = Policy { fresh_for: Some(FRESH), poll: None };
+    let policy = Policy {
+        fresh_for: Some(FRESH),
+        poll: None,
+    };
     resource::named_for_view(cx, scope, key, policy, on, move |scope, cx| {
-        scope.forge_read(cx, repo.clone(), ForgeRead::PipelineHosts, |view| match view {
-            ForgeView::PipelineHosts(hosts) => Some(hosts),
-            _ => None,
-        })
+        scope.forge_read(
+            cx,
+            repo.clone(),
+            ForgeRead::PipelineHosts,
+            |view| match view {
+                ForgeView::PipelineHosts(hosts) => Some(hosts),
+                _ => None,
+            },
+        )
     })
 }
 
@@ -132,9 +159,15 @@ pub fn jobs(
     project: &Project,
     pipeline: u64,
 ) -> Entity<Resource<Vec<Stage>>> {
-    let key = format!("pipeline-jobs\0{repo}\0{}\0{}\0{pipeline}", project.host, project.path);
+    let key = format!(
+        "pipeline-jobs\0{repo}\0{}\0{}\0{pipeline}",
+        project.host, project.path
+    );
     let (repo, project) = (repo.to_string(), project.clone());
-    let policy = Policy { fresh_for: None, poll: None };
+    let policy = Policy {
+        fresh_for: None,
+        poll: None,
+    };
     resource::named_for_view(cx, scope, key, policy, vec![], move |scope, cx| {
         scope.pipeline_jobs(cx, repo.clone(), project.clone(), pipeline)
     })
@@ -351,8 +384,15 @@ mod tests {
         };
         api::save_account(&sb.state, account).unwrap();
         let path = repo.to_str().unwrap();
-        api::mr_action(&sb.state, path, 1, &MrAction::Comment { body: "Review note".into() })
-            .unwrap();
+        api::mr_action(
+            &sb.state,
+            path,
+            1,
+            &MrAction::Comment {
+                body: "Review note".into(),
+            },
+        )
+        .unwrap();
         let Sandbox { dir: _dir, state } = sb;
         let folder = repo.parent().unwrap().display().to_string();
         state.add_folder(None, folder).unwrap();
@@ -386,14 +426,21 @@ mod tests {
                 Remote::loopback("home".into(), local.id().workspace.clone(), host, cx)
             })
         });
-        wait_until(&mut client, |cx| remote.read(cx).state() == &LinkState::Online);
+        wait_until(&mut client, |cx| {
+            remote.read(cx).state() == &LinkState::Online
+        });
         let scope = client.read(|cx| remote.read(cx).scope().clone());
         let read = |cx: &mut TestAppContext, scope: &Scope, cursor| {
-            let (list, detail, pipes) = cx.update(|cx| (
-                Interest::new(super::mrs(cx, scope.clone(), path, MrFilter::Open), cx),
-                Interest::new(super::mr(cx, scope.clone(), path, 1), cx),
-                Interest::new(super::pipelines(cx, scope.clone(), path, Some(1), false), cx),
-            ));
+            let (list, detail, pipes) = cx.update(|cx| {
+                (
+                    Interest::new(super::mrs(cx, scope.clone(), path, MrFilter::Open), cx),
+                    Interest::new(super::mr(cx, scope.clone(), path, 1), cx),
+                    Interest::new(
+                        super::pipelines(cx, scope.clone(), path, Some(1), false),
+                        cx,
+                    ),
+                )
+            });
             settle(cx, &list);
             settle(cx, &detail);
             settle(cx, &pipes);
@@ -407,11 +454,15 @@ mod tests {
                 )
             });
             let jobs = cx.update(|cx| {
-                Interest::new(super::jobs(cx, scope.clone(), path, &pipeline.project, pipeline.id), cx)
+                Interest::new(
+                    super::jobs(cx, scope.clone(), path, &pipeline.project, pipeline.id),
+                    cx,
+                )
             });
             settle(cx, &jobs);
             let stages = cx.read(|cx| jobs.read(cx).value.clone().unwrap());
-            let log = cx.read(|cx| scope.job_log(cx, path.into(), pipeline.project.clone(), 21, cursor));
+            let log =
+                cx.read(|cx| scope.job_log(cx, path.into(), pipeline.project.clone(), 21, cursor));
             let chunk = cx.foreground_executor().block_test(log).unwrap();
             (list, mr, threads, pipeline, stages, chunk)
         };
@@ -419,10 +470,22 @@ mod tests {
         let mirror = read(&mut client, &scope, 0);
         assert_eq!(home, mirror);
         assert_eq!(home.2[0].notes[0].body, "Review note");
-        assert_eq!((home.5.text.as_str(), home.5.next, home.5.complete), ("one λ\n", 7, false));
-        forge.append(Kind::Gitlab, "group/app", 21, "two\n", Some(Status::Success));
+        assert_eq!(
+            (home.5.text.as_str(), home.5.next, home.5.complete),
+            ("one λ\n", 7, false)
+        );
+        forge.append(
+            Kind::Gitlab,
+            "group/app",
+            21,
+            "two\n",
+            Some(Status::Success),
+        );
         let next = read(&mut client, &scope, mirror.5.next).5;
-        assert_eq!((next.text.as_str(), next.next, next.complete), ("two\n", 11, true));
+        assert_eq!(
+            (next.text.as_str(), next.next, next.complete),
+            ("two\n", 11, true)
+        );
 
         let review = |project| {
             let edit = ForgeEdit::Review {
@@ -438,13 +501,27 @@ mod tests {
             path: "group/old".into(),
             ..project.clone()
         };
-        let approved = || forge.writes().iter().any(|w| w.path.ends_with("/merge_requests/1/approve"));
-        assert!(review(stale).unwrap_err().to_string().contains("project changed"));
+        let approved = || {
+            forge
+                .writes()
+                .iter()
+                .any(|w| w.path.ends_with("/merge_requests/1/approve"))
+        };
+        assert!(
+            review(stale)
+                .unwrap_err()
+                .to_string()
+                .contains("project changed")
+        );
         assert!(!approved());
         review(project).unwrap();
         assert!(approved());
         wait_until(cx, |cx| {
-            chip.read(cx).value.as_ref().and_then(Option::as_ref).is_some_and(|mr| mr.approved)
+            chip.read(cx)
+                .value
+                .as_ref()
+                .and_then(Option::as_ref)
+                .is_some_and(|mr| mr.approved)
         });
 
         seed.projects[0].mrs.clear();
@@ -466,12 +543,20 @@ mod tests {
         let seed = sb.path("seed");
         let base = sb.git(&checkout, &["rev-parse", "HEAD"]);
         let head = sb.commit(&seed, "review.txt", "review\n", "Review change");
-        sb.git(&seed, &["push", "-q", "origin", "HEAD:refs/merge-requests/1/head"]);
+        sb.git(
+            &seed,
+            &["push", "-q", "origin", "HEAD:refs/merge-requests/1/head"],
+        );
         let bare = sb.path("origin.git");
         sb.git(&bare, &["update-server-info"]);
         sb.git(
             &checkout,
-            &["remote", "set-url", "origin", &format!("{}/group/app.git", forge.gitlab())],
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                &format!("{}/group/app.git", forge.gitlab()),
+            ],
         );
         let refs = sb.git(&checkout, &["for-each-ref"]);
         forge.reset(Seed {
@@ -518,9 +603,8 @@ mod tests {
         let core = Arc::new(state);
         let host = cx.new_app();
         host.update(|cx| crate::init(core.clone(), cx));
-        let remote = host.read(|host| {
-            cx.update(|cx| Remote::loopback("home".into(), workspace, host, cx))
-        });
+        let remote =
+            host.read(|host| cx.update(|cx| Remote::loopback("home".into(), workspace, host, cx)));
         wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
         let scope = cx.read(|cx| remote.read(cx).scope().clone());
         let compare = |fetch| {
@@ -532,7 +616,10 @@ mod tests {
         assert_eq!((diff.base, diff.head), (base, head));
         assert_eq!(diff.files[0].path, "review.txt");
         let fetched = std::fs::read_to_string(checkout.join(".git/FETCH_HEAD")).unwrap();
-        assert_eq!(fetched.split_whitespace().next(), Some(mr.head_sha.as_str()));
+        assert_eq!(
+            fetched.split_whitespace().next(),
+            Some(mr.head_sha.as_str())
+        );
         let after = detached_core::git::runner::out(
             &core.env(),
             &checkout,

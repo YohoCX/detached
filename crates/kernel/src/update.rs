@@ -42,7 +42,11 @@ impl Default for Feed {
 
 impl Feed {
     fn check(&self, deb: bool) -> Result<Option<Release>> {
-        let check = if deb { update::check_deb } else { update::check };
+        let check = if deb {
+            update::check_deb
+        } else {
+            update::check
+        };
         check(&self.base, &self.version, &self.key)
     }
 }
@@ -409,7 +413,10 @@ mod tests {
 
     impl HostInstaller for FakeInstaller {
         fn install(&self, version: &str, cancel: &Cancel) -> Result<()> {
-            self.events.lock().unwrap().push(format!("install {version}"));
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("install {version}"));
             if let Some(hold) = self.hold.lock().unwrap().take() {
                 hold.recv().unwrap();
             }
@@ -483,7 +490,10 @@ mod tests {
             cx.executor().advance_clock(Duration::from_secs(3));
             cx.run_until_parked();
         }
-        assert_eq!(cx.read(|cx| remote.read(cx).state().clone()), LinkState::Online);
+        assert_eq!(
+            cx.read(|cx| remote.read(cx).state().clone()),
+            LinkState::Online
+        );
         assert!(!pending.is_ready());
         let (boot, op) = cx.read(|cx| {
             let activity = Activity::global(cx);
@@ -516,11 +526,19 @@ mod tests {
         ));
         assert_eq!(
             *fake.events.lock().unwrap(),
-            ["install 10.0.0", "install 10.0.0", "install 10.0.0", "restart"]
+            [
+                "install 10.0.0",
+                "install 10.0.0",
+                "install 10.0.0",
+                "restart"
+            ]
         );
         assert!(!cx.read(serving_host));
         let repeat = cx.update(|cx| target.confirm(cx, HostAction::Restart));
-        assert!(matches!(foreground.block_test(repeat), WriteOutcome::Refused(_)));
+        assert!(matches!(
+            foreground.block_test(repeat),
+            WriteOutcome::Refused(_)
+        ));
     }
 
     /// The kernel with an update feed on `server`, as an install of `install` at version 0.3.0;

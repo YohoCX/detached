@@ -55,10 +55,15 @@ impl Scope {
         repo: String,
         edit: WorktreeEdit,
     ) -> Task<WriteOutcome<String>> {
-        self.write_call(cx, None, Call::EditWorktree { repo, edit }, |reply| match reply {
-            Reply::WorktreeEdited(message) => Ok(message),
-            _ => Err(invalid()),
-        })
+        self.write_call(
+            cx,
+            None,
+            Call::EditWorktree { repo, edit },
+            |reply| match reply {
+                Reply::WorktreeEdited(message) => Ok(message),
+                _ => Err(invalid()),
+            },
+        )
     }
 }
 
@@ -121,7 +126,9 @@ pub(super) fn edit_worktree(
     };
     let repos = Workspace::get(cx).repos_in(scope);
     let Some(info) = repos.iter().find(|r| r.path == repo) else {
-        return Task::ready(Err(Error::Other("The repository is no longer listed".into())));
+        return Task::ready(Err(Error::Other(
+            "The repository is no longer listed".into(),
+        )));
     };
     let main = info.worktree_of.as_ref().unwrap_or(&info.path);
     let folder = repos.iter().find(|r| &r.path == main).unwrap_or(info);
@@ -134,7 +141,8 @@ pub(super) fn edit_worktree(
             label,
             move |core, id, p| match edit {
                 WorktreeEdit::Create { branch } => {
-                    let created = api::create_worktree(core, &path, &main, &folder, &branch, id, p)?;
+                    let created =
+                        api::create_worktree(core, &path, &main, &folder, &branch, id, p)?;
                     Ok(format!("Created {created}"))
                 }
                 WorktreeEdit::Remove { path: tree, force } => {
@@ -180,7 +188,10 @@ mod tests {
         sb.git(&checkout, &["fetch", "-q"]);
         sb.git(&editor, &["push", "-q", "origin", "--delete", "obsolete"]);
         let before = api::repo_status(&sb.state, &path).unwrap();
-        sb.git(&checkout, &["switch", "-qc", "topic", "--track", "origin/main"]);
+        sb.git(
+            &checkout,
+            &["switch", "-qc", "topic", "--track", "origin/main"],
+        );
         let next = sb.commit(&editor, "g", "new\n", "incoming");
         sb.git(&editor, &["push", "-q"]);
 
@@ -190,10 +201,11 @@ mod tests {
         host.update(|cx| crate::init(core.clone(), cx));
         wait_until(&mut host, |cx| !invalidate::rescanning(cx));
         host.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.switch(other.clone(), cx)));
-        wait_until(&mut host, |cx| Workspace::get(cx).id() == Some(other.as_str()));
-        let remote = host.read(|server| {
-            cx.update(|cx| Remote::loopback("host".into(), home, server, cx))
+        wait_until(&mut host, |cx| {
+            Workspace::get(cx).id() == Some(other.as_str())
         });
+        let remote =
+            host.read(|server| cx.update(|cx| Remote::loopback("host".into(), home, server, cx)));
         wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
         let scope = cx.read(|cx| remote.read(cx).scope().clone());
         let foreground = cx.foreground_executor().clone();
@@ -214,7 +226,9 @@ mod tests {
             sync(cx, SyncOp::PullConfirmed(Box::new(confirmed))).unwrap(),
             Some(PullResult::FastForwarded { to, .. }) if to == next
         ));
-        wait_until(cx, |cx| status(cx).and_then(|s| s.head).as_ref() == Some(&next));
+        wait_until(cx, |cx| {
+            status(cx).and_then(|s| s.head).as_ref() == Some(&next)
+        });
         assert_eq!(sync(cx, SyncOp::Prune).unwrap(), None);
         let branches = foreground
             .block_test(cx.read(|cx| scope.branches(cx, path.clone())))

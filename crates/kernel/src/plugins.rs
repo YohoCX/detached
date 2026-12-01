@@ -12,10 +12,10 @@ use gpui::{App, Entity, Global, Task};
 use serde::{Deserialize, Serialize};
 
 use crate::activity::Activity;
-use crate::calls::{Call, HostedPty, Reply, Scope, ScopeId, WriteOutcome, invalid, written};
-use crate::resource::{self, On, Policy, Resource};
 use crate::blocking;
+use crate::calls::{Call, HostedPty, Reply, Scope, ScopeId, WriteOutcome, invalid, written};
 use crate::pty::{self, Ptys};
+use crate::resource::{self, On, Policy, Resource};
 
 const LIST: &str = "plugins";
 
@@ -29,10 +29,12 @@ pub fn list(cx: &mut App, scope: Scope) -> Entity<Resource<Vec<Plugin>>> {
             poll: None,
         },
         vec![On::Plugins],
-        |scope, cx| scope.query(cx, Call::Plugins, |reply| match reply {
-            Reply::Plugins(plugins) => Ok(plugins),
-            _ => Err(invalid()),
-        }),
+        |scope, cx| {
+            scope.query(cx, Call::Plugins, |reply| match reply {
+                Reply::Plugins(plugins) => Ok(plugins),
+                _ => Err(invalid()),
+            })
+        },
     )
 }
 
@@ -119,7 +121,13 @@ impl TabRef {
         start: impl FnOnce(Spec) -> Result<T>,
     ) -> Result<T> {
         let plugin = self.active(core, workspace)?;
-        plugins::with_spec(core, &plugin, Cmd::Tui(&self.tab), &self.folder(core)?, start)
+        plugins::with_spec(
+            core,
+            &plugin,
+            Cmd::Tui(&self.tab),
+            &self.folder(core)?,
+            start,
+        )
     }
 }
 
@@ -171,12 +179,14 @@ impl Scope {
         action: String,
         row: Option<Row>,
     ) -> Task<Result<CommandPreview>> {
-        self.query(cx, Call::PluginActionPreview { tab, action, row }, |reply| {
-            match reply {
+        self.query(
+            cx,
+            Call::PluginActionPreview { tab, action, row },
+            |reply| match reply {
                 Reply::PluginActionPreview(preview) => Ok(preview),
                 _ => Err(invalid()),
-            }
-        })
+            },
+        )
     }
 
     pub fn run_plugin_action(
@@ -352,7 +362,12 @@ pub(crate) fn preview(
 ) -> Result<Reply> {
     let plugin = tab.active(core, workspace)?;
     let cwd = tab.folder(core)?;
-    let spec = plugins::spec(core, &plugin, Cmd::Action(&tab.tab, &action, row.as_ref()), &cwd)?;
+    let spec = plugins::spec(
+        core,
+        &plugin,
+        Cmd::Action(&tab.tab, &action, row.as_ref()),
+        &cwd,
+    )?;
     let action = plugin
         .manifest
         .tabs
@@ -491,9 +506,8 @@ tui = ["sh", "-c", "read line"]
             Ptys::get(cx).set_emulator(|_| Ok(Box::new(|_| {})));
         });
         let workspace = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
-        let remote = host.read(|server| {
-            cx.update(|cx| Remote::loopback("home".into(), workspace, server, cx))
-        });
+        let remote = host
+            .read(|server| cx.update(|cx| Remote::loopback("home".into(), workspace, server, cx)));
         crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
         let scope = cx.read(|cx| remote.read(cx).scope().clone());
         let foreground = cx.foreground_executor().clone();
@@ -525,7 +539,11 @@ tui = ["sh", "-c", "read line"]
         let run = |cx: &mut TestAppContext, preview| {
             let task = cx.update(|cx| {
                 scope.run_plugin_action(
-                    cx, table.clone(), "mark".into(), Some(row.clone()), preview,
+                    cx,
+                    table.clone(),
+                    "mark".into(),
+                    Some(row.clone()),
+                    preview,
                 )
             });
             foreground.block_test(task)

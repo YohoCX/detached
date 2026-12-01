@@ -248,7 +248,9 @@ pub(crate) fn history(core: &AppState, repo: &str, read_only: bool) -> Result<Ro
                     let task = run::task(&f.branch);
                     let c = records.get(&(task.clone(), r.clone()));
                     let ended = c.is_some_and(|c| c.ended.is_some());
-                    let current = c.and_then(|c| c.started.as_ref()).zip(commits.first())
+                    let current = c
+                        .and_then(|c| c.started.as_ref())
+                        .zip(commits.first())
                         .is_some_and(|(start, commit)| start.subject.head_sha == commit[0]);
                     Check {
                         recorded: c.is_some(),
@@ -259,8 +261,7 @@ pub(crate) fn history(core: &AppState, repo: &str, read_only: bool) -> Result<Ro
                 });
                 let state = FixState {
                     commits,
-                    hooks: fix::hooks(&env, path, &f.base, &f.branch)
-                        .unwrap_or_default(),
+                    hooks: fix::hooks(&env, path, &f.base, &f.branch).unwrap_or_default(),
                     check,
                 };
                 fixing.insert((run.to_string(), id.clone()), state);
@@ -324,7 +325,10 @@ pub fn refresh(cx: &mut App, repo: &str) {
 fn refresh_in(cx: &mut App, scope: &ScopeId, repo: &str) {
     let path = Workspace::get(cx).path_key_in(scope, repo).to_owned();
     live::history_changed(cx, scope, &path);
-    resource::input(cx, Input::Scoped(scope, &BTreeSet::from([On::CouncilHistory(path)])));
+    resource::input(
+        cx,
+        Input::Scoped(scope, &BTreeSet::from([On::CouncilHistory(path)])),
+    );
 }
 
 mod by_pair {

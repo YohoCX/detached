@@ -154,11 +154,7 @@ pub fn forward(cx: &mut App) {
 pub fn step(cx: &mut App, forward: bool) -> Option<Location> {
     let scope = Workspace::get(cx).scope().id().clone();
     let nav = nav(cx, &scope);
-    if forward {
-        nav.forward()
-    } else {
-        nav.back()
-    }
+    if forward { nav.forward() } else { nav.back() }
 }
 
 fn show(loc: Location, cx: &mut App) {

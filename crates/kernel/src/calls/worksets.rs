@@ -176,7 +176,11 @@ impl Scope {
         )
     }
 
-    pub(crate) fn compare_workset_base(&self, cx: &App, member: Member) -> Task<Result<SessionBase>> {
+    pub(crate) fn compare_workset_base(
+        &self,
+        cx: &App,
+        member: Member,
+    ) -> Task<Result<SessionBase>> {
         self.workset_query(
             cx,
             WorksetQuery::Compare(Box::new(member)),
@@ -204,13 +208,22 @@ impl Scope {
     }
 
     pub fn assembly_repositories(&self, cx: &App) -> Task<Result<Vec<RepoInfo>>> {
-        self.workset_query(cx, WorksetQuery::AssemblyRepositories, |reply| match reply {
-            WorksetReply::AssemblyRepositories(rows) => Some(rows),
-            _ => None,
-        })
+        self.workset_query(
+            cx,
+            WorksetQuery::AssemblyRepositories,
+            |reply| match reply {
+                WorksetReply::AssemblyRepositories(rows) => Some(rows),
+                _ => None,
+            },
+        )
     }
 
-    pub fn preview_assembly(&self, cx: &App, id: String, act: AssembleAct) -> Task<Result<Assembly>> {
+    pub fn preview_assembly(
+        &self,
+        cx: &App,
+        id: String,
+        act: AssembleAct,
+    ) -> Task<Result<Assembly>> {
         self.workset_query(
             cx,
             WorksetQuery::PreviewAssembly { id, act },
@@ -345,7 +358,10 @@ pub(super) fn run(
                 .iter()
                 .find(|set| &set.id == id)
                 .and_then(|set| set.members.iter().find(|m| !m.state.usable()));
-            (Some(member.map_or("", |m| m.repo.as_str())), "Recreate worktrees")
+            (
+                Some(member.map_or("", |m| m.repo.as_str())),
+                "Recreate worktrees",
+            )
         }
         RunWorkset::Change {
             id,
@@ -370,7 +386,9 @@ pub(super) fn run(
             scope.clone(),
             (&repo, label),
             Some(tag),
-            move |core, op, progress| core.op(op, |cancel| run_job(core, &ws, run, cancel, progress)),
+            move |core, op, progress| {
+                core.op(op, |cancel| run_job(core, &ws, run, cancel, progress))
+            },
             cx,
         )
     });
@@ -512,10 +530,11 @@ mod tests {
         host.update(|cx| crate::init(Arc::new(state), cx));
         wait_until(&mut host, |cx| !invalidate::rescanning(cx));
         host.update(|cx| Workspace::global(cx).update(cx, |w, cx| w.switch(other.clone(), cx)));
-        wait_until(&mut host, |cx| Workspace::get(cx).id() == Some(other.as_str()));
-        let remote = host.read(|server| {
-            cx.update(|cx| Remote::loopback("home".into(), home, server, cx))
+        wait_until(&mut host, |cx| {
+            Workspace::get(cx).id() == Some(other.as_str())
         });
+        let remote =
+            host.read(|server| cx.update(|cx| Remote::loopback("home".into(), home, server, cx)));
         wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
         let scope = cx.read(|cx| remote.read(cx).scope().clone());
         let executor = cx.foreground_executor().clone();

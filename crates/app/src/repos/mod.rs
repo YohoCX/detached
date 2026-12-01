@@ -215,8 +215,9 @@ pub(crate) fn workspace_then(
 pub(crate) fn remove_host_scopes(host: &str, cx: &mut App) {
     if let Some(g) = cx.try_global::<GlobalState>() {
         g.0.clone().update(cx, |s, _| {
-            s.hosts
-                .retain(|id, _| !matches!(&id.machine, kernel::calls::Machine::Host(h) if h == host));
+            s.hosts.retain(
+                |id, _| !matches!(&id.machine, kernel::calls::Machine::Host(h) if h == host),
+            );
         });
     }
 }

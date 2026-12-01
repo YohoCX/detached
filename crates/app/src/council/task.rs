@@ -1,9 +1,9 @@
 use super::*;
 use crate::ui::key_hints::HintClick;
-use kernel::calls::{Scope, ScopeId};
 use detached_core::council::track::Track;
 use detached_core::council::{Counts, ThreadMark};
 use gpui_kit::{Bounds, ContentMask, PathBuilder, canvas, fill, point, relative, size};
+use kernel::calls::{Scope, ScopeId};
 
 pub(super) struct TaskDocs;
 impl DocKind for TaskDocs {

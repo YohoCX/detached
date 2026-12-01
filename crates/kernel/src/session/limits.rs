@@ -18,10 +18,12 @@ pub fn get(cx: &mut App, scope: Scope) -> Entity<Resource<Snapshot>> {
             poll: Some((Duration::from_secs(60), |_| true)),
         },
         vec![On::Limits],
-        |scope, cx| scope.query(cx, Call::ReadLimits, |reply| match reply {
-            Reply::Limits(snapshot) => Ok(snapshot),
-            _ => Err(invalid()),
-        }),
+        |scope, cx| {
+            scope.query(cx, Call::ReadLimits, |reply| match reply {
+                Reply::Limits(snapshot) => Ok(snapshot),
+                _ => Err(invalid()),
+            })
+        },
     )
 }
 
@@ -75,7 +77,15 @@ mod tests {
             (local, Interest::new(get(cx, scope), cx))
         });
         let read = |quota: &Interest<Snapshot>, cx: &App| {
-            Some(quota.read(cx).value.as_ref()?.current(CLAUDE.id).first()?.used)
+            Some(
+                quota
+                    .read(cx)
+                    .value
+                    .as_ref()?
+                    .current(CLAUDE.id)
+                    .first()?
+                    .used,
+            )
         };
         wait_until(cx, |cx| {
             read(&local, cx) == Some(10.) && read(&remote_quota, cx) == Some(40.)

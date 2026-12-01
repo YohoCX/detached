@@ -62,9 +62,8 @@ mod tests {
         let Sandbox { dir: _dir, state } = sandbox;
         host.update(|cx| crate::init(Arc::new(state), cx));
         let workspace = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
-        let remote = host.read(|server| {
-            cx.update(|cx| Remote::loopback("home".into(), workspace, server, cx))
-        });
+        let remote = host
+            .read(|server| cx.update(|cx| Remote::loopback("home".into(), workspace, server, cx)));
         crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
         let scope = cx.read(|cx| remote.read(cx).scope().clone());
         let held = cx.update(|cx| {
@@ -92,7 +91,11 @@ mod tests {
                 .is_some_and(|skills| skills.all.is_empty())
         });
         assert!(!host.read(|cx| {
-            crate::core(cx).get_settings().block::<Config>(BLOCK).unwrap().agents
+            crate::core(cx)
+                .get_settings()
+                .block::<Config>(BLOCK)
+                .unwrap()
+                .agents
         }));
         assert!(cx.read(|cx| {
             crate::core(cx)

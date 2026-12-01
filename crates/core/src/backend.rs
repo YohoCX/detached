@@ -258,10 +258,7 @@ pub enum Part {
         data: Vec<u8>,
     },
     /// A file by its path: with its text when it goes in whole, without when it goes as a link.
-    File {
-        path: PathBuf,
-        text: Option<String>,
-    },
+    File { path: PathBuf, text: Option<String> },
 }
 
 mod image_bytes {
@@ -273,7 +270,9 @@ mod image_bytes {
     }
 
     pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
-        STANDARD.decode(String::deserialize(deserializer)?).map_err(D::Error::custom)
+        STANDARD
+            .decode(String::deserialize(deserializer)?)
+            .map_err(D::Error::custom)
     }
 
     #[test]
@@ -287,7 +286,10 @@ mod image_bytes {
         };
         let wire = serde_json::to_string(&prompt).unwrap();
         assert!(wire.contains(r#""data":"AH//""#));
-        assert_eq!(serde_json::from_str::<super::Prompt>(&wire).unwrap(), prompt);
+        assert_eq!(
+            serde_json::from_str::<super::Prompt>(&wire).unwrap(),
+            prompt
+        );
     }
 }
 

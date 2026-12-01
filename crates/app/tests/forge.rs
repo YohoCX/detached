@@ -1302,20 +1302,32 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
 
     let host = cx.new_app();
     let sb = Sandbox::new();
-    let forge = forge(&sb, Seed { user: "tester".into(), projects: vec![] });
+    let forge = forge(
+        &sb,
+        Seed {
+            user: "tester".into(),
+            projects: vec![],
+        },
+    );
     let mut app = open_app_with(cx, |sb| {
         let repo = repo(sb, "project");
         let origin = format!("{}/group/app.git", forge.gitlab());
         sb.git(&repo, &["remote", "add", "origin", &origin]);
         sb.git(&repo, &["switch", "-qc", "feature"]);
-        sb.git(&repo, &["update-ref", "refs/remotes/origin/feature", "HEAD"]);
+        sb.git(
+            &repo,
+            &["update-ref", "refs/remotes/origin/feature", "HEAD"],
+        );
         sb.git(&repo, &["branch", "--set-upstream-to", "origin/feature"]);
     });
     let path = app.sb.path("repos/project").canonicalize().unwrap();
     let repo = path.display().to_string();
     let base = sb.git(&path, &["rev-parse", "HEAD"]);
     let head = sb.commit(&path, "feature.txt", "remote feature\n", "host feature");
-    sb.git(&path, &["update-ref", "refs/remotes/origin/feature", "HEAD"]);
+    sb.git(
+        &path,
+        &["update-ref", "refs/remotes/origin/feature", "HEAD"],
+    );
     let cx = &mut app;
     forge.reset(Seed {
         user: "tester".into(),
@@ -1354,8 +1366,15 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
             git: None,
         }],
     });
-    api::mr_action(&sb.state, &repo, 1, &MrAction::Comment { body: "Host thread".into() })
-        .unwrap();
+    api::mr_action(
+        &sb.state,
+        &repo,
+        1,
+        &MrAction::Comment {
+            body: "Host thread".into(),
+        },
+    )
+    .unwrap();
     let (workspace, _) = api::add_folder_in(&sb.state, None, repo.clone()).unwrap();
     let Sandbox { dir: _host, state } = sb;
     host.update(|cx| kernel::init(Arc::new(state), cx));
@@ -1366,16 +1385,23 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
     let _server = host.update(|cx| {
         cx.spawn(async move |cx| {
             while let Some(pipe) = pipes.next().await {
-                routes.borrow_mut().push(cx.update(|cx| serve_local(cx, pipe)));
+                routes
+                    .borrow_mut()
+                    .push(cx.update(|cx| serve_local(cx, pipe)));
             }
         })
     });
     let remote = cx.update(|_, cx| {
-        Remote::connect("home".into(), workspace, move || {
-            let (client, host) = Pipe::pair();
-            tx.unbounded_send(host).unwrap();
-            std::future::ready(Ok(client))
-        }, cx)
+        Remote::connect(
+            "home".into(),
+            workspace,
+            move || {
+                let (client, host) = Pipe::pair();
+                tx.unbounded_send(host).unwrap();
+                std::future::ready(Ok(client))
+            },
+            cx,
+        )
     });
     let online = |cx: &mut VisualTestContext| {
         cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
@@ -1393,15 +1419,21 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
 
     open_tab(cx, "tool.MRs");
     let row = ("mr", 1u64);
-    wait_until(cx, |cx| label(cx, row).is_some_and(|s| s.contains("Host feature")));
+    wait_until(cx, |cx| {
+        label(cx, row).is_some_and(|s| s.contains("Host feature"))
+    });
     cx.click(row);
-    wait_until(cx, |cx| label(cx, "mr.title").as_deref() == Some("Host feature"));
+    wait_until(cx, |cx| {
+        label(cx, "mr.title").as_deref() == Some("Host feature")
+    });
     assert_eq!(
         label_in(cx, ("thread", 0usize), ("note", 0usize)).as_deref(),
         Some("Host thread")
     );
     click_in(cx, "mr.tabs", 1usize);
-    wait_until(cx, |cx| label(cx, ("commit", 0usize)).is_some_and(|s| s.ends_with("host feature")));
+    wait_until(cx, |cx| {
+        label(cx, ("commit", 0usize)).is_some_and(|s| s.ends_with("host feature"))
+    });
     click_in(cx, "mr.tabs", 3usize);
     let pipeline = ("pipeline", 100u64);
     wait_until(cx, |cx| cx.find(pipeline).is_some());
@@ -1412,12 +1444,21 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
     wait_until(cx, |cx| label(cx, line(0)).as_deref() == Some("host λ"));
     assert!(cx.find("job.following").is_some());
     cx.click("job.open");
-    assert_eq!(cx.opened_url(), Some(format!("{}/group/app/-/jobs/101", forge.gitlab())));
+    assert_eq!(
+        cx.opened_url(),
+        Some(format!("{}/group/app/-/jobs/101", forge.gitlab()))
+    );
 
     drop(served.borrow_mut().remove(0));
     wait_until(cx, |cx| !online(cx));
     assert_eq!(label(cx, line(0)).as_deref(), Some("host λ"));
-    forge.append(Kind::Gitlab, "group/app", 101, "resumed\n", Some(Status::Success));
+    forge.append(
+        Kind::Gitlab,
+        "group/app",
+        101,
+        "resumed\n",
+        Some(Status::Success),
+    );
     cx.executor().advance_clock(Duration::from_secs(1));
     wait_until(cx, online);
     cx.executor().advance_clock(Duration::from_secs(3));
@@ -1441,41 +1482,65 @@ fn loopback_forge_routes_actions_and_resumes_a_live_job_log(cx: &mut TestAppCont
     assert!(wrote(&forge, &format!("{GL_MR}/approve"), None));
 
     cx.update(|window, cx| actions::dispatch(window, cx, "pipeline.run"));
-    wait_until(cx, |cx| value(cx, "run.branch").as_deref() == Some("feature"));
+    wait_until(cx, |cx| {
+        value(cx, "run.branch").as_deref() == Some("feature")
+    });
     cx.click("run.start");
     let project = "/gitlab/api/v4/projects/group/app";
     wait_until(cx, |cx| cx.find("run.branch").is_none());
     assert!(wrote(&forge, &format!("{project}/pipeline"), None));
     wait_until(cx, |cx| find_in(cx, pipeline, "cancel").is_some());
     click_in(cx, pipeline, "cancel");
-    wait_until(cx, |_| wrote(&forge, &format!("{project}/pipelines/100/cancel"), None));
+    wait_until(cx, |_| {
+        wrote(&forge, &format!("{project}/pipelines/100/cancel"), None)
+    });
     wait_until(cx, |cx| find_in(cx, pipeline, "cancel").is_none());
 
-    forge.append(Kind::Gitlab, "group/app", 101, "failed\n", Some(Status::Failed));
+    forge.append(
+        Kind::Gitlab,
+        "group/app",
+        101,
+        "failed\n",
+        Some(Status::Failed),
+    );
     click_in(cx, pipeline, "toggle");
     wait_until(cx, |cx| find_in(cx, job, "retry").is_some());
     click_in(cx, job, "retry");
-    wait_until(cx, |_| wrote(&forge, &format!("{project}/jobs/101/retry"), None));
+    wait_until(cx, |_| {
+        wrote(&forge, &format!("{project}/jobs/101/retry"), None)
+    });
     wait_until(cx, |cx| said(cx).as_deref() == Some("Job updated"));
 
     pane_item(cx, "Create merge request…");
-    wait_until(cx, |cx| value(cx, "mr.title").as_deref() == Some("host feature"));
+    wait_until(cx, |cx| {
+        value(cx, "mr.title").as_deref() == Some("host feature")
+    });
     type_into(cx, "mr.description", "Published from the client");
     cx.click("mr.submit");
     wait_until(cx, |cx| shown_mr(cx) == Some(2));
-    assert!(wrote(&forge, &format!("{project}/merge_requests"), Some(json!({
-        "source_branch": "feature", "target_branch": "main", "title": "host feature",
-        "description": "Published from the client",
-    }))));
+    assert!(wrote(
+        &forge,
+        &format!("{project}/merge_requests"),
+        Some(json!({
+            "source_branch": "feature", "target_branch": "main", "title": "host feature",
+            "description": "Published from the client",
+        }))
+    ));
 
     open_mr(cx, "project");
     click_in(cx, "mr.tabs", 0usize);
-    host.read(|cx| api::mr_action(kernel::core(cx), &repo, 1, &MrAction::Close)).unwrap();
+    host.read(|cx| api::mr_action(kernel::core(cx), &repo, 1, &MrAction::Close))
+        .unwrap();
     cx.click("merge.submit");
-    wait_until(cx, |cx| cx.activity(|a, _| {
-        a.notices.iter().any(|n| n.title == "Could not update merge request")
-            && a.log.iter().any(|event| {
-                event.text.contains("Could not update merge request") && event.text.contains("405")
-            })
-    }));
+    wait_until(cx, |cx| {
+        cx.activity(|a, _| {
+            a.notices
+                .iter()
+                .any(|n| n.title == "Could not update merge request")
+                && a.log.iter().any(|event| {
+                    event.text.contains("Could not update merge request")
+                        && event.text.contains("405")
+                })
+        })
+    });
 }

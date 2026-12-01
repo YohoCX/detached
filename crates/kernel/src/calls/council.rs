@@ -91,7 +91,9 @@ pub(super) fn edit(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> T
         _ => unreachable!(),
     };
     if remote && repo.is_some_and(|repo| !repo_in(scope, repo, cx)) {
-        return Task::ready(Err(Error::Other("Repository is outside this workspace".into())));
+        return Task::ready(Err(Error::Other(
+            "Repository is outside this workspace".into(),
+        )));
     }
     let done = match call {
         Call::StartCouncil(s) | Call::PreviewCouncil(s) if !component(&s.mode) => {
@@ -103,11 +105,13 @@ pub(super) fn edit(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> T
         }
         Call::PreviewCouncil(start) => {
             let preview = live::preview_in(scope.clone(), start, cx);
-            return cx.spawn(async move |_| preview.await.map(|p| Reply::CouncilPreview(Box::new(p))));
+            return cx
+                .spawn(async move |_| preview.await.map(|p| Reply::CouncilPreview(Box::new(p))));
         }
         Call::AcceptCouncil(preview) => live::accept(*preview, cx),
         Call::MarkCouncilBranch(branch) => live::change(cx, move |p| {
-            p.branches.retain(|b| !(b.repo == branch.repo && b.branch == branch.branch));
+            p.branches
+                .retain(|b| !(b.repo == branch.repo && b.branch == branch.branch));
             p.branches.push(branch);
         }),
         Call::CouncilAction { run, action } => act(run, action, scope, cx),
@@ -131,7 +135,9 @@ pub(super) fn repo_in(scope: &ScopeId, repo: &str, cx: &App) -> bool {
             .iter()
             .filter(|set| set.visible())
             .flat_map(|set| &set.members)
-            .any(|member| member.state.usable() && workspace.path_key_in(scope, &member.path) == key)
+            .any(|member| {
+                member.state.usable() && workspace.path_key_in(scope, &member.path) == key
+            })
 }
 
 fn act(id: CouncilRef, action: CouncilAction, scope: &ScopeId, cx: &mut App) -> Task<Result<()>> {
@@ -140,7 +146,11 @@ fn act(id: CouncilRef, action: CouncilAction, scope: &ScopeId, cx: &mut App) -> 
         return Task::ready(Err(Error::Other("Invalid Council record".into())));
     }
     match action {
-        CouncilAction::Dispose { finding, disposition, reason } => {
+        CouncilAction::Dispose {
+            finding,
+            disposition,
+            reason,
+        } => {
             let event = detached_core::council::track::dispose(&finding, disposition, reason);
             live::append_in(scope, [&repo, &task, &run], cx, move |_, _| event)
         }

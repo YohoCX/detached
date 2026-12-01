@@ -14,7 +14,8 @@ use detached_remote::SecretKey;
 use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui_kit::{
-    ElementId, SharedString, SystemNotificationResponse, TestAppContext, VisualTestContext, px, size,
+    ElementId, SharedString, SystemNotificationResponse, TestAppContext, VisualTestContext, px,
+    size,
 };
 use kernel::calls::{self, Pipe};
 use kernel::doc::Doc;
@@ -48,7 +49,12 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
     );
     home.sb.git(&repo, &["add", "docs"]);
     home.sb.git(&repo, &["commit", "-qm", "document source"]);
-    home.sb.commit(&repo, "src/store.rs", "// host source\n", "change covered files");
+    home.sb.commit(
+        &repo,
+        "src/store.rs",
+        "// host source\n",
+        "change covered files",
+    );
     seed.projects[0].pipelines = vec![Pipeline {
         id: 4812,
         r#ref: "feature".into(),
@@ -137,11 +143,14 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
 
     for app in [&mut home, &mut client] {
         app.click("rail.overview");
-        wait_until(app, |cx| event(cx, "CI failed").is_some() && event(cx, "Stale doc").is_some());
+        wait_until(app, |cx| {
+            event(cx, "CI failed").is_some() && event(cx, "Stale doc").is_some()
+        });
         let ci = event(app, "CI failed").unwrap();
         app.click(("right.event", ci));
         wait_until(app, |cx| {
-            label(cx, "event.popover.ciCompressed").is_some_and(|s| s.contains("FAILED home::check"))
+            label(cx, "event.popover.ciCompressed")
+                .is_some_and(|s| s.contains("FAILED home::check"))
         });
         assert!(app.find("event.popover.ciSend").is_some());
         app.click("event.popover.ciBrowser");
@@ -184,7 +193,9 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
     wait_until(&mut client, |cx| readme_row(cx).is_some());
     online.set(false);
     served.borrow_mut().clear();
-    wait_until(&mut client, |cx| cx.find("shell.linkBanner.retry").is_some());
+    wait_until(&mut client, |cx| {
+        cx.find("shell.linkBanner.retry").is_some()
+    });
     let row = readme_row(&mut client).unwrap();
     client.click(("tree.row", row));
     client.press("space");
@@ -203,7 +214,10 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
     client.press("secondary-shift-h");
     client.click(("workspaces.row", 0usize));
     wait_until(&mut client, |cx| cx.find("title.host").is_none());
-    assert_eq!(home.workspace(|w, _| w.current().map(String::from)), Some(repo));
+    assert_eq!(
+        home.workspace(|w, _| w.current().map(String::from)),
+        Some(repo)
+    );
 }
 
 #[gpui_kit::test]
@@ -300,7 +314,9 @@ fn remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting(cx: &mut 
         let served = served.clone();
         cx.spawn(async move |cx| {
             while let Some(pipe) = rx.next().await {
-                served.borrow_mut().push(cx.update(|cx| calls::serve_local(cx, pipe)));
+                served
+                    .borrow_mut()
+                    .push(cx.update(|cx| calls::serve_local(cx, pipe)));
             }
         })
         .detach();
@@ -408,9 +424,12 @@ fn remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting(cx: &mut 
     wait_until(&mut client, |app| !is_online(app));
     home.update(|_, cx| chat::ask(home_repo.clone(), ask.into(), cx));
     let asks = |cx: &gpui_kit::App, remote: bool| {
-        Waiting::get(cx).entries().filter(|entry| {
-            entry.scope.is_some() == remote && matches!(entry.kind, Kind::Ask { .. })
-        }).count()
+        Waiting::get(cx)
+            .entries()
+            .filter(|entry| {
+                entry.scope.is_some() == remote && matches!(entry.kind, Kind::Ask { .. })
+            })
+            .count()
     };
     wait_until(&mut home, |app| app.update(|_, cx| asks(cx, false) == 2));
     let before = client.shown_system_notifications().len();
@@ -423,5 +442,7 @@ fn remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting(cx: &mut 
     assert_eq!(client.shown_system_notifications().len(), before);
 
     home.update(|_, cx| chat::ask(home_repo, ask.into(), cx));
-    wait_until(&mut client, |app| app.shown_system_notifications().len() > before);
+    wait_until(&mut client, |app| {
+        app.shown_system_notifications().len() > before
+    });
 }

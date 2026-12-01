@@ -119,7 +119,11 @@ pub(crate) fn machine_filters(entries: &[Entry], cx: &App) -> Vec<MachineFilter>
         let signal = host.signal();
         row(Some(Machine::Host(host.id)), host.name, Some(signal))
     }));
-    rows.push(row(Some(Machine::Local), LOCAL_FILTER.into(), Some(Signal::Neutral)));
+    rows.push(row(
+        Some(Machine::Local),
+        LOCAL_FILTER.into(),
+        Some(Signal::Neutral),
+    ));
     rows
 }
 
@@ -188,11 +192,22 @@ pub(crate) fn repo_key(entry: &Entry) -> String {
 
 pub(crate) fn key(entry: &Entry) -> String {
     if let Some(scope) = &entry.scope {
-        return scope.ui_key("waiting", &[&entry.repo, &match &entry.kind {
-            Kind::Ask { id, .. } => id.clone(),
-            Kind::Fix { task, round, finding, .. } => format!("fix.{task}.{round}.{finding}"),
-            Kind::Doc { path, .. } => path.clone(),
-        }]);
+        return scope.ui_key(
+            "waiting",
+            &[
+                &entry.repo,
+                &match &entry.kind {
+                    Kind::Ask { id, .. } => id.clone(),
+                    Kind::Fix {
+                        task,
+                        round,
+                        finding,
+                        ..
+                    } => format!("fix.{task}.{round}.{finding}"),
+                    Kind::Doc { path, .. } => path.clone(),
+                },
+            ],
+        );
     }
     match &entry.kind {
         Kind::Ask { id, .. } => format!("waiting.ask.{id}"),
@@ -220,7 +235,8 @@ pub(crate) fn here(entry: &Entry, cx: &App) -> bool {
 pub(crate) fn in_session(entry: &Entry, workspace: &str, session_id: &str, cx: &App) -> bool {
     let w = Workspace::get(cx);
     if let Some(scope) = &entry.scope {
-        return w.scope().id() == scope && scope.workspace == workspace
+        return w.scope().id() == scope
+            && scope.workspace == workspace
             && entry.worksets.iter().any(|id| id == session_id);
     }
     if !w.scope().id().is_local() {
@@ -255,7 +271,11 @@ pub(crate) fn in_session(entry: &Entry, workspace: &str, session_id: &str, cx: &
 pub(crate) fn owner(entry: &Entry, cx: &App) -> Option<(String, String)> {
     if let Some(scope) = &entry.scope {
         let selected = Workspace::get(cx).session_id_in(scope);
-        let workset = entry.worksets.iter().find(|id| id.as_str() == selected).or_else(|| entry.worksets.first())?;
+        let workset = entry
+            .worksets
+            .iter()
+            .find(|id| id.as_str() == selected)
+            .or_else(|| entry.worksets.first())?;
         return Some((scope.workspace.clone(), workset.clone()));
     }
     let repo = if let Kind::Ask { session, .. } = &entry.kind {
@@ -350,7 +370,11 @@ pub(crate) fn open(entry: &Entry, cx: &mut App) {
             finding,
             ..
         } => {
-            let scope = entry.scope.as_ref().unwrap_or_else(|| Workspace::get(cx).local_id()).clone();
+            let scope = entry
+                .scope
+                .as_ref()
+                .unwrap_or_else(|| Workspace::get(cx).local_id())
+                .clone();
             council::round_doc(&scope, repo, task, round, Some(finding), cx)
         }
         Kind::Doc { path, .. } => Doc::File(Location {

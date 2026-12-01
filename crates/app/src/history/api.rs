@@ -75,7 +75,13 @@ impl CommitDetails {
 
     /// One commit compared with the working tree, for Compare with Local.
     pub fn worktree(repo: String, sha: String, cx: &mut Context<Self>) -> Self {
-        Self::in_scope(Workspace::get(cx).scope().clone(), repo, vec![sha], true, cx)
+        Self::in_scope(
+            Workspace::get(cx).scope().clone(),
+            repo,
+            vec![sha],
+            true,
+            cx,
+        )
     }
 
     pub(crate) fn in_scope(

@@ -44,12 +44,19 @@ impl Prediction {
         observation: &watch::Sender<Observation>,
     ) {
         let mut paths = conn.paths_stream();
-        if paths.wait_any(|path| path.is_selected() && path.is_relay()).await.is_none() {
+        if paths
+            .wait_any(|path| path.is_selected() && path.is_relay())
+            .await
+            .is_none()
+        {
             return;
         }
-        if timeout(PUNCH_WINDOW, paths.wait_any(|path| path.is_selected() && path.is_ip()))
-            .await
-            .is_ok()
+        if timeout(
+            PUNCH_WINDOW,
+            paths.wait_any(|path| path.is_selected() && path.is_ip()),
+        )
+        .await
+        .is_ok()
         {
             return;
         }
@@ -68,28 +75,51 @@ impl Prediction {
         }
         let _lease = self.lease.lock().await;
         if conn.close_reason().is_some()
-            || conn.paths().iter().any(|path| path.is_selected() && path.is_ip())
+            || conn
+                .paths()
+                .iter()
+                .any(|path| path.is_selected() && path.is_ip())
         {
             return;
         }
-        let Some(report) = endpoint.net_report().get() else { return };
-        let Some(mapping) = report.global_v4 else { return };
+        let Some(report) = endpoint.net_report().get() else {
+            return;
+        };
+        let Some(mapping) = report.global_v4 else {
+            return;
+        };
         if report.mapping_varies_by_dest_ipv4 == Some(false) {
             return;
         }
         let addr = endpoint.addr();
         let candidates: Arc<BTreeSet<_>> = Arc::new(
-            guesses(mapping).filter(|guess| !addr.ip_addrs().any(|addr| addr == guess)).collect(),
+            guesses(mapping)
+                .filter(|guess| !addr.ip_addrs().any(|addr| addr == guess))
+                .collect(),
         );
         if candidates.is_empty() {
             return;
         }
         *self.active.lock().unwrap() = candidates.clone();
         observation.send_modify(|state| state.candidates = candidates.clone());
-        join_all(candidates.iter().map(|addr| endpoint.add_external_addr(*addr))).await;
-        _ = timeout(PUNCH_WINDOW, paths.wait_any(|path| path.is_selected() && path.is_ip())).await;
+        join_all(
+            candidates
+                .iter()
+                .map(|addr| endpoint.add_external_addr(*addr)),
+        )
+        .await;
+        _ = timeout(
+            PUNCH_WINDOW,
+            paths.wait_any(|path| path.is_selected() && path.is_ip()),
+        )
+        .await;
         let mut addresses = endpoint.watch_addr().stream();
-        join_all(candidates.iter().map(|addr| endpoint.remove_external_addr(addr))).await;
+        join_all(
+            candidates
+                .iter()
+                .map(|addr| endpoint.remove_external_addr(addr)),
+        )
+        .await;
         _ = timeout(PUNCH_WINDOW, async {
             while let Some(address) = addresses.next().await {
                 if address.ip_addrs().all(|addr| !candidates.contains(addr)) {
@@ -110,7 +140,9 @@ pub(super) struct Observation {
 
 impl Observation {
     pub(super) fn is_predicted(&self, id: PathId) -> bool {
-        self.paths.get(&id).is_some_and(|addr| self.candidates.contains(addr))
+        self.paths
+            .get(&id)
+            .is_some_and(|addr| self.candidates.contains(addr))
     }
 }
 
@@ -121,7 +153,9 @@ pub(super) async fn report(conn: &Connection) -> Result<()> {
     while let Some(paths) = paths.next().await {
         sent.retain(|id, _| paths.get(*id).is_some());
         for path in paths.iter() {
-            let TransportAddr::Ip(SocketAddr::V4(addr)) = path.remote_addr() else { continue };
+            let TransportAddr::Ip(SocketAddr::V4(addr)) = path.remote_addr() else {
+                continue;
+            };
             if sent.insert(path.id(), *addr) == Some(*addr) {
                 continue;
             }
@@ -139,7 +173,10 @@ pub(super) async fn report(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn observe(conn: &Connection, observation: &watch::Sender<Observation>) -> Result<()> {
+pub(super) async fn observe(
+    conn: &Connection,
+    observation: &watch::Sender<Observation>,
+) -> Result<()> {
     let mut stream = conn.accept_uni().await?;
     let mut bytes = [0; 10];
     while stream.read_exact(&mut bytes).await.is_ok() {

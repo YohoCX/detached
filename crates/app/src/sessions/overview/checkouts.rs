@@ -86,7 +86,11 @@ impl Overview {
                     index,
                     info,
                     repo,
-                    operations: ops.iter().copied().filter(|o| o.repo == info.path).collect(),
+                    operations: ops
+                        .iter()
+                        .copied()
+                        .filter(|o| o.repo == info.path)
+                        .collect(),
                     conflicts: repo
                         .and_then(Repo::status)
                         .map_or(0, |s| s.changes.iter().filter(|c| c.conflicted).count()),

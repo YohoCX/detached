@@ -19,8 +19,7 @@ use gpui_kit::{
 };
 use kernel::{
     activity::Activity, doc::Doc, doc::Location, proc as procs, repo::Repo, resource::Interest,
-    session::PromptState,
-    waiting::Waiting, workset, workspace::Workspace,
+    session::PromptState, waiting::Waiting, workset, workspace::Workspace,
 };
 
 use crate::dock::{self, DocKind};
@@ -61,9 +60,11 @@ impl DocKind for OverviewDoc {
             named: None,
             _workspace: Workspace::observe(cx, |this: &mut Overview, cx| {
                 let ws = Workspace::get(cx);
-                if this.named.as_ref().is_some_and(|n| {
-                    ws.session_id() != n.session || ws.scope().id() != &n.scope
-                }) {
+                if this
+                    .named
+                    .as_ref()
+                    .is_some_and(|n| ws.session_id() != n.session || ws.scope().id() != &n.scope)
+                {
                     this.named = None;
                 }
                 cx.notify();
@@ -241,15 +242,27 @@ impl Overview {
             let scope = w.scope();
             if scope.id() != &named.scope
                 || !scope.is_connected()
-                || named.quick_prompt.as_ref().is_some_and(|(_, _, task)| !task.is_ready())
+                || named
+                    .quick_prompt
+                    .as_ref()
+                    .is_some_and(|(_, _, task)| !task.is_ready())
             {
                 return;
             }
             let run = chat::session_primary(cx).map(|(_, _, chat)| chat);
-            let receipt = named.quick_prompt.as_ref()
+            let receipt = named
+                .quick_prompt
+                .as_ref()
                 .filter(|(sent, _, _)| sent == &text)
                 .map_or_else(detached_core::backend::random, |(_, id, _)| id.clone());
-            let job = chat::send_to_host_session(scope.clone(), named.session.clone(), run, receipt.clone(), text.clone(), cx);
+            let job = chat::send_to_host_session(
+                scope.clone(),
+                named.session.clone(),
+                run,
+                receipt.clone(),
+                text.clone(),
+                cx,
+            );
             let sent = text.clone();
             let input = named.prompt.clone();
             let task = cx.spawn_in(window, async move |this, cx| {
@@ -272,7 +285,8 @@ impl Overview {
                         }
                         cx.notify();
                     }
-                }).ok();
+                })
+                .ok();
             });
             named.quick_prompt = Some((text, receipt, task));
             return;
@@ -343,12 +357,9 @@ impl Overview {
                 let active: HashSet<&str> = repos.iter().map(|r| r.path.as_str()).collect();
                 named.proc_defs.retain(|p, _| active.contains(p.as_str()));
                 for r in &repos {
-                    named
-                        .proc_defs
-                        .entry(r.path.clone())
-                        .or_insert_with(|| {
-                            Interest::view(procs::definitions_in(cx, scope.clone(), &r.path), cx)
-                        });
+                    named.proc_defs.entry(r.path.clone()).or_insert_with(|| {
+                        Interest::view(procs::definitions_in(cx, scope.clone(), &r.path), cx)
+                    });
                 }
             }
             (waiting, running, statuses, named.lens, named.narrow)

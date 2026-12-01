@@ -232,7 +232,9 @@ fn review_merges_the_host_checkout(cx: &mut TestAppContext) {
     let sb = Sandbox::new();
     let (repo, tree) = member(&sb, "api", true);
     let reviewed = sb.git(&tree, &["rev-parse", "HEAD"]);
-    sb.state.add_folder(None, repo.display().to_string()).unwrap();
+    sb.state
+        .add_folder(None, repo.display().to_string())
+        .unwrap();
     adopt(&sb, &[&tree]);
     let home = sb.state.get_settings().workspaces[0].id.clone();
     let Sandbox { dir: _host, state } = sb;
@@ -242,9 +244,8 @@ fn review_merges_the_host_checkout(cx: &mut TestAppContext) {
         let (_, checkout) = member(sb, "api", true);
         adopt(sb, &[&checkout]);
     });
-    let remote = host.read(|server| {
-        app.update(|_, cx| Remote::loopback("home".into(), home, server, cx))
-    });
+    let remote =
+        host.read(|server| app.update(|_, cx| Remote::loopback("home".into(), home, server, cx)));
     wait_until(&mut app, |app| {
         app.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
     });
@@ -260,7 +261,8 @@ fn review_merges_the_host_checkout(cx: &mut TestAppContext) {
     });
     assert_eq!(app.sb.git(&repo, &["rev-parse", "HEAD"]), reviewed);
     assert_eq!(
-        app.sb.git(&app.sb.path("repos/api"), &["rev-list", "--count", "HEAD"]),
+        app.sb
+            .git(&app.sb.path("repos/api"), &["rev-list", "--count", "HEAD"]),
         "1"
     );
 }
@@ -274,10 +276,16 @@ fn review_drafts_from_the_host_index(cx: &mut TestAppContext) {
     let host = cx.new_app();
     let sb = Sandbox::new();
     let (repo, tree) = member(&sb, "api", false);
-    sb.state.add_folder(None, repo.display().to_string()).unwrap();
+    sb.state
+        .add_folder(None, repo.display().to_string())
+        .unwrap();
     adopt(&sb, &[&tree]);
     let config = claude(&sb, &detached_core::testutil::claude::fake());
-    fs::write(config.join("fake.json"), r#"{"prompt_script":"say Describe host edits"}"#).unwrap();
+    fs::write(
+        config.join("fake.json"),
+        r#"{"prompt_script":"say Describe host edits"}"#,
+    )
+    .unwrap();
     fs::write(tree.join("readme"), "staged on host").unwrap();
     sb.git(&tree, &["add", "readme"]);
     let home = sb.state.get_settings().workspaces[0].id.clone();
@@ -285,9 +293,8 @@ fn review_drafts_from_the_host_index(cx: &mut TestAppContext) {
     host.update(|cx| kernel::init(Arc::new(state), cx));
 
     let mut app = open_app_with(cx, |_| {});
-    let remote = host.read(|server| {
-        app.update(|_, cx| Remote::loopback("home".into(), home, server, cx))
-    });
+    let remote =
+        host.read(|server| app.update(|_, cx| Remote::loopback("home".into(), home, server, cx)));
     wait_until(&mut app, |app| {
         app.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
     });
@@ -297,7 +304,9 @@ fn review_drafts_from_the_host_index(cx: &mut TestAppContext) {
     app.click("rail.review");
     wait_until(&mut app, |app| app.find(("review.draft", 0usize)).is_some());
     app.click(("review.draft", 0usize));
-    wait_until(&mut app, |app| app.find(("review.draft.copy", 0usize)).is_some());
+    wait_until(&mut app, |app| {
+        app.find(("review.draft.copy", 0usize)).is_some()
+    });
     assert_eq!(
         app.find(("review.draft.text", 0usize)).unwrap().label(),
         Some("Describe host edits")

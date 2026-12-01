@@ -153,7 +153,9 @@ fn revoke(socket: &Path, device: &str) -> Result<()> {
 fn pair(socket: &Path) -> Result<()> {
     let stdin = std::io::stdin();
     if !stdin.is_terminal() || !std::io::stdout().is_terminal() {
-        return Err(Error::Other("Pairing requires an interactive terminal.".into()));
+        return Err(Error::Other(
+            "Pairing requires an interactive terminal.".into(),
+        ));
     }
     let encoded: String = request(socket, Recovery::Invite)?;
     let invite = Invitation::decode(&encoded)?;

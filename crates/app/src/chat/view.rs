@@ -15,10 +15,10 @@ use gpui_kit::component::input::{
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     Anchor, AnyElement, App, AppContext, ClipboardEntry, ClipboardItem, Context, Div, Entity,
-    EntityId, ExternalPaths, FocusHandle, FontWeight, Global, ImageFormat, InteractiveElement, IntoElement,
-    KeyDownEvent, ListAlignment, ListState, MouseButton, ParentElement, Render, Role, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, canvas, div, list,
-    prelude::FluentBuilder, px, relative,
+    EntityId, ExternalPaths, FocusHandle, FontWeight, Global, ImageFormat, InteractiveElement,
+    IntoElement, KeyDownEvent, ListAlignment, ListState, MouseButton, ParentElement, Render, Role,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window,
+    canvas, div, list, prelude::FluentBuilder, px, relative,
 };
 
 use detached_core::docs::Need;
@@ -29,7 +29,6 @@ use detached_core::run_record::{Estimate, MIN_ESTIMATE_RUNS, Scope};
 use detached_core::types::Side;
 
 use super::Chat;
-use kernel::chat::cached_efforts;
 use crate::files::{DragFile, Links, Markdown};
 use crate::ui::key_hints::HintClick;
 use crate::ui::theme::chat as size;
@@ -40,7 +39,10 @@ use detached_core::chat_settings::Preset;
 use kernel::activity::Activity;
 use kernel::agents::Agents;
 use kernel::blocking;
-use kernel::calls::{AskAnswer, Attachment, ChatAction, ChatQuery, IMAGE_MAX, ScopeId, WriteOutcome};
+use kernel::calls::{
+    AskAnswer, Attachment, ChatAction, ChatQuery, IMAGE_MAX, ScopeId, WriteOutcome,
+};
+use kernel::chat::cached_efforts;
 use kernel::council::launch;
 use kernel::doc::{DiffDoc, Doc, Location};
 use kernel::inbox::{MessageAction, Messages};
@@ -127,8 +129,15 @@ impl Attached {
 
     fn loaded(file: Attachment) -> Self {
         let (part, size, outside) = (file.part, file.size, file.outside);
-        let note = matches!(part, Part::Image { .. }).then(|| Self::too_big(size)).flatten();
-        Self { size, outside, note, ..Self::restored(part) }
+        let note = matches!(part, Part::Image { .. })
+            .then(|| Self::too_big(size))
+            .flatten();
+        Self {
+            size,
+            outside,
+            note,
+            ..Self::restored(part)
+        }
     }
 }
 
@@ -240,7 +249,11 @@ impl ChatView {
         }
         let draft = if local {
             let prompt = super::session::returned(&session, cx).unwrap_or_default();
-            Draft { text: prompt.text, attached: prompt.parts.into_iter().map(Attached::restored).collect(), ..Draft::default() }
+            Draft {
+                text: prompt.text,
+                attached: prompt.parts.into_iter().map(Attached::restored).collect(),
+                ..Draft::default()
+            }
         } else {
             let chat = session.read(cx);
             let key = (chat.scope().clone(), chat.id().to_owned());
@@ -251,13 +264,18 @@ impl ChatView {
                     attached: std::mem::take(&mut view.attached),
                     pending: view.pending.take(),
                 };
-                if !draft.text.is_empty() || !draft.pasted.is_empty() || !draft.attached.is_empty() {
+                if !draft.text.is_empty() || !draft.pasted.is_empty() || !draft.attached.is_empty()
+                {
                     cx.default_global::<HostDrafts>().0.insert(key, draft);
                 }
-            }).detach();
+            })
+            .detach();
             let chat = session.read(cx);
             let key = (chat.scope().clone(), chat.id().to_owned());
-            cx.default_global::<HostDrafts>().0.remove(&key).unwrap_or_default()
+            cx.default_global::<HostDrafts>()
+                .0
+                .remove(&key)
+                .unwrap_or_default()
         };
         let input = cx.new(|cx| {
             TextareaState::new(window, cx)
@@ -363,17 +381,24 @@ impl ChatView {
                 .update(cx, |s, cx| s.set_placeholder(text, window, cx));
         }
         if self.past.as_ref().is_some_and(|(id, _)| *id != p.id) {
-            self.past = Self::history(&self.session, cx).map(|past| (p.id, Interest::view(past, cx)));
+            self.past =
+                Self::history(&self.session, cx).map(|past| (p.id, Interest::view(past, cx)));
         }
     }
 
-    fn history(chat: &Entity<Chat>, cx: &mut App) -> Option<Entity<kernel::resource::Resource<Vec<Past>>>> {
+    fn history(
+        chat: &Entity<Chat>,
+        cx: &mut App,
+    ) -> Option<Entity<kernel::resource::Resource<Vec<Past>>>> {
         let chat = chat.read(cx);
         let (p, repo) = (chat.provider, chat.repo.clone());
         if chat.is_mirror() {
             let scope = super::route(chat.scope(), cx)?;
             let key = format!("chat.past:{}:{repo}", p.id);
-            let query = ChatQuery::Past { provider: p.id.into(), repo };
+            let query = ChatQuery::Past {
+                provider: p.id.into(),
+                repo,
+            };
             Some(kernel::session::scoped_past(scope, query, key, cx))
         } else {
             Some(kernel::session::past_of(p, &repo, cx))
@@ -425,9 +450,14 @@ impl ChatView {
             }
             return;
         }
-        let Some(scope) = super::route(chat.scope(), cx) else { return };
+        let Some(scope) = super::route(chat.scope(), cx) else {
+            return;
+        };
         let chat_id = chat.id().into();
-        let receipt = self.pending.as_ref().filter(|p| self.same_draft(p, cx))
+        let receipt = self
+            .pending
+            .as_ref()
+            .filter(|p| self.same_draft(p, cx))
             .map_or_else(detached_core::backend::random, |p| p.receipt.clone());
         let state = Rc::new(Cell::new(SendState::Sending));
         self.pending = Some(PendingPrompt {
@@ -449,27 +479,35 @@ impl ChatView {
                 WriteOutcome::Confirmed(()) => {}
                 WriteOutcome::Refused(e) => super::say(e, cx),
                 WriteOutcome::Unknown => super::say("The host did not confirm the prompt", cx),
-            }).ok();
+            })
+            .ok();
             this.update_in(cx, |view, window, cx| {
                 view.reconcile_prompt(window, cx);
                 cx.notify();
-            }).ok();
-        }).detach();
+            })
+            .ok();
+        })
+        .detach();
         cx.notify();
     }
 
     fn send_paused(&self, cx: &App) -> bool {
         let chat = self.session.read(cx);
-        !super::connected(chat, cx) || self.pending.as_ref().is_some_and(|p| {
-            matches!(p.state.get(), SendState::Sending | SendState::Acknowledged)
-                || chat.prompt_state(&p.receipt, cx) == Some(PromptState::Queued)
-        })
+        !super::connected(chat, cx)
+            || self.pending.as_ref().is_some_and(|p| {
+                matches!(p.state.get(), SendState::Sending | SendState::Acknowledged)
+                    || chat.prompt_state(&p.receipt, cx) == Some(PromptState::Queued)
+            })
     }
 
     fn same_draft(&self, prompt: &PendingPrompt, cx: &App) -> bool {
         self.input.read(cx).value() == prompt.text
             && self.pasted == prompt.pasted
-            && self.attached.iter().map(|a| a.id).eq(prompt.attachments.iter().copied())
+            && self
+                .attached
+                .iter()
+                .map(|a| a.id)
+                .eq(prompt.attachments.iter().copied())
     }
 
     fn reconcile_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -528,9 +566,12 @@ impl ChatView {
         let job = if let Some(scope) = scope {
             scope.chat_attachments(cx, paths, repos)
         } else {
-            blocking::run(cx, move || Ok(paths.iter().map(|p| {
-                Attachment::load(p, &repos).map_err(|e| e.to_string())
-            }).collect()))
+            blocking::run(cx, move || {
+                Ok(paths
+                    .iter()
+                    .map(|p| Attachment::load(p, &repos).map_err(|e| e.to_string()))
+                    .collect())
+            })
         };
         cx.spawn(async move |this, cx| {
             let found = match job.await {
@@ -547,7 +588,8 @@ impl ChatView {
                             let mut a = Attached::loaded(file);
                             if local_upload && let Part::File { path, text } = &mut a.part {
                                 if text.is_none() {
-                                    a.note = Some("Attach a text file or image from this device".into());
+                                    a.note =
+                                        Some("Attach a text file or image from this device".into());
                                 }
                                 *path = path.file_name().map(PathBuf::from).unwrap_or_default();
                             }
@@ -688,7 +730,9 @@ impl ChatView {
             .collect();
         if chat.is_mirror() {
             return (!lines.is_empty()).then(|| {
-                div().text_color(theme(cx).muted).child(format!("Queued · {}", lines.join(" · ")))
+                div()
+                    .text_color(theme(cx).muted)
+                    .child(format!("Queued · {}", lines.join(" · ")))
             });
         }
         let rows: Vec<_> = lines
@@ -733,7 +777,9 @@ impl ChatView {
         let word = before[at..].to_string();
         if let Some(q) = word.strip_prefix('@') {
             let chat = self.session.read(cx);
-            let Some(scope) = super::route(chat.scope(), cx) else { return };
+            let Some(scope) = super::route(chat.scope(), cx) else {
+                return;
+            };
             let repos = if chat.checkouts.is_empty() {
                 vec![chat.repo.clone()]
             } else {
@@ -978,7 +1024,9 @@ impl ChatView {
                 .detail(m.about)
         });
         // Before the session lists its models, the ones it listed last time.
-        let preset = Settings::in_scope(cx, chat.scope()).map(Preset::read).unwrap_or_default();
+        let preset = Settings::in_scope(cx, chat.scope())
+            .map(Preset::read)
+            .unwrap_or_default();
         let models = match s.map(|s| &s.models[..]) {
             Some(m) if !m.is_empty() => m,
             _ => preset.models(p.id),
@@ -1083,7 +1131,9 @@ impl ChatView {
             .map_or(&[][..], |snapshot| match opened {
                 Some(s) if s.supports_limits() => snapshot.windows(p.id, s.account.as_ref()),
                 Some(_) => &[],
-                None if kernel::session::limits::supported(p, chat.scope(), cx) => snapshot.current(p.id),
+                None if kernel::session::limits::supported(p, chat.scope(), cx) => {
+                    snapshot.current(p.id)
+                }
                 None => &[],
             });
         let week = limits
@@ -1106,10 +1156,13 @@ impl ChatView {
         let more = self.messages(more, cx);
         let session = self.session.clone();
         let me = self.me.clone();
-        let mut more = more.child(meters).separator().item("Save as default", move |window, cx| {
-            super::command(&session, ChatAction::SaveDefaults, cx);
-            me.update(cx, |this, cx| this.focus(window, cx)).ok();
-        });
+        let mut more = more
+            .child(meters)
+            .separator()
+            .item("Save as default", move |window, cx| {
+                super::command(&session, ChatAction::SaveDefaults, cx);
+                me.update(cx, |this, cx| this.focus(window, cx)).ok();
+            });
         if chat.can_continue_in_terminal(cx) {
             let chat = self.session.clone();
             more = more.item("Continue in terminal", move |window, cx| {
@@ -1137,14 +1190,23 @@ impl ChatView {
                 .into_any_element()
         });
         let restart = (online && chat.can_restart(cx)).then(|| {
-            let entry = chat.current().map(|s| s.read(cx).entry_id().to_owned()).unwrap_or_default();
+            let entry = chat
+                .current()
+                .map(|s| s.read(cx).entry_id().to_owned())
+                .unwrap_or_default();
             ui::button("chat.restart", "Restart", cx)
                 .role(Role::Button)
                 .aria_label("Restart")
                 .test_support()
                 .flex_none()
                 .on_hint_click(cx.listener(move |this, _, window, cx| {
-                    super::command(&this.session, ChatAction::Restart { entry: entry.clone() }, cx);
+                    super::command(
+                        &this.session,
+                        ChatAction::Restart {
+                            entry: entry.clone(),
+                        },
+                        cx,
+                    );
                     this.focus(window, cx);
                 }))
         });
@@ -1241,14 +1303,23 @@ impl ChatView {
         }
         if chat.is_mirror() {
             let config = kernel::chat::provider_config_in(chat.scope(), cx);
-            let menu = detached_core::adapters::PROVIDERS.into_iter().filter(|p| config.shows(p))
+            let menu = detached_core::adapters::PROVIDERS
+                .into_iter()
+                .filter(|p| config.shows(p))
                 .fold(DrawnMenu::default(), |menu, provider| {
                     let chat = self.session.clone();
                     menu.item(provider.name, move |_, cx| {
                         super::command(&chat, ChatAction::Provider(provider.id.into()), cx);
-                    }).checked(p.id == provider.id)
+                    })
+                    .checked(p.id == provider.id)
                 });
-            return menu.button("chat.host.provider", ui::icon_button("chat.provider.pick", label, cx), window, cx)
+            return menu
+                .button(
+                    "chat.host.provider",
+                    ui::icon_button("chat.provider.pick", label, cx),
+                    window,
+                    cx,
+                )
                 .into_any_element();
         }
         let rows = provider_rows(cx);
@@ -1415,12 +1486,7 @@ impl ChatView {
             }
         };
         let mut menu = menu;
-        for g in m
-            .saved
-            .groups
-            .iter()
-            .filter(|g| Some(*g) != mine)
-        {
+        for g in m.saved.groups.iter().filter(|g| Some(*g) != mine) {
             let label = format!("Join {} ({})", g.name, g.members.len());
             menu = menu.item_if(on, label, edit(MessageAction::Join(Some(g.name.clone()))));
         }
@@ -1431,7 +1497,11 @@ impl ChatView {
             edit(MessageAction::NewGroup),
         );
         if let Some(g) = mine {
-            menu = menu.item_if(on, format!("Leave {}", g.name), edit(MessageAction::Join(None)));
+            menu = menu.item_if(
+                on,
+                format!("Leave {}", g.name),
+                edit(MessageAction::Join(None)),
+            );
         }
         menu.item_if(
             on && chat.live(cx).is_some(),
@@ -1963,10 +2033,12 @@ impl ChatView {
     /// The file a file tool worked on, to open on a click; None outside the repo.
     fn file_of(&self, name: &str, detail: &str, cx: &App) -> Option<Location> {
         let chat = self.session.read(cx);
-        if chat.is_mirror() || !matches!(
-            name,
-            "Read" | "Edit" | "MultiEdit" | "Write" | "NotebookEdit"
-        ) {
+        if chat.is_mirror()
+            || !matches!(
+                name,
+                "Read" | "Edit" | "MultiEdit" | "Write" | "NotebookEdit"
+            )
+        {
             return None;
         }
         let repo = &chat.repo;
@@ -2560,10 +2632,12 @@ impl ChatView {
 
     fn reply(chat: &Entity<Chat>, id: &str, answer: AskAnswer, cx: &mut App) {
         let scope = chat.read(cx).scope();
-        let run = Waiting::get(cx).ask_in(scope, id).and_then(|e| match &e.kind {
-            WaitingKind::Ask { session, .. } => session.upgrade(),
-            _ => None,
-        });
+        let run = Waiting::get(cx)
+            .ask_in(scope, id)
+            .and_then(|e| match &e.kind {
+                WaitingKind::Ask { session, .. } => session.upgrade(),
+                _ => None,
+            });
         if let Some(run) = run.filter(|s| chat.read(cx).sessions.contains(s)) {
             super::answer(&run, id.into(), answer, cx);
         } else {
@@ -2635,7 +2709,10 @@ impl ChatView {
         let busy = chat.busy(cx);
         let online = super::connected(chat, cx);
         let scope = chat.scope().clone();
-        let workset = chat.owner().map_or(detached_core::sessions::MAIN, |(_, id)| id).to_owned();
+        let workset = chat
+            .owner()
+            .map_or(detached_core::sessions::MAIN, |(_, id)| id)
+            .to_owned();
         let n = files.len();
         let mut title = match n {
             1 => "1 file changed".to_string(),
@@ -2690,11 +2767,20 @@ impl ChatView {
                 "chat.back.cancel" => ui::button((id, i), label, cx).h(px(24.)),
                 _ => ui::icon_button((id, i), label, cx).h(px(24.)),
             };
-            button.role(Role::Button).test_support().on_hint_click(move |_, _, cx| {
-                super::command(&session, ChatAction::Restore {
-                    entry: entry.clone(), change: change.clone(), action: action.clone(),
-                }, cx);
-            })
+            button
+                .role(Role::Button)
+                .test_support()
+                .on_hint_click(move |_, _, cx| {
+                    super::command(
+                        &session,
+                        ChatAction::Restore {
+                            entry: entry.clone(),
+                            change: change.clone(),
+                            action: action.clone(),
+                        },
+                        cx,
+                    );
+                })
         };
         let restore = |label: &'static str| {
             (online && !busy)
@@ -2738,7 +2824,11 @@ impl ChatView {
                         1 => "Restore 1 file".to_string(),
                         n => format!("Restore {n} files"),
                     };
-                    button("chat.back.confirm", label, RestoreAction::Confirm(id.clone()))
+                    button(
+                        "chat.back.confirm",
+                        label,
+                        RestoreAction::Confirm(id.clone()),
+                    )
                 });
                 let ask = div()
                     .flex()
@@ -2833,7 +2923,14 @@ impl ChatView {
         let review = |accept| {
             let (chat, fingerprint) = (self.session.clone(), p.fingerprint.clone());
             move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
-                super::command(&chat, ChatAction::Trust { fingerprint: fingerprint.clone(), accept }, cx);
+                super::command(
+                    &chat,
+                    ChatAction::Trust {
+                        fingerprint: fingerprint.clone(),
+                        accept,
+                    },
+                    cx,
+                );
             }
         };
         let card = div()
@@ -2885,7 +2982,10 @@ impl ChatView {
                 .child("Enable a provider in Settings › Agents to start a chat.")
                 .into_any_element();
         }
-        let past = self.past.iter().flat_map(|(_, p)| p.read(cx).value.iter().flatten());
+        let past = self
+            .past
+            .iter()
+            .flat_map(|(_, p)| p.read(cx).value.iter().flatten());
         let mut past: Vec<&Past> = past
             .filter(|p| enabled && p.owned && !p.archived())
             .collect();
@@ -2981,7 +3081,11 @@ impl ChatView {
         let s = chat.current()?.read(cx);
         let stops = super::connected(chat, cx) && !s.lacks.contains(&Piece::StopTask);
         let tasks = s.tasks.iter().enumerate().map(|(i, task)| {
-            let (chat, entry, id) = (self.session.clone(), s.entry_id().to_owned(), task.id.clone());
+            let (chat, entry, id) = (
+                self.session.clone(),
+                s.entry_id().to_owned(),
+                task.id.clone(),
+            );
             div()
                 .id(("chat.task", i))
                 .test_support()
@@ -3007,9 +3111,14 @@ impl ChatView {
                         ui::button(("chat.task.stop", i), "Stop", cx)
                             .test_support()
                             .on_hint_click(move |_, _, cx| {
-                                super::command(&chat, ChatAction::StopTask {
-                                    entry: entry.clone(), task: id.clone(),
-                                }, cx);
+                                super::command(
+                                    &chat,
+                                    ChatAction::StopTask {
+                                        entry: entry.clone(),
+                                        task: id.clone(),
+                                    },
+                                    cx,
+                                );
                             }),
                     )
                 })
@@ -3538,7 +3647,10 @@ impl Render for Unavailable {
 }
 
 fn unavailable(cx: &App) -> Div {
-    div().text_color(theme(cx).muted).p(space::LG).child("Chat unavailable")
+    div()
+        .text_color(theme(cx).muted)
+        .p(space::LG)
+        .child("Chat unavailable")
 }
 
 /// A picker in the bar: its muted title and its value, opening `menu` into the pane.

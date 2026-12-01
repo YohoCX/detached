@@ -135,7 +135,11 @@ pub fn merge(core: &AppState, repo: &Path, subject: &str, branch: &str) -> Resul
 }
 
 pub(super) fn merge_at(
-    core: &AppState, repo: &Path, subject: &str, branch: &str, head: Option<&str>,
+    core: &AppState,
+    repo: &Path,
+    subject: &str,
+    branch: &str,
+    head: Option<&str>,
 ) -> Result<()> {
     locked(core, repo, || {
         let env = core.env();
@@ -153,7 +157,9 @@ pub(super) fn merge_at(
         )?;
         let (to, from) = (to.trim(), from.trim());
         if head.is_some_and(|head| head != to) {
-            return Err(Error::Other("The Fix commit changed. Review it again.".into()));
+            return Err(Error::Other(
+                "The Fix commit changed. Review it again.".into(),
+            ));
         }
         let ff = runner::run(
             &env,

@@ -421,7 +421,9 @@ impl DiffView {
         });
         let n = starts(&self.changes).len();
         let count = format!("{n} change{}", if n == 1 { "" } else { "s" });
-        let repo = Workspace::get(cx).name_of_in(self.scope.id(), &d.repo).to_string();
+        let repo = Workspace::get(cx)
+            .name_of_in(self.scope.id(), &d.repo)
+            .to_string();
         viewer::header(&d.path, repo, cx)
             .min_w_0()
             .flex_wrap()
@@ -587,7 +589,9 @@ impl Render for DiffView {
             let code = self
                 .code
                 .get_or_insert_with(|| cx.new(|cx| Code::new(window, cx)));
-            code.update(cx, |c, cx| c.set(&self.doc.path, Some(&text), keep, window, cx));
+            code.update(cx, |c, cx| {
+                c.set(&self.doc.path, Some(&text), keep, window, cx)
+            });
         }
         if matches!(self.body, Body::Conflict)
             && let Some(code) = &self.code

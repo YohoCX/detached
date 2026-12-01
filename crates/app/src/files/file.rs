@@ -22,8 +22,8 @@ use super::viewer;
 use crate::actions::{self, Group, Registration};
 use crate::ui;
 use kernel::calls::{FileSource, Scope};
-use kernel::resource::Interest;
 use kernel::doc::Location;
+use kernel::resource::Interest;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 
@@ -153,8 +153,8 @@ impl FileView {
 
     /// A fresh show: loads `loc` and reveals its line.
     pub(super) fn show(&mut self, loc: Location, window: &mut Window, cx: &mut Context<Self>) {
-        let same_file = (&self.loc.repo, &self.loc.rev, &self.loc.path)
-            == (&loc.repo, &loc.rev, &loc.path);
+        let same_file =
+            (&self.loc.repo, &self.loc.rev, &self.loc.path) == (&loc.repo, &loc.rev, &loc.path);
         self.loc = loc;
         self.restored = None;
         self.reveal = true;
@@ -319,7 +319,9 @@ impl FileView {
 impl Render for FileView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = &self.loc;
-        let name = Workspace::get(cx).name_of_in(self.scope.id(), &l.repo).to_string();
+        let name = Workspace::get(cx)
+            .name_of_in(self.scope.id(), &l.repo)
+            .to_string();
         let repo = match &l.rev {
             Some(rev) => format!("{name} @ {rev}"),
             None => name,

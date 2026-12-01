@@ -51,7 +51,11 @@ impl Scope {
     ) -> Task<Result<Box<CommitView>>> {
         self.query(
             cx,
-            Call::CommitDetails { repo, shas, comparison },
+            Call::CommitDetails {
+                repo,
+                shas,
+                comparison,
+            },
             |reply| match reply {
                 Reply::CommitDetails(details) => Ok(details),
                 _ => Err(invalid()),
@@ -65,10 +69,14 @@ impl Scope {
         repo: String,
         sha: String,
     ) -> Task<Result<Vec<String>>> {
-        self.query(cx, Call::BranchesContaining { repo, sha }, |reply| match reply {
-            Reply::BranchesContaining(branches) => Ok(branches),
-            _ => Err(invalid()),
-        })
+        self.query(
+            cx,
+            Call::BranchesContaining { repo, sha },
+            |reply| match reply {
+                Reply::BranchesContaining(branches) => Ok(branches),
+                _ => Err(invalid()),
+            },
+        )
     }
 
     pub fn commit_url(&self, cx: &App, repo: String, sha: String) -> Task<Result<Option<String>>> {
@@ -107,7 +115,12 @@ impl Scope {
     ) -> Task<Result<Vec<FileMatch>>> {
         self.query(
             cx,
-            Call::QuickOpen { repos, rev, query, limit },
+            Call::QuickOpen {
+                repos,
+                rev,
+                query,
+                limit,
+            },
             |reply| match reply {
                 Reply::QuickOpen(files) => Ok(files),
                 _ => Err(invalid()),
@@ -192,9 +205,7 @@ pub(super) fn log(repo: &str, query: &LogQuery, output: StreamOutput<'_>) -> Res
         let mut output = output.lock().unwrap();
         match event {
             LogEvent::Rows { rows, .. } => output.send(Reply::Rows(rows)),
-            LogEvent::Done { truncated, .. } => {
-                output.result = Ok(Reply::StreamDone { truncated })
-            }
+            LogEvent::Done { truncated, .. } => output.result = Ok(Reply::StreamDone { truncated }),
             LogEvent::Error { error, .. } => output.result = Err(Error::Other(error)),
         }
     });
@@ -219,7 +230,13 @@ pub(super) fn find(
                 text,
                 ranges,
                 ..
-            } => output.send(Reply::Matches(vec![FindMatch { repo, path, line, text, ranges }])),
+            } => output.send(Reply::Matches(vec![FindMatch {
+                repo,
+                path,
+                line,
+                text,
+                ranges,
+            }])),
             FindEvent::Done { truncated, .. } => {
                 output.result = Ok(Reply::StreamDone { truncated })
             }
@@ -290,12 +307,14 @@ mod tests {
             ("GIT_DIR".into(), path.join(".git").display().to_string()),
             ("GIT_WORK_TREE".into(), path.display().to_string()),
         ]);
-        let Sandbox { dir: _client, state } = client;
+        let Sandbox {
+            dir: _client,
+            state,
+        } = client;
         let client = Arc::new(state);
         cx.update(|cx| crate::init(client.clone(), cx));
-        let remote = host.read(|server| {
-            cx.update(|cx| Remote::loopback("host".into(), workspace, server, cx))
-        });
+        let remote = host
+            .read(|server| cx.update(|cx| Remote::loopback("host".into(), workspace, server, cx)));
         crate::wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
         let scope = cx.read(|cx| remote.read(cx).scope().clone());
         let foreground = cx.foreground_executor().clone();
@@ -305,11 +324,20 @@ mod tests {
             (&Scope::local(String::new()), "client-needle.txt"),
         ] {
             let task = cx.read(|cx| {
-                route.quick_open(cx, vec![repo.clone()], Some("HEAD".into()), "needle".into(), 5)
+                route.quick_open(
+                    cx,
+                    vec![repo.clone()],
+                    Some("HEAD".into()),
+                    "needle".into(),
+                    5,
+                )
             });
             let matches = foreground.block_test(task).unwrap();
             assert_eq!(matches.len(), 1);
-            assert_eq!((&matches[0].repo, matches[0].path.as_str()), (&repo, expected));
+            assert_eq!(
+                (&matches[0].repo, matches[0].path.as_str()),
+                (&repo, expected)
+            );
         }
         let task = cx.read(|cx| {
             scope.commit_details(cx, repo.clone(), vec![sha.clone()], CommitComparison::Range)
@@ -318,10 +346,19 @@ mod tests {
         assert_eq!(details.commit.sha, sha);
         assert_eq!(details.files[0].path, "host-needle.txt");
         let task = cx.read(|cx| {
-            scope.commit_details(cx, repo.clone(), vec![sha.clone()], CommitComparison::Preview)
+            scope.commit_details(
+                cx,
+                repo.clone(),
+                vec![sha.clone()],
+                CommitComparison::Preview,
+            )
         });
         let preview = foreground.block_test(task).unwrap();
-        assert!(preview.patch.is_some_and(|patch| patch.contains("+RM7 host needle")));
+        assert!(
+            preview
+                .patch
+                .is_some_and(|patch| patch.contains("+RM7 host needle"))
+        );
         let task = cx.read(|cx| scope.branches_containing(cx, repo.clone(), sha.clone()));
         assert_eq!(foreground.block_test(task).unwrap(), ["main"]);
 
@@ -336,13 +373,19 @@ mod tests {
         let start = |cx: &App| {
             let lines = lines.clone();
             let repo = repo.clone();
-            scope.find(cx, vec![repo.clone()], Some("HEAD".into()), query.clone(), move |batch, _| {
-                for hit in batch {
-                    assert_eq!(hit.repo, repo);
-                    assert_eq!(hit.path, "host-needle.txt");
-                    lines.borrow_mut().push(hit.line);
-                }
-            })
+            scope.find(
+                cx,
+                vec![repo.clone()],
+                Some("HEAD".into()),
+                query.clone(),
+                move |batch, _| {
+                    for hit in batch {
+                        assert_eq!(hit.repo, repo);
+                        assert_eq!(hit.path, "host-needle.txt");
+                        lines.borrow_mut().push(hit.line);
+                    }
+                },
+            )
         };
         let (_query, done) = cx.read(start);
         assert!(!foreground.block_test(done).unwrap());
@@ -365,16 +408,26 @@ mod tests {
         drop(hold);
 
         let task = cx.read(|cx| {
-            scope.edit_branch(cx, repo.clone(), BranchEdit::Create {
-                name: "from-history".into(),
-                start: sha,
-                checkout: false,
-            })
+            scope.edit_branch(
+                cx,
+                repo.clone(),
+                BranchEdit::Create {
+                    name: "from-history".into(),
+                    start: sha,
+                    checkout: false,
+                },
+            )
         });
-        assert!(matches!(foreground.block_test(task).unwrap(), BranchResult::Created(None)));
+        assert!(matches!(
+            foreground.block_test(task).unwrap(),
+            BranchResult::Created(None)
+        ));
         for (state, expected) in [(&core, true), (&client, false)] {
             let branches = api::list_branches(state, &repo).unwrap();
-            assert_eq!(branches.local.iter().any(|b| b.name == "from-history"), expected);
+            assert_eq!(
+                branches.local.iter().any(|b| b.name == "from-history"),
+                expected
+            );
         }
     }
 }

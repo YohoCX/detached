@@ -77,7 +77,10 @@ pub fn compare_base(cx: &mut App, member: &Member) -> Entity<Resource<SessionBas
             fresh_for: None,
             poll: None,
         },
-        vec![On::Status(member.path.clone()), On::Status(member.repo.clone())],
+        vec![
+            On::Status(member.path.clone()),
+            On::Status(member.repo.clone()),
+        ],
         move |scope, cx| scope.compare_workset_base(cx, member.clone()),
     )
 }
@@ -164,9 +167,10 @@ pub fn blocker(
         .iter()
         .find(|op| {
             paths.contains(&op.repo.as_str())
-                || set.members.iter().any(|m| {
-                    m.repo == op.repo && repos.is_none_or(|repos| repos.contains(&m.repo))
-                })
+                || set
+                    .members
+                    .iter()
+                    .any(|m| m.repo == op.repo && repos.is_none_or(|repos| repos.contains(&m.repo)))
         })
         .map(|op| format!("{} is running.", op.label))
 }

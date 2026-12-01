@@ -36,8 +36,9 @@ The kernel's `invalidate` turns batches of changes into status loads and watch e
    Other paths mark the deepest matching active worktree using its ignore rules. Explicit file
    watches match the file and moves of its parent directories independently of those rules.
 6. The kernel routes repo changes through `invalidate::status_in` in each affected scope. Ref and
-   file changes publish scoped invalidations. Ref changes also refresh loaded local branch names
-   and held Council rounds. Repeated watch errors are suppressed for the life of the watcher.
+   file changes publish scoped invalidations. Ref changes reach every subscriber to the affected
+   workspace and refresh loaded branch names and held Council rounds. Council history uses the
+   Git directory watches. Repeated watch errors are suppressed for the life of the watcher.
 7. Window activation sets the watcher again (`crates/kernel/src/invalidate.rs:332`), which
    rereads the excludes. A watch the OS dropped while the set still lists it stays gone: `apply`
    changes nothing when the sets match.

@@ -133,7 +133,11 @@ impl Projection {
 
     pub(crate) fn full(self) -> Patch {
         Patch {
-            runs: self.runs.into_iter().map(|(id, run)| (id, Some(run))).collect(),
+            runs: self
+                .runs
+                .into_iter()
+                .map(|(id, run)| (id, Some(run)))
+                .collect(),
             history: self.history.into_keys().collect(),
         }
     }
@@ -178,7 +182,13 @@ impl Patch {
                 .cloned();
             let run = existing.unwrap_or_else(|| {
                 let p = cx.new(|cx| {
-                    Council::new(scope.clone(), value.start.clone(), value.task.clone(), id.clone(), cx)
+                    Council::new(
+                        scope.clone(),
+                        value.start.clone(),
+                        value.task.clone(),
+                        id.clone(),
+                        cx,
+                    )
                 });
                 cx.global_mut::<Councils>()
                     .mirrors

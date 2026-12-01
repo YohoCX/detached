@@ -1690,7 +1690,11 @@ fn room(cx: &App, me: gpui::EntityId, mine: usize) -> usize {
 
 /// Lets every other council take the room a finished participant left.
 fn poke(cx: &mut App, me: gpui::EntityId) {
-    for p in owners(cx).to_vec().into_iter().filter(|p| p.entity_id() != me) {
+    for p in owners(cx)
+        .to_vec()
+        .into_iter()
+        .filter(|p| p.entity_id() != me)
+    {
         p.update(cx, |p, cx| p.schedule(cx));
     }
 }

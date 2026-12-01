@@ -55,7 +55,6 @@ impl On {
         match self {
             Self::Status(path)
             | Self::Head(path)
-            | Self::Refs(path)
             | Self::Fetched(path)
             | Self::MrRemote(path)
             | Self::Mrs(path)
@@ -63,7 +62,11 @@ impl On {
             | Self::ProcessDefinitions(path)
             | Self::RepoWatched(path) => Some(WatchPath::Repo(path.clone())),
             Self::File(path) => Some(WatchPath::File(path.clone())),
-            Self::ChatHistory | Self::CouncilHistory(_) | Self::Plugins | Self::Skills
+            Self::ChatHistory
+            | Self::CouncilHistory(_)
+            | Self::Refs(_)
+            | Self::Plugins
+            | Self::Skills
             | Self::Limits => None,
         }
     }
@@ -242,23 +245,21 @@ fn get_key<T: Send + 'static>(
 }
 
 pub(crate) fn input(cx: &mut App, input: Input<'_>) {
-    let all: Vec<_> = cx
-        .try_global::<Resources>()
-        .map_or(vec![], |r| {
-            r.0.iter()
-                .filter(|((scope, _), _)| match &input {
-                    Input::Scoped(id, _) | Input::Revoked(id) => scope.as_ref() == Some(id),
-                    Input::Machine(machine, _) => {
-                        scope.as_ref().is_some_and(|id| &id.machine == *machine)
-                    }
-                    Input::Reconnected(route) => scope.as_ref() == Some(route.id()),
-                    Input::Activated => true,
-                    Input::Reset(On::MrRemote(_)) => scope.as_ref().is_none_or(ScopeId::is_local),
-                    Input::On(_) | Input::Reset(_) => scope.is_none(),
-                })
-                .filter_map(|(_, entry)| Some((entry.entity.upgrade()?, entry.apply)))
-                .collect()
-        });
+    let all: Vec<_> = cx.try_global::<Resources>().map_or(vec![], |r| {
+        r.0.iter()
+            .filter(|((scope, _), _)| match &input {
+                Input::Scoped(id, _) | Input::Revoked(id) => scope.as_ref() == Some(id),
+                Input::Machine(machine, _) => {
+                    scope.as_ref().is_some_and(|id| &id.machine == *machine)
+                }
+                Input::Reconnected(route) => scope.as_ref() == Some(route.id()),
+                Input::Activated => true,
+                Input::Reset(On::MrRemote(_)) => scope.as_ref().is_none_or(ScopeId::is_local),
+                Input::On(_) | Input::Reset(_) => scope.is_none(),
+            })
+            .filter_map(|(_, entry)| Some((entry.entity.upgrade()?, entry.apply)))
+            .collect()
+    });
     for (e, apply) in all {
         apply(e, &input, cx);
     }
@@ -359,58 +360,57 @@ impl<T: Send + 'static> Resource<T> {
     }
 
     fn input(&mut self, input: &Input<'_>, cx: &mut Context<Self>) {
-        let stale = match input {
-            Input::Activated => self.stale(cx),
-            Input::On(on) => self.on.contains(on),
-            Input::Machine(_, on) => {
-                let stale = self.on.contains(on);
-                self.discard_load |= stale && self.loading();
-                stale
-            }
-            Input::Reset(on) => {
-                if !self.on.contains(on) {
-                    return;
+        let stale =
+            match input {
+                Input::Activated => self.stale(cx),
+                Input::On(on) => self.on.contains(on),
+                Input::Machine(_, on) => {
+                    let stale = self.on.contains(on);
+                    self.discard_load |= stale && self.loading();
+                    stale
                 }
-                (self.value, self.error, self.at) = (None, None, None);
-                self.discard_load = self.loading();
-                cx.notify();
-                true
-            }
-            Input::Scoped(_, inputs) => {
-                let changed = |on: &On| {
-                    inputs.contains(on)
-                        || on.watch().is_some_and(|path| match path {
-                            WatchPath::Repo(repo) => inputs.contains(&On::RepoWatched(repo)),
-                            WatchPath::File(_) => false,
-                        })
-                };
-                if !self.on.iter().any(changed) {
-                    return;
-                }
-                if self
-                    .on
-                    .iter()
-                    .any(|on| matches!(on, On::Head(_) | On::MrRemote(_)) && inputs.contains(on))
-                {
+                Input::Reset(on) => {
+                    if !self.on.contains(on) {
+                        return;
+                    }
                     (self.value, self.error, self.at) = (None, None, None);
+                    self.discard_load = self.loading();
                     cx.notify();
+                    true
                 }
-                self.discard_load = self.loading();
-                true
-            }
-            Input::Revoked(_) => {
-                (self.value, self.error, self.at) = (None, None, None);
-                self.again = false;
-                self.discard_load = self.loading();
-                cx.notify();
-                false
-            }
-            Input::Reconnected(scope) => {
-                self.scope = Some((*scope).clone());
-                self.discard_load = self.loading();
-                true
-            }
-        };
+                Input::Scoped(_, inputs) => {
+                    let changed = |on: &On| {
+                        inputs.contains(on)
+                            || on.watch().is_some_and(|path| match path {
+                                WatchPath::Repo(repo) => inputs.contains(&On::RepoWatched(repo)),
+                                WatchPath::File(_) => false,
+                            })
+                    };
+                    if !self.on.iter().any(changed) {
+                        return;
+                    }
+                    if self.on.iter().any(|on| {
+                        matches!(on, On::Head(_) | On::MrRemote(_)) && inputs.contains(on)
+                    }) {
+                        (self.value, self.error, self.at) = (None, None, None);
+                        cx.notify();
+                    }
+                    self.discard_load = self.loading();
+                    true
+                }
+                Input::Revoked(_) => {
+                    (self.value, self.error, self.at) = (None, None, None);
+                    self.again = false;
+                    self.discard_load = self.loading();
+                    cx.notify();
+                    false
+                }
+                Input::Reconnected(scope) => {
+                    self.scope = Some((*scope).clone());
+                    self.discard_load = self.loading();
+                    true
+                }
+            };
         if stale && self.held() {
             self.refresh(cx);
         }

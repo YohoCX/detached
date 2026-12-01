@@ -859,16 +859,20 @@ fn a_host_folder_and_checkout_change_only_the_host_and_show_a_notice(cx: &mut Te
     wait_until(cx, |cx| current_branch(cx).as_deref() == Some("topic"));
     wait_until(cx, |cx| {
         cx.activity(|activity, _| {
-            activity.notices.iter().any(|n| {
-                n.title == "Checked out topic" && n.level == Level::Info
-            })
+            activity
+                .notices
+                .iter()
+                .any(|n| n.title == "Checked out topic" && n.level == Level::Info)
         })
     });
 
     assert!(api::list_repos(&core, &home).is_empty());
     assert_eq!(api::list_repos(&core, &work)[0].path, host_path);
     assert_eq!(
-        api::repo_status(&core, &host_path).unwrap().branch.as_deref(),
+        api::repo_status(&core, &host_path)
+            .unwrap()
+            .branch
+            .as_deref(),
         Some("topic")
     );
     assert_eq!(cx.settings(|s| s.workspaces.len()), 1);
@@ -897,10 +901,11 @@ fn a_host_session_pull_checks_each_checkout_again_after_the_prompt(cx: &mut Test
     let cx = &mut open_app_with(cx, |sb| {
         repo(sb, "project");
     });
-    let remote = host.read(|server| {
-        cx.update(|_, cx| Remote::loopback("host".into(), home, server, cx))
+    let remote =
+        host.read(|server| cx.update(|_, cx| Remote::loopback("host".into(), home, server, cx)));
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
     });
-    wait_until(cx, |cx| cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online));
     let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
     cx.workspace(|w, cx| w.switch_scope(&scope, cx));
     cx.click("sync.fetch");
@@ -917,8 +922,15 @@ fn a_host_session_pull_checks_each_checkout_again_after_the_prompt(cx: &mut Test
     std::fs::write(project.join("local"), "new since preview\n").unwrap();
     cx.simulate_prompt_answer("Pull");
     says(cx, "Pulled 0 of 1 repositories", true);
-    assert!(outcome(cx, &repo_path).unwrap().contains("checkout changed"));
-    assert_eq!(api::repo_status(&core, &repo_path).unwrap().head, Some(before));
+    assert!(
+        outcome(cx, &repo_path)
+            .unwrap()
+            .contains("checkout changed")
+    );
+    assert_eq!(
+        api::repo_status(&core, &repo_path).unwrap().head,
+        Some(before)
+    );
 }
 
 /// Labels of the rows with ids `(id, 0..)`, and whether each is selected.
@@ -1310,7 +1322,9 @@ fn settings_saves_from_either_window_reach_the_host(cx: &mut TestAppContext) {
     in_account(&mut host, 0, "edit");
     type_into(&mut host, "accounts.label", " updated");
     host.click("accounts.save");
-    wait_until(&mut client, |cx| labels(cx, "accounts.row") == ["Home forge updated"]);
+    wait_until(&mut client, |cx| {
+        labels(cx, "accounts.row") == ["Home forge updated"]
+    });
     in_account(&mut client, 0, "verify");
     wait_until(&mut client, |cx| check_of(cx, 0) == "Token ok: tester");
 
@@ -1318,14 +1332,16 @@ fn settings_saves_from_either_window_reach_the_host(cx: &mut TestAppContext) {
     client.click("settings.nav.git");
     let seconds = "settings.autoFetchSeconds";
     wait_until(&mut host, |cx| {
-        cx.find(seconds).is_some_and(|field| field.value() == Some("300"))
+        cx.find(seconds)
+            .is_some_and(|field| field.value() == Some("300"))
     });
     host.click(seconds);
     host.press("secondary-a");
     host.input("0");
     host.click("settings.applyAutoFetch");
     wait_until(&mut client, |cx| {
-        cx.find(seconds).is_some_and(|field| field.value() == Some("0"))
+        cx.find(seconds)
+            .is_some_and(|field| field.value() == Some("0"))
     });
     assert_eq!(
         client.settings(detached_core::git::pull::auto_fetch_seconds),

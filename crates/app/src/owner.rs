@@ -118,7 +118,10 @@ fn recover(request: Recovery, cx: &mut App) -> Task<Result<Value>> {
         Recovery::Invite => {
             use crate::remote::pair::{default_host_name, local_invitation};
 
-            let workspace = kernel::workspace::Workspace::get(cx).local_id().workspace.clone();
+            let workspace = kernel::workspace::Workspace::get(cx)
+                .local_id()
+                .workspace
+                .clone();
             return cx.spawn(async move |cx| {
                 let (_, invitation) =
                     local_invitation(default_host_name(), None, workspace, cx).await?;
@@ -561,7 +564,9 @@ mod tests {
         cx.update(|cx| attach(bound, |_, _| Task::ready(Ok(Value::Null)), cx).unwrap());
         let (windowed, log) = install_fake_windowing(cx, Some("cannot reach display"));
 
-        let err = send_show(cx, &data, DisplayEnv::default()).unwrap_err().to_string();
+        let err = send_show(cx, &data, DisplayEnv::default())
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("cannot reach display"), "{err}");
         assert!(windowed.borrow().is_none());
         assert!(cx.update(|cx| cx.windows().is_empty()));

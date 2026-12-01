@@ -803,11 +803,16 @@ mod tests {
         let field = cx.update(|w, cx| cx.new(|cx| InputState::new(w, cx)));
         let body_field = field.clone();
         cx.update(|w, cx| {
-            let layer = Layer::new("with_input", "Input", Kind::sheet(px(400.)), move |_, cx| {
-                super::super::input(&body_field, cx)
-                    .id("sheet.field")
-                    .into_any_element()
-            });
+            let layer = Layer::new(
+                "with_input",
+                "Input",
+                Kind::sheet(px(400.)),
+                move |_, cx| {
+                    super::super::input(&body_field, cx)
+                        .id("sheet.field")
+                        .into_any_element()
+                },
+            );
             overlay.update(cx, |o, cx| o.open(layer, w, cx));
             field.update(cx, |s, cx| s.focus(w, cx));
             w.render_frame(cx);

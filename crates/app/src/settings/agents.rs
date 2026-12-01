@@ -141,24 +141,23 @@ impl Page {
             } else {
                 "Install"
             };
-            adapter_row = adapter_row.child(primary(
-                el("install"),
-                label,
-                on,
-                cx,
-                move |p, _, cx| send(&p.scope, Edit::Install(id.into(), version.clone()), cx),
-            ));
+            adapter_row =
+                adapter_row.child(primary(el("install"), label, on, cx, move |p, _, cx| {
+                    send(&p.scope, Edit::Install(id.into(), version.clone()), cx)
+                }));
         }
         if let Some(op) = r.install_op {
-            adapter_row = adapter_row.child(button(
-                el("cancel"),
-                "Cancel",
-                true,
-                cx,
-                move |p, _, cx| {
-                    send(&p.scope, Edit::Cancel { provider: id.into(), op }, cx)
-                },
-            ));
+            adapter_row =
+                adapter_row.child(button(el("cancel"), "Cancel", true, cx, move |p, _, cx| {
+                    send(
+                        &p.scope,
+                        Edit::Cancel {
+                            provider: id.into(),
+                            op,
+                        },
+                        cx,
+                    )
+                }));
         }
         if r.installed.previous.is_some() && !r.busy() {
             adapter_row = adapter_row.child(button(
@@ -250,7 +249,9 @@ impl Page {
             });
         let cli_row = item(div().child("CLI").child(cli), None, cx)
             .when_some(login.filter(|_| on), |row, line| {
-                row.child(primary(el("login"), "Log in", true, cx, move |p, w, cx| p.run(id, false, &line, w, cx)))
+                row.child(primary(el("login"), "Log in", true, cx, move |p, w, cx| {
+                    p.run(id, false, &line, w, cx)
+                }))
             })
             .when_some(
                 adapters::installer(p).filter(|_| on && r.cli.is_none()),
@@ -264,13 +265,9 @@ impl Page {
                     ))
                 },
             )
-            .child(button(
-                el("rescan"),
-                "Check again",
-                on,
-                cx,
-                |p, _, cx| send(&p.scope, Edit::Scan, cx),
-            ));
+            .child(button(el("rescan"), "Check again", on, cx, |p, _, cx| {
+                send(&p.scope, Edit::Scan, cx)
+            }));
         let path_row = item("Custom path", None, cx)
             .child(
                 div()

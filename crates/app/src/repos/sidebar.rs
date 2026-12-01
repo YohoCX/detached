@@ -299,12 +299,7 @@ impl Sidebar {
         }
     }
 
-    fn folder(
-        &self,
-        ix: usize,
-        folder: &str,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn folder(&self, ix: usize, folder: &str, cx: &mut Context<Self>) -> impl IntoElement {
         let open = !self.collapsed.contains(folder);
         let this = cx.weak_entity();
         let scope = Workspace::get(cx).scope().clone();
@@ -751,7 +746,8 @@ fn open_folder(path: &str) -> impl Fn(&mut Window, &mut App) + 'static {
             if let Err(error) = done.await {
                 cx.update(|cx| say(error.to_string(), true, cx));
             }
-        }).detach();
+        })
+        .detach();
     }
 }
 
@@ -778,11 +774,7 @@ fn collapse_key(id: &ScopeId) -> String {
     }
 }
 
-fn remove_repo(
-    scope: Scope,
-    repo: &str,
-    solo: bool,
-) -> impl Fn(&mut Window, &mut App) + 'static {
+fn remove_repo(scope: Scope, repo: &str, solo: bool) -> impl Fn(&mut Window, &mut App) + 'static {
     let action = if solo {
         WorkspaceEdit::RemoveFolder(repo.into())
     } else {
@@ -837,7 +829,11 @@ fn repo_menu(scope: Scope, repo: &str, solo: bool) -> Menu {
             }
         })
         .separator()
-        .item_if(scope.id().is_local(), format!("Open in {FILE_MANAGER}"), open_folder(repo))
+        .item_if(
+            scope.id().is_local(),
+            format!("Open in {FILE_MANAGER}"),
+            open_folder(repo),
+        )
         .item("Copy Path", copy_path(repo))
         .separator()
         .item("Remove from List", remove_repo(scope, repo, solo))

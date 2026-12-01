@@ -159,7 +159,10 @@ fn host_tty_recovers_remote_access_without_paired_clients(cx: &mut TestAppContex
     fn wait_for_tty(cx: &TestAppContext, mut ready: impl FnMut() -> bool) {
         let deadline = Instant::now() + detached_core::testutil::scaled(Duration::from_secs(30));
         while !ready() {
-            assert!(Instant::now() < deadline, "timed out waiting for detached-cli");
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for detached-cli"
+            );
             cx.foreground_executor()
                 .block_test(cx.executor().timer(Duration::from_millis(10)));
         }
@@ -237,7 +240,10 @@ fn host_tty_recovers_remote_access_without_paired_clients(cx: &mut TestAppContex
     let pairing = cx.foreground_executor().block_test(pairing).unwrap();
     wait_for_tty(cx, || saw(&mut text, "Approve this device? [y/N]:"));
     assert!(saw(&mut text, "replacement-endpoint"));
-    assert!(saw(&mut text, &fingerprint_for("replacement-endpoint").join(" · ")));
+    assert!(saw(
+        &mut text,
+        &fingerprint_for("replacement-endpoint").join(" · ")
+    ));
     assert!(cx.read(|cx| devices::snapshot(cx).unwrap().paired.is_empty()));
     writer.write_all(b"y\n").unwrap();
     wait_for_tty(cx, || saw(&mut text, "Paired \"Replacement laptop\"."));
@@ -249,9 +255,7 @@ fn host_tty_recovers_remote_access_without_paired_clients(cx: &mut TestAppContex
     assert!(status.unwrap().success());
     drop(pty);
     reader.join().unwrap();
-    cx.foreground_executor()
-        .block_test(pairing.wait())
-        .unwrap();
+    cx.foreground_executor().block_test(pairing.wait()).unwrap();
     assert!(run(&["devices"]).contains("Replacement laptop"));
     assert!(run(&["revoke", "Replacement laptop"]).contains("Revoked"));
     assert!(run(&["devices"]).contains("No paired devices."));

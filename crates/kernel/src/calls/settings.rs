@@ -101,7 +101,11 @@ pub(super) fn edit(edit: SettingsEdit, cx: &App) -> Task<Result<Reply>> {
             SettingsEdit::RepoAccount { repo, account } => {
                 api::set_repo_account(&core, repo, account)?;
             }
-            SettingsEdit::ForgeAccount { repo, host, account } => {
+            SettingsEdit::ForgeAccount {
+                repo,
+                host,
+                account,
+            } => {
                 api::set_forge_account(&core, repo, host, account)?;
             }
             SettingsEdit::MrRemote { repo, remote } => {

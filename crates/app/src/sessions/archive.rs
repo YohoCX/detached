@@ -127,7 +127,8 @@ impl Archive {
             }));
         }
         if !self.scope.id().workspace.is_empty() {
-            let folders = Settings::in_scope(cx, self.scope.id()).into_iter()
+            let folders = Settings::in_scope(cx, self.scope.id())
+                .into_iter()
                 .flat_map(|s| &s.workspaces)
                 .find(|ws| ws.id == self.scope.id().workspace)
                 .into_iter()
@@ -145,13 +146,24 @@ impl Archive {
                     .iter()
                     .map(|provider| {
                         let past = if self.scope.id().is_local() {
-                            kernel::session::archive_past(provider, self.scope.id().workspace.clone(), folders.clone(), cx)
+                            kernel::session::archive_past(
+                                provider,
+                                self.scope.id().workspace.clone(),
+                                folders.clone(),
+                                cx,
+                            )
                         } else {
                             let folders = folders.clone();
-                            kernel::resource::named_for_view(cx, self.scope.clone(), format!("chat.archive:{}:{folders:?}", provider.id),
-                                kernel::session::history_policy(), vec![kernel::resource::On::ChatHistory], move |scope, cx| {
+                            kernel::resource::named_for_view(
+                                cx,
+                                self.scope.clone(),
+                                format!("chat.archive:{}:{folders:?}", provider.id),
+                                kernel::session::history_policy(),
+                                vec![kernel::resource::On::ChatHistory],
+                                move |scope, cx| {
                                     scope.chat_archive(cx, provider.id.into(), folders.clone())
-                                })
+                                },
+                            )
                         };
                         (provider.id, Interest::view(past, cx))
                     })
@@ -178,17 +190,30 @@ impl Archive {
             for (provider, repo, id) in chats {
                 let task = this.update(cx, |_, cx| {
                     if scope.id().is_local() {
-                        kernel::session::delete(Spec::new(provider, &repo, Kind::Chat), id.clone(), cx)
+                        kernel::session::delete(
+                            Spec::new(provider, &repo, Kind::Chat),
+                            id.clone(),
+                            cx,
+                        )
                     } else {
-                        scope.edit_chat_history(cx, kernel::calls::HistoryEdit {
-                            provider: provider.id.into(), repo: repo.clone(), id: id.clone(), archived: None,
-                        })
+                        scope.edit_chat_history(
+                            cx,
+                            kernel::calls::HistoryEdit {
+                                provider: provider.id.into(),
+                                repo: repo.clone(),
+                                id: id.clone(),
+                                archived: None,
+                            },
+                        )
                     }
                 });
                 let Ok(task) = task else { break };
                 let result = task.await;
                 _ = this.update_in(cx, |_, window, cx| match result {
-                    Ok(()) if scope.id().is_local() && Workspace::get(cx).scope().id() == scope.id() => {
+                    Ok(())
+                        if scope.id().is_local()
+                            && Workspace::get(cx).scope().id() == scope.id() =>
+                    {
                         crate::chat::forget(&id, cx);
                         dock::close_docs(
                             |doc| {
@@ -218,24 +243,25 @@ impl Archive {
 fn summary(set: &Workset, rows: &InspectWorktrees) -> String {
     if rows.iter().any(|(member, status)| {
         status.is_err()
-            && set.members.iter().any(|m| {
-                m.repo == member.repo && m.state != MemberState::Missing
-            })
+            && set
+                .members
+                .iter()
+                .any(|m| m.repo == member.repo && m.state != MemberState::Missing)
     }) {
         return "Could not inspect every worktree".into();
     }
     let kept: Vec<_> = rows.iter().filter_map(|(_, p)| p.as_ref().ok()).collect();
     match kept.as_slice() {
         [] => "No worktrees · chats and branches kept".into(),
-        [one] => format!(
-            "1 worktree kept · {}",
-            super::provision::cleanup_text(one)
-        ),
+        [one] => format!("1 worktree kept · {}", super::provision::cleanup_text(one)),
         many if many.iter().all(|p| p.clean()) => format!("{} worktrees kept · clean", many.len()),
         many => {
             let changed = many.iter().map(|p| p.changes + p.untracked).sum::<usize>();
             let ignored = many.iter().map(|p| p.ignored.len()).sum::<usize>();
-            format!("{} worktrees kept · {changed} changed files · {ignored} ignored paths", many.len())
+            format!(
+                "{} worktrees kept · {changed} changed files · {ignored} ignored paths",
+                many.len()
+            )
         }
     }
 }

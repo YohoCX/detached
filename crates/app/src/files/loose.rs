@@ -7,9 +7,9 @@ use detached_core::drafts::Draft;
 use detached_core::types::Content;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyView, App, AppContext, Context, Entity, InteractiveElement, IntoElement,
-    ParentElement, Render, RenderImage, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, div, prelude::FluentBuilder,
+    AnyView, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
+    Render, RenderImage, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    Window, div, prelude::FluentBuilder,
 };
 
 use super::api::{Links, Markdown};
@@ -25,10 +25,10 @@ use crate::ui;
 use crate::ui::key_hints::HintClick;
 use crate::util::folder_name;
 use kernel::calls::{FileSource, Scope, WorkspaceEdit};
-use kernel::resource::Interest;
-use kernel::workspace::Workspace;
 use kernel::doc::Doc;
+use kernel::resource::Interest;
 use kernel::ui_state;
+use kernel::workspace::Workspace;
 
 enum Body {
     Loading,
@@ -53,12 +53,7 @@ impl Loose {
     fn new(path: String, read_only: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let scope = Workspace::get(cx).scope().clone();
         let editable = !read_only;
-        let resource = content::tab(
-            cx,
-            scope.clone(),
-            FileSource::Loose(path.clone()),
-            editable,
-        );
+        let resource = content::tab(cx, scope.clone(), FileSource::Loose(path.clone()), editable);
         let sub = cx.observe_in(&resource, window, |this, r, window, cx| {
             if let Some(value) = content::tab_value(r.read(cx), &this.scope) {
                 this.loaded(value.content, value.repo, value.draft, window, cx);

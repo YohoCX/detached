@@ -59,7 +59,9 @@ impl Page {
     fn follow(&mut self, cx: &mut Context<Self>) {
         let w = Workspace::get(cx);
         let scope = w.scope().clone();
-        let target = w.current().map(|repo| (scope.id().clone(), repo.to_owned()));
+        let target = w
+            .current()
+            .map(|repo| (scope.id().clone(), repo.to_owned()));
         if self.target != target {
             self.recipe = target.as_ref().map(|(_, repo)| {
                 let repo = repo.clone();
@@ -214,7 +216,9 @@ impl Render for Page {
             .iter()
             .find(|r| &r.path == repo)
             .map(|r| r.worktree_of.as_ref().unwrap_or(&r.path));
-        let trees = repos.iter().filter(|r| main.is_some() && r.worktree_of.as_ref() == main);
+        let trees = repos
+            .iter()
+            .filter(|r| main.is_some() && r.worktree_of.as_ref() == main);
         let trees: Vec<_> = trees.map(|r| (r.path.clone(), r.name.clone())).collect();
         let rows: Vec<_> = trees
             .into_iter()

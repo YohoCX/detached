@@ -97,8 +97,16 @@ impl Render for Picker {
                     .overflow_y_scroll()
                     .children(folders.parent.iter().chain(&folders.children).map(|path| {
                         let parent = folders.parent.as_ref() == Some(path);
-                        let label = if parent { "Up one folder" } else { folder_name(path) };
-                        let id = if parent { "repos.folderUp" } else { path.as_str() };
+                        let label = if parent {
+                            "Up one folder"
+                        } else {
+                            folder_name(path)
+                        };
+                        let id = if parent {
+                            "repos.folderUp"
+                        } else {
+                            path.as_str()
+                        };
                         let path = path.clone();
                         ui::button(id.to_owned(), label.to_owned(), cx)
                             .test_support()

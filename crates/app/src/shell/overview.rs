@@ -457,9 +457,10 @@ fn waiting_card(
         full_detail.clone()
     };
     let pill = show_machine.then(|| waiting::machine_pill(("needs.machine", i), entry, cx));
-    let online = entry.scope.as_ref().is_none_or(|scope| {
-        chat::route(scope, cx).is_some_and(|route| route.is_connected())
-    });
+    let online = entry
+        .scope
+        .as_ref()
+        .is_none_or(|scope| chat::route(scope, cx).is_some_and(|route| route.is_connected()));
     let (ask, always) = if let Kind::Ask { id, session, .. } = &entry.kind
         && let Some(session) = session.upgrade()
     {
@@ -604,24 +605,29 @@ fn waiting_card(
                         let dismiss = entry.clone();
                         let mut buttons = vec![open_button(("needs.diffFix", i), "Diff", open, cx)];
                         if online {
-                            buttons.insert(0, ui::quiet_button(("needs.dismissFix", i), "Dismiss", cx)
-                                .test_support()
-                                .h(segment::HEIGHT)
-                                .on_hint_click(move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    data::act_on_fix(&dismiss, false, cx);
-                                })
-                                .into_any_element());
+                            buttons.insert(
+                                0,
+                                ui::quiet_button(("needs.dismissFix", i), "Dismiss", cx)
+                                    .test_support()
+                                    .h(segment::HEIGHT)
+                                    .on_hint_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        data::act_on_fix(&dismiss, false, cx);
+                                    })
+                                    .into_any_element(),
+                            );
                         }
                         if online && review.mergeable {
-                            buttons.push(ui::primary_button(("needs.mergeFix", i), "Merge fix", cx)
-                                .test_support()
-                                .h(segment::HEIGHT)
-                                .on_hint_click(move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    data::act_on_fix(&merge, true, cx);
-                                })
-                                .into_any_element());
+                            buttons.push(
+                                ui::primary_button(("needs.mergeFix", i), "Merge fix", cx)
+                                    .test_support()
+                                    .h(segment::HEIGHT)
+                                    .on_hint_click(move |_, _, cx| {
+                                        cx.stop_propagation();
+                                        data::act_on_fix(&merge, true, cx);
+                                    })
+                                    .into_any_element(),
+                            );
                         }
                         buttons
                     }

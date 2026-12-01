@@ -172,15 +172,19 @@ fn sharing_an_item_moves_it_in_the_host_checkout(cx: &mut TestAppContext) {
     store
         .write(&sb.state, Kind::Roles, "host.md", &files("host"))
         .unwrap();
-    let Sandbox { dir: _host_dir, state } = sb;
+    let Sandbox {
+        dir: _host_dir,
+        state,
+    } = sb;
     let core = Arc::new(state);
     host.update(|cx| kernel::init(core.clone(), cx));
 
     let cx = &mut open_app(cx);
-    let remote = host.read(|server| {
-        cx.update(|_, cx| Remote::loopback("home".into(), workspace, server, cx))
+    let remote = host
+        .read(|server| cx.update(|_, cx| Remote::loopback("home".into(), workspace, server, cx)));
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
     });
-    wait_until(cx, |cx| cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online));
     let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
     cx.workspace(|w, cx| {
         w.switch_scope(&scope, cx);
@@ -190,7 +194,9 @@ fn sharing_an_item_moves_it_in_the_host_checkout(cx: &mut TestAppContext) {
     let share = "sharing.roles.host.md.Local.move";
     wait_until(cx, |cx| cx.find(share).is_some());
     cx.click(share);
-    wait_until(cx, |cx| cx.find("sharing.roles.host.md.Shared.move").is_some());
+    wait_until(cx, |cx| {
+        cx.find("sharing.roles.host.md.Shared.move").is_some()
+    });
     assert!(repo.join(".detached/roles/host.md").is_file());
     assert!(detached_core::store::accepted_items(&cx.sb.state.get_settings()).is_empty());
     assert_eq!(

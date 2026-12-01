@@ -725,7 +725,8 @@ mod tests {
         assert_eq!(get("diff.next"), None);
         assert_eq!(get("nav.forward"), parse("Cmd+]", true));
         assert_eq!(get("vcs.fetch"), parse("Cmd+Alt+T", true));
-        assert_eq!(b.last().unwrap().0, "vcs.fetch");
+        assert_eq!(b.iter().filter(|(id, _)| *id == "vcs.fetch").count(), 1);
+        assert_eq!(get("hints.open"), parse("F", true));
         assert!(b.iter().all(|(i, _)| actions::find(i).is_some()));
     }
 

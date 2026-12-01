@@ -240,7 +240,11 @@ fn cipher(state: &AppState, create: bool) -> Result<Option<LessSafeKey>> {
 }
 
 fn keyring_key(state: &AppState, create: bool) -> Result<Option<Vec<u8>>> {
-    let bytes = match state.tokens.get(KEY).map_err(|_| credentials_unavailable())? {
+    let bytes = match state
+        .tokens
+        .get(KEY)
+        .map_err(|_| credentials_unavailable())?
+    {
         Some(k) => STANDARD.decode(k).map_err(|_| failed())?,
         None if !create => return Ok(None),
         None => {
@@ -351,7 +355,9 @@ fn read(state: &AppState) -> Result<Values> {
 fn decrypt(data: &mut [u8], key: LessSafeKey) -> Result<Values> {
     let (nonce, sealed) = data.split_at_mut_checked(NONCE_LEN).ok_or_else(failed)?;
     let nonce = Nonce::try_assume_unique_for_key(nonce).map_err(|_| failed())?;
-    let plain = key.open_in_place(nonce, Aad::empty(), sealed).map_err(|_| failed())?;
+    let plain = key
+        .open_in_place(nonce, Aad::empty(), sealed)
+        .map_err(|_| failed())?;
     serde_json::from_slice(plain).map_err(|_| failed())
 }
 
@@ -476,7 +482,11 @@ mod tests {
                 &mut invalid,
             )
             .unwrap();
-        std::fs::write(sb.state.data_dir.join(FILE), [&nonce[..], &invalid].concat()).unwrap();
+        std::fs::write(
+            sb.state.data_dir.join(FILE),
+            [&nonce[..], &invalid].concat(),
+        )
+        .unwrap();
         let error = values(&sb.state, "dev").unwrap_err().to_string();
         assert_eq!(error, failed().to_string());
     }

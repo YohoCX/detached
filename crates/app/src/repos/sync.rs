@@ -186,7 +186,10 @@ fn sync_batch(
             })
         };
         let run_repo = |repo: String| {
-            let status = expected.as_ref().and_then(|statuses| statuses.get(&repo)).cloned();
+            let status = expected
+                .as_ref()
+                .and_then(|statuses| statuses.get(&repo))
+                .cloned();
             if expected.is_some() && status.is_none() {
                 return Task::ready(Err(Error::Other(
                     "Status unavailable. Review the checkout before pulling again.".into(),

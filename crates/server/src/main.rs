@@ -54,7 +54,8 @@ async fn main() -> Result<()> {
     } = Args::parse();
     let domain = domain.as_str();
     ensure!(
-        domain.contains('.') && rustls::pki_types::DnsName::try_from(domain).is_ok()
+        domain.contains('.')
+            && rustls::pki_types::DnsName::try_from(domain).is_ok()
             && domain.parse::<IpAddr>().is_err(),
         "Expected a DNS domain"
     );
@@ -237,7 +238,9 @@ impl Relay {
         let relay = self.identity.relay;
         match path {
             ENROLL_PATH => self.allowlist.enroll(
-                signed.verify(relay, ENROLL_DOMAIN).ok_or(StatusCode::FORBIDDEN)?,
+                signed
+                    .verify(relay, ENROLL_DOMAIN)
+                    .ok_or(StatusCode::FORBIDDEN)?,
             )?,
             ALLOWLIST_PATH => {
                 let message = signed
@@ -252,7 +255,9 @@ impl Relay {
                 }
             }
             ADMISSION_PATH => self.allowlist.reserve(
-                signed.verify(relay, ADMISSION_DOMAIN).ok_or(StatusCode::FORBIDDEN)?,
+                signed
+                    .verify(relay, ADMISSION_DOMAIN)
+                    .ok_or(StatusCode::FORBIDDEN)?,
                 now(),
             )?,
             _ => return Err(StatusCode::NOT_FOUND),
@@ -261,7 +266,8 @@ impl Relay {
     }
 
     fn disconnect_revoked(&self) {
-        self.allowlist.disconnect_revoked(self.relay.clients(), now());
+        self.allowlist
+            .disconnect_revoked(self.relay.clients(), now());
     }
 }
 
@@ -412,14 +418,25 @@ mod tests {
         let stranger = SecretKey::generate();
         assert!(connect(&host).await.is_err());
         let enroll = |host: &SecretKey, code, proof_for| {
-            Signed::sign(host, relay_id, ENROLL_DOMAIN, Enroll::new(&code, relay_id, proof_for))
-                .unwrap()
+            Signed::sign(
+                host,
+                relay_id,
+                ENROLL_DOMAIN,
+                Enroll::new(&code, relay_id, proof_for),
+            )
+            .unwrap()
         };
         let code = code.unwrap();
         let encoded = enrollment_code("relay.example.test", &code);
-        assert_eq!(parse_enrollment_code(&encoded), Some(("relay.example.test", code)));
+        assert_eq!(
+            parse_enrollment_code(&encoded),
+            Some(("relay.example.test", code))
+        );
         let wrong = enroll(&stranger, code, host.public());
-        assert_eq!(status(post(ENROLL_PATH, &wrong)).await, StatusCode::FORBIDDEN);
+        assert_eq!(
+            status(post(ENROLL_PATH, &wrong)).await,
+            StatusCode::FORBIDDEN
+        );
         let enrollment = enroll(&host, code, host.public());
         for _ in 0..2 {
             assert_eq!(
@@ -428,7 +445,10 @@ mod tests {
             );
         }
         let other = enroll(&stranger, code, stranger.public());
-        assert_eq!(status(post(ENROLL_PATH, &other)).await, StatusCode::CONFLICT);
+        assert_eq!(
+            status(post(ENROLL_PATH, &other)).await,
+            StatusCode::CONFLICT
+        );
         assert!(connect(&host).await.is_err());
 
         let snapshot = |revision, devices: &[detached_server::EndpointId]| {
@@ -439,13 +459,19 @@ mod tests {
             })
         };
         let update = |key: &SecretKey, body| {
-            post(ALLOWLIST_PATH, &Signed::sign(key, relay_id, ALLOWLIST_DOMAIN, body).unwrap())
+            post(
+                ALLOWLIST_PATH,
+                &Signed::sign(key, relay_id, ALLOWLIST_DOMAIN, body).unwrap(),
+            )
         };
         assert_eq!(
             status(update(&stranger, snapshot(1, &[stranger.public()]))).await,
             StatusCode::FORBIDDEN
         );
-        assert_eq!(status(update(&host, snapshot(1, &[]))).await, StatusCode::NO_CONTENT);
+        assert_eq!(
+            status(update(&host, snapshot(1, &[]))).await,
+            StatusCode::NO_CONTENT
+        );
         let mut host_connection = connect(&host).await.unwrap();
         assert!(connect(&guest).await.is_err());
 
@@ -461,7 +487,10 @@ mod tests {
         )
         .unwrap();
         let reserve = |key: &SecretKey| {
-            post(ADMISSION_PATH, &Signed::sign(key, relay_id, ADMISSION_DOMAIN, &grant).unwrap())
+            post(
+                ADMISSION_PATH,
+                &Signed::sign(key, relay_id, ADMISSION_DOMAIN, &grant).unwrap(),
+            )
         };
         for _ in 0..2 {
             assert_eq!(status(reserve(&guest)).await, StatusCode::NO_CONTENT);
@@ -486,9 +515,16 @@ mod tests {
             StatusCode::NO_CONTENT
         );
         ping(&mut guest_connection).await;
-        assert_eq!(status(update(&host, snapshot(3, &[]))).await, StatusCode::NO_CONTENT);
+        assert_eq!(
+            status(update(&host, snapshot(3, &[]))).await,
+            StatusCode::NO_CONTENT
+        );
         timeout(Duration::from_secs(5), async {
-            while guest_connection.next().await.is_some_and(|message| message.is_ok()) {}
+            while guest_connection
+                .next()
+                .await
+                .is_some_and(|message| message.is_ok())
+            {}
         })
         .await
         .unwrap();

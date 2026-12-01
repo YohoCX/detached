@@ -38,7 +38,9 @@ mod review;
 mod settings;
 mod worksets;
 
-pub use chat::{AskAnswer, Attachment, ChatAction, ChatQuery, ChatRef, HistoryEdit, IMAGE_MAX, OpenChat};
+pub use chat::{
+    AskAnswer, Attachment, ChatAction, ChatQuery, ChatRef, HistoryEdit, IMAGE_MAX, OpenChat,
+};
 pub use council::{CouncilAction, CouncilRef};
 pub use detached_core::git::diff::TextWrite;
 pub use detached_core::types::Folders;
@@ -49,12 +51,12 @@ pub use forge::{
 pub use git::{SyncOp, WorktreeEdit, WorktreeRecipe};
 pub use history::{CommitComparison, CommitView, EMPTY_TREE, FindMatch};
 pub use repos::{BranchEdit, BranchResult, WorkspaceEdit};
-pub use review::{FixAction, FindingRef};
+pub use review::{FindingRef, FixAction};
 pub use settings::{SettingsEdit, SettingsPage};
+use worksets::WorksetReply;
 pub use worksets::{
     EditSession, InspectWorktrees, ProvisionPreview, RunWorkset, WorksetQuery, WorksetRun,
 };
-use worksets::WorksetReply;
 
 const BUFFER: usize = 4;
 const BATCH_ITEMS: usize = 512;
@@ -65,16 +67,29 @@ const ACK_TIMEOUT: Duration = Duration::from_secs(12);
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Call {
-    Status { repo: String },
-    WorkingLineCounts { repo: String },
-    Log { repo: String, query: LogQuery },
+    Status {
+        repo: String,
+    },
+    WorkingLineCounts {
+        repo: String,
+    },
+    Log {
+        repo: String,
+        query: LogQuery,
+    },
     CommitDetails {
         repo: String,
         shas: Vec<String>,
         comparison: CommitComparison,
     },
-    BranchesContaining { repo: String, sha: String },
-    CommitUrl { repo: String, sha: String },
+    BranchesContaining {
+        repo: String,
+        sha: String,
+    },
+    CommitUrl {
+        repo: String,
+        sha: String,
+    },
     Find {
         repos: Vec<String>,
         rev: Option<String>,
@@ -111,10 +126,19 @@ pub enum Call {
         paths: Vec<PathBuf>,
         places: Vec<(String, String)>,
     },
-    Forge { repo: String, read: ForgeRead },
-    SessionsForMr { number: u64 },
-    ReadSettings { repo: Option<String> },
-    Skills { repo: Option<String> },
+    Forge {
+        repo: String,
+        read: ForgeRead,
+    },
+    SessionsForMr {
+        number: u64,
+    },
+    ReadSettings {
+        repo: Option<String>,
+    },
+    Skills {
+        repo: Option<String>,
+    },
     Plugins,
     PluginRows(crate::plugins::TabRef),
     PluginActionPreview {
@@ -122,14 +146,29 @@ pub enum Call {
         action: String,
         row: Option<detached_core::plugins::Row>,
     },
-    EnvOverrides { checkout: String },
-    ProcessDefinitions { repo: String },
-    ProcessLog { repo: String, name: String },
-    ReadSharing { repo: String },
+    EnvOverrides {
+        checkout: String,
+    },
+    ProcessDefinitions {
+        repo: String,
+    },
+    ProcessLog {
+        repo: String,
+        name: String,
+    },
+    ReadSharing {
+        repo: String,
+    },
     VerifyAccount(String),
-    Folders { path: Option<String> },
-    Branches { repo: String },
-    WorktreeRecipe { repo: String },
+    Folders {
+        path: Option<String>,
+    },
+    Branches {
+        repo: String,
+    },
+    WorktreeRecipe {
+        repo: String,
+    },
     SaveFile {
         source: FileSource,
         text: String,
@@ -137,7 +176,9 @@ pub enum Call {
     },
     EditFileSettings(FileSettingsEdit),
     EditSettings(SettingsEdit),
-    EditSkills { agents: bool },
+    EditSkills {
+        agents: bool,
+    },
     EditPlugin(crate::plugins::Edit),
     RunPluginAction {
         tab: crate::plugins::TabRef,
@@ -153,12 +194,24 @@ pub enum Call {
         install: bool,
     },
     EditEnv(EnvEdit),
-    EditProcess { repo: String, edit: proc::Edit },
+    EditProcess {
+        repo: String,
+        edit: proc::Edit,
+    },
     EditSharing(SharingEdit),
     EditWorkspace(WorkspaceEdit),
-    EditBranch { repo: String, edit: BranchEdit },
-    Sync { repo: String, op: SyncOp },
-    EditWorktree { repo: String, edit: WorktreeEdit },
+    EditBranch {
+        repo: String,
+        edit: BranchEdit,
+    },
+    Sync {
+        repo: String,
+        op: SyncOp,
+    },
+    EditWorktree {
+        repo: String,
+        edit: WorktreeEdit,
+    },
     WorksetQuery(WorksetQuery),
     ReadLimits,
     PreviewAcceptance(String),
@@ -167,22 +220,44 @@ pub enum Call {
         rows: Vec<detached_core::sessions::acceptance::Selection>,
         action: detached_core::sessions::acceptance::Action,
     },
-    DraftAcceptance { id: String, draft: review::DraftEdit },
-    FixAction { finding: FindingRef, action: FixAction },
+    DraftAcceptance {
+        id: String,
+        draft: review::DraftEdit,
+    },
+    FixAction {
+        finding: FindingRef,
+        action: FixAction,
+    },
     EditSession(EditSession),
-    RunWorkset { tag: String, run: RunWorkset },
+    RunWorkset {
+        tag: String,
+        run: RunWorkset,
+    },
     ChatQuery(ChatQuery),
     OpenChat(OpenChat),
     StopAgent(String),
-    ChatAction { chat: String, action: ChatAction },
-    AnswerAsk { entry: String, id: String, answer: AskAnswer },
+    ChatAction {
+        chat: String,
+        action: ChatAction,
+    },
+    AnswerAsk {
+        entry: String,
+        id: String,
+        answer: AskAnswer,
+    },
     EditChatHistory(HistoryEdit),
-    CouncilHistory { repo: String, read_only: bool },
+    CouncilHistory {
+        repo: String,
+        read_only: bool,
+    },
     PreviewCouncil(detached_core::council::run::Start),
     StartCouncil(detached_core::council::run::Start),
     AcceptCouncil(Box<detached_core::council::run::Preview>),
     MarkCouncilBranch(detached_core::council::marks::Branch),
-    CouncilAction { run: CouncilRef, action: CouncilAction },
+    CouncilAction {
+        run: CouncilRef,
+        action: CouncilAction,
+    },
     CreateMr {
         repo: String,
         input: detached_core::types::CreateMr,
@@ -197,11 +272,19 @@ pub enum Call {
         project: detached_core::types::Project,
         number: u64,
     },
-    CancelOp { op: u64 },
-    OpenPty { cwd: PathBuf },
-    ClosePty { pty: pty::Id },
+    CancelOp {
+        op: u64,
+    },
+    OpenPty {
+        cwd: PathBuf,
+    },
+    ClosePty {
+        pty: pty::Id,
+    },
     HostUpdateStatus,
-    HostUpdate { action: HostAction },
+    HostUpdate {
+        action: HostAction,
+    },
     RemoteInfo,
     EnrollRelay {
         url: String,
@@ -352,7 +435,8 @@ impl PtyLink {
     }
 
     pub async fn recv(&mut self) -> Result<pty::Event> {
-        let event: pty::Event = until_disconnect(Some(&self.connection), self.pipe.recv()).await??;
+        let event: pty::Event =
+            until_disconnect(Some(&self.connection), self.pipe.recv()).await??;
         match &event {
             pty::Event::Changed {
                 change: pty::Change::Resize(size),
@@ -420,7 +504,10 @@ impl ScopeId {
                 .collect::<Vec<_>>()
                 .join("."),
             Machine::Host(host) => {
-                format!("remote.{prefix}.{}", serde_json::json!([host, self.workspace, tail]))
+                format!(
+                    "remote.{prefix}.{}",
+                    serde_json::json!([host, self.workspace, tail])
+                )
             }
         }
     }
@@ -448,15 +535,22 @@ impl HostUpdateTarget {
                 Err(error) => WriteOutcome::Refused(error),
             });
         }
-        if self.scope.stamp().flatten().is_some_and(|ticket| {
-            self.boot.as_deref() != Some(ticket.boot.as_str())
-        }) {
+        if self
+            .scope
+            .stamp()
+            .flatten()
+            .is_some_and(|ticket| self.boot.as_deref() != Some(ticket.boot.as_str()))
+        {
             return Task::ready(WriteOutcome::Refused(Error::Other(
                 "The host restarted. Check for updates again".into(),
             )));
         }
-        self.scope
-            .write_call(cx, self.boot.as_deref(), Call::HostUpdate { action }, written)
+        self.scope.write_call(
+            cx,
+            self.boot.as_deref(),
+            Call::HostUpdate { action },
+            written,
+        )
     }
 }
 
@@ -485,7 +579,7 @@ impl Scope {
 
     pub fn loopback(machine: String, workspace: String, host: &App) -> Self {
         let (tx, mut rx) = mpsc::channel(BUFFER);
-        host.spawn(async move |cx| {
+        crate::spawn(host, async move |cx| {
             while let Some(pipe) = rx.next().await {
                 cx.update(|cx| serve_local(cx, pipe)).detach();
             }
@@ -541,7 +635,9 @@ impl Scope {
     }
 
     pub(crate) fn stamp(&self) -> Option<Option<Ticket>> {
-        self.connection().ok().map(|connection| connection.map(|c| c.ticket))
+        self.connection()
+            .ok()
+            .map(|connection| connection.map(|c| c.ticket))
     }
 
     pub fn status(&self, cx: &App, repo: String) -> Task<Result<RepoStatus>> {
@@ -708,7 +804,8 @@ impl Scope {
     ) -> (QueryId, Task<Result<Reply>>) {
         if self.id.is_local() {
             let (op, replies) = dispatch(cx, &self.id, call, false);
-            let task = cx.spawn(async move |cx| receive(cx, replies.map(Ok), chunk, on_batch).await);
+            let task =
+                cx.spawn(async move |cx| receive(cx, replies.map(Ok), chunk, on_batch).await);
             return (op, task);
         }
         let scope = self.clone();
@@ -769,24 +866,14 @@ impl Scope {
             return Task::ready(WriteOutcome::Refused(offline()));
         };
         let boot = ticket.boot.clone();
-        self.write_call(
-            cx,
-            Some(&ticket.boot),
-            call,
-            move |reply| match reply {
-                Reply::PtyOpened(id) => Ok(HostedPty { id, boot }),
-                _ => Err(invalid()),
-            },
-        )
+        self.write_call(cx, Some(&ticket.boot), call, move |reply| match reply {
+            Reply::PtyOpened(id) => Ok(HostedPty { id, boot }),
+            _ => Err(invalid()),
+        })
     }
 
     pub fn close_pty(&self, cx: &App, pty: &HostedPty) -> Task<WriteOutcome<()>> {
-        self.write_call(
-            cx,
-            Some(&pty.boot),
-            Call::ClosePty { pty: pty.id },
-            written,
-        )
+        self.write_call(cx, Some(&pty.boot), Call::ClosePty { pty: pty.id }, written)
     }
 
     pub fn attach_pty(
@@ -858,7 +945,10 @@ impl Scope {
         let scope = self.clone();
         cx.spawn(async move |cx| {
             let open = within(cx, OPEN_TIMEOUT, scope.open());
-            let mut pipe = match until_disconnect(Some(&connection), open).await.and_then(|r| r) {
+            let mut pipe = match until_disconnect(Some(&connection), open)
+                .await
+                .and_then(|r| r)
+            {
                 Ok(pipe) => pipe,
                 Err(error) => return WriteOutcome::Refused(error),
             };
@@ -882,7 +972,9 @@ impl Scope {
             match until_disconnect(Some(&connection), run).await {
                 Ok(Ok(Reply::Refused(message))) => WriteOutcome::Refused(Error::Other(message)),
                 Ok(Ok(Reply::Cancelled)) => WriteOutcome::Refused(Error::Cancelled),
-                Ok(Ok(reply)) => result(reply).map_or(WriteOutcome::Unknown, WriteOutcome::Confirmed),
+                Ok(Ok(reply)) => {
+                    result(reply).map_or(WriteOutcome::Unknown, WriteOutcome::Confirmed)
+                }
                 _ => WriteOutcome::Unknown,
             }
         })
@@ -1007,7 +1099,9 @@ pub(crate) enum Reply {
     Matches(Vec<FindMatch>),
     Status(RepoStatus),
     WorkingLineCounts(WorkingLineCounts),
-    StreamDone { truncated: bool },
+    StreamDone {
+        truncated: bool,
+    },
     CommitDetails(Box<CommitView>),
     BranchesContaining(Vec<String>),
     CommitUrl(Option<String>),
@@ -1017,7 +1111,10 @@ pub(crate) enum Reply {
     FileRead(FileRead),
     InlineImage(Option<String>),
     FilePatch(detached_core::git::patch::FilePatch),
-    ComparedFiles(detached_core::types::CompareBase, Vec<detached_core::types::FileChange>),
+    ComparedFiles(
+        detached_core::types::CompareBase,
+        Vec<detached_core::types::FileChange>,
+    ),
     OpenedFiles(Vec<OpenedFile>),
     AvailableFiles(Vec<Location>),
     Forge(Box<ForgeView>),
@@ -1122,167 +1219,178 @@ pub fn serve_local(cx: &App, pipe: Pipe) -> Task<Result<()>> {
     serve_peer(cx, pipe, None)
 }
 
-fn serve_peer(cx: &App, mut pipe: Pipe, peer: Option<String>) -> Task<Result<()>> {
-    cx.spawn(async move |cx| {
-        let first = within(cx, OPEN_TIMEOUT, pipe.recv()).await?;
-        let first = match first {
-            Request::Knock {
-                version,
-                code,
-                name,
-            } => {
-                return remote::serve_knock(pipe, peer, version, code, name, cx).await;
-            }
-            Request::Devices { version, command } => {
-                let reply = if version == Version::current() {
-                    cx.update(|cx| devices::execute(cx, peer, command)).await
-                } else {
-                    Err(invalid())
-                };
-                let reply = reply.map_err(|error| error.to_string());
+fn serve_peer(cx: &App, pipe: Pipe, peer: Option<String>) -> Task<Result<()>> {
+    let stopped = crate::app_closed(cx);
+    cx.spawn(
+        async move |cx| match select(stopped, Box::pin(serve_request(cx, pipe, peer))).await {
+            Either::Left(_) => Err(closed()),
+            Either::Right((result, _)) => result,
+        },
+    )
+}
+
+async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> Result<()> {
+    let first = within(cx, OPEN_TIMEOUT, pipe.recv()).await?;
+    let first = match first {
+        Request::Knock {
+            version,
+            code,
+            name,
+        } => {
+            return remote::serve_knock(pipe, peer, version, code, name, cx).await;
+        }
+        Request::Devices { version, command } => {
+            let reply = if version == Version::current() {
+                cx.update(|cx| devices::execute(cx, peer, command)).await
+            } else {
+                Err(invalid())
+            };
+            let reply = reply.map_err(|error| error.to_string());
+            return within(cx, OPEN_TIMEOUT, pipe.send(&reply)).await;
+        }
+        first => first,
+    };
+    if peer.is_some() {
+        devices::ready(cx).await?;
+    }
+    let check = || cx.update(|cx| peer.as_deref().map_or(Ok(()), |id| devices::access(cx, id)));
+    let first = match first {
+        Request::Subscribe { workspace, version } => {
+            if let Err(access) = check() {
+                let reply = remote::Welcome::Refused { refused: access };
                 return within(cx, OPEN_TIMEOUT, pipe.send(&reply)).await;
             }
-            first => first,
-        };
-        if peer.is_some() {
-            devices::ready(cx).await?;
+            return remote::subscribe(pipe, workspace, version, peer, cx).await;
         }
-        let check = || cx.update(|cx| peer.as_deref().map_or(Ok(()), |id| devices::access(cx, id)));
-        let first = match first {
-            Request::Subscribe { workspace, version } => {
-                if let Err(access) = check() {
-                    let reply = remote::Welcome::Refused { refused: access };
-                    return within(cx, OPEN_TIMEOUT, pipe.send(&reply)).await;
-                }
-                return remote::subscribe(pipe, workspace, version, peer, cx).await;
-            }
-            Request::AttachPty {
-                workspace,
-                version,
-                ticket,
-                pty,
-                offset,
-            } => {
-                let scope = ScopeId::local(workspace.clone());
-                if let Err(access) = check() {
-                    let reply = Err::<(), _>(Error::from(access).to_string());
-                    return within(cx, OPEN_TIMEOUT, pipe.send(&reply)).await;
-                }
-                let connection =
-                    cx.update(|cx| remote::host_connection(&ticket, &scope, peer.as_deref(), cx));
-                if let Some(connection) = connection
-                    && version == Version::current()
-                {
-                    let attachment = pty::serve(pipe, workspace, pty, offset, cx);
-                    return until_disconnect(Some(&connection), attachment).await?;
-                }
-                return Err(offline());
-            }
-            first => first,
-        };
-        let Request::Start {
-            id,
+        Request::AttachPty {
             workspace,
             version,
             ticket,
-            call,
-            mut cancelled,
-        } = first
-        else {
+            pty,
+            offset,
+        } => {
+            let scope = ScopeId::local(workspace.clone());
+            if let Err(access) = check() {
+                let reply = Err::<(), _>(Error::from(access).to_string());
+                return within(cx, OPEN_TIMEOUT, pipe.send(&reply)).await;
+            }
+            let connection =
+                cx.update(|cx| remote::host_connection(&ticket, &scope, peer.as_deref(), cx));
+            if let Some(connection) = connection
+                && version == Version::current()
+            {
+                let attachment = pty::serve(pipe, workspace, pty, offset, cx);
+                return until_disconnect(Some(&connection), attachment).await?;
+            }
+            return Err(offline());
+        }
+        first => first,
+    };
+    let Request::Start {
+        id,
+        workspace,
+        version,
+        ticket,
+        call,
+        mut cancelled,
+    } = first
+    else {
+        return Err(invalid());
+    };
+    let scope = ScopeId::local(workspace);
+    let connection = ticket.as_ref().and_then(|ticket| {
+        cx.update(|cx| remote::host_connection(ticket, &scope, peer.as_deref(), cx))
+    });
+    let refusal = if let Err(access) = check() {
+        Some(Error::from(access).to_string())
+    } else if version != Version::current() {
+        Some("host protocol or build version differs".into())
+    } else if (peer.is_some() || ticket.is_some() || call.is_write()) && connection.is_none() {
+        Some("host workspace subscription expired".into())
+    } else if let Call::CouncilHistory { repo, .. } = call.as_ref()
+        && !cx.update(|cx| council::repo_in(&scope, repo, cx))
+    {
+        Some("Repository is outside this workspace".into())
+    } else {
+        None
+    };
+    if let Some(message) = refusal {
+        let reply = Reply::Refused(message);
+        return within(cx, OPEN_TIMEOUT, pipe.send(&Response { id, reply })).await;
+    }
+    let Pipe { mut tx, mut rx } = pipe;
+    match rx.try_recv() {
+        Ok(frame) => {
+            check_cancel(&frame, id)?;
+            cancelled = true;
+        }
+        Err(mpsc::TryRecvError::Empty) => {}
+        Err(mpsc::TryRecvError::Closed) => return Err(closed()),
+    }
+    if call.is_write() {
+        if cancelled {
             return Err(invalid());
-        };
-        let scope = ScopeId::local(workspace);
-        let connection = ticket.as_ref().and_then(|ticket| {
-            cx.update(|cx| remote::host_connection(ticket, &scope, peer.as_deref(), cx))
-        });
-        let refusal = if let Err(access) = check() {
-            Some(Error::from(access).to_string())
-        } else if version != Version::current() {
-            Some("host protocol or build version differs".into())
-        } else if (peer.is_some() || ticket.is_some() || call.is_write()) && connection.is_none() {
-            Some("host workspace subscription expired".into())
-        } else if let Call::CouncilHistory { repo, .. } = call.as_ref()
-            && !cx.update(|cx| council::repo_in(&scope, repo, cx))
-        {
-            Some("Repository is outside this workspace".into())
-        } else {
-            None
-        };
-        if let Some(message) = refusal {
-            let reply = Reply::Refused(message);
-            return within(cx, OPEN_TIMEOUT, pipe.send(&Response { id, reply })).await;
         }
-        let Pipe { mut tx, mut rx } = pipe;
-        match rx.try_recv() {
-            Ok(frame) => {
-                check_cancel(&frame, id)?;
-                cancelled = true;
-            }
-            Err(mpsc::TryRecvError::Empty) => {}
-            Err(mpsc::TryRecvError::Closed) => return Err(closed()),
-        }
-        if call.is_write() {
-            if cancelled {
-                return Err(invalid());
-            }
-            let work = cx.update(|cx| dispatch_write(*call, &scope, true, cx));
-            let (ack, wait) = oneshot::channel();
-            // The reply pipe can close before accepted work finishes.
-            cx.spawn(async move |_| {
-                let _ = ack.send(work.await);
-            })
-            .detach();
-            let send = async {
-                tx.send(encode(&Response {
-                    id,
-                    reply: Reply::Accepted,
-                })?)
+        let work = cx.update(|cx| dispatch_write(*call, &scope, true, cx));
+        let (ack, wait) = oneshot::channel();
+        // The reply pipe can close before accepted work finishes.
+        cx.spawn(async move |_| {
+            let _ = ack.send(work.await);
+        })
+        .detach();
+        let send = async {
+            tx.send(encode(&Response {
+                id,
+                reply: Reply::Accepted,
+            })?)
+            .await
+            .map_err(|_| closed())?;
+            let reply = wait
                 .await
-                .map_err(|_| closed())?;
-                let reply = wait.await.map_err(|_| closed())?.unwrap_or_else(Reply::from);
-                tx.send(encode(&Response { id, reply })?)
-                    .await
-                    .map_err(|_| closed())
-            };
-            pin_mut!(send);
-            let run = async {
-                match select(rx.next(), send).await {
-                    Either::Left(_) => Err(closed()),
-                    Either::Right((result, _)) => result,
+                .map_err(|_| closed())?
+                .unwrap_or_else(Reply::from);
+            tx.send(encode(&Response { id, reply })?)
+                .await
+                .map_err(|_| closed())
+        };
+        pin_mut!(send);
+        let run = async {
+            match select(rx.next(), send).await {
+                Either::Left(_) => Err(closed()),
+                Either::Right((result, _)) => result,
+            }
+        };
+        return until_disconnect(connection.as_ref(), run).await?;
+    }
+    let (op, replies) = cx.update(|cx| dispatch(cx, &scope, *call, cancelled));
+    let control = async {
+        while let Some(frame) = rx.next().await {
+            check_cancel(&frame, id)?;
+            op.cancel();
+        }
+        Err(closed())
+    };
+    let send = async {
+        pin_mut!(replies);
+        while let Some(reply) = replies.next().await {
+            let frame = match encode(&Response { id, reply }) {
+                Ok(frame) => frame,
+                Err(error) => {
+                    op.cancel();
+                    let reply = error.into();
+                    return tx
+                        .send(encode(&Response { id, reply })?)
+                        .await
+                        .map_err(|_| closed());
                 }
             };
-            return until_disconnect(connection.as_ref(), run).await?;
+            tx.send(frame).await.map_err(|_| closed())?;
         }
-        let (op, replies) = cx.update(|cx| dispatch(cx, &scope, *call, cancelled));
-        let control = async {
-            while let Some(frame) = rx.next().await {
-                check_cancel(&frame, id)?;
-                op.cancel();
-            }
-            Err(closed())
-        };
-        let send = async {
-            pin_mut!(replies);
-            while let Some(reply) = replies.next().await {
-                let frame = match encode(&Response { id, reply }) {
-                    Ok(frame) => frame,
-                    Err(error) => {
-                        op.cancel();
-                        let reply = error.into();
-                        return tx
-                            .send(encode(&Response { id, reply })?)
-                            .await
-                            .map_err(|_| closed());
-                    }
-                };
-                tx.send(frame).await.map_err(|_| closed())?;
-            }
-            Ok(())
-        };
-        pin_mut!(control, send);
-        let run = async { select(control, send).await.factor_first().0 };
-        until_disconnect(connection.as_ref(), run).await?
-    })
+        Ok(())
+    };
+    pin_mut!(control, send);
+    let run = async { select(control, send).await.factor_first().0 };
+    until_disconnect(connection.as_ref(), run).await?
 }
 
 fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Task<Result<Reply>> {
@@ -1303,9 +1411,12 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
             })
         }
         Call::EditPlugin(edit) => crate::plugins::change(edit, scope, cx),
-        Call::RunPluginAction { tab, action, row, preview } => {
-            crate::plugins::run(cx, scope, tab, action, row, preview)
-        }
+        Call::RunPluginAction {
+            tab,
+            action,
+            row,
+            preview,
+        } => crate::plugins::run(cx, scope, tab, action, row, preview),
         Call::OpenPluginTui(tab) => crate::plugins::open_tui(tab, scope, cx),
         Call::EditAgents(edit) => crate::agents::edit(edit, cx),
         Call::OpenAgentTerminal { cwd, id, install } => {
@@ -1313,7 +1424,9 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
         }
         Call::EditEnv(edit) => {
             let core = crate::core(cx).clone();
-            blocking::run(cx, move || crate::secrets::edit(&core, edit).map(|()| Reply::Written))
+            blocking::run(cx, move || {
+                crate::secrets::edit(&core, edit).map(|()| Reply::Written)
+            })
         }
         Call::EditProcess { repo, edit } => {
             let done = proc::edit(cx, scope, repo, edit);
@@ -1349,13 +1462,22 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
         Call::ChatAction { chat, action } => chat::action(chat, action, scope, cx),
         Call::AnswerAsk { entry, id, answer } => chat::answer(entry, id, answer, scope, cx),
         Call::EditChatHistory(edit) => chat::history_edit(edit, scope, cx),
-        call @ (Call::StartCouncil(_) | Call::PreviewCouncil(_) | Call::AcceptCouncil(_)
-        | Call::MarkCouncilBranch(_) | Call::CouncilAction { .. }) => {
-            council::edit(call, scope, remote, cx)
-        }
-        Call::CreateMr { repo, input, source } => forge::create(repo, input, *source, scope, cx),
+        call @ (Call::StartCouncil(_)
+        | Call::PreviewCouncil(_)
+        | Call::AcceptCouncil(_)
+        | Call::MarkCouncilBranch(_)
+        | Call::CouncilAction { .. }) => council::edit(call, scope, remote, cx),
+        Call::CreateMr {
+            repo,
+            input,
+            source,
+        } => forge::create(repo, input, *source, scope, cx),
         Call::EditForge { repo, edit } => forge::edit(repo, edit, scope, cx),
-        Call::FetchMr { repo, project, number } => forge::fetch(repo, project, number, scope, cx),
+        Call::FetchMr {
+            repo,
+            project,
+            number,
+        } => forge::fetch(repo, project, number, scope, cx),
         Call::CancelOp { op } => {
             if Activity::global(cx)
                 .read(cx)
@@ -1380,7 +1502,9 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
         Call::ClosePty { pty } => {
             let ptys = Ptys::get(cx);
             let workspace = scope.workspace.clone();
-            blocking::run(cx, move || ptys.close(&workspace, pty).map(|()| Reply::Written))
+            blocking::run(cx, move || {
+                ptys.close(&workspace, pty).map(|()| Reply::Written)
+            })
         }
         Call::HostUpdate { action } => {
             let done = update::host_action(scope.clone(), action, cx);
@@ -1489,9 +1613,9 @@ fn dispatch(
                     Ok(Reply::AvailableFiles(files))
                 }
                 Call::Forge { repo, read } => forge::read(&core, &repo, read),
-                Call::SessionsForMr { number } => {
-                    Ok(Reply::SessionsForMr(api::sessions_for_mr(&core, &sessions, number, id)))
-                }
+                Call::SessionsForMr { number } => Ok(Reply::SessionsForMr(api::sessions_for_mr(
+                    &core, &sessions, number, id,
+                ))),
                 Call::ReadSettings { repo } => Ok(settings::read(&core, repo.as_deref())),
                 Call::Skills { repo } => {
                     detached_core::skills::Skills::load(&core, repo.as_deref()).map(Reply::Skills)
@@ -1510,7 +1634,9 @@ fn dispatch(
                         .map(Reply::ProcessDefinitions)
                 }
                 Call::ProcessLog { .. } => Ok(Reply::ProcessLog(log)),
-                Call::ReadSharing { repo } => crate::sharing::read(&core, &repo).map(Reply::Sharing),
+                Call::ReadSharing { repo } => {
+                    crate::sharing::read(&core, &repo).map(Reply::Sharing)
+                }
                 Call::VerifyAccount(id) => {
                     api::verify_account(&core, &id).map(Reply::AccountVerified)
                 }
@@ -1520,9 +1646,9 @@ fn dispatch(
                 Call::HostUpdateStatus => {
                     host_status.expect("host status request")().map(Reply::HostUpdateStatus)
                 }
-                Call::RemoteInfo => Ok(Reply::RemoteInfo(
-                    remote_info.expect("remote info request"),
-                )),
+                Call::RemoteInfo => {
+                    Ok(Reply::RemoteInfo(remote_info.expect("remote info request")))
+                }
                 Call::PreviewAcceptance(id) => review::preview(&core, &workspace, &id),
                 Call::ReadLimits => detached_core::limits::Snapshot::load(&core).map(Reply::Limits),
                 Call::WorksetQuery(query) => worksets::query(&core, &workspace, query),
@@ -1553,12 +1679,7 @@ struct StreamOutput<'a> {
 }
 
 impl<'a> StreamOutput<'a> {
-    fn new(
-        core: &'a AppState,
-        id: u64,
-        tx: mpsc::Sender<Reply>,
-        stop: AbortRegistration,
-    ) -> Self {
+    fn new(core: &'a AppState, id: u64, tx: mpsc::Sender<Reply>, stop: AbortRegistration) -> Self {
         Self {
             core,
             id,
@@ -1685,11 +1806,15 @@ mod tests {
             boot: scope.stamp().flatten().unwrap().boot,
         };
         assert_eq!(
-            host.read(|cx| Ptys::get(cx).cwd(pty.id.as_u64())).as_deref(),
+            host.read(|cx| Ptys::get(cx).cwd(pty.id.as_u64()))
+                .as_deref(),
             Some(host_dir.path())
         );
         assert!(cx.read(|cx| Ptys::get(cx).cwd(pty.id.as_u64())).is_none());
-        assert!(host.read(|cx| Ptys::get(cx).close("other", pty.id)).is_err());
+        assert!(
+            host.read(|cx| Ptys::get(cx).close("other", pty.id))
+                .is_err()
+        );
 
         let attach = |cx: &TestAppContext, scope: &Scope, offset| {
             let task = cx.read(|cx| scope.attach_pty(cx, &pty, offset));
@@ -1712,43 +1837,46 @@ mod tests {
             pixel_height: 496,
         };
         foreground.block_test(link.send(size.into())).unwrap();
-        let send_and_read =
-            |cx: &mut TestAppContext, mut link: PtyLink, input: &'static str, expected: &'static str| {
-                let done = Rc::new(Cell::new(false));
-                let finished = done.clone();
-                let reply = cx.read(|cx| {
-                    cx.spawn(async move |_| {
-                        let result: Result<()> = async {
-                            link.send(pty::Control::Input(input.as_bytes().to_vec())).await?;
-                            let mut output = Vec::new();
-                            loop {
-                                match link.recv().await? {
-                                    pty::Event::Changed {
-                                        change: pty::Change::Output(bytes),
-                                        ..
-                                    } => {
-                                        output.extend(bytes);
-                                        if String::from_utf8_lossy(&output).contains(expected) {
-                                            return Ok(());
-                                        }
+        let send_and_read = |cx: &mut TestAppContext,
+                             mut link: PtyLink,
+                             input: &'static str,
+                             expected: &'static str| {
+            let done = Rc::new(Cell::new(false));
+            let finished = done.clone();
+            let reply = cx.read(|cx| {
+                cx.spawn(async move |_| {
+                    let result: Result<()> = async {
+                        link.send(pty::Control::Input(input.as_bytes().to_vec()))
+                            .await?;
+                        let mut output = Vec::new();
+                        loop {
+                            match link.recv().await? {
+                                pty::Event::Changed {
+                                    change: pty::Change::Output(bytes),
+                                    ..
+                                } => {
+                                    output.extend(bytes);
+                                    if String::from_utf8_lossy(&output).contains(expected) {
+                                        return Ok(());
                                     }
-                                    pty::Event::Exited => {
-                                        return Err(Error::Other(format!(
-                                            "PTY exited before printing {expected}"
-                                        )));
-                                    }
-                                    _ => {}
                                 }
+                                pty::Event::Exited => {
+                                    return Err(Error::Other(format!(
+                                        "PTY exited before printing {expected}"
+                                    )));
+                                }
+                                _ => {}
                             }
                         }
-                        .await;
-                        finished.set(true);
-                        result.map(|()| link)
-                    })
-                });
-                crate::wait_until(cx, |_| done.get());
-                foreground.block_test(reply).unwrap()
-            };
+                    }
+                    .await;
+                    finished.set(true);
+                    result.map(|()| link)
+                })
+            });
+            crate::wait_until(cx, |_| done.get());
+            foreground.block_test(reply).unwrap()
+        };
         let link = send_and_read(cx, link, "alpha\n", "reply 1 alpha 31 92");
         let next = link.next;
         drop(link);
@@ -1756,7 +1884,10 @@ mod tests {
         cx.update(|_| ());
         cx.run_until_parked();
         let offline = cx.read(|cx| scope.close_pty(cx, &pty));
-        assert!(matches!(foreground.block_test(offline), WriteOutcome::Refused(_)));
+        assert!(matches!(
+            foreground.block_test(offline),
+            WriteOutcome::Refused(_)
+        ));
 
         let (_remote, scope) = connect(cx);
         let unavailable = cx.read(|cx| scope.attach_pty(cx, &pty, u64::MAX));
@@ -1784,7 +1915,10 @@ mod tests {
         }
         let mut link = send_and_read(cx, link, "beta\n", "reply 2 beta 31 92");
         let close = cx.read(|cx| scope.close_pty(cx, &pty));
-        assert!(matches!(foreground.block_test(close), WriteOutcome::Confirmed(())));
+        assert!(matches!(
+            foreground.block_test(close),
+            WriteOutcome::Confirmed(())
+        ));
         loop {
             match foreground.block_test(link.recv()).unwrap() {
                 pty::Event::Exited => break,
@@ -1793,7 +1927,10 @@ mod tests {
             }
         }
         let invalid = cx.read(|cx| scope.open_pty(cx, host_dir.path().join("missing")));
-        assert!(matches!(foreground.block_test(invalid), WriteOutcome::Refused(_)));
+        assert!(matches!(
+            foreground.block_test(invalid),
+            WriteOutcome::Refused(_)
+        ));
     }
 
     struct TestWrite {
@@ -1880,11 +2017,17 @@ mod tests {
         });
         drop(ack);
         drop(feed);
-        assert!(matches!(foreground.block_test(write), WriteOutcome::Unknown));
+        assert!(matches!(
+            foreground.block_test(write),
+            WriteOutcome::Unknown
+        ));
         cx.run_until_parked();
         cx.read(|cx| assert_eq!(remote.read(cx).state(), &LinkState::Reconnecting));
         let offline = cx.read(|cx| scope.write_call(cx, Some(&boot), Call::TestWrite, written));
-        assert!(matches!(foreground.block_test(offline), WriteOutcome::Refused(_)));
+        assert!(matches!(
+            foreground.block_test(offline),
+            WriteOutcome::Refused(_)
+        ));
 
         cx.executor().advance_clock(Duration::from_secs(1));
         let pipe = foreground.block_test(pipes.next()).unwrap();
@@ -1901,16 +2044,17 @@ mod tests {
         let (mut stale, pipe) = Pipe::pair();
         let _stale = host.update(|cx| serve_local(cx, pipe));
         let outcome = foreground.block_test(async {
-            stale.send(&Request::Start {
-                id: request_id(),
-                workspace: scope.id().workspace.clone(),
-                version: Version::current(),
-                ticket: Some(old_ticket),
-                call: Box::new(Call::CancelOp { op: id }),
-                cancelled: false,
-            })
-            .await
-            .unwrap();
+            stale
+                .send(&Request::Start {
+                    id: request_id(),
+                    workspace: scope.id().workspace.clone(),
+                    version: Version::current(),
+                    ticket: Some(old_ticket),
+                    call: Box::new(Call::CancelOp { op: id }),
+                    cancelled: false,
+                })
+                .await
+                .unwrap();
             stale.recv::<Response>().await.unwrap()
         });
         assert!(matches!(outcome.reply, Reply::Refused(_)));
@@ -2043,7 +2187,9 @@ mod tests {
         assert_eq!(*subjects.borrow(), expected);
 
         let (query, task) = cx.update(|cx| {
-            scope.log(cx, repo, head(), |_, _| panic!("cancelled log emitted rows"))
+            scope.log(cx, repo, head(), |_, _| {
+                panic!("cancelled log emitted rows")
+            })
         });
         drop(query);
         assert!(matches!(

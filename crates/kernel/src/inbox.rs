@@ -302,13 +302,20 @@ pub fn workers<'a>(scope: &ScopeId, cx: &'a App) -> impl Iterator<Item = Entity<
     let (local, remote) = if scope.is_local() {
         (Some(session::all(cx)), None)
     } else {
-        (None, Messages::global(cx).read(cx).mirrored_workers.get(scope))
+        (
+            None,
+            Messages::global(cx).read(cx).mirrored_workers.get(scope),
+        )
     };
     local
         .into_iter()
         .flatten()
         .filter(|s| s.read(cx).is_worker())
-        .chain(remote.into_iter().flat_map(|workers| workers.values().cloned()))
+        .chain(
+            remote
+                .into_iter()
+                .flat_map(|workers| workers.values().cloned()),
+        )
 }
 
 pub(crate) fn changed(cx: &mut App) {
@@ -727,10 +734,21 @@ pub fn watch(cx: &mut App, watcher: &str, who: &Identity, w: &WatchAct) -> Resul
     let target = given.map_or_else(|| "pipeline".into(), |p| format!("pipeline #{p}"));
     let said = format!("Watching {which} in {repo}: one message once it ends.");
     let workspace = who.workset.as_ref().map_or_else(
-        || crate::workspace::Workspace::get(cx).local_id().workspace.clone(),
+        || {
+            crate::workspace::Workspace::get(cx)
+                .local_id()
+                .workspace
+                .clone()
+        },
         |(workspace, _)| workspace.clone(),
     );
-    let r = forge::pipelines(cx, crate::calls::Scope::local(workspace), &w.repo, None, false);
+    let r = forge::pipelines(
+        cx,
+        crate::calls::Scope::local(workspace),
+        &w.repo,
+        None,
+        false,
+    );
     let held = Rc::new(Interest::new(r.clone(), cx));
     // A new pipeline appears only on a reload, which nothing else asks for while none runs.
     let reload = held.clone();

@@ -417,9 +417,7 @@ async fn follow_host(
                     let shown = this.update(cx, |s, cx| {
                         s.grid = grid;
                         s.title = title;
-                        if ready
-                            && let Some(hosted) = &mut s.hosted
-                        {
+                        if ready && let Some(hosted) = &mut s.hosted {
                             hosted.input = link.input();
                         }
                         if exited {

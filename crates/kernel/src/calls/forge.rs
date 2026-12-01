@@ -26,14 +26,30 @@ pub enum ForgeRead {
     Mrs(MrFilter),
     CurrentMr,
     Mr(u64),
-    Pipelines { mr: Option<u64>, all: bool },
+    Pipelines {
+        mr: Option<u64>,
+        all: bool,
+    },
     PipelineHosts,
-    Jobs { project: Project, pipeline: u64 },
-    Log { project: Project, job: u64, offset: u64 },
+    Jobs {
+        project: Project,
+        pipeline: u64,
+    },
+    Log {
+        project: Project,
+        job: u64,
+        offset: u64,
+    },
     NewMr,
     RunOptions(Option<Project>),
-    NeedsMrFetch { base: String, head: String },
-    Comparison { mr: Box<MergeRequest>, head: String },
+    NeedsMrFetch {
+        base: String,
+        head: String,
+    },
+    Comparison {
+        mr: Box<MergeRequest>,
+        head: String,
+    },
     Hunks(DiffDoc),
 }
 
@@ -124,10 +140,15 @@ impl Scope {
         project: Project,
         pipeline: u64,
     ) -> Task<Result<Vec<Stage>>> {
-        self.forge_read(cx, repo, ForgeRead::Jobs { project, pipeline }, |view| match view {
-            ForgeView::Jobs(stages) => Some(stages),
-            _ => None,
-        })
+        self.forge_read(
+            cx,
+            repo,
+            ForgeRead::Jobs { project, pipeline },
+            |view| match view {
+                ForgeView::Jobs(stages) => Some(stages),
+                _ => None,
+            },
+        )
     }
 
     pub fn job_log(
@@ -138,10 +159,19 @@ impl Scope {
         job: u64,
         offset: u64,
     ) -> Task<Result<JobLogChunk>> {
-        self.forge_read(cx, repo, ForgeRead::Log { project, job, offset }, |view| match view {
-            ForgeView::Log(chunk) => Some(chunk),
-            _ => None,
-        })
+        self.forge_read(
+            cx,
+            repo,
+            ForgeRead::Log {
+                project,
+                job,
+                offset,
+            },
+            |view| match view {
+                ForgeView::Log(chunk) => Some(chunk),
+                _ => None,
+            },
+        )
     }
 
     pub fn create_mr(
@@ -188,10 +218,12 @@ impl Scope {
                     head: head.clone(),
                 };
                 let missing = cx
-                    .update(|cx| scope.forge_read(cx, repo.clone(), read, |view| match view {
-                        ForgeView::NeedsMrFetch(missing) => Some(missing),
-                        _ => None,
-                    }))
+                    .update(|cx| {
+                        scope.forge_read(cx, repo.clone(), read, |view| match view {
+                            ForgeView::NeedsMrFetch(missing) => Some(missing),
+                            _ => None,
+                        })
+                    })
                     .await?;
                 if missing {
                     let (tx, rx) = oneshot::channel();
@@ -211,25 +243,29 @@ impl Scope {
                     head = rx.await.map_err(|_| Error::Cancelled)??;
                 }
             }
-            cx
-                .update(|cx| {
-                    let read = ForgeRead::Comparison { mr: Box::new(mr), head };
-                    scope.forge_read(cx, repo, read, |view| match view {
-                        ForgeView::Comparison(ready, reloaded) => Some((ready, reloaded)),
-                        _ => None,
-                    })
+            cx.update(|cx| {
+                let read = ForgeRead::Comparison {
+                    mr: Box::new(mr),
+                    head,
+                };
+                scope.forge_read(cx, repo, read, |view| match view {
+                    ForgeView::Comparison(ready, reloaded) => Some((ready, reloaded)),
+                    _ => None,
                 })
-                .await
+            })
+            .await
         })
     }
 }
 
 pub(super) fn read(core: &AppState, repo: &str, read: ForgeRead) -> Result<Reply> {
     let view = match read {
-        ForgeRead::Mrs(filter) => ForgeView::Mrs(match setup_problem(&api::forge_hosts(core, repo)?) {
-            Some(problem) => Listed::Setup(problem),
-            None => Listed::Mrs(api::list_mrs(core, repo, filter)?),
-        }),
+        ForgeRead::Mrs(filter) => {
+            ForgeView::Mrs(match setup_problem(&api::forge_hosts(core, repo)?) {
+                Some(problem) => Listed::Setup(problem),
+                None => Listed::Mrs(api::list_mrs(core, repo, filter)?),
+            })
+        }
         ForgeRead::CurrentMr => ForgeView::CurrentMr(api::current_mr(core, repo)?),
         ForgeRead::Mr(number) => ForgeView::Mr(MrDetail {
             mr: api::get_mr(core, repo, number)?,
@@ -243,9 +279,11 @@ pub(super) fn read(core: &AppState, repo: &str, read: ForgeRead) -> Result<Reply
         ForgeRead::Jobs { project, pipeline } => {
             ForgeView::Jobs(api::pipeline_jobs(core, repo, &project, pipeline)?)
         }
-        ForgeRead::Log { project, job, offset } => {
-            ForgeView::Log(api::job_log_page(core, repo, &project, job, offset)?)
-        }
+        ForgeRead::Log {
+            project,
+            job,
+            offset,
+        } => ForgeView::Log(api::job_log_page(core, repo, &project, job, offset)?),
         ForgeRead::NewMr => ForgeView::NewMr(match setup_problem(&api::forge_hosts(core, repo)?) {
             Some(hint) => Err(hint),
             None => Ok(api::new_mr(core, repo)?),
@@ -260,7 +298,12 @@ pub(super) fn read(core: &AppState, repo: &str, read: ForgeRead) -> Result<Reply
                 return Err(invalid());
             };
             ForgeView::Hunks(api::hunk_ranges(
-                core, repo, &base, &head, &doc.path, doc.orig_path.as_deref(),
+                core,
+                repo,
+                &base,
+                &head,
+                &doc.path,
+                doc.orig_path.as_deref(),
             )?)
         }
     };
@@ -322,7 +365,16 @@ fn comparison(core: &AppState, repo: &str, mr: &MergeRequest, head: String) -> R
     let mut files = api::list_changes(core, repo, &rev(&base), &rev(&head))?;
     files.sort_by_cached_key(|f| (f.path.to_lowercase(), f.path.clone()));
     let moved = head != mr.head_sha;
-    Ok(ForgeView::Comparison(MrComparison { base, head, moved, commits, files }, reloaded))
+    Ok(ForgeView::Comparison(
+        MrComparison {
+            base,
+            head,
+            moved,
+            commits,
+            files,
+        },
+        reloaded,
+    ))
 }
 
 pub(super) fn create(
@@ -334,7 +386,9 @@ pub(super) fn create(
 ) -> Task<Result<Reply>> {
     let core = crate::core(cx).clone();
     let (path, scope) = (repo.clone(), scope.clone());
-    let done = blocking::run(cx, move || api::create_mr_from(&core, &path, &input, &source));
+    let done = blocking::run(cx, move || {
+        api::create_mr_from(&core, &path, &input, &source)
+    });
     cx.spawn(async move |cx| {
         let result = done.await;
         cx.update(|cx| invalidate::publish(cx, &scope, [On::Mrs(repo)].into()));
@@ -342,7 +396,12 @@ pub(super) fn create(
     })
 }
 
-pub(super) fn edit(repo: String, edit: ForgeEdit, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>> {
+pub(super) fn edit(
+    repo: String,
+    edit: ForgeEdit,
+    scope: &ScopeId,
+    cx: &mut App,
+) -> Task<Result<Reply>> {
     let core = crate::core(cx).clone();
     let (path, scope) = (repo.clone(), scope.clone());
     let on = match &edit {
@@ -350,14 +409,22 @@ pub(super) fn edit(repo: String, edit: ForgeEdit, scope: &ScopeId, cx: &mut App)
         _ => On::Pipelines(repo),
     };
     let done = blocking::run(cx, move || match edit {
-        ForgeEdit::Review { project, number, action } => {
-            api::mr_action_on(&core, &path, &project, number, &action)
-        }
+        ForgeEdit::Review {
+            project,
+            number,
+            action,
+        } => api::mr_action_on(&core, &path, &project, number, &action),
         ForgeEdit::Run(input) => api::run_pipeline(&core, &path, &input).map(drop),
-        ForgeEdit::Pipeline { project, id, action } => {
-            api::pipeline_action(&core, &path, &project, id, action)
-        }
-        ForgeEdit::Job { project, id, action } => api::job_action(&core, &path, &project, id, action),
+        ForgeEdit::Pipeline {
+            project,
+            id,
+            action,
+        } => api::pipeline_action(&core, &path, &project, id, action),
+        ForgeEdit::Job {
+            project,
+            id,
+            action,
+        } => api::job_action(&core, &path, &project, id, action),
     });
     cx.spawn(async move |cx| {
         let result = done.await;

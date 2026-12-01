@@ -628,8 +628,10 @@ impl Palette {
                             return;
                         }
                         let error = match ready {
-                            Ok(files) if !files.is_empty()
-                                && w.session_repos().iter().any(|r| r.path == loc.repo) => {
+                            Ok(files)
+                                if !files.is_empty()
+                                    && w.session_repos().iter().any(|r| r.path == loc.repo) =>
+                            {
                                 files::open(cx, loc);
                                 return;
                             }

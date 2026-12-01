@@ -1904,7 +1904,9 @@ fn a_remote_workset_is_created_selected_renamed_and_archived_on_the_host(cx: &mu
             .is_some_and(|e| e.disabled().is_none())
     });
     app.click("sessions.openCreated");
-    wait_until(app, |app| app.workspace(|w, _| w.session_name() == "Remote fix"));
+    wait_until(app, |app| {
+        app.workspace(|w, _| w.session_name() == "Remote fix")
+    });
     let id = app.workspace(|w, _| w.session_id().to_owned());
     let set = sessions::get(&core, &home, &id).unwrap();
     let member = &set.members[0];
@@ -1918,13 +1920,20 @@ fn a_remote_workset_is_created_selected_renamed_and_archived_on_the_host(cx: &mu
     session_menu(app, "Rename session…");
     app.input("Remote fix renamed");
     app.press("enter");
-    wait_until(app, |app| app.workspace(|w, _| w.session_name() == "Remote fix renamed"));
-    assert_eq!(sessions::get(&core, &home, &id).unwrap().name, "Remote fix renamed");
+    wait_until(app, |app| {
+        app.workspace(|w, _| w.session_name() == "Remote fix renamed")
+    });
+    assert_eq!(
+        sessions::get(&core, &home, &id).unwrap().name,
+        "Remote fix renamed"
+    );
 
     open_archive_menu(app);
     wait_until(app, |app| app.find("sessions.archive.confirm").is_some());
     app.click("sessions.archive.confirm");
-    wait_until(app, |app| app.find(("sessions.archive.resume", 0usize)).is_some());
+    wait_until(app, |app| {
+        app.find(("sessions.archive.resume", 0usize)).is_some()
+    });
     assert!(sessions::get(&core, &home, &id).unwrap().archived.is_some());
     assert!(tree.is_dir());
 
@@ -1934,7 +1943,9 @@ fn a_remote_workset_is_created_selected_renamed_and_archived_on_the_host(cx: &mu
             .is_some_and(|e| e.disabled().is_none())
     });
     app.click("sessions.remove.clean");
-    wait_until(app, |app| app.find(("sessions.cleanup.removed", 0usize)).is_some());
+    wait_until(app, |app| {
+        app.find(("sessions.cleanup.removed", 0usize)).is_some()
+    });
     assert!(!tree.exists());
     app.click("sessions.provision.cancel");
     app.click(("sessions.archive.resume", 0usize));

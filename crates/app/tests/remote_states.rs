@@ -96,7 +96,10 @@ fn local_has_no_host_chip_and_switcher_groups_hosts_and_opens_connect_sheet(
     assert!(cx.find("workspaces.popup").is_some());
     assert!(cx.find("workspaces.localHeader").is_some());
     assert!(cx.find("workspaces.remoteHeader").is_some());
-    assert_eq!(label(cx, "workspaces.connect").as_deref(), Some("Connect to a host…"));
+    assert_eq!(
+        label(cx, "workspaces.connect").as_deref(),
+        Some("Connect to a host…")
+    );
 
     cx.press("escape");
     assert!(cx.find("workspaces.popup").is_none());
@@ -199,7 +202,10 @@ fn host_chip_and_banner_cover_connecting_direct_and_relayed_states(cx: &mut Test
         Some("Home · linux · 9 ms")
     );
     assert_eq!(desc(&mut cx, "title.host").as_deref(), Some("direct"));
-    assert!(cx.find("shell.linkBanner").is_none(), "direct has no banner");
+    assert!(
+        cx.find("shell.linkBanner").is_none(),
+        "direct has no banner"
+    );
 
     cx.click("title.host");
     assert!(cx.find("settings").is_some(), "host chip opens Settings");
@@ -234,7 +240,10 @@ fn host_chip_and_banner_cover_connecting_direct_and_relayed_states(cx: &mut Test
     wait_until(&mut cx, |cx| {
         cx.update(|_, cx| Workspace::get(cx).scope().id().is_local())
     });
-    assert!(cx.find("title.host").is_none(), "local workspace has no host chip");
+    assert!(
+        cx.find("title.host").is_none(),
+        "local workspace has no host chip"
+    );
     assert!(cx.find("shell.linkBanner").is_none());
 }
 
@@ -254,7 +263,9 @@ fn reconnecting_down_cached_read_and_retry_show_last_seen_and_live_work(cx: &mut
     let mut cx = open_app(cx);
 
     let online = Rc::new(Cell::new(true));
-    let feeds = Rc::new(RefCell::new(Vec::<Task<detached_core::error::Result<()>>>::new()));
+    let feeds = Rc::new(RefCell::new(
+        Vec::<Task<detached_core::error::Result<()>>>::new(),
+    ));
     let (tx, mut rx) = mpsc::unbounded::<Pipe>();
     let served = feeds.clone();
     host.update(|cx| {

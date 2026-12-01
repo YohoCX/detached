@@ -5,8 +5,8 @@ use detached_core::adapters::{self, PROVIDERS};
 use detached_core::backend::{Kind, Spec};
 use detached_core::chat_settings::Preset;
 use detached_core::error::{Error, Result};
-use detached_core::sessions::acceptance::{self, Action, Outcome, Row, Selection};
 use detached_core::sessions::acceptance::draft::{self, Staged};
+use detached_core::sessions::acceptance::{self, Action, Outcome, Row, Selection};
 use detached_core::sessions::{Job, Workset, chat_owner};
 use gpui::{App, AppContext, Entity, Global, Task};
 
@@ -216,7 +216,9 @@ pub(crate) fn start(
         return Task::ready(Err(Error::Other("Acceptance is already running.".into())));
     }
     if busy(cx, &workspace, &id, &rows) {
-        return Task::ready(Err(Error::Other("Wait for the session's agents to finish.".into())));
+        return Task::ready(Err(Error::Other(
+            "Wait for the session's agents to finish.".into(),
+        )));
     }
     run.update(cx, |r, cx| {
         r.running = true;
@@ -269,7 +271,10 @@ pub(crate) fn start(
                 if matches!(outcome, Outcome::Published(_)) {
                     resource::input(
                         cx,
-                        Input::Scoped(&scope, &BTreeSet::from([On::MrRemote(row.checkout.clone())])),
+                        Input::Scoped(
+                            &scope,
+                            &BTreeSet::from([On::MrRemote(row.checkout.clone())]),
+                        ),
                     );
                 }
                 if let Outcome::Failed(e) | Outcome::Published(Err(e)) = outcome {
@@ -335,7 +340,9 @@ mod tests {
                 r.drafts.insert("web".into(), Draft::Running(web));
             });
             cancel_draft(cx, scope.id(), "session", "api", web);
-            assert!(matches!(run.read(cx).drafts.get("api"), Some(Draft::Running(id)) if *id == api));
+            assert!(
+                matches!(run.read(cx).drafts.get("api"), Some(Draft::Running(id)) if *id == api)
+            );
             let cancel = scope.cancel_commit_draft(cx, "session".into(), "api".into(), api);
             (run, core, api, web, cancel)
         });
@@ -386,7 +393,9 @@ mod tests {
         let remote = cx.read(|server| {
             client.update(|cx| Remote::loopback("home".into(), ws.clone(), server, cx))
         });
-        wait_until(&mut client, |cx| remote.read(cx).state() == &LinkState::Online);
+        wait_until(&mut client, |cx| {
+            remote.read(cx).state() == &LinkState::Online
+        });
         let scope = client.read(|cx| remote.read(cx).scope().clone());
         let interest = client.update(|cx| {
             let resource = preview(cx, scope.clone(), &set);
@@ -404,15 +413,23 @@ mod tests {
         let lock = cx.read(|cx| crate::core(cx).locks.get(&repos[0]));
         let guard = lock.lock().unwrap();
         let result = client.update(|cx| run(cx, scope.id(), &set.id));
-        let submit = |cx: &App| scope.accept_session(cx, set.id.clone(), rows.clone(), Action::Merge);
+        let submit =
+            |cx: &App| scope.accept_session(cx, set.id.clone(), rows.clone(), Action::Merge);
         let pending = client.read(submit);
         wait_until(&mut client, |cx| result.read(cx).running);
         let executor = client.foreground_executor().clone();
-        assert!(executor.block_test(client.read(submit)).unwrap_err().to_string()
-            .contains("Acceptance is already running"));
+        assert!(
+            executor
+                .block_test(client.read(submit))
+                .unwrap_err()
+                .to_string()
+                .contains("Acceptance is already running")
+        );
         drop(guard);
         executor.block_test(pending).unwrap();
-        wait_until(&mut client, |cx| !result.read(cx).running && result.read(cx).results.len() == 2);
+        wait_until(&mut client, |cx| {
+            !result.read(cx).running && result.read(cx).results.len() == 2
+        });
         let host_result = cx.update(|cx| run(cx, &ScopeId::local(ws), &set.id));
         let results = client.read(|cx| result.read(cx).results.clone());
         assert_eq!(results, cx.read(|cx| host_result.read(cx).results.clone()));

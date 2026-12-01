@@ -74,7 +74,7 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
   changes on the selected kernel.
 - `Pipe` — bounded send and receive channels of complete byte frames.
 - `Pipe::pair()` — creates two connected ends.
-- `serve(cx, pipe, endpoint)` — serves one request from an endpoint authenticated by the transport.
+- `serve(cx, pipe, endpoint)` — serves one authenticated request until it completes or the app closes.
 - `serve_local(cx, pipe)` — serves a trusted, in-process pipe.
 - `Scope::open_pty`, `attach_pty` and `close_pty` open, subscribe to and stop a [hosted terminal](pty.md).
 - `Scope::check_host_update` and `HostUpdateTarget::confirm` read the host release offer and

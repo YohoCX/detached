@@ -370,7 +370,10 @@ impl Panel for DocTab {
                 machine: self.machine.clone(),
                 workspace: self.workspace.clone().unwrap_or_default(),
             };
-            let workset = self.session.as_deref().unwrap_or(detached_core::sessions::MAIN);
+            let workset = self
+                .session
+                .as_deref()
+                .unwrap_or(detached_core::sessions::MAIN);
             self.kind.closing(&self.doc, &scope, workset, cx);
         }
         if let Some(v) = &self.view {

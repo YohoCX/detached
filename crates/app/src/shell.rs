@@ -636,7 +636,13 @@ impl Shell {
             live::observe_runs(cx),
             fixes::observe_runs(cx),
             cx.subscribe_in(&workspace, window, |this, w, e: &Event, window, cx| {
-                if let Event::Shown { scope, session, doc, keep } = e {
+                if let Event::Shown {
+                    scope,
+                    session,
+                    doc,
+                    keep,
+                } = e
+                {
                     if w.read(cx).scope().id() != scope || w.read(cx).session_id() != session {
                         return;
                     }
@@ -1196,8 +1202,8 @@ impl Render for Shell {
             .and_then(|h| remote_state::blocking_view(h, cx));
         let blocked = blocking.is_some();
 
-        let explorer = (!blocked && !creating && !review && self.view != ShellView::Overview)
-            .then(|| {
+        let explorer =
+            (!blocked && !creating && !review && self.view != ShellView::Overview).then(|| {
                 Side::Explorer
                     .pane(files_size, files)
                     .when(files.is_some(), |pane| {

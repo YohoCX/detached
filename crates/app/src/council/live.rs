@@ -495,7 +495,8 @@ impl Form {
                             ui::button("council.form.accept", "Accept these settings", cx)
                                 .test_support()
                                 .on_hint_click(cx.listener(move |f, _, _, cx| {
-                                    let t = current_route(&f.scope, cx).accept_council(cx, shown.clone());
+                                    let t = current_route(&f.scope, cx)
+                                        .accept_council(cx, shown.clone());
                                     f.after(t, cx);
                                 })),
                         );
@@ -778,7 +779,9 @@ pub(super) fn header(council: &Entity<Council>, cx: &App) -> AnyElement {
                     d.child(
                         ui::button("council.resume", "Resume", cx)
                             .test_support()
-                            .on_hint_click(move |_, _, cx| act(&council, CouncilAction::Resume, cx)),
+                            .on_hint_click(move |_, _, cx| {
+                                act(&council, CouncilAction::Resume, cx)
+                            }),
                     )
                 }),
         );
@@ -1037,12 +1040,11 @@ pub(super) fn record_actions<V: 'static>(
                     ui::button("council.close", "Close", cx)
                         .test_support()
                         .on_hint_click(move |_, _, cx| {
-                            let done =
-                                current_route(&scope, cx).council_action(
-                                    cx,
-                                    id.clone(),
-                                    CouncilAction::CloseInterrupted,
-                                );
+                            let done = current_route(&scope, cx).council_action(
+                                cx,
+                                id.clone(),
+                                CouncilAction::CloseInterrupted,
+                            );
                             report(done, cx);
                         }),
                 ),

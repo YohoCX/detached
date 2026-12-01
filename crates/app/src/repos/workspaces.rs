@@ -11,9 +11,9 @@ use gpui_kit::{
     prelude::FluentBuilder, px,
 };
 
-use crate::ui::key_hints::HintClick;
 use super::{State, caret, select_local, select_workspace, widget, workspace_then};
 use crate::remote::{self, HostView, Hosts};
+use crate::ui::key_hints::HintClick;
 use crate::ui::theme::mono;
 use crate::ui::{self, Icon, Signal, radius, space, text, theme};
 use crate::{actions, keymap};
@@ -43,20 +43,26 @@ pub fn workspaces(window: &mut Window, cx: &mut App) -> AnyView {
                 cx.observe(&hosts, |_, _, cx| cx.notify()),
                 cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
                 Workspace::observe(cx, |this: &mut Workspaces, cx| {
-                    if this.open.as_ref().is_some_and(|open| {
-                        open.scope.id() != Workspace::get(cx).scope().id()
-                    }) {
+                    if this
+                        .open
+                        .as_ref()
+                        .is_some_and(|open| open.scope.id() != Workspace::get(cx).scope().id())
+                    {
                         this.open = None;
                     }
                     cx.notify();
                 }),
-                cx.observe_in(&state, window, |this: &mut Workspaces, state, window, cx| {
-                    let next = state.read(cx).workspaces_toggle;
-                    if next != this.seen_toggle {
-                        this.seen_toggle = next;
-                        this.toggle(window, cx);
-                    }
-                }),
+                cx.observe_in(
+                    &state,
+                    window,
+                    |this: &mut Workspaces, state, window, cx| {
+                        let next = state.read(cx).workspaces_toggle;
+                        if next != this.seen_toggle {
+                            this.seen_toggle = next;
+                            this.toggle(window, cx);
+                        }
+                    },
+                ),
             ],
         }
     })
@@ -171,7 +177,12 @@ impl Workspaces {
             return super::say(said, true, cx);
         }
         let fallback = Settings::in_scope(cx, scope.id())
-            .and_then(|s| s.workspaces.iter().find(|w| w.id != id).map(|w| w.id.clone()))
+            .and_then(|s| {
+                s.workspaces
+                    .iter()
+                    .find(|w| w.id != id)
+                    .map(|w| w.id.clone())
+            })
             .unwrap_or_default();
         let window = window.window_handle();
         let this = cx.weak_entity();
@@ -432,7 +443,9 @@ impl Workspaces {
                     .into_any_element()
             }),
             LinkState::Connecting => None,
-            LinkState::Reconnecting => Some(ui::signal_pill(Signal::Wait, "retry", cx).into_any_element()),
+            LinkState::Reconnecting => {
+                Some(ui::signal_pill(Signal::Wait, "retry", cx).into_any_element())
+            }
             LinkState::Down => Some(ui::signal_pill(Signal::Fail, "down", cx).into_any_element()),
             LinkState::Refused(Access::Revoked) => {
                 Some(ui::signal_pill(Signal::Fail, "revoked", cx).into_any_element())
@@ -588,11 +601,18 @@ impl Workspaces {
                     this.escape(window, cx)
                 }
             }))
-            .child(section_header("workspaces.localHeader", LOCAL_HEADER, None, cx))
+            .child(section_header(
+                "workspaces.localHeader",
+                LOCAL_HEADER,
+                None,
+                cx,
+            ))
             .children(local_workspaces.iter().enumerate().map(|(i, w)| {
                 self.workspace_row("workspaces.row", i, local_scope.clone(), w, false, cx)
             }))
-            .when(open.scope.id().is_local(), |d| d.child(self.new_field(open, cx)))
+            .when(open.scope.id().is_local(), |d| {
+                d.child(self.new_field(open, cx))
+            })
             .child(divider(cx))
             .child(section_header(
                 "workspaces.remoteHeader",
@@ -629,7 +649,12 @@ fn section_header(
         .text_color(t.muted)
         .child(left)
         .when_some(right, |d, r| {
-            d.child(div().font_family(mono(cx)).font_weight(FontWeight::NORMAL).child(r))
+            d.child(
+                div()
+                    .font_family(mono(cx))
+                    .font_weight(FontWeight::NORMAL)
+                    .child(r),
+            )
         })
 }
 

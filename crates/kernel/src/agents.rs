@@ -604,7 +604,9 @@ impl Agents {
             return a.clone();
         }
         let a = cx.new(|_| Self::new());
-        cx.global_mut::<HostAgents>().0.insert(id.clone(), a.clone());
+        cx.global_mut::<HostAgents>()
+            .0
+            .insert(id.clone(), a.clone());
         a
     }
 
@@ -769,9 +771,8 @@ mod tests {
             });
             Workspace::get(cx).local_id().workspace.clone()
         });
-        let remote = host.read(|server| {
-            cx.update(|cx| Remote::loopback("home".into(), workspace, server, cx))
-        });
+        let remote = host
+            .read(|server| cx.update(|cx| Remote::loopback("home".into(), workspace, server, cx)));
         wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
         let (scope, mirror) = cx.update(|cx| {
             let scope = remote.read(cx).scope().clone();

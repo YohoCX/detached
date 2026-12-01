@@ -6,9 +6,9 @@ mod skin;
 mod tabs;
 
 pub use doc::{DocKind, DocTab, ViewPosition, doc_kind, register_doc};
-pub(crate) use tabs::{CATEGORIES, close_terminal};
-pub use tabs::tabs_of;
 pub(crate) use tabs::tabs_in;
+pub use tabs::tabs_of;
+pub(crate) use tabs::{CATEGORIES, close_terminal};
 
 use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
@@ -301,7 +301,9 @@ impl Global for Layouts {}
 
 fn layout_key(cx: &App) -> String {
     let w = Workspace::get(cx);
-    w.scope().id().ui_key("session", &[w.session_id(), "layout"])
+    w.scope()
+        .id()
+        .ui_key("session", &[w.session_id(), "layout"])
 }
 
 fn session_key(workspace: &str, session: &str) -> String {

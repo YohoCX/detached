@@ -6,9 +6,9 @@ use std::thread;
 use std::time::Duration;
 
 use detached_core::state::AppState;
-use futures::StreamExt;
 use futures::channel::{mpsc as chan, oneshot};
 use futures::future::AbortHandle;
+use futures::{FutureExt, StreamExt};
 use gpui::{App, Task};
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -48,6 +48,9 @@ pub(crate) fn submit(job: Job) {
 /// settings snapshot to reload if `f` changed settings. A panic in `f` resumes there.
 pub fn run<R: Send + 'static>(cx: &App, f: impl FnOnce() -> R + Send + 'static) -> Task<R> {
     let (tx, rx) = oneshot::channel();
+    let closed = cx
+        .try_global::<crate::AppLifetime>()
+        .map(|life| life.closed.clone());
     submit(Box::new(move || {
         let _ = tx.send(panic::catch_unwind(AssertUnwindSafe(f)));
     }));
@@ -57,7 +60,9 @@ pub fn run<R: Send + 'static>(cx: &App, f: impl FnOnce() -> R + Send + 'static) 
             Ok(Err(p)) => panic::resume_unwind(p),
             Err(_) => unreachable!("a job always answers"),
         };
-        cx.update(crate::settings::refresh);
+        if closed.is_none_or(|closed| closed.now_or_never().is_none()) {
+            cx.update(crate::settings::refresh);
+        }
         r
     })
 }

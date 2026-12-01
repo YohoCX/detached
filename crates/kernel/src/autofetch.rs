@@ -127,12 +127,7 @@ fn tick(cx: &mut App) {
     cx.global_mut::<AutoFetch>().batch = Some(batch);
 }
 
-fn finish(
-    scope: &ScopeId,
-    repo: &str,
-    result: detached_core::error::Result<bool>,
-    cx: &mut App,
-) {
+fn finish(scope: &ScopeId, repo: &str, result: detached_core::error::Result<bool>, cx: &mut App) {
     if matches!(result, Ok(false)) {
         return;
     }
@@ -147,7 +142,9 @@ fn finish(
     let family = w.listed_repos_in(scope).find(|r| r.path == repo);
     let key = w.path_key_in(
         scope,
-        family.and_then(|r| r.worktree_of.as_deref()).unwrap_or(repo),
+        family
+            .and_then(|r| r.worktree_of.as_deref())
+            .unwrap_or(repo),
     );
     let paths: Vec<_> = w
         .listed_repos_in(scope)
@@ -226,7 +223,11 @@ mod tests {
         advance(cx, 1);
         wait_until(cx, |cx| behind(cx) == Some(1));
         wait_until(cx, |cx| {
-            fetched.read(cx).value.as_ref().is_some_and(|s| s.behind == 1)
+            fetched
+                .read(cx)
+                .value
+                .as_ref()
+                .is_some_and(|s| s.behind == 1)
         });
         assert_eq!(
             api::repo_status(&state, other.to_str().unwrap())

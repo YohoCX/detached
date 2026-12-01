@@ -40,7 +40,9 @@ async fn prediction_upgrades_a_live_stream_through_two_nats() {
     let qad_port = qad_ingress.local_addr().unwrap().port();
     let (qad_mapping, peer_mapping) = loop {
         let qad = UdpSocket::bind((HOST, 0)).await.unwrap();
-        let Some(next) = qad.local_addr().unwrap().port().checked_add(1) else { continue };
+        let Some(next) = qad.local_addr().unwrap().port().checked_add(1) else {
+            continue;
+        };
         if let Ok(peer) = UdpSocket::bind((HOST, next)).await {
             break (qad, peer);
         }
@@ -53,7 +55,8 @@ async fn prediction_upgrades_a_live_stream_through_two_nats() {
             .bind_addr_with_opts((ip, 0), BindOpts::default().set_prefix_len(32))
             .unwrap()
     };
-    let (host, mut incoming) = bind(local(HOST).external_addr(host_public_addr), routes.clone()).await;
+    let (host, mut incoming) =
+        bind(local(HOST).external_addr(host_public_addr), routes.clone()).await;
     let (client, _incoming) = bind(local(CLIENT), routes).await;
     let host_inside = host.0.endpoint.bound_sockets()[0];
     let client_inside = client.0.endpoint.bound_sockets()[0];
@@ -89,14 +92,21 @@ async fn prediction_upgrades_a_live_stream_through_two_nats() {
         .endpoint
         .insert_relay(
             url.clone(),
-            Arc::new(RelayConfig::new(url.clone(), Some(RelayQuicConfig::new(qad_port)))),
+            Arc::new(RelayConfig::new(
+                url.clone(),
+                Some(RelayQuicConfig::new(qad_port)),
+            )),
         )
         .await;
     timeout(WAIT, host.0.endpoint.online()).await.unwrap();
     timeout(WAIT, async {
         let mut reports = client.0.endpoint.net_report().stream();
         while let Some(report) = reports.next().await {
-            if report.and_then(|report| report.global_v4).map(SocketAddr::V4) == Some(mapping) {
+            if report
+                .and_then(|report| report.global_v4)
+                .map(SocketAddr::V4)
+                == Some(mapping)
+            {
                 return;
             }
         }
@@ -105,12 +115,18 @@ async fn prediction_upgrades_a_live_stream_through_two_nats() {
     .await
     .unwrap();
 
-    let mut pipe = client.open(EndpointAddr::new(host.id()).with_relay_url(url)).await.unwrap();
+    let mut pipe = client
+        .open(EndpointAddr::new(host.id()).with_relay_url(url))
+        .await
+        .unwrap();
     assert_eq!(client.path(host.id()).unwrap().kind, PathKind::Relayed);
     let frame = vec![0, 0, 0, 1, 7];
     pipe.tx.send(frame.clone()).await.unwrap();
     let mut call = timeout(WAIT, incoming.recv()).await.unwrap().unwrap();
-    assert_eq!(timeout(WAIT, call.pipe.rx.next()).await.unwrap(), Some(frame.clone()));
+    assert_eq!(
+        timeout(WAIT, call.pipe.rx.next()).await.unwrap(),
+        Some(frame.clone())
+    );
 
     assert_eq!(
         selected(&client, host.id(), TransportAddr::is_ip).await,
@@ -121,7 +137,10 @@ async fn prediction_upgrades_a_live_stream_through_two_nats() {
     let id = paths.iter().find(|path| path.is_selected()).unwrap().id();
     let peer = client.0.peers.lock().unwrap()[&host.id()].clone();
     let mut reports = peer.lock().await.as_ref().unwrap().observation.subscribe();
-    _ = timeout(WAIT, reports.wait_for(|state| state.is_predicted(id))).await.unwrap().unwrap();
+    _ = timeout(WAIT, reports.wait_for(|state| state.is_predicted(id)))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(client.path(host.id()).unwrap().kind, PathKind::Predicted);
     relay.shutdown().await.unwrap();
     call.pipe.tx.send(frame.clone()).await.unwrap();

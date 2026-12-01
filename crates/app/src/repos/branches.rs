@@ -384,9 +384,10 @@ impl Popup {
             let locals = hits(local);
             if query.is_empty() {
                 let state = State::global(cx).read(cx);
-                let recent = self.repo.as_ref().and_then(|repo| {
-                    state.recent.get(&(self.scope.id().clone(), repo.clone()))
-                });
+                let recent = self
+                    .repo
+                    .as_ref()
+                    .and_then(|repo| state.recent.get(&(self.scope.id().clone(), repo.clone())));
                 let recent = recent.into_iter().flatten().filter_map(|name| {
                     locals.iter().find(
                         |it| matches!(it, Item::Branch(b, _) if b.full() == name && !b.current()),
@@ -628,7 +629,11 @@ impl Popup {
             say(format!("Creating and checking out {name}…"), false, cx);
         }
         self.act(
-            BranchEdit::Create { name: name.clone(), start, checkout: self.and_checkout },
+            BranchEdit::Create {
+                name: name.clone(),
+                start,
+                checkout: self.and_checkout,
+            },
             move |result, cx| {
                 say(format!("Created branch {name}"), false, cx);
                 if let BranchResult::Created(Some(result)) = result {
@@ -651,7 +656,10 @@ impl Popup {
 
     fn del(&mut self, name: String, force: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.act(
-            BranchEdit::Delete { name: name.clone(), force },
+            BranchEdit::Delete {
+                name: name.clone(),
+                force,
+            },
             move |r, cx| match r {
                 BranchResult::Deleted(DeleteResult::NotMerged { commits }) => {
                     Next::Go(Sub::NotMerged { name, commits })
@@ -689,7 +697,9 @@ impl Popup {
         open(None, cx);
         let (remote, name, full) = (b.remote.clone(), b.name.clone(), full.to_string());
         let activity = Activity::global(cx);
-        let done = self.scope.edit_branch(cx, repo, BranchEdit::DeleteRemote { remote, name });
+        let done = self
+            .scope
+            .edit_branch(cx, repo, BranchEdit::DeleteRemote { remote, name });
         cx.spawn(async move |cx| {
             let done = done.await;
             activity.update(cx, |a, cx| match done {

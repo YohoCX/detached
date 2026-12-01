@@ -43,7 +43,8 @@ pub(crate) fn checkout_in(
         });
         cx.update(|cx| finish_checkout(cx, &scope, &repo, &name, from, rev, result));
         if !scope.is_local() {
-            cx.update(|cx| invalidate::status_in(cx, &scope, &repo)).await;
+            cx.update(|cx| invalidate::status_in(cx, &scope, &repo))
+                .await;
         }
     })
 }
@@ -64,7 +65,10 @@ pub(crate) fn finish_checkout(
     use CheckoutResult::{Carried, Switched};
     if !rev && matches!(result, Ok(Switched { .. } | Carried { .. })) {
         State::global(cx).update(cx, |s, _| {
-            let list = s.recent.entry((scope.clone(), repo.to_owned())).or_default();
+            let list = s
+                .recent
+                .entry((scope.clone(), repo.to_owned()))
+                .or_default();
             *list = recent(list, name, from.as_deref());
         });
     }

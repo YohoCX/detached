@@ -106,8 +106,8 @@ and operations, including agent adapter progress. The host authorizes connection
 - Host op IDs belong to a workspace and a boot. Cancellation checks the ticket and the host's
   current operation list. The status bar displays the selected host workspace's progress and sends
   cancellation with the scope and boot ID captured from the row.
-- Captured scopes keep their cache when the caller releases `Remote`. Protocol 13 carries
-  session preview queries and stale-doc details. A mismatch shows both versions.
+- Captured scopes keep their cache after `Remote` is released. A mismatch shows both versions
+  and closes the rejected pipe. Releasing the serving app also closes its request pipes.
 - Remote access defaults to off. The enabled flag, roster, revoked keys and revision survive a
   restart. Invitations and pending knocks expire on the host clock and are cleared on restart.
   Turning remote off cancels invitations. Revocation cancels invitations issued by that device.
@@ -131,7 +131,7 @@ and operations, including agent adapter progress. The host authorizes connection
 ## Tests
 
 - `crates/kernel/src/remote.rs` covers frame order, repo removal, boot and version changes,
-  reconnection, backpressure, authenticated tickets, pairing and revocation, and relay revisions.
+  reconnection, host shutdown, backpressure, authenticated tickets, devices and relay revisions.
 - `crates/kernel/src/remote/devices.rs` covers atomic save retries and invitation-scoped knocks.
   `crates/kernel/src/calls.rs` covers cancelling an operation after a lost write acknowledgment.
 - `crates/core/src/owner.rs` checks UID authorization and tab scoping. `crates/app/tests/cli.rs`

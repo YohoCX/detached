@@ -636,7 +636,10 @@ mod tests {
         );
         let needs = changed(&["src/watch.rs"]);
         let encoded = serde_json::to_vec(&needs).unwrap();
-        assert_eq!(serde_json::from_slice::<Vec<Need>>(&encoded).unwrap(), needs);
+        assert_eq!(
+            serde_json::from_slice::<Vec<Need>>(&encoded).unwrap(),
+            needs
+        );
         assert!(changed(&["src/watch.rs", "docs/watch.md"]).is_empty());
         assert!(changed(&["src/watch.rsx", "PLAN-X.md"]).is_empty());
         let r = sb.path("repo");

@@ -92,7 +92,10 @@ pub(crate) fn refresh(cx: &mut App) {
         .into_iter()
         .map(|remote| {
             let r = remote.read(cx);
-            (r.scope().id().clone(), (remote.entity_id(), r.snapshot_gen()))
+            (
+                r.scope().id().clone(),
+                (remote.entity_id(), r.snapshot_gen()),
+            )
         })
         .collect();
     let (added, expired) = {
@@ -141,7 +144,8 @@ pub(crate) fn refresh(cx: &mut App) {
             queue = true;
         }
     }
-    if (queue || local_chat) && main_window(cx).is_some() && cx.global::<Desktop>().window.is_none() {
+    if (queue || local_chat) && main_window(cx).is_some() && cx.global::<Desktop>().window.is_none()
+    {
         let opened = !wayland(cx) && open_hud(cx).is_ok();
         if queue && !opened {
             notify(count, cx);

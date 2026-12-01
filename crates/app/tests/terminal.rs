@@ -455,9 +455,7 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
         .detach();
     });
     wait_until(&mut client, |_| {
-        host.read(|cx| {
-            kernel::settings::Settings::ready(cx) && !kernel::invalidate::rescanning(cx)
-        })
+        host.read(|cx| kernel::settings::Settings::ready(cx) && !kernel::invalidate::rescanning(cx))
     });
     let workspace = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
 
@@ -519,13 +517,13 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
         assert_eq!(session.cwd, cwd);
         session.host_target().unwrap().1.clone()
     });
-    let host_tab = SharedString::from(format!(
-        "doc.terminal.{}",
-        reattached.entity_id().as_u64()
-    ));
+    let host_tab = SharedString::from(format!("doc.terminal.{}", reattached.entity_id().as_u64()));
     let host_label = format!("Home · PTY #{}", pty.id.as_u64());
     let link_label = format!("PTY #{} on Home · via relay 48 ms", pty.id.as_u64());
-    assert_eq!(client.find("terminal.link").unwrap().label(), Some(link_label.as_str()));
+    assert_eq!(
+        client.find("terminal.link").unwrap().label(),
+        Some(link_label.as_str())
+    );
     assert_eq!(
         client.find("terminal.scope").unwrap().label(),
         Some(host_label.as_str())
@@ -550,7 +548,9 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
         assert_eq!(s.cwd, local_cwd);
     });
     let local_tab = client.update(|_, cx| {
-        let id = Terminals::global(cx).read(cx).docked[1].entity_id().as_u64();
+        let id = Terminals::global(cx).read(cx).docked[1]
+            .entity_id()
+            .as_u64();
         SharedString::from(format!("doc.terminal.{id}"))
     });
     client.update(|w, cx| {
@@ -574,7 +574,10 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
 
     let attach = client.update(|_, cx| other.attach_pty(cx, &pty, 0));
     let mut driver = executor.block_test(attach).unwrap();
-    while !matches!(executor.block_test(driver.recv()).unwrap(), Event::Ready { .. }) {}
+    while !matches!(
+        executor.block_test(driver.recv()).unwrap(),
+        Event::Ready { .. }
+    ) {}
     let live = client.update(|_, cx| {
         Session::attach_hosted(cwd.clone(), other.clone(), pty.clone(), cx).unwrap()
     });
@@ -587,7 +590,11 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
                 .term
                 .lock()
                 .screen(|c| cells.push((c.row, c.col, c.text.to_owned(), c.cursor)));
-            ((session.grid.cols, session.grid.rows), session.mode(), cells)
+            (
+                (session.grid.cols, session.grid.rows),
+                session.mode(),
+                cells,
+            )
         })
     };
     let scrollback = |cx: &mut VisualTestContext, view: &Entity<Session>| {
@@ -634,9 +641,9 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
     );
     wait_until(cx, |cx| {
         cx.update(|_, cx| {
-            [&live, &reattached].iter().all(|s| {
-                s.read(cx).title() == "before-drop" && s.read(cx).host_status().is_none()
-            })
+            [&live, &reattached]
+                .iter()
+                .all(|s| s.read(cx).title() == "before-drop" && s.read(cx).host_status().is_none())
         })
     });
     let before = snapshot(cx, &live);
@@ -644,7 +651,10 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
     assert!(before.1.alt_screen && before.1.app_cursor && before.1.bracketed_paste);
     assert!(before.1.sgr_mouse && before.1.mouse_drag);
     assert!(
-        before.2.iter().any(|(row, col, _, cursor)| *row == 1 && *col == 9 && *cursor)
+        before
+            .2
+            .iter()
+            .any(|(row, col, _, cursor)| *row == 1 && *col == 9 && *cursor)
     );
 
     online.set(false);
@@ -680,14 +690,17 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
             r"printf '\033]52;c;aGlzdG9yaWNhbA==\007\033[6;8Hafter\033[6;14H\033]2;reply-ok\007'; fi",
         ),
     );
-    wait_until(cx, |cx| cx.update(|_, cx| live.read(cx).title() == "reply-ok"));
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| live.read(cx).title() == "reply-ok")
+    });
     wait_until(cx, |cx| {
         cx.read_from_clipboard().and_then(|c| c.text()).as_deref() == Some("historical")
     });
     cx.write_to_clipboard(ClipboardItem::new_string("keep".into()));
 
     online.set(true);
-    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
     wait_until(cx, |cx| {
         cx.update(|_, cx| {
             reattached.read(cx).host_status().is_none() && reattached.read(cx).title() == "reply-ok"
@@ -696,12 +709,17 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
     let fresh = cx.update(|_, cx| {
         Session::attach_hosted(cwd.clone(), other.clone(), pty.clone(), cx).unwrap()
     });
-    wait_until(cx, |cx| cx.update(|_, cx| fresh.read(cx).host_status().is_none()));
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| fresh.read(cx).host_status().is_none())
+    });
     let after = snapshot(cx, &live);
     assert_eq!(after.0, (42, 12));
     assert!(after.1.alt_screen);
     assert!(
-        after.2.iter().any(|(row, col, _, cursor)| *row == 5 && *col == 13 && *cursor)
+        after
+            .2
+            .iter()
+            .any(|(row, col, _, cursor)| *row == 5 && *col == 13 && *cursor)
     );
     assert_eq!(after, snapshot(cx, &reattached));
     assert_eq!(after, snapshot(cx, &fresh));
@@ -735,7 +753,10 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
     assert_eq!(history, scrollback(cx, &fresh));
 
     let close = cx.update(|_, cx| other.close_pty(cx, &pty));
-    assert!(matches!(executor.block_test(close), WriteOutcome::Confirmed(())));
+    assert!(matches!(
+        executor.block_test(close),
+        WriteOutcome::Confirmed(())
+    ));
     wait_until(cx, |cx| {
         sessions(cx) == 2 && cx.find(host_tab.clone()).is_none()
     });

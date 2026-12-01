@@ -144,7 +144,9 @@ impl Settings {
             }
         } else {
             let snapshot = cx.new(|_| next);
-            cx.global_mut::<HostSettings>().0.insert(host.clone(), snapshot);
+            cx.global_mut::<HostSettings>()
+                .0
+                .insert(host.clone(), snapshot);
         }
         let machine = machine.clone();
         cx.defer(move |cx| {
@@ -207,7 +209,7 @@ pub(crate) fn refresh(cx: &mut App) {
         };
         (revision, value, issues)
     });
-    cx.spawn(async move |cx| {
+    crate::spawn(cx, async move |cx| {
         let (revision, value, issues) = load.await;
         cx.update(|cx| {
             if snapshot.read(cx).revision.is_none() {
@@ -386,8 +388,16 @@ mod tests {
         sandbox.git(sandbox.dir.path(), &["init", "-q", "repo"]);
         let repo = sandbox.path("repo");
         sandbox.commit(&repo, "README.md", "host\n", "initial");
-        sandbox.git(&repo, &["remote", "add", "origin", "https://github.com/a/b"]);
-        api::add_folder(&sandbox.state, None, sandbox.dir.path().display().to_string()).unwrap();
+        sandbox.git(
+            &repo,
+            &["remote", "add", "origin", "https://github.com/a/b"],
+        );
+        api::add_folder(
+            &sandbox.state,
+            None,
+            sandbox.dir.path().display().to_string(),
+        )
+        .unwrap();
         let repo = repo.display().to_string();
         let binary = sandbox.path("unavailable-git").display().to_string();
         let workspace = sandbox.state.get_settings().workspaces[0].id.clone();
@@ -419,7 +429,11 @@ mod tests {
         )
         .unwrap();
         wait_until(cx, |cx| {
-            Settings::entity_in(cx, scope.id()).unwrap().read(cx).revision() == Some(before + 1)
+            Settings::entity_in(cx, scope.id())
+                .unwrap()
+                .read(cx)
+                .revision()
+                == Some(before + 1)
         });
         let verify = cx.update(|cx| scope.verify_account(cx, account.id.clone()));
         assert!(matches!(
@@ -466,7 +480,11 @@ mod tests {
 
         edit(cx, SettingsEdit::GitPath(Some(binary.clone())));
         wait_until(cx, |cx| {
-            Settings::in_scope(cx, scope.id()).unwrap().git_path.as_ref() == Some(&binary)
+            Settings::in_scope(cx, scope.id())
+                .unwrap()
+                .git_path
+                .as_ref()
+                == Some(&binary)
         });
         let page = cx.update(|cx| scope.read_settings(cx, None));
         assert_eq!(

@@ -45,7 +45,12 @@ fn click_in_settings(cx: &mut TestApp, id: impl Into<ElementId> + Clone) {
 fn boot_host(
     cx: &mut TestAppContext,
     seed: impl FnOnce(&Sandbox),
-) -> (TestAppContext, tempfile::TempDir, std::path::PathBuf, String) {
+) -> (
+    TestAppContext,
+    tempfile::TempDir,
+    std::path::PathBuf,
+    String,
+) {
     let host = cx.new_app();
     let sb = Sandbox::new();
     let folder = sb.path("repos");
@@ -74,9 +79,8 @@ fn pair_device(host: &TestAppContext, app: &mut TestApp, endpoint: &str, name: &
     let ep = endpoint.to_owned();
     host.update(|cx| calls::serve(cx, server_pipe, ep).detach());
     let name = name.to_owned();
-    let task = app.update(|_, cx| {
-        cx.spawn(async move |cx| knock(client_pipe, inv.code, name, cx).await)
-    });
+    let task =
+        app.update(|_, cx| cx.spawn(async move |cx| knock(client_pipe, inv.code, name, cx).await));
     let pairing = app.foreground_executor().block_test(task).unwrap();
     manage(
         host,
@@ -96,7 +100,10 @@ struct FakeInstaller {
 
 impl HostInstaller for FakeInstaller {
     fn install(&self, version: &str, _: &Cancel) -> Result<()> {
-        self.calls.lock().unwrap().push(format!("install:{version}"));
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("install:{version}"));
         if self.fail_install {
             Err(Error::Other("Fake package manager refused".into()))
         } else {
@@ -136,8 +143,11 @@ fn first_setup_enables_remote_covers_relay_choices_pairs_own_server_and_invites(
             Some(NetEndpoint {
                 udp_v4: true,
                 mapping_varies_v4: Some(false),
-                relay_latencies: [("https://euw1-1.relay.n0.iroh-canary.iroh.link/".into(), Some(62))]
-                    .into(),
+                relay_latencies: [(
+                    "https://euw1-1.relay.n0.iroh-canary.iroh.link/".into(),
+                    Some(62),
+                )]
+                .into(),
                 ..NetEndpoint::default()
             }),
             cx,
@@ -172,7 +182,9 @@ fn first_setup_enables_remote_covers_relay_choices_pairs_own_server_and_invites(
     app.click("settings.remote.setup");
     assert!(app.find("remote.setup.sheet").is_some());
     app.click("remote.setup.next");
-    wait_until(&mut app, |cx| cx.find("remote.setup.relay.public").is_some());
+    wait_until(&mut app, |cx| {
+        cx.find("remote.setup.relay.public").is_some()
+    });
     assert!(app.update(|_, cx| devices::snapshot(cx).is_some_and(|d| d.enabled)));
     assert_eq!(*login_calls.lock().unwrap(), [true]);
     assert!(
@@ -192,7 +204,9 @@ fn first_setup_enables_remote_covers_relay_choices_pairs_own_server_and_invites(
 
     // Back to Step 2 -> re-enable Public relays -> Step 3 Own server.
     app.click("remote.setup.back");
-    wait_until(&mut app, |cx| cx.find("remote.setup.publicSwitch").is_some());
+    wait_until(&mut app, |cx| {
+        cx.find("remote.setup.publicSwitch").is_some()
+    });
     app.click("remote.setup.publicSwitch");
     app.click("remote.setup.addOwn");
     wait_until(&mut app, |cx| cx.find("remote.setup.serverCode").is_some());
@@ -258,7 +272,9 @@ fn first_setup_enables_remote_covers_relay_choices_pairs_own_server_and_invites(
     );
     app.click("remote.setup.approve");
     wait_until(&mut app, |cx| cx.find("remote.setup.done").is_some());
-    app.foreground_executor().block_test(pairing.wait()).unwrap();
+    app.foreground_executor()
+        .block_test(pairing.wait())
+        .unwrap();
 
     assert!(
         label(&mut app, "remote.setup.summaryRelays")
@@ -300,7 +316,10 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
                     mapping_varies_v4: Some(false),
                     relay_latencies: BTreeMap::from([
                         ("https://tashkent.example.dev/".into(), Some(18)),
-                        ("https://euw1-1.relay.n0.iroh-canary.iroh.link/".into(), Some(270)),
+                        (
+                            "https://euw1-1.relay.n0.iroh-canary.iroh.link/".into(),
+                            Some(270),
+                        ),
                     ]),
                     ..NetEndpoint::default()
                 },
@@ -353,7 +372,10 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
                 mapping_varies_v4: Some(true),
                 relay_latencies: BTreeMap::from([
                     ("https://tashkent.example.dev/".into(), Some(18)),
-                    ("https://euw1-1.relay.n0.iroh-canary.iroh.link/".into(), Some(270)),
+                    (
+                        "https://euw1-1.relay.n0.iroh-canary.iroh.link/".into(),
+                        Some(270),
+                    ),
                 ]),
                 ..NetEndpoint::default()
             }),
@@ -388,7 +410,9 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
         remote::switch_to_host(remote.clone(), cx);
         settings::open(cx, "remote");
     });
-    wait_until(&mut app, |cx| cx.find("settings.remote.scopeChip").is_some());
+    wait_until(&mut app, |cx| {
+        cx.find("settings.remote.scopeChip").is_some()
+    });
 
     // Scoped to Home · linux, identity + copy key + TTY recovery.
     assert!(
@@ -436,7 +460,10 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
                 udp_v6: false,
                 relay_latencies: BTreeMap::from([
                     ("https://tashkent.example.dev/".into(), Some(18)),
-                    ("https://euw1-1.relay.n0.iroh-canary.iroh.link/".into(), Some(270)),
+                    (
+                        "https://euw1-1.relay.n0.iroh-canary.iroh.link/".into(),
+                        Some(270),
+                    ),
                 ]),
                 ..NetEndpoint::default()
             }),
@@ -494,13 +521,20 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
     wait_until(&mut app, |cx| {
         cx.find(("settings.remote.relay.owned", 0usize)).is_some()
     });
-    assert_eq!(enrolled.lock().unwrap().as_slice(), ["https://almaty.example.dev/"]);
+    assert_eq!(
+        enrolled.lock().unwrap().as_slice(),
+        ["https://almaty.example.dev/"]
+    );
     let host_relays = CoreSettings::load(&host_config)
         .block::<Relays>(RELAY_BLOCK)
         .unwrap();
     assert!(host_relays.public);
     assert_eq!(host_relays.owned.len(), 1);
-    assert!(CoreSettings::load(&local_config).block::<Relays>(RELAY_BLOCK).is_none());
+    assert!(
+        CoreSettings::load(&local_config)
+            .block::<Relays>(RELAY_BLOCK)
+            .is_none()
+    );
 
     // Own-server-only choice (Public relays off), then direct-only (remove own server).
     click_in_settings(&mut app, "settings.remote.relay.publicSwitch");
@@ -607,12 +641,22 @@ fn guarded_confirmations_protect_revoke_update_and_remote_off(cx: &mut TestAppCo
     assert!(app.find("remote.danger.sheet").is_some());
     app.click("remote.danger.cancel");
     assert!(app.find("remote.danger.sheet").is_none());
-    assert!(host.read(|cx| devices::snapshot(cx).unwrap().paired.contains_key(&other_key)));
+    assert!(host.read(|cx| {
+        devices::snapshot(cx)
+            .unwrap()
+            .paired
+            .contains_key(&other_key)
+    }));
 
     click_in_settings(&mut app, ("settings.remote.device.revoke", other_idx));
     app.click("remote.danger.confirm");
     wait_until(&mut app, |_| {
-        !host.read(|cx| devices::snapshot(cx).unwrap().paired.contains_key(&other_key))
+        !host.read(|cx| {
+            devices::snapshot(cx)
+                .unwrap()
+                .paired
+                .contains_key(&other_key)
+        })
     });
 
     // Update host: cancel does nothing, confirm invokes installer.
@@ -790,8 +834,7 @@ fn restart_host_requires_confirmation_and_recovers_when_host_returns(cx: &mut Te
     app.click("remote.danger.confirm");
     wait_until(&mut app, |cx| {
         *calls.lock().unwrap() == ["restart"]
-            && label(cx, "settings.remote.feedback")
-                .is_some_and(|s| s.contains("Restarting"))
+            && label(cx, "settings.remote.feedback").is_some_and(|s| s.contains("Restarting"))
     });
 
     // Host drops while restarting, then comes back online.
@@ -811,8 +854,7 @@ fn restart_host_requires_confirmation_and_recovers_when_host_returns(cx: &mut Te
         cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
     });
     wait_until(&mut app, |cx| {
-        label(cx, "settings.remote.feedback")
-            .is_some_and(|s| s.contains("Home · linux is back"))
+        label(cx, "settings.remote.feedback").is_some_and(|s| s.contains("Home · linux is back"))
     });
     assert_eq!(
         label(&mut app, "settings.remote.status").as_deref(),

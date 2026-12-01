@@ -3,17 +3,14 @@ use std::mem;
 use std::rc::Rc;
 
 use detached_core::error::Result;
-use detached_core::types::{
-    self, FileChange, Hunk, MergeRequest, MrAction, MrState, Side,
-};
+use detached_core::types::{self, FileChange, Hunk, MergeRequest, MrAction, MrState, Side};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
-    px,
+    AnyElement, App, AppContext, Context, Div, Entity, FontWeight, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Task, Window, div, prelude::FluentBuilder, px,
 };
 
 use super::merge::MergeWidget;
@@ -96,8 +93,8 @@ pub struct MrPage {
 
 impl MrPage {
     pub(super) fn matches_remote(&self, cx: &App) -> bool {
-        let remote = Settings::in_scope(cx, self.scope.id())
-            .and_then(|s| s.mr_remotes.get(&self.repo));
+        let remote =
+            Settings::in_scope(cx, self.scope.id()).and_then(|s| s.mr_remotes.get(&self.repo));
         remote == self.remote.as_ref()
     }
 
@@ -184,9 +181,10 @@ impl MrPage {
     }
 
     fn set(&mut self, m: MergeRequest, threads: Vec<types::Thread>, cx: &mut Context<Self>) {
-        let changed = self.mr.as_ref().is_none_or(|old| {
-            (&old.base_sha, &old.head_sha) != (&m.base_sha, &m.head_sha)
-        });
+        let changed = self
+            .mr
+            .as_ref()
+            .is_none_or(|old| (&old.base_sha, &old.head_sha) != (&m.base_sha, &m.head_sha));
         if changed {
             self.refs = Refs::Unresolved;
         }
@@ -221,7 +219,9 @@ impl MrPage {
         let Some(m) = self.mr.clone().filter(|_| wanted) else {
             return;
         };
-        let done = self.scope.mr_comparison(cx, self.repo.clone(), m, !self.read_only);
+        let done = self
+            .scope
+            .mr_comparison(cx, self.repo.clone(), m, !self.read_only);
         let task = cx.spawn(async move |this, cx| {
             let r = done.await;
             this.update(cx, |this, cx| this.resolved(r, cx)).ok();
@@ -290,12 +290,17 @@ impl MrPage {
                     rev: r.head.clone(),
                 },
             };
-            let ranges = self
-                .scope
-                .forge_read(cx, self.repo.clone(), ForgeRead::Hunks(doc), |view| match view {
-                    ForgeView::Hunks(hunks) => Some(hunks),
-                    _ => None,
-                });
+            let ranges =
+                self.scope
+                    .forge_read(
+                        cx,
+                        self.repo.clone(),
+                        ForgeRead::Hunks(doc),
+                        |view| match view {
+                            ForgeView::Hunks(hunks) => Some(hunks),
+                            _ => None,
+                        },
+                    );
             let hunks = self.hunks.clone();
             self._hunks = cx.spawn(async move |_, cx| match ranges.await {
                 Ok(h) => *hunks.borrow_mut() = h,
@@ -425,7 +430,12 @@ impl MrPage {
             let r = done.await;
             let ok = r.is_ok();
             cx.update(|cx| {
-                action_notice(&r, "Merge request updated", "Could not update merge request", cx)
+                action_notice(
+                    &r,
+                    "Merge request updated",
+                    "Could not update merge request",
+                    cx,
+                )
             });
             this.update(cx, |this, cx| {
                 (this.busy, this.failure) = (false, r.err().map(|e| e.to_string()));
@@ -457,7 +467,10 @@ impl MrPage {
         if self.tab == Tab::Overview {
             self.merge = MergeWidget::default();
         }
-        let (repo, n) = (Some((self.scope.clone(), self.repo.clone())), Some(self.number));
+        let (repo, n) = (
+            Some((self.scope.clone(), self.repo.clone())),
+            Some(self.number),
+        );
         self.tab = tab;
         self.pipelines = (tab == Tab::Pipelines)
             .then(|| cx.new(|cx| Pipelines::new(repo, n, self.read_only, window, cx)));

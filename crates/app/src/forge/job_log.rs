@@ -12,9 +12,9 @@ use gpui_kit::{
 use super::ansi::{Color, LogParser, Span, visible};
 use super::pipelines::status;
 use super::{glyph, labeled, note};
+use crate::ui::key_hints::HintClick;
 use crate::ui::theme::{Theme, mono};
 use crate::ui::{self, Icon, text, theme};
-use crate::ui::key_hints::HintClick;
 use kernel::calls::Scope;
 use kernel::doc::Doc;
 use kernel::forge;
@@ -112,9 +112,8 @@ impl JobLog {
                     cx.background_executor().timer(Duration::from_secs(3)).await;
                     continue;
                 }
-                let log = cx.update(|cx| {
-                    scope.job_log(cx, repo.clone(), project.clone(), id, offset)
-                });
+                let log =
+                    cx.update(|cx| scope.job_log(cx, repo.clone(), project.clone(), id, offset));
                 let chunk = match log.await {
                     Ok(chunk) => chunk,
                     Err(e) => {

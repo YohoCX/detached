@@ -11,8 +11,8 @@ use std::time::Duration;
 use base64::Engine;
 use detached_core::error::{Error, Result as CoreResult};
 use detached_core::git::files::{revision_file, slashed, working_file};
-use detached_core::state::AppState;
 use detached_core::os;
+use detached_core::state::AppState;
 use futures::StreamExt;
 use futures::channel::mpsc::{UnboundedSender, unbounded};
 use futures::channel::oneshot;
@@ -261,7 +261,8 @@ impl Markdown {
 
     fn image_loaded(&mut self, url: String, image: Fetched, cx: &mut Context<Self>) {
         Arc::make_mut(&mut self.images).insert(url, image);
-        self.state.update(cx, |s, cx| s.invalidate_inline_layout(cx));
+        self.state
+            .update(cx, |s, cx| s.invalidate_inline_layout(cx));
     }
 
     fn draw(&mut self, source: String, dark: bool, cx: &mut Context<Self>) {
@@ -1855,12 +1856,24 @@ mod tests {
         cx.executor().allow_parking();
         let long = "para\n\n".repeat(PIECE);
         let m = cx.new(|cx| {
-            Markdown::new_in(Scope::local(String::new()), long.clone(), repo("a.md"), false, cx)
+            Markdown::new_in(
+                Scope::local(String::new()),
+                long.clone(),
+                repo("a.md"),
+                false,
+                cx,
+            )
         });
         m.update(cx, |m, cx| m.set_text("short".into(), cx));
         // Queued later and longer, so its prepare ends after the first one's.
         let probe = cx.new(|cx| {
-            Markdown::new_in(Scope::local(String::new()), long.repeat(2), repo("a.md"), false, cx)
+            Markdown::new_in(
+                Scope::local(String::new()),
+                long.repeat(2),
+                repo("a.md"),
+                false,
+                cx,
+            )
         });
         while probe.read_with(cx, |p, _| p.fed == 0) {
             let tick = cx.executor().timer(Duration::from_millis(10));

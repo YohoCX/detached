@@ -142,7 +142,9 @@ fn host_update_and_restart_each_require_confirmation(cx: &mut TestAppContext) {
     impl HostInstaller for Installer {
         fn install(&self, version: &str, _: &Cancel) -> Result<()> {
             self.0.lock().unwrap().push(version.into());
-            Err(Error::Other("Fake package manager refused the update".into()))
+            Err(Error::Other(
+                "Fake package manager refused the update".into(),
+            ))
         }
 
         fn restart(&self) -> Result<()> {
@@ -174,9 +176,8 @@ fn host_update_and_restart_each_require_confirmation(cx: &mut TestAppContext) {
     app.click("settings.hostUpdate.install");
     app.click("settings.hostUpdate.accept");
     wait_until(app, |cx| {
-        cx.find("settings.hostUpdate.state").is_some_and(|state| {
-            state.label() == Some("Fake package manager refused the update")
-        })
+        cx.find("settings.hostUpdate.state")
+            .is_some_and(|state| state.label() == Some("Fake package manager refused the update"))
     });
     assert_eq!(*calls.lock().unwrap(), ["9.9.9"]);
 
@@ -417,14 +418,18 @@ fn the_files_page_edits_the_selected_hosts_rules(cx: &mut TestAppContext) {
     let dir = sb.state.config_dir.clone();
     let repo = repo(&sb, "host");
     let (workspace, _) = api::add_folder_in(&sb.state, None, repo.display().to_string()).unwrap();
-    let Sandbox { dir: _host_dir, state } = sb;
+    let Sandbox {
+        dir: _host_dir,
+        state,
+    } = sb;
     host.update(|cx| kernel::init(Arc::new(state), cx));
 
     let cx = &mut open_app(cx);
-    let remote = host.read(|server| {
-        cx.update(|_, cx| Remote::loopback("home".into(), workspace, server, cx))
+    let remote = host
+        .read(|server| cx.update(|_, cx| Remote::loopback("home".into(), workspace, server, cx)));
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
     });
-    wait_until(cx, |cx| cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online));
     let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
     cx.workspace(|w, cx| w.switch_scope(&scope, cx));
     cx.update(|_, cx| settings::open(cx, "files"));
@@ -478,15 +483,19 @@ fn env_profiles_follow_the_selected_machine(cx: &mut TestAppContext) {
         &[("TOKEN".into(), "host-secret".into())],
     )
     .unwrap();
-    let Sandbox { dir: _host_dir, state } = sb;
+    let Sandbox {
+        dir: _host_dir,
+        state,
+    } = sb;
     let core = Arc::new(state);
     host.update(|cx| kernel::init(core.clone(), cx));
 
     let cx = &mut open_app(cx);
-    let remote = host.read(|server| {
-        cx.update(|_, cx| Remote::loopback("home".into(), workspace, server, cx))
+    let remote = host
+        .read(|server| cx.update(|_, cx| Remote::loopback("home".into(), workspace, server, cx)));
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
     });
-    wait_until(cx, |cx| cx.update(|_, cx| remote.read(cx).state() == &LinkState::Online));
     let scope = cx.update(|_, cx| remote.read(cx).scope().id().clone());
     cx.update(|_, cx| settings::open(cx, "env"));
     assert!(cx.find("env.profile.host-dev").is_none());

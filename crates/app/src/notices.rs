@@ -272,12 +272,16 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
             name,
         } => {
             use kernel::calls::{Machine, WriteOutcome};
-            use kernel::remote::{LinkState, Remote};
             use kernel::remote::devices::{self, Command};
+            use kernel::remote::{LinkState, Remote};
 
             if host.is_some() && crate::remote::client_id(cx).as_ref() == Some(&endpoint) {
                 Activity::global(cx).update(cx, |a, cx| {
-                    a.say("Confirm revoking this device in Settings › Remote", true, cx);
+                    a.say(
+                        "Confirm revoking this device in Settings › Remote",
+                        true,
+                        cx,
+                    );
                 });
                 return;
             }

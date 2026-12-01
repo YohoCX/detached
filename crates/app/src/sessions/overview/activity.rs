@@ -12,14 +12,14 @@ use gpui_kit::{
     AnyElement, App, Context, Entity, EntityId, FontWeight, IntoElement, ParentElement, Role,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
 };
+use kernel::calls::ScopeId;
 use kernel::council::{self, fixes, live};
 use kernel::doc::Doc;
 use kernel::inbox::Messages;
 use kernel::repo::Repo;
 use kernel::resource::{Interest, Resource};
-use kernel::calls::ScopeId;
-use kernel::session::resources::{Resources, Usage};
 use kernel::session::Session;
+use kernel::session::resources::{Resources, Usage};
 use kernel::waiting::{Kind, Waiting};
 use kernel::workspace::Workspace;
 use kernel::{forge, proc, workset};
@@ -179,11 +179,18 @@ impl OverviewActivity {
                 round: c.run.clone(),
             };
             let detail = format!("{} · Council · {}", chat::label(&c.repo, cx), c.title());
-            let members: Vec<_> = c.live.iter()
+            let members: Vec<_> = c
+                .live
+                .iter()
                 .filter(|m| m.status == live::Status::Running)
                 .filter_map(|m| {
                     let (entry, resources) = m.activity(cx)?;
-                    Some((entry.to_owned(), m.name.clone(), m.session.clone(), resources))
+                    Some((
+                        entry.to_owned(),
+                        m.name.clone(),
+                        m.session.clone(),
+                        resources,
+                    ))
                 })
                 .collect();
             for (entry, name, session, resources) in members {

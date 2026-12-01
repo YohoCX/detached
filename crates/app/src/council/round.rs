@@ -184,7 +184,8 @@ impl RunView {
             || self.fix.as_ref().is_some_and(|(c, _)| c.read(cx).idle());
         let task = (self.rounds.read(cx).value.as_ref()).and_then(|r| r.tasks.get(&self.task));
         let ids = [&*self.repo, &self.task, &self.round, id];
-        idle && (self.record(cx)).is_some_and(|s| super::fix::fixable(&self.scope, ids, s, task, cx))
+        idle && (self.record(cx))
+            .is_some_and(|s| super::fix::fixable(&self.scope, ids, s, task, cx))
     }
 
     fn open_fix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -335,20 +336,19 @@ impl RunView {
             self.show_aside = true;
         }
         if self.selected.as_ref() != Some(&f.id) {
-            self.fix = (!self.read_only && self.record(cx).is_some())
-                .then(|| {
-                    let ids = [&*self.repo, &self.task, &self.round, &f.id];
-                    let card = cx.new(|cx| {
-                        super::fix::FixCard::new(
-                            self.scope.clone(),
-                            ids,
-                            self.rounds.resource().clone(),
-                            cx,
-                        )
-                    });
-                    let watch = cx.observe(&card, |_, _, cx| cx.notify());
-                    (card, watch)
+            self.fix = (!self.read_only && self.record(cx).is_some()).then(|| {
+                let ids = [&*self.repo, &self.task, &self.round, &f.id];
+                let card = cx.new(|cx| {
+                    super::fix::FixCard::new(
+                        self.scope.clone(),
+                        ids,
+                        self.rounds.resource().clone(),
+                        cx,
+                    )
                 });
+                let watch = cx.observe(&card, |_, _, cx| cx.notify());
+                (card, watch)
+            });
         }
         self.selected = Some(f.id.clone());
         self.selected_data = Some(f.clone());
