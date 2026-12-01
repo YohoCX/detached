@@ -148,7 +148,7 @@ setup, RM34 notifications, RM35 terminal tabs, RM36 docs and parity, RM37 port p
    driving home over the relay. Then the debugging.
    2026-12-01: `make check` on e51aa8d7: 1696 passed, 2 failed (the remote workset test, also alone; the terminal
    test under load). The office Mac drove the home Linux directly. `make smoke` and `make agent-test` (26 passed)
-   green on 0.8.0. The owner released with the remote workset test still flaky (TECHDEBT).
+   green on 0.8.0. The remote workset test raced the host's session list in the test itself; fixed.
 
 ## Phase 7: from shellio (`080/extras`)
 
