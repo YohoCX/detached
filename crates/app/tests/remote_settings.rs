@@ -566,7 +566,10 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
             move |id, cx| {
                 assert_eq!(id, expected_host);
                 let pending = direct_pending.take().unwrap();
-                cx.spawn(async move |_| Ok(pending.await.unwrap()))
+                cx.spawn(async move |_| {
+                    pending.await.unwrap();
+                    Ok(())
+                })
             },
             cx,
         );
