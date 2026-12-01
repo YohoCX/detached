@@ -47,7 +47,6 @@ pub enum TopBar {
     Branch,
     /// The MR chip and the pipeline badge, after the branch widget.
     Center,
-    Search,
     /// Fetch and pull.
     Right,
 }
@@ -229,7 +228,7 @@ impl Side {
     fn limits(self) -> (f32, f32, f32) {
         match self {
             Self::Sessions => (rail::LEFT, rail::LEFT_MIN, rail::LEFT_MAX),
-            Self::Explorer => (288., 248., 520.),
+            Self::Explorer => (212., 200., 520.),
             Self::Right => (rail::RIGHT, rail::RIGHT_MIN, rail::RIGHT_MAX),
         }
     }
@@ -529,7 +528,11 @@ pub(crate) fn side_open(side: Side, window: &Window, cx: &App) -> bool {
 
 pub(crate) fn set_side(side: Side, open: bool, window: &mut Window, cx: &mut App) {
     let (view, creating) = shell(window, cx).map_or((ShellView::Session, false), |s| {
-        (s.read(cx).view, sessions::provision::page(cx).is_some())
+        let empty = Workspace::get(cx).session_tab_only();
+        (
+            s.read(cx).view,
+            sessions::provision::page(cx).is_some() || empty,
+        )
     });
     ui_state::set(
         side.key_for(window.viewport_size().width, view, creating),
@@ -557,7 +560,6 @@ pub struct Shell {
     explorer: AnyView,
     side_sizes: [Entity<Size>; 3],
     center: Vec<AnyView>,
-    search: Vec<AnyView>,
     right: Vec<AnyView>,
     overlays: Vec<AnyView>,
     overlay_layer: Entity<ui::Overlay>,
@@ -726,7 +728,6 @@ impl Shell {
             chat_only: None,
             workspaces: bar(TopBar::Workspace),
             branches: bar(TopBar::Branch),
-            search: bar(TopBar::Search),
             explorer: crate::files::explorer(window, cx),
             side_sizes,
             center,
@@ -880,7 +881,8 @@ impl Shell {
     fn columns(&self, window: &Window, cx: &App, minimum: Pixels) -> [Option<Pixels>; 3] {
         let [list_size, files_size, right_size] = &self.side_sizes;
         let width = window.viewport_size().width;
-        let creating = sessions::provision::page(cx).is_some();
+        let empty = Workspace::get(cx).session_tab_only();
+        let creating = sessions::provision::page(cx).is_some() || empty;
         let overview = self.view == ShellView::Overview;
         let review = self.view == ShellView::Review;
         let chat_only = self.view == ShellView::ChatOnly;
@@ -894,7 +896,7 @@ impl Shell {
             && !creating
             && ui_state::get(Side::Explorer.key_for(width, self.view, creating), cx)
                 .unwrap_or(!chat_only && wide);
-        let prefers_right = !creating
+        let prefers_right = (!creating || empty)
             && !chat_only
             && !review
             && ui_state::get(Side::Right.key_for(width, self.view, creating), cx)
@@ -963,6 +965,21 @@ impl Shell {
         if self.view == ShellView::ChatOnly {
             let session_name = Workspace::get(cx).session_name().to_string();
             let files_chord = keymap::chord_for("panel.project", cx);
+            let view = self.chat_only.as_ref().map(|(_, v)| v.clone());
+            let (heading, can_continue) = view
+                .as_ref()
+                .map(|v| v.read(cx).heading(cx))
+                .unwrap_or_default();
+            let terminal = (can_continue).then(|| {
+                ui::button("title.continueInTerminal", "Continue in terminal", cx)
+                    .test_support()
+                    .h(segment::height())
+                    .on_hint_click(move |_, w, cx| {
+                        if let Some(v) = &view {
+                            chat::ChatView::continue_in_terminal(v, w, cx);
+                        }
+                    })
+            });
             let back = ui::quiet_button("title.sessionRoom", "← Session room", cx)
                 .test_support()
                 .h(segment::height())
@@ -1018,6 +1035,18 @@ impl Shell {
                                 .text_color(t.fg)
                                 .child(session_name),
                         )
+                        .child(
+                            div()
+                                .id("title.chat")
+                                .test_support()
+                                .aria_label(SharedString::from(heading.clone()))
+                                .min_w_0()
+                                .truncate()
+                                .font_family(mono(cx))
+                                .text_size(text::label())
+                                .text_color(t.muted)
+                                .child(heading),
+                        )
                         .children(host)
                         .child(div().flex_1())
                         .child(
@@ -1026,6 +1055,7 @@ impl Shell {
                                 .flex_none()
                                 .items_center()
                                 .gap(space::SM)
+                                .children(terminal)
                                 .child(files_btn)
                                 .child(needs),
                         ),
@@ -1042,6 +1072,7 @@ impl Shell {
             .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "session.chatOnly"))
         });
 
+        let crumb = (self.view == ShellView::Session).then(|| breadcrumb(cx));
         let new_chord = keymap::chord_for("mission.new", cx);
         let new_mission = ui::primary_button("title.newMission", "New mission", cx)
             .test_support()
@@ -1081,9 +1112,8 @@ impl Shell {
                             .children(host),
                     )
                     .children(self.branches.iter().cloned())
+                    .children(crumb)
                     .children(self.center.iter().cloned())
-                    .child(div().flex_1())
-                    .children(self.search.iter().cloned())
                     .child(div().flex_1())
                     .child(
                         div()
@@ -1098,6 +1128,56 @@ impl Shell {
                     ),
             )
     }
+}
+
+/// `/ <session> n repos · base <sha>`, or the tab-only note of a session without repos.
+fn breadcrumb(cx: &App) -> impl IntoElement + use<> {
+    let t = theme(cx);
+    let w = Workspace::get(cx);
+    let set = w.sessions().iter().find(|s| s.id == w.session_id());
+    let name = w.session_name().to_string();
+    let detail = match set {
+        Some(s) if s.tab_only() => "empty session · tab only".to_string(),
+        _ => {
+            let n = w.session_repos().len();
+            let mut d = format!("{n} {}", if n == 1 { "repo" } else { "repos" });
+            let bases: HashSet<&str> = set
+                .iter()
+                .flat_map(|s| &s.members)
+                .map(|m| m.base_sha.as_str())
+                .collect();
+            if let [base] = bases.into_iter().collect::<Vec<_>>()[..] {
+                d += &format!(" · base {}", &base[..base.len().min(7)]);
+            }
+            d
+        }
+    };
+    div()
+        .id("title.session")
+        .test_support()
+        .aria_label(SharedString::from(format!("{name} {detail}")))
+        .flex()
+        .min_w_0()
+        .items_center()
+        .gap(space::SM)
+        .text_size(text::small())
+        .child(div().text_color(t.muted).child("/"))
+        .child(
+            div()
+                .flex_none()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.fg)
+                .child(name),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .font_family(mono(cx))
+                .text_size(text::label())
+                .text_color(t.muted)
+                .child(detail),
+        )
 }
 
 fn kbd_primary(chord: impl Into<SharedString>, cx: &App) -> gpui_kit::Div {
@@ -1161,7 +1241,10 @@ impl Render for Shell {
                     self.view,
                     waiting_count,
                     ready_count,
-                    !creating && !review && files.is_none(),
+                    !creating
+                        && !review
+                        && files.is_none()
+                        && !Workspace::get(cx).session_tab_only(),
                     cx,
                 ))
         });

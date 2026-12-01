@@ -409,6 +409,29 @@ impl ChatView {
         &self.session == chat
     }
 
+    /// `<provider> · <model>` for the chat-only title bar, and whether it can move to a terminal.
+    pub(crate) fn heading(&self, cx: &App) -> (String, bool) {
+        let chat = self.session.read(cx);
+        let s = chat.current().map(|s| s.read(cx));
+        let opened = s.filter(|s| s.version.is_some());
+        let model = (opened.map_or(chat.model.as_deref(), |s| s.option("model")))
+            .filter(|m| *m != "default")
+            .map(|m| {
+                s.and_then(|s| model_name(m, &s.models))
+                    .map_or_else(|| friendly_model_id(m), String::from)
+            });
+        let label = match model {
+            Some(m) => format!("{} · {m}", chat.provider.name),
+            None => chat.provider.name.to_string(),
+        };
+        (label, chat.can_continue_in_terminal(cx))
+    }
+
+    pub(crate) fn continue_in_terminal(view: &Entity<Self>, window: &Window, cx: &mut App) {
+        let chat = view.read(cx).session.clone();
+        super::session::continue_in_terminal(&chat, window, cx);
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.input.update(cx, |s, cx| s.focus(window, cx));
     }
@@ -661,7 +684,6 @@ impl ChatView {
         });
         let chips = chips.collect::<Vec<_>>();
         let no_images = self.takes_no_images(cx);
-        let t = theme(cx);
         let files = self.attached.iter().enumerate().map(|(i, a)| {
             let remove = self.me.clone();
             let name = a.part.chip().name;
@@ -700,7 +722,16 @@ impl ChatView {
                 },
                 cx,
             );
-            chip.when(bad, |c| c.border_color(t.warning))
+            chip.when(bad, |c| {
+                let dot = ui::signal_dot(ui::Signal::Wait, cx);
+                c.relative().child(
+                    div()
+                        .absolute()
+                        .top(-space::XXS)
+                        .left(-space::XXS)
+                        .child(dot),
+                )
+            })
         });
         let row = div()
             .flex()
@@ -1092,6 +1123,21 @@ impl ChatView {
             Some(mode.about),
             Some(modes),
         );
+        let ctx = (s.filter(|_| self.room == 2))
+            .and_then(|s| s.usage.filter(|(_, max)| *max > 0))
+            .map(|(used, _)| {
+                let label = format!("{} ctx", tokens(used));
+                div()
+                    .id("chat.ctx")
+                    .test_support()
+                    .aria_label(SharedString::from(label.clone()))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(size::control())
+                    .text_color(t.muted)
+                    .child(label)
+            });
         let usage = s.and_then(|s| {
             let (used, max) = s.usage.filter(|(_, max)| *max > 0)?;
             let pct = (used * 100 / max) as f32;
@@ -1211,14 +1257,8 @@ impl ChatView {
                 }))
         });
         let send = {
-            let send = match empty {
-                true => ui::pill("chat.send", "Send")
-                    .bg(t.header_bg)
-                    .border_color(t.panel_edge)
-                    .text_color(t.muted),
-                false => ui::primary_button("chat.send", "Send", cx),
-            };
-            let send = send
+            let send = ui::primary_button("chat.send", "Send", cx)
+                .when(empty, |b| b.opacity(0.5))
                 .flex_none()
                 .role(Role::Button)
                 .aria_label("Send")
@@ -1262,6 +1302,7 @@ impl ChatView {
             .text_size(text::small())
             .when(online, |d| d.child(pickers))
             .when(!online, |d| d.child("Waiting for host"))
+            .children(ctx)
             .children(week)
             .children(stop)
             .children(restart)
@@ -2220,8 +2261,6 @@ impl ChatView {
                 .px(px(10.))
                 .py(px(8.))
                 .rounded(radius::ITEM)
-                .border_1()
-                .border_color(t.line)
                 .bg(t.code_block_bg)
                 .text_size(theme::doc::code())
                 .line_height(theme::scale(px(18.)))
@@ -2371,8 +2410,9 @@ impl ChatView {
                 .children(field)
                 .children(answered)
         });
+        // Reversed: the primary, added first, sits at the right end with the ghosts before it.
         let buttons = interactive.then(|| {
-            let b = div().flex().gap(space::MD);
+            let b = div().flex().flex_row_reverse().gap(space::MD);
             match asking {
                 true if resume_plan => b
                     .child(button(
@@ -2478,9 +2518,16 @@ impl ChatView {
             .gap(space::MD)
             .p(space::LG)
             .rounded(radius::FIELD)
-            .border_1()
-            .border_color(if open { t.warning } else { t.line })
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+            .bg(t.card)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .when(open, |d| d.child(ui::signal_dot(ui::Signal::Wait, cx)))
+                    .child(title),
+            )
             .child(place_row)
             .children(header_detail)
             .children(input_block)
@@ -2943,9 +2990,16 @@ impl ChatView {
             .gap(space::SM)
             .p(space::LG)
             .rounded(radius::FIELD)
-            .border_1()
-            .border_color(t.warning)
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("This repo's agent settings would run"))
+            .bg(t.card)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(ui::signal_dot(ui::Signal::Wait, cx))
+                    .child("This repo's agent settings would run"),
+            )
             .children(p.items.iter().map(|i| {
                 div().text_size(text::small()).font_family(theme::mono(cx)).child(i.clone())
             }))
@@ -2956,6 +3010,7 @@ impl ChatView {
             .child(
                 div()
                     .flex()
+                    .flex_row_reverse()
                     .gap(space::MD)
                     .when(super::connected(chat, cx), |buttons| buttons.child(
                         ui::primary_button("chat.trust.accept", "Trust these settings", cx)
@@ -3206,6 +3261,14 @@ fn kind(t: &Tool) -> String {
 
 fn title(t: &Tool) -> String {
     t.title.clone().unwrap_or_default()
+}
+
+/// A tool call in one line, its kind and target: `Write notes.txt`.
+pub(crate) fn tool_summary(t: &Tool) -> String {
+    let title = title(t);
+    format!("{} {}", kind(t), title.lines().next().unwrap_or_default())
+        .trim()
+        .to_string()
 }
 
 /// What an ask is about: its title, else its whole input, which the host shows and never reads.

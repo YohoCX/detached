@@ -17,7 +17,7 @@ use gpui_kit::{
 
 pub(crate) use kernel::chat::provider_config;
 pub use kernel::chat::{Chat, State, done, provider, providers};
-pub(crate) use view::{ChatView, ask_input};
+pub(crate) use view::{ChatView, ask_input, tool_summary};
 
 use crate::actions::{self, Registration};
 use crate::dock::{self, AppSpec, DocKind};

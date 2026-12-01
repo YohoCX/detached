@@ -142,10 +142,7 @@ fn mission_peek_opens_from_card_and_space_steps_cards_and_opens_room(cx: &mut Te
 
     app.press("space");
     assert!(app.find("mission.peek").is_none());
-    assert_eq!(
-        app.find("overview.working.0").unwrap().selected(),
-        Some(true)
-    );
+    assert_eq!(app.find("overview.ready.1").unwrap().selected(), Some(true));
 
     app.press("space");
     assert!(app.find("mission.peek").is_some_and(|e| e.visible()));
@@ -167,7 +164,7 @@ fn mission_peek_opens_from_card_and_space_steps_cards_and_opens_room(cx: &mut Te
     );
 
     app.click("rail.overview");
-    app.click("overview.working.0");
+    app.click("overview.ready.1");
     assert!(app.find("mission.peek").is_some_and(|e| e.visible()));
     app.press("enter");
     assert!(app.find("mission.peek").is_none());

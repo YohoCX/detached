@@ -1,21 +1,14 @@
-//! The palette, its pill in the top bar, and find in files.
+//! The palette and find in files.
 
 mod find;
 mod palette;
 
 use std::cell::Cell;
 
-use gpui_kit::base::TestSupportExt;
-use gpui_kit::{
-    AnyView, App, AppContext, Context, Global, InteractiveElement, IntoElement, ParentElement,
-    Render, Role, StatefulInteractiveElement, Styled, Subscription, Window, div, px,
-};
+use gpui_kit::{AnyView, App, AppContext, Global, Window};
 
-use crate::actions::{self, Registration};
-use crate::keymap;
-use crate::shell::{self, TopBar};
-use crate::ui::key_hints::HintClick;
-use crate::ui::{self, Icon, radius, theme};
+use crate::actions::Registration;
+use crate::shell;
 use kernel::workspace::Workspace;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,7 +123,6 @@ fn close(cx: &mut App) {
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
-    shell::top_bar(cx, TopBar::Search, 0, |_, cx| cx.new(Pill::new).into());
     shell::overlay(cx, palette);
     shell::overlay(cx, find);
     vec![]
@@ -146,51 +138,4 @@ fn palette(window: &mut Window, cx: &mut App) -> AnyView {
 fn find(window: &mut Window, cx: &mut App) -> AnyView {
     cx.default_global::<Search>();
     cx.new(|cx| find::Find::new(window, cx)).into()
-}
-
-/// The top bar's "Search everywhere", drawn as the field it opens.
-struct Pill {
-    _workspace: Subscription,
-}
-
-impl Pill {
-    fn new(cx: &mut Context<Self>) -> Self {
-        Self {
-            _workspace: kernel::workspace::Workspace::observe(cx, |_, cx| cx.notify()),
-        }
-    }
-}
-
-impl Render for Pill {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = theme(cx);
-        let chord = keymap::chord_for("search.everywhere", cx);
-        ui::pressable("search.pill")
-            .test_support()
-            .role(Role::Button)
-            .aria_label("Search everywhere")
-            .aria_description(chord.clone())
-            .gap(ui::space::MD)
-            .w(px(380.).min(window.viewport_size().width * 0.28))
-            .min_w_0()
-            .h(ui::theme::control::height())
-            .pl(ui::space::LG)
-            .pr(ui::space::MD)
-            .rounded(radius::KBD)
-            .bg(t.input)
-            .border_1()
-            .border_color(t.line)
-            .text_color(t.muted)
-            .hover(|s| s.border_color(t.selected_ring))
-            .active(|s| s.opacity(0.75))
-            .on_hint_click(|_, window, cx| actions::dispatch(window, cx, "search.everywhere"))
-            .child(Icon::Search.size(px(14.)))
-            .child(
-                div()
-                    .flex_1()
-                    .truncate()
-                    .child(format!("Search in {}", Workspace::get(cx).session_name())),
-            )
-            .child(ui::kbd(chord, cx))
-    }
 }

@@ -35,7 +35,6 @@ fn archive_uses_the_live_center_and_keeps_the_shell(cx: &mut TestAppContext) {
         for id in [
             "shell.rail",
             "session.explorer",
-            "search.pill",
             "sync.pull",
             "rail.settings",
         ] {

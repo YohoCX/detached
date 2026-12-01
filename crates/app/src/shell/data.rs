@@ -283,14 +283,9 @@ pub(crate) fn workspace_label_in(
         Some(scope) => Settings::in_scope(cx, scope),
         None => Some(Settings::get(cx)),
     };
-    let Some(ws) = settings.and_then(|s| s.workspaces.iter().find(|ws| Some(ws.id.as_str()) == id))
-    else {
-        return "Default".into();
-    };
-    match ws.folders.first() {
-        Some(dir) => format!("{} ({dir})", ws.name),
-        None => ws.name.clone(),
-    }
+    settings
+        .and_then(|s| s.workspaces.iter().find(|ws| Some(ws.id.as_str()) == id))
+        .map_or_else(|| "Default".into(), |ws| ws.name.clone())
 }
 
 pub(crate) fn checkout_label_in(
@@ -319,8 +314,8 @@ pub(crate) fn checkout_label_in(
         (repo, branch)
     };
     match branch {
-        Some(branch) => format!("{repo} · {branch} ({cwd})"),
-        None => format!("{repo} ({cwd})"),
+        Some(branch) => format!("{repo} · {branch}"),
+        None => repo,
     }
 }
 
@@ -557,11 +552,9 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
 
 fn active_detail(s: &Session) -> Option<String> {
     s.items.iter().rev().find_map(|item| match item {
-        Item::Tool(tool) => chat::ask_input(tool)
-            .map(|(text, _)| text)
-            .or_else(|| tool.title.clone())
-            .map(|text| util::clip(text.trim(), 64))
-            .filter(|text| !text.is_empty()),
+        Item::Tool(tool) => {
+            Some(util::clip(&chat::tool_summary(tool), 64)).filter(|t| !t.is_empty())
+        }
         Item::User(u) => {
             let line = u.lines().next()?.trim();
             (!line.is_empty()).then(|| util::clip(line, 64))
@@ -699,16 +692,14 @@ pub(crate) fn mission_cards(cx: &App) -> (Vec<MissionCard>, Vec<MissionCard>) {
         };
         let foot_right = run_summary(cx, &set.id).unwrap_or_default();
 
-        if running > 0 || asks > 0 || problems || changed > 0 {
+        if running > 0 || asks > 0 || problems {
             let (signal, pill_signal, pill_label) = if problems {
                 (Signal::Fail, Signal::Fail, "Needs attention".into())
             } else if asks > 0 {
                 let s = if asks == 1 { "" } else { "s" };
                 (Signal::Wait, Signal::Wait, format!("{asks} ask{s}"))
-            } else if running > 0 {
-                (Signal::Pulse, Signal::Neutral, "Working".into())
             } else {
-                (Signal::Neutral, Signal::Neutral, format!("●{changed}"))
+                (Signal::Pulse, Signal::Neutral, "Working".into())
             };
             working.push(MissionCard {
                 session_id: set.id.clone(),

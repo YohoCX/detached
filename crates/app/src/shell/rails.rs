@@ -45,7 +45,8 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
     let draft = sessions::provision::provisional(cx);
     let browsing = draft.is_none();
     let in_overview = d.view == ShellView::Overview;
-    let in_chats = d.view == ShellView::Session && dock::is_shown("chats", cx);
+    let in_chats =
+        d.view == ShellView::Session && (dock::is_shown("chats", cx) || w.session_tab_only());
 
     let fold = ui::titled_action(
         ui::icon_button("sessions.fold", Icon::PanelLeft.size(rail::ICON), cx),
@@ -397,7 +398,8 @@ pub(super) fn slim_left(
     let t = theme(cx);
     let w = Workspace::get(cx);
     let in_overview = view == ShellView::Overview;
-    let in_chats = view == ShellView::Session && dock::is_shown("chats", cx);
+    let in_chats =
+        view == ShellView::Session && (dock::is_shown("chats", cx) || w.session_tab_only());
     let archived = view == ShellView::Session && w.shown() == Some(&Doc::SessionArchive);
     let archive_count = dock::archived_tabs(cx).len()
         + w.sessions().iter().filter(|s| s.archived.is_some()).count();
@@ -447,6 +449,35 @@ pub(super) fn slim_left(
     });
 
     let explorer = explorer_folded.then(|| explorer_fold_button(cx));
+    let session_buttons = (w.sessions().iter().filter(|s| s.listed())).map(|set| {
+        let active = view == ShellView::Session && w.session_id() == set.id;
+        let signal =
+            Some(data::session_signal(cx, Some(set)).signal).filter(|s| *s != Signal::Neutral);
+        let letter: String = set.name.chars().take(1).collect();
+        let id = set.id.clone();
+        ui::titled(
+            ui::icon_button(
+                SharedString::from(format!("rail.session.{id}")),
+                div()
+                    .text_size(text::small())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(letter),
+                cx,
+            ),
+            set.name.clone(),
+        )
+        .relative()
+        .size(rail::SLIM_ICON)
+        .test_support()
+        .aria_selected(active)
+        .when(active, |b| {
+            b.bg(t.active_bg)
+                .text_color(t.fg)
+                .shadow(vec![ui::marker(cx)])
+        })
+        .when_some(signal, |b, sig| b.child(pip(sig, cx)))
+        .on_hint_click(move |_, w, cx| sessions::select(&id, w, cx))
+    });
 
     let archive = ui::icon_button("sessions.archive", Icon::Archive.size(rail::ICON), cx)
         .test_support()
@@ -487,6 +518,7 @@ pub(super) fn slim_left(
         .child(overview)
         .child(review)
         .child(chats)
+        .children(session_buttons)
         .children(explorer)
         .child(div().flex_1())
         .child(archive)
@@ -810,7 +842,15 @@ fn turn_card(i: usize, turn: &LiveTurn, cx: &App) -> AnyElement {
                 .text_size(text::label())
                 .text_color(t.muted)
                 .font_family(mono(cx))
-                .child(div().min_w_0().truncate().child(turn.detail.clone()))
+                .child(
+                    div()
+                        .id(("right.turn.detail", i))
+                        .test_support()
+                        .aria_label(SharedString::from(turn.detail.clone()))
+                        .min_w_0()
+                        .truncate()
+                        .child(turn.detail.clone()),
+                )
                 .when_some(turn.elapsed.clone(), |d, e| {
                     d.child(div().flex_none().child(e))
                 }),
@@ -902,20 +942,20 @@ fn slim_button(
                 .text_color(t.fg)
                 .shadow(vec![ui::marker(cx)])
         })
-        .when_some(pip, |b, sig| {
-            b.child(
-                div()
-                    .absolute()
-                    .top(space::XS)
-                    .right(space::XS)
-                    .child(ui::signal_dot(sig, cx)),
-            )
-        });
+        .when_some(pip, |b, sig| b.child(self::pip(sig, cx)));
     let b = match action {
         Some(a) => ui::titled_action(base, title, a),
         None => ui::titled(base, title),
     };
     b.test_support().aria_selected(active)
+}
+
+fn pip(signal: Signal, cx: &App) -> Div {
+    div()
+        .absolute()
+        .top(space::XS)
+        .right(space::XS)
+        .child(ui::signal_dot(signal, cx))
 }
 
 fn explorer_fold_button(cx: &App) -> AnyElement {
@@ -1113,7 +1153,6 @@ fn session_row(
         Some(Signal::Wait) => t.wait,
         Some(Signal::Ready) => t.ready,
         Some(Signal::Fail) => t.fail,
-        _ if meta.changed > 0 => t.modified,
         _ => t.muted,
     };
 
@@ -1337,7 +1376,7 @@ fn member_row(
                     .id(ElementId::Name("changed".into()))
                     .flex_none()
                     .font_family(mono(cx))
-                    .text_color(t.modified)
+                    .text_color(t.muted)
                     .child(format!("●{changed}")),
             )
         })
