@@ -148,7 +148,7 @@ impl EventPopover {
                     .aria_label(self.header_title())
                     .min_w_0()
                     .truncate()
-                    .text_size(text::TITLE)
+                    .text_size(text::title())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.fg)
                     .child(self.header_title()),
@@ -172,12 +172,12 @@ impl EventPopover {
             None | Some(CiLogState::Loading) => div()
                 .id("event.popover.ciLoading")
                 .test_support()
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .text_color(t.muted)
                 .child("Loading failure log…")
                 .into_any_element(),
             Some(CiLogState::Error(e)) => div()
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .text_color(t.fail)
                 .child(e.clone())
                 .into_any_element(),
@@ -197,7 +197,7 @@ impl EventPopover {
                         .overflow_y_scroll()
                         .p(space::MD)
                         .font_family(mono(cx))
-                        .text_size(text::LABEL)
+                        .text_size(text::label())
                         .text_color(t.fg)
                         .child(SelectableText::new(
                             "event.ci.compressed",
@@ -214,7 +214,7 @@ impl EventPopover {
                             .overflow_y_scroll()
                             .p(space::MD)
                             .font_family(mono(cx))
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .text_color(t.muted)
                             .child(SelectableText::new("event.ci.full", full.clone())),
                     )
@@ -229,7 +229,7 @@ impl EventPopover {
             .child(
                 div()
                     .font_family(mono(cx))
-                    .text_size(text::LABEL)
+                    .text_size(text::label())
                     .text_color(t.muted)
                     .child(meta),
             )
@@ -283,7 +283,7 @@ impl EventPopover {
             .child(
                 ui::quiet_button("event.popover.fullLog", toggle_label, cx)
                     .test_support()
-                    .h(segment::HEIGHT)
+                    .h(segment::height())
                     .on_hint_click(cx.listener(|this, _, _, cx| {
                         this.show_full_log = !this.show_full_log;
                         cx.notify();
@@ -293,7 +293,7 @@ impl EventPopover {
                 f.child(
                     ui::quiet_button("event.popover.ciBrowser", "Browser", cx)
                         .test_support()
-                        .h(segment::HEIGHT)
+                        .h(segment::height())
                         .on_click(move |_, _, cx| cx.open_url(&url)),
                 )
             })
@@ -302,7 +302,7 @@ impl EventPopover {
                 f.child(
                     ui::quiet_button("event.popover.openJob", "Open tab", cx)
                         .test_support()
-                        .h(segment::HEIGHT)
+                        .h(segment::height())
                         .on_hint_click(move |_, w, cx| {
                             if Workspace::get(cx).scope().id() != &scope {
                                 return;
@@ -317,7 +317,7 @@ impl EventPopover {
                 foot.child(
                     ui::primary_button("event.popover.ciSend", "Send to chat", cx)
                         .test_support()
-                        .h(segment::HEIGHT)
+                        .h(segment::height())
                         .px(space::LG)
                         .on_hint_click(move |_, w, cx| {
                             if Workspace::get(cx).scope().id() != &scope {
@@ -351,7 +351,7 @@ impl EventPopover {
             .child(
                 div()
                     .font_family(mono(cx))
-                    .text_size(text::LABEL)
+                    .text_size(text::label())
                     .text_color(t.muted)
                     .child(meta),
             )
@@ -363,7 +363,7 @@ impl EventPopover {
                     .p(space::LG)
                     .child(
                         div()
-                            .text_size(text::BODY)
+                            .text_size(text::body())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.fg)
                             .child(c.finding.title.clone()),
@@ -371,7 +371,7 @@ impl EventPopover {
                     .when(!c.finding.body.is_empty(), |card| {
                         card.child(
                             div()
-                                .text_size(text::SMALL)
+                                .text_size(text::small())
                                 .text_color(t.muted)
                                 .child(c.finding.body.clone()),
                         )
@@ -381,7 +381,7 @@ impl EventPopover {
                             ui::card_inset(div(), cx)
                                 .p(space::MD)
                                 .font_family(mono(cx))
-                                .text_size(text::LABEL)
+                                .text_size(text::label())
                                 .text_color(t.fg)
                                 .child(c.finding.fix.clone()),
                         )
@@ -411,7 +411,7 @@ impl EventPopover {
             .child(
                 ui::quiet_button("event.popover.defer", "Defer", cx)
                     .test_support()
-                    .h(segment::HEIGHT)
+                    .h(segment::height())
                     .on_hint_click(move |_, w, cx| {
                         let row = track::techdebt(&finding, &run.run);
                         cx.write_to_clipboard(ClipboardItem::new_string(row));
@@ -441,7 +441,7 @@ impl EventPopover {
             .child(
                 ui::primary_button("event.popover.fix", "Fix", cx)
                     .test_support()
-                    .h(segment::HEIGHT)
+                    .h(segment::height())
                     .px(space::LG)
                     .on_hint_click(move |_, w, cx| {
                         if Workspace::get(cx).scope().id() != &fix_scope {
@@ -480,7 +480,7 @@ impl EventPopover {
                         .px(space::MD)
                         .py(space::SM)
                         .font_family(mono(cx))
-                        .text_size(text::LABEL)
+                        .text_size(text::label())
                         .text_color(t.muted)
                         .child(details.covers.join(" · ")),
                 )
@@ -496,7 +496,7 @@ impl EventPopover {
             .child(
                 ui::quiet_button("event.popover.ignore", "Ignore", cx)
                     .test_support()
-                    .h(segment::HEIGHT)
+                    .h(segment::height())
                     .on_hint_click(move |_, w, cx| {
                         crate::shell::ignore_stale_doc(repo.clone(), path.clone(), w, cx);
                         crate::shell::close_overlay(w, cx);
@@ -505,7 +505,7 @@ impl EventPopover {
             .child(
                 ui::primary_button("event.popover.update", "Update doc", cx)
                     .test_support()
-                    .h(segment::HEIGHT)
+                    .h(segment::height())
                     .px(space::LG)
                     .on_hint_click(move |_, w, cx| {
                         crate::shell::close_overlay(w, cx);
@@ -527,7 +527,7 @@ impl EventPopover {
             .child(
                 div()
                     .font_family(mono(cx))
-                    .text_size(text::LABEL)
+                    .text_size(text::label())
                     .text_color(t.muted)
                     .child(format!("{:?} · {age}", logged.level)),
             )
@@ -537,7 +537,7 @@ impl EventPopover {
                     .p(space::LG)
                     .max_h(space::PAGE * 6.)
                     .overflow_y_scroll()
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.fg)
                     .child(SelectableText::new("event.log.text", logged.text.clone())),
             )
@@ -552,7 +552,7 @@ impl EventPopover {
             .child(
                 ui::quiet_button("event.popover.copy", "Copy", cx)
                     .test_support()
-                    .h(segment::HEIGHT)
+                    .h(segment::height())
                     .on_hint_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                     }),
@@ -560,7 +560,7 @@ impl EventPopover {
             .child(
                 ui::primary_button("event.popover.openEvents", "Open Events", cx)
                     .test_support()
-                    .h(segment::HEIGHT)
+                    .h(segment::height())
                     .px(space::LG)
                     .on_hint_click(|_, w, cx| {
                         crate::shell::close_overlay(w, cx);

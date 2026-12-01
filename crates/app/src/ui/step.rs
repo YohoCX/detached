@@ -25,7 +25,7 @@ pub fn step(
             div()
                 .flex()
                 .gap(GAP)
-                .text_size(text::LABEL)
+                .text_size(text::label())
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.muted)
                 .child(n.to_string())

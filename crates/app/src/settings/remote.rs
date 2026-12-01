@@ -752,7 +752,7 @@ impl Render for RemotePage {
                     .gap(space::SM)
                     .child(
                         div()
-                            .text_size(text::BODY)
+                            .text_size(text::body())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.fg)
                             .child(self.host_name.clone()),
@@ -760,7 +760,7 @@ impl Render for RemotePage {
                     .child(
                         div()
                             .font_family(mono(cx))
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .text_color(t.muted)
                             .child(format!("v{host_version}")),
                     ),
@@ -780,7 +780,7 @@ impl Render for RemotePage {
                             .aria_label(fp_text.clone())
                             .truncate()
                             .font_family(mono(cx))
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.fg)
                             .child(fp_text),
@@ -801,7 +801,7 @@ impl Render for RemotePage {
             .child(
                 div()
                     .font_family(mono(cx))
-                    .text_size(text::LABEL)
+                    .text_size(text::label())
                     .text_color(t.muted)
                     .child(format!("iroh endpoint ed25519 · {short_key}")),
             );
@@ -851,7 +851,7 @@ impl Render for RemotePage {
                             .flex()
                             .items_center()
                             .gap(space::SM)
-                            .text_size(text::BODY)
+                            .text_size(text::body())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.fg)
                             .child(ui::signal_dot(path_signal, cx))
@@ -878,14 +878,14 @@ impl Render for RemotePage {
                         .flex()
                         .flex_col()
                         .gap(space::XS)
-                        .text_size(text::LABEL)
+                        .text_size(text::label())
                         .text_color(t.muted)
                         .child(why_text),
                 )
             })
             .child(
                 div()
-                    .text_size(text::LABEL)
+                    .text_size(text::label())
                     .text_color(t.muted)
                     .child("Starts on the fastest relay at once and upgrades to direct in the background; encrypted end to end."),
             );
@@ -948,7 +948,7 @@ impl Render for RemotePage {
                         .child(
                             div()
                                 .font_family(mono(cx))
-                                .text_size(text::SMALL)
+                                .text_size(text::small())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(host),
                         ),
@@ -1047,7 +1047,7 @@ impl Render for RemotePage {
                         "settings.remote.relayWarning",
                         "Offline devices keep the previous relay list until they reconnect. If you removed an old server, they may need a direct reconnect or a fresh invitation.",
                     )
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.warning),
                     None,
                     cx,
@@ -1070,7 +1070,7 @@ impl Render for RemotePage {
                     .child(
                         div()
                             .font_family(mono(cx))
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .text_color(t.muted)
                             .child(format!(
                                 "{active_relay_count} active · measured automatically"
@@ -1235,7 +1235,7 @@ impl Render for RemotePage {
                         "settings.remote.devices.empty",
                         "No paired devices yet. Invite a device or run detached-cli pair on the host.",
                     )
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.muted),
                     None,
                     cx,
@@ -1289,7 +1289,7 @@ impl Render for RemotePage {
                     .child(section_label("Recovery on host TTY", cx))
                     .child(
                         div()
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .text_color(t.muted)
                             .child("Works without any paired device"),
                     ),
@@ -1302,7 +1302,7 @@ impl Render for RemotePage {
                     .flex_wrap()
                     .gap(space::MD)
                     .font_family(mono(cx))
-                    .text_size(text::LABEL)
+                    .text_size(text::label())
                     .text_color(t.fg)
                     .child("detached-cli devices")
                     .child(div().text_color(t.muted).child("·"))
@@ -1459,7 +1459,7 @@ impl Render for RemotePage {
 
         let feedback_el = self.feedback.as_ref().map(|(msg, is_err)| {
             labeled("settings.remote.feedback", msg.clone())
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .text_color(if *is_err { t.error } else { t.muted })
         });
 
@@ -1614,13 +1614,13 @@ fn open_danger_sheet(
                                 .id("remote.danger.lead")
                                 .test_support()
                                 .aria_label(lead.clone())
-                                .text_size(text::BODY)
+                                .text_size(text::body())
                                 .text_color(t.fg)
                                 .child(lead.clone()),
                         )
                         .child(
                             div()
-                                .text_size(text::SMALL)
+                                .text_size(text::small())
                                 .text_color(t.muted)
                                 .child(detail.clone()),
                         ),
@@ -1817,7 +1817,7 @@ impl Render for AddServerSheet {
         let can_add = matches!(self.state, AddServerState::Checked { .. });
         let status: AnyElement = match &self.state {
             AddServerState::Idle => div()
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .text_color(t.muted)
                 .child("Paste the one-time code printed by detached-server and click Check to verify its four-word fingerprint.")
                 .into_any_element(),
@@ -1825,7 +1825,7 @@ impl Render for AddServerSheet {
                 .flex()
                 .items_center()
                 .gap(space::SM)
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .text_color(t.muted)
                 .child(ui::signal_dot(Signal::Pulse, cx))
                 .child(format!("Checking {domain}…"))
@@ -1834,7 +1834,7 @@ impl Render for AddServerSheet {
                 .flex()
                 .items_center()
                 .gap(space::SM)
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .text_color(t.muted)
                 .child(ui::signal_dot(Signal::Pulse, cx))
                 .child(format!("Enrolling {} with {domain}…", self.host_name))
@@ -1850,7 +1850,7 @@ impl Render for AddServerSheet {
                             .flex()
                             .items_center()
                             .gap(space::SM)
-                            .text_size(text::SMALL)
+                            .text_size(text::small())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.fg)
                             .child(ui::signal_dot(Signal::Ready, cx))
@@ -1864,7 +1864,7 @@ impl Render for AddServerSheet {
                     ))
                     .child(
                         div()
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .text_color(t.muted)
                             .child(format!(
                                 "Closed to strangers: only {} and its paired devices can use this relay.",
@@ -2089,7 +2089,7 @@ impl Render for NetCheckSheet {
                     .child(
                         div()
                             .font_family(mono(cx))
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .text_color(t.fg)
                             .child(text_line),
                     )
@@ -2129,7 +2129,7 @@ impl Render for NetCheckSheet {
                     .child(
                         div()
                             .font_family(mono(cx))
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .text_color(t.fg)
                             .child(text_line),
                     )
@@ -2139,7 +2139,7 @@ impl Render for NetCheckSheet {
         if relay_rows.is_empty() {
             relay_rows.push(
                 div()
-                    .text_size(text::LABEL)
+                    .text_size(text::label())
                     .text_color(t.muted)
                     .child("No relays configured (direct only).")
                     .into_any_element(),
@@ -2168,7 +2168,7 @@ impl Render for NetCheckSheet {
                 )
                 .child(
                     div()
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(t.muted)
                         .child("Probing NAT behavior on both ends, UDP reachability, and relay round-trip times."),
                 )
@@ -2192,7 +2192,7 @@ impl Render for NetCheckSheet {
                                 .flex()
                                 .items_center()
                                 .gap(space::SM)
-                                .text_size(text::BODY)
+                                .text_size(text::body())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.fg)
                                 .child(ui::signal_dot(verdict_signal, cx))
@@ -2200,7 +2200,7 @@ impl Render for NetCheckSheet {
                         )
                         .child(
                             div()
-                                .text_size(text::SMALL)
+                                .text_size(text::small())
                                 .text_color(t.muted)
                                 .child(verdict_detail),
                         ),
@@ -2245,7 +2245,7 @@ impl Render for NetCheckSheet {
                                 .child(
                                     div()
                                         .font_family(mono(cx))
-                                        .text_size(text::LABEL)
+                                        .text_size(text::label())
                                         .text_color(t.muted)
                                         .child("TCP 443 · fastest used"),
                                 ),
@@ -2376,7 +2376,7 @@ fn diag_card(
                         .flex()
                         .items_center()
                         .gap(space::XS)
-                        .text_size(text::LABEL)
+                        .text_size(text::label())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.fg)
                         .child(ui::signal_dot(udp_signal, cx))
@@ -2385,14 +2385,14 @@ fn diag_card(
         )
         .child(
             div()
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.fg)
                 .child(name),
         )
         .child(
             div()
-                .text_size(text::LABEL)
+                .text_size(text::label())
                 .text_color(t.muted)
                 .child(nat_text),
         )

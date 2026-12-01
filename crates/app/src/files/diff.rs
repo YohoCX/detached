@@ -12,8 +12,8 @@ use gpui_kit::component::diff::{
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, AppContext, Context, ElementId, Entity, EntityId, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, div, prelude::FluentBuilder, px,
+    IntoElement, ParentElement, Render, RenderOnce, SharedString, StatefulInteractiveElement,
+    Styled, Subscription, Task, Window, div, prelude::FluentBuilder, px,
 };
 
 use super::api::{Annotation, DiffDoc, DiffOptions, DiffSide, OnAdd, Side};
@@ -442,7 +442,7 @@ impl DiffView {
                     .py(ui::space::XXS)
                     .rounded(radius::PILL)
                     .bg(t.hover)
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.muted)
                     .child(pill),
             )
@@ -454,7 +454,7 @@ impl DiffView {
                         .test_support()
                         .aria_label(SharedString::from(count.clone()))
                         .flex_none()
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(t.muted)
                         .child(count),
                 )
@@ -619,7 +619,10 @@ impl Render for DiffView {
                 .test_support()
                 .aria_label(msg.clone())
                 .into_any_element(),
-            Body::Diff => self.diff(cx).into_any_element(),
+            // The kit multiplies its monospace size by rem / 16.
+            Body::Diff => window.with_rem_size(Some(theme::BASE_FONT_SIZE), |window| {
+                self.diff(cx).render(window, cx).into_any_element()
+            }),
         };
         div()
             .flex()

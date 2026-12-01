@@ -391,7 +391,7 @@ impl Render for Markdown {
             .markdown_block_renderer("mermaid", move |node, _, cx| diagram(&this, node, cx));
         let root = div().id("markdown").test_support();
         if !file {
-            let view = view.text_size(doc::BODY);
+            let view = view.text_size(doc::body());
             let view = match self.chat {
                 true => view
                     .line_height(relative(doc::LINE_HEIGHT))
@@ -432,7 +432,7 @@ impl Render for Markdown {
                     .pt(doc::PAD_TOP)
                     .pb(doc::PAD_BOTTOM)
                     .px(self.pad)
-                    .text_size(doc::BODY)
+                    .text_size(doc::body())
                     .line_height(relative(doc::LINE_HEIGHT)),
             )
             .into_any_element()
@@ -479,7 +479,7 @@ fn diagram(this: &WeakEntity<Markdown>, node: &MarkdownNode, cx: &mut App) -> An
         .rounded(radius::ITEM)
         .bg(t.hover)
         .font_family(theme::mono(cx))
-        .text_size(text::SMALL)
+        .text_size(text::small())
         .child(source);
     match drawn {
         Some((dark, Ok(image))) => div()
@@ -503,7 +503,7 @@ fn diagram(this: &WeakEntity<Markdown>, node: &MarkdownNode, cx: &mut App) -> An
                     .aria_label(e.clone())
                     .text_color(t.error)
                     .font_family(theme::mono(cx))
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .child(e),
             )
             .into_any_element(),
@@ -538,9 +538,9 @@ fn mermaid(source: &str, dark: bool) -> Diagram {
 fn style(file: bool, chat: bool, chat_width: Pixels, cx: &App) -> TextViewStyle {
     let t = theme::theme(cx);
     let (h1, h2, h3, code) = match file {
-        true => (doc::H1, doc::H2, doc::H3, doc::CODE),
-        false if chat => (doc::H3, text::HEADING, text::TITLE, doc::CODE),
-        false => (text::TITLE, text::TITLE, text::TITLE, text::SMALL),
+        true => (doc::h1(), doc::h2(), doc::h3(), doc::code()),
+        false if chat => (doc::h3(), text::heading(), text::title(), doc::code()),
+        false => (text::title(), text::title(), text::title(), text::small()),
     };
     let block = StyleRefinement::default().rounded(radius::ITEM);
     let (mut block, inline) = match chat {
@@ -548,8 +548,8 @@ fn style(file: bool, chat: bool, chat_width: Pixels, cx: &App) -> TextViewStyle 
         true => (
             block
                 .font_family(theme::mono(cx))
-                .text_size(doc::CODE)
-                .line_height(px(20.))
+                .text_size(doc::code())
+                .line_height(theme::scale(px(20.)))
                 .px(space::LG)
                 .pt(space::PAGE)
                 .pb(space::MD),
@@ -580,7 +580,7 @@ fn style(file: bool, chat: bool, chat_width: Pixels, cx: &App) -> TextViewStyle 
         .with_heading(move |level| {
             let size = [h1, h2, h3].get(level as usize - 1).copied();
             let s = StyleRefinement::default()
-                .text_size(size.unwrap_or(text::TITLE))
+                .text_size(size.unwrap_or(text::title()))
                 .font_weight(if chat {
                     FontWeight::SEMIBOLD
                 } else {

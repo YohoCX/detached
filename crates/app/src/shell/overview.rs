@@ -60,7 +60,7 @@ pub(super) fn render(
                 .gap(space::XXS)
                 .child(
                     div()
-                        .text_size(text::PAGE)
+                        .text_size(text::page())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.fg)
                         .child("Overview"),
@@ -70,7 +70,7 @@ pub(super) fn render(
                         .id("overview.summary")
                         .test_support()
                         .aria_label(summary.clone())
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(t.muted)
                         .child(summary),
                 ),
@@ -78,7 +78,7 @@ pub(super) fn render(
         .child(
             ui::quiet_button("overview.jump", "Needs you", cx)
                 .test_support()
-                .h(segment::HEIGHT)
+                .h(segment::height())
                 .gap(space::SM)
                 .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "waiting.show"))
                 .when(!jump_chord.is_empty(), |b| {
@@ -125,7 +125,7 @@ pub(super) fn render(
                 .py(space::LG)
                 .child(
                     div()
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(t.muted)
                         .child(format!(
                             "No waiting items on {}.",
@@ -135,7 +135,7 @@ pub(super) fn render(
                 .child(
                     ui::quiet_button("overview.needs.showAll", "Show all machines", cx)
                         .test_support()
-                        .h(segment::HEIGHT)
+                        .h(segment::height())
                         .on_click(move |_, _, cx| {
                             state.update(cx, |s, cx| {
                                 s.machine_filter = None;
@@ -180,7 +180,7 @@ pub(super) fn render(
                         h.child(
                             div()
                                 .font_family(mono(cx))
-                                .text_size(text::LABEL)
+                                .text_size(text::label())
                                 .text_color(t.muted)
                                 .child(hint),
                         )
@@ -270,14 +270,14 @@ pub(super) fn render(
                     .gap(space::XXS)
                     .child(
                         div()
-                            .text_size(text::BODY)
+                            .text_size(text::body())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.fg)
                             .child("All quiet"),
                     )
                     .child(
                         div()
-                            .text_size(text::SMALL)
+                            .text_size(text::small())
                             .text_color(t.muted)
                             .child("Start a new mission or open Main checkouts from the rail."),
                     ),
@@ -290,7 +290,7 @@ pub(super) fn render(
                     .child(
                         ui::quiet_button("overview.main", "Main checkouts", cx)
                             .test_support()
-                            .h(segment::HEIGHT)
+                            .h(segment::height())
                             .on_hint_click(|_, w, cx| {
                                 sessions::select(detached_core::sessions::MAIN, w, cx)
                             }),
@@ -298,7 +298,7 @@ pub(super) fn render(
                     .child(
                         ui::primary_button("overview.newMission", "New mission", cx)
                             .test_support()
-                            .h(segment::HEIGHT)
+                            .h(segment::height())
                             .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "mission.new")),
                     ),
             )
@@ -337,7 +337,7 @@ pub(super) fn render(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(text::BODY)
+                        .text_size(text::body())
                         .text_color(t.muted)
                         .child("Jump to session, file, !123, or type a new mission…"),
                 )
@@ -421,7 +421,7 @@ fn chat_rows(
                 }))
                 .child(
                     div()
-                        .text_size(text::LABEL)
+                        .text_size(text::label())
                         .text_color(t.muted)
                         .child(format!("{workspace} · {place}")),
                 )
@@ -526,7 +526,7 @@ fn waiting_card(
                 .gap(space::XS)
                 .child(card_head(label, pill, detail, signal, cx))
                 .when_some(preview, |d, text| {
-                    d.child(div().text_size(text::SMALL).text_color(t.muted).child(text))
+                    d.child(div().text_size(text::small()).text_color(t.muted).child(text))
                 })
                 .children(options),
         )
@@ -559,7 +559,7 @@ fn waiting_card(
                         };
                         button
                             .test_support()
-                            .h(segment::HEIGHT)
+                            .h(segment::height())
                             .when(online, |b| {
                                 b.on_hint_click(move |_, _, cx| {
                                     cx.stop_propagation();
@@ -585,7 +585,7 @@ fn waiting_card(
                             buttons.push(
                                 ui::primary_button(("needs.answer", i), "Send answer", cx)
                                     .test_support()
-                                    .h(segment::HEIGHT)
+                                    .h(segment::height())
                                     .when(online, |b| {
                                         b.on_hint_click(move |_, _, cx| {
                                             cx.stop_propagation();
@@ -609,7 +609,7 @@ fn waiting_card(
                                 0,
                                 ui::quiet_button(("needs.dismissFix", i), "Dismiss", cx)
                                     .test_support()
-                                    .h(segment::HEIGHT)
+                                    .h(segment::height())
                                     .on_hint_click(move |_, _, cx| {
                                         cx.stop_propagation();
                                         data::act_on_fix(&dismiss, false, cx);
@@ -621,7 +621,7 @@ fn waiting_card(
                             buttons.push(
                                 ui::primary_button(("needs.mergeFix", i), "Merge fix", cx)
                                     .test_support()
-                                    .h(segment::HEIGHT)
+                                    .h(segment::height())
                                     .on_hint_click(move |_, _, cx| {
                                         cx.stop_propagation();
                                         data::act_on_fix(&merge, true, cx);
@@ -637,7 +637,7 @@ fn waiting_card(
                         vec![
                             ui::quiet_button(("needs.ignoreDoc", i), "Ignore", cx)
                                 .test_support()
-                                .h(segment::HEIGHT)
+                                .h(segment::height())
                                 .on_hint_click(move |_, w, cx| {
                                     cx.stop_propagation();
                                     super::ignore_stale_doc(repo.clone(), path.clone(), w, cx);
@@ -646,7 +646,7 @@ fn waiting_card(
                             open_button(("needs.openDoc", i), "Open", open, cx),
                             ui::primary_button(("needs.updateDoc", i), "Update doc", cx)
                                 .test_support()
-                                .h(segment::HEIGHT)
+                                .h(segment::height())
                                 .on_hint_click(move |_, _, cx| {
                                     cx.stop_propagation();
                                     data::update_stale_doc(&update, cx);
@@ -681,7 +681,7 @@ pub(super) fn question_choices(
                     .role(Role::RadioButton)
                     .aria_label(label.clone())
                     .aria_selected(on)
-                    .h(segment::HEIGHT)
+                    .h(segment::height())
                     .px(space::MD)
                     .rounded(radius::PILL)
                     .bg(if on { t.active_bg } else { t.card_inset })
@@ -705,7 +705,7 @@ fn open_button(
 ) -> AnyElement {
     ui::quiet_button(id, label, cx)
         .test_support()
-        .h(segment::HEIGHT)
+        .h(segment::height())
         .on_hint_click(move |_, _, cx| {
             cx.stop_propagation();
             waiting::open(&entry, cx);
@@ -729,7 +729,7 @@ fn card_head(
         .child(ui::signal_dot(signal, cx))
         .child(
             div()
-                .text_size(text::BODY)
+                .text_size(text::body())
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.fg)
                 .child(title),
@@ -738,7 +738,7 @@ fn card_head(
         .child(
             div()
                 .font_family(mono(cx))
-                .text_size(text::LABEL)
+                .text_size(text::label())
                 .text_color(t.muted)
                 .child(meta),
         )
@@ -778,7 +778,7 @@ fn mission_card(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(text::TITLE)
+                        .text_size(text::title())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.fg)
                         .child(card.title.clone()),
@@ -793,7 +793,7 @@ fn mission_card(
             div()
                 .truncate()
                 .font_family(mono(cx))
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .text_color(t.muted)
                 .child(card.line2.clone()),
         )
@@ -803,7 +803,7 @@ fn mission_card(
                 .items_center()
                 .justify_between()
                 .gap(space::MD)
-                .text_size(text::LABEL)
+                .text_size(text::label())
                 .text_color(t.muted)
                 .child(div().min_w_0().truncate().child(card.foot_left.clone()))
                 .when(!card.foot_right.is_empty(), |d| {

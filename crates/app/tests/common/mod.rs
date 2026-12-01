@@ -398,7 +398,9 @@ pub fn boot_app(cx: &mut TestAppContext, sb: &Sandbox) -> VisualTestContext {
     let core = AppState::new(dir.clone(), Settings::load(&dir), s.env(), s.tokens.clone());
     let core = Arc::new(core);
     api::assign_ids(&core).unwrap();
-    let workspaces = api::get_settings(&core).workspaces;
+    let settings = api::get_settings(&core);
+    let text_size = settings.text_size();
+    let workspaces = settings.workspaces;
     let first = workspaces.iter().find(|w| w.active).or(workspaces.first());
     let repos = first.map_or(vec![], |w| api::list_repos(&core, &w.id));
     cx.executor().allow_parking();
@@ -410,6 +412,7 @@ pub fn boot_app(cx: &mut TestAppContext, sb: &Sandbox) -> VisualTestContext {
         cx.set_app_identity("com.w-devs.detached", "Detached");
         actions::init(cx);
         ui_state::install(ui, cx);
+        detached_app::ui::theme::seed_text_size(text_size, cx);
         kernel::init(core.clone(), cx);
         if let Some(problem) = ui_problem {
             kernel::activity::Activity::config_problem(&problem, cx);

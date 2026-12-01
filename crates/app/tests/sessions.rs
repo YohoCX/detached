@@ -1603,7 +1603,7 @@ fn the_live_columns_list_a_session_without_its_ready_repos_and_fold_to_the_rail(
     app.press("secondary-2");
     wait_until(app, |app| app.find("sessions.row.main").is_some());
     assert!(bounds(app, "sessions.row.main").bottom() <= bounds(app, "sessions.archive").top());
-    app.press("secondary-0");
+    app.press("secondary-3");
     wait_until(app, |app| {
         app.find("tree.changes")
             .is_some_and(|el| el.checked() == Some(true))

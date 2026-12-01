@@ -146,7 +146,7 @@ impl DocsApp {
                             .rounded(radius::BADGE)
                             .border_1()
                             .border_color(t.warning.opacity(0.5))
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .text_color(t.warning)
                             .tooltip(move |window, cx| {
                                 Tooltip::new(stale.clone()).build(window, cx)
@@ -158,7 +158,7 @@ impl DocsApp {
         .children(d.when.clone().map(|w| {
             div()
                 .pl(space::XL)
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .text_color(t.muted)
                 .whitespace_normal()
                 .line_clamp(2)
@@ -168,7 +168,7 @@ impl DocsApp {
         .children(d.error.clone().map(|e| {
             div()
                 .pl(space::XL)
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .text_color(t.error)
                 .child(e)
         }))
@@ -193,7 +193,7 @@ impl DocsApp {
                     .cursor_pointer()
                     .truncate()
                     .font_family(theme::mono(cx))
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .hover(|s| s.text_color(t.fg))
                     .on_hint_click(move |_, _, cx| kernel::nav::open(cx, loc.clone()))
                     .child(label)
@@ -221,7 +221,7 @@ impl DocsApp {
                 let sha = &c.sha[..c.sha.len().min(8)];
                 div()
                     .truncate()
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.muted)
                     .child(format!("{sha} {}", c.subject))
             });
@@ -234,7 +234,7 @@ impl DocsApp {
                 .when(!d.newer.is_empty(), |b| {
                     b.child(
                         div()
-                            .text_size(text::SMALL)
+                            .text_size(text::small())
                             .text_color(t.warning)
                             .child("Its covered files changed since its last commit:"),
                     )
@@ -328,7 +328,7 @@ impl Render for DocsApp {
                                     space::XL
                                 })
                                 .pb(space::XS)
-                                .text_size(text::LABEL)
+                                .text_size(text::label())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.muted)
                                 .child(title.to_uppercase())
@@ -360,7 +360,7 @@ impl Render for DocsApp {
                     .p(GAP)
                     .child(
                         div()
-                            .text_size(text::TITLE)
+                            .text_size(text::title())
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Docs"),
                     )

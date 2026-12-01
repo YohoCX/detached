@@ -303,7 +303,7 @@ impl QuickLook {
         let t = theme(cx);
         let Some(item) = self.current() else {
             return div()
-                .text_size(text::TITLE)
+                .text_size(text::title())
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.fg)
                 .child("Quick Look")
@@ -322,7 +322,7 @@ impl QuickLook {
                     .rounded(radius::BADGE)
                     .bg(t.card)
                     .font_family(mono(cx))
-                    .text_size(text::LABEL)
+                    .text_size(text::label())
                     .text_color(t.muted)
                     .child(short_sha(sha).to_string())
                     .into_any_element(),
@@ -356,7 +356,7 @@ impl QuickLook {
                             .min_w_0()
                             .truncate()
                             .font_family(mono(cx))
-                            .text_size(text::SMALL)
+                            .text_size(text::small())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.fg)
                             .child(path),
@@ -369,7 +369,7 @@ impl QuickLook {
                                 .aria_label(meta.clone())
                                 .flex_none()
                                 .font_family(mono(cx))
-                                .text_size(text::LABEL)
+                                .text_size(text::label())
                                 .text_color(t.muted)
                                 .child(meta),
                         )
@@ -388,7 +388,7 @@ impl QuickLook {
                                 .test_support()
                                 .aria_label(pos.clone())
                                 .font_family(mono(cx))
-                                .text_size(text::LABEL)
+                                .text_size(text::label())
                                 .text_color(t.muted)
                                 .child(pos),
                         )
@@ -397,7 +397,7 @@ impl QuickLook {
                                 .test_support()
                                 .role(Role::Button)
                                 .aria_label("Previous sibling")
-                                .h(segment::HEIGHT)
+                                .h(segment::height())
                                 .on_hint_click(move |_, w, cx| {
                                     prev_me.update(cx, |v, cx| v.step(-1, w, cx));
                                 }),
@@ -407,7 +407,7 @@ impl QuickLook {
                                 .test_support()
                                 .role(Role::Button)
                                 .aria_label("Next sibling")
-                                .h(segment::HEIGHT)
+                                .h(segment::height())
                                 .on_hint_click(move |_, w, cx| {
                                     next_me.update(cx, |v, cx| v.step(1, w, cx));
                                 }),
@@ -477,7 +477,7 @@ impl Render for QuickLook {
                 .child(
                     div()
                         .font_family(mono(cx))
-                        .text_size(text::LABEL)
+                        .text_size(text::label())
                         .text_color(t.muted)
                         .child(path_label.clone()),
                 )
@@ -521,7 +521,7 @@ impl Render for QuickLook {
                             .p(space::LG)
                             .child(
                                 div()
-                                    .text_size(text::TITLE)
+                                    .text_size(text::title())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(t.fg)
                                     .child(details.message.trim().to_string()),
@@ -529,7 +529,7 @@ impl Render for QuickLook {
                             .child(
                                 div()
                                     .font_family(mono(cx))
-                                    .text_size(text::LABEL)
+                                    .text_size(text::label())
                                     .text_color(t.muted)
                                     .child(format!(
                                         "{} · {} <{}> · {when}",
@@ -580,7 +580,7 @@ impl Render for QuickLook {
                                             .min_w_0()
                                             .truncate()
                                             .font_family(mono(cx))
-                                            .text_size(text::SMALL)
+                                            .text_size(text::small())
                                             .text_color(t.fg)
                                             .child(f.path.clone()),
                                     )
@@ -598,7 +598,7 @@ impl Render for QuickLook {
                                     ui::card_inset(div(), cx)
                                         .p(space::MD)
                                         .font_family(mono(cx))
-                                        .text_size(text::LABEL)
+                                        .text_size(text::label())
                                         .text_color(t.fg)
                                         .child(text),
                                 ),
@@ -629,7 +629,7 @@ impl Render for QuickLook {
                     .flex()
                     .items_center()
                     .gap(space::MD)
-                    .text_size(text::LABEL)
+                    .text_size(text::label())
                     .text_color(t.muted)
                     .child(
                         div()
@@ -652,7 +652,7 @@ impl Render for QuickLook {
             .child(
                 ui::primary_button("ql.openTab", "Open in tab", cx)
                     .test_support()
-                    .h(segment::HEIGHT)
+                    .h(segment::height())
                     .px(space::LG)
                     .gap(space::XS)
                     .on_hint_click(cx.listener(|this, _, w, cx| this.open_in_tab(w, cx)))

@@ -458,7 +458,7 @@ impl DocKind for TerminalDocs {
                 .bg(t.hover)
                 .px(space::XS)
                 .text_color(t.muted)
-                .text_size(text::LABEL)
+                .text_size(text::label())
                 .when(slow, |d| d.child(ui::signal_dot(ui::Signal::Wait, cx)))
                 .child(
                     div()
@@ -540,6 +540,7 @@ fn intercept(cx: &mut App) {
         let action = keymap::action_of(k, cx);
         if action.is_some_and(|a| {
             PASS.contains(&a)
+                || a.starts_with("text.")
                 || (!mac
                     && matches!(
                         a,

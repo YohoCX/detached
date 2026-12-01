@@ -210,7 +210,7 @@ fn explorer_remembers_chats_and_keeps_the_existing_shortcuts(cx: &mut TestAppCon
     toggle_chats(reopened);
     reopened.press("secondary-1");
     assert_eq!(reopened.find("tree.files").unwrap().checked(), Some(true));
-    reopened.press("secondary-0");
+    reopened.press("secondary-3");
     assert_eq!(reopened.find("tree.changes").unwrap().checked(), Some(true));
 }
 

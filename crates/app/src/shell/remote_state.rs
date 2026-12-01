@@ -29,7 +29,7 @@ pub(super) fn host_chip(host: &HostView, cx: &App) -> AnyElement {
         .role(Role::Button)
         .aria_label(label)
         .aria_description(host.state_tag())
-        .h(segment::HEIGHT)
+        .h(segment::height())
         .px(space::MD)
         .gap(space::SM)
         .rounded(radius::PILL)
@@ -42,7 +42,7 @@ pub(super) fn host_chip(host: &HostView, cx: &App) -> AnyElement {
         .child(ui::signal_dot(host.signal(), cx))
         .child(
             div()
-                .text_size(text::LABEL)
+                .text_size(text::label())
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.fg)
                 .child(host.name.clone()),
@@ -50,7 +50,7 @@ pub(super) fn host_chip(host: &HostView, cx: &App) -> AnyElement {
         .child(
             div()
                 .font_family(mono(cx))
-                .text_size(text::LABEL)
+                .text_size(text::label())
                 .text_color(t.muted)
                 .child(format!("· {meta}")),
         )
@@ -82,7 +82,7 @@ pub(super) fn link_banner(host: &HostView, cx: &App) -> Option<AnyElement> {
                     .test_support()
                     .role(Role::Button)
                     .aria_label("Retry now")
-                    .h(segment::HEIGHT)
+                    .h(segment::height())
                     .on_click(move |_, _, cx| remote.read(cx).retry())
                     .into_any_element();
                 (
@@ -99,7 +99,7 @@ pub(super) fn link_banner(host: &HostView, cx: &App) -> Option<AnyElement> {
                     .test_support()
                     .role(Role::Button)
                     .aria_label("Show status")
-                    .h(segment::HEIGHT)
+                    .h(segment::height())
                     .on_click(move |_, _, cx| remote::set_browse_cached(&id, false, cx))
                     .into_any_element();
                 let remote = host.remote.clone();
@@ -107,7 +107,7 @@ pub(super) fn link_banner(host: &HostView, cx: &App) -> Option<AnyElement> {
                     .test_support()
                     .role(Role::Button)
                     .aria_label("Retry now")
-                    .h(segment::HEIGHT)
+                    .h(segment::height())
                     .on_click(move |_, _, cx| remote.read(cx).retry())
                     .into_any_element();
                 (
@@ -131,7 +131,7 @@ pub(super) fn link_banner(host: &HostView, cx: &App) -> Option<AnyElement> {
             .items_center()
             .justify_between()
             .gap(space::MD)
-            .h(px(34.))
+            .h(theme::scale(px(34.)))
             .px(space::LG)
             .bg(bg)
             .border_b_1()
@@ -151,7 +151,7 @@ pub(super) fn link_banner(host: &HostView, cx: &App) -> Option<AnyElement> {
                             .min_w_0()
                             .items_center()
                             .gap(space::SM)
-                            .text_size(text::SMALL)
+                            .text_size(text::small())
                             .child(
                                 div()
                                     .flex_none()
@@ -233,7 +233,7 @@ fn down_view(host: &HostView, cx: &App) -> AnyElement {
             if host.last_work.is_empty() {
                 box_div.child(
                     div()
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(t.muted)
                         .child("No active turns or host terminals were running."),
                 )
@@ -249,7 +249,7 @@ fn down_view(host: &HostView, cx: &App) -> AnyElement {
                         .items_center()
                         .justify_between()
                         .gap(space::MD)
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .child(
                             div()
                                 .min_w_0()
@@ -262,7 +262,7 @@ fn down_view(host: &HostView, cx: &App) -> AnyElement {
                             div()
                                 .flex_none()
                                 .font_family(mono(cx))
-                                .text_size(text::LABEL)
+                                .text_size(text::label())
                                 .text_color(t.muted)
                                 .child(item.detail.clone()),
                         )
@@ -272,7 +272,7 @@ fn down_view(host: &HostView, cx: &App) -> AnyElement {
 
     let reassurance = ui::card(div(), cx)
         .p(space::LG)
-        .text_size(text::SMALL)
+        .text_size(text::small())
         .text_color(t.muted)
         .child(format!(
             "It restarts by itself: if Detached exited on {}, systemd --user restarts it automatically and this device will reconnect on its own. If the host is asleep or offline, wake it or check the host TTY.",
@@ -289,7 +289,7 @@ fn down_view(host: &HostView, cx: &App) -> AnyElement {
                     .id("shell.hostDown.lastSeen")
                     .test_support()
                     .aria_label(last_seen.clone())
-                    .text_size(text::BODY)
+                    .text_size(text::body())
                     .text_color(t.muted)
                     .child(last_seen),
             )
@@ -357,7 +357,7 @@ fn revoked_view(host: &HostView, cx: &App) -> AnyElement {
                     .id("shell.hostRevoked.detail")
                     .test_support()
                     .aria_label(detail.clone())
-                    .text_size(text::BODY)
+                    .text_size(text::body())
                     .text_color(t.muted)
                     .child(detail),
             )
@@ -375,7 +375,7 @@ fn revoked_view(host: &HostView, cx: &App) -> AnyElement {
                     ))
                     .child(
                         div()
-                            .text_size(text::SMALL)
+                            .text_size(text::small())
                             .text_color(t.muted)
                             .child(format!(
                                 "Your local workspaces are untouched. To reconnect, request a new invitation from any paired device or run detached-cli pair on {}.",
@@ -451,7 +451,7 @@ fn refused_view(host: &HostView, access: Access, cx: &App) -> AnyElement {
         .child(state_heading(title, cx))
         .child(
             div()
-                .text_size(text::BODY)
+                .text_size(text::body())
                 .text_color(t.muted)
                 .child(detail),
         );
@@ -538,7 +538,7 @@ fn incompatible_view(
             .child(state_heading(title, cx))
             .child(
                 div()
-                    .text_size(text::BODY)
+                    .text_size(text::body())
                     .text_color(t.muted)
                     .child("Update Detached so both devices speak the same remote protocol."),
             )
@@ -586,7 +586,7 @@ fn version_row(label: impl Into<SharedString>, value: String, cx: &App) -> Div {
         .flex()
         .items_center()
         .justify_between()
-        .text_size(text::SMALL)
+        .text_size(text::small())
         .child(
             div()
                 .font_weight(FontWeight::MEDIUM)
@@ -636,7 +636,7 @@ fn state_heading(title: impl Into<SharedString>, cx: &App) -> Div {
         )
         .child(
             div()
-                .text_size(text::PAGE)
+                .text_size(text::page())
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.fg)
                 .child(title.into()),
@@ -645,7 +645,7 @@ fn state_heading(title: impl Into<SharedString>, cx: &App) -> Div {
 
 fn section_label(label: impl Into<SharedString>, cx: &App) -> Div {
     div()
-        .text_size(text::LABEL)
+        .text_size(text::label())
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme(cx).muted)
         .child(label.into())
@@ -665,7 +665,7 @@ fn fingerprint_row(id: &'static str, words: &[String; 4], cx: &App) -> impl Into
                 .px(space::MD)
                 .py(space::XS)
                 .font_family(mono(cx))
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.fg)
                 .child(word)

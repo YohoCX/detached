@@ -875,7 +875,7 @@ fn host(h: &HostAccount, select: impl IntoElement, cx: &App) -> Div {
     let host = div()
         .truncate()
         .font_family(mono(cx))
-        .text_size(text::SMALL)
+        .text_size(text::small())
         .child(h.host.clone());
     item(host, Some(h.remotes.join(", ").into()), cx).child(div().w(px(240.)).child(select))
 }

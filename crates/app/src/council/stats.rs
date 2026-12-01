@@ -97,7 +97,7 @@ impl StatsView {
         let slug = format!("{by:?}").to_lowercase();
         let mut table = div().flex().flex_col().min_w_0().child(
             line(head.map(String::from))
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .text_color(theme(cx).muted),
         );
         for (key, r) in rows {
@@ -167,7 +167,7 @@ impl Render for StatsView {
                     .aria_label(say.clone())
                     .child(say),
             )
-            .child(div().pt(GAP).text_size(text::HEADING).child("Dispositions"))
+            .child(div().pt(GAP).text_size(text::heading()).child("Dispositions"))
             .when(tables.is_empty(), |d| {
                 d.child(ui::placeholder("No dispositions yet", cx))
             })

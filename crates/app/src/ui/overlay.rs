@@ -295,7 +295,7 @@ impl Render for Overlay {
             Some(h) => (h)(window, cx),
             None => div()
                 .truncate()
-                .text_size(text::TITLE)
+                .text_size(text::title())
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.fg)
                 .child(layer.title.clone())
@@ -515,7 +515,7 @@ pub fn toast_card(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(text::BODY)
+                                .text_size(text::body())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.fg)
                                 .child(title.into()),

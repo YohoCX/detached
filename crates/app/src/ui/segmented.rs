@@ -25,11 +25,11 @@ pub fn group(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
 fn item(id: impl Into<ElementId>, on: bool, cx: &App) -> Stateful<Div> {
     let t = theme(cx);
     pressable(id)
-        .h(segment::HEIGHT)
+        .h(segment::height())
         .px(segment::PAD)
         .gap(segment::GAP)
         .rounded(radius::SEGMENT)
-        .text_size(text::SMALL)
+        .text_size(text::small())
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(if on { t.fg } else { t.muted })
         .aria_toggled(on.into())

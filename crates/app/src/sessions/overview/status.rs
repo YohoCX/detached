@@ -91,7 +91,7 @@ pub(super) fn row(index: usize, repo: &RepoInfo, monitor: &MonitoredRepo, cx: &A
                 .test_support()
                 .role(Role::Button)
                 .aria_label("Create MR")
-                .h(segment::HEIGHT)
+                .h(segment::height())
                 .on_hint_click(move |_, w, cx| {
                     Workspace::global(cx)
                         .update(cx, |ws, cx| ws.set_current(Some(path.clone()), cx));
@@ -124,13 +124,13 @@ pub(super) fn row(index: usize, repo: &RepoInfo, monitor: &MonitoredRepo, cx: &A
                 .gap(space::MD)
                 .child(
                     labeled(("overview.repo.name", index), repo.name.clone())
-                        .text_size(text::BODY)
+                        .text_size(text::body())
                         .font_weight(FontWeight::SEMIBOLD),
                 )
                 .child(
                     labeled(("overview.repo.branch", index), branch)
                         .font_family(theme::mono(cx))
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(t.muted),
                 ),
         )
@@ -141,7 +141,7 @@ pub(super) fn row(index: usize, repo: &RepoInfo, monitor: &MonitoredRepo, cx: &A
                 .items_center()
                 .gap_x(space::LG)
                 .gap_y(space::XS)
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .text_color(t.muted)
                 .child(labeled(("overview.repo.base", index), base).when_some(
                     base_error,

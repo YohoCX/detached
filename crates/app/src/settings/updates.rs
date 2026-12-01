@@ -106,7 +106,7 @@ impl Render for Updates {
             .child(labeled("settings.update.version", version).font_weight(FontWeight::MEDIUM))
             .child(
                 labeled("settings.update.state", status(u))
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(if failed { t.error } else { t.muted }),
             );
         let main = item(label, None, cx)
@@ -381,7 +381,7 @@ impl Render for HostUpdates {
             .children(version.map(|v| labeled("settings.hostUpdate.version", v)))
             .children(message.map(|(message, error)| {
                 labeled("settings.hostUpdate.state", message)
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(if error { t.error } else { t.muted })
             }));
         let row = item(label, None, cx)

@@ -26,8 +26,9 @@ Hosted views hold their emulator and scrollback across link drops.
    header shows the link path and measured latency when available. On link loss the viewer keeps
    its screen and shows that input is paused. It reattaches at its saved offset, suppresses
    clipboard writes during catch-up and enables input after applying the replay boundary.
-5. Local layout changes request sizes on an active attachment. The viewer changes its VT grid
-   when the host publishes the resize. Clipboard writes from live output still reach the viewer.
+5. The appearance text size sets the font and cell dimensions. The viewport and cells determine
+   the PTY size for local and hosted shells. A hosted viewer changes its VT grid when the host
+   publishes the resize. Clipboard writes from live output still reach the viewer.
 
 ## Gotchas
 

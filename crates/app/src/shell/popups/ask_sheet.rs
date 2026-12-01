@@ -147,7 +147,7 @@ impl AskSheet {
                         .when(!option.description.is_empty(), |row| {
                             row.child(
                                 div()
-                                    .text_size(text::SMALL)
+                                    .text_size(text::small())
                                     .text_color(t.muted)
                                     .child(option.description.clone()),
                             )
@@ -417,7 +417,7 @@ impl AskSheet {
                             .id("ask.sheet.kicker")
                             .test_support()
                             .aria_label(kicker.clone())
-                            .text_size(text::TITLE)
+                            .text_size(text::title())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.fg)
                             .child(kicker),
@@ -426,7 +426,7 @@ impl AskSheet {
                         d.child(
                             div()
                                 .font_family(mono(cx))
-                                .text_size(text::LABEL)
+                                .text_size(text::label())
                                 .text_color(t.muted)
                                 .child(tag),
                         )
@@ -442,7 +442,7 @@ impl AskSheet {
                         .child(
                             ui::quiet_button("ask.sheet.prev", "←", cx)
                                 .test_support()
-                                .h(segment::HEIGHT)
+                                .h(segment::height())
                                 .on_hint_click(move |_, w, cx| {
                                     prev_me.update(cx, |v, cx| v.step(-1, w, cx));
                                 }),
@@ -450,7 +450,7 @@ impl AskSheet {
                         .child(
                             ui::quiet_button("ask.sheet.next", "→", cx)
                                 .test_support()
-                                .h(segment::HEIGHT)
+                                .h(segment::height())
                                 .on_hint_click(move |_, w, cx| {
                                     next_me.update(cx, |v, cx| v.step(1, w, cx));
                                 }),
@@ -487,14 +487,14 @@ impl Render for AskSheet {
                             .child(ui::signal_dot(Signal::Ready, cx))
                             .child(
                                 div()
-                                    .text_size(text::TITLE)
+                                    .text_size(text::title())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(t.fg)
                                     .child("Queue clear"),
                             )
                             .child(
                                 div()
-                                    .text_size(text::SMALL)
+                                    .text_size(text::small())
                                     .text_color(t.muted)
                                     .child("All waiting items answered."),
                             ),
@@ -512,14 +512,14 @@ impl Render for AskSheet {
                         .bg(t.card)
                         .child(
                             div()
-                                .text_size(text::LABEL)
+                                .text_size(text::label())
                                 .text_color(t.muted)
                                 .child("0 waiting"),
                         )
                         .child(
                             ui::primary_button("ask.sheet.done", "Done", cx)
                                 .test_support()
-                                .h(segment::HEIGHT)
+                                .h(segment::height())
                                 .px(space::LG)
                                 .on_hint_click(|_, w, cx| crate::shell::close_overlay(w, cx)),
                         ),
@@ -591,7 +591,7 @@ impl Render for AskSheet {
                                         .px(space::MD)
                                         .py(space::SM)
                                         .font_family(mono(cx))
-                                        .text_size(text::SMALL)
+                                        .text_size(text::small())
                                         .child(SelectableText::new("ask.sheet.cmdText", command)),
                                 );
                         }
@@ -628,7 +628,7 @@ impl Render for AskSheet {
             .p(padding)
             .child(
                 div()
-                    .text_size(text::TITLE)
+                    .text_size(text::title())
                     .font_weight(FontWeight::SEMIBOLD)
                     .flex()
                     .items_center()
@@ -640,7 +640,7 @@ impl Render for AskSheet {
             )
             .child(
                 div()
-                    .text_size(text::LABEL)
+                    .text_size(text::label())
                     .font_family(mono(cx))
                     .text_color(t.muted)
                     .child(meta),
@@ -661,7 +661,7 @@ impl Render for AskSheet {
                 d.child(
                     ui::quiet_button("ask.sheet.open", label, cx)
                         .test_support()
-                        .h(segment::HEIGHT)
+                        .h(segment::height())
                         .on_hint_click(move |_, w, cx| {
                             shell::close_overlay(w, cx);
                             waiting::open(&open, cx);
@@ -671,7 +671,7 @@ impl Render for AskSheet {
             .child(
                 ui::quiet_button("ask.sheet.deny", secondary, cx)
                     .test_support()
-                    .h(segment::HEIGHT)
+                    .h(segment::height())
                     .gap(space::XS)
                     .when(
                         online || matches!(entry.kind, WaitingKind::Doc { .. }),
@@ -687,7 +687,7 @@ impl Render for AskSheet {
                 d.child(
                     ui::button("ask.sheet.always", "Always", cx)
                         .test_support()
-                        .h(segment::HEIGHT)
+                        .h(segment::height())
                         .gap(space::XS)
                         .on_hint_click(
                             cx.listener(move |this, _, w, cx| this.act_always(&permit, w, cx)),
@@ -699,7 +699,7 @@ impl Render for AskSheet {
                 d.child(
                     ui::primary_button("ask.sheet.allow", primary, cx)
                         .test_support()
-                        .h(segment::HEIGHT)
+                        .h(segment::height())
                         .px(space::LG)
                         .gap(space::XS)
                         .when(can_submit, |b| {
@@ -729,7 +729,7 @@ impl Render for AskSheet {
                     .child(
                         div()
                             .font_family(mono(cx))
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .text_color(t.fg)
                             .child(workspace),
                     ),
@@ -747,7 +747,7 @@ impl Render for AskSheet {
                     .child(
                         div()
                             .font_family(mono(cx))
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .text_color(t.fg)
                             .child(checkout),
                     ),
@@ -763,7 +763,7 @@ impl Render for AskSheet {
                 .gap(space::XS)
                 .p(padding)
                 .child(section_label("What \"Always\" allows", cx))
-                .child(div().text_size(text::SMALL).text_color(t.fg).child(scope))
+                .child(div().text_size(text::small()).text_color(t.fg).child(scope))
         });
 
         let body = ui::appear(
@@ -802,7 +802,7 @@ impl Render for AskSheet {
                         .flex()
                         .items_center()
                         .gap(space::XS)
-                        .text_size(text::LABEL)
+                        .text_size(text::label())
                         .text_color(t.muted)
                         .child(ui::kbd("Esc", cx))
                         .child("close"),
@@ -822,7 +822,7 @@ impl Render for AskSheet {
                 d.size_full()
                     .bg(t.panel_bg)
                     .text_color(t.fg)
-                    .text_size(text::BODY)
+                    .text_size(text::body())
                     .on_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
                         if event.keystroke.key == "escape" {
                             cx.defer(waiting_hud::dismiss);

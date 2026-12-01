@@ -396,7 +396,7 @@ impl Processes {
             )
             .test_support()
             .aria_label(SharedString::from(format!("{} · {said}", e.name)))
-            .h(px(26.))
+            .h(theme::scale(px(26.)))
             .child(ui::dot(color))
             .child(div().flex_1().min_w_0().truncate().child(e.name.clone()))
             .child(
@@ -404,7 +404,7 @@ impl Processes {
                     .flex_none()
                     .max_w(px(110.))
                     .truncate()
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(theme(cx).muted)
                     .child(said),
             )
@@ -572,7 +572,7 @@ impl Processes {
                             .min_w_0()
                             .truncate()
                             .font_family(theme::mono(cx))
-                            .text_size(text::SMALL)
+                            .text_size(text::small())
                             .text_color(theme(cx).muted)
                             .child(command),
                     )
@@ -583,7 +583,7 @@ impl Processes {
             .when(level == Agents::Start, |d| {
                 d.child(
                     labeled("processes.warning", warning(e, &self.profiles(cx)))
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(theme(cx).warning),
                 )
             })
@@ -672,7 +672,7 @@ fn log(lines: Vec<String>, cx: &App) -> impl IntoElement {
         .rounded(ui::radius::ITEM)
         .bg(theme(cx).code)
         .font_family(theme::mono(cx))
-        .text_size(text::SMALL)
+        .text_size(text::small())
         .children(lines.into_iter().map(|l| div().child(l)))
 }
 
@@ -778,7 +778,7 @@ impl Render for Processes {
             .when_some(self.error.clone(), |b, e| {
                 b.child(
                     labeled("processes.error", e)
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(theme(cx).error),
                 )
             })

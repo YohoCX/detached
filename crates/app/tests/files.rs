@@ -1582,7 +1582,7 @@ fn explorer_roots_leave_the_common_branch_in_the_session_header(cx: &mut TestApp
         assert!(row.bounds().left() >= explorer.left() && row.bounds().right() <= explorer.right());
         assert!(app.find(("tree.root.detail", i)).is_none());
     }
-    app.press("secondary-0");
+    app.press("secondary-3");
     assert!(
         app.find(("tree.root.detail", 0usize)).is_some(),
         "Changes keeps the count"

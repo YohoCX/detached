@@ -220,7 +220,7 @@ impl RunView {
                     .min_w_0()
                     .mr(space::XS)
                     .truncate()
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(theme(cx).muted)
                     .child(text),
             );
@@ -417,8 +417,9 @@ impl RunView {
                 Some(fate) => format!("{verdict} · {}", fate.text()),
                 None => verdict.to_string(),
             };
-            let small =
-                |b: gpui_kit::Stateful<gpui_kit::Div>| b.h(px(20.)).px(space::MD).test_support();
+            let small = |b: gpui_kit::Stateful<gpui_kit::Div>| {
+                b.h(theme::scale(px(20.))).px(space::MD).test_support()
+            };
             let mut actions = div().flex().gap(space::XS);
             if self.can_fix(&f.id, cx) {
                 let finding = f.clone();
@@ -497,9 +498,9 @@ impl RunView {
                     .items_center()
                     .w_full()
                     .min_w_0()
-                    .h(px(20.))
+                    .h(theme::scale(px(20.)))
                     .gap(space::SM)
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.muted)
                     .child(
                         div()
@@ -544,7 +545,7 @@ impl RunView {
                                 .px(GAP)
                                 .pt(GAP)
                                 .pb(space::XS)
-                                .text_size(text::LABEL)
+                                .text_size(text::label())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme(cx).muted)
                                 .child(s.to_uppercase()),
@@ -587,7 +588,7 @@ impl RunView {
                     div()
                         .flex_none()
                         .min_w_0()
-                        .text_size(text::HEADING)
+                        .text_size(text::heading())
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(f.title.clone()),
                 )
@@ -600,7 +601,7 @@ impl RunView {
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(t.muted)
                         .child(format!("{} · {verdict} ·", f.severity))
                         .child(
@@ -644,7 +645,7 @@ impl RunView {
                         .flex_none()
                         .min_w_0()
                         .truncate()
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(theme(cx).muted)
                         .child(range_note),
                 )
@@ -761,7 +762,7 @@ impl RunView {
                 .rounded(theme::radius::KBD)
                 .bg(t.selected_inactive)
                 .font_family(theme::mono(cx))
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .child(b.to_string())
         };
         let view = cx.entity().downgrade();
@@ -799,7 +800,7 @@ impl RunView {
                     .child(
                         div()
                             .flex_none()
-                            .text_size(text::TITLE)
+                            .text_size(text::title())
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
@@ -822,7 +823,7 @@ impl RunView {
                             .flex_none()
                             .items_center()
                             .gap(space::SM)
-                            .text_size(text::SMALL)
+                            .text_size(text::small())
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(ink)
                             .child(ui::dot(ink))
@@ -836,7 +837,7 @@ impl RunView {
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.muted)
                     .child(facts.join(" · ")),
             )
@@ -961,14 +962,14 @@ impl Render for RunView {
                                     .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                                     .min_w_0()
                                     .max_w_full()
-                                    .h(px(26.))
+                                    .h(theme::scale(px(26.)))
                                     .px(space::MD)
                                     .flex()
                                     .items_center()
                                     .gap(space::SM)
                                     .rounded(theme::radius::PILL)
                                     .bg(t.hover)
-                                    .text_size(text::SMALL)
+                                    .text_size(text::small())
                                     .child(ui::dot(if p.degraded { t.warning } else { t.success }))
                                     .child(
                                         div()

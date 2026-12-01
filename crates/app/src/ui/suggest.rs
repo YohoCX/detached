@@ -151,7 +151,7 @@ impl Render for Suggest {
             pressable(("suggest", i))
                 .test_support()
                 .aria_label(item.clone())
-                .h(px(26.))
+                .h(super::theme::scale(px(26.)))
                 .px(space::MD)
                 .rounded(radius::ITEM)
                 .map(|r| match self.hi == Some(i) {
@@ -203,7 +203,7 @@ impl Render for Suggest {
                         .max_h(px(240.))
                         .overflow_y_scroll()
                         .track_scroll(&self.scroll)
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .children(rows),
                 ))
             })

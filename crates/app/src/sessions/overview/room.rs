@@ -491,7 +491,7 @@ pub(super) fn turns_section(
                 div()
                     .id("room.turns.empty")
                     .test_support()
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.muted)
                     .child("No turns yet in this session."),
             )
@@ -527,7 +527,7 @@ pub(super) fn turns_section(
                                 .flex_1()
                                 .min_w_0()
                                 .gap(space::SM)
-                                .text_size(text::SMALL)
+                                .text_size(text::small())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.fg)
                                 .on_hint_click(move |_, _, cx| {
@@ -545,7 +545,7 @@ pub(super) fn turns_section(
                             div()
                                 .flex_none()
                                 .font_family(mono(cx))
-                                .text_size(text::LABEL)
+                                .text_size(text::label())
                                 .text_color(t.muted)
                                 .id(("room.turn.metrics", ix))
                                 .test_support()
@@ -555,7 +555,7 @@ pub(super) fn turns_section(
                 )
                 .child(
                     div()
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(t.muted)
                         .child(turn.summary.clone()),
                 )
@@ -605,7 +605,7 @@ fn snapshot_bar(
     });
     let diff_btn = ui::quiet_button(("room.turn.diff", key), "Turn diff", cx)
         .test_support()
-        .h(room::CHIP)
+        .h(room::chip())
         .on_hint_click(cx.listener(move |this, _, w, cx| {
             if let Some(doc) = first_diff.clone() {
                 dock::open_beside(doc, false, false, w, cx);
@@ -634,7 +634,7 @@ fn snapshot_bar(
         (!turn.busy && online).then(|| {
             ui::quiet_button(("room.turn.restore", key), label, cx)
                 .test_support()
-                .h(room::CHIP)
+                .h(room::chip())
                 .on_hint_click(restore(RestoreAction::Plan))
                 .into_any_element()
         })
@@ -649,7 +649,7 @@ fn snapshot_bar(
             restore_action("Restore…"),
             Some(
                 div()
-                    .text_size(text::LABEL)
+                    .text_size(text::label())
                     .text_color(t.fail)
                     .child(format!("Cannot restore: {err}"))
                     .into_any_element(),
@@ -688,12 +688,12 @@ fn snapshot_bar(
                 };
                 ui::primary_button(("room.turn.confirm", key), label, cx)
                     .test_support()
-                    .h(room::CHIP)
+                    .h(room::chip())
                     .on_hint_click(restore(RestoreAction::Confirm(id.clone())))
             });
             let cancel = ui::quiet_button(("room.turn.cancel", key), "Cancel", cx)
                 .test_support()
-                .h(room::CHIP)
+                .h(room::chip())
                 .on_hint_click(restore(RestoreAction::Cancel(id.clone())));
             let preview = ui::card_inset(div(), cx)
                 .id(("room.turn.plan", key))
@@ -702,7 +702,7 @@ fn snapshot_bar(
                 .flex_col()
                 .gap(space::XS)
                 .p(space::SM)
-                .text_size(text::LABEL)
+                .text_size(text::label())
                 .text_color(t.muted)
                 .when(!revert_line.is_empty(), |d| {
                     d.child(format!("Reverts: {revert_line}"))
@@ -743,7 +743,7 @@ fn snapshot_bar(
                 });
                 ui::row(("room.turn.file", key * 32 + fi), false, cx)
                     .test_support()
-                    .h(segment::HEIGHT)
+                    .h(segment::height())
                     .gap(space::SM)
                     .on_hint_click(move |_, w, cx| {
                         dock::open_beside(doc.clone(), false, false, w, cx)
@@ -755,7 +755,7 @@ fn snapshot_bar(
                             .min_w_0()
                             .truncate()
                             .font_family(mono(cx))
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .child(f.path.clone()),
                     )
             }))
@@ -781,14 +781,14 @@ fn snapshot_bar(
                         .min_w_0()
                         .truncate()
                         .font_family(mono(cx))
-                        .text_size(text::LABEL)
+                        .text_size(text::label())
                         .text_color(t.fg)
                         .child(title),
                 )
                 .when_some(status_badge, |d, badge| {
                     d.child(
                         div()
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .text_color(t.ready)
                             .child(badge),
                     )
@@ -840,7 +840,7 @@ pub(super) fn group_section(group: &SessionGroup, cx: &App) -> AnyElement {
                     d.child(
                         div()
                             .font_family(mono(cx))
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .text_color(t.muted)
                             .child(count),
                     )
@@ -851,7 +851,7 @@ pub(super) fn group_section(group: &SessionGroup, cx: &App) -> AnyElement {
                 div()
                     .id("room.group.empty")
                     .test_support()
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.muted)
                     .child(if group.members.is_empty() {
                         "No group messages or watches.".to_string()
@@ -875,7 +875,7 @@ pub(super) fn group_section(group: &SessionGroup, cx: &App) -> AnyElement {
                 .test_support()
                 .px(space::MD)
                 .py(space::SM)
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .child(format!(
                     "Step {} of {} · {state}",
                     plan.step.index, plan.total
@@ -900,7 +900,7 @@ pub(super) fn group_section(group: &SessionGroup, cx: &App) -> AnyElement {
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(text::LABEL)
+                                .text_size(text::label())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.fg)
                                 .child(format!("{} → {}", msg.from, msg.to)),
@@ -908,7 +908,7 @@ pub(super) fn group_section(group: &SessionGroup, cx: &App) -> AnyElement {
                 )
                 .child(
                     div()
-                        .text_size(text::LABEL)
+                        .text_size(text::label())
                         .text_color(t.muted)
                         .child(msg.text.clone()),
                 )
@@ -923,10 +923,10 @@ pub(super) fn group_section(group: &SessionGroup, cx: &App) -> AnyElement {
                         .flex()
                         .items_center()
                         .gap(space::XS)
-                        .h(room::CHIP)
+                        .h(room::chip())
                         .px(space::MD)
                         .rounded(radius::ITEM)
-                        .text_size(text::LABEL)
+                        .text_size(text::label())
                         .text_color(t.muted)
                         .child(ui::signal_dot(Signal::Neutral, cx))
                         .child(format!("watch: {}", w.target))
@@ -958,7 +958,7 @@ pub(super) fn commits_section(commits: &[SessionCommit], cx: &App) -> AnyElement
                 div()
                     .id("room.commits.empty")
                     .test_support()
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.muted)
                     .child("No commits ahead of base."),
             )
@@ -980,7 +980,7 @@ pub(super) fn commits_section(commits: &[SessionCommit], cx: &App) -> AnyElement
                 .test_support()
                 .role(Role::Button)
                 .aria_label(label)
-                .h(room::ROW)
+                .h(room::row())
                 .gap(space::SM)
                 .on_hint_click(move |_, w, cx| {
                     dock::open_doc(Doc::Log { repo: repo.clone() }, true, w, cx);
@@ -988,9 +988,9 @@ pub(super) fn commits_section(commits: &[SessionCommit], cx: &App) -> AnyElement
                 .child(
                     div()
                         .flex_none()
-                        .w(room::SHA)
+                        .w(room::sha())
                         .font_family(mono(cx))
-                        .text_size(text::LABEL)
+                        .text_size(text::label())
                         .text_color(t.muted)
                         .child(c.short_sha.clone()),
                 )
@@ -999,7 +999,7 @@ pub(super) fn commits_section(commits: &[SessionCommit], cx: &App) -> AnyElement
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(t.fg)
                         .child(c.subject.clone()),
                 )
@@ -1007,14 +1007,14 @@ pub(super) fn commits_section(commits: &[SessionCommit], cx: &App) -> AnyElement
                     div()
                         .flex_none()
                         .font_family(mono(cx))
-                        .text_size(text::LABEL)
+                        .text_size(text::label())
                         .text_color(t.muted)
                         .child(c.repo_name.clone()),
                 )
                 .child(
                     ui::quiet_button(("room.commit.peek", i), "Peek", cx)
                         .test_support()
-                        .h(room::CHIP)
+                        .h(room::chip())
                         .on_hint_click(move |_, w, cx| {
                             crate::shell::popups::open_quick_look(ql_items.clone(), i, None, w, cx);
                         }),
@@ -1179,14 +1179,14 @@ impl PreviewPane {
                     div()
                         .id("room.preview.empty")
                         .test_support()
-                        .text_size(text::BODY)
+                        .text_size(text::body())
                         .text_color(t.muted)
                         .child("No markdown files found in this session."),
                 )
                 .child(
                     ui::quiet_button("room.preview.openFile", "Open a file…", cx)
                         .test_support()
-                        .h(segment::HEIGHT)
+                        .h(segment::height())
                         .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "file.goto")),
                 )
                 .into_any_element();
@@ -1215,11 +1215,11 @@ impl PreviewPane {
                             .role(Role::Button)
                             .aria_label(path.clone())
                             .aria_selected(on)
-                            .h(room::CHIP)
+                            .h(room::chip())
                             .px(space::MD)
                             .rounded(radius::ITEM)
                             .font_family(mono(cx))
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .text_color(if on { t.fg } else { t.muted })
                             .bg(if on { t.active_bg } else { t.card })
                             .when(on, |d| d.shadow(vec![ui::marker(cx)]))
@@ -1243,7 +1243,7 @@ impl PreviewPane {
                 .into_any_element(),
             Some((_, Err(e))) => div()
                 .p(space::XL)
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .text_color(t.fail)
                 .child(e.clone())
                 .into_any_element(),
@@ -1296,7 +1296,7 @@ pub(super) fn council_ci_lens(
                 .child(
                     ui::primary_button("room.council.run", "Run Council", cx)
                         .test_support()
-                        .h(segment::HEIGHT)
+                        .h(segment::height())
                         .on_hint_click(|_, w, cx| dock::open("council", w, cx)),
                 ),
         )
@@ -1321,7 +1321,7 @@ pub(super) fn council_ci_lens(
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(title),
                 )
@@ -1358,14 +1358,14 @@ pub(super) fn council_ci_lens(
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(text::SMALL)
+                                .text_size(text::small())
                                 .child(format!("{} · {}", f.repo_name, f.title)),
                         ),
                 )
                 .child(
                     ui::quiet_button(("room.council.open", i), "Inspect", cx)
                         .test_support()
-                        .h(room::CHIP)
+                        .h(room::chip())
                         .on_hint_click(move |_, _, cx| {
                             council::show_finding(&repo, &task, &round, Some(&id), cx);
                         }),
@@ -1374,7 +1374,7 @@ pub(super) fn council_ci_lens(
         .when(!has_live && findings.is_empty(), |d| {
             d.child(
                 div()
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.muted)
                     .child("No open Council findings."),
             )
@@ -1393,10 +1393,10 @@ pub(super) fn council_ci_lens(
                     .test_support()
                     .role(Role::Button)
                     .aria_selected(on)
-                    .h(room::CHIP)
+                    .h(room::chip())
                     .px(space::MD)
                     .rounded(radius::ITEM)
-                    .text_size(text::LABEL)
+                    .text_size(text::label())
                     .text_color(if on { t.fg } else { t.muted })
                     .bg(if on { t.active_bg } else { t.card })
                     .when(on, |d| d.shadow(vec![ui::marker(cx)]))
@@ -1482,7 +1482,7 @@ pub(super) fn processes_files_lens(
                             d.child(
                                 ui::quiet_button("room.processes.embed", label, cx)
                                     .test_support()
-                                    .h(segment::HEIGHT)
+                                    .h(segment::height())
                                     .on_hint_click(cx.listener(|this, _, w, cx| {
                                         this.toggle_inline_processes(w, cx);
                                     })),
@@ -1492,7 +1492,7 @@ pub(super) fn processes_files_lens(
                             d.child(
                                 ui::quiet_button("room.processes.manage", "Open Processes…", cx)
                                     .test_support()
-                                    .h(segment::HEIGHT)
+                                    .h(segment::height())
                                     .on_hint_click(move |_, w, cx| {
                                         dock::open_doc(
                                             Doc::Process { repo: repo.clone() },
@@ -1510,7 +1510,7 @@ pub(super) fn processes_files_lens(
                 div()
                     .id("room.processes.empty")
                     .test_support()
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.muted)
                     .child("No processes defined in this session."),
             )
@@ -1538,7 +1538,7 @@ pub(super) fn processes_files_lens(
                         .child(
                             div()
                                 .truncate()
-                                .text_size(text::SMALL)
+                                .text_size(text::small())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(format!("{} · {}", p.name, p.repo_name)),
                         )
@@ -1546,7 +1546,7 @@ pub(super) fn processes_files_lens(
                             div()
                                 .truncate()
                                 .font_family(mono(cx))
-                                .text_size(text::LABEL)
+                                .text_size(text::label())
                                 .text_color(t.muted)
                                 .child(format!("{} · {}", p.state_text, p.detail)),
                         ),
@@ -1554,7 +1554,7 @@ pub(super) fn processes_files_lens(
                 .child(
                     ui::quiet_button(("room.proc.log", i), "Log", cx)
                         .test_support()
-                        .h(room::CHIP)
+                        .h(room::chip())
                         .on_hint_click(move |_, w, cx| {
                             processes::show_run(log_repo.clone(), log_name.clone(), w, cx);
                         }),
@@ -1562,7 +1562,7 @@ pub(super) fn processes_files_lens(
                 .child(if running {
                     ui::quiet_button(("room.proc.stop", i), "Stop", cx)
                         .test_support()
-                        .h(room::CHIP)
+                        .h(room::chip())
                         .on_hint_click(move |_, _, cx| {
                             processes::control(
                                 &scope,
@@ -1576,7 +1576,7 @@ pub(super) fn processes_files_lens(
                 } else {
                     ui::primary_button(("room.proc.start", i), "Start", cx)
                         .test_support()
-                        .h(room::CHIP)
+                        .h(room::chip())
                         .on_hint_click(move |_, _, cx| {
                             processes::control(
                                 &scope,
@@ -1622,7 +1622,7 @@ pub(super) fn processes_files_lens(
         .when(touched.is_empty(), |d| {
             d.child(
                 div()
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.muted)
                     .child("No modified files in this session."),
             )
@@ -1657,19 +1657,19 @@ pub(super) fn processes_files_lens(
                         .min_w_0()
                         .truncate()
                         .font_family(mono(cx))
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .child(format!("{name}/{}", c.path)),
                 )
                 .child(
                     ui::quiet_button(("room.file.open", i), "Open file", cx)
                         .test_support()
-                        .h(room::CHIP)
+                        .h(room::chip())
                         .on_hint_click(move |_, _, cx| crate::files::open(cx, loc.clone())),
                 )
                 .child(
                     ui::quiet_button(("room.file.diff", i), "Diff", cx)
                         .test_support()
-                        .h(room::CHIP)
+                        .h(room::chip())
                         .on_hint_click(move |e, w, cx| {
                             if e.modifiers().alt {
                                 dock::open_beside(Doc::Diff(diff.clone()), true, true, w, cx);

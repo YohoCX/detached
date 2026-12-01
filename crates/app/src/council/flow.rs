@@ -3,7 +3,7 @@ use crate::ui::graph::{self, Edge};
 use crate::ui::key_hints::HintClick;
 use detached_core::council::{Finding, Run};
 use gpui_kit::{AnyElement, AvailableSpace, canvas, component::tooltip::Tooltip, px, size};
-use theme::graph::{FLOW_CARD, FLOW_COLUMN, FLOW_GUTTER, FLOW_HEADER, ROW};
+use theme::graph::{FLOW_COLUMN, FLOW_GUTTER, flow_card, flow_header, row as row_height};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Rect {
@@ -51,7 +51,7 @@ pub fn layout(run: &Run, width: f32) -> Layout {
     let column = (width - FLOW_GUTTER * 3.) / 4.;
     let mut layout = Layout {
         width,
-        height: FLOW_HEADER,
+        height: flow_header(),
         nodes: vec![],
         edges: vec![],
     };
@@ -63,9 +63,9 @@ pub fn layout(run: &Run, width: f32) -> Layout {
     let mut add = |col, row: f32, finding: Option<&Finding>, agent, status: Option<String>| {
         let rect = Rect {
             x: col as f32 * (column + FLOW_GUTTER),
-            y: FLOW_HEADER + row * f32::from(ROW),
+            y: flow_header() + row * f32::from(row_height()),
             w: column,
-            h: FLOW_CARD,
+            h: flow_card(),
         };
         layout.height = layout.height.max(rect.y + rect.h + f32::from(GAP));
         layout.nodes.push(Node {
@@ -266,7 +266,7 @@ fn cards(run: &Run, layout: Layout, cx: &Context<round::RunView>) -> AnyElement 
                 .bg(theme(cx).header_bg)
                 .border_1()
                 .border_color(theme(cx).line)
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .overflow_hidden();
             // The lane or severity as a short bar inside the card, clear of its rounded corners.
             let stripe = |color| {
@@ -408,7 +408,7 @@ pub(super) fn render(run: &Run, cx: &Context<round::RunView>) -> AnyElement {
         .len()
         .max(agent_rows)
         .max(run.stages.merged.len() + dropped + unlinked);
-    let height = FLOW_HEADER + rows.max(1) as f32 * f32::from(ROW);
+    let height = flow_header() + rows.max(1) as f32 * f32::from(row_height());
     let view = cx.entity();
     let data = run.clone();
     div()

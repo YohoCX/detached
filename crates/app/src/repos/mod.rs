@@ -281,7 +281,7 @@ fn widget(
         .test_support()
         .min_w_0()
         .gap(ui::space::SM)
-        .h(ui::theme::control::HEIGHT)
+        .h(ui::theme::control::height())
         .px(ui::space::MD)
         .rounded(radius::WIDGET)
         .font_weight(FontWeight::MEDIUM)

@@ -360,13 +360,13 @@ impl Pipelines {
             .test_support()
             .role(Role::Button)
             .aria_label(label)
-            .h(px(22.))
+            .h(ui::theme::scale(px(22.)))
             .px(ui::space::MD)
             .border_1()
             .border_color(t.line)
             .rounded(radius::PILL)
             .bg(t.input)
-            .text_size(text::LABEL)
+            .text_size(text::label())
             .font_weight(FontWeight::SEMIBOLD)
             .when(self.busy, |b| b.opacity(0.5))
             .when(!self.busy, |b| {
@@ -389,7 +389,7 @@ impl Pipelines {
             .py(ui::space::SM)
             .border_b_1()
             .border_color(t.line)
-            .text_size(text::SMALL)
+            .text_size(text::small())
             .when(self.mr.is_none(), |d| {
                 d.child(ui::segmented(
                     "pipelines.scope",
@@ -477,7 +477,7 @@ impl Pipelines {
             .py(ui::space::SM)
             .border_b_1()
             .border_color(t.line)
-            .text_size(text::SMALL)
+            .text_size(text::small())
             .child(field(
                 "Branch",
                 Input::new(&f.branch)
@@ -492,7 +492,7 @@ impl Pipelines {
                     .role(Role::ComboBox)
                     .aria_value(workflow.clone())
                     .gap(ui::space::XS)
-                    .h(px(24.))
+                    .h(ui::theme::scale(px(24.)))
                     .px(ui::space::MD)
                     .border_1()
                     .border_color(t.line)
@@ -572,7 +572,7 @@ impl Pipelines {
             .flex()
             .items_center()
             .gap(ui::space::XXS)
-            .h(ui::theme::control::HEIGHT)
+            .h(ui::theme::control::height())
             .px(ui::space::MD)
             .hover(|s| s.bg(t.hover))
             .child(
@@ -655,7 +655,7 @@ impl Pipelines {
             .flex()
             .items_center()
             .gap(ui::space::XXS)
-            .h(ui::theme::control::HEIGHT)
+            .h(ui::theme::control::height())
             .pl(ui::space::XXL * 2.)
             .pr(ui::space::MD)
             .hover(|s| s.bg(t.hover))
@@ -685,7 +685,7 @@ impl Pipelines {
                                 .border_1()
                                 .border_color(t.line)
                                 .rounded(radius::KBD)
-                                .text_size(text::LABEL)
+                                .text_size(text::label())
                                 .text_color(t.warning)
                                 .whitespace_nowrap()
                                 .child("allowed to fail"),
@@ -716,9 +716,9 @@ impl Pipelines {
                 .flex()
                 .items_center()
                 .gap(ui::space::MD)
-                .h(px(24.))
+                .h(ui::theme::scale(px(24.)))
                 .pl(ui::space::PAGE)
-                .text_size(text::SMALL)
+                .text_size(text::small())
         };
         let error = jobs
             .error

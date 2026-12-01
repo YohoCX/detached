@@ -233,7 +233,7 @@ impl Render for Sheet {
             }))
             .child(
                 div()
-                    .text_size(text::TITLE)
+                    .text_size(text::title())
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title),
             )
@@ -244,7 +244,7 @@ impl Render for Sheet {
                     .gap(GAP / 2.)
                     .child(
                         div()
-                            .text_size(text::SMALL)
+                            .text_size(text::small())
                             .text_color(t.muted)
                             .child("Session name"),
                     )
@@ -299,7 +299,7 @@ impl Render for Sheet {
                         .child(
                             div()
                                 .pl(GAP * 2.)
-                                .text_size(text::LABEL)
+                                .text_size(text::label())
                                 .font_family(ui::theme::mono(cx))
                                 .text_color(t.muted)
                                 .child(row.path.clone()),
@@ -307,7 +307,7 @@ impl Render for Sheet {
                         .child(
                             div()
                                 .pl(GAP * 2.)
-                                .text_size(text::SMALL)
+                                .text_size(text::small())
                                 .text_color(if row.refusal.is_some() {
                                     t.warning
                                 } else {
@@ -319,7 +319,7 @@ impl Render for Sheet {
                 );
             }
             section
-                .child(div().text_size(text::SMALL).text_color(t.muted)
+                .child(div().text_size(text::small()).text_color(t.muted)
                     .child("Each repository keeps its branch. Adopting records ownership of the selected worktrees."))
                 .when(form.load.is_some(), |d| d.child(ui::spinner(t.accent)))
                 .when(form.load.is_none() && form.rows.is_empty() && form.error.is_none(), |d| {

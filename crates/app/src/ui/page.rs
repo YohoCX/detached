@@ -46,7 +46,7 @@ pub fn select<V: Clone + PartialEq + 'static>(
     // As high as `ui::input`.
     let select = Select::new(pick)
         .id(id)
-        .h(px(32.))
+        .h(super::theme::scale(px(32.)))
         .px(space::MD)
         .bg(theme(cx).input)
         .rounded(radius::ITEM);
@@ -152,7 +152,7 @@ pub fn error(id: impl Into<ElementId>, text: impl Into<SharedString>, cx: &App) 
         .role(Role::Alert)
         .px(space::LG)
         .py(space::MD)
-        .text_size(text::SMALL)
+        .text_size(text::small())
         .text_color(theme(cx).error)
         .into_any_element()
 }
@@ -176,7 +176,7 @@ pub fn layout(
                 .min_w_0()
                 .child(
                     div()
-                        .text_size(text::PAGE)
+                        .text_size(text::page())
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(title.to_string()),
                 )
@@ -241,7 +241,7 @@ pub fn card<E: IntoElement>(
             div()
                 .px(space::XXS)
                 .mt(space::XXS)
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .child(about)
         }))
         .child(
@@ -275,7 +275,7 @@ pub fn item(label: impl IntoElement, detail: Option<SharedString>, cx: &App) -> 
                 .children(detail.map(|d| {
                     let d = prose(&d, theme(cx).muted, cx);
                     div()
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .line_clamp(2)
                         .text_ellipsis()
                         .child(d)
@@ -306,7 +306,7 @@ pub fn state(label: impl Into<SharedString>, tone: Tone, cx: &App) -> Div {
         .flex_none()
         .items_center()
         .gap(space::SM)
-        .text_size(text::SMALL)
+        .text_size(text::small())
         .font_weight(FontWeight::MEDIUM)
         .text_color(c)
         .child(super::dot(c))
@@ -322,7 +322,7 @@ pub fn tag(label: impl Into<SharedString>, cx: &App) -> Div {
         .border_1()
         .border_color(t.line)
         .rounded(radius::BADGE)
-        .text_size(text::LABEL)
+        .text_size(text::label())
         .text_color(t.muted)
         .child(label.into())
 }
@@ -358,7 +358,7 @@ pub fn path(
         .max_w(px(300.))
         .truncate()
         .font_family(theme::mono(cx))
-        .text_size(text::SMALL)
+        .text_size(text::small())
         .text_color(t.muted)
         .cursor_pointer()
         .hover(|s| s.text_color(t.fg))
@@ -420,7 +420,7 @@ pub fn toggle(
 
 pub fn heading(title: &str, cx: &App) -> Div {
     div()
-        .text_size(text::LABEL)
+        .text_size(text::label())
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme(cx).muted)
         .child(title.to_string())

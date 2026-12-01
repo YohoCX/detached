@@ -98,13 +98,13 @@ impl MrList {
             .flex_none()
             .items_center()
             .gap(ui::space::XS)
-            .h(px(44.))
+            .h(ui::theme::scale(px(44.)))
             .pl(ui::space::XL)
             .pr(ui::space::MD)
             .child(
                 div()
                     .flex_1()
-                    .text_size(text::TITLE)
+                    .text_size(text::title())
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Merge Requests"),
             )
@@ -164,7 +164,7 @@ impl MrList {
                 .border_color(edge)
                 .rounded(radius::BADGE)
                 .text_color(ink)
-                .text_size(text::LABEL)
+                .text_size(text::label())
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(text)
         };
@@ -209,7 +209,7 @@ impl MrList {
             )
             .child(
                 line()
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.muted)
                     .child(div().max_w(relative(0.6)).truncate().child(branch))
                     .child(div().min_w_0().truncate().child(m.author.clone()))
@@ -283,7 +283,7 @@ impl Render for MrList {
                 .flex_none()
                 .px(ui::space::XL)
                 .pb(ui::space::SM)
-                .text_size(text::LABEL)
+                .text_size(text::label())
                 .text_color(t.error)
                 .truncate()
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -303,7 +303,7 @@ impl Render for MrList {
                         .gap(ui::space::SM)
                         .px(ui::space::MD)
                         .py(ui::space::MD)
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .child(Input::new(&self.query).id("mrs.search").small().flex_1())
                         // The kit's Select fills its parent whatever its own width.
                         .child(

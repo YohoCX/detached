@@ -618,7 +618,7 @@ fn row(
                 .child(
                     div()
                         .truncate()
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.fg)
                         .child(label),
@@ -626,7 +626,7 @@ fn row(
                 .child(
                     div()
                         .truncate()
-                        .text_size(text::LABEL)
+                        .text_size(text::label())
                         .text_color(t.muted)
                         .child(detail),
                 )
@@ -638,7 +638,7 @@ fn row(
             div()
                 .flex_none()
                 .text_color(t.muted)
-                .child(Icon::Chevron.size(text::SMALL)),
+                .child(Icon::Chevron.size(theme::control::SMALL_ICON)),
         )
         .on_hint_click(move |_, w, cx| open(w, cx))
         .into_any_element()

@@ -25,6 +25,7 @@ use super::api::{DiffDoc, Location, Side, show_diff};
 use crate::shell::{self, Side as Column};
 use crate::ui::key_hints::HintClick;
 use crate::ui::suggest::{Commit, Focused};
+use crate::ui::theme::control::ICON;
 use crate::ui::{self, Icon, Suggest, segmented, space, text, theme};
 use crate::util::{Status, base_name, dir_name, status_of};
 use crate::{actions, chat};
@@ -754,7 +755,7 @@ impl Tree {
             .gap(ui::GAP / 3.)
             .child(
                 ui::titled(
-                    ui::icon_button("tree.find", Icon::Search.size(text::TITLE), cx).on_hint_click(
+                    ui::icon_button("tree.find", Icon::Search.size(ICON), cx).on_hint_click(
                         |_, window, cx| actions::dispatch(window, cx, "find.inFiles"),
                     ),
                     "Find in files",
@@ -762,7 +763,7 @@ impl Tree {
                 .test_support(),
             )
             .when(self.live, |d| {
-                let fold = ui::icon_button("explorer.fold", Icon::PanelLeft.size(text::TITLE), cx);
+                let fold = ui::icon_button("explorer.fold", Icon::PanelLeft.size(ICON), cx);
                 let fold = if current == Files {
                     ui::titled_action(fold, "Hide files", "panel.project")
                 } else {
@@ -771,7 +772,7 @@ impl Tree {
                 d.when(self.key.is_some() && current == Files, |d| {
                     d.child(
                         ui::titled(
-                            ui::icon_button("tree.browse", Icon::Branch.size(text::TITLE), cx),
+                            ui::icon_button("tree.browse", Icon::Branch.size(ICON), cx),
                             "Browse a branch, tag or commit",
                         )
                         .test_support()
@@ -839,13 +840,13 @@ impl Tree {
             .flex_none()
             .items_center()
             .gap(space::SM)
-            .h(px(36.))
+            .h(theme::scale(px(36.)))
             .px(space::LG)
             .when(!self.live, |d| {
                 d.child(
                     div()
                         .flex_1()
-                        .text_size(text::TITLE)
+                        .text_size(text::title())
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("Browse"),
                 )
@@ -908,7 +909,7 @@ impl Tree {
                     div()
                         .px(space::LG)
                         .pb(space::XS)
-                        .text_size(text::LABEL)
+                        .text_size(text::label())
                         .text_color(t.muted)
                         .child("Working tree"),
                 )
@@ -924,10 +925,10 @@ impl Tree {
                 return div()
                     .flex()
                     .items_center()
-                    .h(px(26.))
+                    .h(theme::scale(px(26.)))
                     .pl(space::PAGE)
                     .text_color(t.muted)
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .child("No changes")
                     .into_any_element();
             }
@@ -938,7 +939,7 @@ impl Tree {
                     .test_support()
                     .aria_label(change.path.clone())
                     .aria_selected(on)
-                    .h(px(26.))
+                    .h(theme::scale(px(26.)))
                     .pl(space::XXL)
                     .pr(space::MD)
                     .gap(space::SM)
@@ -973,7 +974,7 @@ impl Tree {
                     .min_w_0()
                     .aria_selected(on)
                     .when(available, |el| el.aria_expanded(open))
-                    .h(px(26.))
+                    .h(theme::scale(px(26.)))
                     .px(space::MD)
                     .gap(space::SM)
                     .on_hint_click(cx.listener(move |this, _, _, cx| {
@@ -1003,7 +1004,7 @@ impl Tree {
                                 .min_w_0()
                                 .truncate()
                                 .font_family(ui::theme::mono(cx))
-                                .text_size(text::LABEL)
+                                .text_size(text::label())
                                 .text_color(if available { t.muted } else { t.warning })
                                 .child(detail.clone()),
                         )
@@ -1015,7 +1016,7 @@ impl Tree {
             return ui::list_row(("tree.error", i), on, focused, cx)
                 .test_support()
                 .aria_label(e.clone())
-                .h(px(26.))
+                .h(theme::scale(px(26.)))
                 .pl(space::XXL + space::XL * r.depth)
                 .pr(space::MD)
                 .text_color(t.error)
@@ -1100,7 +1101,7 @@ impl Tree {
             .when(r.dir || r.kids, |d| d.aria_expanded(r.open))
             .relative()
             .w_full()
-            .h(px(26.))
+            .h(theme::scale(px(26.)))
             .gap(space::XS)
             .pl(space::MD + space::XL * r.depth)
             .pr(space::MD)

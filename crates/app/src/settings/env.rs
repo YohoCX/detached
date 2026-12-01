@@ -219,7 +219,7 @@ impl Page {
         }
         rows.push(
             item(
-                muted("An empty value keeps the stored one.", cx).text_size(text::SMALL),
+                muted("An empty value keeps the stored one.", cx).text_size(text::small()),
                 None,
                 cx,
             )
@@ -321,7 +321,7 @@ impl Render for Page {
                 .child(
                     muted(vars.join(", "), cx)
                         .font_family(ui::theme::mono(cx))
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .truncate(),
                 )
                 .child(button(

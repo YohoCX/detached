@@ -58,7 +58,7 @@ impl Render for Page {
             let t = theme(cx);
             item(
                 labeled("settings.cli.said", text)
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(if error { t.error } else { t.muted }),
                 None,
                 cx,

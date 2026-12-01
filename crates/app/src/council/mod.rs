@@ -179,7 +179,7 @@ impl Render for List {
                                 .px(space::MD)
                                 .pt(space::MD)
                                 .pb(space::XS)
-                                .text_size(text::LABEL)
+                                .text_size(text::label())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.muted)
                                 .child(group.to_uppercase())
@@ -193,7 +193,7 @@ impl Render for List {
                     )
                     .test_support()
                     .aria_label(label)
-                    .h(px(28.))
+                    .h(theme::scale(px(28.)))
                     .min_w_0()
                     .overflow_hidden()
                     .child(
@@ -212,7 +212,7 @@ impl Render for List {
                     .child(
                         div()
                             .flex_none()
-                            .text_size(text::SMALL)
+                            .text_size(text::small())
                             .text_color(t.muted)
                             .child(format!("{count}{ago}")),
                     )
@@ -225,7 +225,7 @@ impl Render for List {
                 rows.extend(rounds.errors.iter().map(|e| {
                     div()
                         .px(space::MD)
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(t.error)
                         .child(e.clone())
                         .into_any_element()
@@ -244,13 +244,13 @@ impl Render for List {
                     .flex_none()
                     .items_center()
                     .gap(space::SM)
-                    .h(px(44.))
+                    .h(theme::scale(px(44.)))
                     .px(space::LG)
                     .mb(space::XS)
                     .child(
                         div()
                             .flex_1()
-                            .text_size(text::TITLE)
+                            .text_size(text::title())
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("Council"),
                     )
@@ -290,7 +290,7 @@ impl Render for List {
                         .test_support()
                         .aria_label(e.clone())
                         .px(GAP)
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(t.error)
                         .child(e),
                 )

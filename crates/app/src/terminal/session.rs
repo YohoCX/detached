@@ -60,6 +60,7 @@ pub struct Session {
     pub memory: Option<u64>,
     pub focus: FocusHandle,
     pub grid: Grid,
+    cell: (u16, u16),
     /// Where the rows are drawn and the size of a cell, from the last frame.
     pub layout: Option<(Bounds<Pixels>, gpui_kit::Size<Pixels>)>,
     /// A left press started a selection.
@@ -240,6 +241,7 @@ impl Session {
             memory: None,
             focus: cx.focus_handle(),
             grid: GRID,
+            cell: (0, 0),
             layout: None,
             pressed: false,
             scrolled: 0.,
@@ -344,10 +346,11 @@ impl Session {
             }
             return false;
         }
-        if grid == self.grid {
+        if grid == self.grid && cell == self.cell {
             return false;
         }
         self.grid = grid;
+        self.cell = cell;
         self.term.lock().resize(grid, cell.0, cell.1);
         self.send(size.into());
         true

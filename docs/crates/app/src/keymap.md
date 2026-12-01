@@ -31,8 +31,10 @@ to show which-key and the app's click handlers to activate two-letter navigation
 
 ## Gotchas
 
-- An action override replaces its direct binding and its leader sequence. An empty override unbinds it.
+- An action override replaces all its default chords and its leader sequence. An empty override
+  unbinds it. Increase Text Size accepts Cmd+=, Cmd+Shift+= and Cmd++ by default.
 - Sequences and labels require navigation focus. Input and Terminal contexts keep their keystrokes.
+- Text-size shortcuts reach the app from focused inputs, editors and terminals.
 - The label snapshot lasts until selection, cancellation, a mouse press, scrolling, or loss of focus.
 - Two lowercase letters provide 676 labels in a window.
 
