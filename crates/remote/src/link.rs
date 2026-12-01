@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
-use std::net::SocketAddrV4;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,7 +18,7 @@ use iroh::{
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Runtime;
 use tokio::sync::{Mutex as AsyncMutex, mpsc as queue, oneshot, watch};
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::JoinSet;
 use tokio::time::{Instant, timeout, timeout_at};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
@@ -27,10 +26,11 @@ use tokio_util::task::AbortOnDropHandle;
 use crate::relay::{Relays, Sync, sync};
 
 mod prediction;
-use prediction::{MAX_CANDIDATES, Observation, Prediction};
+use prediction::{MAX_CANDIDATES, Observation, Prediction, STUN_WAIT, Sample};
 
 const ALPN: &[u8] = b"detached/1";
 const DIAL: Duration = Duration::from_secs(4);
+const CHECK: Duration = Duration::from_secs(20);
 const BUFFER: usize = 4;
 
 pub struct BytePipe {
@@ -169,6 +169,9 @@ impl Link {
         link.runtime()
             .spawn(accept(endpoint.clone(), push, max_frame));
         link.runtime().spawn(sync(endpoint, http, updates));
+        if link.stun() {
+            link.runtime().spawn(link.0.prediction.stun.clone().warm());
+        }
         Ok((link, incoming))
     }
 
@@ -264,12 +267,13 @@ impl Link {
         .await
     }
 
-    pub async fn try_direct(&self, id: EndpointId) -> Result<()> {
+    /// Returns within `CHECK` with what was tried; prediction goes on after that.
+    pub async fn try_direct(&self, id: EndpointId) -> Result<String> {
         let link = self.clone();
         self.spawn(async move {
             let peer = link.0.peers.lock().unwrap().get(&id).cloned();
             let peer = peer.context("No live connection to the host")?;
-            let (connection, stop, done) = {
+            let (connection, observation, stop, done) = {
                 let mut peer = peer.lock().await;
                 let outbound = peer.as_mut().context("No live connection to the host")?;
                 ensure!(
@@ -282,22 +286,37 @@ impl Link {
                     .iter()
                     .any(|path| path.is_selected() && path.is_relay())
                 {
-                    return Ok(());
+                    return Ok("Direct path in use".into());
                 }
                 outbound.prediction.cancel();
                 outbound.prediction = CancellationToken::new();
                 let (checked, done) = oneshot::channel();
-                link.predict(outbound, link.stun_sample(None), Some(checked));
+                let sample = if link.stun() {
+                    Sample::NoAnswer
+                } else {
+                    Sample::Skipped
+                };
+                link.predict(outbound, sample, Some(checked));
                 (
                     outbound.connection.clone(),
+                    outbound.observation.clone(),
                     outbound.prediction.clone(),
                     done,
                 )
             };
-            _ = done.await;
+            _ = timeout(CHECK, done).await;
             ensure!(connection.close_reason().is_none(), "Host disconnected");
             ensure!(!stop.is_cancelled(), "Direct path check was restarted");
-            Ok(())
+            let direct = connection
+                .paths()
+                .iter()
+                .any(|path| path.is_selected() && path.is_ip());
+            let outcome = if direct {
+                "direct path in use"
+            } else {
+                "no direct path"
+            };
+            Ok(format!("{} · {outcome}", observation.borrow().tried))
         })
         .await
     }
@@ -329,7 +348,7 @@ impl Link {
         let addr = addr.into();
         let link = self.clone();
         self.spawn(async move {
-            timeout(DIAL, async {
+            timeout(DIAL + STUN_WAIT, async {
                 let peer = link
                     .0
                     .peers
@@ -343,11 +362,19 @@ impl Link {
                     .as_ref()
                     .is_none_or(|outbound| outbound.connection.close_reason().is_some())
                 {
-                    let endpoint = &link.0.endpoint;
-                    let sample = (!link.0.relays.is_empty() || addr.relay_urls().next().is_some())
-                        .then(|| link.stun_sample(Some(addr.id)))
-                        .flatten();
-                    let connection = endpoint.connect(addr, ALPN).await?;
+                    let host = addr.id;
+                    let stun = link.stun()
+                        && (!link.0.relays.is_empty() || addr.relay_urls().next().is_some());
+                    let prediction = &link.0.prediction;
+                    let (sample, connection) = prediction::sampled(
+                        stun.then(|| prediction.stun.mapping()),
+                        link.0.endpoint.connect(addr, ALPN),
+                    )
+                    .await;
+                    if let Sample::Before(fresh) = sample {
+                        prediction.sampled(host, fresh);
+                    }
+                    let connection = connection?;
                     let prediction = link.0.prediction.clone();
                     let observation = watch::Sender::new(Observation::default());
                     let (conn_task, observed) = (connection.clone(), observation.clone());
@@ -371,31 +398,15 @@ impl Link {
         .await
     }
 
-    // Detached, so a dial that fails still leaves the host's first sample behind.
-    fn stun_sample(&self, host: Option<EndpointId>) -> Option<JoinHandle<Option<SocketAddrV4>>> {
-        let prediction = self.0.prediction.clone();
+    fn stun(&self) -> bool {
         self.0
             .endpoint
             .bound_sockets()
             .iter()
             .any(|addr| addr.is_ipv4() && !addr.ip().is_loopback())
-            .then(|| {
-                tokio::spawn(async move {
-                    let fresh = prediction::fresh_mapping().await;
-                    if let (Some(host), Some(fresh)) = (host, fresh) {
-                        prediction.sampled(host, fresh);
-                    }
-                    fresh
-                })
-            })
     }
 
-    fn predict(
-        &self,
-        outbound: &Outbound,
-        sample: Option<JoinHandle<Option<SocketAddrV4>>>,
-        checked: Option<oneshot::Sender<()>>,
-    ) {
+    fn predict(&self, outbound: &Outbound, sample: Sample, checked: Option<oneshot::Sender<()>>) {
         let endpoint = self.0.endpoint.clone();
         let prediction = self.0.prediction.clone();
         let connection = outbound.connection.clone();

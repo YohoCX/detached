@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::net::{SocketAddr, SocketAddrV4};
 
 use iroh::endpoint::BindOpts;
 use iroh_relay::{RelayConfig, RelayQuicConfig};

@@ -843,7 +843,7 @@ pub struct RelayProbe {
 type RelayProbeFn = Rc<dyn Fn(RelayUrl) -> Result<RelayProbe>>;
 type StartLoginFn = Rc<dyn Fn(bool) -> Result<()>>;
 type NetworkCheckFn = Rc<dyn Fn(&App) -> Task<Result<NetEndpoint>>>;
-type DirectCheckFn = Rc<dyn Fn(&str, &App) -> Task<Result<()>>>;
+type DirectCheckFn = Rc<dyn Fn(&str, &App) -> Task<Result<String>>>;
 
 #[derive(Default)]
 struct RemoteHooks {
@@ -871,7 +871,10 @@ pub fn set_network_check(
     cx.default_global::<RemoteHooks>().network_check = Some(Rc::new(check));
 }
 
-pub fn set_direct_check(check: impl Fn(&str, &App) -> Task<Result<()>> + 'static, cx: &mut App) {
+pub fn set_direct_check(
+    check: impl Fn(&str, &App) -> Task<Result<String>> + 'static,
+    cx: &mut App,
+) {
     cx.default_global::<RemoteHooks>().direct_check = Some(Rc::new(check));
 }
 
@@ -955,7 +958,7 @@ fn check_network(link: Task<Result<Link>>, relays: Relays, cx: &App) -> Task<Res
     })
 }
 
-pub(crate) fn try_direct(host_id: &str, cx: &App) -> Task<Result<()>> {
+pub(crate) fn try_direct(host_id: &str, cx: &App) -> Task<Result<String>> {
     if let Some(check) = cx
         .try_global::<RemoteHooks>()
         .and_then(|h| h.direct_check.as_ref())

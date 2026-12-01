@@ -1999,6 +1999,7 @@ struct NetCheckSheet {
     progress: Option<NetCheckProgress>,
     local: Option<NetEndpoint>,
     host: Option<NetEndpoint>,
+    direct: Option<String>,
     error: Option<String>,
     _task: Option<Task<()>>,
 }
@@ -2017,6 +2018,7 @@ impl NetCheckSheet {
             progress: None,
             local: None,
             host: None,
+            direct: None,
             error: None,
             _task: None,
         };
@@ -2030,6 +2032,7 @@ impl NetCheckSheet {
         }
         self.progress = Some(NetCheckProgress::Measuring);
         self.error = None;
+        self.direct = None;
         let local_scope = self.scope.id().is_local();
         let local = (!local_scope).then(|| {
             let relays = Settings::in_scope(cx, self.scope.id())
@@ -2073,13 +2076,16 @@ impl NetCheckSheet {
                 }
                 None
             });
-            if let Ok(Some(direct)) = direct
-                && let Err(err) = direct.await
-            {
-                errors.push(format!("Direct path: {err}"));
+            let mut tried = None;
+            if let Ok(Some(direct)) = direct {
+                match direct.await {
+                    Ok(line) => tried = Some(line),
+                    Err(err) => errors.push(format!("Direct path: {err}")),
+                }
             }
             _ = this.update(cx, |this, cx| {
                 this.progress = None;
+                this.direct = tried;
                 this.error = (!errors.is_empty()).then(|| errors.join("\n"));
                 cx.notify();
             });
@@ -2341,6 +2347,18 @@ impl Render for NetCheckSheet {
                         )
                         .children(relay_rows),
                 )
+                .when_some(self.direct.clone(), |d, line| {
+                    d.child(
+                        div()
+                            .id("remote.netCheck.direct")
+                            .test_support()
+                            .aria_label(line.clone())
+                            .font_family(mono(cx))
+                            .text_size(text::label())
+                            .text_color(t.muted)
+                            .child(line),
+                    )
+                })
                 .when_some(self.error.clone(), |d, err| {
                     d.child(error_line("remote.netCheck.error", err, cx))
                 })

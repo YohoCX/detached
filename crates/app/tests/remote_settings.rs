@@ -374,7 +374,7 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
     let remote = app.update(|_, cx| {
         remote::set_client_id(client_key.clone(), cx);
         remote::set_network_check(|cx| Task::ready(Ok(remote::client_network(cx))), cx);
-        remote::set_direct_check(|_, _| Task::ready(Ok(())), cx);
+        remote::set_direct_check(|_, _| Task::ready(Ok(String::new())), cx);
         remote::set_relay_probe(
             move |_| {
                 Ok(RelayProbe {
@@ -566,10 +566,7 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
             move |id, cx| {
                 assert_eq!(id, expected_host);
                 let pending = direct_pending.take().unwrap();
-                cx.spawn(async move |_| {
-                    pending.await.unwrap();
-                    Ok(())
-                })
+                cx.spawn(async move |_| Ok(pending.await.unwrap()))
             },
             cx,
         );
@@ -585,11 +582,17 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
     wait_until(&mut app, |cx| {
         label(cx, "remote.netCheck.progress").as_deref() == Some("Trying a direct path…")
     });
-    direct_done.send(()).unwrap();
+    let tried =
+        "STUN no answer · nothing remembered · no QAD mapping · no windows · no direct path";
+    direct_done.send(tried.to_string()).unwrap();
     wait_until(&mut app, |cx| {
         label(cx, "remote.netCheck.verdict")
             .is_some_and(|label| label.contains("UDP is blocked here"))
     });
+    assert_eq!(
+        label(&mut app, "remote.netCheck.direct").as_deref(),
+        Some(tried)
+    );
     app.click("remote.netCheck.close");
 
     // Add server from Settings -> saved on HOST only, not local.

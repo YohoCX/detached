@@ -22,7 +22,7 @@ use crate::{OwnedRelay, Roster};
 
 mod nat;
 
-const WAIT: Duration = Duration::from_secs(20);
+const WAIT: Duration = Duration::from_secs(30);
 
 fn own(url: RelayUrl) -> OwnedRelay {
     OwnedRelay {
