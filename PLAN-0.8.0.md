@@ -10,7 +10,7 @@ the rest of spike A: the office ↔ home run went direct and reconnected after r
 both ends; reconnect after sleep and a long feed through the VPS relay remain.**
 
 Decisions: [release](docs/decisions/2026-11-27-release-0.8.0.md), [missions](docs/decisions/2026-11-27-missions.md),
-[remote transport](docs/decisions/2026-11-27-remote-transport.md), [Codex app-server](docs/decisions/2026-11-27-codex-app-server.md), [design](docs/decisions/2026-11-27-design-stillness.md), [Windows paused](docs/decisions/2026-11-30-windows-paused.md). Remote details: [PLAN-REMOTE.md](PLAN-REMOTE.md).
+[remote transport](docs/decisions/2026-11-27-remote-transport.md), [Codex app-server](docs/decisions/2026-11-27-codex-app-server.md), [design](docs/decisions/2026-11-27-design-stillness.md), [Windows paused](docs/decisions/2026-11-30-windows-paused.md), [text size keys](docs/decisions/2026-12-01-text-size-keys.md), [agent cookbook](docs/decisions/2026-12-01-agent-cookbook.md). Remote details: [PLAN-REMOTE.md](PLAN-REMOTE.md).
 
 ## How the work runs
 
@@ -146,6 +146,9 @@ setup, RM34 notifications, RM35 terminal tabs, RM36 docs and parity, RM37 port p
    Done (2026-12-01).
 6. **Gate:** `make check`, `make smoke`, `make agent-test`, the owner on macOS and on the home Linux, the office Mac
    driving home over the relay. Then the debugging.
+   2026-12-01: `make check` on e51aa8d7: 1696 passed, 2 failed (the remote workset test, also alone; the terminal
+   test under load). The office Mac drove the home Linux directly. Left before the tag: fix the remote workset test,
+   gate again, `make smoke`, `make agent-test`, bump the version to 0.8.0, `make release` on the owner's word.
 
 ## Phase 7: from shellio (`080/extras`)
 
