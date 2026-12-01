@@ -54,7 +54,8 @@ default chords.
 | `mr.create` | Create a merge request from the current branch | | M2 | V5 |
 | `pipeline.run` | Run a pipeline for a branch | | M2 | V5 |
 | `markdown.preview` | Toggle the preview of an open markdown file | | M2 | V2 |
-| `panel.terminal` | Open a terminal below for the current repo, or focus its open terminal | Cmd+T | M2 | V7 |
+| `panel.terminal` | Open a new host terminal in a host workspace. In a local workspace, open or focus the current repo's terminal below | Cmd+T | M2 | V7, RM35 |
+| `panel.terminalLocal` | Open a new local terminal in the current tab strip | Cmd+Shift+T | 0.8.0 | RM35 |
 | `agent.chat` | Open a session chat in a named session, or a chat about the current repo in Main checkouts | | M2 | H11 |
 | `tabs.next` / `tabs.prev` | Next / previous tab in the focused pane | Cmd+Shift+] / Cmd+Shift+[ | W4 | F |
 | `panel.sessions` | Show or Hide Sessions | Cmd+2 | Sessions | F |

@@ -49,6 +49,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("app.settings", "Cmd+,"),
     ("panel.log", "Cmd+9"),
     ("panel.terminal", "Cmd+T"),
+    ("panel.terminalLocal", "Cmd+Shift+T"),
     ("tabs.next", "Cmd+Shift+]"),
     ("tabs.prev", "Cmd+Shift+["),
     ("panel.sessions", "Cmd+2"),
@@ -606,7 +607,7 @@ mod tests {
             ("file.goto", "Cmd+P"),
             ("nav.back", ""),
             ("diff.next", "nonsense"),
-            ("vcs.fetch", "Cmd+Shift+T"),
+            ("vcs.fetch", "Cmd+Alt+T"),
             ("no.such", "Cmd+J"),
         ]
         .map(|(a, b)| (a.into(), b.into()))
@@ -617,7 +618,7 @@ mod tests {
         assert_eq!(get("nav.back"), None);
         assert_eq!(get("diff.next"), None);
         assert_eq!(get("nav.forward"), parse("Cmd+]", true));
-        assert_eq!(get("vcs.fetch"), parse("Cmd+Shift+T", true));
+        assert_eq!(get("vcs.fetch"), parse("Cmd+Alt+T", true));
         assert_eq!(b.last().unwrap().0, "vcs.fetch");
         assert!(b.iter().all(|(i, _)| actions::find(i).is_some()));
     }

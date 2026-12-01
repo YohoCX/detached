@@ -560,6 +560,12 @@ pub fn active_host(cx: &App) -> Option<HostView> {
     host_for(scope, cx)
 }
 
+pub(crate) fn host_name<'a>(host: &'a str, cx: &'a App) -> &'a str {
+    cx.try_global::<GlobalHosts>()
+        .and_then(|g| g.0.read(cx).entries.get(host))
+        .map_or(host, |record| &record.name)
+}
+
 pub fn switch_to_host(remote: Entity<Remote>, cx: &mut App) {
     let scope = remote.read(cx).scope().clone();
     Workspace::global(cx).update(cx, |w, cx| w.open_scope(scope, cx));
@@ -786,7 +792,8 @@ fn collect_work(scope: &ScopeId, cx: &App) -> Vec<LastWork> {
         .into_iter()
         .filter(|tab| {
             let tab = tab.read(cx);
-            !tab.archived() && matches!(tab.doc, kernel::doc::Doc::Terminal { .. })
+            !tab.archived()
+                && matches!(tab.doc, kernel::doc::Doc::Terminal { id, .. } if crate::terminal::is_hosted(id, cx))
         })
         .map(|tab| tab.read(cx).title(cx).to_string())
         .collect();

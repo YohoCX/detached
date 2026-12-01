@@ -8,11 +8,13 @@ use gpui_kit::{
     StyledText, TextRun, UnderlineStyle, Window, canvas, div, font, px, rgb, size,
     transparent_black,
 };
+use kernel::calls::Machine;
+use kernel::remote::LinkState;
 
 use super::ghostty::{Cell, Gesture, Rgb, Term};
 use super::session::{Grid, Session};
 use crate::ui::theme::{Theme, mono};
-use crate::ui::{space, text, theme};
+use crate::ui::{radius, space, text, theme};
 
 pub const CONTEXT: &str = "Terminal";
 
@@ -31,6 +33,23 @@ impl Render for Session {
         let cell = size(advance.map_or(px(8.), |a| a.width), line);
         let theme = theme(cx);
         let rows = rows(&mut self.term.lock(), self.focus.is_focused(window), &theme);
+        let host = self.host_target().and_then(|(scope, pty)| {
+            let Machine::Host(id) = &scope.id().machine else {
+                return None;
+            };
+            let name = crate::remote::host_name(id, cx);
+            let link = crate::remote::host_for(scope.id(), cx).map_or_else(
+                || "Disconnected".into(),
+                |host| {
+                    if host.state == LinkState::Online {
+                        host.path_label().unwrap_or_else(|| "Connected".into())
+                    } else {
+                        host.chip_meta()
+                    }
+                },
+            );
+            Some((format!("PTY #{} on {name}", pty.id.as_u64()), link))
+        });
         let this = cx.entity();
         let measure =
             move |bounds: gpui_kit::Bounds<Pixels>, _: &mut Window, cx: &mut gpui_kit::App| {
@@ -50,6 +69,8 @@ impl Render for Session {
             .test_support()
             .track_focus(&self.focus)
             .key_context(CONTEXT)
+            .flex()
+            .flex_col()
             .size_full()
             .px(space::MD)
             .py(space::XS)
@@ -64,10 +85,26 @@ impl Render for Session {
             .on_mouse_up(MouseButton::Middle, cx.listener(Self::mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
             .on_scroll(cx.listener(Self::wheel))
+            .children(host.as_ref().map(|(pty, link)| {
+                let label = format!("{pty} · {link}");
+                div()
+                    .id("terminal.link")
+                    .test_support()
+                    .aria_label(label.clone())
+                    .flex_none()
+                    .pb(space::XS)
+                    .truncate()
+                    .text_size(text::LABEL)
+                    .line_height(text::BODY)
+                    .text_color(theme.muted)
+                    .child(label)
+            }))
             .child(
                 div()
                     .relative()
-                    .size_full()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
                     .overflow_hidden()
                     .child(canvas(measure, |_, _, _, _| {}).absolute().size_full())
                     .children(rows.into_iter().enumerate().map(|(i, pieces)| {
@@ -88,18 +125,25 @@ impl Render for Session {
                             }))
                     }))
                     .children(self.host_status().map(|status| {
+                        let status = format!("{status} Terminal input is paused.");
                         div()
-                            .id("terminal.host-status")
-                            .test_support()
-                            .aria_label(status.to_string())
                             .absolute()
-                            .bottom_0()
-                            .left_0()
-                            .px(space::MD)
-                            .py(space::XS)
-                            .bg(theme.panel_bg)
-                            .text_color(theme.muted)
-                            .child(status.to_string())
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .id("terminal.host-status")
+                                    .test_support()
+                                    .aria_label(status.clone())
+                                    .px(space::LG)
+                                    .py(space::MD)
+                                    .rounded(radius::ITEM)
+                                    .bg(theme.card)
+                                    .text_color(theme.fg)
+                                    .child(status),
+                            )
                     })),
             )
     }

@@ -10,10 +10,12 @@ use std::path::PathBuf;
 
 use detached_core::error::Error;
 use detached_core::proc::pty::CommandBuilder;
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyView, AnyWindowHandle, App, AppContext, AsyncApp, Context, Entity, EntityId, FocusHandle,
-    Global, IntoElement, ParentElement, Render, SharedString, Styled, Subscription, WeakEntity,
-    Window, div,
+    AnyElement, AnyView, AnyWindowHandle, App, AppContext, AsyncApp, Context, Entity, EntityId,
+    FocusHandle, Global, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window, div,
+    prelude::FluentBuilder,
 };
 
 pub use ghostty::Rgb;
@@ -47,11 +49,12 @@ fn track_plugin(session: &Entity<Session>, cx: &mut App) {
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, DocKind};
 use crate::keymap;
-use crate::ui::{self, theme};
+use crate::ui::{self, radius, space, text, theme};
 use kernel::activity::Activity;
-use kernel::calls::{HostedPty, Scope, WriteOutcome};
+use kernel::calls::{HostedPty, Machine, Scope, ScopeId, WriteOutcome};
 use kernel::doc::Doc;
 use kernel::pty::Ptys;
+use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 
 /// Chords that reach the app from inside a terminal; every other key goes to the shell.
@@ -63,6 +66,7 @@ const PASS: &[&str] = &[
     "panel.log",
     "app.settings",
     "panel.terminal",
+    "panel.terminalLocal",
     "tabs.next",
     "tabs.prev",
     "session.next",
@@ -131,9 +135,7 @@ impl Terminals {
         self.subscriptions.remove(&session.entity_id());
         if let Some(i) = self.docked.iter().position(|s| s == session) {
             self.docked.remove(i);
-            let id = session.entity_id().as_u64();
-            let gone = move |d: &Doc| matches!(d, Doc::Terminal { id: i, .. } if *i == id);
-            dock::close_docs(gone, window, cx);
+            dock::close_terminal(session.entity_id().as_u64(), window, cx);
             cx.notify();
         }
     }
@@ -141,10 +143,9 @@ impl Terminals {
 
 /// Types `line` into a shell in a new tab.
 pub fn run(line: &str, window: &mut Window, cx: &mut App) {
-    let cwd =
-        dock::bound_repo(cx).or_else(|| std::env::home_dir().map(|p| p.display().to_string()));
+    let cwd = dock::bound_repo(cx).or_else(home);
     if let Some(cwd) = cwd
-        && let Some(session) = open_tab(cwd, window, cx)
+        && let Some(session) = open_local_tab(cwd, window, cx)
     {
         session.update(cx, |s, _| s.write(format!("{line}\r").into_bytes()));
     }
@@ -158,6 +159,19 @@ pub(crate) fn run_host_agent(
     cx: &mut App,
 ) {
     let cwd = dock::bound_repo(cx);
+    open_hosted(scope, cwd, window, cx, move |scope, cx, cwd| {
+        scope.open_agent_terminal(cx, cwd, id, install)
+    });
+}
+
+fn open_hosted(
+    scope: Scope,
+    cwd: Option<String>,
+    window: &mut Window,
+    cx: &mut App,
+    start: impl FnOnce(&Scope, &App, PathBuf) -> Task<WriteOutcome<HostedPty>> + 'static,
+) {
+    let workset = Workspace::get(cx).session_id().to_owned();
     let window = window.window_handle();
     cx.spawn(async move |cx| {
         let result = async {
@@ -165,7 +179,7 @@ pub(crate) fn run_host_agent(
                 Some(cwd) => cwd,
                 None => cx.update(|cx| scope.folders(cx, None)).await?.path,
             };
-            let done = cx.update(|cx| scope.open_agent_terminal(cx, PathBuf::from(&cwd), id, install));
+            let done = cx.update(|cx| start(&scope, cx, PathBuf::from(&cwd)));
             let pty = match done.await {
                 WriteOutcome::Confirmed(pty) => pty,
                 WriteOutcome::Refused(error) => return Err(error),
@@ -174,10 +188,10 @@ pub(crate) fn run_host_agent(
                         "The host did not confirm whether the terminal opened".into(),
                     ));
                 }
-
             };
             let shown = window.update(cx, |_, window, cx| {
-                if Workspace::get(cx).scope().id() != scope.id() {
+                let w = Workspace::get(cx);
+                if w.scope().id() != scope.id() || w.session_id() != workset {
                     return Err(Error::Cancelled);
                 }
                 let session =
@@ -195,7 +209,7 @@ pub(crate) fn run_host_agent(
             }
         }
         .await;
-        if let Err(error) = result {
+        if let Err(error) = result && !matches!(error, Error::Cancelled) {
             cx.update(|cx| {
                 Activity::global(cx).update(cx, |a, cx| a.say(error.to_string(), true, cx));
             });
@@ -204,7 +218,59 @@ pub(crate) fn run_host_agent(
     .detach();
 }
 
-pub(crate) fn open_tab(cwd: String, window: &mut Window, cx: &mut App) -> Option<Entity<Session>> {
+pub(crate) fn open_tab(cwd: String, window: &mut Window, cx: &mut App) {
+    open_current(Some(cwd), window, cx);
+}
+
+pub(crate) fn open_current(cwd: Option<String>, window: &mut Window, cx: &mut App) {
+    let scope = Workspace::get(cx).scope().clone();
+    let cwd = cwd.or_else(|| dock::bound_repo(cx));
+    if scope.id().is_local() {
+        if let Some(cwd) = cwd.or_else(home) {
+            open_local_tab(cwd, window, cx);
+        }
+    } else {
+        let cwd = cwd.or_else(|| workspace_folders(scope.id(), cx).first().cloned());
+        open_hosted(scope, cwd, window, cx, Scope::open_pty);
+    }
+}
+
+fn open_default(window: &mut Window, cx: &mut App) {
+    if Workspace::get(cx).scope().id().is_local() {
+        dock::terminal_below(window, cx);
+    } else {
+        open_current(None, window, cx);
+    }
+}
+
+pub(crate) fn open_local(window: &mut Window, cx: &mut App) {
+    let w = Workspace::get(cx);
+    let repo = if w.scope().id().is_local() {
+        dock::bound_repo(cx)
+    } else {
+        None
+    };
+    let cwd = repo
+        .into_iter()
+        .chain(workspace_folders(w.local_id(), cx).iter().cloned())
+        .find(|path| std::path::Path::new(path).is_dir())
+        .or_else(home);
+    if let Some(cwd) = cwd {
+        open_local_tab(cwd, window, cx);
+    }
+}
+
+fn workspace_folders<'a>(id: &ScopeId, cx: &'a App) -> &'a [String] {
+    Settings::in_scope(cx, id)
+        .and_then(|s| s.workspaces.iter().find(|ws| ws.id == id.workspace))
+        .map_or(&[], |ws| &ws.folders)
+}
+
+fn home() -> Option<String> {
+    std::env::home_dir().map(|p| p.display().to_string())
+}
+
+fn open_local_tab(cwd: String, window: &mut Window, cx: &mut App) -> Option<Entity<Session>> {
     let terminals = Terminals::global(cx);
     let session = terminals.update(cx, |t, cx| t.open_docked(PathBuf::from(&cwd), window, cx))?;
     show_tab(&session, cwd, window, cx);
@@ -221,7 +287,7 @@ pub(crate) async fn run_command(
     let start = window
         .update(cx, |_, _, cx| {
             let ptys = Ptys::get(cx);
-            let workspace = Workspace::get(cx).scope().id().workspace.clone();
+            let workspace = Workspace::get(cx).local_id().workspace.clone();
             let core = kernel::core(cx).clone();
             kernel::blocking::run(cx, move || {
                 session::start_command(ptys, workspace, folder, command, core.env().display)
@@ -270,17 +336,25 @@ pub(crate) fn live_in(paths: &[&str], cx: &App) -> Option<String> {
         .docked
         .iter()
         .map(|s| s.read(cx))
-        .find(|s| paths.iter().any(|p| s.cwd.starts_with(p)))
+        .find(|s| s.host_target().is_none() && paths.iter().any(|p| s.cwd.starts_with(p)))
         .map(|s| s.title().to_owned())
 }
 
 pub(crate) fn docked(id: u64, cx: &App) -> bool {
-    cx.try_global::<Global_>().is_some_and(|t| {
-        t.0.read(cx)
-            .docked
-            .iter()
-            .any(|s| s.entity_id().as_u64() == id)
-    })
+    docked_session(id, cx).is_some()
+}
+
+fn docked_session(id: u64, cx: &App) -> Option<&Entity<Session>> {
+    cx.try_global::<Global_>()?
+        .0
+        .read(cx)
+        .docked
+        .iter()
+        .find(|s| s.entity_id().as_u64() == id)
+}
+
+pub(crate) fn is_hosted(id: u64, cx: &App) -> bool {
+    docked_session(id, cx).is_some_and(|s| s.read(cx).host_target().is_some())
 }
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
@@ -288,13 +362,16 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         ptys.set_emulator(ghostty::host_emulator);
     }
     dock::register_doc(cx, "terminal", TerminalDocs);
-    vec![actions::register(
-        cx,
-        "panel.terminal",
-        "Terminal",
-        Group::View,
-        dock::terminal_below,
-    )]
+    vec![
+        actions::register(cx, "panel.terminal", "Terminal", Group::View, open_default),
+        actions::register(
+            cx,
+            "panel.terminalLocal",
+            "New Local Terminal",
+            Group::View,
+            open_local,
+        ),
+    ]
 }
 
 /// A shell in a tab of its own.
@@ -308,16 +385,11 @@ impl DocKind for TerminalDocs {
         let Doc::Terminal { id, cwd } = doc else {
             unreachable!()
         };
-        let terminals = Terminals::global(cx);
-        let live = terminals
-            .read(cx)
-            .docked
-            .iter()
-            .find(|s| s.entity_id().as_u64() == *id);
-        let session = match live.cloned() {
-            Some(s) => Some(s),
+        let session = match docked_session(*id, cx) {
+            Some(s) => Some(s.clone()),
             None if Workspace::get(cx).scope().id().is_local() => {
-                terminals.update(cx, |t, cx| t.open_docked(PathBuf::from(&*cwd), window, cx))
+                Terminals::global(cx)
+                    .update(cx, |t, cx| t.open_docked(PathBuf::from(&*cwd), window, cx))
             }
             None => None,
         };
@@ -348,6 +420,50 @@ impl DocKind for TerminalDocs {
             }
             None => "Terminal".into(),
         }
+    }
+
+    fn badge(&self, doc: &Doc, cx: &App) -> Option<AnyElement> {
+        let Doc::Terminal { id, .. } = doc else {
+            return None;
+        };
+        let session = docked_session(*id, cx)?.read(cx);
+        let (name, number, slow) = match session.host_target() {
+            Some((scope, pty)) => {
+                let Machine::Host(host) = &scope.id().machine else {
+                    return None;
+                };
+                let name = crate::remote::host_name(host, cx);
+                let slow = session.host_status().is_none()
+                    && crate::remote::live_path(host, cx)
+                        .and_then(|path| path.latency_ms)
+                        .is_some_and(|ms| ms > 250);
+                (name, Some(format!("PTY #{}", pty.id.as_u64())), slow)
+            }
+            None if cfg!(target_os = "macos") => ("Mac · local", None, false),
+            None => ("Local", None, false),
+        };
+        let label = number
+            .as_ref()
+            .map_or_else(|| name.to_owned(), |n| format!("{name} · {n}"));
+        let t = theme(cx);
+        Some(
+            div()
+                .id("terminal.scope")
+                .test_support()
+                .aria_label(label)
+                .flex()
+                .items_center()
+                .gap(space::XS)
+                .rounded(radius::PILL)
+                .bg(t.hover)
+                .px(space::XS)
+                .text_color(t.muted)
+                .text_size(text::LABEL)
+                .when(slow, |d| d.child(ui::signal_dot(ui::Signal::Wait, cx)))
+                .child(div().max_w(space::XL * 6.).truncate().child(name.to_owned()))
+                .children(number)
+                .into_any_element(),
+        )
     }
 
     fn activated(&self, view: &AnyView, window: &mut Window, cx: &mut App) {

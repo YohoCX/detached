@@ -1182,6 +1182,25 @@ type OpenCheckout = fn(String, &mut Window, &mut App);
 
 pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoElement + use<> {
     let mut menu = DrawnMenu::default();
+    let remote = crate::remote::active_host(cx);
+    if let Some(host) = &remote {
+        menu = menu
+            .item_if(
+                host.state == kernel::remote::LinkState::Online,
+                format!("Terminal on {}", host.name),
+                move |w, cx| {
+                    click(node, w, cx);
+                    crate::terminal::open_current(None, w, cx);
+                },
+            )
+            .hint(div().child(crate::keymap::chord_for("panel.terminal", cx)))
+            .item("Local terminal", move |w, cx| {
+                click(node, w, cx);
+                crate::terminal::open_local(w, cx);
+            })
+            .hint(div().child(crate::keymap::chord_for("panel.terminalLocal", cx)))
+            .separator();
+    }
     let repos = Workspace::get(cx).session_repos();
     let provider = repos
         .iter()
@@ -1210,10 +1229,13 @@ pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoE
         ),
     ];
     let named = Workspace::get(cx).session_id() != detached_core::sessions::MAIN;
-    if repos.is_empty() {
+    if repos.is_empty() && remote.is_none() {
         menu = menu.item("Terminal", |w, cx| super::open("terminal", w, cx));
     }
     for (label, title, open) in actions.into_iter().chain(provider.then_some(worktree)) {
+        if label == "Terminal" && remote.is_some() {
+            continue;
+        }
         if named && label == "New chat" {
             menu = menu.item(label, move |w, cx| {
                 click(node, w, cx);

@@ -416,16 +416,18 @@ fn a_missing_worktree_opens_the_terminal_in_the_workspace_folder(cx: &mut TestAp
 
 #[cfg(unix)]
 #[gpui_kit::test]
-fn reattaching_restores_the_host_screen_without_replaying_clipboard_or_input(cx: &mut TestAppContext) {
+fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mut TestAppContext) {
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::sync::Arc;
 
+    use detached_app::remote::{self, PathInfo};
     use detached_core::error::Error;
+    use detached_remote::PathKind;
     use futures::channel::mpsc;
     use futures::future::{AbortHandle, Abortable};
     use futures::{SinkExt, StreamExt};
-    use gpui_kit::{ClipboardItem, Entity, WindowOptions};
+    use gpui_kit::{ClipboardItem, Entity, SharedString};
     use kernel::calls::{self, Pipe, WriteOutcome};
     use kernel::pty::{Control, Event, Size};
     use kernel::remote::{LinkState, Remote};
@@ -494,28 +496,89 @@ fn reattaching_restores_the_host_screen_without_replaying_clipboard_or_input(cx:
         })
     });
     let executor = client.foreground_executor().clone();
-    let (scope, other) = client.update(|_, cx| {
-        (
-            remote.read(cx).scope().clone(),
-            witness.read(cx).scope().clone(),
-        )
+    let other = client.update(|_, cx| {
+        remote::register_host("Home".into(), remote.clone(), cx);
+        remote::set_host_path(
+            "home",
+            Some(PathInfo {
+                kind: PathKind::Relayed,
+                latency_ms: Some(48),
+            }),
+            cx,
+        );
+        remote::switch_to_host(remote.clone(), cx);
+        witness.read(cx).scope().clone()
     });
-    let launch = client.update(|_, cx| other.open_pty(cx, cwd.clone()));
-    let WriteOutcome::Confirmed(pty) = executor.block_test(launch) else {
-        panic!("host shell did not start");
-    };
+    client.press("secondary-t");
+    wait_until(&mut client, |cx| {
+        sessions(cx) == 1 && cx.find("terminal.link").is_some()
+    });
+    let reattached = client.update(|_, cx| Terminals::global(cx).read(cx).docked[0].clone());
+    let pty = client.update(|_, cx| {
+        let session = reattached.read(cx);
+        assert_eq!(session.cwd, cwd);
+        session.host_target().unwrap().1.clone()
+    });
+    let host_tab = SharedString::from(format!(
+        "doc.terminal.{}",
+        reattached.entity_id().as_u64()
+    ));
+    let host_label = format!("Home · PTY #{}", pty.id.as_u64());
+    let link_label = format!("PTY #{} on Home · via relay 48 ms", pty.id.as_u64());
+    assert_eq!(client.find("terminal.link").unwrap().label(), Some(link_label.as_str()));
+    assert_eq!(
+        client.find("terminal.scope").unwrap().label(),
+        Some(host_label.as_str())
+    );
+
+    client.click("pane.new");
+    assert_eq!(
+        client.find(("menu.item", 0usize)).unwrap().label(),
+        Some("Terminal on Home")
+    );
+    assert_eq!(
+        client.find(("menu.item", 1usize)).unwrap().label(),
+        Some("Local terminal")
+    );
+    client.click(("menu.item", 1usize));
+    wait_until(&mut client, |cx| {
+        sessions(cx) == 2 && cx.find("terminal.link").is_none()
+    });
+    let local_cwd = client.sb.path("repos");
+    session(&mut client, |s| {
+        assert!(s.host_target().is_none());
+        assert_eq!(s.cwd, local_cwd);
+    });
+    let local_tab = client.update(|_, cx| {
+        let id = Terminals::global(cx).read(cx).docked[1].entity_id().as_u64();
+        SharedString::from(format!("doc.terminal.{id}"))
+    });
+    client.update(|w, cx| {
+        w.render_frame(cx);
+        let badge = w.within(local_tab.clone()).find("terminal.scope");
+        let local = if cfg!(target_os = "macos") {
+            "Mac · local"
+        } else {
+            "Local"
+        };
+        assert_eq!(badge.label(), Some(local));
+    });
+    client.click(host_tab.clone());
+    assert!(client.update(|w, cx| reattached.read(cx).focus.is_focused(w)));
+    client.press("secondary-shift-t");
+    wait_until(&mut client, |cx| {
+        sessions(cx) == 3 && cx.find("terminal.link").is_none()
+    });
+    client.click(host_tab.clone());
+    assert_eq!(sessions(&mut client), 3);
+
     let attach = client.update(|_, cx| other.attach_pty(cx, &pty, 0));
     let mut driver = executor.block_test(attach).unwrap();
     while !matches!(executor.block_test(driver.recv()).unwrap(), Event::Ready { .. }) {}
-    let (window, reattached, live) = client.update(|_, cx| {
-        let reattached = Session::attach_hosted(cwd.clone(), scope, pty.clone(), cx).unwrap();
-        let live = Session::attach_hosted(cwd.clone(), other.clone(), pty.clone(), cx).unwrap();
-        let window = cx
-            .open_window(WindowOptions::default(), |_, _| reattached.clone())
-            .unwrap();
-        (window, reattached, live)
+    let live = client.update(|_, cx| {
+        Session::attach_hosted(cwd.clone(), other.clone(), pty.clone(), cx).unwrap()
     });
-    let cx = &mut VisualTestContext::from_window(*window, cx);
+    let cx = &mut *client;
     let snapshot = |cx: &mut VisualTestContext, view: &Entity<Session>| {
         cx.update(|_, cx| {
             let session = view.read(cx);
@@ -588,10 +651,17 @@ fn reattaching_restores_the_host_screen_without_replaying_clipboard_or_input(cx:
     for pipe in pipes.borrow_mut().drain(..) {
         pipe.abort();
     }
-    wait_until(cx, |cx| cx.find("terminal.host-status").is_some());
-    cx.update(|_, cx| {
-        reattached.update(cx, |s, _| s.write(b"printf 'unexpected input'\n".to_vec()));
+    wait_until(cx, |cx| {
+        cx.find("terminal.host-status")
+            .and_then(|e| e.label().map(str::to_owned))
+            .is_some_and(|s| s.contains("Terminal input is paused."))
     });
+    run(cx, "echo unexpected > paused-input");
+    cx.click(local_tab);
+    assert!(cx.find("terminal.host-status").is_none());
+    run(cx, ANSWER);
+    wait_for_line(cx, "answer-42");
+    cx.click(host_tab.clone());
 
     executor
         .block_test(driver.send(Control::Resize(Size {
@@ -624,7 +694,7 @@ fn reattaching_restores_the_host_screen_without_replaying_clipboard_or_input(cx:
         })
     });
     let fresh = cx.update(|_, cx| {
-        Session::attach_hosted(cwd, other.clone(), pty.clone(), cx).unwrap()
+        Session::attach_hosted(cwd.clone(), other.clone(), pty.clone(), cx).unwrap()
     });
     wait_until(cx, |cx| cx.update(|_, cx| fresh.read(cx).host_status().is_none()));
     let after = snapshot(cx, &live);
@@ -659,12 +729,14 @@ fn reattaching_restores_the_host_screen_without_replaying_clipboard_or_input(cx:
     assert_eq!(primary, snapshot(cx, &fresh));
     let history = scrollback(cx, &live);
     let text: String = history.2.iter().map(|(_, _, c, _)| c.as_str()).collect();
-    let later: String = after.2.iter().chain(&primary.2).map(|(_, _, c, _)| c.as_str()).collect();
     assert!(text.contains("history-001"));
-    assert!(!later.contains("unexpected input"));
+    assert!(!cwd.join("paused-input").exists());
     assert_eq!(history, scrollback(cx, &reattached));
     assert_eq!(history, scrollback(cx, &fresh));
 
     let close = cx.update(|_, cx| other.close_pty(cx, &pty));
     assert!(matches!(executor.block_test(close), WriteOutcome::Confirmed(())));
+    wait_until(cx, |cx| {
+        sessions(cx) == 2 && cx.find(host_tab.clone()).is_none()
+    });
 }

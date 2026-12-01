@@ -3,6 +3,7 @@ use gpui_kit::{App, Entity, Window};
 use super::DocTab;
 use crate::actions::{self, Group, Registration};
 use kernel::calls::ScopeId;
+use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
 pub(crate) const CATEGORIES: [(&str, &str); 3] =
@@ -45,6 +46,20 @@ pub(crate) fn tabs_in(id: &ScopeId, cx: &App) -> Vec<Entity<DocTab>> {
         tab.machine == id.machine && tab.workspace.as_deref() == Some(id.workspace.as_str())
     })
     .collect()
+}
+
+pub(crate) fn close_terminal(id: u64, window: &mut Window, cx: &mut App) {
+    let tab = super::areas(cx)
+        .into_iter()
+        .flat_map(|area| super::docs(area.read(cx)))
+        .map(|(_, tab)| tab)
+        .find(|tab| {
+            let tab = tab.read(cx);
+            !tab.archived() && matches!(tab.doc, Doc::Terminal { id: open, .. } if open == id)
+        });
+    if let Some(tab) = tab {
+        super::remove_doc(tab, window, cx);
+    }
 }
 
 /// Closes workspace `id`'s tabs.

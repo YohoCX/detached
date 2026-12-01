@@ -8,18 +8,25 @@ Hosted views hold their emulator and scrollback across link drops.
 ## Public API
 
 - `Session::attach_hosted(cwd, scope, pty, cx)` creates a view of an existing host PTY.
+- `Session::host_target()` gives the captured scope and PTY of a hosted view.
 - `Session::host_status()` gives the status shown while hosted input is paused.
 - `terminal::register(cx)` installs the Ghostty emulator factory on the owning kernel.
 
 ## Flow
 
-1. The host applies output and resize events as they occur. Its Ghostty instance sends VT
+1. In a host workspace, the dock's `+` offers a shell on the host and a local shell in the same
+   tab strip. `Cmd+T` starts a new host shell in the current checkout, the host workspace's first
+   folder, or the host user's home. `Cmd+Shift+T` starts a local shell. From a host workspace,
+   the local shell uses the last local workspace's folder or the local home directory.
+2. The host applies output and resize events as they occur. Its Ghostty instance sends VT
    replies directly to the PTY, including when the app has no window.
-2. The viewer starts from the standard grid. It applies each output and resize in order and
+3. The viewer starts from the standard grid. It applies each output and resize in order and
    records the next offset after applying a batch. The renderer resolves colors using its theme.
-3. On link loss the viewer keeps its screen and pauses input. It reattaches at its saved offset,
-   suppresses clipboard writes during catch-up and enables input after applying the replay boundary.
-4. Local layout changes request sizes on an active attachment. The viewer changes its VT grid
+4. Host tabs show the host name and PTY number, with an amber dot above 250 ms. The terminal
+   header shows the link path and measured latency when available. On link loss the viewer keeps
+   its screen and shows that input is paused. It reattaches at its saved offset, suppresses
+   clipboard writes during catch-up and enables input after applying the replay boundary.
+5. Local layout changes request sizes on an active attachment. The viewer changes its VT grid
    when the host publishes the resize. Clipboard writes from live output still reach the viewer.
 
 ## Gotchas
@@ -31,5 +38,6 @@ Hosted views hold their emulator and scrollback across link drops.
 ## Tests
 
 `crates/app/tests/terminal.rs` compares an uninterrupted headless view, a resumed view and a fresh
-view of the same shell. It checks the cursor, modes, both screens, scrollback, resize, host VT replies,
-clipboard suppression and paused input. It also covers local resize, scrollback and tab exit.
+view of the same shell. The harness opens host and local tabs together, switches focus, and types
+during a simulated drop. It checks the cursor, modes, both screens, scrollback, resize, host VT
+replies, clipboard suppression, dropped input and tab exit.

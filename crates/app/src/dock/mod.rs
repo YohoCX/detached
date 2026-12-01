@@ -6,7 +6,7 @@ mod skin;
 mod tabs;
 
 pub use doc::{DocKind, DocTab, ViewPosition, doc_kind, register_doc};
-pub(crate) use tabs::CATEGORIES;
+pub(crate) use tabs::{CATEGORIES, close_terminal};
 pub use tabs::tabs_of;
 pub(crate) use tabs::tabs_in;
 
@@ -510,11 +510,7 @@ fn with(cx: &mut App, f: impl FnOnce(&mut DockArea, &mut Context<DockArea>)) {
 pub fn open(name: &str, window: &mut Window, cx: &mut App) {
     crate::shell::enter_session(window, cx);
     if name == "terminal" {
-        if let Some(cwd) =
-            bound_repo(cx).or_else(|| std::env::home_dir().map(|p| p.display().to_string()))
-        {
-            crate::terminal::open_tab(cwd, window, cx);
-        }
+        crate::terminal::open_current(None, window, cx);
     } else if let Some(doc) = tool_doc(name, cx) {
         open_doc(doc, true, window, cx);
     }

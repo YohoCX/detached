@@ -22,6 +22,7 @@ use super::keys;
 use kernel::activity::Activity;
 use kernel::calls::{AttachError, HostedPty, PtyInput, Scope};
 use kernel::pty::{self, Control, Input, Io, Local, Ptys};
+use kernel::remote::{LinkState, Remote, devices::Access};
 use kernel::workspace::Workspace;
 use kernel::{blocking, core};
 
@@ -165,7 +166,7 @@ fn program_name(path: &Path) -> String {
 impl Session {
     pub(super) fn open(cwd: PathBuf, cx: &mut App) -> io::Result<Entity<Self>> {
         let (screen, io) = Screen::local()?;
-        let workspace = Workspace::get(cx).scope().id().workspace.clone();
+        let workspace = Workspace::get(cx).local_id().workspace.clone();
         let host = Ptys::get(cx);
         let core = core(cx).clone();
         let folder = cwd.clone();
@@ -186,6 +187,16 @@ impl Session {
     ) -> io::Result<Entity<Self>> {
         let screen = Screen::new(None)?;
         Ok(cx.new(|cx| {
+            if let Some(remote) = Remote::get(scope.id(), cx) {
+                cx.observe(&remote, |session: &mut Self, remote, cx| {
+                    if *remote.read(cx).state() == LinkState::Refused(Access::Revoked) {
+                        session.exited(cx);
+                    } else {
+                        cx.notify();
+                    }
+                })
+                .detach();
+            }
             let term = screen.term.clone();
             let (route, terminal) = (scope.clone(), pty.clone());
             let lifecycle = cx.spawn(async move |this, cx| {
@@ -245,6 +256,10 @@ impl Session {
 
     pub fn pty_id(&self) -> Option<pty::Id> {
         self.run.as_ref().map(Local::id)
+    }
+
+    pub fn host_target(&self) -> Option<(&Scope, &HostedPty)> {
+        self.host_target.as_ref().map(|(scope, pty)| (scope, pty))
     }
 
     pub fn running(&self) -> bool {

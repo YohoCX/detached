@@ -63,6 +63,7 @@ pub const ACTIONS: &[Action] = &[
     a("pipeline.run", "Run Pipeline…", Group::Vcs),
     a("markdown.preview", "Toggle Markdown Preview", Group::View),
     a("panel.terminal", "Terminal", Group::View),
+    a("panel.terminalLocal", "New Local Terminal", Group::View),
     a("agent.chat", "New chat", Group::View),
     a("panel.council", "Council", Group::View),
     a("panel.docs", "Docs", Group::View),
