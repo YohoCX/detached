@@ -1739,7 +1739,7 @@ fn the_switcher_finds_a_session_by_mr_and_prefills_an_unmatched_name(cx: &mut Te
     );
     app.press("enter");
     wait_until(app, |app| {
-        app.find("sessions.name")
+        app.find("sessions.new.name")
             .is_some_and(|e| e.value() == Some("Unmatched draft"))
     });
 }

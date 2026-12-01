@@ -226,21 +226,28 @@ fn host_worktrees_use_the_host_recipe_and_the_status_bar_cancels_teardown(cx: &m
     };
     wait_until(cx, |cx| waiting(cx).is_some());
     let id = waiting(cx).unwrap();
+    let cancel = core.ops.start(id as u64);
+    cx.click("settings.close");
+    wait_until(cx, |cx| {
+        cx.find("settings").is_none() && cx.find(("op.cancel", id)).is_some()
+    });
     cx.click(("op.cancel", id));
     wait_until(cx, |cx| {
-        cx.find("worktrees.error")
-            .is_some_and(|e| e.label() == Some("cancelled"))
+        cx.activity(|a, _| a.ops_in(&scope).all(|op| op.id != id as u64))
     });
-    assert!(tree.join("draft").is_file());
+    assert!(cancel.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(fs::read_to_string(tree.join("draft")).unwrap(), "keep me");
     host.read(|cx| assert!(Activity::global(cx).read(cx).ops.is_empty()));
 
     fs::remove_file(fifo).unwrap();
+    cx.update(|_, cx| settings::open(cx, "worktrees"));
+    wait_until(cx, |cx| listed_worktree(cx).is_some());
     force_remove(cx);
     wait_until(cx, |cx| listed_worktree(cx).is_none());
     assert!(!tree.exists());
     assert!(
         cx.sb
-            .git(&cx.sb.repo("main"), &["branch", "--list", "feat"])
+            .git(&cx.sb.path("repos/main"), &["branch", "--list", "feat"])
             .is_empty()
     );
 }

@@ -736,6 +736,7 @@ impl Chat {
                 return Err(stale());
             }
             trust::trust(&core.config_dir, &repo, &p)
+                .map_err(|e| Error::Other(format!("Cannot save the trust: {e}")))
         });
         cx.notify();
         cx.spawn(async move |this, cx| {

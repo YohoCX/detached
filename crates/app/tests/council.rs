@@ -1275,7 +1275,10 @@ fn a_fix_from_its_card_asks_first_shows_its_commits_merges_and_an_untrusted_subj
     app.click("council.new");
     wait_until(&mut app, |cx| cx.find("council.form.trust").is_some());
     app.click("council.form.start");
-    wait_watched(&mut app, |cx| cx.find("council.ended").is_some());
+    wait_watched(&mut app, |cx| {
+        assert_eq!(label(cx, "council.failed"), None);
+        cx.find("council.ended").is_some()
+    });
     wait_until(&mut app, |cx| cx.find("council.finding.f1-1").is_some());
     app.click("council.finding.f1-1");
     wait_until(&mut app, |cx| cx.find("council.fix").is_some());

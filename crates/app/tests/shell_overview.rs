@@ -44,7 +44,7 @@ fn the_rail_loads_saved_limits_without_a_chat_and_hides_an_unsupported_backend(
     wait_until(app, |app| label(app, "rail.limit.claude.Week").is_some());
     assert_eq!(
         label(app, "rail.limit.claude.Week").as_deref(),
-        Some("Claude · Week 10% left")
+        Some("Claude Agent · Week 10% left")
     );
     assert!(
         app.find("rail.limit.claude.Week")

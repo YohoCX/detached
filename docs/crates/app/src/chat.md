@@ -77,6 +77,8 @@ Main checkouts.
   permission and project settings.
 - If the provider rewrites the earlier transcript during the terminal session, close the chat
   and reopen it from Chats to load the updated history.
+- A failed trust save reports the write error in the status bar and lets the user review the
+  settings again.
 
 ## Tests
 

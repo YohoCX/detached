@@ -338,6 +338,19 @@ fn idle(cx: &mut VisualTestContext) {
 }
 
 #[track_caller]
+fn conductor_idle(cx: &mut VisualTestContext) {
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            let Some(Doc::Chat { repo, n }) = kernel::workspace::Workspace::get(cx).shown() else {
+                return false;
+            };
+            chat::find(repo, *n, cx).is_some_and(|chat| !chat.read(cx).busy(cx))
+        })
+    });
+    assert!(cx.find("chat.stop").is_some());
+}
+
+#[track_caller]
 fn index_of(cx: &mut VisualTestContext, wanted: &str) -> usize {
     wait_for_item(cx, wanted);
     items(cx).iter().position(|i| i.contains(wanted)).unwrap()
@@ -2482,6 +2495,7 @@ fn a_trust_save_failure_before_send_reports_a_status_error(cx: &mut TestAppConte
                 .is_some_and(|m| m.error && m.text.starts_with("Cannot save the trust"))
         })
     });
+    wait_until(cx, |cx| cx.find("chat.trust.accept").is_some());
     cx.update(|_, cx| assert_eq!(kernel::session::all(cx).count(), 0));
 }
 
@@ -4423,7 +4437,7 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
     assert!(shown.contains("About 2.50% of the 5h limit"));
     cx.click(("chat.work.start", i));
     wait_for_item(cx, "Started a worker in");
-    idle(cx);
+    conductor_idle(cx);
     wait_until(cx, |cx| {
         cx.update(|_, cx| {
             kernel::waiting::Waiting::get(cx).entries().any(|entry| {
@@ -4572,7 +4586,7 @@ fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
         .unwrap()
         .remove(0)
         .unwrap();
-    idle(cx);
+    conductor_idle(cx);
     let resume = json!({"action": "resume_loop", "args": {"plan": id}});
     say(cx, &format!("act {resume}"));
     let i = index_of(cx, "asks to continue the plan loop");
@@ -4580,7 +4594,7 @@ fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
     let shown = cx.find(("chat.ask.input", i)).unwrap();
     assert!(shown.label().unwrap().contains(reason));
     cx.click(("chat.loop.decline", i));
-    idle(cx);
+    conductor_idle(cx);
     let steps = store.steps().unwrap();
     if revoke_trust {
         assert!(steps.is_empty());
