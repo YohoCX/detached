@@ -547,7 +547,10 @@ mod tests {
         assert!(!created.discarded);
         assert_eq!(
             status.into_inner().unwrap(),
-            ["Working on api · feature/api", "Working on web · feature/web"]
+            [
+                "Working on api · feature/api",
+                "Working on web · feature/web"
+            ]
         );
     }
 

@@ -81,7 +81,9 @@ mod tests {
     #[test]
     fn git_error_summaries_skip_paths_and_keep_the_reason() {
         assert_eq!(
-            error_summary("fatal: '/private/tmp/bare/repo.git' does not appear to be a git repository"),
+            error_summary(
+                "fatal: '/private/tmp/bare/repo.git' does not appear to be a git repository"
+            ),
             "the remote is unreachable"
         );
         assert_eq!(

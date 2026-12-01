@@ -480,7 +480,10 @@ fn fetch_reports_a_short_red_failure_and_keeps_the_git_details_in_events(cx: &mu
         let broken = repo(sb, "repo-1");
         repo(sb, "repo-2");
         let missing = sb.path("bare/repo-1.git");
-        sb.git(&broken, &["remote", "add", "origin", missing.to_str().unwrap()]);
+        sb.git(
+            &broken,
+            &["remote", "add", "origin", missing.to_str().unwrap()],
+        );
     });
     cx.click("sync.fetch");
     says(cx, "Fetched 1 of 2 repositories", true);
@@ -490,7 +493,10 @@ fn fetch_reports_a_short_red_failure_and_keeps_the_git_details_in_events(cx: &mu
         let notice = a.notices.last().unwrap();
         assert_eq!(notice.level, Level::Error);
         assert_eq!(notice.title, "Fetched 1 of 2 repositories");
-        assert_eq!(notice.body.as_deref(), Some("repo-1: the remote is unreachable"));
+        assert_eq!(
+            notice.body.as_deref(),
+            Some("repo-1: the remote is unreachable")
+        );
         let entries: Vec<_> = a.log.iter().filter(|e| e.text.contains("repo-1")).collect();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].level, Level::Error);
@@ -505,7 +511,10 @@ fn fetch_reports_a_short_red_failure_and_keeps_the_git_details_in_events(cx: &mu
     assert_eq!(notice.level, Level::Error);
     assert_eq!(notice.title, title);
     assert!(notice.body.is_none());
-    assert!(cx.find(("notice", notice.id as usize)).is_some_and(|e| e.visible()));
+    assert!(
+        cx.find(("notice", notice.id as usize))
+            .is_some_and(|e| e.visible())
+    );
 }
 
 #[gpui_kit::test]
@@ -583,7 +592,10 @@ fn the_bulk_buttons_count_while_a_sync_runs_and_start_no_second_one(cx: &mut Tes
     assert_eq!(label(cx, "sync.fetch"), "Fetch");
     let n = cx.activity(|s, _| s.notices.last().cloned()).unwrap();
     let text = (n.title.as_str(), n.body.as_deref());
-    assert_eq!(text, ("Fetched 1 of 2 repositories", Some("hang: cancelled")));
+    assert_eq!(
+        text,
+        ("Fetched 1 of 2 repositories", Some("hang: cancelled"))
+    );
 }
 
 fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> String {

@@ -935,7 +935,11 @@ impl Tree {
             TreeRowKind::Change(change) => {
                 let (repo, change) = (entry.repo.clone(), change.clone());
                 let status = status_of(&change);
-                let color = if status == Status::Conflict { t.error } else { t.muted };
+                let color = if status == Status::Conflict {
+                    t.error
+                } else {
+                    t.muted
+                };
                 return ui::list_row(("tree.change", i), on, focused, cx)
                     .w_full()
                     .test_support()
@@ -1075,7 +1079,9 @@ impl Tree {
             .when_some(r.status, |d, s| {
                 d.aria_description(format!("{s:?}").to_lowercase())
             })
-            .when(r.status == Some(Status::Conflict), |d| d.text_color(t.error))
+            .when(r.status == Some(Status::Conflict), |d| {
+                d.text_color(t.error)
+            })
             .when(r.ignored, |d| {
                 d.text_color(t.muted).aria_description("ignored")
             })

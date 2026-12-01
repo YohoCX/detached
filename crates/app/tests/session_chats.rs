@@ -502,7 +502,10 @@ fn session_rows_show_open_chats_and_their_highest_priority_state(cx: &mut TestAp
 
     cx.click(row(1));
     assert_eq!(cx.find(row(1)).unwrap().selected(), Some(true));
-    assert_eq!(cx.find("sessions.row.main").unwrap().selected(), Some(false));
+    assert_eq!(
+        cx.find("sessions.row.main").unwrap().selected(),
+        Some(false)
+    );
     new_session_form(cx);
     assert!(cx.find("sessions.provisional").unwrap().visible());
     assert_eq!(cx.find(row(1)).unwrap().selected(), Some(false));
@@ -543,7 +546,9 @@ fn chat_only_returns_to_the_session_room_from_a_selected_chat_tab(cx: &mut TestA
     cx.click("title.sessionRoom");
     wait_until(cx, |cx| {
         cx.workspace(|w, _| w.session_id() == set.id && w.shown() == Some(&Doc::SessionOverview))
-            && cx.find("session.overview").is_some_and(|view| view.visible())
+            && cx
+                .find("session.overview")
+                .is_some_and(|view| view.visible())
     });
     assert!(cx.find("chat.only").is_none());
     cx.click("doc.chat");

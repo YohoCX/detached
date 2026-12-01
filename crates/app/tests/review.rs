@@ -120,7 +120,10 @@ fn a_clean_session_needs_commits_ahead_of_its_base_to_count_as_ready(cx: &mut Te
         app.find(("review.result", 0usize))
             .is_some_and(|e| e.label() == Some("No commits ahead"))
     });
-    assert_eq!(app.find(("review.status", 0usize)).unwrap().label(), Some("clean"));
+    assert_eq!(
+        app.find(("review.status", 0usize)).unwrap().label(),
+        Some("clean")
+    );
     assert!(app.find("rail.review.count").is_none());
 
     let tree = detached_core::os::canonical(&app.sb.path("api-worktree")).unwrap();
@@ -129,7 +132,9 @@ fn a_clean_session_needs_commits_ahead_of_its_base_to_count_as_ready(cx: &mut Te
     wait_until(app, |app| {
         app.find(("review.status", 0usize))
             .is_some_and(|e| e.label() == Some("ready"))
-            && app.find("rail.review.count").is_some_and(|e| e.label() == Some("1"))
+            && app
+                .find("rail.review.count")
+                .is_some_and(|e| e.label() == Some("1"))
     });
 }
 

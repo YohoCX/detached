@@ -175,9 +175,7 @@ fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut T
     let card = app.find("room.note.card").unwrap().bounds();
     let resolve = app.find("room.note.resolve").unwrap().bounds();
     assert!(resolve.right() <= card.right());
-    assert!(
-        label(app, "room.notes.place").is_some_and(|place| place.contains("/README.md"))
-    );
+    assert!(label(app, "room.notes.place").is_some_and(|place| place.contains("/README.md")));
 
     app.update(|w, cx| w.within("diff.mode").click(1usize, cx));
     app.click("room.changes.repo.1");
@@ -651,7 +649,9 @@ fn changes_lens_lists_committed_files_and_keeps_a_diff_note_inline(cx: &mut Test
     });
     assert!(app.find("overview.changeNote").is_none());
     let lines = SharedString::from(format!("overview.lines.{repo}/committed.txt"));
-    wait_until(app, |app| label(app, lines.clone()).as_deref() == Some("1 addition, 0 deletions"));
+    wait_until(app, |app| {
+        label(app, lines.clone()).as_deref() == Some("1 addition, 0 deletions")
+    });
 
     write(&tree, [("untracked.txt", "local line\n")]);
     app.update(|_, cx| kernel::invalidate::status(cx, &repo).detach());

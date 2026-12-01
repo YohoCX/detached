@@ -27,7 +27,10 @@ pub fn compare_line_counts(
     resource::named(
         cx,
         scope,
-        format!("working-line-counts\0{repo}\0{}", base.as_deref().unwrap_or("HEAD")),
+        format!(
+            "working-line-counts\0{repo}\0{}",
+            base.as_deref().unwrap_or("HEAD")
+        ),
         Policy {
             fresh_for: None,
             poll: None,

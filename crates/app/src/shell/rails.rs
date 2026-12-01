@@ -57,7 +57,9 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
     };
     let selected_chat = browsing.then(|| w.shown()).flatten();
     let provisional = new.as_ref().filter(|_| {
-        !w.sessions().iter().any(|s| s.listed() && saved == Some(s.id.as_str()))
+        !w.sessions()
+            .iter()
+            .any(|s| s.listed() && saved == Some(s.id.as_str()))
     });
 
     let fold = ui::titled_action(
@@ -850,7 +852,11 @@ fn turn_card(i: usize, turn: &LiveTurn, cx: &App) -> AnyElement {
                         .when(turn.waiting, |d| d.aria_description("Waiting for you"))
                         .on_hint_click(move |_, w, cx| open_target.open(w, cx))
                         .child(ui::signal_dot(
-                            if turn.waiting { Signal::Wait } else { Signal::Pulse },
+                            if turn.waiting {
+                                Signal::Wait
+                            } else {
+                                Signal::Pulse
+                            },
                             cx,
                         ))
                         .child(div().min_w_0().truncate().child(turn.title.clone())),
@@ -1061,7 +1067,8 @@ fn session_row(
     });
     let expanded = w.session_id() == id;
     let active_chat = |repo: &str, n| {
-        expanded && matches!(selected_chat, Some(Doc::Chat { repo: r, n: i }) if r == repo && *i == n)
+        expanded
+            && matches!(selected_chat, Some(Doc::Chat { repo: r, n: i }) if r == repo && *i == n)
     };
     let selected =
         selected_session == Some(id) && !chats.iter().any(|tab| active_chat(&tab.repo, tab.n));

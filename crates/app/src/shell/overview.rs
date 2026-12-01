@@ -47,7 +47,11 @@ pub(super) fn render(
         waiting.len(),
         ready.len(),
         live_turns_count,
-        if live_turns_count == 1 { "turn" } else { "turns" },
+        if live_turns_count == 1 {
+            "turn"
+        } else {
+            "turns"
+        },
     );
 
     let head = div()

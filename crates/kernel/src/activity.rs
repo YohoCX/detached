@@ -561,7 +561,13 @@ mod tests {
         activity.read_with(cx, |a, _| {
             assert_eq!(a.notices[0].title, title);
             assert!(a.notices[0].body.is_none());
-            assert_eq!(a.message.as_ref(), Some(&Message { text: title.into(), error: true }));
+            assert_eq!(
+                a.message.as_ref(),
+                Some(&Message {
+                    text: title.into(),
+                    error: true
+                })
+            );
             assert_eq!(a.log.len(), 1);
             assert_eq!(a.log[0].level, Level::Error);
             assert_eq!(a.log[0].text, format!("{title}\n{details}"));

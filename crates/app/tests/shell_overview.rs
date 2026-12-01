@@ -172,7 +172,10 @@ fn overview_renders_the_three_zone_frame_title_bar_and_left_and_right_rails(
     assert_eq!(app.find("rail.overview").unwrap().selected(), Some(true));
     assert_eq!(label(app, "rail.review.count").as_deref(), Some("1"));
     assert_eq!(label(app, "overview.ready.0").as_deref(), Some("Renewal"));
-    assert_eq!(label(app, "overview.working.0").as_deref(), Some("Checkout"));
+    assert_eq!(
+        label(app, "overview.working.0").as_deref(),
+        Some("Checkout")
+    );
     assert!(
         app.find(SharedString::from(format!("sessions.row.{ready_id}")))
             .is_some()
@@ -454,21 +457,34 @@ fn needs_you_shows_live_asks_and_stale_docs_with_inline_actions_and_cmd_j(cx: &m
         app.find(("right.turn.open", 0usize)).unwrap().description(),
         Some("Waiting for you")
     );
-    assert!(label(app, "overview.summary").unwrap().ends_with("1 turn running"));
+    assert!(
+        label(app, "overview.summary")
+            .unwrap()
+            .ends_with("1 turn running")
+    );
 
     // Cmd+J opens the centered Ask sheet over any screen and toggles closed on a second Cmd+J.
     app.press("secondary-j");
     assert!(app.find("ask.sheet").is_some_and(|e| e.visible()));
     assert_eq!(label(app, "ask.sheet.allow").as_deref(), Some("Allow once"));
-    assert_eq!(label(app, "ask.sheet.always").as_deref(), Some("Always allow"));
+    assert_eq!(
+        label(app, "ask.sheet.always").as_deref(),
+        Some("Always allow")
+    );
     assert_eq!(label(app, "ask.sheet.deny").as_deref(), Some("Deny"));
     app.press("secondary-j");
     assert!(app.find("ask.sheet").is_none());
 
     app.click("rail.overview");
     assert!(app.find("overview.page").is_some_and(|e| e.visible()));
-    assert_eq!(label(app, ("needs.allow", 0usize)).as_deref(), Some("Allow once"));
-    assert_eq!(label(app, ("needs.always", 0usize)).as_deref(), Some("Always allow"));
+    assert_eq!(
+        label(app, ("needs.allow", 0usize)).as_deref(),
+        Some("Allow once")
+    );
+    assert_eq!(
+        label(app, ("needs.always", 0usize)).as_deref(),
+        Some("Always allow")
+    );
     assert_eq!(label(app, ("needs.deny", 0usize)).as_deref(), Some("Deny"));
 
     app.click(("needs.deny", 0usize));

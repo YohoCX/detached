@@ -661,10 +661,14 @@ impl Scope {
         repo: String,
         base: Option<String>,
     ) -> Task<Result<WorkingLineCounts>> {
-        self.query(cx, Call::WorkingLineCounts { repo, base }, |reply| match reply {
-            Reply::WorkingLineCounts(counts) => Ok(counts),
-            _ => Err(invalid()),
-        })
+        self.query(
+            cx,
+            Call::WorkingLineCounts { repo, base },
+            |reply| match reply {
+                Reply::WorkingLineCounts(counts) => Ok(counts),
+                _ => Err(invalid()),
+            },
+        )
     }
 
     pub fn env_overrides(

@@ -260,7 +260,11 @@ fn sync_batch(
                 ..Notice::default()
             };
             Activity::global(cx).update(cx, |a, cx| {
-                a.report(notice, (!details.is_empty()).then(|| details.join("\n")), cx);
+                a.report(
+                    notice,
+                    (!details.is_empty()).then(|| details.join("\n")),
+                    cx,
+                );
             });
         });
     })

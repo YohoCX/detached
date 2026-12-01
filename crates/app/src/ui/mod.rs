@@ -318,7 +318,11 @@ pub(crate) fn option_chip(
 ) -> Stateful<Div> {
     let t = theme(cx);
     pressable(id)
-        .role(if multi { Role::CheckBox } else { Role::RadioButton })
+        .role(if multi {
+            Role::CheckBox
+        } else {
+            Role::RadioButton
+        })
         .aria_label(option.label.clone())
         .aria_selected(selected)
         .aria_toggled(selected.into())

@@ -611,17 +611,18 @@ impl Render for QuickLook {
                                 let scope = scope.clone();
                                 let selected =
                                     self.commit_diff.as_ref().is_some_and(|(n, _)| *n == i);
-                                let pick = cx.listener(move |this, e: &gpui_kit::ClickEvent, w, cx| {
-                                    if Workspace::get(cx).scope().id() != &scope {
-                                        return;
-                                    }
-                                    if e.click_count() > 1 {
-                                        crate::shell::close_overlay(w, cx);
-                                        dock::open_doc(Doc::Diff(doc.clone()), true, w, cx);
-                                    } else {
-                                        this.select_commit_file(i, cx);
-                                    }
-                                });
+                                let pick =
+                                    cx.listener(move |this, e: &gpui_kit::ClickEvent, w, cx| {
+                                        if Workspace::get(cx).scope().id() != &scope {
+                                            return;
+                                        }
+                                        if e.click_count() > 1 {
+                                            crate::shell::close_overlay(w, cx);
+                                            dock::open_doc(Doc::Diff(doc.clone()), true, w, cx);
+                                        } else {
+                                            this.select_commit_file(i, cx);
+                                        }
+                                    });
                                 ui::pressable(("ql.commit.file", i))
                                     .test_support()
                                     .aria_label(f.path.clone())

@@ -513,10 +513,10 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
                 || {
                     Waiting::get(cx).entries().any(|e| {
                         matches!(&e.kind, Kind::Ask { session, .. }
-                            if session.upgrade().is_some_and(|s| {
-                                let s = s.read(cx);
-                                s.workspace() == c.scope() && s.entry_id() == entry
-                            }))
+                        if session.upgrade().is_some_and(|s| {
+                            let s = s.read(cx);
+                            s.workspace() == c.scope() && s.entry_id() == entry
+                        }))
                     })
                 },
                 Session::is_waiting,
@@ -725,7 +725,11 @@ pub(crate) fn mission_cards(cx: &App) -> (Vec<MissionCard>, Vec<MissionCard>) {
             } else if running > 0 {
                 (Signal::Pulse, Signal::Neutral, "Working".into())
             } else if changed > 0 {
-                (Signal::Neutral, Signal::Neutral, "Uncommitted changes".into())
+                (
+                    Signal::Neutral,
+                    Signal::Neutral,
+                    "Uncommitted changes".into(),
+                )
             } else {
                 (Signal::Neutral, Signal::Neutral, "Idle".into())
             };

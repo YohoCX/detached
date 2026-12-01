@@ -318,7 +318,10 @@ fn the_ask_sheet_sends_multiple_choices_and_custom_text_in_place(cx: &mut TestAp
     });
     app.click("rail.overview");
     app.press("secondary-j");
-    assert_eq!(label(app, "ask.sheet.allow").as_deref(), Some("Send answer"));
+    assert_eq!(
+        label(app, "ask.sheet.allow").as_deref(),
+        Some("Send answer")
+    );
     let left = app.find("ask.sheet.option.0.0").unwrap();
     let right = app.find("ask.sheet.option.0.1").unwrap();
     assert_eq!(left.description(), Some("l"));
@@ -468,8 +471,7 @@ fn quick_look_previews_code_markdown_image_diff_and_commit_and_opens_tab(cx: &mu
         })
     };
     wait_until(app, |cx| {
-        cx.find("ql.commit.diff").is_some()
-            && line(cx, "pub fn greet() -> &'static str { \"hi\" }")
+        cx.find("ql.commit.diff").is_some() && line(cx, "pub fn greet() -> &'static str { \"hi\" }")
     });
     app.click(("ql.commit.file", 1usize));
     wait_until(app, |cx| line(cx, "Rendered markdown body."));

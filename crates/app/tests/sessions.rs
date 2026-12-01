@@ -1841,7 +1841,8 @@ fn a_waiting_chat_appears_in_its_overview_and_the_global_queue(cx: &mut TestAppC
     app.press("secondary-1");
     wait_until(app, |app| {
         app.workspace(|w, _| w.session_id() == api.id)
-            && app.find(SharedString::from(format!("sessions.chat.{repo}.0")))
+            && app
+                .find(SharedString::from(format!("sessions.chat.{repo}.0")))
                 .is_some_and(|e| e.selected() == Some(true))
     });
     assert!(!in_list(app, &api.id));
