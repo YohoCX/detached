@@ -1,23 +1,41 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::ops::RangeInclusive;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::Result;
 use futures::StreamExt;
 use futures::future::join_all;
-use iroh::endpoint::{Connection, PathId};
+use iroh::endpoint::{Connection, Path, PathId};
+use iroh::unstable_net_report::NetReport;
 use iroh::{Endpoint, EndpointAddr, TransportAddr, Watcher};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 use tokio::time::timeout;
 
+mod stun;
+pub(super) use stun::fresh_mapping;
+
 const PORTS: u16 = 128;
+const FRESH_PORTS: u16 = 64;
 const PUNCH_WINDOW: Duration = Duration::from_secs(5);
+const ROUND: Duration = Duration::from_secs(2);
+const RETRY: Duration = Duration::from_secs(60);
 pub(super) const MAX_CANDIDATES: u8 = PORTS as u8 + 32;
 
-fn guesses(mapping: SocketAddrV4) -> impl Iterator<Item = SocketAddr> {
-    let end = mapping.port().saturating_add(PORTS);
-    (mapping.port()..end).map(move |port| SocketAddrV4::new(*mapping.ip(), port + 1).into())
+fn fresh_ports(port: u16) -> impl Iterator<Item = u16> {
+    (port..port.saturating_add(FRESH_PORTS)).map(|port| port + 1)
+}
+
+fn sweep(port: u16) -> impl Iterator<Item = RangeInclusive<u16>> {
+    let end = port.saturating_add(4096);
+    (port.saturating_sub(32).max(1)..=end)
+        .step_by(usize::from(PORTS))
+        .map(move |start| start..=start.saturating_add(PORTS - 1).min(end))
+}
+
+fn direct(path: &Path<'_>) -> bool {
+    path.is_selected() && path.is_ip()
 }
 
 #[derive(Default)]
@@ -42,6 +60,7 @@ impl Prediction {
         endpoint: &Endpoint,
         conn: &Connection,
         observation: &watch::Sender<Observation>,
+        fresh: Option<SocketAddrV4>,
     ) {
         let mut paths = conn.paths_stream();
         if paths
@@ -51,68 +70,89 @@ impl Prediction {
         {
             return;
         }
-        if timeout(
-            PUNCH_WINDOW,
-            paths.wait_any(|path| path.is_selected() && path.is_ip()),
-        )
-        .await
-        .is_ok()
-        {
+        if let Some(mapping) = fresh {
+            if self
+                .probe(
+                    endpoint,
+                    conn,
+                    observation,
+                    *mapping.ip(),
+                    fresh_ports(mapping.port()),
+                )
+                .await
+            {
+                return;
+            }
+        } else if timeout(PUNCH_WINDOW, paths.wait_any(direct)).await.is_ok() {
             return;
         }
-        let mut reports = endpoint.net_report().stream();
-        tokio::select! {
-            _ = paths.wait_any(|path| path.is_selected() && path.is_ip()) => return,
-            () = async {
-                while let Some(report) = reports.next().await {
-                    if report.is_some_and(|report| {
-                        report.mapping_varies_by_dest_ipv4 != Some(false) && report.global_v4.is_some()
-                    }) {
-                        break;
+
+        let mut reports = endpoint.net_report();
+        let mapping = |report: Option<NetReport>| {
+            report
+                .filter(|report| report.mapping_varies_by_dest_ipv4 != Some(false))
+                .and_then(|report| report.global_v4)
+        };
+        'sweep: loop {
+            if let Some(base) = mapping(reports.get()) {
+                for window in sweep(base.port()) {
+                    if self
+                        .probe(endpoint, conn, observation, *base.ip(), window)
+                        .await
+                    {
+                        return;
+                    }
+                    if mapping(reports.get()).is_none_or(|next| next.ip() != base.ip()) {
+                        continue 'sweep;
                     }
                 }
-            } => {}
+            }
+            tokio::select! {
+                _ = paths.wait_any(direct) => return,
+                update = timeout(RETRY, reports.updated()) => {
+                    if update.is_ok_and(|report| report.is_err()) {
+                        return;
+                    }
+                }
+            }
         }
-        let _lease = self.lease.lock().await;
-        if conn.close_reason().is_some()
-            || conn
-                .paths()
-                .iter()
-                .any(|path| path.is_selected() && path.is_ip())
-        {
-            return;
-        }
-        let Some(report) = endpoint.net_report().get() else {
-            return;
+    }
+
+    async fn probe(
+        &self,
+        endpoint: &Endpoint,
+        conn: &Connection,
+        observation: &watch::Sender<Observation>,
+        ip: Ipv4Addr,
+        ports: impl Iterator<Item = u16>,
+    ) -> bool {
+        let mut paths = conn.paths_stream();
+        let _lease = tokio::select! {
+            _ = paths.wait_any(direct) => return true,
+            lease = self.lease.lock() => lease,
         };
-        let Some(mapping) = report.global_v4 else {
-            return;
-        };
-        if report.mapping_varies_by_dest_ipv4 == Some(false) {
-            return;
+        if conn.close_reason().is_some() || conn.paths().iter().any(|path| direct(&path)) {
+            return true;
         }
         let addr = endpoint.addr();
         let candidates: Arc<BTreeSet<_>> = Arc::new(
-            guesses(mapping)
+            ports
+                .map(|port| SocketAddr::V4(SocketAddrV4::new(ip, port)))
                 .filter(|guess| !addr.ip_addrs().any(|addr| addr == guess))
                 .collect(),
         );
         if candidates.is_empty() {
-            return;
+            return false;
         }
         *self.active.lock().unwrap() = candidates.clone();
-        observation.send_modify(|state| state.candidates = candidates.clone());
+        observation.send_modify(|state| state.candidates.extend(candidates.iter().copied()));
         join_all(
             candidates
                 .iter()
                 .map(|addr| endpoint.add_external_addr(*addr)),
         )
         .await;
-        _ = timeout(
-            PUNCH_WINDOW,
-            paths.wait_any(|path| path.is_selected() && path.is_ip()),
-        )
-        .await;
+        let finished = timeout(ROUND, paths.wait_any(direct)).await.is_ok();
         let mut addresses = endpoint.watch_addr().stream();
         join_all(
             candidates
@@ -129,12 +169,13 @@ impl Prediction {
         })
         .await;
         *self.active.lock().unwrap() = Arc::default();
+        finished
     }
 }
 
 #[derive(Default)]
 pub(super) struct Observation {
-    candidates: Arc<BTreeSet<SocketAddr>>,
+    candidates: BTreeSet<SocketAddr>,
     paths: BTreeMap<PathId, SocketAddr>,
 }
 
@@ -198,14 +239,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn predictions_are_ascending_bounded_and_do_not_wrap() {
-        let mapping = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 60000);
-        let ports: Vec<_> = guesses(mapping).map(|addr| addr.port()).collect();
-        assert_eq!(ports, (60001..=60128).collect::<Vec<_>>());
-        let mapping = SocketAddrV4::new(*mapping.ip(), u16::MAX - 2);
+    fn prediction_windows_are_contiguous_bounded_and_do_not_wrap() {
+        assert!(fresh_ports(60000).eq(60001..=60064));
         assert_eq!(
-            guesses(mapping).map(|addr| addr.port()).collect::<Vec<_>>(),
-            [u16::MAX - 1, u16::MAX],
+            fresh_ports(u16::MAX - 2).collect::<Vec<_>>(),
+            [u16::MAX - 1, u16::MAX]
         );
+        let windows: Vec<_> = sweep(60000).collect();
+        assert!(
+            windows
+                .iter()
+                .all(|window| window.len() <= usize::from(PORTS))
+        );
+        assert_eq!(
+            windows.into_iter().flatten().collect::<Vec<_>>(),
+            (59968..=64096).collect::<Vec<_>>()
+        );
+        assert_eq!(sweep(8).next().unwrap().start(), &1);
+        assert_eq!(sweep(65000).last().unwrap().end(), &u16::MAX);
     }
 }

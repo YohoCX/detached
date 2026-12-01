@@ -37,12 +37,16 @@ revocation and workspace authorization.
 2. An invitation supplies the host's endpoint ID and address hints. With public relays enabled,
    iroh's n0 lookup can also resolve the ID. For enrollment, compare the relay fingerprint, then
    submit the signed proof. A joining device submits its own-relay grant before dialing that relay.
-3. iroh probes the relay list, selects a reachable home relay by latency and discovers direct
-   UDP paths in the background. A QUIC connection can carry requests while the path migrates.
-   If ordinary traversal leaves a connection relayed, the client reads iroh's IPv4 QUIC
-   address-discovery report and registers up to 128 consecutive ports above that mapping.
-   The host probes the candidates on the open connection. The client reports a predicted
-   path when the host's observation for the selected path ID matches a guessed address.
+3. Before a new relay-capable IPv4 dial, including reconnects, the client asks Cloudflare
+   STUN for the mapping of a throwaway UDP socket, with Google STUN as fallback. Each attempt
+   lasts up to 400 ms. On a relayed path the client first advertises 64 ports above that sample.
+   If STUN is unavailable, ordinary traversal gets five seconds before prediction starts.
+   The fallback uses two-second rounds of up to 128 ports, starting 32 ports below iroh's
+   QAD mapping and reaching up to 4096 above. After a sweep it retries on a new report or
+   after 60 seconds. Requests continue on the relay as iroh probes candidates. The client
+   reports a predicted path when the host's observation for the selected path ID matches
+   an advertised guess. Settings › Remote shows the active public relay, using the live link
+   RTT when that relay has no HTTPS probe result.
 4. Each request gets an independent bidirectional stream on the connection. The bridge reads
    the four-byte kernel frame length and caps payloads at the kernel's frame limit.
    The host passes the authenticated peer key to `calls::serve`.
@@ -61,9 +65,9 @@ revocation and workspace authorization.
   The desktop client stores its key through the existing token store.
 - Own-relay control requests use HTTPS with the endpoint's TLS trust anchors. The full relay
   key binds the signature. The fingerprint supports visual comparison.
-- Prediction uses an IPv4 mapping observed from iroh's UDP socket. It skips mappings reported
-  as destination-independent. A private-only relay set needs a QUIC address-discovery listener
-  on UDP 7842 to supply a mapping. `detached-server` currently serves WSS on TCP 443.
+- The fresh STUN sample helps when the NAT allocates from a counter shared by sockets.
+  The fallback uses an IPv4 mapping from iroh's UDP socket and skips mappings reported as
+  destination-independent. `detached-server` serves QAD on UDP 7842 and WSS on TCP 443.
 - Guess registration is ascending and serialized per endpoint. Iroh 1.5 controls the order
   of traversal frames and probes. The guesses expire after the traversal window and are
   filtered from invitation hints.
@@ -76,8 +80,10 @@ revocation and workspace authorization.
 relay-only paths, a dead relay, live direct upgrade from relay bootstrap, relay replacement
 and rejoin, framed data and limits, and signed enrollment, admission and roster retry.
 `crates/remote/src/link/tests/nat.rs` uses Linux loopback proxies to model sequential
-per-destination mapping and exact address-and-port filtering. It checks the predicted path
-classification and exchanges frames on the original stream after stopping the relay.
+per-destination mapping with a 600-port gap and exact address-and-port filtering. It checks the
+predicted path classification and exchanges frames on the original stream after stopping the relay.
+`crates/app/tests/remote_settings.rs` checks the live RTT fallback and root-dot trimming in the
+Network check sheet.
 `crates/kernel/src/remote.rs` tests the settings acknowledgment barrier on the GPUI clock.
 `crates/app/src/remote.rs` covers host-key persistence and damaged keys. The owner's spikes A
 and B qualify the office route and installed headless host.

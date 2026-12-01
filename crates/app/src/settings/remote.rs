@@ -2035,9 +2035,18 @@ impl Render for NetCheckSheet {
         let mut latencies = self.local.relay_latencies.clone();
         if let Some(host_net) = &self.host {
             for (url, ms) in &host_net.relay_latencies {
-                latencies.entry(url.clone()).or_insert(*ms);
+                let local = latencies.entry(url.clone()).or_default();
+                *local = local.or(*ms);
             }
         }
+        let public_route = active.as_ref().and_then(|host| {
+            let path = live_path(&host.id, cx).or_else(|| host.path.clone())?;
+            let url = live_route(&host.id, cx)?;
+            (host.state == LinkState::Online
+                && path.kind == PathKind::Relayed
+                && !relays.owned.iter().any(|relay| relay.url.as_str() == url))
+            .then_some((url, path.latency_ms))
+        });
         let (verdict_signal, verdict_title, verdict_detail, suggest_relay) = network_verdict(
             active.as_ref(),
             &self.local,
@@ -2097,17 +2106,30 @@ impl Render for NetCheckSheet {
             );
         }
         if relays.public {
-            let pub_ms = fastest_public_ms(&relays, &latencies);
-            let ms = match pub_ms {
-                Some(ms) => format!("{ms} ms"),
-                None => "not measured".into(),
-            };
-            let role = if relays.owned.is_empty() {
-                "fastest"
+            let (text_line, signal) = if let Some((url, rtt)) = public_route {
+                let ms = match (latencies.get(&url).copied().flatten(), rtt) {
+                    (Some(ms), _) => format!("{ms} ms"),
+                    (None, Some(ms)) => format!("{ms} ms link RTT"),
+                    (None, None) => "not measured".into(),
+                };
+                let host = relay_display_name(&url);
+                (
+                    format!("Public relays (n0) · {host} · {ms} · in use"),
+                    Signal::Ready,
+                )
+            } else if let Some(ms) = fastest_public_ms(&relays, &latencies) {
+                let is_fast = fastest
+                    .as_ref()
+                    .is_some_and(|url| !relays.owned.iter().any(|relay| relay.url.as_str() == url));
+                let (role, signal) = if is_fast {
+                    ("fastest", Signal::Ready)
+                } else {
+                    ("standby", Signal::Neutral)
+                };
+                (format!("Public relays (n0) · {ms} ms · {role}"), signal)
             } else {
-                "fallback"
+                ("Public relays (n0) · not measured".into(), Signal::Neutral)
             };
-            let text_line = format!("Public relays (n0) · {ms} · {role}");
             relay_rows.push(
                 ui::card_inset(div(), cx)
                     .id("remote.netCheck.relay.public")
@@ -2118,14 +2140,7 @@ impl Render for NetCheckSheet {
                     .flex()
                     .items_center()
                     .gap(space::SM)
-                    .child(ui::signal_dot(
-                        if relays.owned.is_empty() {
-                            Signal::Ready
-                        } else {
-                            Signal::Neutral
-                        },
-                        cx,
-                    ))
+                    .child(ui::signal_dot(signal, cx))
                     .child(
                         div()
                             .font_family(mono(cx))

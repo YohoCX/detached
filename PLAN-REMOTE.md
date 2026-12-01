@@ -1,9 +1,9 @@
 # Detached — remote development plan
 
 **Status (2026-12-01): full desktop access ships in 0.8.0. RM1–RM35 and RM37 are implemented
-and merged to main. RM36 setup docs and desktop journey coverage are in place. The owner's
-office relay run (spike A) and installed Linux host check (spike B) are left for real-route
-acceptance. RM37 keeps iroh's probe order ([decision](docs/decisions/2026-12-01-rm37-probes.md)).**
+and merged to main. RM36 setup docs and desktop journey coverage are in place. The office run
+(spike A) stayed relayed and prompted RM37b. The office retest and installed Linux host check
+(spike B) are left for real-route acceptance.**
 
 Decisions: [scope](docs/decisions/2026-11-30-remote-scope.md), [relay](docs/decisions/2026-11-30-remote-relay.md),
 [full access](docs/decisions/2026-11-30-remote-full-access.md), [transport](docs/decisions/2026-11-27-remote-transport.md),
@@ -215,21 +215,18 @@ App tests use the headless harness. Use loopback first and local fakes for any a
   sync the own relay's allowlist on changes and after a drop. Done with two local endpoints and local relay
   fixtures covering direct, relay-only, direct-only, bootstrap, relay change and rejoin. A/B qualify the real
   route. Needs RM24, RM28.
-- **RM37 Port prediction.** Remote `link/prediction.rs`. Register consecutive candidates above the
-  client's observed IPv4 mapping after ordinary traversal. Let iroh probe them on the live connection
-  and report a selected predicted path. The two-NAT fixture covers the upgrade from relay. Iroh 1.5
-  stores candidates in hash sets and probes them in that order; kept as is, and `detached-server` serves
-  QUIC address discovery on UDP 7842 ([decision](docs/decisions/2026-12-01-rm37-probes.md)). Needs RM29.
+- **RM37 Port prediction.** Remote `link/prediction.rs`. RM37b samples a fresh IPv4 mapping with
+  STUN before each new relay-capable connection, including reconnects, and tries the next 64 ports
+  as soon as the relay path is selected. The fallback sweeps up to 4096 ports above the QAD mapping
+  and 32 below in 128-port rounds, then retries after 60 s or on a new report while relayed. Iroh
+  probes on the live connection and Detached reports a selected predicted path. The two-NAT fixture
+  covers a 600-port gap. `detached-server` serves QUIC address discovery on UDP 7842.
+  [Probe order](docs/decisions/2026-12-01-rm37-probes.md) and
+  [connect-time prediction](docs/decisions/2026-12-01-rm37-connect-time-prediction.md). Needs RM29.
 - **RM30 Packages.** `crates/server/{Dockerfile,packaging/}`, `scripts/package.sh`, `.github/workflows/release.yml`.
   Build a versioned Docker image and relay .deb. Install the host unit and update action in the host .deb.
   Keep relay artifacts separate from the desktop update feed. Done when package checks and local TLS smoke cover both relay
   installs and the release job publishes matching versions. Needs RM27, RM28.
-- **RM37 Port prediction.** Crate `remote`. Spike first: read iroh 1.5's hole punching and whether a client can
-  advertise its predicted ports (`add_external_addr` or the candidates sent through the relay) and how many; else
-  punch with our own socket over the relay's signaling and hand the port to iroh, or `unstable-custom-transports`.
-  Then the client advertises the next ports above its STUN mapping in ascending order and the host probes them.
-  Done when a local fixture with a sequential per-destination NAT and an address-and-port filtering NAT gets a direct
-  path, and the path state reports it. Needs RM29.
 - **RM31 Switcher and states (1, 5, 8, 10).** App `repos/workspaces.rs`, `shell.rs`, `actions.rs`,
   `keymap.rs`. Group Local/Remote hosts, add Connect and a quiet host chip linking to Remote settings. Show
   connecting/reconnecting strip, cached-read view, down with last seen/work, and revoked with fingerprint,
@@ -261,17 +258,31 @@ App tests use the headless harness. Use loopback first and local fakes for any a
 
 ## Network
 
-- The owner's relay is a VPS in Germany. Home sits behind the ISP's NAT (the Xiaomi's WAN is 172.30.95.132, the
-  building's equipment is the ISP's and stays untouched): UPnP on the Xiaomi opens nothing outside.
+- The owner's relay is a VPS in Germany. Home sits behind the ISP's NAT. UPnP on the Xiaomi opens
+  nothing outside the building's ISP equipment.
 - Spike A, first run (2026-11-30, `iroh-doctor`): home UDP open, endpoint-independent mapping, no IPv6; the Mac on a
   mobile hotspot behind symmetric NAT stayed relayed through n0's Frankfurt relay, about 120 KiB/s; relay latency
   110 ms from home, 160 ms from mobile.
 - Why stock punching fails here (`natprobe.py`, 2026-11-30): home's ISP NAT maps endpoint-independently but filters by
   address and port; the mobile carrier maps per destination but allocates sequentially (+96..+118 from the last STUN
   mapping). Predicting the port works: home sprays the Mac's next ports, direct both ways in 0.25–7 s with random order,
-  RTT 23 ms min, 33 ms median, against about 270 ms relayed. Ascending order from the STUN port should take about
-  100 probes. ZeroTier worked from the parents' home because that NAT kept one port; nothing had to be guessed.
-  The office run is left.
+  RTT 23 ms min, 33 ms median, against about 270 ms relayed. ZeroTier worked from the parents' home, where
+  the NAT kept one port.
+- The later home/mobile run punched after home tried about 3600 ports (18 s at 200/s).
+- Office Mac to home (2026-12-01) stayed on n0 euc1 at about 300–370 ms. UDP was open on both ends.
+  The office NAT mapped per destination IP and the home NAT kept one port and filtered by address and port.
+  STUN against 12 servers used one socket per round, with a few seconds between rounds.
+
+  ```text
+  11895 11895 11895 11895 11895 23583 2048 23586 23588
+  11899 11899 11899 11899 11899 23592 2049 23593 23594 23595 23597
+  11901 11901 11901 11901 11901 23604 2050 23605 23606 23607 23609
+  ```
+
+  Repeated destinations reused their port. New destinations advanced shared counters across
+  sockets, with the main sequence advancing by about 1–2 ports/s from other traffic. The QAD
+  mapping from endpoint startup was already minutes old at connect. RM37b samples a new mapping
+  from a throwaway socket immediately before dialing.
 - Direct comes from UDP hole punching or IPv6 on both sides. iroh's port mapping (UPnP/NAT-PMP/PCP) stays on, but
   behind CGNAT it reaches only the home router.
 - Relayed through Germany a keystroke costs about 150–250 ms round trip. If A shows the office path is mostly relayed,

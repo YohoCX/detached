@@ -40,7 +40,7 @@ async fn prediction_upgrades_a_live_stream_through_two_nats() {
     let qad_port = qad_ingress.local_addr().unwrap().port();
     let (qad_mapping, peer_mapping) = loop {
         let qad = UdpSocket::bind((HOST, 0)).await.unwrap();
-        let Some(next) = qad.local_addr().unwrap().port().checked_add(1) else {
+        let Some(next) = qad.local_addr().unwrap().port().checked_add(600) else {
             continue;
         };
         if let Ok(peer) = UdpSocket::bind((HOST, next)).await {

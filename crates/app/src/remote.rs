@@ -438,11 +438,14 @@ pub fn live_route(host_id: &str, cx: &App) -> Option<String> {
 }
 
 pub fn relay_display_name(url: &str) -> String {
-    url.strip_prefix("https://")
+    let display = url
+        .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))
         .unwrap_or(url)
-        .trim_end_matches('/')
-        .to_owned()
+        .trim_end_matches('/');
+    let (host, suffix) =
+        display.split_at(display.find([':', '/', '?', '#']).unwrap_or(display.len()));
+    format!("{}{suffix}", host.strip_suffix('.').unwrap_or(host))
 }
 
 fn build_view(

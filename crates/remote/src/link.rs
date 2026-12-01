@@ -302,14 +302,25 @@ impl Link {
                     .as_ref()
                     .is_none_or(|outbound| outbound.connection.close_reason().is_some())
                 {
-                    let connection = link.0.endpoint.connect(addr, ALPN).await?;
-                    let endpoint = link.0.endpoint.clone();
+                    let endpoint = &link.0.endpoint;
+                    let fresh = if (!link.0.relays.is_empty() || addr.relay_urls().next().is_some())
+                        && endpoint
+                            .bound_sockets()
+                            .iter()
+                            .any(|addr| addr.is_ipv4() && !addr.ip().is_loopback())
+                    {
+                        prediction::fresh_mapping().await
+                    } else {
+                        None
+                    };
+                    let connection = endpoint.connect(addr, ALPN).await?;
+                    let endpoint = endpoint.clone();
                     let prediction = link.0.prediction.clone();
                     let observation = watch::Sender::new(Observation::default());
                     let (conn_task, observed) = (connection.clone(), observation.clone());
                     tokio::spawn(async move {
                         _ = tokio::join!(
-                            prediction.run(&endpoint, &conn_task, &observed),
+                            prediction.run(&endpoint, &conn_task, &observed, fresh),
                             prediction::observe(&conn_task, &observed),
                         );
                     });

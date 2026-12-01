@@ -446,6 +446,7 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
             }),
             cx,
         );
+        remote::set_host_route(&host_key, relay_latencies.keys().next().cloned(), cx);
         remote::set_client_network(
             Some(NetEndpoint {
                 udp_v4: false,
@@ -459,7 +460,7 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
     settle(&app);
     assert_eq!(
         label(&mut app, "settings.remote.path").as_deref(),
-        Some("Relayed via tashkent.example.dev · 18 ms")
+        Some("Relayed via euw1-1.relay.n0.iroh-canary.iroh.link · 18 ms")
     );
     assert!(
         label(&mut app, "settings.remote.whyBox")
@@ -491,6 +492,42 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
     );
     app.click("remote.netCheck.close");
     assert!(app.find("remote.netCheck.sheet").is_none());
+
+    app.update(|_, cx| {
+        remote::set_host_route(
+            &host_key,
+            Some("https://euc1-1.relay.n0.iroh.link./".into()),
+            cx,
+        );
+        remote::set_host_path(
+            &host_key,
+            Some(PathInfo {
+                kind: PathKind::Relayed,
+                latency_ms: Some(307),
+            }),
+            cx,
+        );
+        remote::set_client_network(
+            Some(NetEndpoint {
+                udp_v4: true,
+                mapping_varies_v4: Some(true),
+                ..NetEndpoint::default()
+            }),
+            cx,
+        );
+    });
+    app.click("settings.remote.testNetwork");
+    wait_until(&mut app, |cx| cx.find("remote.netCheck.verdict").is_some());
+    assert!(
+        label(&mut app, "remote.netCheck.verdict")
+            .unwrap_or_default()
+            .starts_with("Relayed via euc1-1.relay.n0.iroh.link: 307 ms")
+    );
+    assert_eq!(
+        label(&mut app, "remote.netCheck.relay.public").as_deref(),
+        Some("Public relays (n0) · euc1-1.relay.n0.iroh.link · 307 ms link RTT · in use")
+    );
+    app.click("remote.netCheck.close");
 
     // Add server from Settings -> saved on HOST only, not local.
     app.click("settings.remote.addServer");
