@@ -4,16 +4,16 @@ use detached_core::sessions::acceptance::{Action, Merge, Outcome, Row, Selection
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     App, ClipboardItem, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, prelude::FluentBuilder,
 };
 use kernel::resource::Interest;
 use kernel::workset::acceptance::{self, Draft, Run};
 use kernel::workspace::Workspace;
 
+use crate::ui::key_hints::HintClick;
 use crate::ui::{self, Signal, space, text, theme};
 use crate::{keymap, sessions};
-use crate::ui::key_hints::HintClick;
 
 pub(super) struct Review {
     selected: Option<String>,
@@ -400,21 +400,23 @@ fn draft_controls(current: &Current, row: &Row, i: usize, cx: &App) -> Option<Di
         match draft {
             Draft::Running(_) => {
                 let (run, checkout) = (current.run.clone(), row.checkout.clone());
-                return Some(controls.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .text_size(text::SMALL)
-                        .child("Drafting commit message…")
-                        .child(
-                            ui::quiet_button(("review.draft.cancel", i), "Cancel draft", cx)
-                                .test_support()
-                                .on_hint_click(move |_, _, cx| {
-                                    acceptance::cancel_draft(cx, &run, &checkout);
-                                }),
-                        ),
-                ));
+                return Some(
+                    controls.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::SM)
+                            .text_size(text::SMALL)
+                            .child("Drafting commit message…")
+                            .child(
+                                ui::quiet_button(("review.draft.cancel", i), "Cancel draft", cx)
+                                    .test_support()
+                                    .on_hint_click(move |_, _, cx| {
+                                        acceptance::cancel_draft(cx, &run, &checkout);
+                                    }),
+                            ),
+                    ),
+                );
             }
             Draft::Ready(message) => {
                 let stale = message.stale || staged != Some(&message.staged);
@@ -566,7 +568,9 @@ impl Render for Review {
                     .test_support()
                     .aria_selected(selected)
                     .when(selected, |b| b.bg(t.selected).text_color(t.fg))
-                    .on_hint_click(cx.listener(move |this, _, _, cx| this.select(Some(id.clone()), cx)))
+                    .on_hint_click(
+                        cx.listener(move |this, _, _, cx| this.select(Some(id.clone()), cx)),
+                    )
             })
             .collect::<Vec<_>>();
         div()

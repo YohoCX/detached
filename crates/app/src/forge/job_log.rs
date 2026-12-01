@@ -13,9 +13,9 @@ use gpui_kit::{
 use super::ansi::{Color, LogParser, Span, visible};
 use super::pipelines::{Seen, job_key, status};
 use super::{core, glyph, labeled, note};
+use crate::ui::key_hints::HintClick;
 use crate::ui::theme::{Theme, mono};
 use crate::ui::{self, Icon, text, theme};
-use crate::ui::key_hints::HintClick;
 use kernel::blocking;
 use kernel::doc::Doc;
 

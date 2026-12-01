@@ -9,8 +9,8 @@ use gpui_kit::{
 use super::{color, glyph, name, pipelines::Session};
 use crate::actions::{self, Group, Registration};
 use crate::dock;
-use crate::ui::{self, radius, space, theme};
 use crate::ui::key_hints::HintClick;
+use crate::ui::{self, radius, space, theme};
 use kernel::forge;
 use kernel::repo::Repo;
 use kernel::resource::Interest;

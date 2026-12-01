@@ -13,10 +13,10 @@ use kernel::workspace::Workspace;
 
 use super::WorkingChanges;
 use crate::files::{Annotation, DiffOptions, DiffSide, OnAdd};
+use crate::ui::key_hints::HintClick;
 use crate::ui::theme::{mono, room};
 use crate::ui::{self, Signal, space, text, theme};
 use crate::{chat, util};
-use crate::ui::key_hints::HintClick;
 
 pub(super) struct Draft {
     anchor: Anchor,

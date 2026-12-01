@@ -21,10 +21,12 @@ use kernel::activity::Activity;
 use kernel::blocking;
 use serde_json::Value;
 
+type RequestWindowing = dyn Fn(WindowingRequest, &mut App) -> Task<Result<()>>;
+
 #[derive(Clone)]
 struct Windowing {
     is_windowed: Rc<dyn Fn(&App) -> bool>,
-    request: Rc<dyn Fn(WindowingRequest, &mut App) -> Task<Result<()>>>,
+    request: Rc<RequestWindowing>,
 }
 
 impl Default for Windowing {

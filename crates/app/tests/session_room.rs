@@ -114,7 +114,8 @@ fn agent_resources_show_in_the_room_and_working_now(cx: &mut TestAppContext) {
     });
     app.executor().advance_clock(Duration::from_secs(3));
     wait_until(app, |cx| {
-        label(cx, "room.agent.resources").is_some_and(|s| s.contains("CPU ") && s.contains("Memory "))
+        label(cx, "room.agent.resources")
+            .is_some_and(|s| s.contains("CPU ") && s.contains("Memory "))
     });
 
     app.click("rail.overview");

@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::env::Env;
 use crate::error::{Error, Result};
 use crate::git::{discovery, worktree};
+use crate::sessions::Lock;
 use crate::state::AppState;
 use crate::types::{EnvInfo, RepoInfo};
 
@@ -228,17 +229,24 @@ impl AppState {
 
     /// Memory keeps the old settings when the save fails.
     pub(crate) fn update(&self, f: impl FnOnce(&mut Settings) -> Result<()>) -> Result<Settings> {
-        let _sessions = crate::sessions::lock(self)?;
-        let mut s = self.settings.lock().unwrap();
-        let mut next = if self.config_dir.join(FILE).try_exists()? {
-            Settings::load(&self.config_dir)
+        Self::update_locked(&crate::sessions::lock(self)?, f)
+    }
+
+    fn update_locked(
+        guard: &Lock<'_>,
+        f: impl FnOnce(&mut Settings) -> Result<()>,
+    ) -> Result<Settings> {
+        let core = guard.core;
+        let mut s = core.settings.lock().unwrap();
+        let mut next = if core.config_dir.join(FILE).try_exists()? {
+            Settings::load(&core.config_dir)
         } else {
             s.clone()
         };
         f(&mut next)?;
-        next.save(&self.config_dir)?;
+        next.save(&core.config_dir)?;
         *s = next.clone();
-        self.revision.fetch_add(1, Ordering::SeqCst);
+        core.revision.fetch_add(1, Ordering::SeqCst);
         Ok(next)
     }
 
@@ -262,11 +270,7 @@ impl AppState {
         name: &str,
         edit: impl FnOnce(&mut T),
     ) -> Result<Settings> {
-        self.edit_block(name, |raw| {
-            let mut block = raw.and_then(|v| T::deserialize(v).ok()).unwrap_or_default();
-            edit(&mut block);
-            Ok(serde_json::to_value(block)?)
-        })
+        crate::sessions::lock(self)?.change_block(name, edit)
     }
 
     pub(crate) fn edit_block(
@@ -274,12 +278,7 @@ impl AppState {
         name: &str,
         edit: impl FnOnce(Option<&Value>) -> Result<Value>,
     ) -> Result<Settings> {
-        check_block_name(name)?;
-        self.update(|s| {
-            let block = edit(s.other.get(name))?;
-            s.other.insert(name.into(), block);
-            Ok(())
-        })
+        crate::sessions::lock(self)?.edit_block(name, edit)
     }
 
     fn update_field(&self, name: &str, edit: impl FnOnce(&mut Settings)) -> Result<Settings> {
@@ -402,31 +401,7 @@ impl AppState {
 
     /// A new empty workspace, or workspace `from` renamed when given: its id.
     pub fn save_workspace(&self, name: String, from: Option<String>) -> Result<String> {
-        let name = name.trim().to_string();
-        if name.is_empty() {
-            return Err(Error::Other("A workspace needs a name".into()));
-        }
-        let mut id = from.clone().unwrap_or_default();
-        self.update(|s| {
-            if s.workspaces.iter().any(|w| w.name == name) {
-                return Err(Error::Other(format!("Workspace {name} already exists")));
-            }
-            if let Some(from) = from {
-                let w = s
-                    .workspaces
-                    .iter_mut()
-                    .find(|w| w.id == from)
-                    .ok_or_else(|| Error::Other(format!("No workspace {from}")))?;
-                w.name = name;
-            } else {
-                let w = Workspace::new(name);
-                id = w.id.clone();
-                s.workspaces.push(w);
-                s.recovery.invalid.remove("workspaces");
-            }
-            Ok(())
-        })?;
-        Ok(id)
+        crate::sessions::lock(self)?.save_workspace(name, from)
     }
 
     /// Drops workspace `id` from the settings; its folders and repos stay where they are.
@@ -475,6 +450,61 @@ impl AppState {
 
     pub fn read_keymap(&self) -> std::result::Result<BTreeMap<String, String>, FileProblem> {
         read_json(&self.config_dir.join("keymap.json"), false).map(Option::unwrap_or_default)
+    }
+}
+
+impl Lock<'_> {
+    fn edit_block(
+        &self,
+        name: &str,
+        edit: impl FnOnce(Option<&Value>) -> Result<Value>,
+    ) -> Result<Settings> {
+        check_block_name(name)?;
+        AppState::update_locked(self, |s| {
+            let block = edit(s.other.get(name))?;
+            s.other.insert(name.into(), block);
+            Ok(())
+        })
+    }
+
+    pub(crate) fn change_block<T: Default + DeserializeOwned + Serialize>(
+        &self,
+        name: &str,
+        edit: impl FnOnce(&mut T),
+    ) -> Result<Settings> {
+        self.edit_block(name, |raw| {
+            let mut block = raw.and_then(|v| T::deserialize(v).ok()).unwrap_or_default();
+            edit(&mut block);
+            Ok(serde_json::to_value(block)?)
+        })
+    }
+
+    pub(crate) fn save_workspace(&self, name: String, from: Option<String>) -> Result<String> {
+        let name = name.trim().to_string();
+        if name.is_empty() {
+            return Err(Error::Other("A workspace needs a name".into()));
+        }
+        let mut id = from.clone().unwrap_or_default();
+        AppState::update_locked(self, |s| {
+            if s.workspaces.iter().any(|w| w.name == name) {
+                return Err(Error::Other(format!("Workspace {name} already exists")));
+            }
+            if let Some(from) = from {
+                let w = s
+                    .workspaces
+                    .iter_mut()
+                    .find(|w| w.id == from)
+                    .ok_or_else(|| Error::Other(format!("No workspace {from}")))?;
+                w.name = name;
+            } else {
+                let w = Workspace::new(name);
+                id = w.id.clone();
+                s.workspaces.push(w);
+                s.recovery.invalid.remove("workspaces");
+            }
+            Ok(())
+        })?;
+        Ok(id)
     }
 }
 

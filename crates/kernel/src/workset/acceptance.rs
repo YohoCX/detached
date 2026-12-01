@@ -5,8 +5,8 @@ use detached_core::adapters::{self, PROVIDERS};
 use detached_core::backend::{Kind, Spec};
 use detached_core::chat_settings::Preset;
 use detached_core::error::Error;
-use detached_core::sessions::acceptance::{self, Action, Outcome, Row, Selection};
 use detached_core::sessions::acceptance::draft::{self, Staged};
+use detached_core::sessions::acceptance::{self, Action, Outcome, Row, Selection};
 use detached_core::sessions::{Job, Workset, chat_owner};
 use gpui::{App, AppContext, Entity, Global};
 
@@ -294,7 +294,9 @@ mod tests {
             assert!(core.ops.start(api).load(Ordering::SeqCst));
             assert!(!core.ops.start(web).load(Ordering::SeqCst));
             assert!(!run.read(cx).drafts.contains_key("api"));
-            assert!(matches!(run.read(cx).drafts.get("web"), Some(Draft::Running(id)) if *id == web));
+            assert!(
+                matches!(run.read(cx).drafts.get("web"), Some(Draft::Running(id)) if *id == web)
+            );
         });
     }
 

@@ -9,10 +9,10 @@ use kernel::repo::Repo;
 use kernel::workspace::Workspace;
 
 use super::{activity::MonitoredRepo, checkouts::branch_label};
+use crate::ui::key_hints::HintClick;
 use crate::ui::theme::segment;
 use crate::ui::{self, page::labeled, radius, space, text, theme};
 use crate::{actions, forge, util};
-use crate::ui::key_hints::HintClick;
 
 pub(super) fn block(rows: Vec<AnyElement>, cx: &App) -> impl IntoElement + use<> {
     div()

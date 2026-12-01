@@ -47,7 +47,9 @@ impl IdleSleepInhibitor {
                 )
             };
             if status != 0 {
-                return Err(Error::Other(format!("IOKit assertion failed ({status:#x})")));
+                return Err(Error::Other(format!(
+                    "IOKit assertion failed ({status:#x})"
+                )));
             }
             Ok(Self { id })
         }
@@ -115,7 +117,10 @@ mod tests {
         ] {
             sb.state.set_block(KeepAwake::BLOCK, mode).unwrap();
             let saved = read();
-            assert_eq!(saved.block::<String>(KeepAwake::BLOCK).as_deref(), Some(name));
+            assert_eq!(
+                saved.block::<String>(KeepAwake::BLOCK).as_deref(),
+                Some(name)
+            );
             assert_eq!(KeepAwake::read(&saved), mode);
         }
         sb.state.set_block(KeepAwake::BLOCK, "unknown").unwrap();

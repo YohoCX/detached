@@ -10,9 +10,9 @@ use gpui_kit::{
     StatefulInteractiveElement, Styled, div,
 };
 
+use crate::ui::key_hints::HintClick;
 use crate::ui::theme::{GAP, text};
 use crate::ui::{self, theme};
-use crate::ui::key_hints::HintClick;
 
 pub(super) fn render(state: &State, run: &Run, cx: &App) -> Option<AnyElement> {
     let started = state.started.as_ref()?;

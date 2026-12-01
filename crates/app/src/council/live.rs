@@ -22,9 +22,9 @@ use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 
+use crate::ui::key_hints::HintClick;
 use crate::ui::theme::{GAP, text};
 use crate::ui::{self, Edge, space, theme};
-use crate::ui::key_hints::HintClick;
 
 /// A mode: its id, its name and what it does.
 type ModeRow = (&'static str, &'static str, &'static str);
@@ -702,7 +702,9 @@ pub(super) fn header(council: &Entity<Council>, cx: &App) -> AnyElement {
                     d.child(
                         ui::button("council.cancel", "Cancel", cx)
                             .test_support()
-                            .on_hint_click(move |_, _, cx| council.update(cx, |p, cx| p.cancel(cx))),
+                            .on_hint_click(move |_, _, cx| {
+                                council.update(cx, |p, cx| p.cancel(cx))
+                            }),
                     )
                 }),
         );
@@ -733,7 +735,9 @@ pub(super) fn header(council: &Entity<Council>, cx: &App) -> AnyElement {
                     d.child(
                         ui::button("council.resume", "Resume", cx)
                             .test_support()
-                            .on_hint_click(move |_, _, cx| council.update(cx, |p, cx| p.resume(cx))),
+                            .on_hint_click(move |_, _, cx| {
+                                council.update(cx, |p, cx| p.resume(cx))
+                            }),
                     )
                 }),
         );
@@ -858,7 +862,9 @@ pub(super) fn participants(council: &Entity<Council>, cx: &App) -> AnyElement {
                 d.child(
                     ui::button(("council.retry", i), "Retry", cx)
                         .test_support()
-                        .on_hint_click(move |_, _, cx| council.update(cx, |p, cx| p.retry(&name, cx))),
+                        .on_hint_click(move |_, _, cx| {
+                            council.update(cx, |p, cx| p.retry(&name, cx))
+                        }),
                 )
             })
     });

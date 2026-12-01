@@ -120,10 +120,11 @@ impl Fake {
                 json!({"data": tasks})
             }
             Some("thread/backgroundTerminals/terminate") => {
+                let process_id = p["processId"].as_str().and_then(|id| id.parse().ok());
                 let terminated = self
                     .task
                     .as_ref()
-                    .is_some_and(|t| p["processId"] == t.id().to_string());
+                    .is_some_and(|t| process_id == Some(t.id()));
                 if terminated {
                     self.clean();
                 }

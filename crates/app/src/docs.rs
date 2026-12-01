@@ -17,8 +17,8 @@ use kernel::workspace::Workspace;
 
 use crate::actions::Registration;
 use crate::dock::{self, AppSpec};
-use crate::ui::{self, GAP, Icon, radius, space, text, theme};
 use crate::ui::key_hints::HintClick;
+use crate::ui::{self, GAP, Icon, radius, space, text, theme};
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     let docs = AppSpec {

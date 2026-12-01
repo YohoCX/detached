@@ -6,15 +6,13 @@ pub(crate) mod mission_peek;
 pub(crate) mod quick_look;
 pub(crate) mod waiting_hud;
 
-use std::rc::Rc;
-
 use gpui_kit::{App, Pixels, Point, Window};
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
 use super::ShellView;
 use super::data::{self, RailEvent};
-pub(crate) use quick_look::QuickLookItem;
+pub(crate) use quick_look::{OnSelect, QuickLookItem};
 
 pub(crate) fn open_mission_peek(session_id: String, window: &mut Window, cx: &mut App) {
     mission_peek::open(session_id, window, cx);
@@ -27,7 +25,7 @@ pub(crate) fn open_ask_sheet_for_session(session_id: &str, window: &mut Window, 
 pub(crate) fn open_quick_look(
     items: Vec<QuickLookItem>,
     index: usize,
-    on_select: Option<Rc<dyn Fn(usize, &mut Window, &mut App)>>,
+    on_select: Option<OnSelect>,
     window: &mut Window,
     cx: &mut App,
 ) {

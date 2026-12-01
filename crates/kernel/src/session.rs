@@ -954,7 +954,11 @@ impl Session {
                     let _ = quota_tx.unbounded_send(Box::new(move |cx| match saved {
                         Ok(()) => resource::input(cx, resource::Input::On(resource::On::Limits)),
                         Err(error) => Activity::global(cx).update(cx, |a, cx| {
-                            a.say(format!("Could not save {provider} limits: {error}"), true, cx)
+                            a.say(
+                                format!("Could not save {provider} limits: {error}"),
+                                true,
+                                cx,
+                            )
                         }),
                     }));
                 }
@@ -970,7 +974,15 @@ impl Session {
                 }
                 events(event);
             });
-            let started = start(&core, backend, spec.clone(), past.as_deref(), events, accept, room);
+            let started = start(
+                &core,
+                backend,
+                spec.clone(),
+                past.as_deref(),
+                events,
+                accept,
+                room,
+            );
             let started = started.map(|mut s| {
                 s.watch = s
                     .access
@@ -1365,7 +1377,11 @@ impl Session {
                 let limits = if reports_limits {
                     quota::Snapshot::load(&core).map_or_else(
                         |_| Vec::new(),
-                        |snapshot| snapshot.windows(spec.provider.id, account.as_ref()).to_vec(),
+                        |snapshot| {
+                            snapshot
+                                .windows(spec.provider.id, account.as_ref())
+                                .to_vec()
+                        },
                     )
                 } else {
                     vec![]
@@ -1918,7 +1934,9 @@ impl Session {
                 windows,
                 before_turn,
             } => {
-                if let Some(turn) = &mut self.turn && !windows.is_empty() {
+                if let Some(turn) = &mut self.turn
+                    && !windows.is_empty()
+                {
                     if before_turn {
                         quota::merge(&mut turn.limits, &windows);
                     } else if turn.reported.is_some() {

@@ -1535,7 +1535,7 @@ fn rejected_reset(info: &Value) -> Option<u64> {
 
 /// The plan's windows, as `/usage` shows them; one without a figure is left out.
 fn limits(r: &Value) -> Vec<Limit> {
-    let read_at = chrono::Utc::now().timestamp_millis() as u64;
+    let read_at = crate::os::now_ms();
     let window = |name: String, w: &Value| {
         if name.is_empty() {
             return None;

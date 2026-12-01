@@ -13,9 +13,9 @@ use kernel::activity::{Activity, Op};
 use kernel::{doc::Doc, repo::Repo, workspace::Workspace};
 
 use super::{Overview, file_row, heading, sync_line};
+use crate::ui::key_hints::HintClick;
 use crate::ui::{self, GAP, Icon, radius, text, theme};
 use crate::{actions, dock, repos};
-use crate::ui::key_hints::HintClick;
 
 struct Checkout<'a> {
     index: usize,

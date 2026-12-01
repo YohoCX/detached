@@ -498,7 +498,7 @@ fn a_session_chat_rechecks_added_checkout_trust_and_reads_only_its_session(
             .map(|a| a[1].clone())
             .collect::<Vec<_>>()
     };
-    assert_eq!(added(&s, cx), [member.clone()]);
+    assert_eq!(added(&s, cx), std::slice::from_ref(member));
     let query = r#"query { workspace { repos { path } current { path } } sessions { id } }"#;
     let got: Value = serde_json::from_str(&turn(&s, query, cx)).unwrap();
     assert_eq!(
@@ -582,7 +582,7 @@ fn a_named_chat_keeps_its_workspace_and_stop_clears_its_assembly_ask(cx: &mut Te
     assert!(turn(&unscoped, list, cx).contains("Only a named session's chat"));
 
     let args = json!({"action": "assemble", "args": {"repos": [{"repo": repo}]}});
-    chat.update(cx, |s, cx| s.prompt(format!("act {args}").into(), cx));
+    chat.update(cx, |s, cx| s.prompt(format!("act {args}"), cx));
     wait_until(cx, |cx| {
         matches!(
             chat.read(cx).items.last(),
@@ -698,7 +698,7 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
             .is_some_and(|g| g.name == "Review")
     });
     worker.update(cx, |s, cx| {
-        assert_eq!(s.repos(cx), [member.path.clone()]);
+        assert_eq!(s.repos(cx), std::slice::from_ref(&member.path));
         let ask = s.replies.keys().next().unwrap().clone();
         s.answer(&ask, Answer::Once, cx).unwrap();
     });
@@ -834,7 +834,7 @@ fn a_plan_retries_a_failed_gate_in_place_then_dispatches_a_fresh_worker(cx: &mut
         ]
     }});
     let prompt = format!("act {}", launch.to_string().replace(';', r"\u003b"));
-    chat.update(cx, |s, cx| s.prompt(prompt.into(), cx));
+    chat.update(cx, |s, cx| s.prompt(prompt, cx));
     wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
     assert!(!Path::new(checkout).join("result.txt").exists());
     assert!(!repo.join(".git/detached/loop").exists());
@@ -872,12 +872,12 @@ fn a_plan_retries_a_failed_gate_in_place_then_dispatches_a_fresh_worker(cx: &mut
     });
     assert!(!Path::new(checkout).join("second.txt").exists());
     let prompt = format!("act {resume}");
-    chat.update(cx, |s, cx| s.prompt(prompt.clone().into(), cx));
+    chat.update(cx, |s, cx| s.prompt(prompt.clone(), cx));
     wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
     answer_plan(&chat, Answer::Rejected, cx);
     wait_until(cx, |cx| chat.read(cx).state == State::Idle);
     assert_eq!(store.steps().unwrap().len(), 1);
-    chat.update(cx, |s, cx| s.prompt(prompt.into(), cx));
+    chat.update(cx, |s, cx| s.prompt(prompt, cx));
     wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
     answer_plan(&chat, Answer::Once, cx);
     wait_until(cx, |cx| {
@@ -1026,7 +1026,7 @@ fn a_stalled_plan_requires_approval_and_hard_stops_at_five_attempts(cx: &mut Tes
         }]
     }});
     let prompt = format!("act {}", plan.to_string().replace(';', r"\u003b"));
-    chat.update(cx, |s, cx| s.prompt(prompt.into(), cx));
+    chat.update(cx, |s, cx| s.prompt(prompt, cx));
     wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
     answer_plan(&chat, Answer::Once, cx);
     let store = run_record::Store::open(&f.core, Path::new(&checkout)).unwrap();
@@ -1057,7 +1057,7 @@ fn a_stalled_plan_requires_approval_and_hard_stops_at_five_attempts(cx: &mut Tes
             .unwrap()
             .starts_with("The stage diff was unchanged twice.")
     );
-    chat.update(cx, |s, cx| s.prompt(resume.clone().into(), cx));
+    chat.update(cx, |s, cx| s.prompt(resume.clone(), cx));
     wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
     answer_plan(&chat, Answer::Once, cx);
     wait_until(cx, |cx| {
@@ -1094,7 +1094,7 @@ fn a_plan_waits_for_its_quota_reset_then_yields_to_chat(cx: &mut TestAppContext)
         }]
     }});
     let prompt = format!("act {}", plan.to_string().replace(';', r"\u003b"));
-    chat.update(cx, |s, cx| s.prompt(prompt.into(), cx));
+    chat.update(cx, |s, cx| s.prompt(prompt, cx));
     wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
     answer_plan(&chat, Answer::Once, cx);
     let reported = |cx: &App, text: &str| {
@@ -1148,9 +1148,8 @@ fn a_plan_sleeps_to_a_reset_reported_by_an_earlier_chat(cx: &mut TestAppContext)
     )
     .unwrap();
     let (chat, checkout) = plan_chat(&f, "true", cx);
-    let (conductor, account) = chat.read_with(cx, |s, _| {
-        (s.id.clone().unwrap(), s.account.clone())
-    });
+    let (conductor, account) =
+        chat.read_with(cx, |s, _| (s.id.clone().unwrap(), s.account.clone()));
     let now = council_record::now() as u64;
     let reset = now + 600_000;
     quota::record(
@@ -1171,12 +1170,14 @@ fn a_plan_sleeps_to_a_reset_reported_by_an_earlier_chat(cx: &mut TestAppContext)
             "check": "true"
         }]
     }});
-    chat.update(cx, |s, cx| s.prompt(format!("act {launch}").into(), cx));
+    chat.update(cx, |s, cx| s.prompt(format!("act {launch}"), cx));
     wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
     answer_plan(&chat, Answer::Once, cx);
     wait_until(cx, |cx| {
         inbox::Messages::get(cx).inbox(&conductor).iter().any(|m| {
-            m.report && m.text.contains(&format!("Waiting for the reset at {reset}"))
+            m.report
+                && m.text
+                    .contains(&format!("Waiting for the reset at {reset}"))
         })
     });
 }
@@ -1260,7 +1261,7 @@ fn stopping_a_chat_cancels_its_running_check(cx: &mut TestAppContext) {
     let chat = open(&f, Kind::Chat, cx);
     let args = json!({"action": "gate", "args": {"repo": f.repo}});
     let prompt = format!("act {args}");
-    chat.update(cx, |s, cx| s.prompt(prompt.clone().into(), cx));
+    chat.update(cx, |s, cx| s.prompt(prompt.clone(), cx));
     wait_until(cx, |_| repo.join("gate-started").is_file());
     chat.update(cx, |s, cx| s.cancel(cx));
     wait_until(cx, |cx| {
@@ -2246,7 +2247,10 @@ fn codex_uses_same_account_windows_for_turn_share_and_the_quota_resource(cx: &mu
     chat.update(cx, Session::end);
     wait_until(cx, |cx| {
         quota.read(cx).value.as_ref().is_some_and(|snapshot| {
-            snapshot.current(CODEX.id).first().is_some_and(|l| l.used == 13.)
+            snapshot
+                .current(CODEX.id)
+                .first()
+                .is_some_and(|l| l.used == 13.)
         })
     });
 }

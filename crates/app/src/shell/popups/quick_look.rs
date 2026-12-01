@@ -21,11 +21,11 @@ use super::mission_peek::kbd_on_primary;
 use crate::dock;
 use crate::files::{Links, Markdown, data_image, is_markdown, language_for};
 use crate::shell::rails::section_label;
+use crate::ui::key_hints::HintClick;
 use crate::ui::overlay::{Kind, Layer};
 use crate::ui::theme::{mono, segment};
 use crate::ui::{self, radius, space, text, theme};
 use crate::util::{self, Status, status_of};
-use crate::ui::key_hints::HintClick;
 
 pub(crate) const ID: &str = "popup.quickLook";
 
@@ -137,7 +137,7 @@ enum RawLoaded {
     Placeholder(String),
 }
 
-type OnSelect = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+pub(crate) type OnSelect = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
 pub(crate) struct QuickLook {
     items: Vec<QuickLookItem>,

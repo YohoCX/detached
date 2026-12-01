@@ -272,7 +272,7 @@ mod tests {
     fn recovery_backs_up_staged_and_working_contents_before_cleaning() {
         let sb = Sandbox::new();
         let repo = repo(&sb);
-        let head = sb.git(&repo, &["rev-parse", "HEAD"]);
+        let head = sb.commit(&repo, ".gitignore", "*.log\n", "Track ignore rules");
         fs::write(repo.join("a.txt"), "staged\n").unwrap();
         sb.git(&repo, &["add", "a.txt"]);
         fs::write(repo.join("a.txt"), "working\n").unwrap();

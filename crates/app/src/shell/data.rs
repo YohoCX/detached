@@ -420,11 +420,10 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
         if !s.is_worker() || !s.is_working() || chats.contains(&worker.entity_id()) {
             continue;
         }
-        let session_label = s
-            .who
-            .workset
-            .as_ref()
-            .map_or_else(|| chat::label(&s.spec.repo, cx), |(_, sid)| session_name(w, sid));
+        let session_label = s.who.workset.as_ref().map_or_else(
+            || chat::label(&s.spec.repo, cx),
+            |(_, sid)| session_name(w, sid),
+        );
         out.push(LiveTurn {
             title: format!("{} worker", s.spec.provider.name),
             detail: active_detail(s).unwrap_or_else(|| chat::label(&s.spec.repo, cx)),

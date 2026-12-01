@@ -295,9 +295,10 @@ impl Live {
 
     fn dispatch(&mut self) -> Result<()> {
         // The opening quota sample must precede inference.
-        while !self.pending.values().any(|(_, r)| {
-            matches!(r, Request::Set(..) | Request::Clean(_) | Request::Limits(_))
-        })
+        while !self
+            .pending
+            .values()
+            .any(|(_, r)| matches!(r, Request::Set(..) | Request::Clean(_) | Request::Limits(_)))
             && let Some(input) = self.waiting.front()
         {
             if self.turn.is_some() && matches!(input, Input::Prompt(..)) {

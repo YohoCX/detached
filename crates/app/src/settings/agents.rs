@@ -300,8 +300,12 @@ impl Render for Page {
             |mode, _, cx| kernel::keep_awake::set_mode(cx, mode),
             cx,
         ));
-        let mut page = layout("settings.agents", "Agents", about, None, cx)
-            .child(card(None, None, [awake], cx));
+        let mut page = layout("settings.agents", "Agents", about, None, cx).child(card(
+            None,
+            None,
+            [awake],
+            cx,
+        ));
         let config: Config = Settings::get(cx).block(adapters::BLOCK).unwrap_or_default();
         let switches: Vec<_> = PROVIDERS
             .iter()

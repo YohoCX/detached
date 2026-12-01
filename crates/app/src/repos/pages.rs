@@ -26,12 +26,12 @@ use gpui_kit::{
 
 use super::{say, settings_call};
 use crate::settings::{Group, register_page};
+use crate::ui::key_hints::HintClick;
 use crate::ui::page::{
     Opt, Pick, Tone, button, card, danger, error, item, labeled, layout, muted, path, primary,
     select, tag,
 };
 use crate::ui::{self, radius, text, theme, theme::mono};
-use crate::ui::key_hints::HintClick;
 use kernel::blocking;
 use kernel::workspace::Workspace;
 

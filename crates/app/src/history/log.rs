@@ -26,9 +26,9 @@ use super::{Chip, CommitDetails, Pick, chip, lanes, message, pick};
 use crate::actions::{self, Group, Registration};
 use crate::dock;
 use crate::repos::{self, CheckoutTarget};
+use crate::ui::key_hints::{HintChange, HintClick};
 use crate::ui::{self, Edge, Icon, radius, space, text, theme};
 use crate::util::{ago, now, when};
-use crate::ui::key_hints::{HintChange, HintClick};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::blocking::{self, QueryId};
 use kernel::doc::Doc;
@@ -583,12 +583,15 @@ impl Log {
                     .checked(b.checkout)
                     .label("Checkout")
                     .text_size(text::SMALL)
-                    .on_hint_change(true, cx.listener(|this, on: &bool, _, cx| {
-                        if let Some(b) = &mut this.branch {
-                            b.checkout = *on;
-                            cx.notify();
-                        }
-                    })),
+                    .on_hint_change(
+                        true,
+                        cx.listener(|this, on: &bool, _, cx| {
+                            if let Some(b) = &mut this.branch {
+                                b.checkout = *on;
+                                cx.notify();
+                            }
+                        }),
+                    ),
             )
             .child(
                 ui::primary_button("log.create", "Create", cx)

@@ -13,8 +13,8 @@ use gpui_kit::{
 use super::core;
 use super::mr::show_mr;
 use crate::actions::{self, Group, Registration};
-use crate::ui::{self, Icon, text, theme};
 use crate::ui::key_hints::{HintChange, HintClick};
+use crate::ui::{self, Icon, text, theme};
 use kernel::activity::Activity;
 use kernel::blocking;
 use kernel::forge::{self, setup_problem};
@@ -247,12 +247,15 @@ impl MrChip {
                 Checkbox::new("mr.draft")
                     .label("Draft")
                     .checked(f.draft)
-                    .on_hint_change(true, cx.listener(|this, draft: &bool, _, cx| {
-                        if let Some(f) = &mut this.form {
-                            f.draft = *draft;
-                        }
-                        cx.notify();
-                    })),
+                    .on_hint_change(
+                        true,
+                        cx.listener(|this, draft: &bool, _, cx| {
+                            if let Some(f) = &mut this.form {
+                                f.draft = *draft;
+                            }
+                            cx.notify();
+                        }),
+                    ),
             )
             .children(f.error.clone().map(|e| {
                 div()

@@ -24,10 +24,10 @@ use kernel::{
 
 use crate::dock::{self, DocKind};
 use crate::files::{DiffDoc, Side, show_diff};
+use crate::ui::key_hints::HintClick;
 use crate::ui::theme::{mono, room as room_size, segment};
 use crate::ui::{self, GAP, radius, space, text, theme};
 use crate::{actions, chat, forge, processes, search, shell, util};
-use crate::ui::key_hints::HintClick;
 
 use activity::OverviewActivity;
 use changes::WorkingChanges;

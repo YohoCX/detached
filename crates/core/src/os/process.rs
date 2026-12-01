@@ -144,7 +144,11 @@ mod linux {
     }
 
     pub(super) fn read(pid: u32, page_size: u64) -> Option<(u32, Process)> {
-        parse(pid, &std::fs::read(format!("/proc/{pid}/stat")).ok()?, page_size)
+        parse(
+            pid,
+            &std::fs::read(format!("/proc/{pid}/stat")).ok()?,
+            page_size,
+        )
     }
 
     fn parse(pid: u32, stat: &[u8], page_size: u64) -> Option<(u32, Process)> {
@@ -210,7 +214,10 @@ mod linux {
     fn stat_parses_names_and_reads_only_the_process_counters() {
         let stat = b"8 (tool ) \xff) S 4 1 2 0 -1 0 40 200 0 0 21 5 11 12 0 0 1 0 678 1048576 23 0";
         let (parent, p) = parse(8, stat, 4096).unwrap();
-        assert_eq!((parent, p.id.started, p.cpu, p.memory), (4, 678, 26, 23 * 4096));
+        assert_eq!(
+            (parent, p.id.started, p.cpu, p.memory),
+            (4, 678, 26, 23 * 4096)
+        );
         assert!(parse(8, b"8 (gone) S 4", 4096).is_none());
     }
 }
@@ -309,7 +316,11 @@ mod tests {
             cpu: HashMap::from([(root, 100), (id(2, 2), 30), (id(3, 3), 20)]),
         };
         let processes = [(root, 200), (id(2, 2), 80), (id(3, 4), 20)]
-            .map(|(id, cpu)| Process { id, cpu, memory: 50 })
+            .map(|(id, cpu)| Process {
+                id,
+                cpu,
+                memory: 50,
+            })
             .to_vec();
         let mut sampler = ProcessSampler::default();
         let usage = sampler.record(

@@ -13,8 +13,8 @@ use gpui_kit::{
 };
 
 use super::{caret, core_then, widget};
-use crate::ui::{self, Icon, radius, text, theme};
 use crate::ui::key_hints::HintClick;
+use crate::ui::{self, Icon, radius, text, theme};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 
@@ -246,15 +246,14 @@ impl Workspaces {
                 ),
             )
             .child(
-                hover_button("remove", Icon::Close, format!("Delete {}", w.name), cx).on_hint_click(
-                    cx.listener(move |this, _, _, cx| {
+                hover_button("remove", Icon::Close, format!("Delete {}", w.name), cx)
+                    .on_hint_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         if let Some(o) = &mut this.open {
                             o.deleting = Some(remove.clone());
                         }
                         cx.notify();
-                    }),
-                ),
+                    })),
             )
             .into_any_element()
     }

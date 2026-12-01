@@ -10,11 +10,11 @@ use kernel::doc::Doc;
 
 use crate::shell::data::{self, MissionCard, MissionPeekData};
 use crate::shell::rails::section_label;
+use crate::ui::key_hints::HintClick;
 use crate::ui::overlay::{Kind, Layer, size};
 use crate::ui::theme::{mono, segment};
 use crate::ui::{self, radius, space, text, theme};
 use crate::{dock, sessions};
-use crate::ui::key_hints::HintClick;
 
 pub(crate) const ID: &str = "popup.missionPeek";
 

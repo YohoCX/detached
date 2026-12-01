@@ -402,13 +402,13 @@ impl RunView {
             if self.can_fix(&f.id, cx) {
                 let finding = f.clone();
                 let id = SharedString::from(format!("council.row.fix.{}", f.id));
-                actions = actions.child(small(ui::button(id, "Fix…", cx)).on_hint_click(cx.listener(
-                    move |v, _, window, cx| {
+                actions = actions.child(small(ui::button(id, "Fix…", cx)).on_hint_click(
+                    cx.listener(move |v, _, window, cx| {
                         cx.stop_propagation();
                         v.select(&finding, cx);
                         v.open_fix(window, cx);
-                    },
-                )));
+                    }),
+                ));
             }
             if !self.read_only && matches!(fate, Some(Fate::Open | Fate::FixReady)) {
                 let finding = f.clone();

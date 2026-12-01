@@ -490,7 +490,6 @@ mod tests {
         let packages = [
             ("macos-aarch64", "Detached-macos-arm64.zip"),
             ("macos-x86_64", "Detached-macos-x64.zip"),
-            ("windows-x86_64", "Detached-windows-x64-setup.exe"),
             ("linux-x86_64", "Detached-linux-x86_64.AppImage"),
         ];
         for (_, file) in packages {
@@ -527,6 +526,7 @@ mod tests {
             assert_eq!(mine.url, format!("https://x/Detached-macos-{arch}.zip"));
         }
         assert_eq!(release(json, "linux-aarch64", "0.2.9").unwrap(), None);
+        assert_eq!(release(json, "windows-x86_64", "0.2.9").unwrap(), None);
         assert!(release(&json[..40], "linux-x86_64", "0.2.9").is_err());
     }
 

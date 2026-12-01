@@ -11,8 +11,8 @@ use gpui_kit::{
     px,
 };
 
-use crate::ui::{self, GAP, text, theme};
 use crate::ui::key_hints::{HintChange, HintClick};
+use crate::ui::{self, GAP, text, theme};
 use kernel::activity::Activity;
 use kernel::blocking;
 use kernel::invalidate;
@@ -275,16 +275,19 @@ impl Render for Sheet {
                                 .checked(checked)
                                 .disabled(row.refusal.is_some() || form.saving)
                                 .label(format!("{} · {branch}", row.name))
-                                .on_hint_change(row.refusal.is_none() && !form.saving, cx.listener(move |s, checked: &bool, _, cx| {
-                                    if let Some(f) = &mut s.form {
-                                        if *checked {
-                                            f.selected.insert(repo.clone(), path.clone());
-                                        } else {
-                                            f.selected.remove(&repo);
+                                .on_hint_change(
+                                    row.refusal.is_none() && !form.saving,
+                                    cx.listener(move |s, checked: &bool, _, cx| {
+                                        if let Some(f) = &mut s.form {
+                                            if *checked {
+                                                f.selected.insert(repo.clone(), path.clone());
+                                            } else {
+                                                f.selected.remove(&repo);
+                                            }
                                         }
-                                    }
-                                    cx.notify();
-                                })),
+                                        cx.notify();
+                                    }),
+                                ),
                         )
                         .child(
                             div()

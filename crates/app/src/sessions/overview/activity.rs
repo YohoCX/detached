@@ -24,9 +24,9 @@ use kernel::workspace::Workspace;
 use kernel::{forge, proc, workset};
 
 use super::{Overview, status};
+use crate::ui::key_hints::HintClick;
 use crate::ui::{self, Icon, Signal, space, text, theme};
 use crate::{chat, dock, util};
-use crate::ui::key_hints::HintClick;
 
 pub(super) struct OverviewActivity {
     repos: HashMap<String, MonitoredRepo>,

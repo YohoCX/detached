@@ -30,10 +30,10 @@ use kernel::workspace::Workspace;
 use super::activity::MonitoredRepo;
 use super::{Overview, section_label};
 use crate::files::{Links, Markdown, is_markdown, show_diff};
+use crate::ui::key_hints::HintClick;
 use crate::ui::theme::{mono, room, segment};
 use crate::ui::{self, Signal, radius, space, text, theme};
 use crate::{actions, chat, council, dock, forge, processes, util};
-use crate::ui::key_hints::HintClick;
 
 pub(super) struct TurnSnapshot {
     pub at: (usize, usize),
@@ -728,7 +728,9 @@ fn snapshot_bar(
                     .test_support()
                     .h(segment::HEIGHT)
                     .gap(space::SM)
-                    .on_hint_click(move |_, w, cx| dock::open_beside(doc.clone(), false, false, w, cx))
+                    .on_hint_click(move |_, w, cx| {
+                        dock::open_beside(doc.clone(), false, false, w, cx)
+                    })
                     .child(ui::status(util::status_of(f), cx))
                     .child(
                         div()
@@ -983,12 +985,14 @@ pub(super) fn commits_section(commits: &[SessionCommit], cx: &App) -> AnyElement
         .into_any_element()
 }
 
+type LoadedPreview = ((String, String), Result<Entity<Markdown>, String>);
+
 /// View-only markdown preview loader for Lens 2 (Preview).
 #[derive(Default)]
 pub(super) struct PreviewPane {
     docs: HashMap<String, Interest<Docs>>,
     selected: Option<(String, String)>,
-    loaded: Option<((String, String), Result<Entity<Markdown>, String>)>,
+    loaded: Option<LoadedPreview>,
     load: Option<Task<()>>,
 }
 

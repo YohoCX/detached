@@ -9,10 +9,10 @@ use gpui_kit::component::{
     select::{Select, SelectDelegate, SelectItem, SelectState},
 };
 use gpui_kit::{
-    App, Bounds, ClickEvent, Div, Element, Entity, FocusHandle, Focusable, Global,
-    GlobalElementId, Hitbox, HitboxBehavior, InteractiveElement, Keystroke, KeyboardClickEvent,
-    Modifiers, ParentElement, Pixels, Point, Role, ScrollEvent, Stateful, StatefulInteractiveElement,
-    Styled, Window, WindowId, accesskit, canvas, deferred, div, point, prelude::FluentBuilder, px,
+    App, Bounds, ClickEvent, Div, Element, Entity, FocusHandle, Focusable, Global, GlobalElementId,
+    Hitbox, HitboxBehavior, InteractiveElement, KeyboardClickEvent, Keystroke, Modifiers,
+    ParentElement, Pixels, Point, Role, ScrollEvent, Stateful, StatefulInteractiveElement, Styled,
+    Window, WindowId, accesskit, canvas, deferred, div, point, prelude::FluentBuilder, px,
 };
 
 use crate::{keymap, ui};
@@ -94,7 +94,8 @@ pub(crate) fn hint_button(
     }
     let click: Click = Rc::new(click);
     let handler = click.clone();
-    button.on_click(move |e, w, cx| handler(e, w, cx))
+    button
+        .on_click(move |e, w, cx| handler(e, w, cx))
         .child(target(click, Some(name.into())))
 }
 
@@ -272,7 +273,11 @@ impl Labels {
                         }
                     });
                 }
-            } else if self.labels.iter().any(|label| label.code.starts_with(letter)) {
+            } else if self
+                .labels
+                .iter()
+                .any(|label| label.code.starts_with(letter))
+            {
                 self.first = Some(letter);
                 window.refresh();
                 return;

@@ -14,8 +14,8 @@ use gpui_kit::{
 use crate::actions::{self, Registration};
 use crate::keymap;
 use crate::shell::{self, TopBar};
-use crate::ui::{self, Icon, radius, theme};
 use crate::ui::key_hints::HintClick;
+use crate::ui::{self, Icon, radius, theme};
 use kernel::workspace::Workspace;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

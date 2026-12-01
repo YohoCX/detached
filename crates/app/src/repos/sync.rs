@@ -13,9 +13,9 @@ use gpui_kit::{
 };
 
 use super::State;
+use crate::ui::key_hints::HintClick;
 use crate::ui::theme::control;
 use crate::ui::{self, Icon, theme};
-use crate::ui::key_hints::HintClick;
 use kernel::activity::{Activity, Level, Notice};
 use kernel::repo::{Outcome, Repo};
 use kernel::workspace::Workspace;

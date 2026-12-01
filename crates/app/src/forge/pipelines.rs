@@ -20,9 +20,9 @@ use gpui_kit::{
 
 use super::{color, core, glyph, name, note, now, setup_note, took};
 use crate::settings;
+use crate::ui::key_hints::HintClick;
 use crate::ui::{self, Icon, Menu, radius, text, theme};
 use crate::util;
-use crate::ui::key_hints::HintClick;
 use kernel::blocking;
 use kernel::doc::{DocRef, Location};
 use kernel::forge::{self, setup_problem};
@@ -478,7 +478,9 @@ impl Pipelines {
                 let run = ui::button("pipelines.run", "Run Pipeline…", cx)
                     .when(off, |b| b.opacity(0.5))
                     .when(!off, |b| {
-                        b.on_hint_click(cx.listener(|this, _, window, cx| this.open_run(window, cx)))
+                        b.on_hint_click(
+                            cx.listener(|this, _, window, cx| this.open_run(window, cx)),
+                        )
                     });
                 d.child(ui::disabled(run, off).test_support())
             })
@@ -556,7 +558,9 @@ impl Pipelines {
                     .border_color(t.line)
                     .rounded(radius::ITEM)
                     .bg(t.input)
-                    .on_hint_click(cx.listener(|this, e, window, cx| this.pick_workflow(e, window, cx)))
+                    .on_hint_click(
+                        cx.listener(|this, e, window, cx| this.pick_workflow(e, window, cx)),
+                    )
                     .child(workflow)
                     .child(Icon::Down.size(px(12.)));
                 d.child(field("Workflow", pick.into_any_element()))

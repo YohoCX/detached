@@ -13,9 +13,9 @@ use gpui_kit::{
 
 use super::mr::{bare_title, location, number};
 use super::{color, name, note, now, setup_note};
+use crate::ui::key_hints::HintClick;
 use crate::ui::{self, Icon, radius, text, theme};
 use crate::util::{ago, fuzzy};
-use crate::ui::key_hints::HintClick;
 use kernel::doc::Doc;
 use kernel::forge::{self, Listed};
 use kernel::nav;

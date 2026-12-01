@@ -33,10 +33,10 @@ use crate::actions::Registration;
 use crate::dock::{self, AppSpec, DocKind};
 use crate::settings;
 use crate::shell::{self, TopBar};
+use crate::ui::key_hints::HintClick;
 use crate::ui::page::labeled;
 use crate::ui::{self, theme};
 use crate::util::{first_line, now};
-use crate::ui::key_hints::HintClick;
 use kernel::doc::Doc;
 
 pub fn register(cx: &mut App) -> Vec<Registration> {

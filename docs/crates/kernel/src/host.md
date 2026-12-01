@@ -8,8 +8,7 @@ covers:
 
 ## Purpose
 The host tools' identity, `detached_read` query execution, session assembly, workers and checks through
-`detached_act`. A query is checked against the SDL in
-`crates/kernel/src/host/schema.graphql` and run over a snapshot of the kernel's state on the pool.
+`detached_act`. Queries use `crates/kernel/src/host/schema.graphql` and a kernel snapshot on the pool.
 The session's host tools and `detached-cli q` use this execution path. `core::host` wraps it for MCP.
 
 ## Public API
@@ -45,9 +44,8 @@ The session's host tools and `detached-cli q` use this execution path. `core::ho
    (`crates/kernel/src/host.rs:198`).
 2. `exec::run` runs on the pool: parse, `check` against the SDL, then `object` walks the
    selection and calls each field's resolver (`crates/kernel/src/host/exec.rs:108`).
-3. A resolver that finds its data missing pushes a `Need` (`Status`, `Mrs(repo, open)`, `Skills`, `Docs`,
-   `Processes`),
-   and the field becomes `null` with an error carrying its path (`crates/kernel/src/host/exec.rs:690`).
+3. A resolver missing data records a `Need` (`Status`, `Mrs(repo, open)`, `Skills`, `Docs` or `Processes`).
+   The field becomes `null` with an error carrying its path (`crates/kernel/src/host/exec.rs:690`).
 4. No needs: the answer is returned as is.
 5. Otherwise `hold` takes one kernel `Interest` per distinct need: `forge::mrs` with
    `MrFilter::Open` or `All`, `skills::get(repo)`, `docs::get(repo)`, `proc::definitions(repo)`; statuses are not held, the repo loads them.

@@ -206,7 +206,9 @@ pub fn refresh<T: 'static>(
     super::titled(super::icon_button(id, Icon::Refresh, cx), "Refresh")
         .test_support()
         .map(|b| match enabled {
-            true => b.on_hint_click(cx.listener(move |this, _: &ClickEvent, _, cx| click(this, cx))),
+            true => {
+                b.on_hint_click(cx.listener(move |this, _: &ClickEvent, _, cx| click(this, cx)))
+            }
             false => b.opacity(0.5),
         })
         .into_any_element()

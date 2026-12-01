@@ -19,11 +19,11 @@ use kernel::waiting::{Entry, Kind as WaitingKind};
 
 use crate::shell::data::{self, CiFailureEvent, CouncilFindingEvent, RailEvent, RailEventKind};
 use crate::shell::rails::section_label;
+use crate::ui::key_hints::HintClick;
 use crate::ui::overlay::{Kind, Layer};
 use crate::ui::theme::{mono, segment};
 use crate::ui::{self, space, text, theme};
 use crate::{chat, council, dock, util};
-use crate::ui::key_hints::HintClick;
 
 pub(crate) const ID: &str = "popup.event";
 
