@@ -1,21 +1,25 @@
 //! Shared widgets and the theme. Buttons stop mouse down, so a click in the top bar does not move
 //! the window.
 
+mod agent_resources;
 pub mod appearance;
 pub mod chip;
 pub mod disabled;
 pub mod graph;
 pub mod grip;
 pub mod icon;
+pub(crate) mod key_hints;
 pub mod menu;
 pub mod overlay;
 pub mod page;
 pub mod popup;
+mod quota_meter;
 pub mod segmented;
 pub mod step;
 pub mod suggest;
 pub mod theme;
 pub mod tree;
+pub use quota_meter::{QuotaLayout, quota_meter};
 
 use std::time::Duration;
 
@@ -29,6 +33,7 @@ use gpui_kit::{
     ease_out_quint, prelude::FluentBuilder, px, relative, transparent_black,
 };
 
+pub(crate) use agent_resources::agent_resources;
 pub use chip::chip;
 pub use disabled::disabled;
 pub use grip::{Edge, pane};
@@ -42,6 +47,7 @@ pub use suggest::Suggest;
 pub use theme::{GAP, TAB_TITLE, radius, space, text, theme};
 
 use crate::util::{self, Status, fuzzy};
+use key_hints::HintClick;
 use theme::control;
 
 /// How long motion takes: popovers, peeks, sheets and slower panel fades.
@@ -192,7 +198,7 @@ pub fn modal(
         .bg(theme(cx).scrim)
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_, window, cx| close(window, cx));
+        .on_hint_click(move |_, window, cx| close(window, cx));
     let scrim = scrim.with_animation("scrim.in", Animation::new(motion::BASE), |s, t| {
         s.opacity(t)
     });

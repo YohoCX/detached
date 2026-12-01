@@ -415,6 +415,7 @@ pub enum Edit {
     Enabled(String, bool),
     CodexAdapter(bool),
     Council(CouncilStart),
+    KeepAwake(detached_core::os::KeepAwake),
 }
 
 fn provider(id: &str) -> Result<&'static Provider> {
@@ -468,6 +469,13 @@ pub(crate) fn edit(edit: Edit, cx: &mut App) -> Task<Result<Reply>> {
                 }
                 Edit::Council(start) => {
                     return Ok(save_council(cx, start));
+                }
+                Edit::KeepAwake(mode) => {
+                    let core = crate::core(cx).clone();
+                    return Ok(blocking::run(cx, move || {
+                        core.set_block(detached_core::os::KeepAwake::BLOCK, mode)?;
+                        Ok(Reply::Written)
+                    }));
                 }
             };
             Ok(Task::ready(Ok(Reply::Written)))

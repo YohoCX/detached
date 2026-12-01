@@ -4,7 +4,7 @@
 
 use std::any::Any;
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use detached_core::backend;
@@ -65,6 +65,7 @@ pub struct Watch {
 pub struct Messages {
     local: View,
     mirrors: HashMap<ScopeId, View>,
+    mirrored_workers: HashMap<ScopeId, BTreeMap<String, Entity<Session>>>,
     loaded: bool,
     woken: HashMap<String, Budget>,
     next: u64,
@@ -77,6 +78,8 @@ pub struct View {
     pub(crate) plans: Vec<StepView>,
     watches: Vec<Watch>,
     workers: BTreeSet<String>,
+    #[serde(default)]
+    working: BTreeMap<String, session::Snapshot>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -295,6 +298,19 @@ fn active_workers(cx: &App) -> impl Iterator<Item = String> {
     })
 }
 
+pub fn workers<'a>(scope: &ScopeId, cx: &'a App) -> impl Iterator<Item = Entity<Session>> + 'a {
+    let (local, remote) = if scope.is_local() {
+        (Some(session::all(cx)), None)
+    } else {
+        (None, Messages::global(cx).read(cx).mirrored_workers.get(scope))
+    };
+    local
+        .into_iter()
+        .flatten()
+        .filter(|s| s.read(cx).is_worker())
+        .chain(remote.into_iter().flat_map(|workers| workers.values().cloned()))
+}
+
 pub(crate) fn changed(cx: &mut App) {
     Messages::global(cx).update(cx, |_, cx| cx.notify());
 }
@@ -334,11 +350,25 @@ pub(crate) fn capture(scope: &ScopeId, cx: &App) -> View {
             .cloned()
             .collect(),
         workers: active_workers(cx).filter(|id| ids.contains(id)).collect(),
+        working: session::all(cx)
+            .filter_map(|s| {
+                let s = s.read(cx);
+                (s.workspace() == scope && s.is_worker() && s.is_working())
+                    .then(|| (s.entry_id().into(), session::Snapshot::capture(s, cx)))
+            })
+            .collect(),
     }
 }
 
-pub(crate) fn project(scope: &ScopeId, view: View, cx: &mut App) {
+pub(crate) fn project(scope: &ScopeId, mut view: View, cx: &mut App) {
     Messages::global(cx).update(cx, |m, cx| {
+        let workers = m.mirrored_workers.entry(scope.clone()).or_default();
+        let working = std::mem::take(&mut view.working);
+        workers.retain(|id, _| working.contains_key(id));
+        for (id, snapshot) in working {
+            let worker = snapshot.project(scope, workers.get(&id), cx);
+            workers.insert(id, worker);
+        }
         m.mirrors.insert(scope.clone(), view);
         cx.notify();
     });

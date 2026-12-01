@@ -25,6 +25,7 @@ use kernel::workspace::Workspace;
 
 use crate::ui::theme::{GAP, text};
 use crate::ui::{self, Edge, space, theme};
+use crate::ui::key_hints::HintClick;
 
 /// A mode: its id, its name and what it does.
 type ModeRow = (&'static str, &'static str, &'static str);
@@ -317,7 +318,7 @@ impl Form {
                     .test_support()
                     .items_start()
                     .gap(GAP)
-                    .on_click(cx.listener(move |f, _, _, cx| {
+                    .on_hint_click(cx.listener(move |f, _, _, cx| {
                         f.mode = mode;
                         cx.notify();
                     }))
@@ -381,7 +382,7 @@ impl Form {
                     .child(
                         ui::button("council.form.change", "change", cx)
                             .test_support()
-                            .on_click(cx.listener(|f, _, _, cx| {
+                            .on_hint_click(cx.listener(|f, _, _, cx| {
                                 f.change = !f.change;
                                 cx.notify();
                             })),
@@ -493,7 +494,7 @@ impl Form {
                         s = s.child(
                             ui::button("council.form.accept", "Accept these settings", cx)
                                 .test_support()
-                                .on_click(cx.listener(move |f, _, _, cx| {
+                                .on_hint_click(cx.listener(move |f, _, _, cx| {
                                     let t = current_route(&f.scope, cx).accept_council(cx, shown.clone());
                                     f.after(t, cx);
                                 })),
@@ -509,7 +510,7 @@ impl Form {
                     s = s.child(
                         ui::button("council.form.mark", "Mark this branch trusted", cx)
                             .test_support()
-                            .on_click(cx.listener(move |f, _, _, cx| {
+                            .on_hint_click(cx.listener(move |f, _, _, cx| {
                                 let b = detached_core::council::marks::Branch {
                                     repo: repo.clone(),
                                     branch: branch.clone(),
@@ -530,7 +531,7 @@ impl Form {
                     s = s.child(
                         ui::button("council.form.untrusted", label, cx)
                             .test_support()
-                            .on_click(cx.listener(|f, _, _, cx| {
+                            .on_hint_click(cx.listener(|f, _, _, cx| {
                                 f.untrusted = !f.untrusted;
                                 f.check(cx);
                             })),
@@ -566,7 +567,7 @@ impl Form {
                     .test_support()
                     .when(!ready, |b| b.opacity(0.5))
                     .when(ready, |b| {
-                        b.on_click(cx.listener(|f, _, _, cx| {
+                        b.on_hint_click(cx.listener(|f, _, _, cx| {
                             let Ok(mut s) = f.start(cx) else { return };
                             if let Some(Ok(p)) = &f.preview {
                                 s.head = Some(p.subject.head_sha.clone());
@@ -746,7 +747,7 @@ pub(super) fn header(council: &Entity<Council>, cx: &App) -> AnyElement {
                     d.child(
                         ui::button("council.cancel", "Cancel", cx)
                             .test_support()
-                            .on_click(move |_, _, cx| act(&council, CouncilAction::Stop, cx)),
+                            .on_hint_click(move |_, _, cx| act(&council, CouncilAction::Stop, cx)),
                     )
                 }),
         );
@@ -777,7 +778,7 @@ pub(super) fn header(council: &Entity<Council>, cx: &App) -> AnyElement {
                     d.child(
                         ui::button("council.resume", "Resume", cx)
                             .test_support()
-                            .on_click(move |_, _, cx| act(&council, CouncilAction::Resume, cx)),
+                            .on_hint_click(move |_, _, cx| act(&council, CouncilAction::Resume, cx)),
                     )
                 }),
         );
@@ -902,7 +903,7 @@ pub(super) fn participants(council: &Entity<Council>, cx: &App) -> AnyElement {
                 d.child(
                     ui::button(("council.retry", i), "Retry", cx)
                         .test_support()
-                        .on_click(move |_, _, cx| {
+                        .on_hint_click(move |_, _, cx| {
                             act(&council, CouncilAction::Retry(name.clone()), cx)
                         }),
                 )
@@ -971,7 +972,7 @@ pub(super) fn record_actions<V: 'static>(
                 line = line.child(
                     ui::button(("council.merge", i), "Merge", cx)
                         .test_support()
-                        .on_click(move |_, _, cx| {
+                        .on_hint_click(move |_, _, cx| {
                             let (r, t, n, b) = ids.clone();
                             report(live::merge(&r, &t, &n, &into, &b, cx), cx);
                         }),
@@ -1005,7 +1006,7 @@ pub(super) fn record_actions<V: 'static>(
             false => line.child(
                 ui::button(("council.discard", i), "Discard", cx)
                     .test_support()
-                    .on_click(set(Some(branch.clone()))),
+                    .on_hint_click(set(Some(branch.clone()))),
             ),
         };
         out = out.child(line);
@@ -1035,7 +1036,7 @@ pub(super) fn record_actions<V: 'static>(
                 .child(
                     ui::button("council.close", "Close", cx)
                         .test_support()
-                        .on_click(move |_, _, cx| {
+                        .on_hint_click(move |_, _, cx| {
                             let done =
                                 current_route(&scope, cx).council_action(
                                     cx,
@@ -1082,9 +1083,9 @@ pub fn status(cx: &App) -> Vec<AnyElement> {
                         cx,
                     )
                     .test_support()
-                    .on_click(move |_, _, cx| act(&cancel, CouncilAction::Stop, cx)),
+                    .on_hint_click(move |_, _, cx| act(&cancel, CouncilAction::Stop, cx)),
                 )
-                .on_click(move |_, _, cx| {
+                .on_hint_click(move |_, _, cx| {
                     Workspace::global(cx).update(cx, |w, cx| w.show(doc.clone(), cx))
                 })
                 .into_any_element()

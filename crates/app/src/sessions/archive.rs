@@ -12,6 +12,7 @@ use gpui_kit::{
 
 use crate::dock::{self, DocKind};
 use crate::ui::{self, GAP, segmented, text, theme};
+use crate::ui::key_hints::HintClick;
 use kernel::activity::Activity;
 use kernel::calls::{InspectWorktrees, Scope};
 use kernel::doc::Doc;
@@ -332,14 +333,14 @@ impl Render for Archive {
                             cx,
                         )
                         .test_support()
-                        .on_click(move |_, window, cx| {
+                        .on_hint_click(move |_, window, cx| {
                             super::provision::resume(resume.clone(), window, cx)
                         }),
                     )
                     .child(
                         ui::quiet_button(("sessions.archive.remove", i), "Remove worktrees…", cx)
                             .test_support()
-                            .on_click(move |_, _, cx| {
+                            .on_hint_click(move |_, _, cx| {
                                 super::provision::cleanup(cleanup.clone(), cx)
                             }),
                     ),
@@ -388,7 +389,7 @@ impl Render for Archive {
                             d.child(
                                 ui::quiet_button("sessions.archive.clear", "Clear…", cx)
                                     .test_support()
-                                    .on_click(cx.listener(|s, _, _, cx| {
+                                    .on_hint_click(cx.listener(|s, _, _, cx| {
                                         s.confirm_clear = true;
                                         cx.notify();
                                     })),
@@ -403,9 +404,9 @@ impl Render for Archive {
                 .child("Delete the archived chats started by Detached? These conversations cannot be recovered.")
                 .child(div().flex().gap(GAP)
                     .child(ui::quiet_button("sessions.archive.clear.cancel", "Cancel", cx).test_support()
-                        .on_click(cx.listener(|s, _, _, cx| { s.confirm_clear = false; cx.notify(); })))
+                        .on_hint_click(cx.listener(|s, _, _, cx| { s.confirm_clear = false; cx.notify(); })))
                     .child(ui::danger_button("sessions.archive.clear.confirm", "Delete chats", cx).test_support()
-                        .on_click(cx.listener(move |s, _, window, cx| s.clear(clearable.clone(), window, cx))))));
+                        .on_hint_click(cx.listener(move |s, _, window, cx| s.clear(clearable.clone(), window, cx))))));
         }
         let no_tabs = tabs.is_empty();
         if !no_tabs {
@@ -414,7 +415,7 @@ impl Render for Archive {
                 let button = SharedString::from(format!("archive.filter.{id}"));
                 segmented::label(button, title, on, cx)
                     .test_support()
-                    .on_click(cx.listener(move |view, _, _, cx| {
+                    .on_hint_click(cx.listener(move |view, _, _, cx| {
                         view.category = (!on).then_some(id);
                         cx.notify();
                     }))
@@ -448,7 +449,7 @@ impl Render for Archive {
                         .test_support()
                         .aria_label(title.clone())
                         .p(GAP)
-                        .on_click(move |_, w, cx| dock::open_archived(doc.clone(), w, cx))
+                        .on_hint_click(move |_, w, cx| dock::open_archived(doc.clone(), w, cx))
                         .child(title),
                 );
             }
@@ -505,7 +506,7 @@ impl Render for Archive {
                         .test_support()
                         .aria_label(title.clone())
                         .p(GAP)
-                        .on_click(move |_, window, cx| dock::show(doc.clone(), window, cx))
+                        .on_hint_click(move |_, window, cx| dock::show(doc.clone(), window, cx))
                         .child(div().truncate().child(title)),
                 );
                 index += 1;

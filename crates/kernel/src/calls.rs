@@ -160,17 +160,20 @@ pub enum Call {
     Sync { repo: String, op: SyncOp },
     EditWorktree { repo: String, edit: WorktreeEdit },
     WorksetQuery(WorksetQuery),
+    ReadLimits,
     PreviewAcceptance(String),
     AcceptSession {
         id: String,
         rows: Vec<detached_core::sessions::acceptance::Selection>,
         action: detached_core::sessions::acceptance::Action,
     },
+    DraftAcceptance { id: String, draft: review::DraftEdit },
     FixAction { finding: FindingRef, action: FixAction },
     EditSession(EditSession),
     RunWorkset { tag: String, run: RunWorkset },
     ChatQuery(ChatQuery),
     OpenChat(OpenChat),
+    StopAgent(String),
     ChatAction { chat: String, action: ChatAction },
     AnswerAsk { entry: String, id: String, answer: AskAnswer },
     EditChatHistory(HistoryEdit),
@@ -252,6 +255,7 @@ impl Call {
             | Self::WorktreeRecipe { .. }
             | Self::HostUpdateStatus
             | Self::RemoteInfo
+            | Self::ReadLimits
             | Self::PreviewAcceptance(_)
             | Self::WorksetQuery(_)
             | Self::ChatQuery(_)
@@ -273,10 +277,12 @@ impl Call {
             | Self::Sync { .. }
             | Self::EditWorktree { .. }
             | Self::AcceptSession { .. }
+            | Self::DraftAcceptance { .. }
             | Self::FixAction { .. }
             | Self::EditSession(_)
             | Self::RunWorkset { .. }
             | Self::OpenChat(_)
+            | Self::StopAgent(_)
             | Self::ChatAction { .. }
             | Self::AnswerAsk { .. }
             | Self::EditChatHistory(_)
@@ -1040,6 +1046,7 @@ pub(crate) enum Reply {
     WorktreeEdited(String),
     Workset(WorksetReply),
     AcceptanceRows(Vec<detached_core::sessions::acceptance::Row>),
+    Limits(detached_core::limits::Snapshot),
     FixPreview(Box<(detached_core::council::run::Preview, String)>),
     ChatOpened(ChatRef),
     ChatHistory(Vec<detached_core::backend::Past>),
@@ -1333,10 +1340,12 @@ fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Ta
             let done = crate::workset::acceptance::start(cx, scope.clone(), id, rows, action);
             cx.spawn(async move |_| done.await.map(|()| Reply::Written))
         }
+        Call::DraftAcceptance { id, draft } => review::draft(scope.clone(), id, draft, cx),
         Call::FixAction { finding, action } => review::fix(finding, action, scope, remote, cx),
         Call::EditSession(edit) => worksets::edit(edit, scope, cx),
         Call::RunWorkset { tag, run } => worksets::run(run, tag, scope, cx),
         Call::OpenChat(open) => chat::open(open, scope, cx),
+        Call::StopAgent(entry) => chat::stop_agent(entry, scope, cx),
         Call::ChatAction { chat, action } => chat::action(chat, action, scope, cx),
         Call::AnswerAsk { entry, id, answer } => chat::answer(entry, id, answer, scope, cx),
         Call::EditChatHistory(edit) => chat::history_edit(edit, scope, cx),
@@ -1515,6 +1524,7 @@ fn dispatch(
                     remote_info.expect("remote info request"),
                 )),
                 Call::PreviewAcceptance(id) => review::preview(&core, &workspace, &id),
+                Call::ReadLimits => detached_core::limits::Snapshot::load(&core).map(Reply::Limits),
                 Call::WorksetQuery(query) => worksets::query(&core, &workspace, query),
                 Call::ChatQuery(query) => chat::query(&core, &workspace, query),
                 Call::CouncilHistory { repo, read_only } => {

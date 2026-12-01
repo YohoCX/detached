@@ -15,6 +15,7 @@ use super::mr::{bare_title, location, number};
 use super::{color, name, note, now, setup_note};
 use crate::ui::{self, Icon, radius, text, theme};
 use crate::util::{ago, fuzzy};
+use crate::ui::key_hints::HintClick;
 use kernel::doc::Doc;
 use kernel::calls::ScopeId;
 use kernel::forge::{self, Listed};
@@ -111,7 +112,7 @@ impl MrList {
                 ui::icon_button("mrs.refresh", Icon::Refresh, cx)
                     .test_support()
                     .tooltip(|window, cx| Tooltip::new("Refresh").build(window, cx))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_hint_click(cx.listener(|this, _, _, cx| {
                         if let Some(mrs) = &this.mrs {
                             mrs.refresh(cx);
                         }
@@ -186,7 +187,7 @@ impl MrList {
                 transparent_black()
             })
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .on_click(move |_, w, cx| {
+            .on_hint_click(move |_, w, cx| {
                 let loc = location(repo.clone(), n);
                 nav::visit(cx, &loc);
                 crate::dock::open_companion(loc.into(), true, w, cx);
@@ -309,7 +310,10 @@ impl Render for MrList {
                             div()
                                 .flex_none()
                                 .w(px(110.))
-                                .child(Select::new(&self.pick).id("mrs.filter").small()),
+                                .child(ui::key_hints::hint_select(
+                                    Select::new(&self.pick).id("mrs.filter").small(),
+                                    &self.pick,
+                                )),
                         ),
                 )
             })

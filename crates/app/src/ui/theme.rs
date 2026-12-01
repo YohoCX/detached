@@ -130,6 +130,13 @@ pub mod segment {
     pub const TIP_RISE: Pixels = px(-40.);
 }
 
+pub mod quota {
+    use gpui_kit::{Pixels, px};
+
+    pub const HEIGHT: Pixels = px(4.);
+    pub const WIDTH: Pixels = px(48.);
+}
+
 pub mod rail {
     use gpui_kit::{Pixels, px};
 
@@ -144,7 +151,6 @@ pub mod rail {
     pub const TITLEBAR_MAC_PL: Pixels = px(80.);
     pub const ROW: Pixels = px(29.);
     pub const SLIM_ICON: Pixels = px(30.);
-    pub const METER: Pixels = px(4.);
     pub const DISPATCH: Pixels = px(600.);
     pub const TIME: Pixels = px(24.);
     pub const NARROW: Pixels = px(1100.);

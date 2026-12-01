@@ -31,6 +31,8 @@ Main checkouts.
 2. An idle chat off screen for 30 minutes closes its agent. A queued turn, an unanswered ask
    or a running background task keeps it open. Showing the tab or an enabled inbox wake starts
    the agent on the same conversation.
+   With Keep awake set to Auto, running and queued turns and unanswered asks hold the
+   [host's idle-sleep inhibitor](../../core/src/os/sleep.md) across sessions, even without a window.
 3. Continue in terminal opens the configured provider CLI in the chat's folder using
    `claude --resume <id>` or `codex resume <id>`. The agent closes before the CLI starts.
 4. On CLI exit the chat appends new transcript rows and allows prompts again.
@@ -57,6 +59,11 @@ Main checkouts.
 10. The message menu reads groups and wake preference from the chat's workspace and sends edits
     to its serving kernel. Stop stays available while a worker or plan in the chat's group is
     active, including while the conductor is idle.
+11. While a chat runs a turn or a background task, the room and Working now show its
+   [process-tree CPU and memory](../../kernel/src/session/resources.md) when available.
+12. The composer reads saved quota windows for its live account, or the last opened account
+   for a new chat. A wide composer shows the weekly limit inline. More shows the other
+   windows and reset times. The Overview rail uses the same widget and quota store.
 
 ## Gotchas
 
@@ -91,3 +98,4 @@ host workspace, checks the permission card and closes its tab while the host sti
 during a turn with attachments, competing approvals, stale restore previews and a checkout edit
 between preview and confirmation. The mirrored chat UI test sends a prompt after reconnect and
 checks that the composer clears when the host feed confirms it.
+It checks reported quota windows in the composer at different widths and an account with no readings.

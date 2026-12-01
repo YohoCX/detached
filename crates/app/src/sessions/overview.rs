@@ -28,6 +28,7 @@ use crate::files::{DiffDoc, Side, show_diff};
 use crate::ui::theme::{mono, room as room_size, segment};
 use crate::ui::{self, GAP, radius, space, text, theme};
 use crate::{actions, chat, forge, processes, search, shell, util};
+use crate::ui::key_hints::HintClick;
 
 use activity::OverviewActivity;
 use changes::WorkingChanges;
@@ -436,7 +437,7 @@ impl Overview {
                         ui::quiet_button("room.chatOnly", "Chat only", cx)
                             .test_support()
                             .h(segment::HEIGHT)
-                            .on_click(|_, w, cx| shell::enter_chat_only(w, cx)),
+                            .on_hint_click(|_, w, cx| shell::enter_chat_only(w, cx)),
                     ),
             );
 
@@ -518,7 +519,7 @@ impl Overview {
                 ui::primary_button("room.prompt.send", "Send", cx)
                     .test_support()
                     .h(segment::HEIGHT)
-                    .on_click(cx.listener(|this, _, w, cx| this.send_quick_prompt(w, cx))),
+                    .on_hint_click(cx.listener(|this, _, w, cx| this.send_quick_prompt(w, cx))),
             );
 
         let left_col = div()
@@ -590,7 +591,7 @@ impl Overview {
                 ui::quiet_button("room.preview.openSource", "Open source", cx)
                     .test_support()
                     .h(segment::HEIGHT)
-                    .on_click(move |_, _, cx| {
+                    .on_hint_click(move |_, _, cx| {
                         crate::files::open(
                             cx,
                             Location {
@@ -719,7 +720,7 @@ fn lens_button(
         .text_color(if on { t.fg } else { t.muted })
         .when(on, |b| b.bg(t.segment_bg).shadow(vec![ui::marker(cx)]))
         .when(!on, |b| b.hover(|s| s.text_color(t.fg)))
-        .on_click(cx.listener(move |this, _, _, cx| {
+        .on_hint_click(cx.listener(move |this, _, _, cx| {
             if let Some(named) = this.named.as_mut() {
                 named.lens = target;
                 cx.notify();
@@ -767,7 +768,7 @@ fn worktree_problems(set: &Workset, cx: &App) -> Option<AnyElement> {
                 ui::button("overview.provision", "Worktree details…", cx)
                     .test_support()
                     .h(segment::HEIGHT)
-                    .on_click(move |_, w, cx| super::provision::recover(set.clone(), w, cx)),
+                    .on_hint_click(move |_, w, cx| super::provision::recover(set.clone(), w, cx)),
             )
             .into_any_element(),
     )
@@ -783,17 +784,17 @@ fn start_actions(cx: &App) -> impl IntoElement + use<> {
         .child(
             ui::primary_button("overview.chat", "New chat", cx)
                 .test_support()
-                .on_click(|_, w, cx| crate::chat::choose_chat(w, cx)),
+                .on_hint_click(|_, w, cx| crate::chat::choose_chat(w, cx)),
         )
         .child(
             ui::button("overview.openFile", "Open a file…", cx)
                 .test_support()
-                .on_click(|_, w, cx| actions::dispatch(w, cx, "file.goto")),
+                .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "file.goto")),
         )
         .child(
             ui::button("overview.terminal", "Terminal", cx)
                 .test_support()
-                .on_click(|_, w, cx| {
+                .on_hint_click(|_, w, cx| {
                     search::choose_checkout(
                         "Choose checkout for terminal",
                         |repo, w, cx| {
@@ -880,7 +881,7 @@ fn file_row(repo: &str, change: &FileChange, cx: &App) -> impl IntoElement + use
             .text_size(text::SMALL)
             .child(change.path.clone()),
     )
-    .on_click(move |e, w, cx| {
+    .on_hint_click(move |e, w, cx| {
         if e.modifiers().alt {
             dock::open_beside(Doc::Diff(diff.clone()), true, true, w, cx);
         } else {

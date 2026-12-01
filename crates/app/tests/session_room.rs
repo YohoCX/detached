@@ -89,6 +89,45 @@ fn the_room_sends_its_first_prompt_in_a_session_chat(cx: &mut TestAppContext) {
     });
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[gpui_kit::test]
+fn agent_resources_show_in_the_room_and_working_now(cx: &mut TestAppContext) {
+    let mut session_id = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let api = worktree(sb, "api", "topic");
+        claude(sb, &detached_core::testutil::claude::fake());
+        session_id = sessions::adopt(&sb.state, &ws, "Dispatch", &[api.display().to_string()])
+            .unwrap()
+            .id;
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    let room = SharedString::from(format!("sessions.row.{session_id}"));
+    app.click(room.clone());
+    app.click("room.prompt.input");
+    app.input("wait never");
+    app.click("room.prompt.send");
+    app.click("doc.session-overview");
+
+    wait_until(app, |cx| {
+        label(cx, "room.agent.resources").is_some_and(|s| s.contains("Memory "))
+    });
+    app.executor().advance_clock(Duration::from_secs(3));
+    wait_until(app, |cx| {
+        label(cx, "room.agent.resources").is_some_and(|s| s.contains("CPU ") && s.contains("Memory "))
+    });
+
+    app.click("rail.overview");
+    wait_until(app, |cx| {
+        label(cx, ("right.turn.resources", 0usize))
+            .is_some_and(|s| s.contains("CPU ") && s.contains("Memory "))
+    });
+    app.click(("right.stop", 0usize));
+    wait_until(app, |cx| cx.find(("right.turn", 0usize)).is_none());
+    app.click(room);
+    assert!(app.find("room.agent.resources").is_none());
+}
+
 #[gpui_kit::test]
 fn diff_notes_batch_across_checkouts_and_resend_only_unresolved_notes(cx: &mut TestAppContext) {
     let mut session_id = String::new();

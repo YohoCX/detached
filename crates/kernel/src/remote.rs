@@ -25,7 +25,7 @@ use crate::inbox::{self, Messages};
 use crate::invalidate::{self, Interests, WatchSet};
 use crate::proc::{self, RunView};
 use crate::resource::{self, Input, On};
-use crate::session::HistoryRevision;
+use crate::session::{HistoryRevision, resources::Resources};
 use crate::settings::Settings;
 use crate::waiting::{self, Waiting};
 use crate::workset::acceptance;
@@ -48,7 +48,7 @@ pub struct Version {
 impl Version {
     pub fn current() -> Self {
         Self {
-            protocol: 13,
+            protocol: 14,
             build: env!("CARGO_PKG_VERSION").into(),
         }
     }
@@ -1179,6 +1179,10 @@ pub(crate) async fn subscribe(
             let _ = signal.borrow_mut().try_send(());
         });
         let signal = tx.clone();
+        let resources = cx.observe(&Resources::global(cx), move |_, _| {
+            let _ = signal.borrow_mut().try_send(());
+        });
+        let signal = tx.clone();
         let acceptance = cx.observe_global::<acceptance::Runs>(move |_| {
             let _ = signal.borrow_mut().try_send(());
         });
@@ -1206,7 +1210,7 @@ pub(crate) async fn subscribe(
             watch_client,
             (
                 changed, settings, agents, ops, processes, devices, chats, councils, waiting,
-                history, acceptance, fixes, messages,
+                history, acceptance, fixes, messages, resources,
             ),
         )
     });
@@ -1214,7 +1218,7 @@ pub(crate) async fn subscribe(
     let watch = |watches: WatchSet| {
         pending
             .borrow_mut()
-            .retain(|on| on.watch().is_some_and(|path| watches.contains(&path)));
+            .retain(|on| on.watch().is_none_or(|path| watches.contains(&path)));
         cx.update(|cx| {
             let active = !watches.is_empty();
             invalidate::set_watches(&watch_client, watches, cx);

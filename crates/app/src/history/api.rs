@@ -16,6 +16,7 @@ use super::message;
 use crate::files::{self, DiffDoc};
 use crate::ui::{self, space, text, theme};
 use crate::util::{self, Status, base_name, dir_name, status_of, when};
+use crate::ui::key_hints::HintClick;
 use kernel::calls::{CommitComparison, CommitView, EMPTY_TREE, Scope};
 use kernel::workspace::Workspace;
 
@@ -253,7 +254,7 @@ impl CommitDetails {
                     .text_color(t.accent)
                     .font_weight(FontWeight::SEMIBOLD)
                     .cursor_pointer()
-                    .on_click(
+                    .on_hint_click(
                         cx.listener(move |this, _, _, cx| this.find_branches(sha.clone(), cx)),
                     )
                     .child(BRANCHES)
@@ -349,7 +350,7 @@ impl CommitDetails {
                             .text_color(t.muted)
                             .child(dir_name(&c.path).to_string()),
                     )
-                    .on_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
+                    .on_hint_click(cx.listener(move |this, e: &ClickEvent, w, cx| {
                         this.open(i, e.click_count() > 1, w, cx)
                     }))
             })

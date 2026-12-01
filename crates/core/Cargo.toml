@@ -53,6 +53,8 @@ minisign = "0.10"
 nix = { version = "0.28", features = ["fs", "poll"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+mach2 = "0.6"
 security-framework = "3.7"
 
 [target.'cfg(windows)'.dependencies]
@@ -72,6 +74,7 @@ windows-sys = { version = "0.61", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring-core = "1.0"
 secret-service = "5.2"
+zbus = "5.19"
 zbus-secret-service-keyring-store = "1.0"
 
 [target.'cfg(not(any(target_os = "linux", target_os = "macos")))'.dependencies]

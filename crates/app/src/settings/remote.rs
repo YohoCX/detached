@@ -21,6 +21,7 @@ use kernel::update::{self, HostAction, HostStatus};
 use kernel::workspace::Workspace;
 use kernel::{blocking, core};
 
+use crate::ui::key_hints::HintClick;
 use crate::remote::pair::{
     InviteTarget, default_device_name, default_host_name, error_line, fingerprint_pills,
     section_label, sheet_header, short_id, show_single, this_device_label,
@@ -651,7 +652,7 @@ impl Render for RemotePage {
             window,
             cx,
         )
-        .on_click(cx.listener(move |this, _, window, cx| {
+        .on_hint_click(cx.listener(move |this, _, window, cx| {
             if !this.can_write(cx) {
                 return;
             }
@@ -695,7 +696,7 @@ impl Render for RemotePage {
                 window,
                 cx,
             )
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_start_at_login(cx)));
+            .on_hint_click(cx.listener(|this, _, _, cx| this.toggle_start_at_login(cx)));
             access_rows.push(
                 item(
                     "Start at login",
@@ -779,7 +780,7 @@ impl Render for RemotePage {
                             .role(Role::Button)
                             .aria_label(copy_label)
                             .when(copy_key_id.is_none(), |b| b.opacity(0.5))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_hint_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(key) = &copy_key_id {
                                     this.copy_host_key(key.clone(), cx);
                                 }
@@ -850,7 +851,7 @@ impl Render for RemotePage {
                             .test_support()
                             .role(Role::Button)
                             .aria_label(why_label)
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_hint_click(cx.listener(|this, _, _, cx| {
                                 this.why_open = !this.why_open;
                                 cx.notify();
                             })),
@@ -982,7 +983,7 @@ impl Render for RemotePage {
             window,
             cx,
         )
-        .on_click(cx.listener(move |this, _, _, cx| {
+        .on_hint_click(cx.listener(move |this, _, _, cx| {
             let msg = if toggled_relays.public {
                 "Public relays (n0) turned on"
             } else {
@@ -1610,14 +1611,14 @@ fn open_danger_sheet(
                                 .test_support()
                                 .role(Role::Button)
                                 .aria_label("Cancel")
-                                .on_click(|_, w, cx| shell::close_overlay(w, cx)),
+                                .on_hint_click(|_, w, cx| shell::close_overlay(w, cx)),
                         )
                         .child(
                             confirm
                                 .test_support()
                                 .role(Role::Button)
                                 .aria_label(confirm_label)
-                                .on_click(move |_, w, cx| {
+                                .on_hint_click(move |_, w, cx| {
                                     shell::close_overlay(w, cx);
                                     _ = page.update(cx, |p, cx| p.run_danger(action.clone(), cx));
                                 }),
@@ -1886,7 +1887,7 @@ impl Render for AddServerSheet {
                                             .test_support()
                                             .role(Role::Button)
                                             .aria_label("Check")
-                                            .on_click(cx.listener(|this, _, _, cx| this.check(cx))),
+                                            .on_hint_click(cx.listener(|this, _, _, cx| this.check(cx))),
                                     ),
                             ),
                     )
@@ -1907,7 +1908,7 @@ impl Render for AddServerSheet {
                             .test_support()
                             .role(Role::Button)
                             .aria_label("Cancel")
-                            .on_click(|_, w, cx| shell::close_overlay(w, cx)),
+                            .on_hint_click(|_, w, cx| shell::close_overlay(w, cx)),
                     )
                     .child(
                         ui::primary_button("remote.addServer.confirm", "Add server", cx)
@@ -1915,7 +1916,7 @@ impl Render for AddServerSheet {
                             .role(Role::Button)
                             .aria_label("Add server")
                             .when(!can_add, |b| b.opacity(0.5))
-                            .on_click(cx.listener(|this, _, w, cx| this.enroll(w, cx))),
+                            .on_hint_click(cx.listener(|this, _, w, cx| this.enroll(w, cx))),
                     ),
             )
     }
@@ -2252,7 +2253,7 @@ impl Render for NetCheckSheet {
                                     .role(Role::Button)
                                     .aria_label("Run again")
                                     .when(self.running, |b| b.opacity(0.5))
-                                    .on_click(cx.listener(|this, _, _, cx| this.run(cx))),
+                                    .on_hint_click(cx.listener(|this, _, _, cx| this.run(cx))),
                             )
                             .when(suggest_relay && !self.running, |d| {
                                 d.child(
@@ -2260,7 +2261,7 @@ impl Render for NetCheckSheet {
                                         .test_support()
                                         .role(Role::Button)
                                         .aria_label("Add server")
-                                        .on_click(move |_, w, cx| {
+                                        .on_hint_click(move |_, w, cx| {
                                             let relays = Settings::in_scope(cx, scope.id())
                                                 .and_then(|s| s.block::<Relays>(RELAY_BLOCK))
                                                 .unwrap_or_default();
@@ -2281,7 +2282,7 @@ impl Render for NetCheckSheet {
                             .test_support()
                             .role(Role::Button)
                             .aria_label("Done")
-                            .on_click(|_, w, cx| shell::close_overlay(w, cx)),
+                            .on_hint_click(|_, w, cx| shell::close_overlay(w, cx)),
                     ),
             )
     }

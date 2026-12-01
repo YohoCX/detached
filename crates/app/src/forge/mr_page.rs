@@ -25,6 +25,7 @@ use crate::history::CommitDetails;
 use crate::ui::page::{self, button};
 use crate::ui::{self, Edge, Icon, radius, text, theme};
 use crate::util::{ago, ago_text, base_name, dir_name, status_of, when};
+use crate::ui::key_hints::HintClick;
 use kernel::activity::Activity;
 use kernel::calls::{ForgeEdit, ForgeRead, ForgeView, MrComparison, MrDetail, Scope};
 use kernel::forge;
@@ -514,7 +515,7 @@ impl MrPage {
                             .text_size(text::SMALL)
                             .hover(|d| d.bg(t.hover))
                             .tooltip(|window, cx| Tooltip::new("Pipelines").build(window, cx))
-                            .on_click(move |_, window, cx| {
+                            .on_hint_click(move |_, window, cx| {
                                 page.update(cx, |p, cx| p.set_tab(Tab::Pipelines, window, cx))
                                     .ok();
                             })
@@ -529,7 +530,7 @@ impl MrPage {
                 ui::icon_button("mr.refresh", Icon::Refresh, cx)
                     .test_support()
                     .tooltip(|window, cx| Tooltip::new("Refresh").build(window, cx))
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                    .on_hint_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             );
         ui::band(div(), cx)
             .flex()
@@ -599,7 +600,7 @@ impl MrPage {
                     .pl(ui::space::MD)
                     .text_color(t.accent)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .on_click(move |_, _, cx| cx.open_url(&url))
+                    .on_hint_click(move |_, _, cx| cx.open_url(&url))
                     .child("Open in browser"),
             )
     }
@@ -807,7 +808,7 @@ impl MrPage {
                 .h(ui::theme::control::HEIGHT)
                 .mx(ui::space::SM)
                 .whitespace_nowrap()
-                .on_click(cx.listener(move |this, _, _, cx| this.select(sha.clone(), cx)))
+                .on_hint_click(cx.listener(move |this, _, _, cx| this.select(sha.clone(), cx)))
                 .child(muted(short, cx).font_family(theme::mono(cx)))
                 .child(div().flex_1().min_w_0().truncate().child(c.subject.clone()))
                 .child(muted(c.author.clone(), cx).max_w(px(100.)).truncate())
@@ -869,7 +870,7 @@ impl MrPage {
                     .mx(ui::space::SM)
                     .whitespace_nowrap()
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick(picked.clone(), cx)))
+                    .on_hint_click(cx.listener(move |this, _, _, cx| this.pick(picked.clone(), cx)))
                     .child(ui::status(status_of(f), cx))
                     .child(
                         div()
@@ -966,7 +967,7 @@ impl Render for MrPage {
                 .child(MOVED)
                 .child(
                     ui::button("mr.moved_refresh", "Refresh", cx)
-                        .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                        .on_hint_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                 )
         });
         let failure = self.failure.clone().map(|f| {
@@ -993,7 +994,7 @@ impl Render for MrPage {
                     ui::icon_button("mr.dismiss", Icon::Close.size(px(12.)), cx)
                         .test_support()
                         .tooltip(|window, cx| Tooltip::new("Dismiss").build(window, cx))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_hint_click(cx.listener(|this, _, _, cx| {
                             this.failure = None;
                             cx.notify();
                         })),

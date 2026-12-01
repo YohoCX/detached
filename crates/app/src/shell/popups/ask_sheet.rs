@@ -21,6 +21,7 @@ use crate::ui::overlay::{Kind, Layer, size};
 use crate::ui::theme::{mono, segment};
 use crate::ui::{self, Icon, Signal, space, text, theme};
 use crate::{chat, waiting};
+use crate::ui::key_hints::HintClick;
 
 pub(crate) const ID: &str = "popup.ask";
 
@@ -151,7 +152,7 @@ impl AskSheet {
                                     .child(option.description.clone()),
                             )
                         })
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .on_hint_click(cx.listener(move |this, _, _, cx| {
                             let picked = this
                                 .picked
                                 .entry(id.clone())
@@ -173,7 +174,7 @@ impl AskSheet {
                         row.child(
                             ui::quiet_button(("ask.sheet.other", i), "Other…", cx)
                                 .test_support()
-                                .on_click(cx.listener(move |this, _, window, cx| {
+                                .on_hint_click(cx.listener(move |this, _, window, cx| {
                                     let picked = this
                                         .picked
                                         .entry(id.clone())
@@ -440,7 +441,7 @@ impl AskSheet {
                             ui::quiet_button("ask.sheet.prev", "←", cx)
                                 .test_support()
                                 .h(segment::HEIGHT)
-                                .on_click(move |_, w, cx| {
+                                .on_hint_click(move |_, w, cx| {
                                     prev_me.update(cx, |v, cx| v.step(-1, w, cx));
                                 }),
                         )
@@ -448,7 +449,7 @@ impl AskSheet {
                             ui::quiet_button("ask.sheet.next", "→", cx)
                                 .test_support()
                                 .h(segment::HEIGHT)
-                                .on_click(move |_, w, cx| {
+                                .on_hint_click(move |_, w, cx| {
                                     next_me.update(cx, |v, cx| v.step(1, w, cx));
                                 }),
                         ),
@@ -518,7 +519,7 @@ impl Render for AskSheet {
                                 .test_support()
                                 .h(segment::HEIGHT)
                                 .px(space::LG)
-                                .on_click(|_, w, cx| crate::shell::close_overlay(w, cx)),
+                                .on_hint_click(|_, w, cx| crate::shell::close_overlay(w, cx)),
                         ),
                 )
                 .into_any_element();
@@ -657,7 +658,7 @@ impl Render for AskSheet {
                     ui::quiet_button("ask.sheet.open", label, cx)
                         .test_support()
                         .h(segment::HEIGHT)
-                        .on_click(move |_, w, cx| {
+                        .on_hint_click(move |_, w, cx| {
                             shell::close_overlay(w, cx);
                             waiting::open(&open, cx);
                         }),
@@ -669,7 +670,7 @@ impl Render for AskSheet {
                     .h(segment::HEIGHT)
                     .gap(space::XS)
                     .when(online || matches!(entry.kind, WaitingKind::Doc { .. }), |b| {
-                        b.on_click(cx.listener(move |this, _, w, cx| this.act_deny(&deny, w, cx)))
+                        b.on_hint_click(cx.listener(move |this, _, w, cx| this.act_deny(&deny, w, cx)))
                     })
                     .when(!self.native, |b| b.child(ui::kbd("D", cx))),
             )
@@ -679,7 +680,7 @@ impl Render for AskSheet {
                         .test_support()
                         .h(segment::HEIGHT)
                         .gap(space::XS)
-                        .on_click(
+                        .on_hint_click(
                             cx.listener(move |this, _, w, cx| this.act_always(&permit, w, cx)),
                         )
                         .when(!self.native, |b| b.child(ui::kbd("W", cx))),
@@ -692,7 +693,7 @@ impl Render for AskSheet {
                     .px(space::LG)
                     .gap(space::XS)
                     .when(can_submit, |b| {
-                        b.on_click(cx.listener(move |this, _, w, cx| this.act_allow(&allow, w, cx)))
+                        b.on_hint_click(cx.listener(move |this, _, w, cx| this.act_allow(&allow, w, cx)))
                     })
                     .when(!can_submit, |b| b.opacity(0.5).cursor_default())
                     .when(!self.native, |b| b.child(kbd_on_primary("A", cx))),
@@ -825,7 +826,7 @@ impl Render for AskSheet {
                             .child(
                                 ui::quiet_button("waiting.hud.open", "Open Detached", cx)
                                     .test_support()
-                                    .on_click(move |_, _, cx| {
+                                    .on_hint_click(move |_, _, cx| {
                                         waiting_hud::open_sheet(key.clone(), cx);
                                     }),
                             )
@@ -833,7 +834,7 @@ impl Render for AskSheet {
                                 ui::icon_button("waiting.hud.close", Icon::Close, cx)
                                     .test_support()
                                     .aria_label("Hide Needs you")
-                                    .on_click(|_, _, cx| cx.defer(waiting_hud::dismiss)),
+                                    .on_hint_click(|_, _, cx| cx.defer(waiting_hud::dismiss)),
                             ),
                     )
             })

@@ -51,6 +51,7 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 - `Scope::open_chat`, `chat_action` and `answer_ask` open a host conversation and apply commands
   using chat, session-entry and ask IDs. `Scope::chat_history`, `chat_archive`,
   `chat_transcript` and `edit_chat_history` read and change its history.
+- `Scope::stop_agent` stops a live agent by its session-entry ID in the serving workspace.
 - `ChatAction::Messages` changes group membership or wake preference for the current entry.
   The host resolves the conversation and confirms the write after saving it.
 - `Scope::chat_attachments` loads attachments selected from the host's files.
@@ -59,6 +60,8 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 - `Scope::preview_fix` and `fix_action` preview and apply Council Fix actions by finding ID.
 - `Scope::preview_acceptance` and `accept_session` review a session's commits on its serving
   kernel and apply the selected check, local merge or push and MR set.
+- `Scope::draft_commit_message` and `cancel_commit_draft` control a Review draft on the same
+  kernel. The quota resource uses `ReadLimits` to load that machine's persisted windows.
 - `Scope::create_mr`, `edit_forge` and `mr_comparison` — submit forge forms and actions or compare an
   MR on the selected kernel, with a named fetch for missing refs.
 - `Scope::read_settings`, `edit_settings` and `verify_account` — load account and Git page data,

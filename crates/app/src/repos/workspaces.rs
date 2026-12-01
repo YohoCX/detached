@@ -11,6 +11,7 @@ use gpui_kit::{
     prelude::FluentBuilder, px,
 };
 
+use crate::ui::key_hints::HintClick;
 use super::{State, caret, select_local, select_workspace, widget, workspace_then};
 use crate::remote::{self, HostView, Hosts};
 use crate::ui::theme::mono;
@@ -292,7 +293,7 @@ impl Workspaces {
             .aria_label(w.name.clone())
             .aria_description(tip.clone())
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .on_click(cx.listener(move |this, _, _, cx| this.switch(&scope, id.clone(), cx)))
+            .on_hint_click(cx.listener(move |this, _, _, cx| this.switch(&scope, id.clone(), cx)))
             .child(
                 div()
                     .flex()
@@ -316,14 +317,14 @@ impl Workspaces {
                     .child(format!("{n} folder{}", if n == 1 { "" } else { "s" })),
             )
             .child(
-                hover_button("rename", Icon::Edit, format!("Rename {}", w.name), cx).on_click(
+                hover_button("rename", Icon::Edit, format!("Rename {}", w.name), cx).on_hint_click(
                     cx.listener(move |this, _, window, cx| {
                         this.rename(rename_scope.clone(), rename_id.clone(), window, cx)
                     }),
                 ),
             )
             .child(
-                hover_button("remove", Icon::Close, format!("Delete {}", w.name), cx).on_click(
+                hover_button("remove", Icon::Close, format!("Delete {}", w.name), cx).on_hint_click(
                     cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         if let Some(o) = &mut this.open {
@@ -377,12 +378,12 @@ impl Workspaces {
             .child(
                 small("workspaces.delete.confirm", "Delete")
                     .text_color(t.error)
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                    .on_hint_click(cx.listener(move |this, _, window, cx| {
                         this.delete(scope.clone(), id.clone(), window, cx)
                     })),
             )
             .child(
-                small("workspaces.delete.cancel", "Cancel").on_click(cx.listener(
+                small("workspaces.delete.cancel", "Cancel").on_hint_click(cx.listener(
                     |this, _, _, cx| {
                         if let Some(o) = &mut this.open {
                             o.deleting = None;
@@ -460,7 +461,7 @@ impl Workspaces {
             .aria_toggled(active.into())
             .aria_label(host.name.clone())
             .aria_description(sub.clone())
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_hint_click(cx.listener(move |this, _, _, cx| {
                 this.open = None;
                 remote::switch_to_host(remote.clone(), cx);
                 cx.notify();
@@ -555,7 +556,7 @@ impl Workspaces {
             .rounded(radius::ITEM)
             .text_color(t.fg)
             .hover(|s| s.bg(t.hover))
-            .on_click(cx.listener(|this, _, window, cx| {
+            .on_hint_click(cx.listener(|this, _, window, cx| {
                 this.open = None;
                 cx.notify();
                 actions::dispatch(window, cx, "remote.connect");
@@ -673,7 +674,7 @@ impl Render for Workspaces {
             self.open.is_some(),
             cx,
         )
-        .on_click(cx.listener(|this, _, window, cx| this.toggle(window, cx)))
+        .on_hint_click(cx.listener(|this, _, window, cx| this.toggle(window, cx)))
         .child(Icon::Folder.size(px(14.)))
         .child(div().min_w_0().truncate().child(label))
         .child(caret(cx));

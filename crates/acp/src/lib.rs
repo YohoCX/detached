@@ -332,7 +332,7 @@ impl Acp {
 fn wants_full_flag(spec: &Spec) -> Option<&'static str> {
     let flag = spec.provider.full_flag()?;
     let full = Mode::parse(&spec.mode) == Some(Mode::Full);
-    (full && spec.kind != Kind::Untrusted && (spec.kind != Kind::Chat || spec.trusted))
+    (full && (spec.kind == Kind::Verifier || (spec.kind == Kind::Chat && spec.trusted)))
         .then_some(flag)
 }
 
@@ -341,7 +341,8 @@ fn wants_full_flag(spec: &Spec) -> Option<&'static str> {
 fn config_of(spec: &Spec) -> Vec<(String, String)> {
     let mode = if wants_full_flag(spec).is_some() {
         None
-    } else if (spec.provider.id == CODEX.id && spec.kind != Kind::Chat)
+    } else if spec.kind == Kind::Draft
+        || (spec.provider.id == CODEX.id && spec.kind != Kind::Chat)
         || (spec.kind == Kind::Untrusted && Mode::parse(&spec.mode) == Some(Mode::Full))
     {
         Some(Mode::Ask.as_str().to_string())
@@ -818,6 +819,10 @@ struct Open {
 }
 
 impl backend::Session for Open {
+    fn process_tree(&self) -> Option<detached_core::os::ProcessTree> {
+        self.live.adapter.tree
+    }
+
     fn prompt(&self, prompt: &Prompt) -> Result<()> {
         self.live.adapter.blocks(prompt)?;
         let mut demux = self.live.demux.lock().unwrap();
@@ -973,6 +978,7 @@ struct Adapter {
     system_prompt: bool,
     #[cfg(test)]
     pid: u32,
+    tree: Option<detached_core::os::ProcessTree>,
     on_event: Arc<dyn Fn(Event) + Send + Sync>,
     /// Its stdout ended: it answers nothing more.
     eof: Arc<AtomicBool>,
@@ -992,6 +998,7 @@ impl Adapter {
     ) -> Result<Adapter> {
         let mut proc = Proc::spawn_guarded(spec, exit_guard.clone())?;
         let pid = proc.pid();
+        let tree = proc.process_tree();
         let (stdin, stdout) = (proc.stdin.take(), proc.stdout.take());
         let (Some(mut stdin), Some(stdout)) = (stdin, stdout) else {
             return Err(Error::Other("The adapter has no pipes".into()));
@@ -1117,6 +1124,7 @@ impl Adapter {
             system_prompt: false,
             #[cfg(test)]
             pid,
+            tree,
             on_event,
             eof,
             asked,

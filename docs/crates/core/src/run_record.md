@@ -39,6 +39,8 @@ its existing event log.
 
 1. `kernel::session` starts measuring when it sends the prompt. It saves a turn on completion
    or interruption, with the token count and model available from the backend at the time.
+   The turn starts with its account's saved quota baseline and uses a new pre-turn reading
+   when available. A post-turn reading also updates the shared quota store.
 2. Claude supplies a model from its turn initialization and assistant messages. An adapter that
    reports a model setting supplies the active id it confirmed when the prompt went out.
 3. Chats save to `turns/` in the local store. Council appends `turn_finished` to its run log.

@@ -45,9 +45,11 @@ and operations, including agent adapter progress. The host authorizes connection
    Chat upserts and removals are keyed by scoped host IDs. Each chat reuses retained session
    entries by their IDs and keeps the feed order. Waiting rows resolve their session IDs after
    chat projection. Council upserts preserve run identity and replay ordered record events.
-   The same update carries step progress and the message view for the subscribed workspace.
+   The same update carries step progress, the message view, active worker sessions and agent
+   resource readings for the subscribed workspace.
    History revisions invalidate chat and Council history resources in the subscribed scope.
-   The Agents page reads the host's CLI checks, catalog and install progress from the feed.
+   The Agents page reads the host's CLI checks, catalog, install progress and Keep awake mode
+   from the feed. Review reads draft progress and results from the acceptance projection.
 3. The host batches changes per frame and waits for each state frame's acknowledgment. Dirtiness
    accumulates as one signal. A reader that falls behind receives a fresh snapshot after it acks.
    The same feed sends coalesced resource invalidations even if projected values stay equal.

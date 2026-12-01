@@ -23,6 +23,7 @@ use crate::actions::{self, Group, Registration};
 use crate::dock::DocKind;
 use crate::ui;
 use crate::util::folder_name;
+use crate::ui::key_hints::HintClick;
 use kernel::calls::{FileSource, Scope, WorkspaceEdit};
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
@@ -224,7 +225,7 @@ impl Render for Loose {
             let scope = self.scope.clone();
             ui::button("loose.add", format!("Add {name} to the workspace"), cx)
                 .test_support()
-                .on_click(move |_, _, cx| {
+                .on_hint_click(move |_, _, cx| {
                     let (path, target, repo) = (path.clone(), scope.clone(), root.clone());
                     crate::repos::workspace_then(
                         &scope,

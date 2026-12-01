@@ -187,6 +187,7 @@ impl Settings {
         check!("panels", marks::Council);
         check!("files", files::TreeSettings);
         check!(crate::git::pull::BLOCK, crate::git::pull::Config);
+        check!(crate::os::KeepAwake::BLOCK, crate::os::KeepAwake);
         check!(secrets::BLOCK, BTreeMap<String, Vec<String>>);
         check!(skills::BLOCK, skills::Config);
         check!(crate::store::TRUST, BTreeMap<String, String>);

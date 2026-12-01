@@ -3,17 +3,18 @@ use detached_core::sessions::ComparisonBase;
 use detached_core::sessions::acceptance::{Action, Merge, Outcome, Row, Selection};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    App, ClipboardItem, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder,
 };
 use kernel::calls::Scope;
 use kernel::resource::Interest;
-use kernel::workset::acceptance::{self, Run};
+use kernel::workset::acceptance::{self, Draft, Run};
 use kernel::workspace::Workspace;
 
 use crate::ui::{self, Signal, space, text, theme};
 use crate::{keymap, sessions};
+use crate::ui::key_hints::HintClick;
 
 pub(super) struct Review {
     selected: Option<String>,
@@ -168,12 +169,12 @@ impl Review {
                     ui::primary_button("review.confirm", "Confirm", cx)
                         .test_support()
                         .when(!chord.is_empty(), |b| b.child(ui::kbd(chord, cx)))
-                        .when(online, |b| b.on_click(cx.listener(|this, _, _, cx| this.confirm(cx)))),
+                        .when(online, |b| b.on_hint_click(cx.listener(|this, _, _, cx| this.confirm(cx)))),
                 )
                 .child(
                     ui::quiet_button("review.cancel", "Cancel", cx)
                         .test_support()
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_hint_click(cx.listener(|this, _, _, cx| {
                             this.confirm = None;
                             cx.notify();
                         })),
@@ -190,12 +191,12 @@ impl Review {
                 .child(
                     ui::quiet_button("review.open", "Open Changes", cx)
                         .test_support()
-                        .on_click(move |_, w, cx| sessions::open_review(&sid, w, cx)),
+                        .on_hint_click(move |_, w, cx| sessions::open_review(&sid, w, cx)),
                 )
                 .child(
                     ui::quiet_button("review.refresh", "Refresh", cx)
                         .test_support()
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_hint_click(cx.listener(|this, _, _, cx| {
                             if let Some(current) = &this.current {
                                 current.rows.refresh(cx);
                             }
@@ -205,7 +206,7 @@ impl Review {
                     d.child(
                         ui::button("review.publish", format!("Push & MR set ({publish})…"), cx)
                             .test_support()
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_hint_click(cx.listener(move |this, _, _, cx| {
                                 this.request(
                                     Action::Publish {
                                         title: title.clone(),
@@ -220,7 +221,7 @@ impl Review {
                         ui::primary_button("review.merge", format!("Accept & merge ({merge})"), cx)
                             .test_support()
                             .when(!chord.is_empty(), |b| b.child(ui::kbd(chord, cx)))
-                            .on_click(cx.listener(|this, _, _, cx| this.merge(cx))),
+                            .on_hint_click(cx.listener(|this, _, _, cx| this.merge(cx))),
                     )
                 })
                 .when(running, |d| d.child("Working…"))
@@ -309,6 +310,7 @@ impl Review {
                     .when_some(note.filter(|s| !s.is_empty()), |d, note| {
                         d.child(div().text_size(text::SMALL).child(note.to_owned()))
                     })
+                    .children(draft_controls(current, row, i, cx))
                     .when_some(
                         (online && !running && self.confirm.is_none() && row.can_check())
                             .then(|| row.selection())
@@ -318,7 +320,7 @@ impl Review {
                                 div().child(
                                     ui::quiet_button(("review.check", i), "Run check", cx)
                                         .test_support()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                        .on_hint_click(cx.listener(move |this, _, _, cx| {
                                             if let Some(current) = &this.current {
                                                 Self::start(
                                                     current,
@@ -364,7 +366,7 @@ impl Review {
                                             cx,
                                         )
                                         .test_support()
-                                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                                        .on_hint_click(move |_, _, cx| cx.open_url(&url)),
                                     ),
                                 );
                             }
@@ -399,6 +401,119 @@ impl Review {
             .child(actions)
             .children(rows)
     }
+}
+
+fn draft_controls(current: &Current, row: &Row, i: usize, cx: &App) -> Option<Div> {
+    let run = current.run.read(cx);
+    let scope = Workspace::get(cx).scope();
+    let online = scope.id() == current.scope.id() && scope.is_connected();
+    let mut controls = div().flex().flex_col().gap(space::SM);
+    let mut actions = div().flex().gap(space::SM);
+    let staged = row.staged.as_ref().ok().and_then(Option::as_ref);
+    if let Some(draft) = run.drafts.get(&row.checkout) {
+        match draft {
+            Draft::Running(op) => {
+                let (id, checkout, op) = (current.id.clone(), row.checkout.clone(), *op);
+                let scope = scope.clone();
+                return Some(controls.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::SM)
+                        .text_size(text::SMALL)
+                        .child("Drafting commit message…")
+                        .when(online, |row| {
+                            row.child(
+                                ui::quiet_button(("review.draft.cancel", i), "Cancel draft", cx)
+                                    .test_support()
+                                    .on_hint_click(move |_, _, cx| {
+                                        let done = scope.cancel_commit_draft(
+                                            cx,
+                                            id.clone(),
+                                            checkout.clone(),
+                                            op,
+                                        );
+                                        report_draft(done, cx);
+                                    }),
+                            )
+                        }),
+                ));
+            }
+            Draft::Ready(message) => {
+                let stale = message.stale || staged != Some(&message.staged);
+                controls = controls.child(field(
+                    "Commit message draft",
+                    ("review.draft.text", i),
+                    message.text.clone(),
+                    None,
+                    cx,
+                ));
+                if stale {
+                    let label = "Stale · HEAD or staged changes moved";
+                    controls = controls.child(
+                        div()
+                            .id(("review.draft.stale", i))
+                            .test_support()
+                            .aria_label(label)
+                            .flex()
+                            .items_center()
+                            .gap(space::SM)
+                            .text_size(text::SMALL)
+                            .child(ui::signal_dot(Signal::Wait, cx))
+                            .child(label),
+                    );
+                } else if online {
+                    let text = message.text.clone();
+                    actions = actions.child(
+                        ui::quiet_button(("review.draft.copy", i), "Copy message", cx)
+                            .test_support()
+                            .on_hint_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                            }),
+                    );
+                }
+            }
+        }
+    } else if staged.is_none() {
+        return row.staged.as_ref().err().map(|error| {
+            field(
+                "Commit message draft",
+                ("review.draft.error", i),
+                error.clone(),
+                Some(Signal::Fail),
+                cx,
+            )
+        });
+    }
+    if online
+        && let (Some(staged), Some(selection)) = (staged.cloned(), row.selection())
+    {
+        let id = current.id.clone();
+        let scope = scope.clone();
+        actions = actions.child(
+            ui::quiet_button(("review.draft", i), "Draft commit message with AI", cx)
+                .test_support()
+                .on_hint_click(move |_, _, cx| {
+                    let done = scope.draft_commit_message(
+                        cx,
+                        id.clone(),
+                        selection.clone(),
+                        staged.clone(),
+                    );
+                    report_draft(done, cx);
+                }),
+        );
+    }
+    Some(controls.child(actions))
+}
+
+fn report_draft(done: gpui_kit::Task<detached_core::error::Result<()>>, cx: &App) {
+    cx.spawn(async move |cx| {
+        if let Err(error) = done.await {
+            cx.update(|cx| crate::chat::say(format!("Draft commit message: {error}"), cx));
+        }
+    })
+    .detach();
 }
 
 fn short(sha: &str) -> &str {
@@ -486,7 +601,7 @@ impl Render for Review {
                     .test_support()
                     .aria_selected(selected)
                     .when(selected, |b| b.bg(t.selected).text_color(t.fg))
-                    .on_click(cx.listener(move |this, _, _, cx| this.select(Some(id.clone()), cx)))
+                    .on_hint_click(cx.listener(move |this, _, _, cx| this.select(Some(id.clone()), cx)))
             })
             .collect::<Vec<_>>();
         div()

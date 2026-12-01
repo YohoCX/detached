@@ -28,6 +28,7 @@ use super::{
     RELAY_BLOCK, RelayProbe, client_network, fingerprint_for, host_key_id, probe_relay,
     relay_display_name, set_start_at_login,
 };
+use crate::ui::key_hints::HintClick;
 use crate::shell;
 use crate::ui::overlay::{Kind, Layer};
 use crate::ui::theme::mono;
@@ -775,7 +776,7 @@ impl Render for SetupSheet {
                     window,
                     cx,
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_hint_click(cx.listener(|this, _, _, cx| {
                     this.start_at_login = !this.start_at_login;
                     cx.notify();
                 }));
@@ -901,7 +902,7 @@ impl Render for SetupSheet {
                             .role(Role::Button)
                             .aria_label("Continue")
                             .when(self.busy, |b| b.opacity(0.5))
-                            .on_click(cx.listener(|this, _, _, cx| this.finish_enable(cx))),
+                            .on_hint_click(cx.listener(|this, _, _, cx| this.finish_enable(cx))),
                     )
                     .into_any_element();
                 (body, footer)
@@ -930,7 +931,7 @@ impl Render for SetupSheet {
                     window,
                     cx,
                 )
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_hint_click(cx.listener(|this, _, _, cx| {
                     this.relays.public = !this.relays.public;
                     cx.notify();
                 }));
@@ -1074,7 +1075,7 @@ impl Render for SetupSheet {
                             .flex_col()
                             .items_start()
                             .gap(space::XS)
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_hint_click(cx.listener(|this, _, _, cx| {
                                 this.step = SetupStep::OwnServer;
                                 cx.notify();
                             }))
@@ -1127,7 +1128,7 @@ impl Render for SetupSheet {
                             .test_support()
                             .role(Role::Button)
                             .aria_label("Back")
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_hint_click(cx.listener(|this, _, _, cx| {
                                 this.step = SetupStep::Enable;
                                 cx.notify();
                             })),
@@ -1138,7 +1139,7 @@ impl Render for SetupSheet {
                             .role(Role::Button)
                             .aria_label("Continue")
                             .when(self.busy, |b| b.opacity(0.5))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_hint_click(cx.listener(|this, _, _, cx| {
                                 this.save_relays_and_invite(cx);
                             })),
                     )
@@ -1249,7 +1250,7 @@ impl Render for SetupSheet {
                                                     self.install_kind == InstallKind::Docker,
                                                     |b| b.border_color(t.selected_ring),
                                                 )
-                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                .on_hint_click(cx.listener(|this, _, _, cx| {
                                                     this.install_kind = InstallKind::Docker;
                                                     cx.notify();
                                                 })),
@@ -1263,7 +1264,7 @@ impl Render for SetupSheet {
                                                         self.install_kind == InstallKind::Deb,
                                                         |b| b.border_color(t.selected_ring),
                                                     )
-                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                    .on_hint_click(cx.listener(|this, _, _, cx| {
                                                         this.install_kind = InstallKind::Deb;
                                                         cx.notify();
                                                     })),
@@ -1277,7 +1278,7 @@ impl Render for SetupSheet {
                                                 .test_support()
                                                 .role(Role::Button)
                                                 .aria_label(copy_label)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                .on_hint_click(cx.listener(move |this, _, _, cx| {
                                                     this.copy_text(copy_cmd.clone(), true, cx);
                                                 })),
                                             ),
@@ -1328,7 +1329,7 @@ impl Render for SetupSheet {
                                             .test_support()
                                             .role(Role::Button)
                                             .aria_label("Check")
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                            .on_hint_click(cx.listener(|this, _, _, cx| {
                                                 this.check_server(cx);
                                             })),
                                     ),
@@ -1352,7 +1353,7 @@ impl Render for SetupSheet {
                             .test_support()
                             .role(Role::Button)
                             .aria_label("Back")
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_hint_click(cx.listener(|this, _, _, cx| {
                                 this.step = SetupStep::Relays;
                                 cx.notify();
                             })),
@@ -1363,7 +1364,7 @@ impl Render for SetupSheet {
                             .role(Role::Button)
                             .aria_label("Add server")
                             .when(!can_pair, |b| b.opacity(0.5))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_hint_click(cx.listener(|this, _, _, cx| {
                                 this.pair_server(cx);
                             })),
                     )
@@ -1433,7 +1434,7 @@ impl Render for SetupSheet {
                                                         .test_support()
                                                         .role(Role::Button)
                                                         .aria_label(copy_label)
-                                                        .on_click(cx.listener(
+                                                        .on_hint_click(cx.listener(
                                                             move |this, _, _, cx| {
                                                                 this.copy_text(
                                                                     encoded_copy.clone(),
@@ -1452,7 +1453,7 @@ impl Render for SetupSheet {
                                                         .test_support()
                                                         .role(Role::Button)
                                                         .aria_label("Regenerate")
-                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                        .on_hint_click(cx.listener(|this, _, _, cx| {
                                                             this.issue_invite(cx);
                                                         })),
                                                     ),
@@ -1585,7 +1586,7 @@ impl Render for SetupSheet {
                                             .role(Role::Button)
                                             .aria_label("Deny")
                                             .when(*working, |b| b.opacity(0.5))
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                            .on_hint_click(cx.listener(|this, _, _, cx| {
                                                 this.decide_knock(false, cx);
                                             })),
                                     )
@@ -1599,7 +1600,7 @@ impl Render for SetupSheet {
                                         .role(Role::Button)
                                         .aria_label("Approve device")
                                         .when(*working, |b| b.opacity(0.5))
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                        .on_hint_click(cx.listener(|this, _, _, cx| {
                                             this.decide_knock(true, cx);
                                         })),
                                     ),
@@ -1634,7 +1635,7 @@ impl Render for SetupSheet {
                                 .test_support()
                                 .role(Role::Button)
                                 .aria_label("Generate new invitation")
-                                .on_click(cx.listener(|this, _, _, cx| this.issue_invite(cx))),
+                                .on_hint_click(cx.listener(|this, _, _, cx| this.issue_invite(cx))),
                             ),
                         )
                         .into_any_element(),
@@ -1650,7 +1651,7 @@ impl Render for SetupSheet {
                                     .test_support()
                                     .role(Role::Button)
                                     .aria_label("Try again")
-                                    .on_click(cx.listener(|this, _, _, cx| this.issue_invite(cx))),
+                                    .on_hint_click(cx.listener(|this, _, _, cx| this.issue_invite(cx))),
                             ),
                         )
                         .into_any_element(),
@@ -1670,7 +1671,7 @@ impl Render for SetupSheet {
                             .test_support()
                             .role(Role::Button)
                             .aria_label("Back")
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_hint_click(cx.listener(move |this, _, _, cx| {
                                 this._tick_task = None;
                                 this.step = back_step;
                                 cx.notify();
@@ -1681,7 +1682,7 @@ impl Render for SetupSheet {
                             .test_support()
                             .role(Role::Button)
                             .aria_label("Skip for now")
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_hint_click(cx.listener(|this, _, _, cx| {
                                 this._tick_task = None;
                                 this.step = SetupStep::Done;
                                 cx.notify();
@@ -1789,7 +1790,7 @@ impl Render for SetupSheet {
                                         .test_support()
                                         .role(Role::Button)
                                         .aria_label("Open Settings › Remote")
-                                        .on_click(|_, window, cx| {
+                                        .on_hint_click(|_, window, cx| {
                                             shell::close_overlay(window, cx);
                                             crate::settings::open(cx, "remote");
                                         }),
@@ -1803,7 +1804,7 @@ impl Render for SetupSheet {
                                         .test_support()
                                         .role(Role::Button)
                                         .aria_label("Test network")
-                                        .on_click(|_, window, cx| {
+                                        .on_hint_click(|_, window, cx| {
                                             crate::settings::open_remote_network_check(window, cx);
                                         }),
                                     ),
@@ -1830,7 +1831,7 @@ impl Render for SetupSheet {
                             .test_support()
                             .role(Role::Button)
                             .aria_label("Done")
-                            .on_click(|_, window, cx| shell::close_overlay(window, cx)),
+                            .on_hint_click(|_, window, cx| shell::close_overlay(window, cx)),
                     )
                     .into_any_element();
                 (body, footer)

@@ -27,6 +27,7 @@ use crate::ui::suggest::{Commit, Focused};
 use crate::ui::{self, Icon, Suggest, segmented, space, text, theme};
 use crate::util::{Status, base_name, dir_name, status_of};
 use crate::{actions, chat};
+use crate::ui::key_hints::HintClick;
 use kernel::blocking;
 use kernel::calls::ScopeId;
 use kernel::repo::Repo;
@@ -722,7 +723,7 @@ impl Tree {
         let mode = |id, label, icon, value, count, action| {
             segmented::icon(id, label, icon, count, action, current == value, cx)
                 .test_support()
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_hint_click(cx.listener(move |this, _, _, cx| {
                     ui_state::set(MODE, value, cx);
                     this.sel = None;
                     this.scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -754,7 +755,7 @@ impl Tree {
             .child(
                 ui::titled(
                     ui::icon_button("tree.find", Icon::Search.size(text::TITLE), cx)
-                        .on_click(|_, window, cx| actions::dispatch(window, cx, "find.inFiles")),
+                        .on_hint_click(|_, window, cx| actions::dispatch(window, cx, "find.inFiles")),
                     "Find in files",
                 )
                 .test_support(),
@@ -774,7 +775,7 @@ impl Tree {
                         )
                         .test_support()
                         .when(at, |d| d.text_color(t.accent))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_hint_click(cx.listener(|this, _, _, cx| {
                             this.browse = !this.browse;
                             cx.notify();
                         })),
@@ -782,7 +783,7 @@ impl Tree {
                 })
                 .child(
                     fold.test_support()
-                        .on_click(|_, w, cx| shell::toggle_side(Column::Explorer, w, cx)),
+                        .on_hint_click(|_, w, cx| shell::toggle_side(Column::Explorer, w, cx)),
                 )
             });
         let modes = div()
@@ -831,7 +832,7 @@ impl Tree {
             .test_support()
             .aria_label("Back to the working tree")
             .tooltip(tip("Back to the working tree"))
-            .on_click(|_, _, cx| set_ref("", cx));
+            .on_hint_click(|_, _, cx| set_ref("", cx));
         let ref_bar = ui::band(div(), cx)
             .flex()
             .flex_none()
@@ -876,7 +877,7 @@ impl Tree {
                     .aria_toggled(nest.into())
                     .when(nest, |b| b.text_color(t.accent))
                     .tooltip(tip("Nest related files"))
-                    .on_click(cx.listener(move |_, _, _, cx| {
+                    .on_hint_click(cx.listener(move |_, _, _, cx| {
                         ui_state::set("tree.nesting", !nest, cx);
                         cx.notify();
                     })),
@@ -886,7 +887,7 @@ impl Tree {
             d.child(
                 ui::quiet_button("tree.browse.done", "Done", cx)
                     .test_support()
-                    .on_click(cx.listener(|this, _, w, cx| {
+                    .on_hint_click(cx.listener(|this, _, w, cx| {
                         this.browse = false;
                         w.focus(&this.focus, cx);
                         cx.notify();
@@ -942,7 +943,7 @@ impl Tree {
                     .gap(space::SM)
                     .child(ui::status(status_of(&change), cx))
                     .child(div().truncate().child(change.path.clone()))
-                    .on_click(
+                    .on_hint_click(
                         cx.listener(move |this, _, _, cx| this.open_change(&repo, &change, cx)),
                     )
                     .into_any_element();
@@ -974,7 +975,7 @@ impl Tree {
                     .h(px(26.))
                     .px(space::MD)
                     .gap(space::SM)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_hint_click(cx.listener(move |this, _, _, cx| {
                         this.activate(&repo, "", available.then_some(open), false, cx)
                     }))
                     .child(
@@ -1037,7 +1038,7 @@ impl Tree {
                     cx.stop_propagation();
                 });
                 let chevron = chevron.id(("tree.chevron", i)).test_support();
-                chevron.on_click(toggle).into_any_element()
+                chevron.on_hint_click(toggle).into_any_element()
             }
             false => chevron.into_any_element(),
         };
@@ -1104,7 +1105,7 @@ impl Tree {
             .pr(space::MD)
             .whitespace_nowrap()
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .on_click(cx.listener(move |this, e: &gpui_kit::ClickEvent, w, cx| {
+            .on_hint_click(cx.listener(move |this, e: &gpui_kit::ClickEvent, w, cx| {
                 if e.modifiers().alt && expand.is_none() && !path.is_empty() {
                     let loc = Location {
                         repo: repo.clone(),

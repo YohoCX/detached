@@ -1,8 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
+use detached_core::adapters::{self, PROVIDERS};
+use detached_core::backend::{Kind, Spec};
+use detached_core::chat_settings::Preset;
 use detached_core::error::{Error, Result};
 use detached_core::sessions::acceptance::{self, Action, Outcome, Row, Selection};
+use detached_core::sessions::acceptance::draft::{self, Staged};
 use detached_core::sessions::{Job, Workset, chat_owner};
 use gpui::{App, AppContext, Entity, Global, Task};
 
@@ -10,7 +14,7 @@ use crate::activity::{Activity, Level, Notice};
 use crate::calls::{Scope, ScopeId};
 use crate::resource::{self, Input, On, Policy, Resource};
 use crate::workspace::Workspace;
-use crate::{invalidate, session};
+use crate::{blocking, invalidate, session};
 
 pub fn preview(cx: &mut App, scope: Scope, set: &Workset) -> Entity<Resource<Vec<Row>>> {
     let key = format!("acceptance\0{}\0{:?}", set.id, set.members);
@@ -37,6 +41,14 @@ pub fn preview(cx: &mut App, scope: Scope, set: &Workset) -> Entity<Resource<Vec
 pub struct Run {
     pub running: bool,
     pub results: Vec<(Selection, Action, Outcome)>,
+    #[serde(default)]
+    pub drafts: HashMap<String, Draft>,
+}
+
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Draft {
+    Running(u64),
+    Ready(draft::Message),
 }
 
 #[derive(Default)]
@@ -77,6 +89,99 @@ pub(crate) fn project(scope: &ScopeId, mut snapshot: Snapshot, cx: &mut App) {
             }
         });
     }
+}
+
+pub(crate) fn start_draft(
+    cx: &mut App,
+    scope: ScopeId,
+    id: String,
+    selection: Selection,
+    staged: Staged,
+) -> Task<Result<()>> {
+    let run = run(cx, &scope, &id);
+    let checkout = selection.checkout;
+    if matches!(run.read(cx).drafts.get(&checkout), Some(Draft::Running(_))) {
+        return Task::ready(Err(Error::Other(
+            "A draft is already running for this checkout.".into(),
+        )));
+    }
+    let core = crate::core(cx).clone();
+    let op = core.ops.id();
+    run.update(cx, |r, cx| {
+        r.drafts.insert(checkout.clone(), Draft::Running(op));
+        cx.notify();
+    });
+    cx.global_mut::<Runs>();
+    let workspace = scope.workspace;
+    let path = checkout.clone();
+    let done = blocking::run(cx, move || {
+        core.op(op, |cancel| {
+            let settings = core.get_settings();
+            let agents: adapters::Config = settings.block(adapters::BLOCK).unwrap_or_default();
+            let preset = Preset::read(&settings);
+            let providers = || PROVIDERS.into_iter().filter(|p| agents.shows(p));
+            let provider = providers()
+                .find(|p| p.id == preset.provider)
+                .or_else(|| providers().next())
+                .ok_or_else(|| Error::Other("Enable an agent to draft commit messages.".into()))?;
+            let mut spec = Spec::new(provider, "", Kind::Draft);
+            if let Some(choices) = preset.providers.get(provider.id) {
+                spec.model.clone_from(&choices.model);
+                spec.effort.clone_from(&choices.effort);
+                spec.validate_choices = true;
+            }
+            let job = Job {
+                ws: &workspace,
+                id: &id,
+                repo: &selection.repo,
+                cancel,
+                progress: &|_| {},
+            };
+            draft::generate(
+                &core,
+                job,
+                &path,
+                staged,
+                session::backend_for(&core, provider),
+                spec,
+            )
+        })
+    });
+    cx.spawn(async move |cx| {
+        let result = done.await;
+        cx.update(|cx| {
+            let result = run.update(cx, |r, cx| {
+                if !matches!(r.drafts.get(&checkout), Some(Draft::Running(id)) if *id == op) {
+                    return Ok(());
+                }
+                match result {
+                    Ok(message) => {
+                        r.drafts.insert(checkout, Draft::Ready(message));
+                    }
+                    Err(error) => {
+                        r.drafts.remove(&checkout);
+                        cx.notify();
+                        return Err(error);
+                    }
+                }
+                cx.notify();
+                Ok(())
+            });
+            cx.global_mut::<Runs>();
+            result
+        })
+    })
+}
+
+pub(crate) fn cancel_draft(cx: &mut App, scope: &ScopeId, id: &str, checkout: &str, op: u64) {
+    run(cx, scope, id).update(cx, |r, cx| {
+        if matches!(r.drafts.get(checkout), Some(Draft::Running(current)) if *current == op) {
+            Activity::cancel_op(op, cx);
+            r.drafts.remove(checkout);
+            cx.notify();
+        }
+    });
+    cx.global_mut::<Runs>();
 }
 
 fn busy(cx: &App, workspace: &str, id: &str, rows: &[Selection]) -> bool {
@@ -206,6 +311,7 @@ pub(crate) fn start(
 mod tests {
     use std::fs;
     use std::sync::Arc;
+    use std::sync::atomic::Ordering;
 
     use detached_core::git::testutil::Sandbox;
     use detached_core::sessions;
@@ -215,6 +321,32 @@ mod tests {
     use crate::remote::{LinkState, Remote};
     use crate::resource::Interest;
     use crate::{blocking, wait_until};
+
+    #[gpui::test]
+    fn cancelling_a_draft_cancels_only_its_operation(cx: &mut TestAppContext) {
+        let _dir = crate::boot(cx);
+        let (run, core, api, web, cancel) = cx.update(|cx| {
+            let scope = Scope::local("workspace".into());
+            let run = run(cx, scope.id(), "session");
+            let core = crate::core(cx).clone();
+            let (api, web) = (core.ops.id(), core.ops.id());
+            run.update(cx, |r, _| {
+                r.drafts.insert("api".into(), Draft::Running(api));
+                r.drafts.insert("web".into(), Draft::Running(web));
+            });
+            cancel_draft(cx, scope.id(), "session", "api", web);
+            assert!(matches!(run.read(cx).drafts.get("api"), Some(Draft::Running(id)) if *id == api));
+            let cancel = scope.cancel_commit_draft(cx, "session".into(), "api".into(), api);
+            (run, core, api, web, cancel)
+        });
+        cx.foreground_executor().block_test(cancel).unwrap();
+        cx.read(|cx| {
+            assert!(core.ops.start(api).load(Ordering::SeqCst));
+            assert!(!core.ops.start(web).load(Ordering::SeqCst));
+            assert!(!run.read(cx).drafts.contains_key("api"));
+            assert!(matches!(run.read(cx).drafts.get("web"), Some(Draft::Running(id)) if *id == web));
+        });
+    }
 
     #[gpui::test]
     fn host_review_keeps_partial_results_and_refuses_a_concurrent_batch(cx: &mut TestAppContext) {

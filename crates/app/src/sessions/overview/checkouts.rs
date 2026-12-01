@@ -15,6 +15,7 @@ use kernel::{doc::Doc, repo::Repo, workspace::Workspace};
 use super::{Overview, file_row, heading, sync_line};
 use crate::ui::{self, GAP, Icon, radius, text, theme};
 use crate::{actions, dock, repos};
+use crate::ui::key_hints::HintClick;
 
 struct Checkout<'a> {
     index: usize,
@@ -104,7 +105,7 @@ impl Overview {
                 ui::primary_button("overview.addFolder", "Add a folder…", cx),
                 "Add a folder",
             )
-            .on_click(|_, window, cx| repos::add_folders(window, cx))
+            .on_hint_click(|_, window, cx| repos::add_folders(window, cx))
         });
         let mut summary = Vec::new();
         if rows.iter().all(|row| row.status().is_some()) {
@@ -211,7 +212,7 @@ impl Overview {
                                 .hover(|d| d.bg(t.hover).text_color(t.fg))
                                 .child(disclosure(self.clean_expanded).size(text::TITLE))
                                 .child(label)
-                                .on_click(cx.listener(|this, _, _, cx| {
+                                .on_hint_click(cx.listener(|this, _, _, cx| {
                                     this.clean_expanded = !this.clean_expanded;
                                     cx.notify();
                                 }));
@@ -258,9 +259,9 @@ impl Overview {
         let action = |id, icon: Icon, title| {
             ui::titled(ui::icon_button((id, ix), icon.size(text::TITLE), cx), title)
                 .test_support()
-                .opacity(0.)
-                .group_hover(ui::HOVER, |s| s.opacity(1.))
-                .focus_visible(|s| s.opacity(1.).shadow(vec![ring.clone()]))
+                .invisible()
+                .group_hover(ui::HOVER, |s| s.visible())
+                .focus_visible(|s| s.visible().shadow(vec![ring.clone()]))
         };
         let actions = div()
             .flex()
@@ -270,12 +271,12 @@ impl Overview {
             .when(enabled && status.is_some_and(pullable), |d| {
                 d.child(
                     action("overview.pull", Icon::Pull, "Preview pull")
-                        .on_click(move |_, w, cx| preview_pull(&pull_path, w, cx)),
+                        .on_hint_click(move |_, w, cx| preview_pull(&pull_path, w, cx)),
                 )
             })
             .when(enabled, |d| {
                 d.child(
-                    action("overview.switch", Icon::Branch, "Switch branch").on_click(
+                    action("overview.switch", Icon::Branch, "Switch branch").on_hint_click(
                         move |_, w, cx| {
                             Workspace::global(cx).update(cx, |ws, cx| {
                                 ws.set_current(Some(switch_path.clone()), cx);
@@ -286,7 +287,7 @@ impl Overview {
                 )
             })
             .child(
-                action("overview.log", Icon::Tree, "Open repository log").on_click(
+                action("overview.log", Icon::Tree, "Open repository log").on_hint_click(
                     move |_, w, cx| {
                         let doc = Doc::Log {
                             repo: log_path.clone(),
@@ -307,7 +308,7 @@ impl Overview {
                     .aria_expanded(open)
                     .rounded(radius::BADGE)
                     .hover(|d| d.bg(t.hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_hint_click(cx.listener(move |this, _, _, cx| {
                         if !this.toggled.remove(&change_path) {
                             this.toggled.insert(change_path.clone());
                         }

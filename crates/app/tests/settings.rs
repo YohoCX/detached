@@ -4,11 +4,12 @@ mod common;
 
 use common::*;
 use detached_app::settings::{self, Group};
+use detached_core::os::KeepAwake;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, TestAppContext,
-    Window, div, point, px,
+    VisualTestContext, Window, div, point, px,
 };
 
 struct Stub;
@@ -16,6 +17,32 @@ struct Stub;
 impl Render for Stub {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().id("stub").test_support().child("Stub")
+    }
+}
+
+#[gpui_kit::test]
+fn keep_awake_defaults_to_auto_and_saves_each_mode(cx: &mut TestAppContext) {
+    let app = &mut open_app(cx);
+    app.update(|_, cx| settings::open(cx, "agents"));
+    let picked = |app: &mut VisualTestContext, index: usize| {
+        app.update(|w, cx| {
+            w.render_frame(cx);
+            w.within("agents.keepAwake").find(index).checked() == Some(true)
+        })
+    };
+    assert!(picked(app, 0));
+    let dir = app.sb.state.config_dir.clone();
+    for (index, mode) in [
+        (1usize, KeepAwake::On),
+        (2, KeepAwake::Off),
+        (0, KeepAwake::Auto),
+    ] {
+        app.update(|w, cx| w.within("agents.keepAwake").click(index, cx));
+        wait_until(app, |app| picked(app, index));
+        assert_eq!(
+            KeepAwake::read(&detached_core::settings::Settings::load(&dir)),
+            mode
+        );
     }
 }
 

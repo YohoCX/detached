@@ -14,6 +14,7 @@ use super::pipelines::status;
 use super::{glyph, labeled, note};
 use crate::ui::theme::{Theme, mono};
 use crate::ui::{self, Icon, text, theme};
+use crate::ui::key_hints::HintClick;
 use kernel::calls::Scope;
 use kernel::doc::Doc;
 use kernel::forge;
@@ -261,7 +262,7 @@ impl JobLog {
                 d.child(
                     ui::button("job.open", "Open in Browser", cx)
                         .test_support()
-                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                        .on_hint_click(move |_, _, cx| cx.open_url(&url)),
                 )
             })
     }
@@ -285,7 +286,7 @@ impl JobLog {
                 d.aria_expanded(h.open)
                     .cursor_pointer()
                     .hover(|s| s.bg(t.hover))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(i, cx)))
+                    .on_hint_click(cx.listener(move |this, _, _, cx| this.toggle(i, cx)))
                     .child(
                         div()
                             .flex_none()
@@ -408,7 +409,7 @@ fn span(k: usize, s: &Span, t: &Theme) -> impl IntoElement + use<> {
             d.underline()
                 .when(st.fg.is_none(), |d| d.text_color(t.accent))
                 .cursor_pointer()
-                .on_click(move |_, _, cx| {
+                .on_hint_click(move |_, _, cx| {
                     cx.stop_propagation();
                     cx.open_url(&href);
                 })

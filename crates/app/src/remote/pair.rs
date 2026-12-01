@@ -33,6 +33,7 @@ use super::{
     PathInfo, RELAY_BLOCK, client, client_fingerprint, connect, fingerprint_for, host, host_key,
     live_path, open, register_host, switch_to_host,
 };
+use crate::ui::key_hints::HintClick;
 use crate::keymap;
 use crate::shell;
 use crate::ui::overlay::{Kind, Layer};
@@ -772,7 +773,7 @@ impl Render for ConnectSheet {
                             .test_support()
                             .role(Role::Button)
                             .aria_label("Continue")
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_hint_click(cx.listener(|this, _, _, cx| {
                                 this.decode_and_continue(cx);
                             })),
                     )
@@ -876,14 +877,14 @@ impl Render for ConnectSheet {
                             .test_support()
                             .role(Role::Button)
                             .aria_label("Back")
-                            .on_click(cx.listener(|this, _, _, cx| this.back_to_paste(cx))),
+                            .on_hint_click(cx.listener(|this, _, _, cx| this.back_to_paste(cx))),
                     )
                     .child(
                         ui::primary_button("remote.connect.knock", "Send pairing request", cx)
                             .test_support()
                             .role(Role::Button)
                             .aria_label("Send pairing request")
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_hint_click(cx.listener(|this, _, _, cx| {
                                 this.start_knock(cx);
                             })),
                     )
@@ -984,7 +985,7 @@ impl Render for ConnectSheet {
                                     .test_support()
                                     .role(Role::Button)
                                     .aria_label("Cancel request")
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_hint_click(cx.listener(|this, _, _, cx| {
                                         this.cancel_knock(cx);
                                     })),
                             )
@@ -1024,7 +1025,7 @@ impl Render for ConnectSheet {
                                     .test_support()
                                     .role(Role::Button)
                                     .aria_label("Close")
-                                    .on_click(|_, window, cx| shell::close_overlay(window, cx)),
+                                    .on_hint_click(|_, window, cx| shell::close_overlay(window, cx)),
                             )
                             .into_any_element();
                         (body, footer)
@@ -1065,14 +1066,14 @@ impl Render for ConnectSheet {
                                     .test_support()
                                     .role(Role::Button)
                                     .aria_label("Try another code")
-                                    .on_click(cx.listener(|this, _, _, cx| this.back_to_paste(cx))),
+                                    .on_hint_click(cx.listener(|this, _, _, cx| this.back_to_paste(cx))),
                             )
                             .child(
                                 ui::button("remote.connect.close", "Close", cx)
                                     .test_support()
                                     .role(Role::Button)
                                     .aria_label("Close")
-                                    .on_click(|_, window, cx| shell::close_overlay(window, cx)),
+                                    .on_hint_click(|_, window, cx| shell::close_overlay(window, cx)),
                             )
                             .into_any_element();
                         (body, footer)
@@ -1148,7 +1149,7 @@ impl Render for ConnectSheet {
                             .test_support()
                             .role(Role::Button)
                             .aria_label(open_label)
-                            .on_click(move |_, window, cx| {
+                            .on_hint_click(move |_, window, cx| {
                                 switch_to_host(target_remote.clone(), cx);
                                 shell::close_overlay(window, cx);
                             }),
@@ -1455,7 +1456,7 @@ impl Render for InviteSheet {
                             .test_support()
                             .role(Role::Button)
                             .aria_label("Try again")
-                            .on_click(cx.listener(|this, _, _, cx| this.issue(cx))),
+                            .on_hint_click(cx.listener(|this, _, _, cx| this.issue(cx))),
                     ),
                 )
                 .into_any_element(),
@@ -1512,7 +1513,7 @@ impl Render for InviteSheet {
                                                 .test_support()
                                                 .role(Role::Button)
                                                 .aria_label(copy_label)
-                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                .on_hint_click(cx.listener(|this, _, _, cx| {
                                                     this.copy_code(cx);
                                                 })),
                                             )
@@ -1525,7 +1526,7 @@ impl Render for InviteSheet {
                                                 .test_support()
                                                 .role(Role::Button)
                                                 .aria_label("Regenerate")
-                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                .on_hint_click(cx.listener(|this, _, _, cx| {
                                                     this.issue(cx);
                                                 })),
                                             ),
@@ -1594,7 +1595,7 @@ impl Render for InviteSheet {
                                     .test_support()
                                     .role(Role::Button)
                                     .aria_label("Generate new invitation")
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_hint_click(cx.listener(|this, _, _, cx| {
                                         this.issue(cx);
                                     })),
                                 ),
@@ -1637,7 +1638,7 @@ impl Render for InviteSheet {
                             .test_support()
                             .role(Role::Button)
                             .aria_label("Close")
-                            .on_click(|_, window, cx| shell::close_overlay(window, cx)),
+                            .on_hint_click(|_, window, cx| shell::close_overlay(window, cx)),
                     ),
             )
     }
@@ -1871,7 +1872,7 @@ impl Render for ConfirmSheet {
                         .role(Role::Button)
                         .aria_label("Deny")
                         .when(working, |b| b.opacity(0.5))
-                        .on_click(cx.listener(|this, _, window, cx| {
+                        .on_hint_click(cx.listener(|this, _, window, cx| {
                             this.decide(false, window, cx);
                         })),
                 )
@@ -1881,7 +1882,7 @@ impl Render for ConfirmSheet {
                         .role(Role::Button)
                         .aria_label("Approve device")
                         .when(working, |b| b.opacity(0.5))
-                        .on_click(cx.listener(|this, _, window, cx| {
+                        .on_hint_click(cx.listener(|this, _, window, cx| {
                             this.decide(true, window, cx);
                         })),
                 )
@@ -1898,7 +1899,7 @@ impl Render for ConfirmSheet {
                         .test_support()
                         .role(Role::Button)
                         .aria_label("New invitation")
-                        .on_click(move |_, window, cx| {
+                        .on_hint_click(move |_, window, cx| {
                             open_invite_for(target.clone(), window, cx);
                         }),
                 )
@@ -1907,7 +1908,7 @@ impl Render for ConfirmSheet {
                         .test_support()
                         .role(Role::Button)
                         .aria_label("Close")
-                        .on_click(|_, window, cx| shell::close_overlay(window, cx)),
+                        .on_hint_click(|_, window, cx| shell::close_overlay(window, cx)),
                 )
                 .into_any_element()
         };

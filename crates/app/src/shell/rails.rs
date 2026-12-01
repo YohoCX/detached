@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 
+use detached_core::adapters::PROVIDERS;
+use detached_core::limits::Snapshot;
 use detached_core::plugins::{Plugin, State as PluginState};
 use detached_core::sessions::{MAIN, MemberState, Stage, Workset};
 use detached_core::types::{InProgress, RepoStatus};
@@ -10,7 +12,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, ClickEvent, Div, ElementId, Entity, FontWeight, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, Role, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, point, prelude::FluentBuilder, relative,
+    Window, div, point, prelude::FluentBuilder,
 };
 use kernel::doc::Doc;
 use kernel::proc::{self, State as ProcState};
@@ -18,12 +20,13 @@ use kernel::repo::Repo;
 use kernel::waiting::Entry;
 use kernel::workspace::Workspace;
 
-use super::data::{self, LiveTurn, QuotaRow, RailEvent};
+use super::data::{self, LiveTurn, RailEvent};
 use super::overview::OverviewState;
 use super::{ShellView, Side};
 use crate::ui::theme::{control, mono, rail, segment};
 use crate::ui::{self, Icon, Signal, radius, space, text, theme};
 use crate::{actions, chat, dock, files, keymap, processes, sessions, settings, util, waiting};
+use crate::ui::key_hints::HintClick;
 
 pub(super) struct LeftData<'a> {
     pub view: ShellView,
@@ -33,7 +36,7 @@ pub(super) struct LeftData<'a> {
     pub ready_count: usize,
     pub chats_count: usize,
     pub plugins: &'a [Plugin],
-    pub quota: &'a [QuotaRow],
+    pub quota: Option<&'a Snapshot>,
 }
 
 pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
@@ -50,7 +53,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         "panel.sessions",
     )
     .test_support()
-    .on_click(|_, w, cx| actions::dispatch(w, cx, "panel.sessions"));
+    .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "panel.sessions"));
 
     let nav = div()
         .flex()
@@ -111,7 +114,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         "session.new",
     )
     .test_support()
-    .on_click(|_, w, cx| actions::dispatch(w, cx, "session.new"));
+    .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "session.new"));
 
     let sessions_head = div()
         .flex()
@@ -193,7 +196,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                 .text_size(text::BODY)
                 .text_color(t.muted)
                 .hover(|s| s.bg(t.hover).text_color(t.fg))
-                .on_click(|_, _, cx| settings::open(cx, "plugins"))
+                .on_hint_click(|_, _, cx| settings::open(cx, "plugins"))
                 .child(Icon::Gear.size(control::ICON))
                 .child(div().flex_1().min_w_0().truncate().child("Manage plugins…")),
         );
@@ -233,7 +236,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                                 .children(row.signal.map(|s| ui::signal_dot(s, cx)))
                                 .child(div().flex_1().min_w_0().truncate().child(row.label))
                                 .child(div().text_color(t.muted).child(row.count.to_string()))
-                                .on_click(move |_, _, cx| {
+                                .on_hint_click(move |_, _, cx| {
                                     state.update(cx, |s, cx| {
                                         s.machine_filter = row.machine.clone();
                                         cx.notify();
@@ -276,7 +279,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .text_color(if archived { t.fg } else { t.muted })
         .when(archived, |b| b.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
         .when(!archived, |b| b.hover(|s| s.bg(t.hover).text_color(t.fg)))
-        .on_click(|_, w, cx| {
+        .on_hint_click(|_, w, cx| {
             super::enter_session(w, cx);
             actions::dispatch(w, cx, "session.archive");
         })
@@ -295,12 +298,28 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .font_weight(FontWeight::MEDIUM)
         .text_color(t.muted)
         .hover(|s| s.bg(t.hover).text_color(t.fg))
-        .on_click(|_, w, cx| actions::dispatch(w, cx, "app.settings"))
+        .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "app.settings"))
         .child("Settings")
         .when(!settings_chord.is_empty(), |b| {
             b.child(ui::kbd(settings_chord, cx))
         });
 
+    let quota: Vec<_> = d
+        .quota
+        .into_iter()
+        .flat_map(|snapshot| {
+            PROVIDERS
+                .into_iter()
+                .filter(|provider| {
+                    kernel::session::limits::supported(provider, Workspace::get(cx).scope().id(), cx)
+                })
+                .flat_map(|provider| {
+                    snapshot.current(provider.id).iter().map(move |window| {
+                        ui::quota_meter(window, ui::QuotaLayout::Rail(provider), cx)
+                    })
+                })
+        })
+        .collect();
     let footer = div()
         .flex()
         .flex_none()
@@ -308,7 +327,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .justify_between()
         .gap(space::XS)
         .pt(space::SM)
-        .when(!d.quota.is_empty(), |f| f.border_t_1().border_color(t.line))
+        .when(!quota.is_empty(), |f| f.border_t_1().border_color(t.line))
         .child(archive_btn)
         .child(settings_btn);
 
@@ -322,7 +341,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .pt(space::MD)
         .border_t_1()
         .border_color(t.line)
-        .children(d.quota.iter().map(|q| quota_row(q, cx)))
+        .children(quota)
         .child(footer);
 
     div()
@@ -367,7 +386,7 @@ pub(super) fn slim_left(
         "panel.sessions",
     )
     .test_support()
-    .on_click(|_, w, cx| actions::dispatch(w, cx, "panel.sessions"));
+    .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "panel.sessions"));
 
     let overview = slim_button(
         "rail.overview",
@@ -378,7 +397,7 @@ pub(super) fn slim_left(
         (waiting_count > 0).then_some(Signal::Wait),
         cx,
     )
-    .on_click(|_, w, cx| actions::dispatch(w, cx, "panel.overview"));
+    .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "panel.overview"));
 
     let review = slim_button(
         "rail.review",
@@ -389,7 +408,7 @@ pub(super) fn slim_left(
         (ready_count > 0).then_some(Signal::Ready),
         cx,
     )
-    .on_click(|_, w, cx| actions::dispatch(w, cx, "panel.review"));
+    .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "panel.review"));
 
     let chats = slim_button(
         "rail.chats",
@@ -400,7 +419,7 @@ pub(super) fn slim_left(
         None,
         cx,
     )
-    .on_click(|_, w, cx| {
+    .on_hint_click(|_, w, cx| {
         super::enter_session(w, cx);
         actions::dispatch(w, cx, "panel.chats");
     });
@@ -418,7 +437,7 @@ pub(super) fn slim_left(
             Tooltip::new(format!("Archive ({archive_count})")).build(window, cx)
         })
         .when(archived, |d| d.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
-        .on_click(|_, w, cx| {
+        .on_hint_click(|_, w, cx| {
             super::enter_session(w, cx);
             actions::dispatch(w, cx, "session.archive");
         });
@@ -429,7 +448,7 @@ pub(super) fn slim_left(
         "app.settings",
     )
     .test_support()
-    .on_click(|_, w, cx| actions::dispatch(w, cx, "app.settings"));
+    .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "app.settings"));
 
     ui::panel(div(), cx)
         .id("shell.rail")
@@ -519,7 +538,7 @@ pub(super) fn right_rail(
                 ui::quiet_button("right.events.all", "All", cx)
                     .test_support()
                     .h(segment::HEIGHT)
-                    .on_click(|_, w, cx| {
+                    .on_hint_click(|_, w, cx| {
                         super::enter_session(w, cx);
                         dock::open("events", w, cx);
                     }),
@@ -557,7 +576,7 @@ pub(super) fn right_rail(
                 .bg(if active { t.active_bg } else { t.card })
                 .when(active, |r| r.shadow(vec![ui::marker(cx)]))
                 .when(!active, |r| r.hover(|s| s.bg(t.card_hover)))
-                .on_click(move |click: &ClickEvent, w, cx| {
+                .on_hint_click(move |click: &ClickEvent, w, cx| {
                     let vp = w.viewport_size();
                     let rail_strip = rail_width + space::MD * 2.;
                     let x = (vp.width - rail_strip - ui::overlay::size::POPOVER).max(space::MD);
@@ -675,7 +694,7 @@ pub(super) fn right_rail(
                     ui::quiet_button(("right.proc.log", i), "Log", cx)
                         .test_support()
                         .h(segment::HEIGHT)
-                        .on_click(move |_, w, cx| {
+                        .on_hint_click(move |_, w, cx| {
                             super::enter_session(w, cx);
                             processes::show_run(log_repo.clone(), log_name.clone(), w, cx);
                         }),
@@ -747,7 +766,7 @@ fn turn_card(i: usize, turn: &LiveTurn, cx: &App) -> AnyElement {
                         .text_size(text::SMALL)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.fg)
-                        .on_click(move |_, w, cx| open_target.open(w, cx))
+                        .on_hint_click(move |_, w, cx| open_target.open(w, cx))
                         .child(ui::signal_dot(Signal::Pulse, cx))
                         .child(div().min_w_0().truncate().child(turn.title.clone())),
                 )
@@ -757,7 +776,7 @@ fn turn_card(i: usize, turn: &LiveTurn, cx: &App) -> AnyElement {
                         .role(Role::Button)
                         .aria_label(format!("Stop {}", turn.title))
                         .h(segment::HEIGHT)
-                        .on_click(move |_, _, cx| stop_target.stop(cx)),
+                        .on_hint_click(move |_, _, cx| stop_target.stop(cx)),
                 ),
         )
         .child(
@@ -780,6 +799,10 @@ fn turn_card(i: usize, turn: &LiveTurn, cx: &App) -> AnyElement {
                 .text_size(text::LABEL)
                 .text_color(t.muted)
                 .child(turn.meta.clone()),
+        )
+        .children(
+            turn.resources
+                .map(|usage| ui::agent_resources(("right.turn.resources", i), usage, cx)),
         )
         .into_any_element()
 }
@@ -813,7 +836,7 @@ fn nav_item(
         .text_color(if active { t.fg } else { t.muted })
         .when(active, |d| d.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
         .when(!active, |d| d.hover(|s| s.bg(t.hover).text_color(t.fg)))
-        .on_click(on_click)
+        .on_hint_click(on_click)
         .child(icon.size(control::ICON))
         .child(div().flex_1().min_w_0().truncate().child(label))
         .when_some(count, |d, (n, sig)| {
@@ -886,7 +909,7 @@ fn explorer_fold_button(cx: &App) -> AnyElement {
     };
     button
         .test_support()
-        .on_click(|_, w, cx| {
+        .on_hint_click(|_, w, cx| {
             super::enter_session(w, cx);
             super::toggle_side(Side::Explorer, w, cx);
         })
@@ -922,58 +945,9 @@ fn plugin_row(plugin: &Plugin, cx: &App) -> AnyElement {
                 .text_size(text::BODY)
                 .text_color(t.muted)
                 .hover(|s| s.bg(t.hover).text_color(t.fg))
-                .on_click(move |_, w, cx| actions::dispatch(w, cx, &id))
+                .on_hint_click(move |_, w, cx| actions::dispatch(w, cx, &id))
                 .child(tab.title.clone())
         }))
-        .into_any_element()
-}
-
-fn quota_row(q: &QuotaRow, cx: &App) -> AnyElement {
-    let t = theme(cx);
-    let pct = (q.pct_left / 100.0).clamp(0.0, 1.0);
-    div()
-        .flex()
-        .flex_col()
-        .gap(space::XXS)
-        .px(space::SM)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .text_size(text::LABEL)
-                .child(
-                    div()
-                        .text_color(t.muted)
-                        .child(format!("{} · {}", q.provider, q.window)),
-                )
-                .child(
-                    div()
-                        .font_family(mono(cx))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if q.low { t.wait } else { t.fg })
-                        .child(format!("{:.0}% left", q.pct_left)),
-                ),
-        )
-        .child(
-            div()
-                .w_full()
-                .h(rail::METER)
-                .rounded(radius::PILL)
-                .bg(t.line)
-                .overflow_hidden()
-                .child(
-                    div()
-                        .h_full()
-                        .w(relative(pct))
-                        .rounded(radius::PILL)
-                        .bg(if q.low {
-                            t.wait_dot
-                        } else {
-                            t.fg.opacity(0.72)
-                        }),
-                ),
-        )
         .into_any_element()
 }
 
@@ -1048,7 +1022,7 @@ fn session_row(
             .when(!active, |d| d.hover(|d| d.bg(t.hover)))
             .child(div().flex_none().child(chat::state_icon(state, cx)))
             .child(div().min_w_0().truncate().child(title))
-            .on_click(move |_, w, cx| {
+            .on_hint_click(move |_, w, cx| {
                 super::enter_session(w, cx);
                 chat::show_owned(owner.clone(), doc.clone(), cx);
             })
@@ -1173,7 +1147,7 @@ fn session_row(
                 .rounded(radius::ITEM)
                 .when(selected, |d| d.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
                 .when(!selected, |d| d.hover(|d| d.bg(t.hover)))
-                .on_click(move |_, window, cx| sessions::select(&id, window, cx))
+                .on_hint_click(move |_, window, cx| sessions::select(&id, window, cx))
                 .when(editable, |d| {
                     d.on_aux_click(move |e, window, cx| {
                         let rename = context.clone();
@@ -1237,7 +1211,7 @@ fn session_row(
                                         Icon::Edit.size(text::SMALL),
                                         cx,
                                     )
-                                    .on_click(
+                                    .on_hint_click(
                                         move |_, window, cx| {
                                             rename(window, cx);
                                             cx.stop_propagation();

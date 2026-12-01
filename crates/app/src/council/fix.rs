@@ -11,6 +11,7 @@ use kernel::council::live;
 use kernel::doc::Location;
 
 use super::*;
+use crate::ui::key_hints::HintClick;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Sure {
@@ -189,7 +190,7 @@ impl FixCard {
                 d.child(
                     ui::button("council.fix.mark", "Mark the repo trusted", cx)
                         .test_support()
-                        .on_click(cx.listener(move |v, _, _, cx| {
+                        .on_hint_click(cx.listener(move |v, _, _, cx| {
                             v.act(FixAction::Trust, cx);
                         })),
                 )
@@ -197,7 +198,7 @@ impl FixCard {
             .child(
                 ui::button("council.fix.yourself", "Fix it yourself", cx)
                     .test_support()
-                    .on_click(move |_, _, cx| {
+                    .on_hint_click(move |_, _, cx| {
                         let doc = Doc::File(at.clone());
                         Workspace::global(cx).update(cx, |w, cx| w.show(doc, cx));
                     }),
@@ -270,7 +271,7 @@ impl FixCard {
             row = row.child(
                 ui::button("council.fix.accept", "Accept these settings", cx)
                     .test_support()
-                    .on_click(cx.listener(move |v, _, window, cx| {
+                    .on_hint_click(cx.listener(move |v, _, window, cx| {
                         let accepted = super::live::current_route(&v.scope, cx).accept_council(cx, shown.clone());
                         v.form = None;
                         v._tasks.push(cx.spawn_in(window, async move |this, cx| {
@@ -287,12 +288,12 @@ impl FixCard {
             row = row.child(
                 ui::primary_button("council.fix.start", "Start the Fix", cx)
                     .test_support()
-                    .on_click(cx.listener(|v, _, _, cx| v.start(cx))),
+                    .on_hint_click(cx.listener(|v, _, _, cx| v.start(cx))),
             );
         }
         let cancel = ui::button("council.fix.cancel", "Cancel", cx)
             .test_support()
-            .on_click(cx.listener(|v, _, _, cx| {
+            .on_hint_click(cx.listener(|v, _, _, cx| {
                 v.form = None;
                 cx.notify();
             }));
@@ -488,7 +489,7 @@ impl Render for FixCard {
             row = row.child(
                 ui::primary_button("council.fix.merge", "Merge", cx)
                     .test_support()
-                    .on_click(cx.listener(move |v, _, _, cx| merge(v, false, cx))),
+                    .on_hint_click(cx.listener(move |v, _, _, cx| merge(v, false, cx))),
             );
         }
         if subject.as_ref().is_some_and(|s| s.remote) {
@@ -509,7 +510,7 @@ impl Render for FixCard {
             row = row.child(
                 ui::button("council.fix.open", "Open the re-check", cx)
                     .test_support()
-                    .on_click(move |_, _, cx| {
+                    .on_hint_click(move |_, _, cx| {
                         Workspace::global(cx).update(cx, |w, cx| w.show(doc.clone(), cx))
                     }),
             );
@@ -525,7 +526,7 @@ impl Render for FixCard {
             row = row.child(
                 ui::button("council.fix.recheck", again, cx)
                     .test_support()
-                    .on_click(cx.listener(move |v, _, _, cx| {
+                    .on_hint_click(cx.listener(move |v, _, _, cx| {
                         v.act(FixAction::Recheck { branch: branch.clone() }, cx);
                     })),
             );
@@ -542,7 +543,7 @@ impl Render for FixCard {
                 .into_any_element(),
                 false => ui::quiet_button("council.fix.force", "Merge anyway…", cx)
                     .test_support()
-                    .on_click(ask(Some(Sure::Merge)))
+                    .on_hint_click(ask(Some(Sure::Merge)))
                     .into_any_element(),
             });
         }
@@ -558,7 +559,7 @@ impl Render for FixCard {
                     .into_any_element(),
                 false => ui::button("council.fix.discard", "Discard", cx)
                     .test_support()
-                    .on_click(ask(Some(Sure::Discard)))
+                    .on_hint_click(ask(Some(Sure::Discard)))
                     .into_any_element(),
             });
         }

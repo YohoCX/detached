@@ -23,6 +23,7 @@ use kernel::workspace::Workspace;
 use super::{DocTab, DragDoc, Missing, missing, panes};
 use crate::ui::{self, DrawnMenu, Icon, TAB_TITLE, radius, space, text, theme};
 use crate::{actions, keymap};
+use crate::ui::key_hints::HintClick;
 
 pub struct Skin {
     area: WeakEntity<DockArea>,
@@ -279,7 +280,7 @@ impl TabGroupRenderer for Group {
                         .px_0()
                         .when(!on, |b| b.invisible().group_hover("tab", |s| s.visible()))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, window, cx| {
+                        .on_hint_click(move |_, window, cx| {
                             cx.stop_propagation();
                             closed(window, cx)
                         })
@@ -328,7 +329,7 @@ impl TabGroupRenderer for Group {
                             .hover(|s| s.bg(t.tab_unfocused).text_color(t.fg))
                             .active(|s| s.bg(t.tab_active).text_color(t.fg)),
                     })
-                    .on_click(move |e, window, cx| {
+                    .on_hint_click(move |e, window, cx| {
                         clicked.select_tab(ix, window, cx);
                         if let Some(a) = super::current_area(cx) {
                             a.update(cx, |a, cx| super::reveal(a, id, window, cx));
@@ -389,7 +390,7 @@ impl TabGroupRenderer for Group {
                             .size(px(16.))
                             .min_w(px(16.))
                             .px_0()
-                            .on_click(move |_, window, cx| {
+                            .on_hint_click(move |_, window, cx| {
                                 cx.stop_propagation();
                                 super::close_doc(d.clone(), window, cx)
                             }),
@@ -605,7 +606,7 @@ pub(super) fn hints(cx: &App) -> Div {
             .px(ui::theme::segment::PAD)
             .rounded(radius::ITEM)
             .hover(|s| s.bg(t.hover))
-            .on_click(move |_, window, cx| actions::dispatch(window, cx, id))
+            .on_hint_click(move |_, window, cx| actions::dispatch(window, cx, id))
             .child(div().flex_1().child(label))
             .child(div().font_family(ui::theme::mono(cx)).child(chord))
     };

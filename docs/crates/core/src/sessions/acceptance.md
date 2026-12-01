@@ -1,6 +1,7 @@
 ---
 covers:
   - crates/core/src/sessions/acceptance.rs
+  - crates/core/src/sessions/acceptance/draft.rs
   - crates/kernel/src/workset/acceptance.rs
   - crates/app/src/shell/review.rs
 ---
@@ -21,6 +22,9 @@ open their merge requests.
 - Kernel `preview` loads scoped rows through `Scope::preview_acceptance` and refreshes on status
   updates and while Review is open. `Scope::accept_session` runs a cancellable batch.
   Kernel `run` exposes its state and results by workspace and session.
+- `draft::generate` returns a message tied to a `Staged` pair of HEAD and index tree OIDs.
+  `Scope::draft_commit_message` starts the job and `Scope::cancel_commit_draft` stops the
+  matching job by checkout and operation ID.
 
 ## Flow
 
@@ -39,6 +43,10 @@ open their merge requests.
    The Activity operation belongs to that workspace and cancels on the serving kernel.
    If a push succeeds and the MR fails, Review reports both outcomes. The owner can retry the
    action for the same commits.
+6. A row with staged changes offers **Draft commit message with AI**. The serving kernel sends
+   the staged patch to its configured chat agent for a single turn in a temporary directory and
+   mirrors the draft state. **Copy message** puts a fresh draft on the client's clipboard on
+   request. **Cancel draft** stops the operation on the serving kernel.
 
 ## Gotchas
 
@@ -49,6 +57,10 @@ open their merge requests.
   checkout's MR remote and sets its upstream after the push. Repos with no commits ahead are skipped.
 - The host accepts one batch at a time per session. Successful repo operations take effect
   independently of failures elsewhere in the batch.
+- Drafts compare the saved HEAD and index tree after the turn and on Review refresh. A mismatch
+  shows the draft as stale and hides **Copy message**. Unstaged edits do not change the pair.
+- Drafting builds the tree in a temporary object store from a copy of the index. Patches over
+  128 KiB are refused. The action leaves the checkout and any typed message alone.
 
 ## Tests
 
@@ -57,3 +69,7 @@ checks tied to a clean commit and definition. The kernel loopback test covers co
 acceptance and a partial merge after a target changes. `crates/app/tests/review.rs` covers
 confirmation, a host merge and a real push with MRs on the forge fake, including an unchanged
 member and a repeat publish.
+
+Draft tests cover the staged patch, independent HEAD and tree changes, the untouched index and
+object store, cancellation by checkout and operation ID, and Review through a fake agent on
+both the local kernel and a loopback host.

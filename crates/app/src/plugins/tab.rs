@@ -19,6 +19,7 @@ use crate::actions::{self, Registration};
 use crate::dock::DocKind;
 use crate::terminal;
 use crate::ui::{self, page, space, theme};
+use crate::ui::key_hints::HintClick;
 
 pub(super) struct Docs;
 
@@ -480,7 +481,7 @@ impl gpui_kit::Render for View {
             .aria_label(action.title.clone())
             .when(!enabled, |b| b.opacity(0.5))
             .when(enabled, |b| {
-                b.on_click(cx.listener(move |v, _, w, cx| v.act(&id, w, cx)))
+                b.on_hint_click(cx.listener(move |v, _, w, cx| v.act(&id, w, cx)))
             });
             toolbar = toolbar.child(ui::disabled(button, !enabled).test_support());
         }
@@ -528,7 +529,7 @@ impl gpui_kit::Render for View {
                         .p(space::SM)
                         .when(self.selected.as_ref() == Some(row), |d| d.bg(color))
                         .hover(|d| d.bg(hover))
-                        .on_click(cx.listener(move |v, _, _, cx| {
+                        .on_hint_click(cx.listener(move |v, _, _, cx| {
                             v.selected = Some(value.clone());
                             cx.notify();
                         }))

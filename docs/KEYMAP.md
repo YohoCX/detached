@@ -11,6 +11,16 @@ Plugin tabs use `plugin.<id>.<tab>`. A tab's commands use `plugin.<id>.<tab>.<ac
 the tab is active. Bind either form in `keymap.json` and restart. Installed plugins supply no
 default chords.
 
+From navigation, press Cmd+Shift+Space to see its continuations. Press a continuation to run
+its action or Esc to dismiss the hint. An override can be a sequence of chords separated by
+spaces, such as `"panel.review": "Ctrl+G R"`. Each override replaces all default chords
+for its action. Sequences, including the leader, apply in navigation outside editors, text
+fields, and terminals.
+
+Press **F** from navigation to label visible controls with two letters. The first letter narrows
+the labels, and the second activates the matching control. Esc, an unmatched letter, or a
+mouse press dismisses the labels. Focused editors, text fields, and terminals retain their keys.
+
 | Action id | Action | Keys | Milestone | Owner |
 | --- | --- | --- | --- | --- |
 | `search.everywhere` | Search everywhere in the session | Double Shift | M1 | V3 |
@@ -54,21 +64,22 @@ default chords.
 | `mr.create` | Create a merge request from the current branch | | M2 | V5 |
 | `pipeline.run` | Run a pipeline for a branch | | M2 | V5 |
 | `markdown.preview` | Toggle the preview of an open markdown file | | M2 | V2 |
-| `panel.terminal` | Open a new host terminal in a host workspace. In a local workspace, open or focus the current repo's terminal below | Cmd+T | M2 | V7, RM35 |
+| `panel.terminal` | Open a new host terminal in a host workspace. In a local workspace, open or focus the current repo's terminal below | Cmd+T / Cmd+Shift+Space T | M2 | V7, RM35 |
 | `panel.terminalLocal` | Open a new local terminal in the current tab strip | Cmd+Shift+T | 0.8.0 | RM35 |
 | `agent.chat` | Open a session chat in a named session, or a chat about the current repo in Main checkouts | | M2 | H11 |
 | `tabs.next` / `tabs.prev` | Next / previous tab in the focused pane | Cmd+Shift+] / Cmd+Shift+[ | W4 | F |
 | `panel.sessions` | Show or Hide Sessions | Cmd+2 | Sessions | F |
 | `panel.changes` | Session Changes | Cmd+0 | Sessions | F |
-| `panel.overview` | Overview | — | 0.8.0 | F |
-| `panel.review` | Review | — | 0.8.0 | F |
+| `panel.overview` | Overview | Cmd+Shift+Space O | 0.8.0 | F |
+| `panel.review` | Review | Cmd+Shift+Space R | 0.8.0 | F |
 | `review.merge` | Accept and merge in Review | A | 0.8.0 | F |
 | `review.confirm` | Confirm an acceptance operation in Review | Enter | 0.8.0 | F |
 | `review.next` / `review.prev` | Next / previous session in Review | J / K | 0.8.0 | F |
 | `panel.rightRail` | Show or Hide Right Rail | — | 0.8.0 | F |
 | `session.chatOnly` | Chat Only | Cmd+Shift+M | 0.8.0 | F |
 | `peek.toggle` | Quick Look / Peek (contextual Space) | — | 0.8.0 | F |
-| `session.switch` | Switch Session or Tab | Cmd+K / Ctrl+Shift+K on Windows and Linux | Sessions | F |
+| `session.switch` | Switch Session or Tab | Cmd+K / Ctrl+Shift+K on Windows and Linux, Cmd+Shift+Space S | Sessions | F |
+| `hints.open` | Show Navigation Labels | F / Cmd+Shift+Space F | 0.8.0 | X4 |
 | `waiting.show` | Needs you across sessions (ask sheet) | Cmd+J | 0.8.0 | F |
 | `session.next` | Next Session | Cmd+Alt+] | Sessions | F |
 | `session.prev` | Previous Session | Cmd+Alt+[ | Sessions | F |

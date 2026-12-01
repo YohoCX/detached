@@ -22,6 +22,7 @@ use super::{State, label};
 use crate::ui::tree::chevron;
 use crate::ui::{self, DrawnMenu, Icon, Menu, space, text, theme};
 use crate::util::{age, clip, in_folder, now};
+use crate::ui::key_hints::HintClick;
 use kernel::activity::Activity;
 use kernel::calls::{ChatAction, ChatQuery, HistoryEdit, ScopeId};
 use kernel::doc::Doc;
@@ -874,7 +875,7 @@ impl ChatList {
                 .group(ui::HOVER)
                 .h(px(HEADER))
                 .flex_none()
-                .on_click(cx.listener(move |l, _, window, cx| {
+                .on_hint_click(cx.listener(move |l, _, window, cx| {
                     l.selected = Some(key.clone());
                     l.deleting = None;
                     l.activate(&key, window, cx);
@@ -1022,7 +1023,7 @@ impl ChatList {
         let key = key.clone();
         ui::hover_button(id, icon.size(px(12.)), title, cx)
             .test_support()
-            .on_click(cx.listener(move |l, _, window, cx| {
+            .on_hint_click(cx.listener(move |l, _, window, cx| {
                 cx.stop_propagation();
                 match icon {
                     Icon::Close => l.end(&key, window, cx),
@@ -1115,17 +1116,17 @@ impl ChatList {
             .flex_none()
             .gap(space::XS)
             .child(
-                small(ui::button((no, ix), "Cancel", cx)).on_click(cx.listener(|l, _, _, cx| {
+                small(ui::button((no, ix), "Cancel", cx)).on_hint_click(cx.listener(|l, _, _, cx| {
                     l.deleting = None;
                     cx.notify();
                 })),
             )
             .child(
                 small(ui::danger_button((yes, ix), "Delete", cx))
-                    .on_click(cx.listener(move |l, _, window, cx| l.delete(&key, window, cx))),
+                    .on_hint_click(cx.listener(move |l, _, window, cx| l.delete(&key, window, cx))),
             );
         let buttons = buttons.children(cleanup.map(|repo| {
-            small(ui::button(("chats.cleanup", ix), "Worktree cleanup…", cx)).on_click(cx.listener(
+            small(ui::button(("chats.cleanup", ix), "Worktree cleanup…", cx)).on_hint_click(cx.listener(
                 move |l, _, _, cx| {
                     l.deleting = None;
                     crate::sessions::provision::remove_member(repo.clone(), cx);
@@ -1264,7 +1265,7 @@ impl Render for ChatList {
                     "Refresh",
                 )
                 .test_support()
-                .on_click(cx.listener(|l, _, _, cx| l.refresh(cx))),
+                .on_hint_click(cx.listener(|l, _, _, cx| l.refresh(cx))),
             );
         div()
             .id("chats")

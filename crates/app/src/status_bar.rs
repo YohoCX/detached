@@ -14,6 +14,7 @@ use detached_core::update::Install;
 use crate::dock;
 use crate::settings;
 use crate::ui::{self, Icon, radius, space, text, theme};
+use crate::ui::key_hints::HintClick;
 use kernel::activity::{Activity, Level};
 use kernel::calls::WriteOutcome;
 use kernel::doc::Doc;
@@ -57,7 +58,7 @@ impl Render for StatusBar {
                 .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation()
                 })
-                .on_click(|_, _, cx| Activity::global(cx).update(cx, |a, cx| a.clear_message(cx)))
+                .on_hint_click(|_, _, cx| Activity::global(cx).update(cx, |a, cx| a.clear_message(cx)))
                 .child(m.text.clone());
             ui::appear(m.text.clone(), message, 3., ui::motion::BASE)
         });
@@ -114,7 +115,7 @@ impl Render for StatusBar {
                         .min_w(px(16.))
                         .px(space::XXS)
                         .tooltip(|window, cx| Tooltip::new("Cancel").build(window, cx))
-                        .on_click(move |_, _, cx| {
+                        .on_hint_click(move |_, _, cx| {
                             if let Some((scope, boot)) = &target {
                                 let done = Activity::cancel_host_op(scope, boot, id, cx);
                                 cx.spawn(async move |cx| {
@@ -164,7 +165,7 @@ impl Render for StatusBar {
                     _ => t.warning,
                 })
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .on_click(|_, window, cx| dock::open("events", window, cx))
+                .on_hint_click(|_, window, cx| dock::open("events", window, cx))
                 .child(Icon::Question.size(px(12.)))
                 .when(unread > 0, |d| d.child(unread.to_string()))
         });
@@ -239,6 +240,6 @@ fn update(cx: &App) -> Option<impl IntoElement + use<>> {
             .font_weight(FontWeight::SEMIBOLD)
             .when(busy, |d| d.child(ui::spinner(t.accent)))
             .child(label)
-            .on_click(|_, _, cx| settings::open(cx, "updates")),
+            .on_hint_click(|_, _, cx| settings::open(cx, "updates")),
     )
 }

@@ -13,10 +13,11 @@ use detached_core::sessions::{MAIN, MemberState, Workset};
 use detached_core::types::{Pipeline, PipelineStatus};
 use gpui_kit::{App, Entity, Window};
 use kernel::activity::{Activity, Level, Logged};
-use kernel::calls::{FixAction, Scope};
+use kernel::calls::{FixAction, Scope, ScopeId};
 use kernel::council::{fixes, live};
 use kernel::doc::Doc;
 use kernel::repo::Repo;
+use kernel::session::resources::Usage;
 use kernel::session::{self, Answer, Item, Session, State as RunState};
 use kernel::settings::Settings;
 use kernel::waiting::{DocDetails, Entry, Kind, Waiting};
@@ -24,44 +25,6 @@ use kernel::workspace::Workspace;
 
 use crate::ui::Signal;
 use crate::{chat, dock, sessions, util, waiting};
-
-#[derive(Clone, Debug)]
-pub struct QuotaRow {
-    pub provider: String,
-    pub window: String,
-    pub pct_left: f32,
-    pub low: bool,
-}
-
-/// Replaceable seam for F13/L3 account quota feed: reads plan limits reported by open sessions.
-pub(crate) fn quota_rows(cx: &App) -> Vec<QuotaRow> {
-    let mut seen = HashSet::new();
-    let mut rows = Vec::new();
-    for s in session::all(cx) {
-        let s = s.read(cx);
-        if matches!(s.state, RunState::Ended(_)) {
-            continue;
-        }
-        let Some(limits) = s.limits.as_deref() else {
-            continue;
-        };
-        let provider = s.spec.provider.name;
-        for limit in limits {
-            let key = (provider.to_string(), limit.name.clone());
-            if !seen.insert(key) {
-                continue;
-            }
-            let pct_left = (100.0 - limit.used).clamp(0.0, 100.0) as f32;
-            rows.push(QuotaRow {
-                provider: provider.into(),
-                window: limit.name.clone(),
-                pct_left,
-                low: pct_left <= 20.0,
-            });
-        }
-    }
-    rows
-}
 
 /// Fast count of ready-to-accept sessions without borrowing `Chat` entities.
 pub(crate) fn ready_count(cx: &App) -> usize {
@@ -348,11 +311,13 @@ pub(crate) fn workspace_repos(cx: &App) -> Vec<(String, String, String)> {
 #[derive(Clone)]
 pub enum TurnTarget {
     Chat(Entity<chat::Chat>),
+    Worker(Entity<Session>),
     Council {
         repo: String,
         task: String,
         round: String,
-        session: Entity<Session>,
+        scope: ScopeId,
+        entry: String,
     },
     Fix {
         repo: String,
@@ -367,8 +332,12 @@ impl TurnTarget {
     pub fn stop(&self, cx: &mut App) {
         match self {
             TurnTarget::Chat(chat) => chat::stop(chat, cx),
-            TurnTarget::Council { session, .. } | TurnTarget::Fix { session, .. } => {
-                session.update(cx, Session::cancel);
+            TurnTarget::Worker(session) | TurnTarget::Fix { session, .. } => {
+                let run = session.read(cx);
+                stop_agent(run.workspace(), run.entry_id(), cx);
+            }
+            TurnTarget::Council { scope, entry, .. } => {
+                stop_agent(scope, entry, cx);
             }
         }
     }
@@ -376,6 +345,7 @@ impl TurnTarget {
     pub fn open(&self, window: &mut Window, cx: &mut App) {
         match self {
             TurnTarget::Chat(chat) => chat::show_chat(chat, cx),
+            TurnTarget::Worker(session) => chat::foreground_worker(session.clone(), cx),
             TurnTarget::Council {
                 repo, task, round, ..
             } => {
@@ -405,18 +375,33 @@ impl TurnTarget {
     }
 }
 
+fn stop_agent(scope: &ScopeId, entry: &str, cx: &App) {
+    let Some(scope) = chat::route(scope, cx) else {
+        return;
+    };
+    let done = scope.stop_agent(cx, entry.into());
+    cx.spawn(async move |cx| {
+        if let Err(error) = done.await {
+            cx.update(|cx| chat::say(error, cx));
+        }
+    })
+    .detach();
+}
+
 #[derive(Clone)]
 pub struct LiveTurn {
     pub title: String,
     pub detail: String,
     pub elapsed: Option<String>,
     pub meta: String,
+    pub resources: Option<Usage>,
     pub target: TurnTarget,
 }
 
 pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
     let w = Workspace::get(cx);
     let mut out = Vec::new();
+    let mut chats = HashSet::new();
 
     for (repo, _, chat_entity) in chat::open(cx) {
         let c = chat_entity.read(cx);
@@ -424,9 +409,10 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
             continue;
         };
         let s = sess_entity.read(cx);
-        if s.state != RunState::Running && s.tasks.is_empty() {
+        if !s.is_working() {
             continue;
         }
+        chats.insert(s.entry_id());
         let title = c.topic(cx).map_or_else(|| "Chat".into(), util::first_line);
         let detail = active_detail(s).unwrap_or_else(|| chat::label(&repo, cx));
         let elapsed = turn_elapsed(s, cx);
@@ -439,7 +425,28 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
             detail,
             elapsed,
             meta: format!("{session_label} · {model}"),
+            resources: s.resources(cx),
             target: TurnTarget::Chat(chat_entity),
+        });
+    }
+
+    for worker in kernel::inbox::workers(w.scope().id(), cx) {
+        let s = worker.read(cx);
+        if !s.is_working() || chats.contains(s.entry_id()) {
+            continue;
+        }
+        let session_label = s
+            .who
+            .workset
+            .as_ref()
+            .map_or_else(|| chat::label(&s.spec.repo, cx), |(_, sid)| session_name(w, sid));
+        out.push(LiveTurn {
+            title: format!("{} worker", s.spec.provider.name),
+            detail: active_detail(s).unwrap_or_else(|| chat::label(&s.spec.repo, cx)),
+            elapsed: turn_elapsed(s, cx),
+            meta: format!("{session_label} · {}", turn_model(s)),
+            resources: s.resources(cx),
+            target: TurnTarget::Worker(worker),
         });
     }
 
@@ -450,25 +457,25 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
         }
         let (_, session_label) = repo_session(w, &c.repo);
         for m in c.live.iter().filter(|m| m.status == live::Status::Running) {
-            let Some(sess_entity) = m.session.clone() else {
+            let Some((entry, resources)) = m.activity(cx) else {
                 continue;
             };
-            let s = sess_entity.read(cx);
-            if s.state != RunState::Running {
-                continue;
-            }
-            let detail = active_detail(s).unwrap_or_else(|| c.title());
-            let elapsed = turn_elapsed(s, cx);
+            let session = m.session.as_ref().map(|s| s.read(cx));
+            let detail = session.and_then(active_detail).unwrap_or_else(|| c.title());
+            let elapsed = session.and_then(|s| turn_elapsed(s, cx));
+            let model = session.map_or(m.model.as_str(), turn_model);
             out.push(LiveTurn {
                 title: m.name.clone(),
                 detail,
                 elapsed,
-                meta: format!("{session_label} · {}", turn_model(s)),
+                meta: format!("{session_label} · {model}"),
+                resources,
                 target: TurnTarget::Council {
                     repo: c.repo.clone(),
                     task: c.task.clone(),
                     round: c.run.clone(),
-                    session: sess_entity,
+                    scope: c.scope().clone(),
+                    entry: entry.into(),
                 },
             });
         }
@@ -494,6 +501,7 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
             detail,
             elapsed,
             meta: format!("{session_label} · {}", turn_model(s)),
+            resources: s.resources(cx),
             target: TurnTarget::Fix {
                 repo: f.repo.clone(),
                 task: f.task.clone(),

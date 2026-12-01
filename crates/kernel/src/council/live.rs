@@ -26,6 +26,7 @@ use gpui::{App, AppContext, Context, Entity, Global, Subscription, Task, WeakEnt
 use crate::blocking;
 use crate::calls::{CouncilRef, ScopeId};
 use crate::host::{Identity, Scope};
+use crate::session::resources::Usage;
 use crate::session::{self, Answer, Item, Seat, Session};
 use crate::workspace::Workspace;
 
@@ -175,6 +176,7 @@ pub struct Live {
     pub finding: Option<String>,
     earlier: Vec<String>,
     pub session: Option<Entity<Session>>,
+    mirrored_activity: Option<(String, Option<Usage>)>,
     /// The agent's session id, which a retry resumes.
     sid: Option<String>,
     pub attempt: u32,
@@ -192,6 +194,18 @@ pub struct Live {
     counted: u64,
     recorded: Option<String>,
     _watch: Option<Subscription>,
+}
+
+impl Live {
+    pub fn activity<'a>(&'a self, cx: &'a App) -> Option<(&'a str, Option<Usage>)> {
+        if let Some(s) = &self.session {
+            let s = s.read(cx);
+            return s.is_working().then(|| (s.entry_id(), s.resources(cx)));
+        }
+        self.mirrored_activity
+            .as_ref()
+            .map(|(entry, sample)| (entry.as_str(), *sample))
+    }
 }
 
 type Recorded = (i64, Event);
@@ -1627,6 +1641,7 @@ fn live(
         finding,
         earlier,
         session: None,
+        mirrored_activity: None,
         sid: None,
         attempt: 1,
         status: Status::Queued,

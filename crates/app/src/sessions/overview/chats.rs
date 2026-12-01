@@ -10,6 +10,7 @@ use kernel::workspace::Workspace;
 use crate::ui::theme::segment;
 use crate::ui::{self, space, text, theme};
 use crate::{chat, dock, util};
+use crate::ui::key_hints::HintClick;
 
 pub(super) fn block(cx: &App) -> impl IntoElement + use<> {
     let w = Workspace::get(cx);
@@ -39,7 +40,7 @@ pub(super) fn block(cx: &App) -> impl IntoElement + use<> {
                     ui::quiet_button("overview.allChats", "All chats…", cx)
                         .test_support()
                         .h(segment::HEIGHT)
-                        .on_click(|_, w, cx| dock::open("chats", w, cx)),
+                        .on_hint_click(|_, w, cx| dock::open("chats", w, cx)),
                 ),
         )
         .when(rows.is_empty(), |d| {
@@ -121,6 +122,6 @@ fn row(i: usize, tab: chat::Tab, cx: &App) -> AnyElement {
                         .child(preview)
                 })),
         )
-        .on_click(move |_, _, cx| chat::show_owned(owner.clone(), doc.clone(), cx))
+        .on_hint_click(move |_, _, cx| chat::show_owned(owner.clone(), doc.clone(), cx))
         .into_any_element()
 }

@@ -14,6 +14,7 @@ use crate::ui::overlay::{Kind, Layer, size};
 use crate::ui::theme::{mono, segment};
 use crate::ui::{self, radius, space, text, theme};
 use crate::{dock, sessions};
+use crate::ui::key_hints::HintClick;
 
 pub(crate) const ID: &str = "popup.missionPeek";
 
@@ -204,7 +205,7 @@ impl MissionPeek {
                                 .role(Role::Button)
                                 .aria_label("Previous mission")
                                 .h(segment::HEIGHT)
-                                .on_click(move |_, w, cx| {
+                                .on_hint_click(move |_, w, cx| {
                                     prev_me.update(cx, |v, cx| v.step(-1, w, cx));
                                 }),
                         )
@@ -214,7 +215,7 @@ impl MissionPeek {
                                 .role(Role::Button)
                                 .aria_label("Next mission")
                                 .h(segment::HEIGHT)
-                                .on_click(move |_, w, cx| {
+                                .on_hint_click(move |_, w, cx| {
                                     next_me.update(cx, |v, cx| v.step(1, w, cx));
                                 }),
                         ),
@@ -417,7 +418,7 @@ impl Render for MissionPeek {
                             .test_support()
                             .h(segment::HEIGHT)
                             .gap(space::XS)
-                            .on_click(cx.listener(|this, _, w, cx| this.open_room(w, cx)))
+                            .on_hint_click(cx.listener(|this, _, w, cx| this.open_room(w, cx)))
                             .child(ui::kbd("↵", cx)),
                     )
                     .child(
@@ -425,7 +426,7 @@ impl Render for MissionPeek {
                             .test_support()
                             .h(segment::HEIGHT)
                             .gap(space::XS)
-                            .on_click(cx.listener(|this, _, w, cx| this.rework(w, cx)))
+                            .on_hint_click(cx.listener(|this, _, w, cx| this.rework(w, cx)))
                             .child(ui::kbd("C", cx)),
                     )
                     .child(
@@ -438,7 +439,7 @@ impl Render for MissionPeek {
                         .h(segment::HEIGHT)
                         .px(space::LG)
                         .gap(space::XS)
-                        .on_click(cx.listener(|this, _, w, cx| this.accept(w, cx)))
+                        .on_hint_click(cx.listener(|this, _, w, cx| this.accept(w, cx)))
                         .child(kbd_on_primary("A", cx)),
                     ),
             );

@@ -1434,6 +1434,14 @@ fn a_host_council_ticks_without_clients_and_replays_its_record_on_reconnect(
                 && s.read(cx).items.iter().any(|i| matches!(i, crate::session::Item::Text(_)))
         })
     });
+    let entry = host.read(|cx| {
+        owner.read(cx).live[0].activity(cx).unwrap().0.to_owned()
+    });
+    wait_for(cx, LONG, |cx| {
+        first.read(cx).live[0].activity(cx).is_some_and(|(id, sample)| {
+            id == entry && (sample.is_some() || !cfg!(any(target_os = "linux", target_os = "macos")))
+        })
+    });
     drop(remote);
     wait_for(&mut host, LONG, |cx| crate::remote::subscribed(cx).is_empty());
     let before = cx.read(|cx| first.read(cx).events().len());

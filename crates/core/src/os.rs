@@ -5,6 +5,11 @@ use std::process::Command;
 
 use crate::error::Result;
 
+mod process;
+mod sleep;
+pub use process::{ProcessSampler, ProcessTree, ProcessUsage};
+pub use sleep::{IdleSleepInhibitor, KeepAwake};
+
 /// Starts the child in its own process group, so `kill` takes its children too; on Windows also
 /// without a console window.
 pub fn group(cmd: &mut Command) -> &mut Command {

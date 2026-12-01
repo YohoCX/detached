@@ -26,6 +26,7 @@ use crate::ui::{self, radius, space, text, theme};
 use crate::{dock, util};
 
 use super::sync_line;
+use crate::ui::key_hints::HintClick;
 
 pub(super) struct WorkingChanges {
     focus: FocusHandle,
@@ -337,7 +338,7 @@ impl WorkingChanges {
                 )
                 .children(stats),
         )
-        .on_click(cx.listener(move |this, e: &gpui_kit::ClickEvent, w, cx| {
+        .on_hint_click(cx.listener(move |this, e: &gpui_kit::ClickEvent, w, cx| {
             w.focus(&this.focus, cx);
             if e.modifiers().alt {
                 dock::open_beside(Doc::Diff(doc.clone()), true, true, w, cx);
@@ -424,7 +425,7 @@ impl WorkingChanges {
         let inline_toggle = ui::quiet_button("room.changes.inlineDiff", inline_label, cx)
             .test_support()
             .h(segment::HEIGHT)
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_hint_click(cx.listener(|this, _, _, cx| {
                 if this.show_inline {
                     this.show_inline = false;
                     cx.notify();
@@ -439,7 +440,7 @@ impl WorkingChanges {
         .test_support()
         .aria_label("Open full diff")
         .aria_description("Alt-click to open beside")
-        .on_click(move |e, w, cx| {
+        .on_hint_click(move |e, w, cx| {
             if e.modifiers().alt {
                 dock::open_beside(Doc::Diff(doc.clone()), true, true, w, cx);
             } else {
@@ -567,7 +568,7 @@ impl WorkingChanges {
                         format!("All repos · {total}"),
                         all_on,
                     )
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_hint_click(cx.listener(|this, _, _, cx| {
                         this.repo_filter = None;
                         this.sync(None, cx);
                     })),
@@ -580,7 +581,7 @@ impl WorkingChanges {
                         format!("{} · {}", repo.name, files.len()),
                         on,
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_hint_click(cx.listener(move |this, _, _, cx| {
                         this.repo_filter = Some(path.clone());
                         this.sync(None, cx);
                     }))

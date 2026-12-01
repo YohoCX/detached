@@ -16,6 +16,7 @@ use crate::dock::ViewPosition;
 use crate::keymap;
 use crate::ui::{self, theme};
 use crate::util::base_name;
+use crate::ui::key_hints::HintClick;
 use kernel::activity::Activity;
 use kernel::blocking;
 use kernel::calls::{FileSource, Scope, TextWrite, WriteOutcome};
@@ -326,7 +327,7 @@ impl Render for Code {
             let text = "Changed on disk";
             let reload = ui::button("code.reload", "Reload", cx)
                 .test_support()
-                .on_click(cx.listener(|this, _, window, cx| {
+                .on_hint_click(cx.listener(|this, _, window, cx| {
                     let disk = this.external.take().flatten();
                     let text = disk.clone().unwrap_or_default();
                     this.editor.update(cx, |e, cx| e.set_value(text, window, cx));
@@ -336,7 +337,7 @@ impl Render for Code {
                 }));
             let keep = ui::button("code.keep", "Keep mine", cx)
                 .test_support()
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_hint_click(cx.listener(|this, _, _, cx| {
                     this.disk = this.external.take().flatten();
                     cx.notify();
                 }));

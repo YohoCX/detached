@@ -10,6 +10,7 @@ use gpui_kit::{
 
 use super::theme::segment;
 use super::{Icon, motion, pressable, radius, text, theme};
+use crate::ui::key_hints::HintClick;
 
 pub fn group(id: impl Into<ElementId>, cx: &App) -> Stateful<Div> {
     div()
@@ -109,7 +110,7 @@ pub fn segmented_tips<T: Copy + PartialEq + 'static>(
             None => label(i, title, on, cx),
         };
         b.test_support()
-            .on_click(move |_, window, cx| on_change(v, window, cx))
+            .on_hint_click(move |_, window, cx| on_change(v, window, cx))
             .with_animation(
                 ("segment", i * 2 + on as usize),
                 Animation::new(motion::FAST),

@@ -208,6 +208,15 @@ pub(crate) fn publish(cx: &mut App, scope: &ScopeId, inputs: BTreeSet<On>) {
     }
 }
 
+pub(crate) fn limits_changed(cx: &mut App) {
+    resource::input(cx, Input::Machine(&crate::calls::Machine::Local, On::Limits));
+    for entry in interests(cx).filter(|entry| entry.scope.is_local()) {
+        if let Some(feed) = &entry.feed {
+            (feed.emit)(On::Limits);
+        }
+    }
+}
+
 pub(crate) fn process_definitions_changed(cx: &mut App, scope: &ScopeId, repo: &str) {
     let w = Workspace::get(cx);
     let root = |id: &ScopeId, path: &str| {

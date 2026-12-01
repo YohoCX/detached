@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::{Council, Councils, Phase, Recorded, Stage, Start, State, Status};
 use crate::calls::ScopeId;
 use crate::resource::{self, Input, On};
+use crate::session::resources::Usage;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Projection {
@@ -44,6 +45,7 @@ struct Participant {
     attempt: u32,
     status: Status,
     quiet: Duration,
+    activity: Option<(String, Option<Usage>)>,
 }
 
 impl Projection {
@@ -78,6 +80,9 @@ impl Projection {
                                 finding: l.finding.clone(),
                                 attempt: l.attempt,
                                 status: l.status,
+                                activity: l
+                                    .activity(cx)
+                                    .map(|(entry, sample)| (entry.into(), sample)),
                                 quiet: if l.status == Status::Running && p.phase == Phase::Running {
                                     now.saturating_duration_since(l.last)
                                 } else {
@@ -204,6 +209,7 @@ impl Patch {
                             now.checked_sub(l.quiet).unwrap_or(now),
                         );
                         (row.attempt, row.status) = (l.attempt, l.status);
+                        row.mirrored_activity = l.activity;
                         row
                     })
                     .collect();

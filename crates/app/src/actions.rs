@@ -120,6 +120,7 @@ pub const ACTIONS: &[Action] = &[
     a("review.prev", "Previous in Review", Group::Navigate),
     a("workspace.switch", "Switch Workspace or Host", Group::View),
     a("remote.connect", "Connect to a Host…", Group::View),
+    a("hints.open", "Show Navigation Labels", Group::Navigate),
 ];
 
 pub fn find(id: &str) -> Option<&'static Action> {

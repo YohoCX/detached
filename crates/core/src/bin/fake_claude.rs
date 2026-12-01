@@ -566,6 +566,11 @@ impl Turn<'_> {
                     .flatten()
             })
             .or_else(|| script("fake-resume: ", &first()))
+            .or_else(|| {
+                self.shared.lock().unwrap().fake["prompt_script"]
+                    .as_str()
+                    .map(String::from)
+            })
             .unwrap_or_else(|| text.to_string());
         self.transcript("user", &json!({"role": "user", "content": self.content}));
         let s = self.shared.lock().unwrap();

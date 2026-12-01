@@ -33,6 +33,7 @@ pub enum On {
     Plugins,
     Skills,
     CouncilHistory(String),
+    Limits,
     Fetched(String),
     MrRemote(String),
     Mrs(String),
@@ -62,7 +63,8 @@ impl On {
             | Self::ProcessDefinitions(path)
             | Self::RepoWatched(path) => Some(WatchPath::Repo(path.clone())),
             Self::File(path) => Some(WatchPath::File(path.clone())),
-            Self::ChatHistory | Self::CouncilHistory(_) | Self::Plugins | Self::Skills => None,
+            Self::ChatHistory | Self::CouncilHistory(_) | Self::Plugins | Self::Skills
+            | Self::Limits => None,
         }
     }
 }

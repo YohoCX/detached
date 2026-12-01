@@ -200,6 +200,8 @@ pub enum Probe {
 
 /// A session open on its backend; dropped, it closes there and `Closed` follows.
 pub trait Session: Send {
+    fn process_tree(&self) -> Option<crate::os::ProcessTree>;
+
     /// Sends a prompt; its end comes as `Event::Ended`, after the turn's updates. An image the
     /// agent takes none of is refused.
     fn prompt(&self, prompt: &Prompt) -> Result<()>;
@@ -404,6 +406,8 @@ pub enum Kind {
     Verifier,
     /// An untrusted subject's participant: no settings.
     Untrusted,
+    /// One text turn in an empty directory.
+    Draft,
 }
 
 pub const SESSION_CHAT_INSTRUCTIONS: &str = "Use this folder as scratch for this chat. Ask about the goal, limits, and how to check the +    result. Use detached_read to find the session's checkouts. Coordinate work in those checkouts +    and only edit code yourself for a small change the user asks you to make.";
@@ -551,8 +555,10 @@ pub enum Update {
     Commands(Vec<SlashCommand>),
     /// The tasks running now.
     Tasks(Vec<Task>),
-    /// The plan's limits.
-    Limits(Vec<Limit>),
+    Limits {
+        windows: Vec<Limit>,
+        before_turn: bool,
+    },
     /// The agent lacks this piece: it is gone for the session.
     Lacks(Piece),
     /// The agent saw its project config change: the host rechecks the tree's trust now.
@@ -702,6 +708,8 @@ pub struct Limit {
     pub used: f64,
     /// Milliseconds since the epoch.
     pub resets: Option<u64>,
+    /// Milliseconds since the epoch when the provider reported this window.
+    pub read_at: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

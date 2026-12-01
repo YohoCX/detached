@@ -1,4 +1,4 @@
-//! Default chords from docs/KEYMAP.md, `keymap.json` overrides by action id, Double Shift.
+//! Default chords, leader sequences, `keymap.json` overrides, Double Shift and navigation labels.
 //! Off macOS, Cmd is Ctrl. Chords are bound in the shell's context, so a kit text field or editor
 //! that binds the same chord keeps it while focused.
 
@@ -25,6 +25,14 @@ const MAC: bool = cfg!(target_os = "macos");
 /// The shell's key context; it holds focus whenever nothing inside it does.
 pub const CONTEXT: &str = "Detached";
 pub const REVIEW: &str = "Detached Review";
+const NAVIGATION: &str = "Detached && !Input && !Terminal";
+
+pub(crate) fn navigating(window: &Window) -> bool {
+    let stack = window.context_stack();
+    stack.iter().any(|c| c.contains(CONTEXT))
+        && !stack.iter().any(|c| c.contains("Input") || c.contains("Terminal"))
+        && !window.has_active_prompt()
+}
 
 /// Around the viewer's read-only editor, where the app's chords beat the editor's own.
 pub const VIEWER: &str = "Viewer";
@@ -86,6 +94,16 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("review.prev", "K"),
     ("workspace.switch", "Cmd+Shift+H"),
     ("remote.connect", "Cmd+Shift+C"),
+    ("hints.open", "F"),
+];
+
+const LEADER: &str = "Cmd+Shift+Space";
+const LEADER_DEFAULTS: &[(&str, &str)] = &[
+    ("panel.overview", "O"),
+    ("panel.review", "R"),
+    ("session.switch", "S"),
+    ("panel.terminal", "T"),
+    ("hints.open", "F"),
 ];
 
 /// Chords kept free for actions that do not exist yet.
@@ -120,6 +138,7 @@ pub fn defaults(mac: bool) -> impl Iterator<Item = (&'static str, &'static str)>
 pub enum Chord {
     DoubleShift,
     Keys(Keys),
+    Sequence(Vec<Keys>),
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -164,7 +183,7 @@ fn key_name(k: &str) -> Option<String> {
     }
 }
 
-/// "Cmd+Shift+O", "Ctrl+V", "F7", "Cmd+[", "Double Shift"; None when invalid or empty.
+/// A chord, a space-separated sequence, or "Double Shift"; None when invalid or empty.
 pub fn parse(s: &str, mac: bool) -> Option<Chord> {
     let s = s.trim();
     if let [d, sh] = s.split_whitespace().collect::<Vec<_>>()[..]
@@ -173,6 +192,18 @@ pub fn parse(s: &str, mac: bool) -> Option<Chord> {
     {
         return Some(Chord::DoubleShift);
     }
+    let s = s.split('+').map(str::trim).collect::<Vec<_>>().join("+");
+    let mut strokes = s.split_whitespace().map(|s| parse_keys(s, mac));
+    let first = strokes.next()??;
+    let Some(second) = strokes.next() else {
+        return Some(Chord::Keys(first));
+    };
+    let mut keys = vec![first, second?];
+    keys.extend(strokes.collect::<Option<Vec<_>>>()?);
+    Some(Chord::Sequence(keys))
+}
+
+fn parse_keys(s: &str, mac: bool) -> Option<Keys> {
     let mut parts: Vec<&str> = s.split('+').map(str::trim).collect();
     let label = parts.pop()?;
     let mut k = Keys {
@@ -195,15 +226,23 @@ pub fn parse(s: &str, mac: bool) -> Option<Chord> {
         };
         *m = true;
     }
-    Some(Chord::Keys(k))
+    Some(k)
 }
 
 /// macOS symbols in the order ⌃⌥⇧⌘; elsewhere `Ctrl+Alt+Shift+Meta+Key`.
 pub fn format(c: &Chord, mac: bool) -> String {
-    let k = match c {
-        Chord::DoubleShift => return if mac { "⇧⇧" } else { "Shift Shift" }.into(),
-        Chord::Keys(k) => k,
-    };
+    match c {
+        Chord::DoubleShift => (if mac { "⇧⇧" } else { "Shift Shift" }).into(),
+        Chord::Keys(k) => format_key(k, mac),
+        Chord::Sequence(keys) => keys
+            .iter()
+            .map(|k| format_key(k, mac))
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
+fn format_key(k: &Keys, mac: bool) -> String {
     let names = if mac {
         ["⌃", "⌥", "⇧", "⌘"]
     } else {
@@ -239,6 +278,11 @@ pub fn bindings(overrides: &BTreeMap<String, String>, mac: bool) -> Vec<(&'stati
         }
     }
     out.into_iter()
+        .chain(
+            LEADER_DEFAULTS.iter()
+                .filter(|(id, _)| !overrides.contains_key(*id))
+                .map(|&(id, key)| (id, parse(&format!("{LEADER} {key}"), mac))),
+        )
         .filter_map(|(id, c)| Some((id, c?)))
         .collect()
 }
@@ -300,6 +344,37 @@ pub fn chord_for(id: &str, cx: &App) -> String {
     bound.map_or(String::new(), |(_, c)| format(c, MAC))
 }
 
+pub(crate) fn continuations(window: &Window, cx: &App) -> Vec<(&'static str, String, &'static str)> {
+    let Some(prefix) = window.pending_input_keystrokes() else {
+        return Vec::new();
+    };
+    let os = cx.platform_info().os;
+    let available = actions::all(cx);
+    let mut rows = Vec::new();
+    for binding in window.possible_bindings_for_input(prefix) {
+        let Some(run) = binding.action().as_any().downcast_ref::<Run>() else {
+            continue;
+        };
+        let Some((action, _)) = available.iter().find(|(a, on)| a.id == run.0 && *on) else {
+            continue;
+        };
+        let keys = binding.keystrokes()[prefix.len()..]
+            .iter()
+            .map(|k| k.display(os).to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        if !rows.iter().any(|(_, key, _)| *key == keys) {
+            rows.push((action.id, keys, action.title));
+        }
+    }
+    rows
+}
+
+pub(crate) fn label(index: usize) -> Option<String> {
+    let letter = |i| char::from(b'a' + i as u8);
+    (index < 26 * 26).then(|| format!("{}{}", letter(index % 26), letter(index / 26)))
+}
+
 /// Reads `keymap.json` on the pool, then binds; menus showing chords are built once it resolves.
 pub fn load(core: Arc<AppState>, cx: &mut App) -> Task<()> {
     let overrides = blocking::run(cx, move || core.read_keymap());
@@ -325,19 +400,33 @@ pub fn bind(overrides: &BTreeMap<String, String>, cx: &mut App) {
     let review = [KeyBindingContextPredicate::parse("Review")
         .ok()
         .map(Rc::new)];
+    let navigation = [KeyBindingContextPredicate::parse(NAVIGATION).ok().map(Rc::new)];
+    let review_navigation = [KeyBindingContextPredicate::parse("Review && !Input && !Terminal")
+        .ok()
+        .map(Rc::new)];
     // GPUI tries the latest binding of a chord first; the first one listed has to win.
     let mut keys = vec![];
     for (id, c) in bound.iter().rev() {
-        let Chord::Keys(k) = c else { continue };
-        let scopes = if id.starts_with("review.") {
-            &review[..]
-        } else {
-            &contexts[..]
+        let keystroke = match c {
+            Chord::DoubleShift => continue,
+            Chord::Keys(k) => k.keystroke(),
+            Chord::Sequence(keys) => keys
+                .iter()
+                .map(Keys::keystroke)
+                .collect::<Vec<_>>()
+                .join(" "),
+        };
+        let navigation_only = matches!(c, Chord::Sequence(_)) || *id == "hints.open";
+        let scopes = match (id.starts_with("review."), navigation_only) {
+            (true, true) => &review_navigation[..],
+            (true, false) => &review[..],
+            (false, true) => &navigation[..],
+            (false, false) => &contexts[..],
         };
         for context in scopes {
             let run = Box::new(Run(id));
             keys.extend(
-                KeyBinding::load(&k.keystroke(), run, context.clone(), false, None, cx).ok(),
+                KeyBinding::load(&keystroke, run, context.clone(), false, None, cx).ok(),
             );
         }
     }
@@ -358,6 +447,8 @@ pub fn bind(overrides: &BTreeMap<String, String>, cx: &mut App) {
         );
     }
     cx.bind_keys(keys);
+    cx.intercept_keystrokes(|e, w, cx| crate::shell::label_key(&e.keystroke, w, cx))
+        .detach();
     if let Some(&(id, _)) = bound.iter().find(|(_, c)| *c == Chord::DoubleShift) {
         cx.observe_keystrokes(move |e, window, cx| {
             let now = cx.background_executor().now();
@@ -595,8 +686,15 @@ mod tests {
             let keys = row.split('|').nth(3).unwrap().trim();
             if let Some((_, chord)) = DEFAULTS.iter().find(|(i, _)| *i == a.id) {
                 assert!(keys.contains(chord), "{}: {chord}", a.id);
-            } else {
+            } else if LEADER_DEFAULTS.iter().all(|(id, _)| *id != a.id) {
                 assert!(matches!(keys, "" | "—"), "{}: {keys}", a.id);
+            }
+            if let Some((_, key)) = LEADER_DEFAULTS.iter().find(|(id, _)| *id == a.id) {
+                assert!(
+                    keys.contains(&format!("{LEADER} {key}")),
+                    "{}: {keys}",
+                    a.id
+                );
             }
         }
     }
@@ -621,6 +719,32 @@ mod tests {
         assert_eq!(get("vcs.fetch"), parse("Cmd+Alt+T", true));
         assert_eq!(b.last().unwrap().0, "vcs.fetch");
         assert!(b.iter().all(|(i, _)| actions::find(i).is_some()));
+    }
+
+    #[test]
+    fn a_sequence_override_replaces_direct_and_leader_chords() {
+        let overrides = [
+            ("session.switch".into(), " Ctrl + G   S  K ".into()),
+            ("hints.open".into(), String::new()),
+        ]
+        .into();
+        let bound = bindings(&overrides, false);
+        let switch: Vec<_> = bound
+            .iter()
+            .filter(|(id, _)| *id == "session.switch")
+            .map(|(_, chord)| format(chord, false))
+            .collect();
+        assert_eq!(switch, ["Ctrl+G S K"]);
+        assert!(bound.iter().all(|(id, _)| *id != "hints.open"));
+        assert!(parse("Ctrl+G Bogus K", true).is_none());
+    }
+
+    #[test]
+    fn labels_are_unique_pairs() {
+        let labels: std::collections::HashSet<_> = (0..).map_while(label).collect();
+        assert_eq!(labels.len(), 26 * 26);
+        assert!(labels.contains("aa") && labels.contains("zz"));
+        assert!(labels.iter().all(|s| s.len() == 2));
     }
 
     fn shift() -> Keystroke {

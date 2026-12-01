@@ -19,6 +19,7 @@ use crate::ui::overlay::{toast_card, toast_stack};
 use crate::ui::theme::{mono, segment};
 use crate::ui::{self, Icon, Signal, space, text, theme};
 use crate::{actions, dock, sessions, shell};
+use crate::ui::key_hints::HintClick;
 
 pub struct Notices {
     notified: HashSet<u64>,
@@ -111,7 +112,7 @@ fn toast(
     .test_support()
     .h(segment::HEIGHT)
     .min_w(segment::HEIGHT)
-    .on_click(dismiss)
+    .on_hint_click(dismiss)
     .into_any_element();
 
     let body = n.body.clone().map(|b| {
@@ -152,7 +153,7 @@ fn toast(
                 .aria_label(label)
                 .h(segment::HEIGHT)
                 .px(space::LG)
-                .on_click(move |_, w, cx| {
+                .on_hint_click(move |_, w, cx| {
                     Activity::global(cx).update(cx, |a, cx| a.dismiss(id, cx));
                     run_action(act.clone(), w, cx);
                 })
@@ -164,7 +165,7 @@ fn toast(
                 .test_support()
                 .h(segment::HEIGHT)
                 .px(space::LG)
-                .on_click(move |_, _, cx| {
+                .on_hint_click(move |_, _, cx| {
                     Activity::global(cx).update(cx, |a, cx| a.dismiss(id, cx));
                     open_file(file.clone(), cx);
                 })
@@ -176,7 +177,7 @@ fn toast(
                 .test_support()
                 .h(segment::HEIGHT)
                 .px(space::LG)
-                .on_click(move |_, _, cx| {
+                .on_hint_click(move |_, _, cx| {
                     Activity::global(cx).update(cx, |a, cx| a.dismiss(id, cx));
                     let file = file.clone();
                     say_error(blocking::run(cx, move || os::reveal_path(&file)), cx);
@@ -194,7 +195,7 @@ fn toast(
                 .test_support()
                 .h(segment::HEIGHT)
                 .px(space::LG)
-                .on_click(move |_, _, cx| {
+                .on_hint_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                 })
                 .into_any_element(),

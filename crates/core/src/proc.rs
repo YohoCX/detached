@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use crate::env::Env;
 use crate::error::Result;
+use crate::os::ProcessTree;
 
 /// What every agent process gets when set: what a shell, a CLI and their toolchains need.
 pub const ALLOWED: &[&str] = &[
@@ -97,6 +98,7 @@ pub type ExitGuard = Arc<dyn Send + Sync>;
 /// A running process; its exit is waited for on a thread of its own.
 pub struct Proc {
     pid: u32,
+    tree: Option<ProcessTree>,
     pub stdin: Option<ChildStdin>,
     pub stdout: Option<ChildStdout>,
     #[cfg(windows)]
@@ -147,6 +149,7 @@ impl Proc {
             });
         }
         let (pid, stdin, stdout) = (child.id(), child.stdin.take(), child.stdout.take());
+        let tree = ProcessTree::new(pid);
         let exit = Arc::new((Mutex::new(None), Condvar::new()));
         let done = exit.clone();
         let temporary_dir = spec.temporary_dir.clone();
@@ -169,6 +172,7 @@ impl Proc {
         });
         Ok(Proc {
             pid,
+            tree,
             stdin,
             stdout,
             #[cfg(windows)]
@@ -181,6 +185,10 @@ impl Proc {
 
     pub fn pid(&self) -> u32 {
         self.pid
+    }
+
+    pub fn process_tree(&self) -> Option<ProcessTree> {
+        self.tree
     }
 
     /// The exit, once there is one within `timeout`.

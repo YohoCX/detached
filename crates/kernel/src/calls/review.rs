@@ -1,6 +1,7 @@
 use detached_core::council::run::Preview;
 use detached_core::error::{Error, Result};
 use detached_core::sessions::acceptance::{self, Action, Row, Selection};
+use detached_core::sessions::acceptance::draft::Staged;
 use detached_core::sessions;
 use detached_core::state::AppState;
 use gpui::{App, Task};
@@ -8,6 +9,13 @@ use serde::{Deserialize, Serialize};
 
 use super::{Call, Reply, Scope, ScopeId, invalid, written};
 use crate::council::fixes;
+use crate::workset::acceptance as review;
+
+#[derive(Serialize, Deserialize)]
+pub enum DraftEdit {
+    Start { selection: Selection, staged: Staged },
+    Cancel { checkout: String, op: u64 },
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FindingRef {
@@ -73,6 +81,28 @@ impl Scope {
         self.edit(cx, Call::AcceptSession { id, rows, action }, written)
     }
 
+    pub fn draft_commit_message(
+        &self,
+        cx: &App,
+        id: String,
+        selection: Selection,
+        staged: Staged,
+    ) -> Task<Result<()>> {
+        let draft = DraftEdit::Start { selection, staged };
+        self.edit(cx, Call::DraftAcceptance { id, draft }, written)
+    }
+
+    pub fn cancel_commit_draft(
+        &self,
+        cx: &App,
+        id: String,
+        checkout: String,
+        op: u64,
+    ) -> Task<Result<()>> {
+        let draft = DraftEdit::Cancel { checkout, op };
+        self.edit(cx, Call::DraftAcceptance { id, draft }, written)
+    }
+
     pub fn preview_fix(&self, cx: &App, finding: FindingRef) -> Task<Result<(Preview, String)>> {
         self.edit(
             cx,
@@ -86,6 +116,19 @@ impl Scope {
 
     pub fn fix_action(&self, cx: &App, finding: FindingRef, action: FixAction) -> Task<Result<()>> {
         self.edit(cx, Call::FixAction { finding, action }, written)
+    }
+}
+
+pub(super) fn draft(scope: ScopeId, id: String, draft: DraftEdit, cx: &mut App) -> Task<Result<Reply>> {
+    match draft {
+        DraftEdit::Start { selection, staged } => {
+            let done = review::start_draft(cx, scope, id, selection, staged);
+            cx.spawn(async move |_| done.await.map(|()| Reply::Written))
+        }
+        DraftEdit::Cancel { checkout, op } => {
+            review::cancel_draft(cx, &scope, &id, &checkout, op);
+            Task::ready(Ok(Reply::Written))
+        }
     }
 }
 

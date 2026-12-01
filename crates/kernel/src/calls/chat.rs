@@ -133,6 +133,10 @@ impl Attachment {
 }
 
 impl Scope {
+    pub fn stop_agent(&self, cx: &App, entry: String) -> Task<Result<()>> {
+        self.edit(cx, Call::StopAgent(entry), super::written)
+    }
+
     pub fn open_chat(&self, cx: &App, open: OpenChat) -> Task<Result<ChatRef>> {
         self.edit(cx, Call::OpenChat(open), |r| match r {
             Reply::ChatOpened(chat) => Ok(chat),
@@ -401,6 +405,21 @@ fn opened(chat: &Entity<Chat>, scope: &ScopeId, workset: String, cx: &App) -> Re
         workset,
         id: chat.id().into(),
     })
+}
+
+pub(super) fn stop_agent(entry: String, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>> {
+    let Some(agent) = session::all(cx).find(|s| {
+        let s = s.read(cx);
+        s.workspace() == scope && s.entry_id() == entry && s.is_working()
+    }) else {
+        return Task::ready(Err(error("The agent has ended")));
+    };
+    if agent.read(cx).is_worker() {
+        inbox::stop(cx, &agent);
+    } else {
+        agent.update(cx, session::Session::cancel);
+    }
+    Task::ready(Ok(Reply::Written))
 }
 
 pub(super) fn action(

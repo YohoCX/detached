@@ -20,6 +20,7 @@ use crate::repos::{self, CheckoutTarget};
 use crate::ui::{self, Icon, radius, space, text, theme};
 use crate::util::fuzzy;
 use crate::{files, keymap};
+use crate::ui::key_hints::{HintChange, HintClick};
 use kernel::activity::Activity;
 use kernel::calls::ScopeId;
 use kernel::doc::{Doc, Location};
@@ -755,7 +756,7 @@ impl Palette {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_hint_click(cx.listener(move |this, _, window, cx| {
                 this.choose_item(item.clone(), window, cx);
             }));
         let row = match &row.item {
@@ -886,7 +887,7 @@ impl Render for Palette {
                         .label("All repositories")
                         .text_size(text::SMALL)
                         .text_color(t.muted)
-                        .on_click(|on, _, cx| cx.global_mut::<Search>().all = *on),
+                        .on_hint_change(true, |on, _, cx| cx.global_mut::<Search>().all = *on),
                 )
             });
         // `Input::h` sizes only multi-line inputs.

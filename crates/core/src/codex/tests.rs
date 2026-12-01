@@ -18,6 +18,30 @@ use super::backend;
 #[cfg(unix)]
 mod live;
 
+#[test]
+fn quota_windows_keep_the_reported_duration_or_weekly_name() {
+    let windows = super::wire::limits(&json!({
+        "rateLimitsByLimitId": {
+            "codex": {
+                "limitName": "Codex",
+                "primary": {"usedPercent": 12, "windowDurationMins": 300},
+                "secondary": {"usedPercent": 15, "windowDurationMins": 10080}
+            },
+            "spark": {
+                "limitName": "Spark",
+                "secondary": {"usedPercent": 90, "windowDurationMins": 10080, "resetsAt": 1800000000}
+            }
+        }
+    }));
+    assert_eq!(
+        windows.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
+        ["5h", "Week", "Spark"]
+    );
+    assert_eq!(windows[2].used, 90.);
+    assert_eq!(windows[2].resets, Some(1_800_000_000_000));
+    assert!(windows[0].read_at != 0 && windows[0].read_at == windows[2].read_at);
+}
+
 fn history_home() -> (Sandbox, PathBuf) {
     let sb = Sandbox::new();
     let home = sb.path("codex");
@@ -388,8 +412,8 @@ fn a_direct_turn_streams_resumes_and_archives() {
     let mut limits = vec![];
     let mut context = None;
     let (ended, config) = until(&rx, |e| match e {
-        Event::Update(Update::Limits(v)) => {
-            limits = v;
+        Event::Update(Update::Limits { windows, .. }) => {
+            limits = windows;
             None
         }
         Event::Update(Update::Usage { used, size, .. }) => {
@@ -407,7 +431,9 @@ fn a_direct_turn_streams_resumes_and_archives() {
     assert_eq!(context, Some((16, 200)));
     assert_eq!(ended.tokens, Some((12, 4)));
     assert_eq!(config.model.as_deref(), Some("gpt-5.5-mini"));
+    assert_eq!(limits[0].used, 13.);
     assert_eq!(limits[0].resets, Some(1800000000000));
+    assert!(limits[0].read_at > 0);
     close(session, &rx);
 
     let id = opened.id;

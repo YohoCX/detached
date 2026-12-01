@@ -1,6 +1,7 @@
 use super::*;
 use crate::files::{Links, Markdown};
 use crate::ui::Edge;
+use crate::ui::key_hints::HintClick;
 use detached_core::council::record::{Disposition, End, Gate, Of, State};
 use detached_core::council::track::{self, Fate, Track};
 use detached_core::council::{Finding, Run};
@@ -229,7 +230,7 @@ impl RunView {
             row = row.child(
                 ui::primary_button("council.fix", "Fix…", cx)
                     .test_support()
-                    .on_click(cx.listener(|v, _, window, cx| v.open_fix(window, cx))),
+                    .on_hint_click(cx.listener(|v, _, window, cx| v.open_fix(window, cx))),
             );
         }
         match fate {
@@ -241,7 +242,7 @@ impl RunView {
                         .child(
                             ui::button("council.dismiss.confirm", "Dismiss", cx)
                                 .test_support()
-                                .on_click(cx.listener(move |v, _, _, cx| {
+                                .on_hint_click(cx.listener(move |v, _, _, cx| {
                                     let why = v
                                         .reason
                                         .as_ref()
@@ -252,7 +253,7 @@ impl RunView {
                     None => row.child(
                         ui::button("council.dismiss", "Dismiss…", cx)
                             .test_support()
-                            .on_click(cx.listener(move |v, _, window, cx| {
+                            .on_hint_click(cx.listener(move |v, _, window, cx| {
                                 v.ask_reason(id.clone(), window, cx)
                             })),
                     ),
@@ -265,7 +266,7 @@ impl RunView {
                             .tooltip(|window, cx| {
                                 Tooltip::new("Copies a docs/TECHDEBT.md row").build(window, cx)
                             })
-                            .on_click(cx.listener(move |v, _, _, cx| {
+                            .on_hint_click(cx.listener(move |v, _, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(row_text.clone()));
                                 let a = kernel::activity::Activity::global(cx);
                                 let said = "Copied a docs/TECHDEBT.md row".to_string();
@@ -279,7 +280,7 @@ impl RunView {
                 row = row.child(
                     ui::button("council.reopen", "Reopen", cx)
                         .test_support()
-                        .on_click(cx.listener(move |v, _, _, cx| {
+                        .on_hint_click(cx.listener(move |v, _, _, cx| {
                             v.dispose(&id, Disposition::Open, None, cx)
                         })),
                 );
@@ -422,7 +423,7 @@ impl RunView {
             if self.can_fix(&f.id, cx) {
                 let finding = f.clone();
                 let id = SharedString::from(format!("council.row.fix.{}", f.id));
-                actions = actions.child(small(ui::button(id, "Fix…", cx)).on_click(cx.listener(
+                actions = actions.child(small(ui::button(id, "Fix…", cx)).on_hint_click(cx.listener(
                     move |v, _, window, cx| {
                         cx.stop_propagation();
                         v.select(&finding, cx);
@@ -433,7 +434,7 @@ impl RunView {
             if !self.read_only && matches!(fate, Some(Fate::Open | Fate::FixReady)) {
                 let finding = f.clone();
                 let id = SharedString::from(format!("council.row.dismiss.{}", f.id));
-                actions = actions.child(small(ui::button(id, "Dismiss…", cx)).on_click(
+                actions = actions.child(small(ui::button(id, "Dismiss…", cx)).on_hint_click(
                     cx.listener(move |v, _, window, cx| {
                         cx.stop_propagation();
                         v.select(&finding, cx);
@@ -523,7 +524,7 @@ impl RunView {
                         ground,
                     )),
             )
-            .on_click(cx.listener(move |v, _, _, cx| v.select(&finding, cx)))
+            .on_hint_click(cx.listener(move |v, _, _, cx| v.select(&finding, cx)))
         };
         let list = div()
             .id("council.findings.list")
@@ -562,7 +563,7 @@ impl RunView {
                                 .truncate()
                                 .child(format!("Set aside ({})", run.set_aside.len())),
                         )
-                        .on_click(cx.listener(|v, _, _, cx| {
+                        .on_hint_click(cx.listener(|v, _, _, cx| {
                             v.show_aside = !v.show_aside;
                             cx.notify();
                         })),

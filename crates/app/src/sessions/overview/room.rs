@@ -32,6 +32,7 @@ use crate::files::{Links, Markdown, is_markdown, show_diff};
 use crate::ui::theme::{mono, room, segment};
 use crate::ui::{self, Signal, radius, space, text, theme};
 use crate::{actions, chat, council, dock, forge, processes, util};
+use crate::ui::key_hints::HintClick;
 
 pub(super) struct TurnSnapshot {
     pub at: (usize, usize),
@@ -529,7 +530,7 @@ pub(super) fn turns_section(
                                 .text_size(text::SMALL)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.fg)
-                                .on_click(move |_, _, cx| {
+                                .on_hint_click(move |_, _, cx| {
                                     chat::foreground(open_repo.clone(), open_n, cx)
                                 })
                                 .child(ui::signal_dot(signal, cx))
@@ -605,7 +606,7 @@ fn snapshot_bar(
     let diff_btn = ui::quiet_button(("room.turn.diff", key), "Turn diff", cx)
         .test_support()
         .h(room::CHIP)
-        .on_click(cx.listener(move |this, _, w, cx| {
+        .on_hint_click(cx.listener(move |this, _, w, cx| {
             if let Some(doc) = first_diff.clone() {
                 dock::open_beside(doc, false, false, w, cx);
             }
@@ -628,7 +629,7 @@ fn snapshot_bar(
             ui::quiet_button(("room.turn.restore", key), label, cx)
                 .test_support()
                 .h(room::CHIP)
-                .on_click(restore(RestoreAction::Plan))
+                .on_hint_click(restore(RestoreAction::Plan))
                 .into_any_element()
         })
     };
@@ -682,12 +683,12 @@ fn snapshot_bar(
                 ui::primary_button(("room.turn.confirm", key), label, cx)
                     .test_support()
                     .h(room::CHIP)
-                    .on_click(restore(RestoreAction::Confirm(id.clone())))
+                    .on_hint_click(restore(RestoreAction::Confirm(id.clone())))
             });
             let cancel = ui::quiet_button(("room.turn.cancel", key), "Cancel", cx)
                 .test_support()
                 .h(room::CHIP)
-                .on_click(restore(RestoreAction::Cancel(id.clone())));
+                .on_hint_click(restore(RestoreAction::Cancel(id.clone())));
             let preview = ui::card_inset(div(), cx)
                 .id(("room.turn.plan", key))
                 .test_support()
@@ -738,7 +739,7 @@ fn snapshot_bar(
                     .test_support()
                     .h(segment::HEIGHT)
                     .gap(space::SM)
-                    .on_click(move |_, w, cx| dock::open_beside(doc.clone(), false, false, w, cx))
+                    .on_hint_click(move |_, w, cx| dock::open_beside(doc.clone(), false, false, w, cx))
                     .child(ui::status(util::status_of(f), cx))
                     .child(
                         div()
@@ -970,7 +971,7 @@ pub(super) fn commits_section(commits: &[SessionCommit], cx: &App) -> AnyElement
                 .aria_label(label)
                 .h(room::ROW)
                 .gap(space::SM)
-                .on_click(move |_, w, cx| {
+                .on_hint_click(move |_, w, cx| {
                     dock::open_doc(Doc::Log { repo: repo.clone() }, true, w, cx);
                 })
                 .child(
@@ -1003,7 +1004,7 @@ pub(super) fn commits_section(commits: &[SessionCommit], cx: &App) -> AnyElement
                     ui::quiet_button(("room.commit.peek", i), "Peek", cx)
                         .test_support()
                         .h(room::CHIP)
-                        .on_click(move |_, w, cx| {
+                        .on_hint_click(move |_, w, cx| {
                             crate::shell::popups::open_quick_look(ql_items.clone(), i, None, w, cx);
                         }),
                 )
@@ -1163,7 +1164,7 @@ impl PreviewPane {
                     ui::quiet_button("room.preview.openFile", "Open a file…", cx)
                         .test_support()
                         .h(segment::HEIGHT)
-                        .on_click(|_, w, cx| actions::dispatch(w, cx, "file.goto")),
+                        .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "file.goto")),
                 )
                 .into_any_element();
         }
@@ -1200,7 +1201,7 @@ impl PreviewPane {
                             .bg(if on { t.active_bg } else { t.card })
                             .when(on, |d| d.shadow(vec![ui::marker(cx)]))
                             .when(!on, |d| d.hover(|s| s.bg(t.card_hover).text_color(t.fg)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_hint_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(named) = this.named.as_mut() {
                                     named.preview.pick(key.clone(), cx);
                                 }
@@ -1273,7 +1274,7 @@ pub(super) fn council_ci_lens(
                     ui::primary_button("room.council.run", "Run Council", cx)
                         .test_support()
                         .h(segment::HEIGHT)
-                        .on_click(|_, w, cx| dock::open("council", w, cx)),
+                        .on_hint_click(|_, w, cx| dock::open("council", w, cx)),
                 ),
         )
         .children(live_runs.into_iter().enumerate().map(|(i, run)| {
@@ -1290,7 +1291,7 @@ pub(super) fn council_ci_lens(
                 .gap(space::SM)
                 .px(space::MD)
                 .py(space::SM)
-                .on_click(move |_, w, cx| dock::open_doc(doc.clone(), true, w, cx))
+                .on_hint_click(move |_, w, cx| dock::open_doc(doc.clone(), true, w, cx))
                 .child(ui::signal_dot(Signal::Pulse, cx))
                 .child(
                     div()
@@ -1342,7 +1343,7 @@ pub(super) fn council_ci_lens(
                     ui::quiet_button(("room.council.open", i), "Inspect", cx)
                         .test_support()
                         .h(room::CHIP)
-                        .on_click(move |_, _, cx| {
+                        .on_hint_click(move |_, _, cx| {
                             council::show_finding(&repo, &task, &round, Some(&id), cx);
                         }),
                 )
@@ -1377,7 +1378,7 @@ pub(super) fn council_ci_lens(
                     .bg(if on { t.active_bg } else { t.card })
                     .when(on, |d| d.shadow(vec![ui::marker(cx)]))
                     .when(!on, |d| d.hover(|s| s.bg(t.card_hover).text_color(t.fg)))
-                    .on_click(cx.listener(move |this, _, w, cx| {
+                    .on_hint_click(cx.listener(move |this, _, w, cx| {
                         this.pick_ci_repo(path.clone(), w, cx);
                     }))
                     .child(r.name.clone())
@@ -1459,7 +1460,7 @@ pub(super) fn processes_files_lens(
                                 ui::quiet_button("room.processes.embed", label, cx)
                                     .test_support()
                                     .h(segment::HEIGHT)
-                                    .on_click(cx.listener(|this, _, w, cx| {
+                                    .on_hint_click(cx.listener(|this, _, w, cx| {
                                         this.toggle_inline_processes(w, cx);
                                     })),
                             )
@@ -1469,7 +1470,7 @@ pub(super) fn processes_files_lens(
                                 ui::quiet_button("room.processes.manage", "Open Processes…", cx)
                                     .test_support()
                                     .h(segment::HEIGHT)
-                                    .on_click(move |_, w, cx| {
+                                    .on_hint_click(move |_, w, cx| {
                                         dock::open_doc(
                                             Doc::Process { repo: repo.clone() },
                                             true,
@@ -1531,7 +1532,7 @@ pub(super) fn processes_files_lens(
                     ui::quiet_button(("room.proc.log", i), "Log", cx)
                         .test_support()
                         .h(room::CHIP)
-                        .on_click(move |_, w, cx| {
+                        .on_hint_click(move |_, w, cx| {
                             processes::show_run(log_repo.clone(), log_name.clone(), w, cx);
                         }),
                 )
@@ -1539,7 +1540,7 @@ pub(super) fn processes_files_lens(
                     ui::quiet_button(("room.proc.stop", i), "Stop", cx)
                         .test_support()
                         .h(room::CHIP)
-                        .on_click(move |_, _, cx| {
+                        .on_hint_click(move |_, _, cx| {
                             processes::control(
                                 &scope,
                                 act_repo.clone(),
@@ -1553,7 +1554,7 @@ pub(super) fn processes_files_lens(
                     ui::primary_button(("room.proc.start", i), "Start", cx)
                         .test_support()
                         .h(room::CHIP)
-                        .on_click(move |_, _, cx| {
+                        .on_hint_click(move |_, _, cx| {
                             processes::control(
                                 &scope,
                                 act_repo.clone(),
@@ -1640,13 +1641,13 @@ pub(super) fn processes_files_lens(
                     ui::quiet_button(("room.file.open", i), "Open file", cx)
                         .test_support()
                         .h(room::CHIP)
-                        .on_click(move |_, _, cx| crate::files::open(cx, loc.clone())),
+                        .on_hint_click(move |_, _, cx| crate::files::open(cx, loc.clone())),
                 )
                 .child(
                     ui::quiet_button(("room.file.diff", i), "Diff", cx)
                         .test_support()
                         .h(room::CHIP)
-                        .on_click(move |e, w, cx| {
+                        .on_hint_click(move |e, w, cx| {
                             if e.modifiers().alt {
                                 dock::open_beside(Doc::Diff(diff.clone()), true, true, w, cx);
                             } else {

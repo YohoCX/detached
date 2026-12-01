@@ -37,6 +37,7 @@ use super::content::{file_input, repo_inputs};
 use super::open::{OpenFrom, open_in};
 use crate::ui::theme::{self, doc, radius, space, text, theme};
 use crate::ui::{self, Icon};
+use crate::ui::key_hints::HintClick;
 use kernel::activity::{Activity, Level, Notice};
 use kernel::blocking;
 use kernel::calls::Scope;
@@ -441,7 +442,7 @@ fn copy_button(code: SharedString, cx: &App) -> impl IntoElement + use<> {
     let id = SharedString::from(format!("md.copy.{}", code.len()));
     ui::titled(ui::icon_button(id, Icon::Copy.size(px(12.)), cx), "Copy")
         .text_color(theme(cx).muted)
-        .on_click(move |_, _, cx| {
+        .on_hint_click(move |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()))
         })
 }
