@@ -42,6 +42,8 @@ pub(super) struct WorkingChanges {
     active: bool,
     repo_filter: Option<String>,
     selected: Option<DiffDoc>,
+    /// The selection is the first file, not the user's pick: it follows the repos as they load.
+    auto: bool,
     diff: Option<Entity<DiffView>>,
     review: Option<Review>,
     notes_open: bool,
@@ -72,6 +74,7 @@ impl WorkingChanges {
             active: false,
             repo_filter: None,
             selected: None,
+            auto: true,
             diff: None,
             review,
             notes_open: false,
@@ -168,17 +171,20 @@ impl WorkingChanges {
                 }
             }
         }
-        let next = next.or(first);
+        let auto = self.auto || next.is_none();
+        let next = if auto { first } else { next };
         let entered = !self.active;
         self.active = true;
         if entered || self.selected != next {
             self.select(next, cx);
         }
+        self.auto = auto;
         cx.notify();
     }
 
     fn select(&mut self, doc: Option<DiffDoc>, cx: &mut Context<Self>) {
         self.selected = doc.clone();
+        self.auto = false;
         match (doc, &self.diff) {
             (Some(doc), Some(view)) => view.update(cx, |v, cx| v.show(doc, cx)),
             (Some(doc), None) => {
