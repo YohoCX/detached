@@ -421,9 +421,15 @@ impl DiffView {
         });
         let n = starts(&self.changes).len();
         let count = format!("{n} change{}", if n == 1 { "" } else { "s" });
-        let repo = Workspace::get(cx)
-            .name_of_in(self.scope.id(), &d.repo)
-            .to_string();
+        let name = Workspace::get(cx).name_of_in(self.scope.id(), &d.repo);
+        // A checkout outside the scope's list would show its absolute path.
+        let repo = match name == d.repo {
+            true => std::path::Path::new(name)
+                .file_name()
+                .map_or(name.into(), |n| n.to_string_lossy()),
+            false => name.into(),
+        }
+        .to_string();
         viewer::header(&d.path, repo, cx)
             .min_w_0()
             .flex_wrap()
