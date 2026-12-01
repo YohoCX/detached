@@ -91,7 +91,17 @@ pub fn review(core: &AppState, set: &Workset) -> Vec<Row> {
 fn row(core: &AppState, member: &Member) -> Row {
     let env = core.env();
     let (repo, checkout) = (Path::new(&member.repo), Path::new(&member.path));
-    let base = member.base_ref();
+    let base = match member.base_ref() {
+        ComparisonBase::Selected {
+            reference,
+            sha: Err(_),
+        } => ComparisonBase::Unavailable(if reference.starts_with("origin/") {
+            "No base: the repo has no upstream".into()
+        } else {
+            format!("No base: {reference} is missing")
+        }),
+        base => base,
+    };
     let mut staged = Ok(None);
     let mut committed = || -> Result<Commit> {
         if member.state != MemberState::Ready || member.stage != Stage::Ready {
@@ -157,8 +167,9 @@ fn base_sha(base: &ComparisonBase) -> Result<&str> {
 }
 
 fn target_branch(env: &Env, repo: &Path, base: &ComparisonBase) -> Result<String> {
-    let ComparisonBase::Selected { reference, .. } = base else {
-        return Err(Error::Other("No comparison branch was recorded.".into()));
+    let reference = match base {
+        ComparisonBase::Selected { reference, .. } => reference,
+        ComparisonBase::Unavailable(e) => return Err(Error::Other(e.clone())),
     };
     let resolve = |reference: &str| {
         out(
@@ -552,6 +563,28 @@ mod tests {
             progress: &|_| {},
         };
         apply(&sb.state, job, row, &action)
+    }
+
+    #[test]
+    fn a_repo_without_an_upstream_has_no_base() {
+        let sb = Sandbox::new();
+        let repo = sb.clone_pair("api").canonicalize().unwrap();
+        sb.git(&repo, &["remote", "remove", "origin"]);
+        let ws = sb.state.save_workspace("Office".into(), None).unwrap();
+        sb.state
+            .add_folder(Some(ws.clone()), repo.display().to_string())
+            .unwrap();
+        let tree = sb.path("topic");
+        sb.git(
+            &repo,
+            &["worktree", "add", "-qb", "topic", tree.to_str().unwrap()],
+        );
+        let set = sessions::adopt(&sb.state, &ws, "Topic", &[tree.display().to_string()]).unwrap();
+        let row = review(&sb.state, &set).pop().unwrap();
+        let no_base = "No base: the repo has no upstream";
+        assert!(matches!(&row.base, ComparisonBase::Unavailable(e) if e == no_base));
+        assert_eq!(row.target, Err(no_base.into()));
+        assert_eq!(row.merge, Err(no_base.into()));
     }
 
     #[test]
