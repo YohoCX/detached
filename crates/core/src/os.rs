@@ -153,6 +153,13 @@ pub fn login_shell() -> String {
         let path = Path::new(&shell);
         (path.is_file() && access(path, AccessFlags::X_OK).is_ok()).then_some(shell)
     };
+    let env = || std::env::var("SHELL").ok().and_then(executable);
+    // Tests pin a plain shell through $SHELL; the account's own shell would load its rc files.
+    if cfg!(any(test, feature = "e2e"))
+        && let Some(shell) = env()
+    {
+        return shell;
+    }
     choose_login_shell(
         || {
             User::from_uid(Uid::current())
@@ -164,7 +171,7 @@ pub fn login_shell() -> String {
                 .ok()
                 .and_then(executable)
         },
-        || std::env::var("SHELL").ok().and_then(executable),
+        env,
     )
 }
 
@@ -180,7 +187,10 @@ fn choose_login_shell(
 #[test]
 fn login_shell_prefers_the_account_then_the_environment() {
     assert_eq!(
-        choose_login_shell(|| Some("/bin/fish".into()), || panic!("account has a shell")),
+        choose_login_shell(
+            || Some("/bin/fish".into()),
+            || panic!("account has a shell")
+        ),
         "/bin/fish"
     );
     assert_eq!(

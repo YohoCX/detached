@@ -668,7 +668,8 @@ pub(crate) async fn serve_knock(
 ) -> Result<()> {
     let result = match peer {
         Some(endpoint) if version == Version::current() => {
-            cx.update(|cx| devices::knock(cx, endpoint, code, name)).await
+            cx.update(|cx| devices::knock(cx, endpoint, code, name))
+                .await
         }
         _ => Err(protocol()),
     };

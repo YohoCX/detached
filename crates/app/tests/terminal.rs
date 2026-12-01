@@ -5,7 +5,17 @@ use detached_app::terminal::{Rgb, Session, Terminals};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Modifiers, MouseButton, Role, TestAppContext, VisualTestContext, point};
 
+/// A plain shell, so no rc file slows the tests or changes the prompt.
+fn plain_shell() {
+    #[cfg(unix)]
+    // SAFETY: every test of this file sets the same value before any shell starts.
+    unsafe {
+        std::env::set_var("SHELL", "/bin/sh")
+    };
+}
+
 fn open(cx: &mut TestAppContext) -> TestApp {
+    plain_shell();
     let mut app = open_app_with(cx, layout);
     let solo = app.sb.solo().display().to_string();
     app.workspace(|w, cx| w.set_current(Some(solo), cx));
@@ -47,7 +57,7 @@ const fn os(unix: &'static str, windows: &'static str) -> &'static str {
 }
 
 /// Prints 42, so the output differs from the command.
-const ANSWER: &str = os("sh -c 'echo answer-$((6*7))'", "echo \"answer-$(6*7)\"");
+const ANSWER: &str = os("echo answer-$((6*7))", "echo \"answer-$(6*7)\"");
 
 fn sessions(cx: &mut VisualTestContext) -> usize {
     cx.update(|_, cx| Terminals::global(cx).read(cx).docked.len())
@@ -73,7 +83,9 @@ fn a_local_terminal_uses_and_names_the_account_shell(cx: &mut TestAppContext) {
     run(cx, r"printf '\033]2;custom-title\007'");
     wait_until(cx, |cx| session(cx, |s| s.title() == "custom-title"));
     run(cx, r"printf '\033]2;\007'");
-    wait_until(cx, |cx| session(cx, |s| s.title() == name.to_string_lossy()));
+    wait_until(cx, |cx| {
+        session(cx, |s| s.title() == name.to_string_lossy())
+    });
 }
 
 #[gpui_kit::test]

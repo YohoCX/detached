@@ -16,6 +16,11 @@ const CLI: &str = env!("CARGO_BIN_EXE_detached-cli");
 /// The app with its socket answering every `q` with `{"stub": 42}`, the queries it got, and a
 /// shell in the Terminal app; the env profile `dev` has `GREETING`.
 fn open(cx: &mut TestAppContext) -> (TestApp, Arc<Mutex<Vec<String>>>) {
+    #[cfg(unix)]
+    // SAFETY: every test of this file sets the same value before any shell starts.
+    unsafe {
+        std::env::set_var("SHELL", "/bin/sh")
+    };
     let mut app = open_app_with(cx, |sb| {
         repo(sb, "api");
         let vars = [("GREETING".into(), "hello".into())];

@@ -52,7 +52,11 @@ impl Prediction {
         addr
     }
 
-    pub(super) async fn remember(&self, conn: &Connection, observation: &watch::Sender<Observation>) {
+    pub(super) async fn remember(
+        &self,
+        conn: &Connection,
+        observation: &watch::Sender<Observation>,
+    ) {
         let mut paths = conn.paths_stream();
         let mut reports = observation.subscribe();
         let host = conn.remote_id();
@@ -78,7 +82,10 @@ impl Prediction {
     ) -> impl Iterator<Item = (Ipv4Addr, RangeInclusive<u16>)> {
         let remembered = self.remembered.lock().unwrap().get(&host).map(|addr| {
             let port = addr.port();
-            (*addr.ip(), port.saturating_sub(4).max(1)..=port.saturating_add(16))
+            (
+                *addr.ip(),
+                port.saturating_sub(4).max(1)..=port.saturating_add(16),
+            )
         });
         remembered.into_iter().chain(fresh.and_then(|addr| {
             let port = addr.port();
@@ -275,14 +282,16 @@ mod tests {
         let other = iroh::SecretKey::generate().public();
         let remembered = SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 1), 20_000);
         let fresh = SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 2), 60_000);
-        prediction.remembered.lock().unwrap().insert(host, remembered);
+        prediction
+            .remembered
+            .lock()
+            .unwrap()
+            .insert(host, remembered);
 
-        assert!(
-            prediction.initial_windows(host, Some(fresh)).eq([
-                (*remembered.ip(), 19_996..=20_016),
-                (*fresh.ip(), 60_001..=60_064),
-            ])
-        );
+        assert!(prediction.initial_windows(host, Some(fresh)).eq([
+            (*remembered.ip(), 19_996..=20_016),
+            (*fresh.ip(), 60_001..=60_064),
+        ]));
         assert!(
             prediction
                 .initial_windows(other, Some(fresh))

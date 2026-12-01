@@ -1040,6 +1040,8 @@ fn a_terminal_moves_live_and_restarts_in_its_pane_and_worktree(cx: &mut TestAppC
     use gpui_kit::{point, px};
     use kernel::workspace::Workspace;
 
+    // SAFETY: the other tests in this executable do not start a shell.
+    unsafe { std::env::set_var("SHELL", "/bin/sh") };
     let app = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
     });

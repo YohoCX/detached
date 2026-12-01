@@ -464,7 +464,9 @@ impl RemotePage {
                         }
                         None => cx.update(|cx| devices::local(cx, cmd)).await.map(|_| ()),
                     };
-                    if result.is_ok() && let Some(id) = forget {
+                    if result.is_ok()
+                        && let Some(id) = forget
+                    {
                         cx.update(|cx| remote::forget_saved_host(&id, cx));
                     }
                     _ = this.update(cx, |this, cx| {

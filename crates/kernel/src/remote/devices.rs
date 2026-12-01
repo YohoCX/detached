@@ -176,7 +176,10 @@ struct IssuedInvite {
 impl IssuedInvite {
     fn accepts_knock(&self, now: Instant) -> bool {
         self.deadline > now
-            && matches!(self.status, InviteStatus::Waiting | InviteStatus::Refused(_))
+            && matches!(
+                self.status,
+                InviteStatus::Waiting | InviteStatus::Refused(_)
+            )
     }
 
     fn pending(&self, now: Instant) -> Option<&Knock> {
@@ -624,7 +627,9 @@ async fn knock_on_host(
             return Err(Access::Off.into());
         }
         if state.invites.values().any(|invite| {
-            invite.pending(now).is_some_and(|knock| knock.endpoint == endpoint)
+            invite
+                .pending(now)
+                .is_some_and(|knock| knock.endpoint == endpoint)
         }) {
             return Err(Error::Other(
                 "This device already has a pending request".into(),
@@ -648,7 +653,8 @@ async fn knock_on_host(
     })?;
     let (send, receive) = oneshot::channel();
     if let Some(mut next) = next {
-        next.paired.insert(knock.endpoint.clone(), knock.name.clone());
+        next.paired
+            .insert(knock.endpoint.clone(), knock.name.clone());
         let synced = save(cx, &mut next).await?;
         cx.update(|cx| {
             let deadline = cx.background_executor().now() + LIFETIME;
@@ -763,9 +769,9 @@ mod tests {
         assert_eq!(status(&first).unwrap(), InviteStatus::Waiting);
         assert!(
             foreground
-                .block_test(cx.update(|cx| {
-                    knock(cx, "laptop-key".into(), second.clone(), " ".into())
-                }))
+                .block_test(
+                    cx.update(|cx| { knock(cx, "laptop-key".into(), second.clone(), " ".into()) })
+                )
                 .is_err()
         );
         assert_eq!(status(&first).unwrap(), InviteStatus::Waiting);
@@ -774,12 +780,15 @@ mod tests {
             InviteStatus::Refused("Invalid device name".into())
         );
         let (device, resolution) = foreground
-            .block_test(cx.update(|cx| {
-                knock(cx, "laptop-key".into(), second.clone(), "Laptop".into())
-            }))
+            .block_test(
+                cx.update(|cx| knock(cx, "laptop-key".into(), second.clone(), "Laptop".into())),
+            )
             .unwrap();
         assert_eq!(status(&first).unwrap(), InviteStatus::Waiting);
-        assert_eq!(status(&second).unwrap(), InviteStatus::Pending(device.clone()));
+        assert_eq!(
+            status(&second).unwrap(),
+            InviteStatus::Pending(device.clone())
+        );
         run(Command::Deny { knock: device.id });
         assert!(foreground.block_test(resolution).unwrap().is_err());
         assert!(status(&second).is_err());
@@ -801,9 +810,9 @@ mod tests {
             _ => panic!("expected an invitation"),
         };
         let submit = |code: &str, name: &str| {
-            foreground.block_test(cx.update(|cx| {
-                knock(cx, "mac-key".into(), code.to_owned(), name.to_owned())
-            }))
+            foreground.block_test(
+                cx.update(|cx| knock(cx, "mac-key".into(), code.to_owned(), name.to_owned())),
+            )
         };
         let roster = || cx.read(|cx| snapshot(cx).unwrap());
         run(Command::SetEnabled(true));
@@ -847,7 +856,7 @@ mod tests {
         assert_eq!(resolution.try_recv().unwrap(), None);
         assert_eq!(cx.read(|cx| access(cx, "mac-key")), Err(Access::Revoked));
         assert!(roster().paired.is_empty());
-        assert_eq!(roster().pending, [device.clone()]);
+        assert_eq!(roster().pending, std::slice::from_ref(&device));
         run(Command::Approve { knock: device.id });
         foreground.block_test(resolution).unwrap().unwrap();
     }

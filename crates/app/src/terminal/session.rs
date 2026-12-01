@@ -172,7 +172,8 @@ impl Session {
         let core = core(cx).clone();
         let folder = cwd.clone();
         let launch = blocking::run(cx, move || {
-            let (run, exited) = host.local_shell(workspace, folder, None, core.env().display, io)?;
+            let (run, exited) =
+                host.local_shell(workspace, folder, None, core.env().display, io)?;
             Ok((run, exited, shell_name()))
         });
         Ok(cx.new(|cx| {
@@ -237,7 +238,12 @@ impl Session {
             host_target: None,
             command: program.is_some(),
             shell: program.unwrap_or_else(|| {
-                if cfg!(windows) { "powershell" } else { "Terminal" }.into()
+                if cfg!(windows) {
+                    "powershell"
+                } else {
+                    "Terminal"
+                }
+                .into()
             }),
             cwd,
             title: None,

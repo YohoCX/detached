@@ -236,7 +236,10 @@ impl HostRecord {
     fn refresh_contact(&mut self, cx: &App) {
         let remote = self.remote.read(cx);
         if let Some(seen) = remote.last_seen() {
-            let age = cx.background_executor().now().saturating_duration_since(seen);
+            let age = cx
+                .background_executor()
+                .now()
+                .saturating_duration_since(seen);
             let seen = crate::util::now().saturating_sub(age.as_secs() as i64);
             self.last_seen_at = self.last_seen_at.max(Some(seen));
         }
@@ -1152,7 +1155,9 @@ pub fn install(cx: &mut App) {
 
 fn restore_hosts(cx: &mut App) {
     let state = core(cx).clone();
-    let saved = blocking::run(cx, move || state.get_settings().block::<SavedHosts>(HOSTS_BLOCK));
+    let saved = blocking::run(cx, move || {
+        state.get_settings().block::<SavedHosts>(HOSTS_BLOCK)
+    });
     let hosts = Hosts::global(cx);
     let on_quit = hosts.clone();
     cx.on_app_quit(move |cx| {
@@ -1182,7 +1187,9 @@ fn restore_hosts(cx: &mut App) {
             });
         }
         loop {
-            cx.background_executor().timer(Duration::from_secs(60)).await;
+            cx.background_executor()
+                .timer(Duration::from_secs(60))
+                .await;
             hosts.update(cx, Hosts::checkpoint_all);
         }
     })
@@ -1288,7 +1295,8 @@ fn update_relays(addr: &mut EndpointAddr, scope: &ScopeId, cx: &App) {
         .and_then(|relays| relays.urls().ok())
     {
         addr.addrs.retain(|addr| !addr.is_relay());
-        addr.addrs.extend(urls.into_iter().map(TransportAddr::Relay));
+        addr.addrs
+            .extend(urls.into_iter().map(TransportAddr::Relay));
     }
 }
 

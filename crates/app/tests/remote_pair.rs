@@ -212,7 +212,12 @@ fn connect_sheet_decodes_names_compares_fingerprints_and_opens_synced_host(
             .starts_with("Home · linux")
     );
     wait_until(&mut app, |cx| has_saved_host(cx, &host_key));
-    manage(&host, Command::Revoke { endpoint: client_key });
+    manage(
+        &host,
+        Command::Revoke {
+            endpoint: client_key,
+        },
+    );
     wait_until(&mut app, |cx| {
         cx.find("shell.hostRevoked").is_some() && !has_saved_host(cx, &host_key)
     });
@@ -281,7 +286,12 @@ fn re_pair_skips_approval_until_the_device_is_revoked(cx: &mut TestAppContext) {
     laptop.click("remote.connect.open");
     wait_until(&mut laptop, |cx| has_saved_host(cx, &host_key));
 
-    manage(&host, Command::Revoke { endpoint: client_key });
+    manage(
+        &host,
+        Command::Revoke {
+            endpoint: client_key,
+        },
+    );
     wait_until(&mut laptop, |cx| !has_saved_host(cx, &host_key));
     laptop.update(|w, cx| remote::remove_host(&host_key, w, cx));
     connect(&mut laptop, &issue(&mut home), "Office Mac");
@@ -323,7 +333,11 @@ fn paired_host_reconnects_after_restart_and_remove_survives_it(cx: &mut TestAppC
     wait_until(&mut app, |_| link.addr().ip_addrs().next().is_some());
     let mut invite = Invitation::decode(&make_invite(&host, &host_id, &workspace)).unwrap();
     invite.relays.clear();
-    invite.addrs = link.addr().ip_addrs().map(|addr| addr.to_string()).collect();
+    invite.addrs = link
+        .addr()
+        .ip_addrs()
+        .map(|addr| addr.to_string())
+        .collect();
     let code = invite.encode().unwrap();
     app.press("secondary-shift-c");
     app.click("remote.connect.code");
