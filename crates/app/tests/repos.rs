@@ -503,8 +503,11 @@ fn fetch_reports_a_short_red_failure_and_keeps_the_git_details_in_events(cx: &mu
         assert!(entries[0].text.contains(missing));
     });
     open_repositories(cx);
-    let broken = path(cx.sb.root().join("repos").join("repo-1"));
-    let id = row(cx, &broken).id;
+    let id = rows(cx)
+        .into_iter()
+        .find(|r| r.label == "repo-1")
+        .unwrap()
+        .id;
     cx.click(id);
     assert!(cx.update(|w, cx| actions::run(w, cx, "vcs.fetch")));
     let title = "Fetch failed for repo-1: the remote is unreachable";

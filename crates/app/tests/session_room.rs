@@ -460,14 +460,13 @@ fn session_room_switches_all_four_lenses_in_the_right_column(cx: &mut TestAppCon
     app.click(SharedString::from(format!("sessions.row.{session_id}")));
     assert_eq!(app.find("room.lens.changes").unwrap().checked(), Some(true));
     assert!(app.find("room.pane.changes").is_some_and(|e| e.visible()));
-    wait_until(app, |cx| cx.find("room.changes.repo.1").is_some());
+    wait_until(app, |cx| {
+        cx.find("room.changes.repo.1").is_some()
+            && cx.find("room.changes.repo.0").unwrap().selected() == Some(true)
+    });
     assert_eq!(
         label(app, "room.changes.repo.0").as_deref(),
         Some("api · 1 file")
-    );
-    assert_eq!(
-        app.find("room.changes.repo.0").unwrap().selected(),
-        Some(true)
     );
     assert!(app.find("room.changes.diff").is_some_and(|e| e.visible()));
     app.click("room.changes.repo.1");
