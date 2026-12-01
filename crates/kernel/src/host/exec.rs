@@ -950,6 +950,18 @@ mod tests {
     }
 
     #[test]
+    fn the_cookbook_s_queries_pass_the_schema() {
+        let book = playbooks::load("cookbook", None).unwrap();
+        let blocks: Vec<&str> = (book.split("```graphql\n").skip(1))
+            .map(|b| b.split("```").next().unwrap())
+            .collect();
+        assert!(blocks.len() > 15);
+        for q in blocks {
+            run(&Snap::default(), q).unwrap_or_else(|e| panic!("{q}{e}"));
+        }
+    }
+
+    #[test]
     fn every_sdl_field_has_a_resolver_and_every_resolver_a_field() {
         for o in objects() {
             for f in &o.fields {

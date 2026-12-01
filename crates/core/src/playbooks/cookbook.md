@@ -1,0 +1,197 @@
+# Cookbook
+
+Recipes for Detached's host tools. A `graphql` block is a `detached_read` query; a `json` block is
+`detached_act`'s arguments. Replace `<...>` with values from an earlier answer. Repo paths are
+absolute; take them from the first recipe. An action your session lacks is refused by name.
+
+## Look around
+
+### List my repos and which have uncommitted changes
+```graphql
+{ workspace { current { path } repos { name path branch ahead behind status { changed staged conflicted } } } }
+```
+`changed` counts every changed file; `ahead`/`behind` are against the upstream. A repo outside
+your scope is not listed.
+
+### See the changed files of one repo
+```graphql
+{ repo(path: "<repo path>") { status { files(limit: 50) { path kind } } } }
+```
+`kind` is ADDED, MODIFIED, DELETED, RENAMED, CONFLICTED or UNTRACKED. `null` means not in scope.
+
+### Read recent commits, a diff or a search at a revision
+```graphql
+{ repo(path: "<repo path>") { log(range: "main..HEAD", limit: 20) { sha author subject } } }
+```
+```graphql
+{ repo(path: "<repo path>") { diff(base: "main", head: "HEAD", path: "src") } }
+```
+```graphql
+{ repo(path: "<repo path>") { search(pattern: "fn main", rev: "HEAD", limit: 20) { path line text } } }
+```
+All three read commits, not the working tree: commit first or use your own shell for uncommitted work.
+
+### List open merge requests
+```graphql
+{ repo(path: "<repo path>") { mrs(state: OPENED) { id title author url } } }
+```
+`null` with an error means the forge list did not load; retry later.
+
+### Find the doc for a module
+```graphql
+{ repo(path: "<repo path>") { docs(query: "inbox wake") { path heading line text stale } } }
+```
+Up to two hits from docs/INDEX.md and plans and decisions. A nonempty `stale` lists commits to the
+covered files newer than the doc: check the code before trusting it.
+
+### List the skills a repo loads
+```graphql
+{ repo(path: "<repo path>") { skills { name source description path } } }
+```
+
+### See the other agent sessions
+```graphql
+{ sessions { id provider model title state repo { name } } }
+```
+`state` is IDLE, RUNNING, WAITING (asks the owner) or ENDED.
+
+### Get the schema or a playbook
+```graphql
+{ schema }
+```
+```graphql
+{ playbook(name: "cookbook") }
+```
+Playbooks: `work`, `brainstorm`, `plan-review`, `loop`, `cookbook`. Add `repo: "<checkout path>"`
+for the repo's accepted override.
+
+## Processes and checks
+
+### Start the dev server and wait until it is ready
+```graphql
+{ repo(path: "<repo path>") { processes { name command agents state ready exitCode } } }
+```
+```json
+{"action": "proc", "args": {"op": "start", "repo": "<repo path>", "name": "dev"}}
+```
+```json
+{"action": "watch", "args": {"repo": "<repo path>", "process": "dev"}}
+```
+Only a process whose `agents` is START can be started, stopped or restarted (`op`: `start`,
+`stop`, `restart`). `watch` puts one message in your inbox once it is ready, exits or fails.
+
+### Read a process's log
+```graphql
+{ repo(path: "<repo path>") { processes { name state log(last: 200) } } }
+```
+`log` is null with an error where `agents` is OFF; 100 lines by default.
+
+### Run the repo's check and read the failure
+```json
+{"action": "gate", "args": {"repo": "<checkout path>"}}
+```
+Waits for the `check` process and returns `passed`, `exitCode`, `summary` and `logQuery`. Run
+`logQuery` for the full log; pass `nextOffset` back to read on:
+```graphql
+{ repo(path: "<checkout path>") { gateLog(id: "<log id>", offset: 0) { text nextOffset } } }
+```
+Needs a trusted checkout in your scope, a `check` with agents START, and a running turn; one at a time.
+
+### Hear when CI ends
+```json
+{"action": "watch", "args": {"repo": "<repo path>"}}
+```
+One inbox message when the branch's next pipeline ends; pass `"pipeline": "<id>"` for a given one.
+
+## Other sessions
+
+### Ask another session in my group
+```graphql
+{ group { id title state repo { name } } }
+```
+```json
+{"action": "send", "args": {"to": "<session id>", "text": "Which port does the API listen on?"}}
+```
+`group` is empty outside a group: the owner makes groups. Answer a message with `"reply_to": "<message id>"`.
+
+### Read my inbox
+```graphql
+{ inbox { id from replyTo text report } }
+```
+Unread messages, marked read once returned; `inbox(all: true)` shows read ones too. `from` is a
+session id, or `detached` for a `watch`; `report: true` is a worker's final report.
+
+## Councils
+
+A Council is several agents on one subject. The owner's setting decides: it may ask the owner
+first (the call waits for the answer), start freely, or refuse. The answer is the run's id.
+
+### Get a review of my branch
+```json
+{"action": "council", "args": {"mode": "review", "repo": "<repo path>", "over": {"branch": {"branch": "<branch>", "base": "main"}}}}
+```
+Other subjects: `{"mr": 7}` (review, gate, triage), `{"issue": 3}` (triage), `{"document":
+"PLAN.md"}` (plan-review), `{"question": "..."}` (dialectic, brainstorm). `budget` pauses it after
+that many tokens.
+
+### Weigh a decision
+```json
+{"action": "council", "args": {"mode": "dialectic", "over": {"question": "Cache in memory or on disk?"}}}
+```
+
+### Follow a Council
+```graphql
+{ councils { run mode stage participants { name role state } findings { id severity file line title verdict } } }
+```
+
+## Session and mission (a named session's chat)
+
+### List the workspace's repos to add
+```json
+{"action": "assemble", "args": {"repos": []}}
+```
+
+### Add a repo to this session as a worktree
+```json
+{"action": "assemble", "args": {"branch": "<session branch>", "repos": [{"repo": "<main checkout path>", "base": "origin/main"}]}}
+```
+The owner confirms first. Answers each worktree's path, branch and state; read them at once.
+
+### Hand a self-contained task to a worker (mission conductor)
+```graphql
+{ playbook(name: "work") }
+```
+```json
+{"action": "work", "args": {"repo": "<session worktree path>", "brief": "Goal, allowed changes, expected result, check", "scope": {"items": 1, "files": 3, "repos": 1, "owner_decisions": 0, "fits_context": true}}}
+```
+Under the Council launch setting, so the owner may confirm first. Returns the worker's id; its
+final report arrives in `inbox` with `report: true`.
+
+### Run a multi-step plan (mission conductor)
+```graphql
+{ playbook(name: "loop") }
+```
+```json
+{"action": "loop", "args": {"repo": "<stage worktree path>", "branch": "<stage branch>", "steps": [{"item": "Add the parser", "check": "Its tests pass", "paths": ["src/parse.rs"]}], "budget": 2000000}}
+```
+The owner confirms the plan. Returns its id; progress and pauses arrive as inbox reports.
+
+### Retry a paused step (mission conductor)
+```json
+{"action": "resume_loop", "args": {"plan": "<plan id>", "hint": "The fixture path moved to tests/data"}}
+```
+After a trust checkpoint, a patience pause or a spent budget, the owner confirms.
+
+## Limits
+
+- Reads: one query, no mutations, fragments, variables, directives or introspection; at most 8
+  deep; a result over 256 KB is refused whole, so select less or pass `limit`.
+- Unknown fields, wrong or missing arguments and missing selections are refused by name.
+- A field still loading after 10 s is null with an error naming it; ask again later.
+- Scope: you see your session's repos alone; a Council participant sees its subject alone and
+  cannot start a Council.
+- Actions by session: a chat has `proc`, `gate`, `send`, `watch`, `council`; a named session's
+  chat adds `assemble`; a mission conductor adds `work`, `loop`, `resume_loop`; a worker has no
+  `council`; a plan step has `proc` and `report_step` alone, and no reads.
+- No action commits, pushes, moves a ref or edits a file: do those with your own tools, within the
+  owner's permission mode and your brief.

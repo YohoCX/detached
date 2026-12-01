@@ -68,6 +68,7 @@ Streamable HTTP on 127.0.0.1 with a secret path per session.
    `id` gets JSON-RPC error `-32601`.
 
 ## Gotchas
+- `detached_read`'s description points every agent to the recipes in `{ playbook(name: "cookbook") }`.
 - Tool errors are never JSON-RPC errors: they come back as a normal result with `isError: true`,
   so the agent reads them.
 - `answer` is called on the backend's thread (the HTTP connection's for direct Codex and ACP) and blocks it; the
@@ -92,6 +93,7 @@ Streamable HTTP on 127.0.0.1 with a secret path per session.
 - `the_gate_action_takes_only_the_checkout_path` checks discovery and rejects command overrides.
 - `work_is_advertised_to_conductors_and_requires_a_checkout_and_brief` covers discovery, dispatch
   shape, typed scope and malformed arguments (`crates/core/src/host.rs`).
+- `the_cookbook_s_actions_exist_with_their_required_args` checks each action in the cookbook.
 - `only_the_step_worker_lists_the_typed_step_report` covers step discovery, report validation
   and refusal of other tools and actions.
 - Run: `cargo test -p detached-core host::`. How `Tools` reach the CLI is tested with a stub, not

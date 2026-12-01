@@ -14,10 +14,15 @@ pub fn load(name: &str, repo: Option<(&AppState, &Path)>) -> Result<String> {
         "brainstorm" => include_str!("playbooks/brainstorm.md"),
         "plan-review" => include_str!("playbooks/plan-review.md"),
         "loop" => include_str!("playbooks/loop.md"),
+        "cookbook" => include_str!("playbooks/cookbook.md"),
         _ => return Err(Error::Other(format!("Unknown playbook: {name}"))),
     };
+    let finish = |text: &str| match name {
+        "cookbook" => text.trim().to_owned(),
+        _ => format!("{}\n\n{SCOPE}", text.trim()),
+    };
     let Some((core, repo)) = repo else {
-        return Ok(format!("{}\n\n{SCOPE}", builtin.trim()));
+        return Ok(finish(builtin));
     };
     let file = format!("{name}.md");
     let fallback = [(Default::default(), builtin.as_bytes().to_vec())].into();
@@ -32,7 +37,7 @@ pub fn load(name: &str, repo: Option<(&AppState, &Path)>) -> Result<String> {
     if text.trim().is_empty() {
         return Err(Error::Other(format!("{file} is empty")));
     }
-    Ok(format!("{}\n\n{SCOPE}", text.trim()))
+    Ok(finish(&text))
 }
 
 #[cfg(test)]
@@ -42,7 +47,7 @@ mod tests {
     use crate::store::Scope;
 
     #[test]
-    fn the_four_playbooks_describe_the_work_and_estimate_scope() {
+    fn the_playbooks_describe_the_work_and_estimate_scope() {
         for (name, expected) in [
             ("work", "call `work`"),
             ("brainstorm", "\"mode\": \"brainstorm\""),
@@ -53,6 +58,7 @@ mod tests {
             assert!(text.contains(expected), "{text}");
             assert!(text.ends_with(SCOPE), "{text}");
         }
+        assert!(!load("cookbook", None).unwrap().contains(SCOPE));
         assert!(load("../work", None).is_err());
     }
 

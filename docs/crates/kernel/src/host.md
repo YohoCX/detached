@@ -132,7 +132,7 @@ are refused before the resolver opens the log. See [gate](../../core/src/process
   `every_sdl_field_has_a_resolver_and_every_resolver_a_field`,
   `a_query_reads_the_snapshot_and_names_what_was_not_loaded`,
   `what_is_outside_the_subset_or_the_limits_is_refused_by_name` (incl. the 256 KB limit),
-  `aliases_stop_the_build_once_past_the_limit`.
+  `aliases_stop_the_build_once_past_the_limit`, `the_cookbook_s_queries_pass_the_schema`.
 - `crates/kernel/src/host/tests.rs` (GPUI test context, `Sandbox`, the forge fake's GitLab):
   `mrs_load_within_the_wait_or_are_null_with_their_error_never_empty`,
   `a_subject_reads_its_repo_alone_and_its_mr_alone`,

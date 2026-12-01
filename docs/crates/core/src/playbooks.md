@@ -12,7 +12,8 @@ and the plan loop. The host's `detached_read` query executor loads them
 
 ## Public API
 - `load(name, repo) -> Result<String>` returns the instructions and scope-estimate guidance.
-  Names are `work`, `brainstorm`, `plan-review` and `loop`.
+  Names are `work`, `brainstorm`, `plan-review` and `loop`, and `cookbook`: recipes for every
+  agent's host tools, served without the scope guidance.
 
 ## Flow
 1. Without a checkout path, return the Markdown embedded in the binary. A session can read it
@@ -34,6 +35,9 @@ and the plan loop. The host's `detached_read` query executor loads them
   confirmation at trust checkpoints.
 
 ## Tests
+- `the_cookbook_s_actions_exist_with_their_required_args` (`crates/core/src/host.rs`) and
+  `the_cookbook_s_queries_pass_the_schema` (`crates/kernel/src/host/exec.rs`) keep the cookbook's
+  `json` and `graphql` blocks valid.
 - Core tests in `crates/core/src/playbooks.rs` cover the built-ins, local precedence and
   acceptance after edits. Run with `cargo test -p detached-core playbooks`.
 - Host and session tests cover the scoped query and a chat with an empty repository list.

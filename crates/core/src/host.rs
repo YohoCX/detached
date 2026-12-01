@@ -566,8 +566,9 @@ fn tools(mission: bool, step: bool) -> Value {
         "Reads Detached's data: its repos, their status, merge requests, skills, docs and defined \
          processes with their logs, the agent sessions, and this session's `inbox` and `group`. \
          A repo's `docs(query)` routes module docs by their index and searches plans and decisions \
-         by text. `{ schema }` returns the schema. Queries only, \
-         without fragments, variables, directives or introspection; at most 8 deep and 256 KB of result.",
+         by text. `{ schema }` returns the schema. Recipes: `{ playbook(name: \"cookbook\") }`. \
+         Queries only, without fragments, variables, directives or introspection; at most 8 deep \
+         and 256 KB of result.",
     );
     if mission {
         actions.extend(["work", "loop", "resume_loop"]);
@@ -649,6 +650,31 @@ mod tests {
         };
         assert!(description(true).contains(r#"{ playbook(name: "work") }"#));
         assert!(!description(false).contains("mission conductor"));
+    }
+
+    #[test]
+    fn the_cookbook_s_actions_exist_with_their_required_args() {
+        let listed = tools(true, false);
+        let act = &listed["tools"][1]["inputSchema"]["properties"];
+        let names = act["action"]["enum"].as_array().unwrap();
+        let schemas = act["args"]["anyOf"].as_array().unwrap();
+        let book = crate::playbooks::load("cookbook", None).unwrap();
+        let blocks: Vec<&str> = (book.split("```json\n").skip(1))
+            .map(|b| b.split("```").next().unwrap())
+            .collect();
+        assert!(blocks.len() > 10);
+        for block in blocks {
+            let call: Value = serde_json::from_str(block).unwrap_or_else(|e| panic!("{block}{e}"));
+            let i = (names.iter().position(|n| *n == call["action"]))
+                .unwrap_or_else(|| panic!("no such action: {block}"));
+            for key in schemas[i]["required"].as_array().unwrap() {
+                let key = key.as_str().unwrap();
+                assert!(call["args"].get(key).is_some(), "{block} lacks {key}");
+            }
+            serde_json::from_value::<Act>(call).unwrap_or_else(|e| panic!("{block}{e}"));
+        }
+        let read = listed["tools"][0]["description"].as_str().unwrap();
+        assert!(read.contains(r#"playbook(name: "cookbook")"#));
     }
 
     #[test]
