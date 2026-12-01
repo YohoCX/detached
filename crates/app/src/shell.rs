@@ -185,9 +185,11 @@ pub fn open(cx: &mut App) -> gpui_kit::Result<AnyWindowHandle> {
 }
 
 pub fn main_window(cx: &App) -> Option<AnyWindowHandle> {
+    let windows = cx.windows();
     cx.active_window()
+        .filter(|window| windows.contains(window))
         .into_iter()
-        .chain(cx.windows())
+        .chain(windows)
         .find(|w| w.downcast::<Root>().is_some())
 }
 
@@ -1374,6 +1376,18 @@ mod tests {
         f: impl FnOnce(&mut Activity, &mut Context<Activity>) -> R,
     ) -> R {
         cx.update(|cx| Activity::global(cx).update(cx, f))
+    }
+
+    #[gpui_kit::test]
+    fn a_closed_shell_is_not_the_main_window(cx: &mut TestAppContext) {
+        let (_dir, w) = open_shell(cx);
+        act(cx, w, |window, cx| {
+            cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+            window.activate_window();
+        });
+        assert_eq!(cx.read(main_window), Some(w));
+        act(cx, w, |window, _| window.remove_window());
+        assert_eq!(cx.read(main_window), None);
     }
 
     #[gpui_kit::test]

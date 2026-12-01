@@ -1454,7 +1454,7 @@ fn a_start_that_ends_during_replay_keeps_only_its_diagnostics(cx: &mut TestAppCo
     cx.update(|cx| {
         let spec = Spec::new(&CLAUDE, ".", Kind::Chat);
         let who = Identity::of(spec.kind, &spec.repo);
-        let s = cx.new(|_| Session::new(spec, Some("past".into()), who, None));
+        let s = cx.new(|_| Session::new(spec, Some("past".into()), who, None, backend::direct()));
         s.update(cx, |s, cx| {
             s.prompt("retry me".into(), cx);
             s.version = Some("test".into());
@@ -1476,7 +1476,7 @@ fn hibernation_requires_thirty_quiet_minutes_off_screen(cx: &mut TestAppContext)
         let spec = Spec::new(&CLAUDE, ".", Kind::Chat);
         let who = Identity::of(spec.kind, &spec.repo);
         cx.new(|_| {
-            let mut s = Session::new(spec, Some("past".into()), who, None);
+            let mut s = Session::new(spec, Some("past".into()), who, None, backend::direct());
             s.state = State::Idle;
             s
         })
@@ -1540,7 +1540,7 @@ fn a_queued_prompt_comes_back_with_its_attachments(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let spec = Spec::new(&CLAUDE, ".", Kind::Chat);
         let who = Identity::of(spec.kind, &spec.repo);
-        let s = cx.new(|_| Session::new(spec, Some("past".into()), who, None));
+        let s = cx.new(|_| Session::new(spec, Some("past".into()), who, None, backend::direct()));
         s.update(cx, |s, cx| {
             let file = Part::File {
                 path: "a.txt".into(),
@@ -1655,9 +1655,12 @@ fn stopping_a_start_returns_the_queued_prompt(fake: Fake, cx: &mut TestAppContex
         s
     });
     if fake == Fake::Acp {
-        wait_until(cx, |_| !held.exists());
+        wait_until(cx, |cx| {
+            !held.exists() || s.read(cx).state != State::Starting
+        });
         cx.update(|cx| {
-            assert_eq!(s.read(cx).state, State::Starting);
+            let started = s.read(cx);
+            assert_eq!(started.state, State::Starting, "{:?}", started.items);
             assert!(crate::keep_awake::requested(cx));
             crate::inbox::stop(cx, &s);
         });
@@ -1675,6 +1678,19 @@ fn stopping_a_start_returns_the_queued_prompt(fake: Fake, cx: &mut TestAppContex
     } else {
         wait_until(cx, |cx| s.read(cx).state == State::Idle);
     }
+}
+
+#[gpui::test]
+fn stop_uses_the_configured_backend_before_startup_completes(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Acp);
+    cx.update(|cx| {
+        let s = Session::open(f.spec(Kind::Chat), None, cx);
+        s.update(cx, |s, cx| s.prompt("hello".into(), cx));
+        crate::inbox::stop(cx, &s);
+        let stopped = s.read(cx);
+        assert_eq!(stopped.state, State::Ended(End::Closed));
+        assert_eq!(stopped.returned.as_deref(), Some("hello"));
+    });
 }
 
 fn a_reload_waits_for_a_load_ended_or_dropped_while_it_started(

@@ -39,6 +39,7 @@ use crate::blocking::{self, FRAME};
 use crate::host::Identity;
 use crate::inbox::{self, Wake};
 use crate::resource::{self, Policy, Resource};
+use crate::settings::Settings;
 use crate::waiting;
 use crate::workspace::Workspace;
 
@@ -716,7 +717,8 @@ impl Session {
         );
         cx.new(|cx| {
             let who = Identity::of(spec.kind, &spec.repo);
-            let mut s = Self::new(spec, Some(id), who, None);
+            let backend = backend(adapters::Config::default().backend(spec.provider));
+            let mut s = Self::new(spec, Some(id), who, None, backend);
             s.state = State::Ended(End::Closed);
             s.task(cx, async move |this, cx| {
                 let read = read.await;
@@ -819,7 +821,10 @@ impl Session {
             who.workset = workset;
             let tx = cx.global::<Sessions>().tx.clone();
             spec.tools = Some(host_tools(who.clone(), cx.weak_entity(), tx, core));
-            let mut s = Self::new(spec, past, who, seat);
+            let config: adapters::Config =
+                Settings::get(cx).block(adapters::BLOCK).unwrap_or_default();
+            let backend = backend(config.backend(spec.provider));
+            let mut s = Self::new(spec, past, who, seat, backend);
             s.worker = worker;
             if matches!(s.worker, Some(Worker::Step(_))) {
                 cx.observe(&crate::settings::Settings::global(cx), |s, _, _| {
@@ -848,9 +853,14 @@ impl Session {
         s
     }
 
-    fn new(spec: Spec, id: Option<String>, who: Identity, seat: Option<Seat>) -> Self {
+    fn new(
+        spec: Spec,
+        id: Option<String>,
+        who: Identity,
+        seat: Option<Seat>,
+        backend: &'static dyn Backend,
+    ) -> Self {
         let (changed, changes) = mpsc::unbounded();
-        let backend = backend(adapters::Config::default().backend(spec.provider));
         Self {
             blocks: backend.caps().blocks,
             backend,
@@ -931,8 +941,12 @@ impl Session {
         let accept = self.accept();
         let room = self.room();
         blocking::run(cx, move || {
-            let mut events = events(me.clone(), past.clone(), tx.clone());
             let backend = backend_for(&core, spec.provider);
+            let starting = me.clone();
+            let _ = tx.unbounded_send(Box::new(move |cx| {
+                let _ = starting.update(cx, |s, _| s.backend = backend);
+            }));
+            let mut events = events(me.clone(), past.clone(), tx.clone());
             let provider = spec.provider.id;
             let mut account = None;
             let quota_tx = tx.clone();

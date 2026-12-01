@@ -850,17 +850,20 @@ mod tests {
             actions::init(cx);
             bind(overrides, cx);
         });
-        let (root, cx) = cx.add_window_view(|window, cx| {
-            let focus = cx.focus_handle();
-            window.focus(&focus, cx);
-            let editor = cx.new(|cx| EditorState::new(window, cx));
-            Root {
-                focus,
-                editor,
-                viewer: false,
-            }
+        let (base, cx) = cx.add_window_view(|window, cx| {
+            let root = cx.new(|cx| {
+                let focus = cx.focus_handle();
+                window.focus(&focus, cx);
+                let editor = cx.new(|cx| EditorState::new(window, cx));
+                Root {
+                    focus,
+                    editor,
+                    viewer: false,
+                }
+            });
+            gpui_kit::base::Root::new(root, window, cx)
         });
-        cx.run_until_parked();
+        let root = cx.update(|_, cx| base.read(cx).view().clone().downcast().unwrap());
         (root, cx)
     }
 
@@ -932,7 +935,10 @@ mod tests {
         let (root, cx) = root(cx, &BTreeMap::new());
         let (ran, _regs) = cx.update(|_, cx| record(cx, &["nav.back", "find.inFiles"]));
         let editor = cx.update(|window, cx| {
-            root.update(cx, |r, _| r.viewer = true);
+            root.update(cx, |r, cx| {
+                r.viewer = true;
+                cx.notify();
+            });
             let editor = root.read(cx).editor.clone();
             editor.update(cx, |e, cx| {
                 e.set_value("    a", window, cx);

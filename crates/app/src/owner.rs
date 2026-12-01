@@ -401,6 +401,7 @@ mod tests {
         cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_kit::init(cx);
+            cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
             cx.set_reduce_motion(true);
             crate::actions::init(cx);
             kernel::ui_state::init(dir.path(), cx);
