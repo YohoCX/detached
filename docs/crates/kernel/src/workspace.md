@@ -44,6 +44,9 @@ use the same scope to keep their state with the workspace that owns it.
 4. The dock restores the scoped layout. Navigation uses a workspace-local history and persists
    recent files in that scope. The selected kernel checks recent paths against checkout boundaries.
    The client keeps the recent list when the host is offline.
+5. The title breadcrumb follows the focused tab or the New session page. The full rail selects
+   the active chat row when it lists that chat. The New session page selects its draft row until
+   the saved session row is available.
 
 ## Gotchas
 

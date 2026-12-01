@@ -951,6 +951,10 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
             })
         }) && cx.find("sessions.openCreated").is_some()
     });
+    assert_eq!(
+        label(&mut app, ("sessions.result.repo", 0usize)).as_deref(),
+        Some("api · feature/banner-copy")
+    );
     app.click("sessions.openCreated");
     wait_until(&mut app, |cx| {
         cx.workspace(|w, _| w.session_name() == "Banner copy")
@@ -1836,8 +1840,11 @@ fn a_waiting_chat_appears_in_its_overview_and_the_global_queue(cx: &mut TestAppC
     );
     app.press("secondary-1");
     wait_until(app, |app| {
-        in_list(app, &api.id) && app.find("doc.chat").is_some()
+        app.workspace(|w, _| w.session_id() == api.id)
+            && app.find(SharedString::from(format!("sessions.chat.{repo}.0")))
+                .is_some_and(|e| e.selected() == Some(true))
     });
+    assert!(!in_list(app, &api.id));
     app.click("sessions.row.main");
     app.press("secondary-2");
     app.click("rail.overview");

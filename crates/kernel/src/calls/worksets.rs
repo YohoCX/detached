@@ -445,7 +445,7 @@ fn run_job(
         if cancel.load(Ordering::SeqCst) {
             break;
         }
-        if repos.len() > 1 {
+        if repos.len() > 1 && matches!(action, Change::Remove { .. }) {
             progress(&format!("Working on {repo}"));
         }
         let job = Job {
@@ -503,7 +503,7 @@ fn run_job(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     use detached_core::git::testutil::Sandbox;
     use detached_core::host::AssembleRepo;
@@ -513,6 +513,43 @@ mod tests {
     use crate::invalidate;
     use crate::remote::{LinkState, Remote};
     use crate::wait_until;
+
+    #[test]
+    fn multi_repo_provisioning_progress_uses_names_and_branches() {
+        let sb = Sandbox::new();
+        let requests = ["api", "web"].map(|name| {
+            let repo = sb.clone_pair(name).display().to_string();
+            sb.state.add_folder(None, repo.clone()).unwrap();
+            Request {
+                repo,
+                branch: format!("feature/{name}"),
+                base: None,
+            }
+        });
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let status = Mutex::new(Vec::new());
+        let created = run_job(
+            &sb.state,
+            &ws,
+            RunWorkset::Create {
+                name: "Feature".into(),
+                branch: "feature/api".into(),
+                requests: requests.into(),
+            },
+            &Cancel::default(),
+            &|line| {
+                if line.starts_with("Working on ") {
+                    status.lock().unwrap().push(line.to_owned());
+                }
+            },
+        )
+        .unwrap();
+        assert!(!created.discarded);
+        assert_eq!(
+            status.into_inner().unwrap(),
+            ["Working on api · feature/api", "Working on web · feature/web"]
+        );
+    }
 
     #[gpui::test]
     fn remote_assembly_rechecks_the_preview_and_publishes_in_its_own_workspace(

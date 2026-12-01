@@ -1,6 +1,7 @@
 use gpui_kit::base::{Disableable, TestSupportExt};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Escape;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, ElementId, FontWeight, InteractiveElement, KeyDownEvent, ParentElement, Role,
@@ -412,9 +413,15 @@ impl Sheet {
                     .when_some(
                         row.preview.as_ref().and_then(|result| result.as_ref().ok()),
                         |d, p| {
-                            d.child(detail(format!("{} · as of the last fetch", p.decision), cx))
-                                .child(mono(p.path.display().to_string(), cx))
-                                .child(detail(recipe_text(p), cx))
+                            let path = p.path.display().to_string();
+                            d.child(
+                                detail(format!("{} · as of the last fetch", p.decision), cx)
+                                    .id(("sessions.preview.destination", i))
+                                    .tooltip(move |window, cx| {
+                                        Tooltip::new(path.clone()).build(window, cx)
+                                    }),
+                            )
+                            .child(detail(recipe_text(p), cx))
                         },
                     )
                 })
@@ -807,6 +814,17 @@ impl Sheet {
             let repo = m.repo.clone();
             let (workspace, workset) = (scope.clone(), set.clone());
             let path = m.path.clone();
+            let tooltip = path.clone();
+            let name = Workspace::get(cx).name_of_in(scope.id(), &repo);
+            let name = if name == repo {
+                crate::util::folder_name(name)
+            } else {
+                name
+            };
+            let label = m
+                .branch
+                .as_ref()
+                .map_or_else(|| name.to_owned(), |branch| format!("{name} · {branch}"));
             let handle = cx.weak_entity();
             d = d.child(
                 div()
@@ -814,7 +832,15 @@ impl Sheet {
                     .flex_col()
                     .gap(GAP / 2.)
                     .py(GAP)
-                    .child(mono(path.clone(), cx))
+                    .child(
+                        mono(label.clone(), cx)
+                            .id(("sessions.result.repo", i))
+                            .test_support()
+                            .aria_label(label)
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(tooltip.clone()).build(window, cx)
+                            }),
+                    )
                     .child(detail(m.state.label(), cx))
                     .children(m.steps.iter().map(|step| {
                         detail(step.clone(), cx).when(step.starts_with("Fetch failed"), |d| {

@@ -24,7 +24,7 @@ New mission on the title bar, Overview, or Cmd+N saves a new empty session and o
 chat tab. The kernel chat keeps its scratch path and workset when the window switches away.
 The session appears in the Sessions rail and Overview when it has a repository. Until then,
 Cmd+K can return to its open chat tab after a session switch. Closing its last tab returns to
-Main checkouts.
+Main checkouts. The empty mission's breadcrumb follows the chat title and shows “No repos attached.”
 
 1. Restart opens a new agent with the chat's folder, settings and existing conversation ID.
    The feed retains the earlier turns.
@@ -38,7 +38,8 @@ Main checkouts.
 4. On CLI exit the chat appends new transcript rows and allows prompts again.
    Chats can also open conversations created from the CLI.
 5. A named session's room uses its existing chat for quick prompts and Chat only. If the session
-   has no chat, it gives the new conversation its own scratch directory.
+   has no chat, it gives the new conversation its own scratch directory. The Session room button
+   in Chat only selects the session's Overview tab. An empty mission returns to its chat tab.
 6. When Settings › Agents is set to Ask, `work` shows the checkout and full brief in the
    conductor's chat. The card shows the supplied scope and the estimate from comparable runs
    when available. Assembly confirmations can show the proposed scope before any repo is added.
@@ -64,6 +65,8 @@ Main checkouts.
 12. The composer reads saved quota windows for its live account, or the last opened account
    for a new chat. A wide composer shows the weekly limit inline. More shows the other
    windows and reset times. The Overview rail uses the same widget and quota store.
+13. Question cards show choices as chips with inline descriptions. Send answer is enabled once
+    every question has a response. A submitted question is marked “answered” in the feed.
 
 ## Gotchas
 
@@ -86,8 +89,9 @@ Main checkouts.
 ordering. `crates/app/tests/chat.rs` covers Restart, reopening a hibernated tab, and bringing
 terminal transcript additions back into chat. `crates/app/tests/session_room.rs` covers the room's
 first prompt creating a session chat.
-`crates/app/tests/shell_overview.rs` checks opening and switching back to an empty mission's
-chat tab. The assembly test in `crates/app/tests/chat.rs` checks that adding the first repository
+`crates/app/tests/shell_overview.rs` checks empty mission navigation and breadcrumb updates.
+`crates/app/tests/session_chats.rs` checks returning from Chat only to the room with a chat tab
+already selected. The assembly test in `crates/app/tests/chat.rs` checks that adding the first repository
 opens up the session Overview while keeping the same chat selected.
 `crates/app/tests/chat.rs` also covers the worker card's scope and five-run estimate threshold,
 a declined launch and a report in the conductor's inbox.

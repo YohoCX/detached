@@ -141,7 +141,6 @@ impl AskSheet {
     }
 
     fn question_fields(&self, id: &str, questions: &[Question], cx: &Context<Self>) -> AnyElement {
-        let t = theme(cx);
         div()
             .flex()
             .flex_col()
@@ -152,58 +151,47 @@ impl AskSheet {
                 let input = picked
                     .and_then(|r| r.other.as_ref())
                     .map(|(input, _)| input);
-                let question_id = id.to_owned();
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::XS)
-                    .child(q.question.clone())
-                    .children(q.options.iter().enumerate().map(|(o, option)| {
-                        let on = picked.map_or(!multi && o == 0, |r| r.options.contains(&o));
-                        let id = question_id.clone();
-                        ui::row(
-                            SharedString::from(format!("ask.sheet.option.{i}.{o}")),
-                            on,
-                            cx,
-                        )
-                        .test_support()
-                        .aria_label(option.label.clone())
-                        .aria_selected(on)
-                        .flex_col()
-                        .items_start()
-                        .child(option.label.clone())
-                        .when(!option.description.is_empty(), |row| {
-                            row.child(
-                                div()
-                                    .text_size(text::small())
-                                    .text_color(t.muted)
-                                    .child(option.description.clone()),
-                            )
-                        })
-                        .on_hint_click(cx.listener(
-                            move |this, _, _, cx| {
-                                let picked = this
-                                    .picked
-                                    .entry(id.clone())
-                                    .or_default()
-                                    .entry(i)
-                                    .or_default();
-                                if !multi {
-                                    picked.options.clear();
-                                    picked.other = None;
-                                }
-                                if !picked.options.remove(&o) {
-                                    picked.options.insert(o);
-                                }
-                                cx.notify();
-                            },
-                        ))
+                let options = q.options.iter().enumerate().map(|(o, option)| {
+                    let on = picked.map_or(!multi && o == 0, |r| r.options.contains(&o));
+                    let id = id.to_owned();
+                    ui::option_chip(
+                        SharedString::from(format!("ask.sheet.option.{i}.{o}")),
+                        option,
+                        on,
+                        multi,
+                        cx,
+                    )
+                    .test_support()
+                    .on_hint_click(cx.listener(move |this, _, _, cx| {
+                        let picked = this
+                            .picked
+                            .entry(id.clone())
+                            .or_default()
+                            .entry(i)
+                            .or_default();
+                        if !multi {
+                            picked.options.clear();
+                            picked.other = None;
+                        }
+                        if !picked.options.remove(&o) {
+                            picked.options.insert(o);
+                        }
+                        cx.notify();
                     }))
+                });
+                let chips = div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(space::SM)
+                    .children(options)
                     .when(!self.native && input.is_none(), |row| {
-                        let id = question_id.clone();
+                        let id = id.to_owned();
                         row.child(
                             ui::quiet_button(("ask.sheet.other", i), "Other…", cx)
                                 .test_support()
+                                .h(segment::height())
+                                .rounded(ui::radius::PILL)
+                                .bg(theme(cx).card_inset)
                                 .on_hint_click(cx.listener(move |this, _, window, cx| {
                                     let picked = this
                                         .picked
@@ -224,7 +212,13 @@ impl AskSheet {
                                     cx.notify();
                                 })),
                         )
-                    })
+                    });
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::XS)
+                    .child(q.question.clone())
+                    .child(chips)
                     .when_some(input, |row, input| {
                         row.child(
                             div()
@@ -679,6 +673,7 @@ impl AskSheet {
             .child(
                 ui::quiet_button(card_id("ask.sheet.deny"), secondary, cx)
                     .test_support()
+                    .aria_label(secondary)
                     .h(segment::height())
                     .gap(space::XS)
                     .when(
@@ -693,8 +688,9 @@ impl AskSheet {
             )
             .when(always, |d| {
                 d.child(
-                    ui::button(card_id("ask.sheet.always"), "Always", cx)
+                    ui::quiet_button(card_id("ask.sheet.always"), "Always allow", cx)
                         .test_support()
+                        .aria_label("Always allow")
                         .h(segment::height())
                         .gap(space::XS)
                         .on_hint_click(
@@ -707,6 +703,7 @@ impl AskSheet {
                 d.child(
                     ui::primary_button(card_id("ask.sheet.allow"), primary, cx)
                         .test_support()
+                        .aria_label(primary)
                         .h(segment::height())
                         .px(space::LG)
                         .gap(space::XS)

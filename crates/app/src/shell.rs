@@ -373,11 +373,13 @@ pub(crate) fn enter_chat_only(window: &mut Window, cx: &mut App) {
 }
 
 pub(crate) fn toggle_chat_only(window: &mut Window, cx: &mut App) {
-    if is_chat_only(window, cx) {
+    if !is_chat_only(window, cx) {
+        enter_chat_only(window, cx);
+    } else if Workspace::get(cx).session_tab_only() {
         enter_session(window, cx);
         window.refresh();
     } else {
-        enter_chat_only(window, cx);
+        dock::open_doc(Doc::SessionOverview, true, window, cx);
     }
 }
 
@@ -977,7 +979,18 @@ impl Shell {
             .when(!jump_chord.is_empty(), |b| b.child(ui::kbd(jump_chord, cx)));
 
         if self.view == ShellView::ChatOnly {
-            let session_name = Workspace::get(cx).session_name().to_string();
+            let workspace = Workspace::get(cx);
+            let title = self.chat_only.as_ref().map_or_else(
+                || workspace.session_name().into(),
+                |((repo, n), _)| {
+                    let tab = chat::tab_title(repo, *n, cx);
+                    if workspace.session_tab_only() {
+                        tab
+                    } else {
+                        format!("{} / {tab}", workspace.session_name()).into()
+                    }
+                },
+            );
             let files_chord = keymap::chord_for("panel.project", cx);
             let view = self.chat_only.as_ref().map(|(_, v)| v.clone());
             let (heading, can_continue) = view
@@ -994,13 +1007,16 @@ impl Shell {
                         }
                     })
             });
-            let back = ui::quiet_button("title.sessionRoom", "← Session room", cx)
+            let (back_id, back_label) = if workspace.session_tab_only() {
+                ("title.chatTab", "← Chat tab")
+            } else {
+                ("title.sessionRoom", "← Session room")
+            };
+            let back = ui::quiet_button(back_id, back_label, cx)
                 .test_support()
+                .aria_label(back_label)
                 .h(segment::height())
-                .on_hint_click(|_, w, cx| {
-                    enter_session(w, cx);
-                    w.refresh();
-                });
+                .on_hint_click(|_, w, cx| toggle_chat_only(w, cx));
             let files_btn = ui::pressable("title.files")
                 .test_support()
                 .role(Role::Button)
@@ -1047,7 +1063,7 @@ impl Shell {
                                 .text_size(text::small())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.fg)
-                                .child(session_name),
+                                .child(title),
                         )
                         .child(
                             div()
@@ -1144,15 +1160,26 @@ impl Shell {
     }
 }
 
-/// `/ <session> n repos · base <sha>`, or the tab-only note of a session without repos.
 fn breadcrumb(cx: &App) -> impl IntoElement + use<> {
     let t = theme(cx);
     let w = Workspace::get(cx);
-    let set = w.sessions().iter().find(|s| s.id == w.session_id());
-    let name = w.session_name().to_string();
-    let detail = match set {
-        Some(s) if s.tab_only() => "empty session · tab only".to_string(),
-        _ => {
+    let (name, detail) = if let Some((name, _)) = sessions::provision::new_page(cx) {
+        (name, String::new())
+    } else {
+        let tab = w
+            .shown()
+            .filter(|doc| **doc != Doc::SessionOverview)
+            .and_then(|_| {
+                let (tabs, active) = dock::focused_tabs(cx);
+                tabs.into_iter().nth(active).map(|(_, title)| title)
+            });
+        if w.session_tab_only() {
+            (
+                tab.unwrap_or_else(|| w.session_name().into()),
+                "No repos attached".into(),
+            )
+        } else {
+            let set = w.sessions().iter().find(|s| s.id == w.session_id());
             let n = w.session_repos().len();
             let mut d = format!("{n} {}", if n == 1 { "repo" } else { "repos" });
             let bases: HashSet<&str> = set
@@ -1163,13 +1190,22 @@ fn breadcrumb(cx: &App) -> impl IntoElement + use<> {
             if let [base] = bases.into_iter().collect::<Vec<_>>()[..] {
                 d += &format!(" · base {}", &base[..base.len().min(7)]);
             }
-            d
+            let mut name = w.session_name().to_owned();
+            if let Some(tab) = tab {
+                name += &format!(" / {tab}");
+            }
+            (name, d)
         }
+    };
+    let label = if detail.is_empty() {
+        name.clone()
+    } else {
+        format!("{name} {detail}")
     };
     div()
         .id("title.session")
         .test_support()
-        .aria_label(SharedString::from(format!("{name} {detail}")))
+        .aria_label(SharedString::from(label))
         .flex()
         .min_w_0()
         .items_center()
@@ -1178,20 +1214,23 @@ fn breadcrumb(cx: &App) -> impl IntoElement + use<> {
         .child(div().text_color(t.muted).child("/"))
         .child(
             div()
-                .flex_none()
+                .min_w_0()
+                .truncate()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.fg)
                 .child(name),
         )
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .font_family(mono(cx))
-                .text_size(text::label())
-                .text_color(t.muted)
-                .child(detail),
-        )
+        .when(!detail.is_empty(), |d| {
+            d.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(mono(cx))
+                    .text_size(text::label())
+                    .text_color(t.muted)
+                    .child(detail),
+            )
+        })
 }
 
 fn kbd_primary(chord: impl Into<SharedString>, cx: &App) -> gpui_kit::Div {

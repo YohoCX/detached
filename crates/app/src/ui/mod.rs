@@ -23,6 +23,7 @@ pub use quota_meter::{QuotaLayout, quota_meter};
 
 use std::time::Duration;
 
+use detached_core::backend::Choice;
 use gpui_kit::base::{TestSupportExt, TestTextExt};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::tooltip::Tooltip;
@@ -306,6 +307,43 @@ pub fn quiet_button(
         .border_color(transparent_black())
         .text_color(t.muted)
         .hover(|s| s.bg(t.hover).text_color(t.fg))
+}
+
+pub(crate) fn option_chip(
+    id: impl Into<ElementId>,
+    option: &Choice,
+    selected: bool,
+    multi: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let t = theme(cx);
+    pressable(id)
+        .role(if multi { Role::CheckBox } else { Role::RadioButton })
+        .aria_label(option.label.clone())
+        .aria_selected(selected)
+        .aria_toggled(selected.into())
+        .max_w_full()
+        .gap(space::XS)
+        .px(space::MD)
+        .py(space::XS)
+        .rounded(radius::PILL)
+        .text_size(text::small())
+        .bg(if selected { t.active_bg } else { t.card_inset })
+        .when(selected, |d| d.shadow(vec![marker(cx)]))
+        .when(!selected, |d| d.hover(|s| s.bg(t.hover)))
+        .child(
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .child(option.label.clone()),
+        )
+        .when(!option.description.is_empty(), |d| {
+            d.aria_description(option.description.clone()).child(
+                div()
+                    .min_w_0()
+                    .text_color(t.muted)
+                    .child(option.description.clone()),
+            )
+        })
 }
 
 /// A `button` that deletes or discards: an `error` outline, filled faintly on hover.

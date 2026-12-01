@@ -121,7 +121,12 @@ fn a_host_chat_shows_the_full_permission_card_and_opens_host_files(cx: &mut Test
         label(app, ("chat.ask.always", i)).as_deref(),
         Some("Always allows this exact command in this session.")
     );
-    assert!(app.find(("chat.allow", i)).is_some());
+    assert_eq!(label(app, ("chat.deny", i)).as_deref(), Some("Deny"));
+    assert_eq!(
+        label(app, ("chat.always", i)).as_deref(),
+        Some("Always allow")
+    );
+    assert_eq!(label(app, ("chat.allow", i)).as_deref(), Some("Allow once"));
     assert!(app.find("chat.composer").is_some());
     app.press("secondary-w");
     wait_until(app, |app| app.find("doc.chat").is_none());
@@ -1490,10 +1495,38 @@ fn claude_s_questions_take_a_pick_each(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     say(cx, "question");
     let i = index_of(cx, &format!("{} asks", CLAUDE.name));
-    assert!(cx.find(("chat.allow", i)).is_none(), "nothing picked yet");
+    assert_eq!(cx.find(("chat.allow", i)).unwrap().disabled(), Some(true));
     cx.click(SharedString::from(format!("chat.option.{i}.0.1")));
     cx.click(("chat.allow", i));
     wait_for_item(cx, r#"answered {"Which one?":"Right"}"#);
+}
+
+#[gpui_kit::test]
+fn question_chips_enable_send_answer_and_the_card_reports_answered(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    say(cx, "question");
+    let i = index_of(cx, &format!("{} asks", CLAUDE.name));
+    let left = cx
+        .find(SharedString::from(format!("chat.option.{i}.0.0")))
+        .unwrap();
+    let right_id = SharedString::from(format!("chat.option.{i}.0.1"));
+    let right = cx.find(right_id.clone()).unwrap();
+    assert_eq!(right.label(), Some("Right"));
+    assert_eq!(right.description(), Some("r"));
+    assert!(left.bounds().right() <= right.bounds().left());
+    assert_eq!(left.bounds().top(), right.bounds().top());
+    assert_eq!(label(cx, ("chat.deny", i)).as_deref(), Some("Skip"));
+    let send = ("chat.allow", i);
+    assert_eq!(label(cx, send).as_deref(), Some("Send answer"));
+    assert_eq!(cx.find(send).unwrap().disabled(), Some(true));
+
+    cx.click(right_id.clone());
+    assert_eq!(cx.find(right_id).unwrap().selected(), Some(true));
+    assert_eq!(cx.find(send).unwrap().disabled(), None);
+    cx.click(send);
+    wait_for_item(cx, r#"answered {"Which one?":"Right"}"#);
+    assert!(items(cx)[i].ends_with("answered"));
+    assert!(cx.find(send).is_none());
 }
 
 #[gpui_kit::test]
@@ -4308,7 +4341,7 @@ fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut
     cx.click(("chat.assemble", i));
     wait_for_item(cx, "1 of 1 worktrees ready.");
     wait_until(cx, |cx| cx.find("doc.session-overview").is_some());
-    assert!(cx.find("tabs.noRepos").is_none());
+    assert!(label(cx, "title.session").is_some_and(|title| !title.contains("No repos attached")));
     let added = cx.workspace(|w, _| {
         assert_eq!(w.session_id(), session);
         assert!(!w.session_tab_only());
