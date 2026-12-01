@@ -176,7 +176,7 @@ impl Thread {
                 div()
                     .flex()
                     .gap(space::MD)
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
@@ -245,7 +245,7 @@ impl Thread {
                         .test_support()
                         .aria_label("Resolved")
                         .mr_auto()
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(t.muted)
                         .child("Resolved"),
                 )
@@ -298,7 +298,7 @@ impl Render for Thread {
                             .border_1()
                             .border_color(t.warning)
                             .rounded(radius::PILL)
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.warning)
                             .child("outdated"),

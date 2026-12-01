@@ -1,6 +1,7 @@
 //! The Appearance page of Settings: the theme, light or dark, and the folder of theme files.
 
 use detached_core::api;
+use detached_core::settings::{DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE, TEXT_SIZE_STEP};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyView, App, AppContext, BoxShadow, Context, FontWeight, InteractiveElement, IntoElement,
@@ -9,12 +10,31 @@ use gpui_kit::{
 };
 use kernel::activity::Activity;
 use kernel::blocking;
+use kernel::settings::Settings;
 
 use super::page::{button, card, item, labeled, layout, toggle};
 use super::theme::{Mode, Theme, space};
 use super::{Icon, radius, segmented, text, theme};
+use crate::actions::{self, Group, Registration};
 use crate::shell::popups::waiting_hud;
 use crate::ui::key_hints::HintClick;
+
+pub(crate) fn register(cx: &mut App) -> Vec<Registration> {
+    let mut register = |id, title, change: fn(i32) -> i32| {
+        actions::register(cx, id, title, Group::View, move |_, cx| {
+            theme::change_text_size(change, cx)
+        })
+    };
+    vec![
+        register("text.increase", "Increase Text Size", |n| {
+            n + TEXT_SIZE_STEP
+        }),
+        register("text.decrease", "Decrease Text Size", |n| {
+            n - TEXT_SIZE_STEP
+        }),
+        register("text.reset", "Reset Text Size", |_| DEFAULT_TEXT_SIZE),
+    ]
+}
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
@@ -113,7 +133,7 @@ impl Render for Appearance {
         let error = theme::error(cx).map(|e| {
             labeled("settings.themeError", e)
                 .text_color(theme(cx).warning)
-                .text_size(text::SMALL)
+                .text_size(text::small())
         });
         let (names, current) = theme::names(cx);
         let swatches = names.into_iter().map(|n| {
@@ -153,6 +173,22 @@ impl Render for Appearance {
             theme::set_mode,
             cx,
         ));
+        let percent = Settings::get(cx).text_size();
+        let change = |id, label, enabled| {
+            button(id, label, enabled, cx, move |_, w, cx| {
+                actions::dispatch(w, cx, id)
+            })
+        };
+        let text_size = item("Text size", None, cx).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(space::MD)
+                .child(change("text.decrease", "−", percent > MIN_TEXT_SIZE))
+                .child(labeled("settings.textSize", format!("{percent}%")))
+                .child(change("text.increase", "+", percent < MAX_TEXT_SIZE))
+                .child(change("text.reset", "Reset", percent != DEFAULT_TEXT_SIZE)),
+        );
         let detail = "Each file is a theme over the one it extends; an edit shows at once";
         let folder = item("Theme files", Some(detail.into()), cx).child(button(
             "settings.themes",
@@ -195,7 +231,7 @@ impl Render for Appearance {
                 w.refresh();
             }),
         );
-        let rows = [mode, folder, needs_you]
+        let rows = [mode, text_size, folder, needs_you]
             .into_iter()
             .chain(error.map(|e| item(e, None, cx)));
         layout(

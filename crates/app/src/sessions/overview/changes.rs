@@ -280,12 +280,12 @@ impl WorkingChanges {
                 .flex_none()
                 .gap(space::XS)
                 .font_family(mono(cx))
-                .text_size(text::LABEL)
+                .text_size(text::label())
                 .child(div().text_color(t.added).child(format!("+{added}")))
                 .child(div().text_color(t.deleted).child(format!("−{deleted}")))
                 .into_any_element(),
             None => div()
-                .text_size(text::LABEL)
+                .text_size(text::label())
                 .text_color(t.muted)
                 .child("Binary")
                 .into_any_element(),
@@ -335,7 +335,7 @@ impl WorkingChanges {
                         .min_w_0()
                         .truncate()
                         .font_family(mono(cx))
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(t.fg)
                         .child(name),
                 )
@@ -368,7 +368,7 @@ impl WorkingChanges {
                 .child(view)
                 .into_any_element()
         } else {
-            let body = div().min_w_0().text_size(text::SMALL);
+            let body = div().min_w_0().text_size(text::small());
             match &self.preview {
                 Some(Ok(Preview::Hunk {
                     header,
@@ -427,7 +427,7 @@ impl WorkingChanges {
         };
         let inline_toggle = ui::quiet_button("room.changes.inlineDiff", inline_label, cx)
             .test_support()
-            .h(segment::HEIGHT)
+            .h(segment::height())
             .on_hint_click(cx.listener(|this, _, _, cx| {
                 if this.show_inline {
                     this.show_inline = false;
@@ -437,7 +437,7 @@ impl WorkingChanges {
                 }
             }));
         let full = ui::titled(
-            ui::quiet_button("overview.fullDiff", "Open full diff", cx).h(segment::HEIGHT),
+            ui::quiet_button("overview.fullDiff", "Open full diff", cx).h(segment::height()),
             "Alt-click to open beside",
         )
         .test_support()
@@ -473,7 +473,7 @@ impl WorkingChanges {
                             .min_w_0()
                             .truncate()
                             .font_family(mono(cx))
-                            .text_size(text::SMALL)
+                            .text_size(text::small())
                             .text_color(t.muted)
                             .child(path),
                     )
@@ -543,10 +543,10 @@ impl WorkingChanges {
                     .test_support()
                     .role(Role::Button)
                     .aria_selected(on)
-                    .h(room::CHIP)
+                    .h(room::chip())
                     .px(space::MD)
                     .rounded(radius::ITEM)
-                    .text_size(text::LABEL)
+                    .text_size(text::label())
                     .font_weight(if on {
                         FontWeight::SEMIBOLD
                     } else {
@@ -709,7 +709,7 @@ impl WorkingChanges {
                             .id("overview.workingChanges")
                             .test_support()
                             .aria_label("Working changes")
-                            .text_size(text::TITLE)
+                            .text_size(text::title())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.fg)
                             .child("Working changes"),
@@ -721,7 +721,7 @@ impl WorkingChanges {
                                 .test_support()
                                 .aria_label(summary.clone())
                                 .font_family(mono(cx))
-                                .text_size(text::LABEL)
+                                .text_size(text::label())
                                 .text_color(t.muted)
                                 .child(summary),
                         )
@@ -737,7 +737,7 @@ impl WorkingChanges {
                             .id(id)
                             .test_support()
                             .aria_label(note)
-                            .text_size(text::SMALL)
+                            .text_size(text::small())
                             .text_color(t.muted)
                             .child(note)
                     }),
@@ -784,7 +784,7 @@ impl WorkingChanges {
                                             })
                                             .min_w_0()
                                             .truncate()
-                                            .text_size(text::BODY)
+                                            .text_size(text::body())
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .child(repo.name.clone()),
                                     )
@@ -794,7 +794,7 @@ impl WorkingChanges {
                                                 .min_w_0()
                                                 .truncate()
                                                 .font_family(mono(cx))
-                                                .text_size(text::LABEL)
+                                                .text_size(text::label())
                                                 .text_color(t.muted)
                                                 .child(branch),
                                         )
@@ -805,7 +805,7 @@ impl WorkingChanges {
                                                 .id(("overview.changeSync", i))
                                                 .test_support()
                                                 .aria_label(sync.clone())
-                                                .text_size(text::LABEL)
+                                                .text_size(text::label())
                                                 .text_color(t.muted)
                                                 .child(sync),
                                         )
@@ -813,7 +813,7 @@ impl WorkingChanges {
                                     .when_some(status.in_progress.as_ref(), |d, op| {
                                         d.child(
                                             div()
-                                                .text_size(text::LABEL)
+                                                .text_size(text::label())
                                                 .text_color(t.wait)
                                                 .child(operation(op)),
                                         )

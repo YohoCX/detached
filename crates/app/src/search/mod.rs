@@ -173,7 +173,7 @@ impl Render for Pill {
             .gap(ui::space::MD)
             .w(px(380.).min(window.viewport_size().width * 0.28))
             .min_w_0()
-            .h(ui::theme::control::HEIGHT)
+            .h(ui::theme::control::height())
             .pl(ui::space::LG)
             .pr(ui::space::MD)
             .rounded(radius::KBD)

@@ -118,7 +118,7 @@ impl Page {
                 .child("Adapter")
                 .child(
                     labeled(el("adapter"), adapter(r))
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(match r.state {
                             State::Failed(_) => t.error,
                             _ => t.muted,
@@ -128,7 +128,7 @@ impl Page {
                     let name = p.adapter().unwrap_or_default();
                     let text = format!("{name} {} is available.", e.version);
                     labeled(el("offer"), text)
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(t.success)
                 })),
             None,
@@ -224,7 +224,7 @@ impl Page {
             .children(version.map(|v| {
                 div()
                     .font_family(theme::mono(cx))
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.muted)
                     .child(v)
             }))
@@ -241,7 +241,7 @@ impl Page {
             .id(el("cli"))
             .test_support()
             .aria_label(cli)
-            .text_size(text::SMALL)
+            .text_size(text::small())
             .text_color(if warn { t.warning } else { t.muted })
             .map(|d| match found.filter(|_| said.is_empty()) {
                 Some(c) => d.child(path(el("found"), c.path.display().to_string(), cx)),

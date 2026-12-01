@@ -3,7 +3,7 @@ use detached_core::council::{Event, Run};
 use gpui_kit::{
     AnyElement, AvailableSpace, TextRun, canvas, component::tooltip::Tooltip, font, px, size,
 };
-use theme::graph::{ROW, TIMELINE_LINE, TIMELINE_MARK, TIMELINE_NAME, TIMELINE_TICK};
+use theme::graph::{TIMELINE_NAME, TIMELINE_TICK, row, timeline_line, timeline_mark};
 
 pub struct Stage {
     pub name: String,
@@ -148,7 +148,7 @@ pub fn layout(run: &Run, width: f32, measure: impl Fn(&str) -> f32) -> Layout {
         });
     }
     for (i, name) in lanes.into_iter().enumerate() {
-        let y = TIMELINE_LINE * 2. + i as f32 * f32::from(ROW);
+        let y = timeline_line() * 2. + i as f32 * f32::from(row());
         let model = run
             .participants
             .iter()
@@ -172,7 +172,8 @@ pub fn layout(run: &Run, width: f32, measure: impl Fn(&str) -> f32) -> Layout {
         findings.sort_by_key(|(_, e)| e.time());
         for (j, e) in findings {
             let x = data.x(e.time().unwrap_or(start));
-            if let Some(last) = diamonds.last_mut().filter(|d| x - d.x < TIMELINE_MARK * 2.) {
+            let overlap = f32::from(timeline_mark()) * 2.;
+            if let Some(last) = diamonds.last_mut().filter(|d| x - d.x < overlap) {
                 last.events.push(j);
             } else {
                 diamonds.push(Diamond {
@@ -204,15 +205,15 @@ fn elapsed_text(ms: i64) -> String {
 
 fn chart(run: &Run, data: Layout, cx: &Context<round::RunView>) -> AnyElement {
     let gap = f32::from(GAP);
-    let bottom = TIMELINE_LINE * 2. + data.lanes.len() as f32 * f32::from(ROW);
+    let bottom = timeline_line() * 2. + data.lanes.len() as f32 * f32::from(row());
     let mut items = vec![];
     for tick in &data.ticks {
         items.push(
             div()
                 .absolute()
                 .left(px(tick.x))
-                .top(px(TIMELINE_LINE * 2.))
-                .h(px(bottom - TIMELINE_LINE * 2.))
+                .top(px(timeline_line() * 2.))
+                .h(px(bottom - timeline_line() * 2.))
                 .border_l_1()
                 .border_color(theme(cx).line.opacity(0.35))
                 .into_any_element(),
@@ -225,7 +226,7 @@ fn chart(run: &Run, data: Layout, cx: &Context<round::RunView>) -> AnyElement {
                 .border_l_1()
                 .border_color(theme(cx).muted)
                 .pl(GAP / 2.)
-                .text_size(text::LABEL)
+                .text_size(text::label())
                 .text_color(theme(cx).muted)
                 .child(tick.label.clone())
                 .into_any_element(),
@@ -247,8 +248,8 @@ fn chart(run: &Run, data: Layout, cx: &Context<round::RunView>) -> AnyElement {
             div()
                 .absolute()
                 .left(px(stage.x))
-                .top(px(TIMELINE_LINE * 2.))
-                .h(px(bottom - TIMELINE_LINE * 2.))
+                .top(px(timeline_line() * 2.))
+                .h(px(bottom - timeline_line() * 2.))
                 .border_l_1()
                 .border_color(theme(cx).muted.opacity(0.5))
                 .into_any_element(),
@@ -259,10 +260,10 @@ fn chart(run: &Run, data: Layout, cx: &Context<round::RunView>) -> AnyElement {
                 .test_support()
                 .absolute()
                 .left(px(stage.label_x))
-                .top(px(stage.line as f32 * TIMELINE_LINE))
+                .top(px(stage.line as f32 * timeline_line()))
                 .w(px(stage.width))
                 .truncate()
-                .text_size(text::BODY)
+                .text_size(text::body())
                 .child(stage.name.clone())
                 .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                 .into_any_element(),
@@ -288,7 +289,7 @@ fn chart(run: &Run, data: Layout, cx: &Context<round::RunView>) -> AnyElement {
                 .child(
                     div()
                         .truncate()
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(theme(cx).muted)
                         .child(lane_data.model.clone()),
                 )
@@ -335,13 +336,13 @@ fn chart(run: &Run, data: Layout, cx: &Context<round::RunView>) -> AnyElement {
                         .absolute()
                         .left(px(data.x(from)))
                         .top(px(bar_y))
-                        .h(ROW / 2.)
+                        .h(row() / 2.)
                         .w(px((data.x(to) - data.x(from)).max(1.)))
                         .bg(theme(cx)
                             .lane(i as u32)
                             .opacity(if quiet { 0.2 } else { 0.8 }))
                         .overflow_hidden()
-                        .child(div().mt(GAP).text_size(text::LABEL).child(if quiet {
+                        .child(div().mt(GAP).text_size(text::label()).child(if quiet {
                             format!("quiet {}s", (next - time) / 1000)
                         } else {
                             String::new()
@@ -371,12 +372,13 @@ fn chart(run: &Run, data: Layout, cx: &Context<round::RunView>) -> AnyElement {
                     .left(px(data.x(e.time().unwrap_or(data.start))))
                     .top(px(bar_y) + theme::graph::RAIL / 2.)
                     .w(theme::graph::RAIL)
-                    .h(ROW / 2. - theme::graph::RAIL)
+                    .h(row() / 2. - theme::graph::RAIL)
                     .bg(theme(cx).fg.opacity(0.12))
                     .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                     .into_any_element(),
             );
         }
+        let mark = timeline_mark();
         for (j, diamond) in lane_data.diamonds.iter().enumerate() {
             let tip = diamond
                 .events
@@ -390,11 +392,11 @@ fn chart(run: &Run, data: Layout, cx: &Context<round::RunView>) -> AnyElement {
                         "council.timeline.diamond.{i}.{j}"
                     )))
                     .absolute()
-                    .left(px(diamond.x - TIMELINE_MARK / 2.))
-                    .top(px(diamond.y - TIMELINE_MARK / 2.))
-                    .h(px(TIMELINE_MARK))
-                    .line_height(px(TIMELINE_MARK))
-                    .text_size(px(TIMELINE_MARK))
+                    .left(px(diamond.x) - mark / 2.)
+                    .top(px(diamond.y) - mark / 2.)
+                    .h(mark)
+                    .line_height(mark)
+                    .text_size(mark)
                     .text_color(theme(cx).lane(i as u32))
                     .child(if diamond.events.len() > 1 {
                         format!("◆{}", diamond.events.len())
@@ -444,7 +446,7 @@ pub(super) fn render(run: &Run, cx: &Context<round::RunView>) -> AnyElement {
                                     .text_system()
                                     .shape_line(
                                         s.to_string().into(),
-                                        text::BODY,
+                                        text::body(),
                                         &[TextRun {
                                             len: s.len(),
                                             font: font.clone(),
@@ -471,7 +473,7 @@ pub(super) fn render(run: &Run, cx: &Context<round::RunView>) -> AnyElement {
                     )
                     .w_full()
                     .min_w(px(TIMELINE_NAME + TIMELINE_TICK * 3.))
-                    .h(px(TIMELINE_LINE * 3. + lanes as f32 * f32::from(ROW))),
+                    .h(px(timeline_line() * 3. + lanes as f32 * f32::from(row()))),
                 ),
         )
         .into_any_element()

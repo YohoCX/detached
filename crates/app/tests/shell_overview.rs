@@ -358,8 +358,12 @@ fn needs_you_shows_live_asks_and_stale_docs_with_inline_actions_and_cmd_j(cx: &m
     wait_until(app, |cx| cx.find(("needs.ignoreDoc", 0usize)).is_some());
     assert_eq!(label(app, "title.needs").as_deref(), Some("Needs you · 1"));
     assert_eq!(label(app, "rail.overview.count").as_deref(), Some("1"));
-
     let repo_path = app.workspace(|w, _| w.repos()[0].path.clone());
+    assert!(
+        app.find(SharedString::from(format!("waiting.more.{repo_path}")))
+            .is_none()
+    );
+
     app.update(|_, cx| chat::ask(repo_path.clone(), "wait ask-gate; ask".into(), cx));
     wait_until(app, |cx| cx.find("doc.chat").is_some());
     std::fs::write(app.sb.path("claude/ask-gate"), "").unwrap();
@@ -395,6 +399,114 @@ fn needs_you_shows_live_asks_and_stale_docs_with_inline_actions_and_cmd_j(cx: &m
     app.click(("needs.ignoreDoc", 0usize));
     wait_until(app, |cx| cx.find("overview.needs").is_none());
     assert_eq!(label(app, "title.needs").as_deref(), Some("Needs you"));
+}
+
+#[gpui_kit::test]
+fn needs_you_groups_stale_docs_below_asks_and_expands_them_in_place(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        let r = repo(sb, "api");
+        let mut index = String::new();
+        for name in ["a", "b", "c"] {
+            index.push_str(&format!(
+                "- docs/{name}.md — src/{name}.rs — read when changing {name}.\n"
+            ));
+            write(
+                &r,
+                [
+                    (format!("docs/{name}.md"), format!("# {name}\n")),
+                    (format!("src/{name}.rs"), "1\n".into()),
+                ],
+            );
+        }
+        write(&r, [("docs/INDEX.md", index)]);
+        sb.git(&r, &["add", "."]);
+        sb.git(&r, &["commit", "-qm", "docs"]);
+        for name in ["a", "b", "c"] {
+            sb.commit(&r, &format!("src/{name}.rs"), "2\n", "touch source");
+        }
+        sb.commit(&r, "src/b.rs", "3\n", "touch b again");
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    let repo = app.workspace(|w, _| w.repos()[0].path.clone());
+    let doc = |name| SharedString::from(format!("waiting.doc.{repo}.docs/{name}.md"));
+    let more = SharedString::from(format!("waiting.more.{repo}"));
+    app.update(|_, cx| chat::ask(repo.clone(), "ask".into(), cx));
+    wait_until(app, |app| {
+        label(app, "title.needs").as_deref() == Some("Needs you · 4")
+    });
+    app.click("rail.overview");
+
+    let ask = app.find(("needs.allow", 0usize)).unwrap().bounds();
+    let lead = app.find(doc("b")).unwrap().bounds();
+    let more_bounds = app.find(more.clone()).unwrap().bounds();
+    assert!(ask.bottom() < lead.top());
+    assert!(lead.bottom() <= more_bounds.top());
+    assert_eq!(lead.size.width, more_bounds.size.width);
+    assert_eq!(label(app, more.clone()).as_deref(), Some("+2 stale docs"));
+    assert!(app.find(doc("a")).is_none());
+    assert!(app.find(doc("c")).is_none());
+    app.click(more.clone());
+    assert!(app.find(doc("a")).is_some());
+    assert!(app.find(doc("c")).is_some());
+    assert_eq!(label(app, more.clone()).as_deref(), Some("Show fewer"));
+    app.click(doc("a"));
+    assert_eq!(
+        app.find(("ask.sheet.card", 2usize)).unwrap().selected(),
+        Some(true)
+    );
+    app.press("escape");
+    app.click(more.clone());
+    assert!(app.find(doc("a")).is_none());
+    assert!(app.find(doc("c")).is_none());
+
+    app.press("secondary-j");
+    assert!(app.find("ask.sheet.command").is_some());
+    app.press("right");
+    let lead = label(app, ("ask.sheet.card", 0usize)).unwrap();
+    assert!(lead.ends_with("docs/b.md"));
+    assert_eq!(
+        label(app, "ask.sheet.moreDocs").as_deref(),
+        Some("+2 stale docs")
+    );
+    assert!(app.find(("ask.sheet.card", 2usize)).is_none());
+    assert_eq!(
+        label(app, "ask.sheet.kicker").as_deref(),
+        Some("Needs you · 2 of 4")
+    );
+    app.press("right");
+    assert_eq!(
+        app.find("ask.sheet.moreDocs").unwrap().selected(),
+        Some(true)
+    );
+    app.press("right");
+    assert!(app.find("ask.sheet.command").is_some());
+    app.press("left");
+    app.press("enter");
+    assert_eq!(
+        label(app, "ask.sheet.moreDocs").as_deref(),
+        Some("Show fewer")
+    );
+    assert_eq!(label(app, ("ask.sheet.card", 0usize)), Some(lead));
+    assert!(
+        label(app, ("ask.sheet.card", 2usize))
+            .unwrap()
+            .ends_with("docs/a.md")
+    );
+    assert!(
+        label(app, ("ask.sheet.card", 3usize))
+            .unwrap()
+            .ends_with("docs/c.md")
+    );
+    app.press("right");
+    assert_eq!(
+        app.find(("ask.sheet.card", 2usize)).unwrap().selected(),
+        Some(true)
+    );
+    app.press("left");
+    app.press("enter");
+    assert!(app.find(("ask.sheet.card", 2usize)).is_none());
+    assert!(app.find(("ask.sheet.card", 3usize)).is_none());
 }
 
 #[gpui_kit::test]

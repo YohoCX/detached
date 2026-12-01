@@ -325,7 +325,7 @@ impl Render for Page {
             .children(self.error.clone().map(|e| {
                 labeled("chat.defaults.error", e)
                     .role(Role::Alert)
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(theme(cx).error)
             }))
             .child(save);

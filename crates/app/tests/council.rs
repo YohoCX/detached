@@ -840,7 +840,7 @@ fn flow_layout_anchors_edges_in_adjacent_gutters_and_aligns_verdicts() {
 #[test]
 fn timeline_layout_shares_stages_and_keeps_marks_inside_lanes() {
     use detached_app::council::timeline::layout;
-    use detached_app::ui::theme::graph::{ROW, TIMELINE_MARK};
+    use detached_app::ui::theme::graph::{row, timeline_mark};
     use detached_core::council::{self, Event};
 
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/fixtures/revmux");
@@ -888,12 +888,13 @@ fn timeline_layout_shares_stages_and_keeps_marks_inside_lanes() {
         let lane = data.lanes.iter().find(|l| l.name == name).unwrap();
         assert_eq!(lane.diamonds.len(), 2);
         assert_eq!(lane.diamonds[1].events.len(), 2);
+        let half_mark = f32::from(timeline_mark()) / 2.;
         for lane in &data.lanes {
             for diamond in &lane.diamonds {
-                assert!(diamond.y - TIMELINE_MARK / 2. >= lane.y);
-                assert!(diamond.y + TIMELINE_MARK / 2. <= lane.y + f32::from(ROW));
-                assert!(diamond.x - TIMELINE_MARK / 2. >= data.name_width);
-                assert!(diamond.x + TIMELINE_MARK / 2. < width);
+                assert!(diamond.y - half_mark >= lane.y);
+                assert!(diamond.y + half_mark <= lane.y + f32::from(row()));
+                assert!(diamond.x - half_mark >= data.name_width);
+                assert!(diamond.x + half_mark < width);
             }
         }
     }

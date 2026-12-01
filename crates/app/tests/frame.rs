@@ -74,7 +74,7 @@ fn keymap_json_rebinds_and_unbinds_chords(cx: &mut TestAppContext) {
     assert_eq!(on(cx, "doc.log"), None, "the default chord is free");
     cx.press("secondary-shift-l");
     assert_eq!(on(cx, "doc.log"), Some(true));
-    cx.press("secondary-0");
+    cx.press("secondary-3");
     assert_eq!(on(cx, "tree.changes"), Some(true));
     cx.press("secondary-1");
     assert_eq!(

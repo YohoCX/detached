@@ -158,7 +158,7 @@ impl Render for StatusBar {
                 .aria_label(SharedString::from(tip.clone()))
                 .gap(space::XS)
                 .px(space::SM)
-                .h(px(20.))
+                .h(theme::scale(px(20.)))
                 .rounded(radius::ICON_BUTTON)
                 .hover(|s| s.bg(t.hover))
                 .text_color(match (unread, errors) {
@@ -188,11 +188,11 @@ impl Render for StatusBar {
             .flex()
             .flex_none()
             .min_w_0()
-            .h(px(24.))
+            .h(theme::scale(px(24.)))
             .items_center()
             .gap(space::LG)
             .px(space::MD)
-            .text_size(text::SMALL)
+            .text_size(text::small())
             .text_color(t.muted)
             .when(message.is_none(), |d| {
                 d.children(focused.map(|label| {
@@ -202,7 +202,7 @@ impl Render for StatusBar {
                         .truncate()
                         .min_w_0()
                         .font_family(theme::mono(cx))
-                        .text_size(text::LABEL)
+                        .text_size(text::label())
                         .child(label)
                 }))
             })

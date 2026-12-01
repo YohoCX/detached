@@ -629,7 +629,7 @@ impl Log {
             .py(space::SM)
             .border_b_1()
             .border_color(t.line)
-            .text_size(text::SMALL)
+            .text_size(text::small())
             .on_action(cx.listener(|this, _: &Escape, _, cx| this.cancel(cx)))
             .child(
                 div()
@@ -647,7 +647,7 @@ impl Log {
                 Checkbox::new("log.checkout")
                     .checked(b.checkout)
                     .label("Checkout")
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .on_hint_change(
                         true,
                         cx.listener(|this, on: &bool, _, cx| {
@@ -696,9 +696,9 @@ impl Log {
                 .border_color(color.opacity(0.35))
                 .bg(color.opacity(0.15))
                 .text_color(color)
-                .text_size(text::LABEL)
+                .text_size(text::label())
                 .font_weight(FontWeight::SEMIBOLD)
-                .line_height(px(16.))
+                .line_height(theme::scale(px(16.)))
                 .truncate()
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .child(label)
@@ -738,7 +738,7 @@ impl Log {
                     .aria_label(r.subject.clone())
                     .aria_selected(on)
                     .w_full()
-                    .h(px(ROW))
+                    .h(theme::scale(px(ROW)))
                     .gap(space::MD)
                     .pl(space::XS)
                     .pr(space::MD)
@@ -808,7 +808,7 @@ impl Log {
                             .test_support()
                             .aria_label(at.clone())
                             .flex_none()
-                            .text_size(text::SMALL)
+                            .text_size(text::small())
                             .text_color(t.muted)
                             .tooltip(move |window, cx| Tooltip::new(at.clone()).build(window, cx))
                             .child(ago(r.time, now)),
@@ -843,7 +843,7 @@ fn field<E: Styled + Sizable>(e: E, cx: &App) -> E {
     e.small()
         .bg(t.input)
         .rounded(radius::ITEM)
-        .text_size(text::SMALL)
+        .text_size(text::small())
 }
 
 /// `1234567` as "1,234,567".
@@ -882,9 +882,9 @@ impl Render for Log {
             .flex_none()
             .items_center()
             .gap(space::SM)
-            .h(px(44.))
+            .h(theme::scale(px(44.)))
             .px(space::LG)
-            .text_size(text::SMALL)
+            .text_size(text::small())
             .child(div().flex_none().w(px(180.)).child(refs))
             .children(inputs)
             .child(div().flex_1())

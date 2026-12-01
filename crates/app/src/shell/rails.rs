@@ -109,7 +109,11 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
     }
 
     let add_session = ui::titled_action(
-        ui::icon_button("sessions.new", Icon::Plus.size(text::SMALL), cx),
+        ui::icon_button(
+            "sessions.new",
+            Icon::Plus.size(theme::control::SMALL_ICON),
+            cx,
+        ),
         "New session",
         "session.new",
     )
@@ -151,7 +155,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                     .rounded(radius::ITEM)
                     .bg(t.active_bg)
                     .shadow(vec![ui::marker(cx)])
-                    .text_size(text::BODY)
+                    .text_size(text::body())
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name),
             )
@@ -189,11 +193,11 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                 .test_support()
                 .role(Role::Button)
                 .aria_label("Manage plugins")
-                .h(rail::ROW)
+                .h(rail::row())
                 .px(space::MD)
                 .gap(space::MD)
                 .rounded(radius::ITEM)
-                .text_size(text::BODY)
+                .text_size(text::body())
                 .text_color(t.muted)
                 .hover(|s| s.bg(t.hover).text_color(t.fg))
                 .on_hint_click(|_, _, cx| settings::open(cx, "plugins"))
@@ -235,11 +239,11 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                                         .role(Role::Button)
                                         .aria_label(row.label.clone())
                                         .aria_selected(active)
-                                        .h(rail::ROW)
+                                        .h(rail::row())
                                         .px(space::MD)
                                         .gap(space::SM)
                                         .rounded(radius::ITEM)
-                                        .text_size(text::SMALL)
+                                        .text_size(text::small())
                                         .hover(|s| s.bg(t.hover))
                                         .when(active, |s| {
                                             s.bg(t.active_bg).shadow(vec![ui::marker(cx)])
@@ -285,10 +289,10 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .aria_description(format!("{archive_count} archived"))
         .aria_selected(archived)
         .aria_toggled(archived.into())
-        .h(segment::HEIGHT)
+        .h(segment::height())
         .px(space::MD)
         .rounded(radius::ITEM)
-        .text_size(text::SMALL)
+        .text_size(text::small())
         .font_weight(FontWeight::MEDIUM)
         .text_color(if archived { t.fg } else { t.muted })
         .when(archived, |b| b.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
@@ -304,11 +308,11 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .test_support()
         .role(Role::Button)
         .aria_label("Settings")
-        .h(segment::HEIGHT)
+        .h(segment::height())
         .px(space::MD)
         .gap(space::XS)
         .rounded(radius::ITEM)
-        .text_size(text::SMALL)
+        .text_size(text::small())
         .font_weight(FontWeight::MEDIUM)
         .text_color(t.muted)
         .hover(|s| s.bg(t.hover).text_color(t.fg))
@@ -515,7 +519,7 @@ pub(super) fn right_rail(
         .child(
             div()
                 .font_family(mono(cx))
-                .text_size(text::LABEL)
+                .text_size(text::label())
                 .text_color(t.muted)
                 .child("live turns"),
         );
@@ -530,7 +534,7 @@ pub(super) fn right_rail(
         .when(turns.is_empty(), |d| {
             d.child(
                 div()
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.muted)
                     .child("No live turns running."),
             )
@@ -555,7 +559,7 @@ pub(super) fn right_rail(
             h.child(
                 ui::quiet_button("right.events.all", "All", cx)
                     .test_support()
-                    .h(segment::HEIGHT)
+                    .h(segment::height())
                     .on_hint_click(|_, w, cx| {
                         super::enter_session(w, cx);
                         dock::open("events", w, cx);
@@ -573,7 +577,7 @@ pub(super) fn right_rail(
         .when(events_list.is_empty(), |d| {
             d.child(
                 div()
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.muted)
                     .child("No events yet."),
             )
@@ -598,7 +602,7 @@ pub(super) fn right_rail(
                     let vp = w.viewport_size();
                     let rail_strip = rail_width + space::MD * 2.;
                     let x = (vp.width - rail_strip - ui::overlay::size::POPOVER).max(space::MD);
-                    let y = (click.position().y - space::XL).max(rail::TITLEBAR + space::MD);
+                    let y = (click.position().y - space::XL).max(rail::titlebar() + space::MD);
                     super::popups::open_event_popover(
                         event.clone(),
                         point(x, y),
@@ -612,7 +616,7 @@ pub(super) fn right_rail(
                         .w(rail::TIME)
                         .flex_none()
                         .font_family(mono(cx))
-                        .text_size(text::LABEL)
+                        .text_size(text::label())
                         .text_color(t.muted)
                         .child(util::age(now - e.at)),
                 )
@@ -626,7 +630,7 @@ pub(super) fn right_rail(
                         .gap(space::XXS)
                         .child(
                             div()
-                                .text_size(text::SMALL)
+                                .text_size(text::small())
                                 .text_color(t.fg)
                                 .child(e.label.clone()),
                         )
@@ -635,7 +639,7 @@ pub(super) fn right_rail(
                                 div()
                                     .truncate()
                                     .font_family(mono(cx))
-                                    .text_size(text::LABEL)
+                                    .text_size(text::label())
                                     .text_color(t.muted)
                                     .child(e.detail.clone()),
                             )
@@ -696,14 +700,14 @@ pub(super) fn right_rail(
                         .child(
                             div()
                                 .truncate()
-                                .text_size(text::SMALL)
+                                .text_size(text::small())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(name),
                         )
                         .child(
                             div()
                                 .truncate()
-                                .text_size(text::LABEL)
+                                .text_size(text::label())
                                 .text_color(t.muted)
                                 .child(format!("{repo_name} · {state_text}")),
                         ),
@@ -711,7 +715,7 @@ pub(super) fn right_rail(
                 .child(
                     ui::quiet_button(("right.proc.log", i), "Log", cx)
                         .test_support()
-                        .h(segment::HEIGHT)
+                        .h(segment::height())
                         .on_hint_click(move |_, w, cx| {
                             super::enter_session(w, cx);
                             processes::show_run(log_repo.clone(), log_name.clone(), w, cx);
@@ -730,7 +734,7 @@ pub(super) fn right_rail(
         .when(proc_rows.is_empty(), |d| {
             d.child(
                 div()
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.muted)
                     .child("No processes started."),
             )
@@ -781,7 +785,7 @@ fn turn_card(i: usize, turn: &LiveTurn, cx: &App) -> AnyElement {
                         .flex_1()
                         .min_w_0()
                         .gap(space::SM)
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.fg)
                         .on_hint_click(move |_, w, cx| open_target.open(w, cx))
@@ -793,7 +797,7 @@ fn turn_card(i: usize, turn: &LiveTurn, cx: &App) -> AnyElement {
                         .test_support()
                         .role(Role::Button)
                         .aria_label(format!("Stop {}", turn.title))
-                        .h(segment::HEIGHT)
+                        .h(segment::height())
                         .on_hint_click(move |_, _, cx| stop_target.stop(cx)),
                 ),
         )
@@ -803,7 +807,7 @@ fn turn_card(i: usize, turn: &LiveTurn, cx: &App) -> AnyElement {
                 .items_center()
                 .justify_between()
                 .gap(space::SM)
-                .text_size(text::LABEL)
+                .text_size(text::label())
                 .text_color(t.muted)
                 .font_family(mono(cx))
                 .child(div().min_w_0().truncate().child(turn.detail.clone()))
@@ -814,7 +818,7 @@ fn turn_card(i: usize, turn: &LiveTurn, cx: &App) -> AnyElement {
         .child(
             div()
                 .truncate()
-                .text_size(text::LABEL)
+                .text_size(text::label())
                 .text_color(t.muted)
                 .child(turn.meta.clone()),
         )
@@ -840,12 +844,12 @@ fn nav_item(
         .role(Role::Button)
         .aria_label(label)
         .aria_selected(active)
-        .h(rail::ROW)
+        .h(rail::row())
         .w_full()
         .px(space::MD)
         .gap(space::MD)
         .rounded(radius::ITEM)
-        .text_size(text::BODY)
+        .text_size(text::body())
         .font_weight(if active {
             FontWeight::SEMIBOLD
         } else {
@@ -871,7 +875,7 @@ fn nav_item(
                     .aria_label(n.to_string())
                     .flex_none()
                     .font_family(mono(cx))
-                    .text_size(text::LABEL)
+                    .text_size(text::label())
                     .when(sig.is_some(), |c| c.font_weight(FontWeight::SEMIBOLD))
                     .text_color(color)
                     .child(n.to_string()),
@@ -957,10 +961,10 @@ fn plugin_row(plugin: &Plugin, cx: &App) -> AnyElement {
                 .test_support()
                 .role(Role::Button)
                 .aria_label(tab.title.clone())
-                .h(rail::ROW)
+                .h(rail::row())
                 .px(space::LG)
                 .rounded(radius::ITEM)
-                .text_size(text::BODY)
+                .text_size(text::body())
                 .text_color(t.muted)
                 .hover(|s| s.bg(t.hover).text_color(t.fg))
                 .on_hint_click(move |_, w, cx| actions::dispatch(w, cx, &id))
@@ -1034,7 +1038,7 @@ fn session_row(
             .pr(space::MD)
             .py(space::XS)
             .rounded(radius::ITEM)
-            .text_size(text::SMALL)
+            .text_size(text::small())
             .text_color(t.fg)
             .when(active, |d| d.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
             .when(!active, |d| d.hover(|d| d.bg(t.hover)))
@@ -1212,7 +1216,7 @@ fn session_row(
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(text::BODY)
+                                .text_size(text::body())
                                 .font_weight(if selected {
                                     FontWeight::SEMIBOLD
                                 } else {
@@ -1226,7 +1230,7 @@ fn session_row(
                                 ui::titled(
                                     ui::icon_button(
                                         "sessions.rename",
-                                        Icon::Edit.size(text::SMALL),
+                                        Icon::Edit.size(theme::control::SMALL_ICON),
                                         cx,
                                     )
                                     .on_hint_click(
@@ -1250,7 +1254,7 @@ fn session_row(
                         .justify_between()
                         .gap(space::SM)
                         .pl(space::LG)
-                        .text_size(text::LABEL)
+                        .text_size(text::label())
                         .text_color(t.muted)
                         .font_family(mono(cx))
                         .child(div().min_w_0().truncate().child(meta.sub_left))
@@ -1300,10 +1304,10 @@ fn member_row(
         .flex()
         .items_center()
         .gap(space::XS)
-        .h(segment::HEIGHT)
+        .h(segment::height())
         .pl(space::XL)
         .pr(space::MD)
-        .text_size(text::SMALL)
+        .text_size(text::small())
         .text_color(t.fg)
         .child(div().min_w_0().truncate().child(name))
         .when_some(branch, |d, branch| {
@@ -1312,7 +1316,7 @@ fn member_row(
                     .min_w_0()
                     .truncate()
                     .font_family(mono(cx))
-                    .text_size(text::LABEL)
+                    .text_size(text::label())
                     .text_color(t.muted)
                     .child(branch),
             )
@@ -1341,7 +1345,7 @@ fn member_row(
             d.child(
                 div()
                     .flex_none()
-                    .text_size(text::LETTER)
+                    .text_size(text::letter())
                     .text_color(t.wait)
                     .child(detail),
             )
@@ -1371,7 +1375,7 @@ fn operation(op: &InProgress) -> &'static str {
 pub(super) fn section_label(label: impl Into<SharedString>, cx: &App) -> Div {
     let text = label.into().to_uppercase();
     div()
-        .text_size(text::LABEL)
+        .text_size(text::label())
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme(cx).muted)
         .child(text)

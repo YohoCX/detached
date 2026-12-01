@@ -342,7 +342,7 @@ impl Find {
                     .flex()
                     .items_center()
                     .gap(space::SM)
-                    .h(px(24.))
+                    .h(theme::scale(px(24.)))
                     .px(space::MD)
                     .whitespace_nowrap()
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
@@ -395,12 +395,12 @@ impl Find {
             .flex()
             .items_center()
             .gap(space::MD)
-            .h(px(24.))
+            .h(theme::scale(px(24.)))
             .pl(space::XL)
             .pr(space::MD)
             .rounded(radius::SEGMENT)
             .font_family(theme::mono(cx))
-            .text_size(text::SMALL)
+            .text_size(text::small())
             .whitespace_nowrap()
             .when(on, |r| r.bg(t.popover_selected).shadow(vec![ring]))
             .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
@@ -489,7 +489,7 @@ impl Render for Find {
             .pl(space::XL)
             .child(
                 div()
-                    .text_size(text::TITLE)
+                    .text_size(text::title())
                     .font_weight(FontWeight::BOLD)
                     .child("Find in Files"),
             )
@@ -506,7 +506,7 @@ impl Render for Find {
                 Checkbox::new("find.all")
                     .checked(self.all)
                     .label("All repositories")
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.muted)
                     .on_hint_change(
                         true,
@@ -529,7 +529,7 @@ impl Render for Find {
             .flex_1()
             .px(space::LG)
             .font_family(theme::mono(cx))
-            .text_size(text::TITLE)
+            .text_size(text::title())
             .rounded(radius::FIELD)
             .bg(t.input);
         let mono = theme::mono(cx);
@@ -546,7 +546,7 @@ impl Render for Find {
                 .aria_toggled(on.into())
                 .justify_center()
                 .min_w(px(32.))
-                .h(px(30.))
+                .h(theme::scale(px(30.)))
                 .rounded(radius::ICON_BUTTON)
                 .font_family(mono.clone())
                 .font_weight(FontWeight::SEMIBOLD)
@@ -564,7 +564,7 @@ impl Render for Find {
         let glob = Styled::h(Input::new(&self.glob).id("find.glob"), px(28.))
             .w(px(280.))
             .px(space::MD)
-            .text_size(text::SMALL)
+            .text_size(text::small())
             .rounded(radius::ITEM)
             .bg(t.input);
         let scope = div()
@@ -574,7 +574,7 @@ impl Render for Find {
             .flex_1()
             .text_right()
             .truncate()
-            .text_size(text::SMALL)
+            .text_size(text::small())
             .text_color(t.muted)
             .child(scope);
         let list = uniform_list(
@@ -606,7 +606,7 @@ impl Render for Find {
                 .px(space::XL)
                 .border_t_1()
                 .border_color(t.line)
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .text_color(color)
                 .child(note)
         });

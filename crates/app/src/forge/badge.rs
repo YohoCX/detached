@@ -93,7 +93,7 @@ impl Render for PipelineBadge {
             .role(Role::Button)
             .aria_label(format!("{glyph}{status}"))
             .gap(space::SM)
-            .h(ui::theme::control::HEIGHT)
+            .h(ui::theme::control::height())
             .px(space::MD)
             .rounded(radius::WIDGET)
             .whitespace_nowrap()

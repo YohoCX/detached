@@ -175,7 +175,7 @@ fn the_activity_rail_keeps_its_position_as_the_columns_fold(cx: &mut TestAppCont
     assert_eq!(bounds(app, "shell.rail"), rail_b);
     assert_eq!(bounds(app, "sessions.fold"), fold);
 
-    app.press("secondary-0");
+    app.press("secondary-3");
     app.click("explorer.fold");
     assert_eq!(
         app.find("explorer.fold").unwrap().label(),
@@ -333,7 +333,7 @@ fn the_explorer_header_fits_one_row_at_its_default_width(cx: &mut TestAppContext
     for id in ["sync.fetch", "sync.pull"] {
         assert_eq!(
             app.find(id).unwrap().bounds().size.height,
-            control::HEIGHT,
+            control::height(),
             "{id}"
         );
     }
@@ -343,12 +343,12 @@ fn the_explorer_header_fits_one_row_at_its_default_width(cx: &mut TestAppContext
         "explorer.fold",
         "rail.settings",
     ] {
-        let expected = size(control::HEIGHT, control::HEIGHT);
+        let expected = size(control::height(), control::height());
         assert_eq!(app.find(id).unwrap().bounds().size, expected, "{id}");
     }
     app.click("sessions.fold");
     assert_eq!(
         app.find("sessions.new").unwrap().bounds().size.height,
-        control::HEIGHT
+        control::height()
     );
 }

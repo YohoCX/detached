@@ -338,7 +338,7 @@ impl Form {
                             )
                             .child(
                                 div()
-                                    .text_size(text::SMALL)
+                                    .text_size(text::small())
                                     .text_color(t.muted)
                                     .child(about),
                             ),
@@ -472,7 +472,7 @@ impl Form {
                         .take(5)
                         .map(|(sha, who, _)| {
                             div()
-                                .text_size(text::SMALL)
+                                .text_size(text::small())
                                 .truncate()
                                 .child(format!("{sha} {who}"))
                         }),
@@ -487,7 +487,7 @@ impl Form {
                         .children(
                             p.items
                                 .iter()
-                                .map(|i| div().text_size(text::SMALL).child(i.clone())),
+                                .map(|i| div().text_size(text::small()).child(i.clone())),
                         );
                     if p.trust.trusted {
                         let shown = p.clone();
@@ -874,14 +874,14 @@ pub(super) fn participants(council: &Entity<Council>, cx: &App) -> AnyElement {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(text::SMALL)
+                            .text_size(text::small())
                             .text_color(color)
                             .child(state),
                     ),
             )
             .child(
                 div()
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.muted)
                     .child(match raised {
                         0 => format!("{} tokens", self::tokens(tokens)),
@@ -890,14 +890,14 @@ pub(super) fn participants(council: &Entity<Council>, cx: &App) -> AnyElement {
             )
             .children(actual.map(|model| {
                 div()
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.muted)
                     .truncate()
                     .child(model)
             }))
             .children(activity.map(|a| {
                 div()
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.muted)
                     .truncate()
                     .child(a)

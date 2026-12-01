@@ -59,7 +59,7 @@ fn row(id: SharedString, label: String, body: String, strong: bool, cx: &App) ->
                 .text_color(if strong { t.accent } else { t.fg })
                 .child(label),
         )
-        .child(div().text_size(text::SMALL).child(body))
+        .child(div().text_size(text::small()).child(body))
         .into_any_element()
 }
 

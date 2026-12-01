@@ -168,7 +168,7 @@ pub(super) fn header(path: &str, repo: impl Into<SharedString>, cx: &App) -> Div
         .flex_none()
         .items_center()
         .gap(ui::space::MD)
-        .h(px(44.))
+        .h(ui::theme::scale(px(44.)))
         .px(ui::space::LG)
         .child(
             div()
@@ -177,7 +177,7 @@ pub(super) fn header(path: &str, repo: impl Into<SharedString>, cx: &App) -> Div
                 .aria_label(name.clone())
                 .flex_none()
                 .whitespace_nowrap()
-                .text_size(text::TITLE)
+                .text_size(text::title())
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(name),
         )

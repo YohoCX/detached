@@ -167,7 +167,7 @@ impl Render for Overview {
                 .size_full()
                 .min_w_0()
                 .overflow_y_scroll()
-                .text_size(text::HEADING)
+                .text_size(text::heading())
                 .p(GAP * 2.)
                 .child(body)
         } else {
@@ -420,13 +420,13 @@ impl Overview {
             .items_center()
             .justify_between()
             .gap(space::SM)
-            .h(room_size::BAND)
+            .h(room_size::band())
             .px(space::LG)
             .child(
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.fg)
                     .child("Turns, group & commits"),
@@ -440,14 +440,14 @@ impl Overview {
                     .child(
                         div()
                             .font_family(mono(cx))
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .text_color(t.muted)
                             .child(left_meta),
                     )
                     .child(
                         ui::quiet_button("room.chatOnly", "Chat only", cx)
                             .test_support()
-                            .h(segment::HEIGHT)
+                            .h(segment::height())
                             .on_hint_click(|_, w, cx| shell::enter_chat_only(w, cx)),
                     ),
             );
@@ -529,7 +529,7 @@ impl Overview {
             .child(
                 ui::primary_button("room.prompt.send", "Send", cx)
                     .test_support()
-                    .h(segment::HEIGHT)
+                    .h(segment::height())
                     .on_hint_click(cx.listener(|this, _, w, cx| this.send_quick_prompt(w, cx))),
             );
 
@@ -593,7 +593,7 @@ impl Overview {
             Lens::Changes => base_label.map(|b| {
                 div()
                     .font_family(mono(cx))
-                    .text_size(text::LABEL)
+                    .text_size(text::label())
                     .text_color(t.muted)
                     .child(b)
                     .into_any_element()
@@ -601,7 +601,7 @@ impl Overview {
             Lens::Preview => named.preview.selected().cloned().map(|(repo, path)| {
                 ui::quiet_button("room.preview.openSource", "Open source", cx)
                     .test_support()
-                    .h(segment::HEIGHT)
+                    .h(segment::height())
                     .on_hint_click(move |_, _, cx| {
                         crate::files::open(
                             cx,
@@ -626,7 +626,7 @@ impl Overview {
             .items_center()
             .justify_between()
             .gap(space::SM)
-            .h(room_size::BAND)
+            .h(room_size::band())
             .px(space::LG)
             .child(lens_control)
             .children(right_trailing);
@@ -645,7 +645,7 @@ impl Overview {
                         d.child(
                             div()
                                 .p(space::LG)
-                                .text_size(text::BODY)
+                                .text_size(text::body())
                                 .text_color(t.muted)
                                 .child("No active worktrees"),
                         )
@@ -719,10 +719,10 @@ fn lens_button(
         .role(Role::Tab)
         .aria_label(label.clone())
         .aria_toggled(on.into())
-        .h(segment::HEIGHT)
+        .h(segment::height())
         .px(segment::PAD)
         .rounded(radius::SEGMENT)
-        .text_size(text::SMALL)
+        .text_size(text::small())
         .font_weight(if on {
             FontWeight::SEMIBOLD
         } else {
@@ -771,14 +771,14 @@ fn worktree_problems(set: &Workset, cx: &App) -> Option<AnyElement> {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(theme(cx).wait)
                     .children(labels.into_iter().map(|label| div().child(label))),
             )
             .child(
                 ui::button("overview.provision", "Worktree details…", cx)
                     .test_support()
-                    .h(segment::HEIGHT)
+                    .h(segment::height())
                     .on_hint_click(move |_, w, cx| super::provision::recover(set.clone(), w, cx)),
             )
             .into_any_element(),
@@ -829,7 +829,7 @@ pub(super) fn section_label<L: Into<SharedString>>(
         .test_support()
         .aria_label(label.clone())
         .flex_none()
-        .text_size(text::LABEL)
+        .text_size(text::label())
         .text_color(theme(cx).muted)
         .font_weight(FontWeight::SEMIBOLD)
         .child(label.to_uppercase())
@@ -841,7 +841,7 @@ fn heading(id: &'static str, label: &'static str, cx: &App) -> impl IntoElement 
         .test_support()
         .aria_label(label)
         .flex_none()
-        .text_size(text::PAGE)
+        .text_size(text::page())
         .text_color(theme(cx).fg)
         .font_weight(FontWeight::SEMIBOLD)
         .child(label)
@@ -877,7 +877,7 @@ fn file_row(repo: &str, change: &FileChange, cx: &App) -> impl IntoElement + use
     .test_support()
     .role(Role::Button)
     .aria_label(change.path.clone())
-    .h(room_size::ROW)
+    .h(room_size::row())
     .w_full()
     .gap(space::SM)
     .pl(space::XL)
@@ -889,7 +889,7 @@ fn file_row(repo: &str, change: &FileChange, cx: &App) -> impl IntoElement + use
             .min_w_0()
             .truncate()
             .font_family(mono(cx))
-            .text_size(text::SMALL)
+            .text_size(text::small())
             .child(change.path.clone()),
     )
     .on_hint_click(move |e, w, cx| {

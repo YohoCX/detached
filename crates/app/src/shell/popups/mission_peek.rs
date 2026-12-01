@@ -125,7 +125,7 @@ impl MissionPeek {
         let t = theme(cx);
         let Some((idx, total, peek)) = self.snapshot(window, cx) else {
             return div()
-                .text_size(text::TITLE)
+                .text_size(text::title())
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.fg)
                 .child("Mission peek")
@@ -162,7 +162,7 @@ impl MissionPeek {
                                     .aria_label(peek.card.title.clone())
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(text::HEADING)
+                                    .text_size(text::heading())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(t.fg)
                                     .child(peek.card.title.clone()),
@@ -177,7 +177,7 @@ impl MissionPeek {
                         div()
                             .truncate()
                             .font_family(mono(cx))
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .text_color(t.muted)
                             .child(peek.meta),
                     ),
@@ -195,7 +195,7 @@ impl MissionPeek {
                                 .test_support()
                                 .aria_label(pos.clone())
                                 .font_family(mono(cx))
-                                .text_size(text::LABEL)
+                                .text_size(text::label())
                                 .text_color(t.muted)
                                 .child(pos),
                         )
@@ -204,7 +204,7 @@ impl MissionPeek {
                                 .test_support()
                                 .role(Role::Button)
                                 .aria_label("Previous mission")
-                                .h(segment::HEIGHT)
+                                .h(segment::height())
                                 .on_hint_click(move |_, w, cx| {
                                     prev_me.update(cx, |v, cx| v.step(-1, w, cx));
                                 }),
@@ -214,7 +214,7 @@ impl MissionPeek {
                                 .test_support()
                                 .role(Role::Button)
                                 .aria_label("Next mission")
-                                .h(segment::HEIGHT)
+                                .h(segment::height())
                                 .on_hint_click(move |_, w, cx| {
                                     next_me.update(cx, |v, cx| v.step(1, w, cx));
                                 }),
@@ -240,7 +240,7 @@ impl Render for MissionPeek {
             .child(section_label("Session summary", cx))
             .child(
                 div()
-                    .text_size(text::BODY)
+                    .text_size(text::body())
                     .text_color(t.fg)
                     .child(peek.summary),
             )
@@ -249,13 +249,13 @@ impl Render for MissionPeek {
                     .px(space::MD)
                     .py(space::SM)
                     .font_family(mono(cx))
-                    .text_size(text::LABEL)
+                    .text_size(text::label())
                     .text_color(t.fg)
                     .child(peek.gate),
             )
             .child(
                 div()
-                    .text_size(text::LABEL)
+                    .text_size(text::label())
                     .text_color(t.muted)
                     .child(format!("Council: {}", peek.council)),
             );
@@ -283,7 +283,7 @@ impl Render for MissionPeek {
                                 .gap(space::MD)
                                 .child(
                                     div()
-                                        .text_size(text::SMALL)
+                                        .text_size(text::small())
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(t.fg)
                                         .child(turn.who.clone()),
@@ -291,14 +291,14 @@ impl Render for MissionPeek {
                                 .child(
                                     div()
                                         .font_family(mono(cx))
-                                        .text_size(text::LABEL)
+                                        .text_size(text::label())
                                         .text_color(t.muted)
                                         .child(turn.stat.clone()),
                                 ),
                         )
                         .child(
                             div()
-                                .text_size(text::SMALL)
+                                .text_size(text::small())
                                 .text_color(t.muted)
                                 .child(turn.text.clone()),
                         )
@@ -338,7 +338,7 @@ impl Render for MissionPeek {
                                 .child(
                                     div()
                                         .font_family(mono(cx))
-                                        .text_size(text::SMALL)
+                                        .text_size(text::small())
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(t.fg)
                                         .child(r.name.clone()),
@@ -346,14 +346,14 @@ impl Render for MissionPeek {
                                 .child(
                                     div()
                                         .font_family(mono(cx))
-                                        .text_size(text::LABEL)
+                                        .text_size(text::label())
                                         .text_color(t.muted)
                                         .child(r.branch.clone()),
                                 ),
                         )
                         .child(
                             div()
-                                .text_size(text::SMALL)
+                                .text_size(text::small())
                                 .text_color(t.ready)
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(r.status.clone()),
@@ -364,7 +364,7 @@ impl Render for MissionPeek {
                                     .px(space::MD)
                                     .py(space::SM)
                                     .font_family(mono(cx))
-                                    .text_size(text::LABEL)
+                                    .text_size(text::label())
                                     .text_color(t.muted)
                                     .child(line),
                             )
@@ -401,7 +401,7 @@ impl Render for MissionPeek {
                     .flex()
                     .items_center()
                     .gap(space::MD)
-                    .text_size(text::LABEL)
+                    .text_size(text::label())
                     .text_color(t.muted)
                     .child(hint("↑↓", "switch", cx))
                     .child(hint("Space", "toggle", cx))
@@ -416,7 +416,7 @@ impl Render for MissionPeek {
                     .child(
                         ui::quiet_button("mission.peek.openRoom", "Open room", cx)
                             .test_support()
-                            .h(segment::HEIGHT)
+                            .h(segment::height())
                             .gap(space::XS)
                             .on_hint_click(cx.listener(|this, _, w, cx| this.open_room(w, cx)))
                             .child(ui::kbd("↵", cx)),
@@ -424,7 +424,7 @@ impl Render for MissionPeek {
                     .child(
                         ui::button("mission.peek.rework", "Rework", cx)
                             .test_support()
-                            .h(segment::HEIGHT)
+                            .h(segment::height())
                             .gap(space::XS)
                             .on_hint_click(cx.listener(|this, _, w, cx| this.rework(w, cx)))
                             .child(ui::kbd("C", cx)),
@@ -436,7 +436,7 @@ impl Render for MissionPeek {
                             cx,
                         )
                         .test_support()
-                        .h(segment::HEIGHT)
+                        .h(segment::height())
                         .px(space::LG)
                         .gap(space::XS)
                         .on_hint_click(cx.listener(|this, _, w, cx| this.accept(w, cx)))
@@ -504,7 +504,7 @@ pub(super) fn kbd_on_primary(chord: impl Into<SharedString>, cx: &App) -> AnyEle
         .border_color(t.primary_fg.opacity(0.28))
         .bg(t.primary_fg.opacity(0.16))
         .font_family(mono(cx))
-        .text_size(text::LABEL)
+        .text_size(text::label())
         .font_weight(FontWeight::MEDIUM)
         .text_color(t.primary_fg)
         .child(chord.into())

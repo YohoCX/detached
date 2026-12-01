@@ -2,10 +2,11 @@ mod common;
 
 use common::*;
 use detached_app::settings;
-use detached_app::ui::theme;
+use detached_app::ui::{text, theme};
+use detached_core::settings::Settings;
 use gpui_kit::component::Theme as Kit;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Hsla, TestAppContext, VisualTestContext, WindowAppearance, rgb};
+use gpui_kit::{Hsla, TestAppContext, VisualTestContext, WindowAppearance, px, rgb};
 
 const MINE: &str = "themes/mine.json";
 
@@ -142,6 +143,54 @@ fn a_chosen_mode_holds_from_the_first_frame(cx: &mut TestAppContext) {
     });
     assert!(cx.update(|_, cx| theme::is_dark(cx)));
     assert_eq!(cx.update(|_, cx| theme::mode(cx)), theme::Mode::Dark);
+}
+
+#[gpui_kit::test]
+fn text_size_persists_and_shortcuts_work_in_an_input(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        sb.state.change_text_size(|_| 140).unwrap();
+    });
+    assert_eq!(cx.update(|_, _| text::body()), px(13.) * 1.4);
+    cx.update(|_, cx| settings::open(cx, "appearance"));
+    settle(cx);
+    cx.click("text.increase");
+    wait_until(cx, |cx| cx.settings(|s| s.text_size()) == 150);
+    assert_eq!(cx.find("settings.textSize").unwrap().label(), Some("150%"));
+    assert_eq!(Settings::load(&cx.sb.state.config_dir).text_size(), 150);
+    cx.update(|w, cx| {
+        let kit = Kit::global(cx);
+        assert_eq!(text::body(), px(19.5));
+        assert_eq!(theme::doc::h1(), px(39.));
+        assert_eq!(kit.font_size, px(19.5));
+        assert_eq!(kit.mono_font_size, px(19.5));
+        assert_eq!(w.rem_size(), px(19.5));
+    });
+    cx.click("settings.close");
+    cx.press("secondary-shift-o");
+    cx.press("x");
+    for (key, size) in [
+        ("secondary-=", 160),
+        ("secondary-shift-=", 170),
+        ("secondary-+", 180),
+        ("secondary-=", 190),
+        ("secondary-=", 200),
+        ("secondary-=", 200),
+        ("secondary-0", 100),
+        ("secondary--", 90),
+        ("secondary--", 80),
+        ("secondary--", 80),
+    ] {
+        let revision = cx.update(|_, cx| kernel::core(cx).revision());
+        cx.press(key);
+        wait_until(cx, |cx| {
+            cx.update(|_, cx| {
+                let snapshot = kernel::settings::Settings::global(cx);
+                let snapshot = snapshot.read(cx);
+                snapshot.revision() > Some(revision) && snapshot.text_size() == size
+            })
+        });
+    }
+    assert_eq!(cx.find("palette.query").unwrap().value(), Some("x"));
 }
 
 #[gpui_kit::test]

@@ -223,12 +223,12 @@ impl CommitDetails {
             .child(
                 selectable("details.subject", title)
                     .font_weight(FontWeight::BOLD)
-                    .text_size(text::TITLE),
+                    .text_size(text::title()),
             )
             .child(
                 selectable("details.range", range)
                     .font_family(theme::mono(cx))
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(theme(cx).muted),
             )
     }
@@ -276,7 +276,7 @@ impl CommitDetails {
             .flex_col()
             .gap(space::XS)
             .mt(space::MD)
-            .text_size(text::SMALL)
+            .text_size(text::small())
             .child(field(
                 "Commit",
                 selectable("Commit", c.sha.clone()).font_family(mono.clone()),
@@ -296,7 +296,7 @@ impl CommitDetails {
             .child(
                 selectable("details.subject", subject.to_string())
                     .font_weight(FontWeight::BOLD)
-                    .text_size(text::TITLE),
+                    .text_size(text::title()),
             )
             .when(!body.is_empty(), |d| {
                 d.child(selectable("details.body", body.to_string()).mt(space::SM))
@@ -331,7 +331,7 @@ impl CommitDetails {
                     .aria_label(c.path.clone())
                     .aria_description(tip.clone())
                     .aria_selected(on)
-                    .h(ui::theme::control::HEIGHT)
+                    .h(ui::theme::control::height())
                     .px(space::MD)
                     .whitespace_nowrap()
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -411,7 +411,7 @@ impl Render for CommitDetails {
                 .flex_none()
                 .px(space::XL)
                 .py(space::SM)
-                .text_size(text::LABEL)
+                .text_size(text::label())
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.muted)
                 .child(head.to_uppercase()),

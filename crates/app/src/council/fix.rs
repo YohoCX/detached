@@ -231,7 +231,7 @@ impl FixCard {
         let mut out = out
             .child(
                 div()
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("The Fix's brief"),
             )
@@ -243,7 +243,7 @@ impl FixCard {
                     .child(
                         Textarea::new(text)
                             .font_family(theme::mono(cx))
-                            .text_size(text::SMALL),
+                            .text_size(text::small()),
                     ),
             );
         if !pv.trust.trusted {
@@ -258,7 +258,7 @@ impl FixCard {
         };
         out = out.child(
             div()
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .text_color(t.muted)
                 .child(lands),
         );
@@ -274,7 +274,7 @@ impl FixCard {
                 .children(
                     pv.items
                         .iter()
-                        .map(|i| div().text_size(text::SMALL).child(i.clone())),
+                        .map(|i| div().text_size(text::small()).child(i.clone())),
                 );
             row = row.child(
                 ui::button("council.fix.accept", "Accept these settings", cx)
@@ -439,7 +439,7 @@ impl Render for FixCard {
                     .min_w_0()
                     .truncate()
                     .font_family(theme::mono(cx))
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .child(fixing.branch.clone()),
             )
             .child(div().text_color(ink).child(format!("· {said}{merged}")));
@@ -450,7 +450,7 @@ impl Render for FixCard {
                 .id(("council.fix.commit", i))
                 .test_support()
                 .aria_label(line.clone())
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .text_color(t.muted)
                 .font_family(theme::mono(cx))
                 .truncate()
@@ -468,7 +468,7 @@ impl Render for FixCard {
                 )
                 .child(
                     div()
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .font_family(theme::mono(cx))
                         .child(hooks.clone()),
                 );

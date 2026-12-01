@@ -2,15 +2,17 @@
 //! mode says. A file only needs the tokens it changes; the rest come from `extends`.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime};
 
 use detached_core::plugins::{Plugin, State as PluginState};
+use detached_core::settings::DEFAULT_TEXT_SIZE;
 use gpui_kit::component::highlighter::ThemeStyle;
 use gpui_kit::component::{Theme as Kit, ThemeMode};
-use gpui_kit::{App, BoxShadow, Global, Hsla, Pixels, SharedString, Window, px, rgba};
+use gpui_kit::{App, BoxShadow, Global, Hsla, Pixels, SharedString, Task, Window, px, rgba};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -18,10 +20,12 @@ use crate::util::Status;
 use kernel::activity::Activity;
 use kernel::blocking;
 use kernel::resource::Interest;
+use kernel::settings::Settings;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 
 pub const DEFAULT: &str = "Stillness";
+pub(crate) const BASE_FONT_SIZE: Pixels = px(13.);
 const BUNDLED: [&str; 6] = [
     include_str!("../../themes/stillness.json"),
     include_str!("../../themes/indigo.json"),
@@ -44,6 +48,39 @@ const KEY: &str = "theme.name";
 const MODE: &str = "theme.mode";
 /// How often the themes folder is looked at for edits.
 const POLL: Duration = Duration::from_millis(500);
+
+thread_local! {
+    static TEXT_SIZE: Cell<i32> = const { Cell::new(DEFAULT_TEXT_SIZE) };
+}
+
+pub(crate) fn scale(size: Pixels) -> Pixels {
+    size * (TEXT_SIZE.get() as f32 / 100.)
+}
+
+struct StartupTextSize(i32);
+
+impl Global for StartupTextSize {}
+
+pub fn seed_text_size(percent: i32, cx: &mut App) {
+    cx.set_global(StartupTextSize(percent));
+}
+
+pub(crate) fn change_text_size(change: fn(i32) -> i32, cx: &mut App) {
+    let previous = cx.global_mut::<Active>().text_save.take();
+    let core = kernel::core(cx).clone();
+    let save = cx.spawn(async move |cx| {
+        if let Some(previous) = previous {
+            previous.await;
+        }
+        let saved = cx.update(|cx| blocking::run(cx, move || core.change_text_size(change)));
+        if let Err(error) = saved.await {
+            cx.update(|cx| {
+                Activity::global(cx).update(cx, |a, cx| a.say(error.to_string(), true, cx));
+            });
+        }
+    });
+    cx.global_mut::<Active>().text_save = Some(save);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Syntax {
@@ -113,16 +150,23 @@ pub const TAB_TITLE: Pixels = px(240.);
 pub mod control {
     use gpui_kit::{Pixels, px};
 
-    pub const HEIGHT: Pixels = px(28.);
+    pub fn height() -> Pixels {
+        super::scale(px(28.))
+    }
+
     pub const GAP: Pixels = px(6.);
     pub const ICON: Pixels = px(14.);
+    pub const SMALL_ICON: Pixels = px(12.);
     pub const TEXT_PAD: Pixels = px(14.);
 }
 
 pub mod segment {
     use gpui_kit::{Pixels, px};
 
-    pub const HEIGHT: Pixels = px(24.);
+    pub fn height() -> Pixels {
+        super::scale(px(24.))
+    }
+
     pub const INSET: Pixels = px(2.);
     pub const PAD: Pixels = px(10.);
     pub const GAP: Pixels = px(4.);
@@ -147,9 +191,15 @@ pub mod rail {
     pub const RIGHT: f32 = 340.;
     pub const RIGHT_MIN: f32 = 260.;
     pub const RIGHT_MAX: f32 = 480.;
-    pub const TITLEBAR: Pixels = px(38.);
+    pub fn titlebar() -> Pixels {
+        super::scale(px(38.))
+    }
+
     pub const TITLEBAR_MAC_PL: Pixels = px(80.);
-    pub const ROW: Pixels = px(29.);
+    pub fn row() -> Pixels {
+        super::scale(px(29.))
+    }
+
     pub const SLIM_ICON: Pixels = px(30.);
     pub const DISPATCH: Pixels = px(600.);
     pub const TIME: Pixels = px(24.);
@@ -157,7 +207,10 @@ pub mod rail {
     pub const TWO_COL: Pixels = px(640.);
     pub const PAD: Pixels = px(8.);
     pub const GAP: Pixels = px(4.);
-    pub const CONTROL: Pixels = super::control::HEIGHT;
+    pub fn control() -> Pixels {
+        super::control::height()
+    }
+
     pub const ICON: Pixels = super::control::ICON;
 }
 
@@ -166,10 +219,22 @@ pub mod room {
 
     pub const LEFT: Pixels = px(420.);
     pub const TWO_COL: Pixels = px(760.);
-    pub const BAND: Pixels = px(36.);
-    pub const ROW: Pixels = px(28.);
-    pub const CHIP: Pixels = px(22.);
-    pub const SHA: Pixels = px(62.);
+    pub fn band() -> Pixels {
+        super::scale(px(36.))
+    }
+
+    pub fn row() -> Pixels {
+        super::scale(px(28.))
+    }
+
+    pub fn chip() -> Pixels {
+        super::scale(px(22.))
+    }
+
+    pub fn sha() -> Pixels {
+        super::scale(px(62.))
+    }
+
     pub const DIFF_MIN: Pixels = px(280.);
     pub const PROC_MIN: Pixels = px(220.);
 }
@@ -183,8 +248,14 @@ pub mod chat {
     pub const INLINE: Pixels = px(640.);
     pub const WEEK: Pixels = px(720.);
     pub const MENU: Pixels = px(280.);
-    pub const OPTION: Pixels = px(32.);
-    pub const CONTROL: Pixels = px(28.);
+    pub fn option() -> Pixels {
+        super::scale(px(32.))
+    }
+
+    pub fn control() -> Pixels {
+        super::scale(px(28.))
+    }
+
     pub const PAD: Pixels = px(8.);
     pub const CONTROL_PAD: Pixels = px(8.);
     pub const GAP: Pixels = px(6.);
@@ -215,18 +286,38 @@ pub mod radius {
 pub mod text {
     use gpui_kit::{Pixels, px};
 
-    pub const BODY: Pixels = px(13.);
+    pub fn body() -> Pixels {
+        super::scale(super::BASE_FONT_SIZE)
+    }
+
     /// Status bar, notices, mono text.
-    pub const SMALL: Pixels = px(12.);
+    pub fn small() -> Pixels {
+        super::scale(px(12.))
+    }
+
     /// Section labels and key hints.
-    pub const LABEL: Pixels = px(11.);
-    pub const TITLE: Pixels = px(14.);
+    pub fn label() -> Pixels {
+        super::scale(px(11.))
+    }
+
+    pub fn title() -> Pixels {
+        super::scale(px(14.))
+    }
+
     /// Change status letters.
-    pub const LETTER: Pixels = px(10.);
+    pub fn letter() -> Pixels {
+        super::scale(px(10.))
+    }
+
     /// A dialog's title.
-    pub const HEADING: Pixels = px(15.);
+    pub fn heading() -> Pixels {
+        super::scale(px(15.))
+    }
+
     /// A Settings page's title.
-    pub const PAGE: Pixels = px(18.);
+    pub fn page() -> Pixels {
+        super::scale(px(18.))
+    }
 }
 
 /// A markdown file's column.
@@ -237,12 +328,26 @@ pub mod doc {
     pub const PAD_TOP: Pixels = px(24.);
     pub const PAD_X: Pixels = px(32.);
     pub const PAD_BOTTOM: Pixels = px(48.);
-    pub const BODY: Pixels = px(14.);
+    pub fn body() -> Pixels {
+        super::scale(px(14.))
+    }
+
     pub const LINE_HEIGHT: f32 = 1.6;
-    pub const H1: Pixels = px(26.);
-    pub const H2: Pixels = px(20.);
-    pub const H3: Pixels = px(16.);
-    pub const CODE: Pixels = px(12.5);
+    pub fn h1() -> Pixels {
+        super::scale(px(26.))
+    }
+
+    pub fn h2() -> Pixels {
+        super::scale(px(20.))
+    }
+
+    pub fn h3() -> Pixels {
+        super::scale(px(16.))
+    }
+
+    pub fn code() -> Pixels {
+        super::scale(px(12.5))
+    }
 }
 
 fn hex(s: &str) -> Option<Hsla> {
@@ -483,6 +588,7 @@ struct Active {
     mono: SharedString,
     system: (SharedString, SharedString),
     error: Option<String>,
+    text_save: Option<Task<()>>,
 }
 
 impl Global for Active {}
@@ -492,6 +598,21 @@ pub fn init(config_dir: &Path, cx: &mut App) {
     if cx.has_global::<Active>() {
         return;
     }
+    let startup = cx
+        .has_global::<StartupTextSize>()
+        .then(|| cx.remove_global::<StartupTextSize>().0);
+    TEXT_SIZE.set(if Settings::ready(cx) {
+        Settings::get(cx).text_size()
+    } else {
+        startup.unwrap_or(DEFAULT_TEXT_SIZE)
+    });
+    cx.observe(&Settings::global(cx), |settings, cx| {
+        let percent = settings.read(cx).text_size();
+        if TEXT_SIZE.replace(percent) != percent {
+            sync_kit(cx);
+        }
+    })
+    .detach();
     if let Err(e) = cx
         .text_system()
         .add_fonts(FONTS.map(Cow::Borrowed).to_vec())
@@ -516,6 +637,7 @@ pub fn init(config_dir: &Path, cx: &mut App) {
         mono: system.1.clone(),
         system,
         error: None,
+        text_save: None,
     });
     apply(name, found, cx);
     // Ends with the workspace, which lives as long as the app.
@@ -602,6 +724,7 @@ pub fn preview(light: Theme, dark: Theme, cx: &mut App) {
             mono: system.1.clone(),
             system,
             error: None,
+            text_save: None,
         });
     }
     cx.global_mut::<Active>().preview = Some((Arc::new(light), Arc::new(dark)));
@@ -793,7 +916,8 @@ fn sync_kit(cx: &mut App) {
         if let Some((font, mono)) = fonts {
             (k.font_family, k.mono_font_family) = (font, mono);
         }
-        k.font_size = text::BODY;
+        k.font_size = text::body();
+        k.mono_font_size = k.font_size;
         k.background = t.window_bg;
         k.foreground = t.fg;
         k.muted_foreground = t.muted;
@@ -1122,18 +1246,30 @@ mod tests {
 
 pub mod graph {
     use gpui_kit::{Pixels, px};
-    pub const HISTORY_ROW: Pixels = px(40.);
+    pub fn history_row() -> Pixels {
+        super::scale(px(40.))
+    }
     pub const HISTORY_RAIL: Pixels = px(20.);
     pub const RAIL: Pixels = px(2.);
     pub const DOT: Pixels = px(8.);
-    pub const ROW: Pixels = px(64.);
+    pub fn row() -> Pixels {
+        super::scale(px(64.))
+    }
     pub const FLOW_COLUMN: f32 = 240.;
     pub const FLOW_GUTTER: f32 = 64.;
-    pub const FLOW_HEADER: f32 = 40.;
-    pub const FLOW_CARD: f32 = 56.;
+    pub fn flow_header() -> f32 {
+        super::scale(px(40.)).into()
+    }
+    pub fn flow_card() -> f32 {
+        super::scale(px(56.)).into()
+    }
     pub const TIMELINE_NAME: f32 = 140.;
-    pub const TIMELINE_LINE: f32 = 22.;
-    pub const TIMELINE_MARK: f32 = 14.;
+    pub fn timeline_line() -> f32 {
+        super::scale(px(22.)).into()
+    }
+    pub fn timeline_mark() -> Pixels {
+        super::scale(px(14.))
+    }
     pub const TIMELINE_TICK: f32 = 64.;
     pub const CHART: Pixels = px(150.);
 }

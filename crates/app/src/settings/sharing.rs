@@ -226,7 +226,7 @@ impl Page {
                         .flex()
                         .items_center()
                         .gap(ui::space::MD)
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(theme(cx).muted)
                         .child("Include forks")
                         .child(forks),
@@ -325,7 +325,7 @@ impl Page {
                     .map(|(_, e)| {
                         labeled("sharing.identities.error", e.clone())
                             .role(Role::Alert)
-                            .text_size(text::SMALL)
+                            .text_size(text::small())
                             .text_color(theme(cx).error)
                     }),
             );

@@ -27,10 +27,14 @@ impl Render for Session {
             ])),
             ..font(mono(cx))
         };
-        let line = px((f32::from(text::BODY) * 1.35).round());
+        let font_size = text::body();
+        let line = px((f32::from(font_size) * 1.35).round());
         let id = window.text_system().resolve_font(&font);
-        let advance = window.text_system().advance(id, text::BODY, 'm');
-        let cell = size(advance.map_or(px(8.), |a| a.width), line);
+        let advance = window.text_system().advance(id, font_size, 'm');
+        let cell = size(
+            advance.map_or_else(|_| theme::scale(px(8.)), |a| a.width),
+            line,
+        );
         let theme = theme(cx);
         let rows = rows(&mut self.term.lock(), self.focus.is_focused(window), &theme);
         let host = self.host_target().and_then(|(scope, pty)| {
@@ -75,7 +79,7 @@ impl Render for Session {
             .px(space::MD)
             .py(space::XS)
             .font_family(mono(cx))
-            .text_size(text::BODY)
+            .text_size(font_size)
             .line_height(line)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
@@ -94,8 +98,8 @@ impl Render for Session {
                     .flex_none()
                     .pb(space::XS)
                     .truncate()
-                    .text_size(text::LABEL)
-                    .line_height(text::BODY)
+                    .text_size(text::label())
+                    .line_height(text::body())
                     .text_color(theme.muted)
                     .child(label)
             }))

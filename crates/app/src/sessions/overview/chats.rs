@@ -39,7 +39,7 @@ pub(super) fn block(cx: &App) -> impl IntoElement + use<> {
                 .child(
                     ui::quiet_button("overview.allChats", "All chats…", cx)
                         .test_support()
-                        .h(segment::HEIGHT)
+                        .h(segment::height())
                         .on_hint_click(|_, w, cx| dock::open("chats", w, cx)),
                 ),
         )
@@ -50,7 +50,7 @@ pub(super) fn block(cx: &App) -> impl IntoElement + use<> {
                     .id("overview.chats.empty")
                     .test_support()
                     .aria_label(note)
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(theme(cx).muted)
                     .child(note),
             )
@@ -103,7 +103,7 @@ fn row(i: usize, tab: chat::Tab, cx: &App) -> AnyElement {
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .child(
                     div()
                         .truncate()
@@ -117,7 +117,7 @@ fn row(i: usize, tab: chat::Tab, cx: &App) -> AnyElement {
                         .test_support()
                         .aria_label(preview.clone())
                         .truncate()
-                        .text_size(text::LABEL)
+                        .text_size(text::label())
                         .text_color(t.muted)
                         .child(preview)
                 })),

@@ -91,7 +91,7 @@ impl Render for Events {
                         .min_w_0()
                         .whitespace_normal()
                         .font_family(ui::theme::mono(cx))
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .child(e.text.clone()),
                 )
                 .child(
@@ -104,7 +104,7 @@ impl Render for Events {
                     div()
                         .flex_none()
                         .w(px(32.))
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(t.muted)
                         .child(crate::util::age(now - e.at)),
                 )

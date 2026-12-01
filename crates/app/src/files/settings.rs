@@ -239,7 +239,7 @@ impl Render for Page {
         let hidden = settings.hidden.into_iter().enumerate().map(|(i, name)| {
             let shown = div()
                 .font_family(theme::mono(cx))
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .child(name.clone());
             item(shown, None, cx).child(button(
                 SharedString::from(format!("files.hidden.remove.{i}")),

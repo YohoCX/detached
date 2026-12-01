@@ -74,6 +74,16 @@ impl Workspace {
 }
 
 const FILE: &str = "settings.json";
+const APPEARANCE: &str = "appearance";
+pub const DEFAULT_TEXT_SIZE: i32 = 100;
+pub const MIN_TEXT_SIZE: i32 = 80;
+pub const MAX_TEXT_SIZE: i32 = 200;
+pub const TEXT_SIZE_STEP: i32 = 10;
+
+fn text_size_percent(percent: i64) -> i32 {
+    let percent = percent.clamp(MIN_TEXT_SIZE.into(), MAX_TEXT_SIZE.into()) as i32;
+    (percent + TEXT_SIZE_STEP / 2) / TEXT_SIZE_STEP * TEXT_SIZE_STEP
+}
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Recovery {
@@ -135,6 +145,13 @@ fn backup_bad(file: &Path) -> std::io::Result<PathBuf> {
 }
 
 impl Settings {
+    pub fn text_size(&self) -> i32 {
+        self.other
+            .get(APPEARANCE)
+            .and_then(|block| block["textSize"].as_i64())
+            .map_or(DEFAULT_TEXT_SIZE, text_size_percent)
+    }
+
     pub fn load(dir: &Path) -> Settings {
         let mut settings = Settings::default();
         let mut raw: BTreeMap<String, Value> = match read_json(&dir.join(FILE), true) {
@@ -223,6 +240,18 @@ impl Settings {
 }
 
 impl AppState {
+    pub fn change_text_size(&self, change: impl FnOnce(i32) -> i32) -> Result<Settings> {
+        self.update(|s| {
+            let percent = text_size_percent(change(s.text_size()).into());
+            let mut appearance = s
+                .block::<serde_json::Map<String, Value>>(APPEARANCE)
+                .unwrap_or_default();
+            appearance.insert("textSize".into(), percent.into());
+            s.other.insert(APPEARANCE.into(), appearance.into());
+            Ok(())
+        })
+    }
+
     pub fn get_settings(&self) -> Settings {
         self.settings.lock().unwrap().clone()
     }
@@ -565,6 +594,26 @@ fn put<T>(map: &mut BTreeMap<String, T>, key: String, value: Option<T>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_size_defaults_and_clamps() {
+        let sb = crate::git::testutil::Sandbox::new();
+        assert_eq!(sb.state.get_settings().text_size(), 100);
+        sb.state
+            .set_block(
+                APPEARANCE,
+                serde_json::json!({"font": "Inter", "textSize": 40}),
+            )
+            .unwrap();
+        assert_eq!(sb.state.get_settings().text_size(), 80);
+        for (requested, expected) in [(40, 80), (149, 150), (400, 200)] {
+            sb.state.change_text_size(|_| requested).unwrap();
+            let saved = Settings::load(&sb.state.config_dir);
+            assert_eq!(saved.text_size(), expected);
+            assert_eq!(saved.other[APPEARANCE]["textSize"], expected);
+            assert_eq!(saved.other[APPEARANCE]["font"], "Inter");
+        }
+    }
 
     #[test]
     fn round_trips() {

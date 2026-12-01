@@ -311,7 +311,7 @@ impl Review {
                             .child(field("Merge", ("review.result", i), result, None, cx)),
                     )
                     .when_some(note.filter(|s| !s.is_empty()), |d, note| {
-                        d.child(div().text_size(text::SMALL).child(note.to_owned()))
+                        d.child(div().text_size(text::small()).child(note.to_owned()))
                     })
                     .children(draft_controls(current, row, i, cx))
                     .when_some(
@@ -383,7 +383,7 @@ impl Review {
                                 .flex()
                                 .items_center()
                                 .gap(space::SM)
-                                .text_size(text::SMALL)
+                                .text_size(text::small())
                                 .child(ui::signal_dot(signal, cx))
                                 .child(message),
                         )
@@ -424,7 +424,7 @@ fn draft_controls(current: &Current, row: &Row, i: usize, cx: &App) -> Option<Di
                             .flex()
                             .items_center()
                             .gap(space::SM)
-                            .text_size(text::SMALL)
+                            .text_size(text::small())
                             .child("Drafting commit message…")
                             .when(online, |row| {
                                 row.child(
@@ -469,7 +469,7 @@ fn draft_controls(current: &Current, row: &Row, i: usize, cx: &App) -> Option<Di
                             .flex()
                             .items_center()
                             .gap(space::SM)
-                            .text_size(text::SMALL)
+                            .text_size(text::small())
                             .child(ui::signal_dot(Signal::Wait, cx))
                             .child(label),
                     );
@@ -542,7 +542,7 @@ fn field(
         .gap(space::XXS)
         .child(
             div()
-                .text_size(text::LABEL)
+                .text_size(text::label())
                 .text_color(theme(cx).muted)
                 .child(label),
         )
@@ -630,7 +630,7 @@ impl Render for Review {
             .child(
                 div()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(text::BODY)
+                    .text_size(text::body())
                     .child("Review"),
             )
             .child(div().flex().flex_wrap().gap(space::SM).children(queue))

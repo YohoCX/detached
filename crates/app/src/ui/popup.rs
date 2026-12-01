@@ -265,7 +265,7 @@ impl DrawnMenu {
                         .px(space::MD)
                         .py(space::XS)
                         .rounded(radius::ICON_BUTTON)
-                        .text_size(text::BODY)
+                        .text_size(text::body())
                         .text_color(if enabled { t.fg } else { t.muted })
                         .when(enabled && at == Some(i), |d| d.bg(t.hover))
                         .when(enabled, |d| {
@@ -291,7 +291,7 @@ impl DrawnMenu {
                                 .min_w_0()
                                 .child(div().truncate().child(item.label))
                                 .children(item.detail.map(|d| {
-                                    div().text_size(text::SMALL).text_color(t.muted).child(d)
+                                    div().text_size(text::small()).text_color(t.muted).child(d)
                                 })),
                         )
                         .children(item.hint.map(|h| {
@@ -299,7 +299,7 @@ impl DrawnMenu {
                                 .flex()
                                 .flex_none()
                                 .items_center()
-                                .text_size(text::SMALL)
+                                .text_size(text::small())
                                 .text_color(t.muted)
                                 .child(h)
                         }))
@@ -309,7 +309,7 @@ impl DrawnMenu {
                     .px(space::MD)
                     .pt(space::SM)
                     .pb(space::XXS)
-                    .text_size(text::LABEL)
+                    .text_size(text::label())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.muted)
                     .child(label)

@@ -101,7 +101,7 @@ pub fn quota_meter(limit: &Limit, layout: QuotaLayout<'_>, cx: &App) -> impl Int
                     .items_center()
                     .justify_between()
                     .gap(space::XS)
-                    .text_size(text::LABEL)
+                    .text_size(text::label())
                     .child(div().min_w_0().truncate().child(label))
                     .child(
                         number
@@ -113,7 +113,7 @@ pub fn quota_meter(limit: &Limit, layout: QuotaLayout<'_>, cx: &App) -> impl Int
         QuotaLayout::Inline => row
             .items_center()
             .gap(space::XS)
-            .text_size(text::SMALL)
+            .text_size(text::small())
             .whitespace_nowrap()
             .child(label)
             .child(number),

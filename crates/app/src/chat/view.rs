@@ -911,7 +911,7 @@ impl ChatView {
             .min_w_0()
             .items_center()
             .gap(space::XS)
-            .text_size(text::SMALL)
+            .text_size(text::small())
             .text_color(theme(cx).muted)
             .child(icon.size(px(12.)))
             .child(div().min_w_0().truncate().child(name))
@@ -947,7 +947,7 @@ impl ChatView {
             .child(
                 Textarea::new(&self.input)
                     .appearance(false)
-                    .text_size(theme::doc::BODY)
+                    .text_size(theme::doc::body())
                     .on_paste(move |item, _, cx| {
                         let (mut paths, mut images, mut skipped) = (vec![], vec![], false);
                         for entry in &item.entries {
@@ -1149,7 +1149,7 @@ impl ChatView {
             .flex()
             .flex_col()
             .gap(size::GAP)
-            .text_size(text::SMALL)
+            .text_size(text::small())
             .text_color(t.muted)
             .children(usage)
             .children(limits);
@@ -1259,7 +1259,7 @@ impl ChatView {
             .flex()
             .items_end()
             .gap(size::GAP)
-            .text_size(text::SMALL)
+            .text_size(text::small())
             .when(online, |d| d.child(pickers))
             .when(!online, |d| d.child("Waiting for host"))
             .children(week)
@@ -1378,7 +1378,7 @@ impl ChatView {
                 .aria_selected(checked)
                 .focusable(false)
                 .disabled(!enabled)
-                .h(size::OPTION)
+                .h(size::option())
                 .px(theme::GAP)
                 .gap(size::GAP)
                 .justify_start()
@@ -1681,7 +1681,7 @@ impl ChatView {
             .items_center()
             .gap(space::MD)
             .when(open, |d| d.pt(space::XXL))
-            .text_size(text::LABEL)
+            .text_size(text::label())
             .text_color(t.muted)
             .cursor_pointer()
             .hover(|s| s.text_color(t.fg))
@@ -1732,11 +1732,11 @@ impl ChatView {
             .aria_description(status.label())
             .flex()
             .items_center()
-            .h(px(24.))
+            .h(theme::scale(px(24.)))
             .gap(space::SM)
             .px(space::MD)
             .rounded(radius::WIDGET)
-            .text_size(text::SMALL)
+            .text_size(text::small())
             .text_color(t.muted)
             .cursor_pointer()
             .hover(|s| s.bg(t.hover).text_color(t.fg))
@@ -1820,7 +1820,7 @@ impl ChatView {
                     .rounded(radius::FIELD)
                     .bg(t.user_bg)
                     .text_color(t.fg)
-                    .text_size(theme::doc::BODY)
+                    .text_size(theme::doc::body())
                     .line_height(relative(theme::doc::LINE_HEIGHT))
                     .child(text),
             )
@@ -1838,11 +1838,11 @@ impl ChatView {
             self.row(i, label)
                 .flex()
                 .items_center()
-                .h(px(24.))
+                .h(theme::scale(px(24.)))
                 .gap(space::SM)
                 .px(space::MD)
                 .rounded(radius::WIDGET)
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .text_color(t.muted)
                 .child(icon)
                 .child(
@@ -1871,7 +1871,7 @@ impl ChatView {
                         .into_any_element(),
                 };
                 self.row(i, text.clone())
-                    .text_size(theme::doc::BODY)
+                    .text_size(theme::doc::body())
                     .line_height(relative(theme::doc::LINE_HEIGHT))
                     .text_color(t.fg)
                     .child(body)
@@ -1879,7 +1879,7 @@ impl ChatView {
             }
             Item::Thought(text) => self
                 .row(i, format!("Thinking: {text}"))
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .text_color(t.muted)
                 .italic()
                 .child(text.clone())
@@ -1952,8 +1952,8 @@ impl ChatView {
                         .border_1()
                         .border_color(t.line)
                         .bg(t.code_block_bg)
-                        .text_size(theme::doc::CODE)
-                        .line_height(px(20.))
+                        .text_size(theme::doc::code())
+                        .line_height(theme::scale(px(20.)))
                         .font_family(theme::mono(cx))
                         .whitespace_normal()
                         .child(output)
@@ -1980,13 +1980,13 @@ impl ChatView {
             Item::Changes { .. } | Item::Docs { .. } => unreachable!(),
             Item::Note(text) => self
                 .row(i, text.clone())
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .text_color(t.muted)
                 .child(text.clone())
                 .into_any_element(),
             Item::Error(text) => self
                 .row(i, text.clone())
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .text_color(t.error)
                 .child(text.clone())
                 .into_any_element(),
@@ -1994,14 +1994,14 @@ impl ChatView {
                 let names: Vec<_> = chips.iter().map(|c| c.name.as_str()).collect();
                 let text = format!("Attached: {}", names.join(", "));
                 self.row(i, text.clone())
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.muted)
                     .child(text)
                     .into_any_element()
             }
             Item::Woken => self
                 .row(i, "Woken by new messages".into())
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .text_color(t.muted)
                 .child("Woken by new messages")
                 .into_any_element(),
@@ -2022,7 +2022,7 @@ impl ChatView {
                     act => format!("{act:?}"),
                 };
                 self.row(i, text.clone())
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.muted)
                     .child(text)
                     .into_any_element()
@@ -2115,7 +2115,7 @@ impl ChatView {
             .flex()
             .items_center()
             .gap(space::XS)
-            .text_size(text::SMALL)
+            .text_size(text::small())
             .text_color(t.muted)
             .child(label)
             .children(copy)
@@ -2175,7 +2175,7 @@ impl ChatView {
             .id(("chat.ask.place", i))
             .test_support()
             .aria_label(SharedString::from(place.clone()))
-            .text_size(text::SMALL)
+            .text_size(text::small())
             .text_color(t.muted)
             .tooltip(move |window, cx| Tooltip::new(place_path.clone()).build(window, cx))
             .child(place);
@@ -2189,7 +2189,7 @@ impl ChatView {
         let detail_lines: String = said.iter().map(|l| format!(" {l}")).collect();
         let lines = said
             .into_iter()
-            .map(|l| div().text_size(text::SMALL).text_color(t.muted).child(l));
+            .map(|l| div().text_size(text::small()).text_color(t.muted).child(l));
         let detail = title_of(tool, asking);
         let body = (asking && !council && !assembly)
             .then(|| ask_input(tool))
@@ -2198,7 +2198,7 @@ impl ChatView {
             && Some(tool_title.as_str()) != body.as_ref().map(|(s, _)| s.as_str()))
         .then(|| {
             div()
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .font_family(theme::mono(cx))
                 .whitespace_normal()
                 .child(tool_title)
@@ -2223,8 +2223,8 @@ impl ChatView {
                 .border_1()
                 .border_color(t.line)
                 .bg(t.code_block_bg)
-                .text_size(theme::doc::CODE)
-                .line_height(px(18.))
+                .text_size(theme::doc::code())
+                .line_height(theme::scale(px(18.)))
                 .font_family(theme::mono(cx))
                 .whitespace_normal()
                 .child(shown);
@@ -2261,7 +2261,7 @@ impl ChatView {
                 .id(("chat.ask.always", i))
                 .test_support()
                 .aria_label(SharedString::from(text.clone()))
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .text_color(t.muted)
                 .child(text)
         });
@@ -2307,7 +2307,7 @@ impl ChatView {
                 )
                 .child(
                     div()
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(t.muted)
                         .child(c.description.clone()),
                 )
@@ -2319,7 +2319,7 @@ impl ChatView {
                     .accessibility_label("Other…")
                     .aria_expanded(input.is_some())
                     .justify_start()
-                    .h(size::CONTROL)
+                    .h(size::control())
                     .px(theme::GAP)
                     .rounded(radius::ITEM)
                     .when(input.is_some(), |d| d.bg(t.selected))
@@ -2361,7 +2361,7 @@ impl ChatView {
                 .gap(space::XS)
                 .child(
                     div()
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(t.muted)
                         .child(question.header.clone()),
                 )
@@ -2491,7 +2491,7 @@ impl ChatView {
             .when(!open, |b| {
                 b.child(
                     div()
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(t.muted)
                         .child(state),
                 )
@@ -2684,7 +2684,7 @@ impl ChatView {
             .flex_wrap()
             .items_center()
             .gap(space::SM)
-            .text_size(text::SMALL)
+            .text_size(text::small())
             .text_color(t.muted)
             .child("Docs may need:")
             .children(docs)
@@ -2736,7 +2736,7 @@ impl ChatView {
                 ui::row(SharedString::from(format!("chat.file.{i}.{j}")), false, cx)
                     .test_support()
                     .aria_label(SharedString::from(f.path.clone()))
-                    .h(px(24.))
+                    .h(theme::scale(px(24.)))
                     .gap(space::SM)
                     .on_hint_click({
                         let (scope, workset) = (scope.clone(), workset.clone());
@@ -2763,10 +2763,11 @@ impl ChatView {
         let button = |id: &'static str, label: String, action: RestoreAction| {
             let (session, entry, change) = (self.session.clone(), entry.clone(), change.clone());
             let button = match id {
-                "chat.back.confirm" => ui::primary_button((id, i), label, cx).h(px(24.)),
-                "chat.back.cancel" => ui::button((id, i), label, cx).h(px(24.)),
-                _ => ui::icon_button((id, i), label, cx).h(px(24.)),
-            };
+                "chat.back.confirm" => ui::primary_button((id, i), label, cx),
+                "chat.back.cancel" => ui::button((id, i), label, cx),
+                _ => ui::icon_button((id, i), label, cx),
+            }
+            .h(theme::scale(px(24.)));
             button
                 .role(Role::Button)
                 .test_support()
@@ -2862,7 +2863,7 @@ impl ChatView {
         };
         let me = self.me.clone();
         let count = ui::titled(
-            ui::icon_button(("chat.files", i), title.clone(), cx).h(size::CONTROL),
+            ui::icon_button(("chat.files", i), title.clone(), cx).h(size::control()),
             "Edits anyone made in this folder during the turn show here too.",
         )
         .aria_label(SharedString::from(title.clone()))
@@ -2885,7 +2886,7 @@ impl ChatView {
             ))
             .flex()
             .items_center()
-            .text_size(text::SMALL)
+            .text_size(text::small())
             .text_color(t.muted)
             .child(count)
             .when(matches!(back, Back::Done { .. }), |d| d.child("· Restored"))
@@ -2896,7 +2897,7 @@ impl ChatView {
                 .flex()
                 .flex_col()
                 .gap(size::GAP)
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .text_color(t.muted)
                 .when(expanded, |b| b.children(rows()))
                 .children(detail)
@@ -2916,7 +2917,7 @@ impl ChatView {
         };
         let small = |text: &str| {
             div()
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .text_color(t.muted)
                 .child(text.to_string())
         };
@@ -2946,7 +2947,7 @@ impl ChatView {
             .border_color(t.warning)
             .child(div().font_weight(FontWeight::SEMIBOLD).child("This repo's agent settings would run"))
             .children(p.items.iter().map(|i| {
-                div().text_size(text::SMALL).font_family(theme::mono(cx)).child(i.clone())
+                div().text_size(text::small()).font_family(theme::mono(cx)).child(i.clone())
             }))
             .child(small(&until))
             .child(small(
@@ -2999,7 +3000,7 @@ impl ChatView {
                 ui::row(("chat.past", i), false, cx)
                     .test_support()
                     .aria_label(SharedString::from(p.title.clone()))
-                    .h(px(28.))
+                    .h(theme::scale(px(28.)))
                     .on_hint_click(cx.listener(move |this, _, window, cx| {
                         let chat = this.session.read(cx);
                         if chat.is_mirror()
@@ -3021,7 +3022,7 @@ impl ChatView {
                     .child(
                         div()
                             .flex_none()
-                            .text_size(text::SMALL)
+                            .text_size(text::small())
                             .text_color(t.muted)
                             .child(age(now() - p.modified as i64 / 1000)),
                     )
@@ -3045,7 +3046,7 @@ impl ChatView {
                     div()
                         .px(space::MD)
                         .pb(space::XS)
-                        .text_size(text::LABEL)
+                        .text_size(text::label())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.muted)
                         .child("Recent conversations"),
@@ -3065,7 +3066,7 @@ impl ChatView {
                     .flex()
                     .flex_wrap()
                     .gap(space::LG)
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.muted)
                     .child(hint("/", "commands"))
                     .child(hint("@", "files"))
@@ -3096,7 +3097,7 @@ impl ChatView {
                 .flex()
                 .items_center()
                 .gap(space::MD)
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .child(ui::spinner(t.muted))
                 .child(
                     div()
@@ -3128,8 +3129,8 @@ impl ChatView {
                 .flex()
                 .items_center()
                 .gap(space::MD)
-                .h(px(24.))
-                .text_size(text::SMALL)
+                .h(theme::scale(px(24.)))
+                .text_size(text::small())
                 .text_color(t.muted)
                 .child(ui::spinner(t.accent))
                 .child("Working")
@@ -3414,7 +3415,7 @@ impl ToolState {
         };
         div()
             .text_color(color)
-            .child(icon.size(text::SMALL))
+            .child(icon.size(theme::control::SMALL_ICON))
             .into_any_element()
     }
 }
@@ -3674,7 +3675,7 @@ fn picker(
             b.tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
         })
         .test_support()
-        .h(size::CONTROL)
+        .h(size::control())
         .px(size::CONTROL_PAD)
         .whitespace_nowrap()
         .when(shrink, |b| b.min_w_0())

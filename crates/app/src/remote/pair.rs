@@ -721,14 +721,14 @@ impl Render for ConnectSheet {
                             .gap(space::SM)
                             .child(
                                 div()
-                                    .text_size(text::BODY)
+                                    .text_size(text::body())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(t.fg)
                                     .child("Where to get an invitation"),
                             )
                             .child(
                                 div()
-                                    .text_size(text::SMALL)
+                                    .text_size(text::small())
                                     .text_color(t.muted)
                                     .child("On any paired device open Settings › Remote › Invite device, or on the home machine's terminal run detached-cli pair."),
                             )
@@ -748,7 +748,7 @@ impl Render for ConnectSheet {
                                             .test_support()
                                             .aria_label(fp_label.clone())
                                             .font_family(mono(cx))
-                                            .text_size(text::LABEL)
+                                            .text_size(text::label())
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(t.fg)
                                             .child(fp_label),
@@ -766,7 +766,7 @@ impl Render for ConnectSheet {
                             .flex()
                             .items_center()
                             .gap(space::SM)
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .text_color(t.muted)
                             .child(ui::kbd("Esc", cx))
                             .child("cancel"),
@@ -811,7 +811,7 @@ impl Render for ConnectSheet {
                                             .id("remote.connect.hostName")
                                             .test_support()
                                             .aria_label(invitation.name.clone())
-                                            .text_size(text::TITLE)
+                                            .text_size(text::title())
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(t.fg)
                                             .child(invitation.name.clone()),
@@ -822,7 +822,7 @@ impl Render for ConnectSheet {
                                             .test_support()
                                             .aria_label(invitation.route_label())
                                             .font_family(mono(cx))
-                                            .text_size(text::LABEL)
+                                            .text_size(text::label())
                                             .text_color(t.muted)
                                             .child(invitation.route_label()),
                                     ),
@@ -841,7 +841,7 @@ impl Render for ConnectSheet {
                                     .justify_between()
                                     .gap(space::MD)
                                     .font_family(mono(cx))
-                                    .text_size(text::LABEL)
+                                    .text_size(text::label())
                                     .text_color(t.muted)
                                     .child(format!(
                                         "iroh endpoint ed25519 · {}",
@@ -942,14 +942,14 @@ impl Render for ConnectSheet {
                                                     .test_support()
                                                     .aria_label(exp.clone())
                                                     .font_family(mono(cx))
-                                                    .text_size(text::LABEL)
+                                                    .text_size(text::label())
                                                     .text_color(t.muted)
                                                     .child(exp),
                                             ),
                                     )
                                     .child(
                                         div()
-                                            .text_size(text::SMALL)
+                                            .text_size(text::small())
                                             .text_color(t.muted)
                                             .child("Confirm the four words below match the prompt on your home window, phone, or host TTY:"),
                                     )
@@ -973,7 +973,7 @@ impl Render for ConnectSheet {
                             )
                             .child(
                                 div()
-                                    .text_size(text::LABEL)
+                                    .text_size(text::label())
                                     .text_color(t.muted)
                                     .child("Every other paired client will also be notified once approved."),
                             )
@@ -997,7 +997,7 @@ impl Render for ConnectSheet {
                                     .flex()
                                     .items_center()
                                     .gap(space::SM)
-                                    .text_size(text::LABEL)
+                                    .text_size(text::label())
                                     .text_color(t.muted)
                                     .child(ui::kbd("Esc", cx))
                                     .child("close"),
@@ -1014,7 +1014,7 @@ impl Render for ConnectSheet {
                             .child(ui::signal_dot(Signal::Pulse, cx))
                             .child(
                                 div()
-                                    .text_size(text::BODY)
+                                    .text_size(text::body())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(t.fg)
                                     .child(format!("Approved — syncing {}…", invitation.name)),
@@ -1056,7 +1056,7 @@ impl Render for ConnectSheet {
                                     .id("remote.connect.error")
                                     .test_support()
                                     .aria_label(detail.clone())
-                                    .text_size(text::SMALL)
+                                    .text_size(text::small())
                                     .text_color(t.muted)
                                     .child(detail.clone()),
                             )
@@ -1108,7 +1108,7 @@ impl Render for ConnectSheet {
                             .flex()
                             .items_center()
                             .gap(space::MD)
-                            .text_size(text::TITLE)
+                            .text_size(text::title())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.fg)
                             .child(ui::signal_dot(Signal::Ready, cx))
@@ -1119,7 +1119,7 @@ impl Render for ConnectSheet {
                             .id("remote.connect.synced")
                             .test_support()
                             .aria_label(summary.clone())
-                            .text_size(text::SMALL)
+                            .text_size(text::small())
                             .text_color(t.muted)
                             .child(summary),
                     )
@@ -1132,7 +1132,7 @@ impl Render for ConnectSheet {
                             .justify_between()
                             .gap(space::MD)
                             .font_family(mono(cx))
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .text_color(t.fg)
                             .child(path_left)
                             .child(div().text_color(t.muted).child(path_right)),
@@ -1148,7 +1148,7 @@ impl Render for ConnectSheet {
                             .flex()
                             .items_center()
                             .gap(space::SM)
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .text_color(t.muted)
                             .child("Added to Workspace switcher")
                             .when(!chord.is_empty(), |d| d.child(ui::kbd(chord, cx))),
@@ -1459,7 +1459,7 @@ impl Render for InviteSheet {
                         .id("remote.invite.error")
                         .test_support()
                         .aria_label(err.clone())
-                        .text_size(text::BODY)
+                        .text_size(text::body())
                         .text_color(t.error)
                         .child(err.clone()),
                 )
@@ -1508,7 +1508,7 @@ impl Render for InviteSheet {
                                             .p(space::MD)
                                             .overflow_hidden()
                                             .font_family(mono(cx))
-                                            .text_size(text::LABEL)
+                                            .text_size(text::label())
                                             .text_color(t.fg)
                                             .child(truncate_middle(encoded, 56)),
                                     )
@@ -1558,7 +1558,7 @@ impl Render for InviteSheet {
                                     .child(qr::render("remote.invite.qr", qr.clone(), px(116.), cx))
                                     .child(
                                         div()
-                                            .text_size(text::LABEL)
+                                            .text_size(text::label())
                                             .text_color(t.muted)
                                             .child("Scan on phone"),
                                     ),
@@ -1594,7 +1594,7 @@ impl Render for InviteSheet {
                                     .id("remote.invite.error")
                                     .test_support()
                                     .aria_label("This one-time invitation expired after 5 minutes.")
-                                    .text_size(text::SMALL)
+                                    .text_size(text::small())
                                     .text_color(t.muted)
                                     .child("This one-time invitation expired after 5 minutes. Generate a fresh one to pair a device."),
                             )
@@ -1640,7 +1640,7 @@ impl Render for InviteSheet {
                             .flex()
                             .items_center()
                             .gap(space::SM)
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .text_color(t.muted)
                             .child("One layer at a time ·")
                             .child(ui::kbd("Esc", cx))
@@ -1953,7 +1953,7 @@ impl Render for ConfirmSheet {
                                     .id("remote.confirm.name")
                                     .test_support()
                                     .aria_label(self.knock.name.clone())
-                                    .text_size(text::TITLE)
+                                    .text_size(text::title())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(t.fg)
                                     .child(self.knock.name.clone()),
@@ -1968,7 +1968,7 @@ impl Render for ConfirmSheet {
                             .child(
                                 div()
                                     .font_family(mono(cx))
-                                    .text_size(text::LABEL)
+                                    .text_size(text::label())
                                     .text_color(t.muted)
                                     .child(format!(
                                         "iroh endpoint ed25519 · {}",
@@ -1982,7 +1982,7 @@ impl Render for ConfirmSheet {
                             .test_support()
                             .aria_label(access_copy.clone())
                             .p(space::LG)
-                            .text_size(text::SMALL)
+                            .text_size(text::small())
                             .text_color(t.fg)
                             .child(access_copy),
                     )
@@ -2222,13 +2222,13 @@ pub(crate) fn sheet_header(
             .test_support()
             .aria_label(sub.clone())
             .truncate()
-            .text_size(text::LABEL)
+            .text_size(text::label())
             .text_color(t.muted)
             .child(sub)
             .into_any_element(),
         None => div()
             .truncate()
-            .text_size(text::LABEL)
+            .text_size(text::label())
             .text_color(t.muted)
             .child(sub)
             .into_any_element(),
@@ -2247,7 +2247,7 @@ pub(crate) fn sheet_header(
                 .child(
                     div()
                         .truncate()
-                        .text_size(text::TITLE)
+                        .text_size(text::title())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.fg)
                         .child(title),
@@ -2259,7 +2259,7 @@ pub(crate) fn sheet_header(
 
 pub(crate) fn section_label(label: impl Into<SharedString>, cx: &App) -> gpui_kit::Div {
     div()
-        .text_size(text::LABEL)
+        .text_size(text::label())
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme(cx).muted)
         .child(label.into())
@@ -2270,7 +2270,7 @@ pub(crate) fn error_line(id: &'static str, msg: String, cx: &App) -> AnyElement 
         .id(id)
         .test_support()
         .aria_label(msg.clone())
-        .text_size(text::SMALL)
+        .text_size(text::small())
         .text_color(theme(cx).error)
         .child(msg)
         .into_any_element()
@@ -2295,7 +2295,7 @@ pub(crate) fn fingerprint_pills(
                 .px(space::MD)
                 .py(space::XS)
                 .font_family(mono(cx))
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.fg)
                 .child(word)
@@ -2324,7 +2324,7 @@ fn fingerprint_compare_card(
         .child(
             div()
                 .font_family(mono(cx))
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.fg)
                 .child(words),
@@ -2341,7 +2341,7 @@ fn host_fingerprint_card(fp: String, cx: &App) -> AnyElement {
         .gap(space::XS)
         .child(
             div()
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(t.fg)
                 .child("Host fingerprint (for visual check)"),
@@ -2352,14 +2352,14 @@ fn host_fingerprint_card(fp: String, cx: &App) -> AnyElement {
                 .test_support()
                 .aria_label(fp.clone())
                 .font_family(mono(cx))
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(t.fg)
                 .child(fp),
         )
         .child(
             div()
-                .text_size(text::LABEL)
+                .text_size(text::label())
                 .text_color(t.muted)
                 .child("When the new device knocks, a confirmation sheet appears here with its name and four-word key."),
         )

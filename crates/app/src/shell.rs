@@ -945,11 +945,11 @@ impl Shell {
             .test_support()
             .role(Role::Button)
             .aria_label(needs_label.clone())
-            .h(segment::HEIGHT)
+            .h(segment::height())
             .px(space::MD)
             .gap(space::SM)
             .rounded(radius::ITEM)
-            .text_size(text::SMALL)
+            .text_size(text::small())
             .font_weight(FontWeight::MEDIUM)
             .text_color(if waiting_count > 0 { t.fg } else { t.muted })
             .hover(|s| s.bg(t.hover).text_color(t.fg))
@@ -965,7 +965,7 @@ impl Shell {
             let files_chord = keymap::chord_for("panel.project", cx);
             let back = ui::quiet_button("title.sessionRoom", "← Session room", cx)
                 .test_support()
-                .h(segment::HEIGHT)
+                .h(segment::height())
                 .on_hint_click(|_, w, cx| {
                     enter_session(w, cx);
                     w.refresh();
@@ -975,11 +975,11 @@ impl Shell {
                 .role(Role::Button)
                 .aria_label("Files")
                 .aria_toggled(files_open.into())
-                .h(segment::HEIGHT)
+                .h(segment::height())
                 .px(space::MD)
                 .gap(space::SM)
                 .rounded(radius::ITEM)
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(if files_open { t.fg } else { t.muted })
                 .when(files_open, |b| {
@@ -992,7 +992,7 @@ impl Shell {
                     b.child(ui::kbd(files_chord, cx))
                 });
             return TitleBar::new()
-                .h(rail::TITLEBAR)
+                .h(rail::titlebar())
                 .pl_0()
                 .bg(t.window_bg)
                 .border_b_1()
@@ -1013,7 +1013,7 @@ impl Shell {
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(text::SMALL)
+                                .text_size(text::small())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.fg)
                                 .child(session_name),
@@ -1034,7 +1034,7 @@ impl Shell {
 
         let chat_only_btn = (self.view == ShellView::Session).then(|| {
             ui::titled_action(
-                ui::quiet_button("title.chatOnly", "Chat only", cx).h(segment::HEIGHT),
+                ui::quiet_button("title.chatOnly", "Chat only", cx).h(segment::height()),
                 "Chat only",
                 "session.chatOnly",
             )
@@ -1047,7 +1047,7 @@ impl Shell {
             .test_support()
             .role(Role::Button)
             .aria_label("New mission")
-            .h(segment::HEIGHT)
+            .h(segment::height())
             .px(space::LG)
             .gap(space::SM)
             .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "mission.new"))
@@ -1056,7 +1056,7 @@ impl Shell {
             });
 
         TitleBar::new()
-            .h(rail::TITLEBAR)
+            .h(rail::titlebar())
             .pl_0()
             .bg(t.window_bg)
             .border_b_1()
@@ -1113,7 +1113,7 @@ fn kbd_primary(chord: impl Into<SharedString>, cx: &App) -> gpui_kit::Div {
         .border_color(t.primary_fg.opacity(0.28))
         .bg(t.primary_fg.opacity(0.16))
         .font_family(mono(cx))
-        .text_size(text::LABEL)
+        .text_size(text::label())
         .font_weight(FontWeight::MEDIUM)
         .text_color(t.primary_fg)
         .child(chord.into())
@@ -1310,7 +1310,7 @@ impl Render for Shell {
             .size_full()
             .bg(t.window_bg)
             .text_color(t.fg)
-            .text_size(text::BODY)
+            .text_size(text::body())
             .line_height(relative(1.4))
             .font_weight(FontWeight::NORMAL)
             .child(self.title_bar(waiting_count, files.is_some(), active_host.as_ref(), cx))

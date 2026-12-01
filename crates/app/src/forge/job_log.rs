@@ -240,7 +240,7 @@ impl JobLog {
             .flex_none()
             .items_center()
             .gap(ui::space::MD)
-            .h(px(44.))
+            .h(theme::scale(px(44.)))
             .px(ui::space::XL)
             .border_b_1()
             .border_color(t.line)
@@ -280,7 +280,7 @@ impl JobLog {
             .aria_label(text)
             .flex()
             .items_center()
-            .h(px(18.))
+            .h(theme::scale(px(18.)))
             .pl(ui::space::LG + ui::space::XL * l.depth)
             .pr(ui::space::LG)
             .when_some(l.head, |d, h| {
@@ -314,8 +314,8 @@ impl JobLog {
             .flex_1()
             .bg(theme(cx).code)
             .font_family(mono(cx))
-            .text_size(text::SMALL)
-            .line_height(px(18.))
+            .text_size(text::small())
+            .line_height(theme::scale(px(18.)))
             .whitespace_nowrap()
             .into_any_element()
     }

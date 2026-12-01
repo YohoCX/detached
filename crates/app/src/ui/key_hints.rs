@@ -356,7 +356,7 @@ pub(crate) fn which_key(window: &Window, cx: &App) -> Option<gpui_kit::Deferred>
                 .flex_wrap()
                 .gap(ui::space::LG)
                 .p(ui::space::MD)
-                .text_size(ui::text::SMALL)
+                .text_size(ui::text::small())
                 .text_color(ui::theme(cx).muted)
                 .children(rows.into_iter().map(|(id, keys, title)| {
                     div()

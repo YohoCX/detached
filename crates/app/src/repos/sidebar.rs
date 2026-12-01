@@ -338,7 +338,7 @@ impl Sidebar {
             .child(slot().text_color(t.muted).child(chevron(open)))
             .child(
                 name_of(format!("{}/", folder_name(folder)))
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .font_weight(FontWeight::SEMIBOLD),
             )
             .child(ui::hover_slot(div(), actions, ground(false, cx)))
@@ -462,7 +462,7 @@ impl Sidebar {
             .min_w_0()
             .items_center()
             .gap(ui::space::SM)
-            .text_size(text::SMALL)
+            .text_size(text::small())
             .text_color(t.muted)
             .when(!said.is_empty(), |d| {
                 d.tooltip(move |window, cx| Tooltip::new(said.clone()).build(window, cx))
@@ -541,7 +541,7 @@ impl Render for Sidebar {
             .flex_none()
             .items_center()
             .gap(ui::space::XS)
-            .h(px(44.))
+            .h(ui::theme::scale(px(44.)))
             .px(ui::space::LG)
             .child(
                 div()
@@ -613,7 +613,7 @@ fn line(ix: usize, depth: usize) -> ObservedElement<Stateful<Div>> {
         .flex()
         .items_center()
         .gap(ui::space::XS)
-        .h(ROW)
+        .h(ui::theme::scale(ROW))
         .mx(ui::space::SM)
         .pr(ui::space::MD)
         .rounded(radius::WIDGET);
@@ -627,7 +627,7 @@ fn name_of(name: String) -> ObservedElement<Stateful<Div>> {
         .flex_1()
         .min_w_0()
         .truncate()
-        .text_size(text::BODY)
+        .text_size(text::body())
         .child(name)
 }
 
@@ -642,7 +642,7 @@ fn changed(n: usize, t: &Theme) -> impl IntoElement {
         .flex_none()
         .items_center()
         .gap(ui::space::XXS)
-        .text_size(text::LABEL)
+        .text_size(text::label())
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(t.warning)
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))

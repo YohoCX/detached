@@ -936,7 +936,7 @@ impl ChatList {
                 row(("chats.group", tick(&mut n[0])).into(), name.clone(), cx)
                     .when(!first, |r| r.mt(space::SM))
                     .gap(space::SM)
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .aria_expanded(*open)
                     .aria_description(SharedString::from(said.clone()))
                     .child(div().flex_none().text_color(t.muted).child(chevron(*open)))
@@ -1029,7 +1029,7 @@ impl ChatList {
             Line::More { left, .. } => {
                 let said = format!("Show {left} more");
                 row(("chats.more", tick(&mut n[3])).into(), said.clone(), cx)
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.muted)
                     .child(said)
                     .into_any_element()
@@ -1039,7 +1039,7 @@ impl ChatList {
                 row("chats.archived".into(), said.clone(), cx)
                     .mt(space::MD)
                     .gap(space::SM)
-                    .text_size(text::LABEL)
+                    .text_size(text::label())
                     .text_color(t.muted)
                     .aria_expanded(self.show_archived)
                     .child(chevron(self.show_archived))
@@ -1149,7 +1149,8 @@ impl ChatList {
                 "chats.delete.cancel",
             ),
         };
-        let small = |b: gpui_kit::Stateful<Div>| b.test_support().h(px(20.)).px(space::MD);
+        let small =
+            |b: gpui_kit::Stateful<Div>| b.test_support().h(theme::scale(px(20.))).px(space::MD);
         let buttons = div()
             .flex()
             .flex_none()
@@ -1218,8 +1219,8 @@ fn two_lines(
         .w_full()
         .min_w_0()
         .truncate()
-        .text_size(text::BODY)
-        .line_height(px(18.))
+        .text_size(text::body())
+        .line_height(theme::scale(px(18.)))
         .font_weight(FontWeight::MEDIUM)
         .text_color(t.fg)
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -1228,12 +1229,12 @@ fn two_lines(
         .flex()
         .items_center()
         .gap(space::SM)
-        .h(px(16.))
-        .text_size(text::LABEL)
+        .h(theme::scale(px(16.)))
+        .text_size(text::label())
         .text_color(t.muted)
         .child(div().flex_1().min_w_0().child(meta))
         .child(side);
-    row.h(px(ROW))
+    row.h(theme::scale(px(ROW)))
         .child(
             div()
                 .flex()

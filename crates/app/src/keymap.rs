@@ -63,7 +63,12 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("tabs.next", "Cmd+Shift+]"),
     ("tabs.prev", "Cmd+Shift+["),
     ("panel.sessions", "Cmd+2"),
-    ("panel.changes", "Cmd+0"),
+    ("panel.changes", "Cmd+3"),
+    ("text.increase", "Cmd+="),
+    ("text.increase", "Cmd+Shift+="),
+    ("text.increase", "Cmd++"),
+    ("text.decrease", "Cmd+-"),
+    ("text.reset", "Cmd+0"),
     ("session.chatOnly", "Cmd+Shift+M"),
     ("session.switch", "Cmd+K"),
     ("waiting.show", "Cmd+J"),
@@ -174,7 +179,7 @@ impl Keys {
 fn key_name(k: &str) -> Option<String> {
     let k = k.to_lowercase();
     let single =
-        k.len() == 1 && (k.as_bytes()[0].is_ascii_alphanumeric() || "[],./;'-=`\\".contains(&k));
+        k.len() == 1 && (k.as_bytes()[0].is_ascii_alphanumeric() || "[],./;'-=+`\\".contains(&k));
     let named =
         "enter escape tab space backspace delete up down left right home end pageup pagedown";
     let f = (1..=24).any(|n| k == format!("f{n}"));
@@ -206,8 +211,14 @@ pub fn parse(s: &str, mac: bool) -> Option<Chord> {
 }
 
 fn parse_keys(s: &str, mac: bool) -> Option<Keys> {
-    let mut parts: Vec<&str> = s.split('+').map(str::trim).collect();
-    let label = parts.pop()?;
+    let (mods, label) = if s == "+" {
+        (None, "+")
+    } else if let Some(mods) = s.strip_suffix("++") {
+        (Some(mods), "+")
+    } else {
+        s.rsplit_once('+')
+            .map_or((None, s), |(mods, key)| (Some(mods), key))
+    };
     let mut k = Keys {
         key: key_name(label)?,
         label: if label.chars().count() == 1 {
@@ -217,7 +228,7 @@ fn parse_keys(s: &str, mac: bool) -> Option<Keys> {
         },
         ..Keys::default()
     };
-    for p in parts {
+    for p in mods.into_iter().flat_map(|mods| mods.split('+')) {
         let m = match p.to_lowercase().as_str() {
             "cmd" | "command" if mac => &mut k.meta,
             "cmd" | "command" | "ctrl" | "control" => &mut k.ctrl,
@@ -273,11 +284,9 @@ pub fn bindings(overrides: &BTreeMap<String, String>, mac: bool) -> Vec<(&'stati
         else {
             continue;
         };
-        let c = parse(s, mac);
-        match out.iter_mut().find(|(i, _)| *i == id) {
-            Some(slot) => slot.1 = c,
-            None => out.push((id, c)),
-        }
+        let at = out.iter().position(|(i, _)| *i == id).unwrap_or(out.len());
+        out.retain(|(i, _)| *i != id);
+        out.insert(at, (id, parse(s, mac)));
     }
     out.into_iter()
         .chain(
@@ -515,7 +524,7 @@ impl Render for Page {
                             div()
                                 .text_color(t.muted)
                                 .font_family(mono(cx))
-                                .text_size(text::SMALL)
+                                .text_size(text::small())
                                 .child(a.id),
                         )
                         .child(
@@ -576,6 +585,7 @@ mod tests {
         assert_eq!(keys("Cmd+]").keystroke(), "cmd-]");
         assert_eq!(keys("cmd+alt+z").keystroke(), "alt-cmd-z");
         assert_eq!(keys("Cmd+1").keystroke(), "cmd-1");
+        assert_eq!(keys("Cmd++").keystroke(), "cmd-+");
         assert_eq!(keys("Cmd+Esc").keystroke(), "cmd-escape");
         assert_eq!(parse("Double Shift", true), Some(Chord::DoubleShift));
         assert_eq!(parse(" double  SHIFT ", true), Some(Chord::DoubleShift));
@@ -692,10 +702,12 @@ mod tests {
                 .find(|l| l.split('|').nth(1).is_some_and(|ids| ids.contains(&id)));
             let row = row.unwrap_or_else(|| panic!("{} is not in docs/KEYMAP.md", a.id));
             let keys = row.split('|').nth(3).unwrap().trim();
-            if let Some((_, chord)) = DEFAULTS.iter().find(|(i, _)| *i == a.id) {
-                assert!(keys.contains(chord), "{}: {chord}", a.id);
-            } else if LEADER_DEFAULTS.iter().all(|(id, _)| *id != a.id) {
+            let mut direct = DEFAULTS.iter().filter(|(id, _)| *id == a.id).peekable();
+            if direct.peek().is_none() && LEADER_DEFAULTS.iter().all(|(id, _)| *id != a.id) {
                 assert!(matches!(keys, "" | "—"), "{}: {keys}", a.id);
+            }
+            for (_, chord) in direct {
+                assert!(keys.contains(chord), "{}: {chord}", a.id);
             }
             if let Some((_, key)) = LEADER_DEFAULTS.iter().find(|(id, _)| *id == a.id) {
                 assert!(
@@ -746,6 +758,22 @@ mod tests {
         assert_eq!(switch, ["Ctrl+G S K"]);
         assert!(bound.iter().all(|(id, _)| *id != "hints.open"));
         assert!(parse("Ctrl+G Bogus K", true).is_none());
+    }
+
+    #[test]
+    fn zoom_chords_are_unique_and_an_override_replaces_every_alias() {
+        for mac in [true, false] {
+            let bound = bindings(&BTreeMap::new(), mac);
+            for (id, chord) in bound.iter().filter(|(id, _)| id.starts_with("text.")) {
+                assert_eq!(bound.iter().filter(|(_, c)| c == chord).count(), 1, "{id}");
+            }
+            let overrides = [("text.increase".into(), "Cmd+Alt+=".into())].into();
+            let increase: Vec<_> = bindings(&overrides, mac)
+                .into_iter()
+                .filter_map(|(id, chord)| (id == "text.increase").then_some(chord))
+                .collect();
+            assert_eq!(increase, [parse("Cmd+Alt+=", mac).unwrap()]);
+        }
     }
 
     #[test]

@@ -38,7 +38,7 @@ pub(crate) fn agent_resources(
         .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
         .truncate()
         .font_family(theme::mono(cx))
-        .text_size(text::LABEL)
+        .text_size(text::label())
         .text_color(theme::theme(cx).muted)
         .child(label)
 }

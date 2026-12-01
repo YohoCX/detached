@@ -120,7 +120,7 @@ fn rail(first: bool, last: bool, degraded: bool, major: bool) -> impl IntoElemen
         move |b, _, window, cx| {
             let t = theme(cx);
             let x = b.size.width / 2.;
-            let y = theme::graph::HISTORY_ROW / 2.;
+            let y = theme::graph::history_row() / 2.;
             let mut path = PathBuilder::stroke(theme::graph::RAIL);
             path.move_to(b.origin + point(x, if first { y } else { gpui_kit::px(0.) }));
             path.line_to(b.origin + point(x, if last { y } else { b.size.height }));
@@ -331,7 +331,7 @@ impl Render for TaskView {
                 )
                 .test_support()
                 .aria_label(format!("{name} · {profile} · {counts_text} · {time}"))
-                .h(theme::graph::HISTORY_ROW)
+                .h(theme::graph::history_row())
                 .min_w_0()
                 .flex_1()
                 .overflow_hidden()
@@ -359,7 +359,7 @@ impl Render for TaskView {
                         .min_w_0()
                         .overflow_hidden()
                         .child(bar(counts, max))
-                        .child(div().truncate().text_size(text::SMALL).child(counts_text)),
+                        .child(div().truncate().text_size(text::small()).child(counts_text)),
                 )
                 .child(
                     div()
@@ -451,7 +451,7 @@ impl Render for TaskView {
                             .min_w_0()
                             .truncate()
                             .px(GAP)
-                            .text_size(text::SMALL)
+                            .text_size(text::small())
                             .text_color(theme(cx).muted)
                             .child(label),
                     );

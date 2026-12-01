@@ -138,13 +138,13 @@ impl Overview {
                 d.child(
                     div()
                         .id("overview.checkoutSummary")
-                        .text_size(text::BODY)
+                        .text_size(text::body())
                         .text_color(t.muted)
                         .child(summary.clone().test_text(summary)),
                 )
             });
         let header = columns(
-            line("overview.column.repository", "Repository").pl(text::TITLE + GAP / 2.),
+            line("overview.column.repository", "Repository").pl(theme::control::ICON + GAP / 2.),
             line("overview.column.local", "Local changes"),
             line("overview.column.upstream", "Upstream"),
             div(),
@@ -152,7 +152,7 @@ impl Overview {
         .py(GAP / 2.)
         .border_b_1()
         .border_color(t.line)
-        .text_size(text::BODY)
+        .text_size(text::body())
         .text_color(t.muted);
         div()
             .flex()
@@ -214,7 +214,7 @@ impl Overview {
                                 .rounded(radius::ITEM)
                                 .text_color(t.muted)
                                 .hover(|d| d.bg(t.hover).text_color(t.fg))
-                                .child(disclosure(self.clean_expanded).size(text::TITLE))
+                                .child(disclosure(self.clean_expanded).size(theme::control::ICON))
                                 .child(label)
                                 .on_hint_click(cx.listener(|this, _, _, cx| {
                                     this.clean_expanded = !this.clean_expanded;
@@ -261,11 +261,14 @@ impl Overview {
         let ring = BoxShadow::new(px(0.), px(0.), t.selected_ring).spread_radius(px(1.));
         let ring = ring.inset();
         let action = |id, icon: Icon, title| {
-            ui::titled(ui::icon_button((id, ix), icon.size(text::TITLE), cx), title)
-                .test_support()
-                .invisible()
-                .group_hover(ui::HOVER, |s| s.visible())
-                .focus_visible(|s| s.visible().shadow(vec![ring.clone()]))
+            ui::titled(
+                ui::icon_button((id, ix), icon.size(theme::control::ICON), cx),
+                title,
+            )
+            .test_support()
+            .invisible()
+            .group_hover(ui::HOVER, |s| s.visible())
+            .focus_visible(|s| s.visible().shadow(vec![ring.clone()]))
         };
         let actions = div()
             .flex()
@@ -323,10 +326,10 @@ impl Overview {
                 div()
                     .flex()
                     .flex_none()
-                    .w(text::TITLE)
+                    .w(theme::control::ICON)
                     .text_color(t.muted)
                     .when(!changes.is_empty(), |d| {
-                        d.child(disclosure(open).size(text::TITLE))
+                        d.child(disclosure(open).size(theme::control::ICON))
                     }),
             )
             .child(
@@ -348,7 +351,7 @@ impl Overview {
                 d.child(
                     ref_line(("overview.branch", ix), branch_label(status))
                         .font_family(theme::mono(cx))
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(t.muted),
                 )
             });
@@ -398,7 +401,7 @@ impl Overview {
                         .flex()
                         .flex_wrap()
                         .gap(GAP)
-                        .pl(text::TITLE + GAP / 2.)
+                        .pl(theme::control::ICON + GAP / 2.)
                         .child(local.flex_1().min_w_0().flex_basis(GAP * 13.))
                         .when(status.is_some(), |d| {
                             d.child(upstream.flex_1().min_w_0().flex_basis(GAP * 11.))
@@ -413,12 +416,12 @@ impl Overview {
             .py(GAP / 3.)
             .border_b_1()
             .border_color(t.line.opacity(0.6))
-            .text_size(text::BODY)
+            .text_size(text::body())
             .child(summary)
             .when_some(row.error(), |d, error| {
                 d.child(
                     div()
-                        .pl(text::TITLE + GAP)
+                        .pl(theme::control::ICON + GAP)
                         .whitespace_normal()
                         .text_color(t.error)
                         .child(error.clone()),
@@ -427,7 +430,7 @@ impl Overview {
             .when_some(row.repo.and_then(|r| r.outcome.as_ref()), |d, o| {
                 d.child(
                     div()
-                        .pl(text::TITLE + GAP)
+                        .pl(theme::control::ICON + GAP)
                         .whitespace_normal()
                         .text_color(if o.ok { t.success } else { t.warning })
                         .child(o.text.clone()),
@@ -536,7 +539,7 @@ fn checkout_status(
             ref_line(("overview.upstream", ix), upstream)
                 .text_color(t.muted)
                 .when(s.upstream.is_some(), |d| d.font_family(theme::mono(cx)))
-                .when(has_sync, |d| d.text_size(text::SMALL)),
+                .when(has_sync, |d| d.text_size(text::small())),
         );
     (local, upstream)
 }
@@ -563,7 +566,7 @@ fn button(el: Stateful<Div>, label: &'static str) -> ObservedElement<Stateful<Di
     el.test_support()
         .role(Role::Button)
         .aria_label(label)
-        .text_size(text::BODY)
+        .text_size(text::body())
 }
 
 fn disclosure(open: bool) -> Icon {

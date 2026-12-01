@@ -59,7 +59,7 @@ impl Render for Sheet {
         let header = div().flex().flex_none().items_center().gap(GAP).child(
             div()
                 .flex_1()
-                .text_size(text::TITLE)
+                .text_size(text::title())
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(title.clone()),
         );
@@ -108,7 +108,7 @@ impl Render for Sheet {
                         .child(
                             header
                                 .px(GAP * 2.)
-                                .h(px(46.))
+                                .h(ui::theme::scale(px(46.)))
                                 .border_b_1()
                                 .border_color(t.line)
                                 .child(cancel),
@@ -317,7 +317,7 @@ impl Sheet {
                     .flex_none()
                     .items_center()
                     .gap(GAP)
-                    .h(px(28.))
+                    .h(ui::theme::scale(px(28.)))
                     .child(
                         Checkbox::new(("sessions.repository", i))
                             .checked(row.checked)
@@ -1034,7 +1034,7 @@ fn field(
 fn detail(text: impl Into<gpui_kit::SharedString>, cx: &App) -> gpui_kit::Div {
     div()
         .text_color(theme(cx).muted)
-        .text_size(text::SMALL)
+        .text_size(text::small())
         .child(text.into())
 }
 

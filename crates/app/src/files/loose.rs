@@ -196,7 +196,8 @@ impl Loose {
         if !self.editable {
             return Task::ready(true);
         }
-        self.code.update(cx, |c, cx| c.save(cx))
+        let resource = self._load.0.resource().clone();
+        self.code.update(cx, |c, cx| c.save(resource, cx))
     }
 }
 

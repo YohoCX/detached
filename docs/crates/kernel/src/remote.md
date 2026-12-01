@@ -76,25 +76,23 @@ and operations, including agent adapter progress. The host authorizes connection
     host fingerprint, waits for its knock, and asks the owner to compare the endpoint and approve it.
     Approval and denial use the exact knock ID.
 12. The Linux desktop .deb installs `packaging/detached.service` under `/usr/lib/systemd/user`.
-    The unit runs `detached --host-service`, which claims the data directory before boot and
-    reports readiness when its owner socket begins serving. **Start at login** in Settings › Remote
-    enables the user unit and linger. To take over from a standalone instance, quit it and run
-    `systemctl --user start detached.service`. For manual setup, quit any standalone owner, run
-    `loginctl enable-linger`, then run `systemctl --user enable --now detached.service`. The unit
-    restarts on failure and reports a competing owner as exit status 73.
+    `detached --host-service` claims the data directory before boot and reports readiness when its
+    owner socket begins serving. **Start at login** in Settings › Remote enables the unit and linger.
+    Quit a standalone instance before running `systemctl --user start detached.service`.
+    For manual setup, run `loginctl enable-linger` and `systemctl --user enable --now detached.service`.
+    The unit restarts on failure and reports a competing owner as exit status 73.
 13. A graphical launch sends its display environment to the owner, which opens or activates a
     window and passes the display to new children. Closing the last window detaches the display
     while the kernel and socket keep running. Restart saves drafts through GPUI before reclaiming the data directory.
 14. The service checks Secret Service every 30 seconds without requesting an unlock. A locked or
     unavailable keyring appears in service status and Activity while the owner socket stays up.
-15. Settings › Remote and Settings › Updates show host controls in a host workspace and in the
-    service's local window.
-    Confirmation explains that active turns and host terminal sessions end. For an update, the host
-    checks the confirmed version against the signed Debian entry in `latest.json`.
+15. Settings › Remote and Settings › Updates show host controls in host workspaces and the service's
+    local window. Confirmation explains that active turns and host terminal sessions end. The host
+    checks the confirmed update version against the signed Debian entry in `latest.json`.
     The privileged `detached-cli host-update` action independently checks the feed, the installed
     version, the downloaded package signature, and its Debian package name, version and architecture.
-    It installs the package from a private temporary directory through dpkg. A successful install
-    queues a user service restart. Restart on its own skips the package manager.
+    It installs via dpkg from a private temporary directory, then queues a user service restart.
+    Restart on its own skips the package manager.
 
 ## Gotchas
 

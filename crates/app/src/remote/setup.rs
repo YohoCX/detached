@@ -706,7 +706,7 @@ impl SetupSheet {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(text::TITLE)
+                                    .text_size(text::title())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(t.fg)
                                     .child(title),
@@ -717,7 +717,7 @@ impl SetupSheet {
             .child(
                 div()
                     .truncate()
-                    .text_size(text::LABEL)
+                    .text_size(text::label())
                     .text_color(t.muted)
                     .child(sub),
             )
@@ -779,7 +779,7 @@ impl Render for SetupSheet {
                     .gap(space::LG)
                     .child(
                         div()
-                            .text_size(text::BODY)
+                            .text_size(text::body())
                             .text_color(t.fg)
                             .child("This computer becomes reachable from your other devices; agents and secrets stay here. No port forwarding or network setup needed."),
                     )
@@ -796,14 +796,14 @@ impl Render for SetupSheet {
                                     .gap(space::XXS)
                                     .child(
                                         div()
-                                            .text_size(text::BODY)
+                                            .text_size(text::body())
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(t.fg)
                                             .child("Keep running without a window"),
                                     )
                                     .child(
                                         div()
-                                            .text_size(text::SMALL)
+                                            .text_size(text::small())
                                             .text_color(t.muted)
                                             .child("Detached runs as a background service under systemd --user so your other devices stay connected when you close this window."),
                                     ),
@@ -823,14 +823,14 @@ impl Render for SetupSheet {
                                             .gap(space::XXS)
                                             .child(
                                                 div()
-                                                    .text_size(text::SMALL)
+                                                    .text_size(text::small())
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(t.fg)
                                                     .child("Start at login"),
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(text::LABEL)
+                                                    .text_size(text::label())
                                                     .text_color(t.muted)
                                                     .child("Enables detached.service and loginctl enable-linger so the host runs after reboot without a graphical login."),
                                             ),
@@ -853,7 +853,7 @@ impl Render for SetupSheet {
                                     .child(section_label("This host", cx))
                                     .child(
                                         div()
-                                            .text_size(text::SMALL)
+                                            .text_size(text::small())
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(t.fg)
                                             .child(self.host_name.clone()),
@@ -865,7 +865,7 @@ impl Render for SetupSheet {
                                     .test_support()
                                     .aria_label(fp.clone())
                                     .font_family(mono(cx))
-                                    .text_size(text::LABEL)
+                                    .text_size(text::label())
                                     .text_color(t.muted)
                                     .child(fp),
                             ),
@@ -884,7 +884,7 @@ impl Render for SetupSheet {
                             .flex()
                             .items_center()
                             .gap(space::SM)
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .text_color(t.muted)
                             .child(ui::kbd("Esc", cx))
                             .child("cancel"),
@@ -952,7 +952,7 @@ impl Render for SetupSheet {
                             .child(
                                 div()
                                     .font_family(mono(cx))
-                                    .text_size(text::LABEL)
+                                    .text_size(text::label())
                                     .text_color(t.fg)
                                     .child(meta),
                             )
@@ -984,7 +984,7 @@ impl Render for SetupSheet {
                                             .flex()
                                             .items_center()
                                             .gap(space::SM)
-                                            .text_size(text::BODY)
+                                            .text_size(text::body())
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(t.fg)
                                             .child(ui::signal_dot(
@@ -1007,7 +1007,7 @@ impl Render for SetupSheet {
                             )
                             .child(
                                 div()
-                                    .text_size(text::SMALL)
+                                    .text_size(text::small())
                                     .text_color(t.muted)
                                     .child(if all_off {
                                         "All relays are off. Connections work directly on the same network or a public IP."
@@ -1042,7 +1042,7 @@ impl Render for SetupSheet {
                                             ))
                                             .child(
                                                 div()
-                                                    .text_size(text::SMALL)
+                                                    .text_size(text::small())
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(t.fg)
                                                     .child("Public relays (n0)"),
@@ -1050,7 +1050,7 @@ impl Render for SetupSheet {
                                             .child(
                                                 div()
                                                     .font_family(mono(cx))
-                                                    .text_size(text::LABEL)
+                                                    .text_size(text::label())
                                                     .text_color(t.muted)
                                                     .child(format!("· {pub_meta}")),
                                             ),
@@ -1081,7 +1081,7 @@ impl Render for SetupSheet {
                                     .gap(space::MD)
                                     .child(
                                         div()
-                                            .text_size(text::BODY)
+                                            .text_size(text::body())
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(t.fg)
                                             .child(add_label),
@@ -1089,21 +1089,21 @@ impl Render for SetupSheet {
                                     .child(
                                         div()
                                             .font_family(mono(cx))
-                                            .text_size(text::LABEL)
+                                            .text_size(text::label())
                                             .text_color(t.muted)
                                             .child("detached-server →"),
                                     ),
                             )
                             .child(
                                 div()
-                                    .text_size(text::SMALL)
+                                    .text_size(text::small())
                                     .text_color(t.muted)
                                     .child("Run detached-server on a VPS near you for faster relayed links or privacy. Adds to the list; public relays can stay as fallback."),
                             ),
                     )
                     .child(
                         div()
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .text_color(t.muted)
                             .child("Detached runs no central service; relays see ciphertext only. You can change relays anytime in Settings › Remote."),
                     )
@@ -1155,7 +1155,7 @@ impl Render for SetupSheet {
                             .flex()
                             .items_center()
                             .gap(space::SM)
-                            .text_size(text::SMALL)
+                            .text_size(text::small())
                             .text_color(t.muted)
                             .child(ui::signal_dot(Signal::Pulse, cx))
                             .child(format!("Checking {domain}…"))
@@ -1166,7 +1166,7 @@ impl Render for SetupSheet {
                             .flex()
                             .items_center()
                             .gap(space::SM)
-                            .text_size(text::SMALL)
+                            .text_size(text::small())
                             .text_color(t.muted)
                             .child(ui::signal_dot(Signal::Pulse, cx))
                             .child(format!("Enrolling host with {domain}…"))
@@ -1184,7 +1184,7 @@ impl Render for SetupSheet {
                                         .flex()
                                         .items_center()
                                         .gap(space::SM)
-                                        .text_size(text::SMALL)
+                                        .text_size(text::small())
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(t.fg)
                                         .child(ui::signal_dot(Signal::Ready, cx))
@@ -1196,7 +1196,7 @@ impl Render for SetupSheet {
                                     &fp_label,
                                     cx,
                                 ))
-                                .child(div().text_size(text::LABEL).text_color(t.muted).child(
+                                .child(div().text_size(text::label()).text_color(t.muted).child(
                                     "Compare these four words with what detached-server printed.",
                                 ))
                                 .into_any_element(),
@@ -1282,13 +1282,13 @@ impl Render for SetupSheet {
                                     .aria_label(cmd.clone())
                                     .p(space::MD)
                                     .font_family(mono(cx))
-                                    .text_size(text::LABEL)
+                                    .text_size(text::label())
                                     .text_color(t.fg)
                                     .child(cmd),
                             )
                             .child(
                                 div()
-                                    .text_size(text::LABEL)
+                                    .text_size(text::label())
                                     .text_color(t.muted)
                                     .child("Listens on TCP 443 with Let's Encrypt and prints a one-time code. Sees ciphertext only."),
                             ),
@@ -1329,7 +1329,7 @@ impl Render for SetupSheet {
                     )
                     .child(
                         div()
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .text_color(t.muted)
                             .child("Closed to strangers: only this host's paired devices can use this server. This host keeps its allowlist synced automatically."),
                     )
@@ -1409,7 +1409,7 @@ impl Render for SetupSheet {
                                                     .p(space::MD)
                                                     .overflow_hidden()
                                                     .font_family(mono(cx))
-                                                    .text_size(text::LABEL)
+                                                    .text_size(text::label())
                                                     .text_color(t.fg)
                                                     .child(truncate_middle(encoded, 56)),
                                             )
@@ -1470,7 +1470,7 @@ impl Render for SetupSheet {
                                             ))
                                             .child(
                                                 div()
-                                                    .text_size(text::LABEL)
+                                                    .text_size(text::label())
                                                     .text_color(t.muted)
                                                     .child("Scan on phone"),
                                             ),
@@ -1493,7 +1493,7 @@ impl Render for SetupSheet {
                                                     .flex()
                                                     .items_center()
                                                     .gap(space::SM)
-                                                    .text_size(text::BODY)
+                                                    .text_size(text::body())
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(t.fg)
                                                     .child(ui::signal_dot(Signal::Pulse, cx))
@@ -1502,14 +1502,14 @@ impl Render for SetupSheet {
                                             .child(
                                                 div()
                                                     .font_family(mono(cx))
-                                                    .text_size(text::LABEL)
+                                                    .text_size(text::label())
                                                     .text_color(t.muted)
                                                     .child(fp),
                                             ),
                                     )
                                     .child(
                                         div()
-                                            .text_size(text::LABEL)
+                                            .text_size(text::label())
                                             .text_color(t.muted)
                                             .child("Paste the code on your laptop or scan the QR on your phone. Confirm its name and four-word key when it knocks."),
                                     ),
@@ -1534,7 +1534,7 @@ impl Render for SetupSheet {
                                             .id("remote.setup.knockName")
                                             .test_support()
                                             .aria_label(knock.name.clone())
-                                            .text_size(text::TITLE)
+                                            .text_size(text::title())
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(t.fg)
                                             .child(knock.name.clone()),
@@ -1549,7 +1549,7 @@ impl Render for SetupSheet {
                                     .child(
                                         div()
                                             .font_family(mono(cx))
-                                            .text_size(text::LABEL)
+                                            .text_size(text::label())
                                             .text_color(t.muted)
                                             .child(format!(
                                                 "iroh endpoint ed25519 · {}",
@@ -1560,7 +1560,7 @@ impl Render for SetupSheet {
                             .child(
                                 ui::card(div(), cx)
                                     .p(space::LG)
-                                    .text_size(text::SMALL)
+                                    .text_size(text::small())
                                     .text_color(t.fg)
                                     .child(format!(
                                         "Full equal access: approving grants chats, git, files, Settings, pairing and revoking, and {} terminal tabs.",
@@ -1607,14 +1607,14 @@ impl Render for SetupSheet {
                         .gap(space::MD)
                         .child(
                             div()
-                                .text_size(text::BODY)
+                                .text_size(text::body())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.fg)
                                 .child("Invitation expired"),
                         )
                         .child(
                             div()
-                                .text_size(text::SMALL)
+                                .text_size(text::small())
                                 .text_color(t.muted)
                                 .child("Generate a fresh one-time invitation or skip for now."),
                         )
@@ -1721,7 +1721,7 @@ impl Render for SetupSheet {
                                     .child(
                                         div()
                                             .font_family(mono(cx))
-                                            .text_size(text::LABEL)
+                                            .text_size(text::label())
                                             .text_color(t.muted)
                                             .child("systemd --user"),
                                     ),
@@ -1760,14 +1760,14 @@ impl Render for SetupSheet {
                             .gap(space::SM)
                             .child(
                                 div()
-                                    .text_size(text::BODY)
+                                    .text_size(text::body())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(t.fg)
                                     .child("Manage anytime in Settings › Remote"),
                             )
                             .child(
                                 div()
-                                    .text_size(text::SMALL)
+                                    .text_size(text::small())
                                     .text_color(t.muted)
                                     .child("Add your own servers, toggle public relays, run Test network, or invite devices in Settings › Remote."),
                             )
@@ -1816,7 +1816,7 @@ impl Render for SetupSheet {
                             .flex()
                             .items_center()
                             .gap(space::SM)
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .text_color(t.muted)
                             .child(ui::kbd("Esc", cx))
                             .child("close"),
@@ -1860,7 +1860,7 @@ fn summary_row(id: &'static str, label: &'static str, value: String, cx: &App) -
         .items_center()
         .justify_between()
         .gap(space::MD)
-        .text_size(text::LABEL)
+        .text_size(text::label())
         .child(div().text_color(t.muted).child(label))
         .child(div().font_family(mono(cx)).text_color(t.fg).child(value))
 }

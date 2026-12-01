@@ -725,7 +725,10 @@ impl Palette {
                 .text_color(t.muted)
                 .child(i.size(px(14.)))
         };
-        let small = div().flex_none().text_size(text::SMALL).text_color(t.muted);
+        let small = div()
+            .flex_none()
+            .text_size(text::small())
+            .text_color(t.muted);
         let jump = (i < 6
             && matches!(row.item, Item::Waiting(..) | Item::Recent(_))
             && self.input.read(cx).value().trim().is_empty())
@@ -748,7 +751,7 @@ impl Palette {
             .flex()
             .items_center()
             .gap(space::MD)
-            .h(ROW)
+            .h(theme::scale(ROW))
             .px(space::MD)
             .rounded(radius::ITEM)
             .when(on, |r| r.bg(t.popover_selected).shadow(vec![ring]))
@@ -771,7 +774,7 @@ impl Palette {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(text::SMALL)
+                            .text_size(text::small())
                             .text_color(t.muted)
                             .child(ui::highlighted(dir.to_string(), &dir_hits, cx)),
                     )
@@ -801,7 +804,7 @@ impl Palette {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(t.muted)
                         .child(detail),
                 ),
@@ -878,7 +881,7 @@ impl Render for Palette {
             .child(
                 div()
                     .flex_1()
-                    .text_size(text::TITLE)
+                    .text_size(text::title())
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(mode.title()),
             )
@@ -887,7 +890,7 @@ impl Render for Palette {
                     Checkbox::new("palette.all")
                         .checked(all)
                         .label("All repositories")
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(t.muted)
                         .on_hint_change(true, |on, _, cx| cx.global_mut::<Search>().all = *on),
                 )
@@ -895,7 +898,7 @@ impl Render for Palette {
         // `Input::h` sizes only multi-line inputs.
         let query = Styled::h(Input::new(&self.input).id("palette.query"), px(40.))
             .px(space::LG)
-            .text_size(text::TITLE)
+            .text_size(text::title())
             .rounded(radius::FIELD)
             .bg(t.input);
         let list = uniform_list(
@@ -910,7 +913,7 @@ impl Render for Palette {
         )
         .track_scroll(&self.scroll)
         .test_support()
-        .h(ROW * n as f32 + space::MD)
+        .h(theme::scale(ROW) * n as f32 + space::MD)
         .max_h(px(420.))
         .min_h_0()
         .px(space::MD)

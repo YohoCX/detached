@@ -751,7 +751,7 @@ impl Popup {
             .flex()
             .items_center()
             .gap(ui::space::MD)
-            .h(ui::theme::control::HEIGHT)
+            .h(ui::theme::control::height())
             .mx(ui::space::MD)
             .pl(ui::space::MD)
             .pr(ui::space::MD)
@@ -795,10 +795,10 @@ impl Popup {
                     .aria_label(*label)
                     .flex()
                     .items_end()
-                    .h(ui::theme::control::HEIGHT)
+                    .h(ui::theme::control::height())
                     .px(ui::space::XL)
                     .pb(ui::space::SM)
-                    .text_size(text::LABEL)
+                    .text_size(text::label())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.muted)
                     .child(*label)
@@ -849,7 +849,7 @@ impl Popup {
                                 div()
                                     .max_w(px(140.))
                                     .truncate()
-                                    .text_size(text::SMALL)
+                                    .text_size(text::small())
                                     .text_color(t.muted)
                                     .child(up)
                             }))
@@ -926,7 +926,7 @@ impl Popup {
                 .truncate()
                 .font_weight(FontWeight::MEDIUM)
                 .font_family(mono(cx))
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .text_color(t.muted)
                 .child(format!("{sha} {}", last.subject)),
         );
@@ -1047,7 +1047,7 @@ impl Popup {
                 .aria_label(format!("{sha} {} {}", c.subject, c.author))
                 .flex()
                 .gap(ui::space::SM)
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .child(
                     div()
                         .flex_none()
@@ -1196,7 +1196,7 @@ fn search(input: &Entity<InputState>, id: &'static str, cx: &App) -> Div {
     div().px(ui::space::MD).pb(ui::space::SM).child(
         Styled::h(ui::input(input, cx), px(36.))
             .id(id)
-            .text_size(text::TITLE),
+            .text_size(text::title()),
     )
 }
 

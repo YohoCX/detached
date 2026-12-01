@@ -69,7 +69,10 @@ a mouse press, scrolling or a focus change dismisses the labels.
 | `agent.chat` | Open a session chat in a named session, or a chat about the current repo in Main checkouts | | M2 | H11 |
 | `tabs.next` / `tabs.prev` | Next / previous tab in the focused pane | Cmd+Shift+] / Cmd+Shift+[ | W4 | F |
 | `panel.sessions` | Show or Hide Sessions | Cmd+2 | Sessions | F |
-| `panel.changes` | Session Changes | Cmd+0 | Sessions | F |
+| `panel.changes` | Session Changes | Cmd+3 | Sessions | F |
+| `text.increase` | Increase Text Size | Cmd+= / Cmd+Shift+= / Cmd++ | 0.8.0 | F1 |
+| `text.decrease` | Decrease Text Size | Cmd+- | 0.8.0 | F1 |
+| `text.reset` | Reset Text Size | Cmd+0 | 0.8.0 | F1 |
 | `panel.overview` | Overview | Cmd+Shift+Space O | 0.8.0 | F |
 | `panel.review` | Review | Cmd+Shift+Space R | 0.8.0 | F |
 | `review.merge` | Accept and merge in Review | A | 0.8.0 | F |
@@ -111,6 +114,8 @@ Chords are bound in the window's context, so a focused text field or editor keep
 of a chord: Cmd+[ and Cmd+] (outdent, indent) in an editable multi-line field, and on macOS
 Cmd+Shift+F (replace) in an editor. The viewer's read-only editor is the exception: there the app's
 chords win, while Cmd+F (its search) and Cmd+C stay its own.
+
+Text-size shortcuts also work in focused text fields, editors, and terminals.
 
 With an empty session switcher query, Cmd+1 through Cmd+6 on macOS (Ctrl+1 through Ctrl+6 on
 Linux) open the corresponding waiting entry or recent chat or terminal.

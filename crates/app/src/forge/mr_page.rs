@@ -492,7 +492,7 @@ impl MrPage {
             .items_center()
             .gap(ui::space::MD)
             .min_w_0()
-            .text_size(text::TITLE)
+            .text_size(text::title())
             .child(
                 labeled("mr.number", format!("{sign}{}", self.number))
                     .font_weight(FontWeight::SEMIBOLD),
@@ -522,10 +522,10 @@ impl MrPage {
                             .test_support()
                             .aria_label(format!("Pipeline {}", name(&s)))
                             .gap(ui::space::XS)
-                            .h(px(24.))
+                            .h(theme::scale(px(24.)))
                             .px(ui::space::SM)
                             .rounded(radius::ICON_BUTTON)
-                            .text_size(text::SMALL)
+                            .text_size(text::small())
                             .hover(|d| d.bg(t.hover))
                             .tooltip(|window, cx| Tooltip::new("Pipelines").build(window, cx))
                             .on_hint_click(move |_, window, cx| {
@@ -589,7 +589,7 @@ impl MrPage {
             .items_center()
             .gap(ui::space::SM)
             .min_w_0()
-            .text_size(text::SMALL)
+            .text_size(text::small())
             .child(
                 div()
                     .flex_none()
@@ -626,7 +626,7 @@ impl MrPage {
                 .px(ui::space::SM)
                 .rounded(radius::PILL)
                 .bg(t.hover)
-                .text_size(text::LABEL)
+                .text_size(text::label())
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(l.clone())
         };
@@ -648,7 +648,7 @@ impl MrPage {
             labelled(id, format!("{dt} {}", all.join(", ")))
                 .flex()
                 .gap(ui::space::LG)
-                .text_size(text::SMALL)
+                .text_size(text::small())
                 .child(div().flex_none().w(px(80.)).text_color(t.muted).child(dt))
                 .child(dd)
                 .into_any_element()
@@ -795,7 +795,7 @@ impl MrPage {
                     .child(
                         div()
                             .mt(ui::space::SM)
-                            .text_size(text::LABEL)
+                            .text_size(text::label())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(t.muted)
                             .child("ACTIVITY"),
@@ -818,7 +818,7 @@ impl MrPage {
                 .test_support()
                 .aria_label(format!("{short} {}", c.subject))
                 .aria_selected(on)
-                .h(ui::theme::control::HEIGHT)
+                .h(ui::theme::control::height())
                 .mx(ui::space::SM)
                 .whitespace_nowrap()
                 .on_hint_click(cx.listener(move |this, _, _, cx| this.select(sha.clone(), cx)))
@@ -879,7 +879,7 @@ impl MrPage {
                     .test_support()
                     .aria_label(f.path.clone())
                     .aria_selected(on)
-                    .h(ui::theme::control::HEIGHT)
+                    .h(ui::theme::control::height())
                     .mx(ui::space::SM)
                     .whitespace_nowrap()
                     .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
@@ -904,7 +904,7 @@ impl MrPage {
                                 .rounded(radius::PILL)
                                 .bg(t.selected)
                                 .text_color(t.accent)
-                                .text_size(text::LABEL)
+                                .text_size(text::label())
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .tooltip(move |window, cx| {
                                     Tooltip::new(tip.clone()).build(window, cx)
@@ -926,7 +926,7 @@ impl MrPage {
                     .px(ui::space::XL)
                     .pt(ui::space::MD)
                     .pb(ui::space::SM)
-                    .text_size(text::LABEL)
+                    .text_size(text::label())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.muted)
                     .child(head.to_uppercase()),
@@ -1025,7 +1025,7 @@ impl Render for MrPage {
 }
 
 fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
-    page::muted(text, cx).flex_none().text_size(text::SMALL)
+    page::muted(text, cx).flex_none().text_size(text::small())
 }
 
 /// Views of `threads`, each kept from `old` when it shows the same thread, so an open reply
@@ -1118,7 +1118,7 @@ fn pill(
         .border_1()
         .border_color(edge)
         .rounded(radius::PILL)
-        .text_size(text::LABEL)
+        .text_size(text::label())
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(color)
         .child(shown)

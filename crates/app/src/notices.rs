@@ -106,12 +106,12 @@ fn toast(
         Activity::global(cx).update(cx, |a, cx| a.dismiss(id, cx))
     };
     let close = ui::titled(
-        ui::icon_button("close", Icon::Close.size(text::SMALL), cx),
+        ui::icon_button("close", Icon::Close.size(theme::control::SMALL_ICON), cx),
         "Dismiss",
     )
     .test_support()
-    .h(segment::HEIGHT)
-    .min_w(segment::HEIGHT)
+    .h(segment::height())
+    .min_w(segment::height())
     .on_hint_click(dismiss)
     .into_any_element();
 
@@ -121,7 +121,7 @@ fn toast(
             .pl(space::LG)
             .max_h(space::PAGE * 5.)
             .overflow_y_scroll()
-            .text_size(text::SMALL)
+            .text_size(text::small())
             .text_color(if n.level == Level::Error {
                 t.fg
             } else {
@@ -137,7 +137,7 @@ fn toast(
             .max_h(space::PAGE * 5.)
             .overflow_y_scroll()
             .font_family(mono(cx))
-            .text_size(text::LABEL)
+            .text_size(text::label())
             .text_color(t.muted)
             .children(
                 n.files
@@ -151,7 +151,7 @@ fn toast(
             ui::primary_button("toast.action", label.clone(), cx)
                 .test_support()
                 .aria_label(label)
-                .h(segment::HEIGHT)
+                .h(segment::height())
                 .px(space::LG)
                 .on_hint_click(move |_, w, cx| {
                     Activity::global(cx).update(cx, |a, cx| a.dismiss(id, cx));
@@ -163,7 +163,7 @@ fn toast(
         Some(
             ui::primary_button("open", "Open", cx)
                 .test_support()
-                .h(segment::HEIGHT)
+                .h(segment::height())
                 .px(space::LG)
                 .on_hint_click(move |_, _, cx| {
                     Activity::global(cx).update(cx, |a, cx| a.dismiss(id, cx));
@@ -175,7 +175,7 @@ fn toast(
         Some(
             ui::primary_button("reveal", "Open file", cx)
                 .test_support()
-                .h(segment::HEIGHT)
+                .h(segment::height())
                 .px(space::LG)
                 .on_hint_click(move |_, _, cx| {
                     Activity::global(cx).update(cx, |a, cx| a.dismiss(id, cx));
@@ -193,7 +193,7 @@ fn toast(
         Some(
             ui::primary_button("copy", "Copy", cx)
                 .test_support()
-                .h(segment::HEIGHT)
+                .h(segment::height())
                 .px(space::LG)
                 .on_hint_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
@@ -237,7 +237,7 @@ fn toast(
                 .test_support()
                 .aria_label(status_text.clone())
                 .font_family(mono(cx))
-                .text_size(text::LABEL)
+                .text_size(text::label())
                 .text_color(t.muted)
                 .child(status_text),
         )

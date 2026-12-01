@@ -75,9 +75,9 @@ fn explorer_modes_keep_their_labels_and_show_their_shortcuts_on_hover(cx: &mut T
     let app = &mut open_app(cx);
     app.click("sessions.row.main");
     let (files, changes) = if cfg!(target_os = "macos") {
-        ("Files  ⌘1", "Changes  ⌘0")
+        ("Files  ⌘1", "Changes  ⌘3")
     } else {
-        ("Files  Ctrl+1", "Changes  Ctrl+0")
+        ("Files  Ctrl+1", "Changes  Ctrl+3")
     };
     for (id, label, tooltip) in [
         ("tree.files", "Files", files),
@@ -210,7 +210,7 @@ fn explorer_remembers_chats_and_keeps_the_existing_shortcuts(cx: &mut TestAppCon
     toggle_chats(reopened);
     reopened.press("secondary-1");
     assert_eq!(reopened.find("tree.files").unwrap().checked(), Some(true));
-    reopened.press("secondary-0");
+    reopened.press("secondary-3");
     assert_eq!(reopened.find("tree.changes").unwrap().checked(), Some(true));
 }
 

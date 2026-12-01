@@ -16,7 +16,8 @@ pub fn paint(row: &LogRow) -> impl IntoElement {
         move |b, _, window, cx| {
             let t = theme(cx);
             let at = |c: u32, y: f32| b.origin + point(px(c as f32 * LANE + LANE / 2.), px(y));
-            let halves = [(&top, 0., ROW / 2.), (&bottom, ROW / 2., ROW)];
+            let height = f32::from(b.size.height);
+            let halves = [(&top, 0., height / 2.), (&bottom, height / 2., height)];
             // Butt caps: lyon's LineCap is not exported, and each end is clipped or under a dot.
             for (edges, y1, y2) in halves {
                 for &Edge { from, to, color } in edges {
@@ -33,7 +34,7 @@ pub fn paint(row: &LogRow) -> impl IntoElement {
                     }
                 }
             }
-            let dot = Bounds::centered_at(at(column, ROW / 2.), size(px(8.), px(8.)));
+            let dot = Bounds::centered_at(at(column, height / 2.), size(px(8.), px(8.)));
             window.paint_quad(fill(dot, t.lane(color)).corner_radii(px(4.)));
         },
     )

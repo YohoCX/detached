@@ -7,7 +7,7 @@ use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
 use crate::ui::key_hints::HintClick;
-use crate::ui::{self, GAP, Icon, text};
+use crate::ui::{self, GAP, Icon, text, theme};
 use crate::{chat, dock, util};
 
 pub(super) fn list(tabs: Vec<chat::Tab>, cx: &App) -> impl IntoElement + use<> {
@@ -31,7 +31,7 @@ pub(super) fn list(tabs: Vec<chat::Tab>, cx: &App) -> impl IntoElement + use<> {
             .aria_description(format!("{state:?} · {}", tab.place))
             .flex_none()
             .py(GAP / 3.)
-            .text_size(text::SMALL)
+            .text_size(text::small())
             .child(div().flex_none().child(chat::state_icon(state, cx)))
             .child(div().min_w_0().truncate().child(title))
             .on_hint_click(move |_, _, cx| chat::show_owned(tab.owner.clone(), doc.clone(), cx))
@@ -49,8 +49,8 @@ pub(super) fn list(tabs: Vec<chat::Tab>, cx: &App) -> impl IntoElement + use<> {
                 .aria_label("New chat")
                 .flex_none()
                 .py(GAP / 3.)
-                .text_size(text::SMALL)
-                .child(Icon::Plus.size(text::SMALL))
+                .text_size(text::small())
+                .child(Icon::Plus.size(theme::control::SMALL_ICON))
                 .child("New chat")
                 .on_hint_click(|_, w, cx| chat::choose_chat(w, cx)),
         )

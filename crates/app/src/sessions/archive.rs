@@ -281,7 +281,7 @@ impl Render for Archive {
             .overflow_y_scroll()
             .child(
                 div()
-                    .text_size(text::TITLE)
+                    .text_size(text::title())
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Workspace archive"),
             );
@@ -334,7 +334,7 @@ impl Render for Archive {
                             .child(
                                 div()
                                     .text_color(t.muted)
-                                    .text_size(text::SMALL)
+                                    .text_size(text::small())
                                     .child(names)
                                     .when_some(set.default_branch(), |d, branch| {
                                         d.child(format!(" · {branch}"))
@@ -343,7 +343,7 @@ impl Render for Archive {
                             .child(
                                 div()
                                     .text_color(t.muted)
-                                    .text_size(text::SMALL)
+                                    .text_size(text::small())
                                     .child(worktrees.to_owned())
                                     .when_some(when, |d, when| d.child(format!(" · {when}"))),
                             ),
@@ -453,7 +453,7 @@ impl Render for Archive {
                     .gap(GAP)
                     .child(
                         div()
-                            .text_size(text::SMALL)
+                            .text_size(text::small())
                             .text_color(t.muted)
                             .child("Archived tabs"),
                     )
@@ -511,7 +511,7 @@ impl Render for Archive {
             page = page.child(
                 div()
                     .pt(GAP)
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .text_color(t.muted)
                     .child(format!(
                         "{} · {}",
@@ -649,7 +649,7 @@ impl Render for Transcript {
             .overflow_y_scroll()
             .child(
                 div()
-                    .text_size(text::TITLE)
+                    .text_size(text::title())
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.title.clone()),
             );
@@ -705,7 +705,7 @@ impl Render for Transcript {
                             })
                             .child(
                                 div()
-                                    .text_size(ui::text::LABEL)
+                                    .text_size(ui::text::label())
                                     .text_color(t.muted)
                                     .child(label.to_string()),
                             )

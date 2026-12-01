@@ -74,7 +74,7 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     register_page(cx, "sharing", "Sharing", Group::Repo, sharing::page);
     register_page(cx, "skills", "Skills", Group::Repo, skills::page);
     register_page(cx, "worktrees", "Worktrees", Group::Repo, worktrees::page);
-    vec![]
+    ui::appearance::register(cx)
 }
 
 /// Holds the dialog while it is open; it takes no room.
@@ -185,7 +185,7 @@ impl Dialog {
                 div()
                     .px(ui::space::MD)
                     .pb(ui::space::SM)
-                    .text_size(text::HEADING)
+                    .text_size(text::heading())
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Settings"),
             );
@@ -215,7 +215,7 @@ impl Dialog {
                 ui::row(format!("settings.nav.{id}"), on, cx)
                     .test_support()
                     .flex_none()
-                    .h(ui::theme::control::HEIGHT)
+                    .h(ui::theme::control::height())
                     .role(Role::Tab)
                     .aria_label(title)
                     .aria_selected(on)

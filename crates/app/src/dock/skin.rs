@@ -99,7 +99,7 @@ fn estimate(title: &str, closable: bool, window: &Window, cx: &App) -> f32 {
     run.font.weight = FontWeight::MEDIUM;
     let text = window
         .text_system()
-        .shape_line(title, text::BODY, &[run], None);
+        .shape_line(title, text::body(), &[run], None);
     text.width.min(TAB_TITLE).as_f32() + if closable { 34. } else { 20. }
 }
 
@@ -306,9 +306,9 @@ impl TabGroupRenderer for Group {
                     } else {
                         ui::theme::segment::PAD
                     })
-                    .h(ui::theme::control::HEIGHT)
+                    .h(ui::theme::control::height())
                     .rounded(radius::KBD)
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .when(preview, |d| d.italic())
                     .when_some(l.tip.clone(), |d, tip| {
                         d.aria_description(tip.clone())
@@ -416,11 +416,15 @@ impl TabGroupRenderer for Group {
             .gap(space::XS)
             .overflow_hidden()
             .children(tabs)
-            .child(div().id("tabs.end").flex_1().h(px(24.)).on_drop(
-                move |drag: &panes::Drag, w, cx| {
-                    panes::drop_tab(drag, node, Some(count), None, w, cx)
-                },
-            ))
+            .child(
+                div()
+                    .id("tabs.end")
+                    .flex_1()
+                    .h(theme::scale(px(24.)))
+                    .on_drop(move |drag: &panes::Drag, w, cx| {
+                        panes::drop_tab(drag, node, Some(count), None, w, cx)
+                    }),
+            )
             .children(more)
             .on_prepaint(move |b, window, _| measured(&fit.room, node, b.size.width, window));
         div()
@@ -429,7 +433,7 @@ impl TabGroupRenderer for Group {
             .flex_none()
             .items_center()
             .gap(space::XS)
-            .h(px(32.))
+            .h(theme::scale(px(32.)))
             .px(space::MD)
             .drag_over::<DragDoc>({
                 let hover = t.hover;
@@ -446,7 +450,7 @@ impl TabGroupRenderer for Group {
                     .map_or(0, |a| panes::count(a.read(cx)).saturating_sub(1));
                 d.child(
                     div()
-                        .text_size(text::SMALL)
+                        .text_size(text::small())
                         .text_color(t.muted)
                         .child(format!("{hidden} panes hidden")),
                 )
@@ -464,7 +468,7 @@ impl TabGroupRenderer for Group {
                                 .id("tabs.noRepos")
                                 .test_support()
                                 .aria_label("No repos attached")
-                                .text_size(text::SMALL)
+                                .text_size(text::small())
                                 .text_color(t.muted)
                                 .child("No repos attached"),
                         )
@@ -602,7 +606,7 @@ pub(super) fn hints(cx: &App) -> Div {
             .items_center()
             .gap(space::XL)
             .w(px(260.))
-            .h(ui::theme::control::HEIGHT)
+            .h(ui::theme::control::height())
             .px(ui::theme::segment::PAD)
             .rounded(radius::ITEM)
             .hover(|s| s.bg(t.hover))

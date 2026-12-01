@@ -345,7 +345,7 @@ impl NoteCard {
                     .id("room.note.body")
                     .test_support()
                     .aria_label(self.note.body.clone())
-                    .text_size(text::SMALL)
+                    .text_size(text::small())
                     .child(self.note.body.clone()),
             )
             .child(
@@ -399,7 +399,7 @@ fn anchor_label(anchor: &Anchor, checkout: bool, cx: &App) -> Div {
     }
     div()
         .font_family(mono(cx))
-        .text_size(text::LABEL)
+        .text_size(text::label())
         .text_color(theme(cx).muted)
         .child(label)
 }
