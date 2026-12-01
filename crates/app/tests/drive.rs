@@ -65,7 +65,9 @@ mod drive {
         });
         let sb = Sandbox::new();
         seed(&sb, repos);
-        let (cx, window) = common::headless(&sb, |_| {});
+        let (mut cx, window) = common::headless(&sb, |_| {});
+        // As the app does, so edits in the repos show without a Fetch.
+        cx.update(kernel::invalidate::watch);
         let mut d = Driver { cx, window, dir };
         loop {
             let Ok(stream) = rx.try_recv() else {
