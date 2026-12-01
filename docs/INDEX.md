@@ -51,5 +51,5 @@ PLAN-AGENT-HOST §12 defines the layout.
 - docs/crates/kernel/src/sharing.md — crates/kernel/src/sharing.rs, crates/app/src/settings/sharing.rs, crates/kernel/src/calls/settings.rs — read when changing how sharing loads, how an item is accepted or moved, or where Council settings are saved.
 - docs/crates/kernel/src/waiting.md — crates/kernel/src/waiting.rs, crates/app/src/waiting.rs, crates/app/src/shell — read when changing Needs you, the Dock badge or waiting-first chat and session lists.
 - docs/crates/kernel/src/workspace.md — crates/kernel/src/workspace.rs, crates/kernel/src/repo.rs, crates/kernel/src/settings.rs, crates/kernel/src/nav.rs, crates/app/src/dock — read when switching machines or applying a scoped status or settings snapshot.
-- docs/crates/remote/src.md — crates/remote/src — read when connecting a remote workspace, changing relays or diagnosing the active path.
+- docs/crates/remote/src.md — crates/remote/src, crates/app/src/remote.rs — read when connecting or restoring a paired host, changing relays or diagnosing the active path.
 - docs/crates/server/src.md — crates/server/src, crates/server/packaging, crates/server/Dockerfile — read when installing or operating an own relay or wiring the host and joining device to it.

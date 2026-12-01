@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     PathInfo, RELAY_BLOCK, client, client_fingerprint, connect, fingerprint_for, host, host_key,
-    live_path, open, register_host, switch_to_host,
+    live_path, open, remember_host, switch_to_host,
 };
 use crate::keymap;
 use crate::shell;
@@ -488,6 +488,10 @@ impl ConnectSheet {
         cx: &mut Context<Self>,
     ) {
         self._tick_task = None;
+        let Some(addr) = invitation.endpoint_addr() else {
+            self.fail_knock("Host endpoint address is invalid.", cx);
+            return;
+        };
         let remote = match opener {
             Some(open_fn) => {
                 let inv = invitation.clone();
@@ -498,15 +502,9 @@ impl ConnectSheet {
                     cx,
                 )
             }
-            None => {
-                let Some(addr) = invitation.endpoint_addr() else {
-                    self.fail_knock("Host endpoint address is invalid.", cx);
-                    return;
-                };
-                connect(addr, invitation.workspace.clone(), cx)
-            }
+            None => connect(addr.clone(), invitation.workspace.clone(), cx),
         };
-        register_host(invitation.name.clone(), remote.clone(), cx);
+        remember_host(invitation.name.clone(), addr, remote.clone(), cx);
         if remote.read(cx).state() == &LinkState::Online {
             self.step = ConnectStep::Connected {
                 invitation: Box::new(invitation),

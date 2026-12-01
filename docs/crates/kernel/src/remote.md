@@ -67,9 +67,9 @@ and operations, including agent adapter progress. The host authorizes connection
    then publishes the roster and recent pair and revoke events to subscribed clients. The initial
    roster sets the event baseline on each connection. Receiving the same event through several
    workspace subscriptions shows one toast. A pairing toast's Revoke action contacts the issuing
-   host from any workspace. Revocation and remote off invalidate the affected subscriptions,
-   queries and PTY attachments immediately. On revocation the client drops its workspace and live
-   mirrors, including chats and waiting entries.
+   host from any workspace. Revocation and remote off invalidate subscriptions, queries and PTY
+   attachments immediately. Revocation clears the affected client's live mirrors, including chats
+   and waiting entries, and forgets the host from its [saved list](../../remote/src.md#flow).
 11. On a Unix host, `detached-cli devices`, `revoke <name or endpoint>`, `remote on`, and `pair`
     use the running host's owner socket in the data directory. The socket checks the peer's UID
     against the host process's effective UID. `pair` prints a desktop Connect invitation with the
@@ -140,8 +140,8 @@ and operations, including agent adapter progress. The host authorizes connection
   window handoff, display propagation, competing owners, stale sockets, linger and keyring status.
 - Kernel `update.rs` covers version changes, cancellation, failures and restart. Core `update/deb.rs`
   checks package signatures and the installed version. App `tests/settings.rs` checks confirmations.
-- App `tests/remote_pair.rs` and `src/remote/pair.rs` cover invitation encoding, QR rendering,
-  Connect, Invite, Confirm, Escape, expiry, denial, approval and revocation from a pairing toast.
+- App `tests/remote_pair.rs` and `src/remote/pair.rs` cover invitation encoding, QR rendering, pairing
+  sheets, approval, denial, expiry, toast revocation and reconnect and removal across client restarts.
 - App `tests/remote_settings.rs`, `src/settings/remote.rs` and `src/remote/setup.rs` cover guided
   setup, relay choices and enrollment, network diagnostics, device labels, guarded actions and restart.
 - Kernel `session/tests.rs` and `session/plan_loop.rs` cover mirrored chats, asks, competing commands,

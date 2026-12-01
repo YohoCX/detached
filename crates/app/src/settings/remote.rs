@@ -448,17 +448,25 @@ impl RemotePage {
                     });
                 }));
             }
-            DangerAction::Revoke { endpoint, name, .. } => {
-                let remote = self.active_host(cx).map(|h| h.remote);
+            DangerAction::Revoke {
+                endpoint,
+                name,
+                is_self,
+            } => {
+                let host = self.active_host(cx);
                 self._action_task = Some(cx.spawn(async move |this, cx| {
+                    let forget = host.as_ref().filter(|_| is_self).map(|h| h.id.clone());
                     let cmd = Command::Revoke { endpoint };
-                    let result = match remote {
-                        Some(remote) => {
-                            let task = cx.update(|cx| remote.read(cx).manage(cmd, cx));
+                    let result = match host {
+                        Some(host) => {
+                            let task = cx.update(|cx| host.remote.read(cx).manage(cmd, cx));
                             outcome_unit(task.await)
                         }
                         None => cx.update(|cx| devices::local(cx, cmd)).await.map(|_| ()),
                     };
+                    if result.is_ok() && let Some(id) = forget {
+                        cx.update(|cx| remote::forget_saved_host(&id, cx));
+                    }
                     _ = this.update(cx, |this, cx| {
                         this.busy = false;
                         match result {

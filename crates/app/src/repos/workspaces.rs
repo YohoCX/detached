@@ -455,6 +455,7 @@ impl Workspaces {
             }
         };
         let remote = host.remote.clone();
+        let host_id = host.id.clone();
         div()
             .id(("workspaces.host", i))
             .test_support()
@@ -501,6 +502,16 @@ impl Workspaces {
                     ),
             )
             .children(trailing)
+            .child(
+                ui::quiet_button(("workspaces.host.remove", i), "Remove", cx)
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(format!("Remove {}", host.name))
+                    .on_hint_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        remote::remove_host(&host_id, window, cx);
+                    }),
+            )
             .into_any_element()
     }
 

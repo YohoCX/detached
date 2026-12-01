@@ -71,6 +71,9 @@ Run Detached on a Linux host and connect from a Mac or Linux desktop on the same
    (Cmd+Shift+H, or Ctrl+Shift+H on Linux). Paste the invite, compare the host fingerprint and
    name the device. Compare the new device's fingerprint on the inviting desktop and approve it.
 
+After a restart, paired hosts reappear in **Remote hosts** and reconnect in the background.
+Use **Remove** in the switcher to forget a host on this desktop.
+
 **Pairing grants full owner access.** A paired desktop can use host repos, files, merge requests
 and pipelines, chats, missions, Council, the plan loop, processes, plugins, Settings and terminals.
 This includes credentials, environment values and device management. In a host workspace, Cmd+T

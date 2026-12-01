@@ -7,7 +7,7 @@ use common::*;
 use detached_app::remote::pair::{self, Invitation, InviteTarget};
 use detached_app::remote::{self, fingerprint_for};
 use detached_core::api;
-use detached_remote::SecretKey;
+use detached_remote::{Relays, SecretKey};
 use futures::StreamExt;
 use futures::channel::mpsc;
 use gpui_kit::{ElementId, Task, TestAppContext, VisualTestContext};
@@ -19,6 +19,13 @@ use kernel::workspace::Workspace;
 
 fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
     cx.find(id).and_then(|e| e.label().map(String::from))
+}
+
+fn has_saved_host(cx: &mut VisualTestContext, id: &str) -> bool {
+    cx.settings(|s| {
+        s.block::<serde_json::Value>("remote_hosts")
+            .is_some_and(|hosts| hosts.get(id).is_some())
+    })
 }
 
 fn boot_host(
@@ -204,6 +211,101 @@ fn connect_sheet_decodes_names_compares_fingerprints_and_opens_synced_host(
             .unwrap_or_default()
             .starts_with("Home · linux")
     );
+    wait_until(&mut app, |cx| has_saved_host(cx, &host_key));
+    manage(&host, Command::Revoke { endpoint: client_key });
+    wait_until(&mut app, |cx| {
+        cx.find("shell.hostRevoked").is_some() && !has_saved_host(cx, &host_key)
+    });
+}
+
+#[gpui_kit::test]
+fn paired_host_reconnects_after_restart_and_remove_survives_it(cx: &mut TestAppContext) {
+    let direct = |sb: &Sandbox| {
+        sb.state
+            .set_block(
+                remote::RELAY_BLOCK,
+                Relays {
+                    public: false,
+                    owned: vec![],
+                },
+            )
+            .unwrap();
+    };
+    let (host, _host_dir, workspace) = boot_host(cx, |sb| {
+        direct(sb);
+        repo(sb, "host-app");
+    });
+    host.update(remote::install);
+    manage(&host, Command::SetEnabled(true));
+    let link = host
+        .foreground_executor()
+        .block_test(host.update(|cx| remote::host(cx)))
+        .unwrap();
+    let host_id = link.id().to_string();
+
+    let mut first = cx.new_app();
+    let TestApp { cx: mut app, sb } = open_app_with(&mut first, direct);
+    app.update(|_, cx| remote::install(cx));
+    wait_until(&mut app, |_| link.addr().ip_addrs().next().is_some());
+    let mut invite = Invitation::decode(&make_invite(&host, &host_id, &workspace)).unwrap();
+    invite.relays.clear();
+    invite.addrs = link.addr().ip_addrs().map(|addr| addr.to_string()).collect();
+    let code = invite.encode().unwrap();
+    app.press("secondary-shift-c");
+    app.click("remote.connect.code");
+    app.input(&code);
+    app.click("remote.connect.continue");
+    app.click("remote.connect.knock");
+    let pending = || host.read(|cx| devices::snapshot(cx)?.pending.first().cloned());
+    wait_until(&mut app, |_| pending().is_some());
+    manage(
+        &host,
+        Command::Approve {
+            knock: pending().unwrap().id,
+        },
+    );
+    wait_until(&mut app, |cx| cx.find("remote.connect.open").is_some());
+    app.click("remote.connect.open");
+    wait_until(&mut app, |cx| cx.find("title.host").is_some());
+    wait_until(&mut app, |cx| has_saved_host(cx, &host_id));
+    drop(app);
+    first.quit();
+    drop(first);
+
+    let mut second = cx.new_app();
+    let mut app = boot_app(&mut second, &sb);
+    app.update(|_, cx| remote::install(cx));
+    app.press("secondary-shift-h");
+    wait_until(&mut app, |cx| {
+        label(cx, ("workspaces.host", 0usize)).as_deref() == Some("Home · linux")
+    });
+    wait_until(&mut app, |cx| {
+        cx.update(|_, cx| {
+            remote::hosts(cx).iter().any(|host| {
+                host.id == host_id
+                    && host.state == LinkState::Online
+                    && host.scope.workspace == workspace
+                    && host.last_seen_at.is_some()
+            })
+        })
+    });
+    assert!(app.workspace(|w, _| w.scope().id().is_local()));
+    app.click(("workspaces.host.remove", 0usize));
+    wait_until(&mut app, |cx| !has_saved_host(cx, &host_id));
+    assert!(app.find(("workspaces.host", 0usize)).is_none());
+    drop(app);
+    second.quit();
+    drop(second);
+
+    let mut third = cx.new_app();
+    let mut app = boot_app(&mut third, &sb);
+    app.update(|_, cx| remote::install(cx));
+    settle(&third);
+    app.press("secondary-shift-h");
+    assert!(app.find("workspaces.remoteHeader").is_some());
+    assert!(app.find(("workspaces.host", 0usize)).is_none());
+    assert!(!has_saved_host(&mut app, &host_id));
+    host.foreground_executor().block_test(link.close());
 }
 
 #[gpui_kit::test]

@@ -32,11 +32,14 @@ revocation and workspace authorization.
 ## Flow
 
 1. Desktop startup observes the persistent device roster and `remote_relays` settings block
-   in `crates/app/src/remote.rs`. A host with access enabled starts accepting streams. Clients
-   start their endpoint on demand.
+   in `crates/app/src/remote.rs`. A host with access enabled starts accepting streams. The client
+   reads its `remote_hosts` settings block and reconnects each paired host in the background.
+   The switcher shows each host's status while the active workspace stays local at startup.
 2. An invitation supplies the host's endpoint ID and address hints. With public relays enabled,
    iroh's n0 lookup can also resolve the ID. For enrollment, compare the relay fingerprint, then
    submit the signed proof. A joining device submits its own-relay grant before dialing that relay.
+   On approval the client saves the host's name, endpoint ID, relay URLs, direct addresses, workspace
+   ID and last seen time. Remove in the workspace switcher and revocation clear the saved entry.
 3. Before a new relay-capable IPv4 dial, including reconnects, the client asks Cloudflare
    STUN for the mapping of a throwaway UDP socket, with Google STUN as fallback. Each attempt
    lasts up to 400 ms. On a relayed path the client first advertises 64 ports above that sample.
@@ -54,8 +57,9 @@ revocation and workspace authorization.
    a failed push and after changes to its home relay connection. The host checks authorization
    locally even while an own relay still has a stale roster.
 6. Changing the relay list projects the settings to existing subscribers before changing the
-   host endpoint's map. Subsequent client opens use the projected relay URLs with the
-   invitation's direct hints. The kernel takes a fresh snapshot after reconnect.
+   host endpoint's map. Clients save the projected relay URLs, refresh direct hints from successful
+   direct paths and track last seen while connected. A reconnect can use a saved relay to reach the
+   same endpoint after its direct address changes. The kernel takes a fresh snapshot on reconnect.
 
 ## Gotchas
 
@@ -85,5 +89,6 @@ predicted path classification and exchanges frames on the original stream after 
 `crates/app/tests/remote_settings.rs` checks the live RTT fallback and root-dot trimming in the
 Network check sheet.
 `crates/kernel/src/remote.rs` tests the settings acknowledgment barrier on the GPUI clock.
-`crates/app/src/remote.rs` covers host-key persistence and damaged keys. The owner's spikes A
-and B qualify the office route and installed headless host.
+`crates/app/src/remote.rs` covers the paired-host settings round-trip, host-key persistence and
+damaged keys. `crates/app/tests/remote_pair.rs` covers client restart, reconnect and removal over
+local iroh endpoints. The owner's spikes A and B qualify the office route and installed headless host.

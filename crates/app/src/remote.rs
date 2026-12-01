@@ -1,9 +1,10 @@
 pub mod pair;
 pub mod setup;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
-use std::time::Instant;
+use std::sync::{Arc, Mutex as SyncMutex};
+use std::time::{Duration, Instant};
 
 use detached_core::error::{Error, Result};
 use detached_remote::{
@@ -11,7 +12,7 @@ use detached_remote::{
     Relays, Roster, SecretKey, TransportAddr, fingerprint,
 };
 use futures::StreamExt;
-use futures::channel::mpsc;
+use futures::channel::{mpsc, oneshot};
 use futures::future::{Either, select};
 use futures::lock::Mutex;
 use gpui_kit::{App, AppContext, Context, Entity, Global, Subscription, Task, Window};
@@ -23,10 +24,29 @@ use kernel::settings::Settings;
 use kernel::waiting::{Kind as WaitKind, Waiting};
 use kernel::workspace::Workspace;
 use kernel::{blocking, chat as kernel_chat, core, proc};
+use serde::{Deserialize, Serialize};
 
 use crate::ui::Signal;
 
 pub const RELAY_BLOCK: &str = "remote_relays";
+const HOSTS_BLOCK: &str = "remote_hosts";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct SavedHost {
+    name: String,
+    addr: EndpointAddr,
+    workspace: String,
+    last_seen_at: Option<i64>,
+}
+
+type SavedHosts = BTreeMap<String, SavedHost>;
+type HostEdits = BTreeMap<String, Option<SavedHost>>;
+
+#[derive(Default)]
+struct HostSaves {
+    pending: Arc<SyncMutex<Option<HostEdits>>>,
+    done: Option<oneshot::Receiver<()>>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathInfo {
@@ -175,6 +195,7 @@ impl HostView {
 
 struct HostRecord {
     name: String,
+    addr: Option<EndpointAddr>,
     remote: Entity<Remote>,
     last_state: LinkState,
     path_override: Option<PathInfo>,
@@ -183,6 +204,7 @@ struct HostRecord {
     last_work: Vec<LastWork>,
     revoked_at: Option<i64>,
     _sub: Subscription,
+    settings_sub: Option<Subscription>,
 }
 
 #[derive(Default)]
@@ -193,11 +215,58 @@ pub struct Hosts {
     removed: HashSet<String>,
     client_id: Option<String>,
     connect_opener: Option<fn(&mut Window, &mut App)>,
+    saves: HostSaves,
 }
 
 struct GlobalHosts(Entity<Hosts>);
 
 impl Global for GlobalHosts {}
+
+impl HostRecord {
+    fn saved(&self, cx: &App) -> Option<SavedHost> {
+        let addr = self.addr.clone()?;
+        Some(SavedHost {
+            name: self.name.clone(),
+            addr,
+            workspace: self.remote.read(cx).scope().id().workspace.clone(),
+            last_seen_at: self.last_seen_at,
+        })
+    }
+
+    fn refresh_contact(&mut self, cx: &App) {
+        let remote = self.remote.read(cx);
+        if let Some(seen) = remote.last_seen() {
+            let age = cx.background_executor().now().saturating_duration_since(seen);
+            let seen = crate::util::now().saturating_sub(age.as_secs() as i64);
+            self.last_seen_at = self.last_seen_at.max(Some(seen));
+        }
+        if let Some(addr) = &mut self.addr
+            && remote.state() == &LinkState::Online
+        {
+            update_relays(addr, remote.scope().id(), cx);
+            if let Some(path) = transport_path(addr.id, cx)
+                && path.kind == PathKind::Direct
+                && path.route.is_ip()
+                && !addr.addrs.contains(&path.route)
+            {
+                addr.addrs.retain(|a| !a.is_ip());
+                addr.addrs.insert(path.route);
+            }
+        }
+    }
+
+    fn observe_settings(&mut self, id: &str, scope: &ScopeId, cx: &mut Context<Hosts>) {
+        if self.addr.is_some()
+            && self.settings_sub.is_none()
+            && let Some(settings) = Settings::entity_in(cx, scope)
+        {
+            let id = id.to_owned();
+            self.settings_sub = Some(cx.observe(&settings, move |hosts, _, cx| {
+                hosts.checkpoint(&id, cx);
+            }));
+        }
+    }
+}
 
 impl Hosts {
     pub fn global(cx: &mut App) -> Entity<Self> {
@@ -209,6 +278,83 @@ impl Hosts {
         hosts
     }
 
+    fn save(&mut self, id: String, host: Option<SavedHost>, cx: &mut Context<Self>) {
+        {
+            let mut pending = self.saves.pending.lock().unwrap();
+            if let Some(edits) = pending.as_mut() {
+                edits.insert(id, host);
+                return;
+            }
+            *pending = Some(BTreeMap::from([(id, host)]));
+        }
+        let state = core(cx).clone();
+        let pending = self.saves.pending.clone();
+        let (done, wait) = oneshot::channel();
+        self.saves.done = Some(wait);
+        let save = blocking::run(cx, move || {
+            let mut result = Ok(());
+            loop {
+                let edits = {
+                    let mut pending = pending.lock().unwrap();
+                    match pending.as_mut() {
+                        Some(edits) if !edits.is_empty() => std::mem::take(edits),
+                        _ => {
+                            *pending = None;
+                            break;
+                        }
+                    }
+                };
+                if let Err(error) = state.change_block::<SavedHosts>(HOSTS_BLOCK, |hosts| {
+                    for (id, host) in edits {
+                        match host {
+                            Some(host) => _ = hosts.insert(id, host),
+                            None => _ = hosts.remove(&id),
+                        }
+                    }
+                }) {
+                    result = Err(error);
+                }
+            }
+            _ = done.send(());
+            result
+        });
+        cx.spawn(async move |_, cx| {
+            if let Err(error) = save.await {
+                cx.update(|cx| {
+                    Activity::global(cx).update(cx, |a, cx| {
+                        a.say(format!("Could not save paired hosts: {error}"), true, cx);
+                    });
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn checkpoint(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(rec) = self
+            .entries
+            .get_mut(id)
+            .filter(|rec| rec.last_state == LinkState::Online)
+        else {
+            return;
+        };
+        let previous = rec.saved(cx);
+        if previous.is_none() {
+            return;
+        }
+        rec.refresh_contact(cx);
+        let next = rec.saved(cx);
+        if next != previous {
+            self.save(id.to_owned(), next, cx);
+        }
+    }
+
+    fn checkpoint_all(&mut self, cx: &mut Context<Self>) {
+        for id in self.order.clone() {
+            self.checkpoint(&id, cx);
+        }
+    }
+
     fn on_remote(&mut self, host_id: &str, remote: Entity<Remote>, cx: &mut Context<Self>) {
         let state = remote.read(cx).state().clone();
         let scope = remote.read(cx).scope().id().clone();
@@ -218,17 +364,20 @@ impl Hosts {
         if rec.remote != remote {
             return;
         }
+        let saved = rec.saved(cx);
         let prev = rec.last_state.clone();
+        if state == LinkState::Online || prev == LinkState::Online {
+            rec.refresh_contact(cx);
+        }
         match &state {
             LinkState::Online => {
-                rec.last_seen_at = Some(crate::util::now());
+                rec.observe_settings(host_id, &scope, cx);
                 rec.revoked_at = None;
                 rec.last_work = collect_work(&scope, cx);
                 self.browse_cached.remove(host_id);
             }
             LinkState::Reconnecting | LinkState::Down => {
                 if prev == LinkState::Online {
-                    rec.last_seen_at.get_or_insert_with(crate::util::now);
                     let work = collect_work(&scope, cx);
                     if !work.is_empty() {
                         rec.last_work = work;
@@ -238,6 +387,8 @@ impl Hosts {
                 }
             }
             LinkState::Refused(Access::Revoked) => {
+                rec.addr = None;
+                rec.settings_sub = None;
                 if prev != state {
                     rec.revoked_at = Some(crate::util::now());
                 }
@@ -247,11 +398,25 @@ impl Hosts {
             _ => {}
         }
         rec.last_state = state;
+        let next = rec.saved(cx);
+        if next != saved {
+            self.save(host_id.to_owned(), next, cx);
+        }
         cx.notify();
     }
 }
 
 pub fn register_host(name: String, remote: Entity<Remote>, cx: &mut App) {
+    register(name, remote, None, true, cx);
+}
+
+fn register(
+    name: String,
+    remote: Entity<Remote>,
+    saved: Option<SavedHost>,
+    persist: bool,
+    cx: &mut App,
+) {
     let Machine::Host(host_id) = remote.read(cx).scope().id().machine.clone() else {
         return;
     };
@@ -260,12 +425,16 @@ pub fn register_host(name: String, remote: Entity<Remote>, cx: &mut App) {
         let state = remote.read(cx).state().clone();
         let scope = remote.read(cx).scope().id().clone();
         let prev = hosts.entries.remove(&host_id);
+        let addr = saved
+            .as_ref()
+            .map(|host| host.addr.clone())
+            .or_else(|| prev.as_ref().and_then(|rec| rec.addr.clone()));
         let id = host_id.clone();
         let sub = cx.observe(&remote, move |this, remote, cx| {
             this.on_remote(&id, remote, cx);
         });
         let now = crate::util::now();
-        let (path_override, route_override, mut last_seen_at, mut last_work, mut revoked_at) =
+        let (path_override, route_override, last_seen_at, mut last_work, mut revoked_at) =
             match prev {
                 Some(p) => (
                     p.path_override,
@@ -276,8 +445,8 @@ pub fn register_host(name: String, remote: Entity<Remote>, cx: &mut App) {
                 ),
                 None => (None, None, None, Vec::new(), None),
             };
+        let last_seen_at = last_seen_at.max(saved.and_then(|host| host.last_seen_at));
         if state == LinkState::Online {
-            last_seen_at = Some(now);
             revoked_at = None;
             last_work = collect_work(&scope, cx);
             hosts.browse_cached.remove(&host_id);
@@ -290,21 +459,49 @@ pub fn register_host(name: String, remote: Entity<Remote>, cx: &mut App) {
         if !hosts.order.contains(&host_id) {
             hosts.order.push(host_id.clone());
         }
-        hosts.entries.insert(
-            host_id,
-            HostRecord {
-                name,
-                remote,
-                last_state: state,
-                path_override,
-                route_override,
-                last_seen_at,
-                last_work,
-                revoked_at,
-                _sub: sub,
-            },
-        );
+        let mut rec = HostRecord {
+            name,
+            addr,
+            remote,
+            last_state: state,
+            path_override,
+            route_override,
+            last_seen_at,
+            last_work,
+            revoked_at,
+            _sub: sub,
+            settings_sub: None,
+        };
+        if rec.last_state == LinkState::Online {
+            rec.refresh_contact(cx);
+            rec.observe_settings(&host_id, &scope, cx);
+        }
+        if persist && let Some(saved) = rec.saved(cx) {
+            hosts.save(host_id.clone(), Some(saved), cx);
+        }
+        hosts.entries.insert(host_id, rec);
         cx.notify();
+    });
+}
+
+fn remember_host(name: String, addr: EndpointAddr, remote: Entity<Remote>, cx: &mut App) {
+    let saved = SavedHost {
+        name: name.clone(),
+        addr,
+        workspace: remote.read(cx).scope().id().workspace.clone(),
+        last_seen_at: Some(crate::util::now()),
+    };
+    register(name, remote, Some(saved), true, cx);
+}
+
+pub(crate) fn forget_saved_host(id: &str, cx: &mut App) {
+    Hosts::global(cx).update(cx, |hosts, cx| {
+        if let Some(rec) = hosts.entries.get_mut(id)
+            && rec.addr.take().is_some()
+        {
+            rec.settings_sub = None;
+            hosts.save(id.to_owned(), None, cx);
+        }
     });
 }
 
@@ -409,10 +606,7 @@ pub fn live_path(host_id: &str, cx: &App) -> Option<PathInfo> {
     {
         return Some(path);
     }
-    let peer: EndpointId = host_id.parse().ok()?;
-    let transport = cx.try_global::<Transport>()?;
-    let guard = transport.client.try_lock()?;
-    let path = guard.as_ref()?.path(peer)?;
+    let path = transport_path(host_id.parse().ok()?, cx)?;
     Some(PathInfo {
         kind: path.kind,
         latency_ms: Some(path.latency.as_millis() as u32),
@@ -426,15 +620,18 @@ pub fn live_route(host_id: &str, cx: &App) -> Option<String> {
     {
         return Some(route);
     }
-    let peer: EndpointId = host_id.parse().ok()?;
-    let transport = cx.try_global::<Transport>()?;
-    let guard = transport.client.try_lock()?;
-    let path = guard.as_ref()?.path(peer)?;
+    let path = transport_path(host_id.parse().ok()?, cx)?;
     match path.route {
         TransportAddr::Relay(url) => Some(url.to_string()),
         TransportAddr::Ip(addr) => Some(addr.to_string()),
         _ => None,
     }
+}
+
+fn transport_path(peer: EndpointId, cx: &App) -> Option<detached_remote::Path> {
+    let transport = cx.try_global::<Transport>()?;
+    let guard = transport.client.try_lock()?;
+    guard.as_ref()?.path(peer)
 }
 
 pub fn relay_display_name(url: &str) -> String {
@@ -584,6 +781,7 @@ pub fn switch_to_local(cx: &mut App) {
 }
 
 pub fn remove_host(host_id: &str, window: &mut Window, cx: &mut App) {
+    forget_saved_host(host_id, cx);
     let mut scopes = Vec::new();
     let entity = Hosts::global(cx);
     entity.update(cx, |hosts, cx| {
@@ -826,6 +1024,7 @@ impl Global for Transport {}
 
 pub fn install(cx: &mut App) {
     cx.set_global(Transport::default());
+    restore_hosts(cx);
     kernel::remote::serve_info(
         |cx| {
             let (endpoint_id, network) = cx
@@ -951,6 +1150,45 @@ pub fn install(cx: &mut App) {
     .detach();
 }
 
+fn restore_hosts(cx: &mut App) {
+    let state = core(cx).clone();
+    let saved = blocking::run(cx, move || state.get_settings().block::<SavedHosts>(HOSTS_BLOCK));
+    let hosts = Hosts::global(cx);
+    let on_quit = hosts.clone();
+    cx.on_app_quit(move |cx| {
+        let done = on_quit.update(cx, |hosts, cx| {
+            hosts.checkpoint_all(cx);
+            hosts.saves.done.take()
+        });
+        async move {
+            if let Some(done) = done {
+                _ = done.await;
+            }
+        }
+    })
+    .detach();
+    cx.spawn(async move |cx| {
+        for (id, host) in saved.await.unwrap_or_default() {
+            cx.update(|cx| {
+                let current = hosts.read(cx);
+                if host.addr.id.to_string() != id
+                    || current.entries.contains_key(&id)
+                    || current.removed.contains(&id)
+                {
+                    return;
+                }
+                let remote = connect(host.addr.clone(), host.workspace.clone(), cx);
+                register(host.name.clone(), remote, Some(host), false, cx);
+            });
+        }
+        loop {
+            cx.background_executor().timer(Duration::from_secs(60)).await;
+            hosts.update(cx, Hosts::checkpoint_all);
+        }
+    })
+    .detach();
+}
+
 pub fn client(cx: &App) -> Task<Result<Link>> {
     endpoint(false, cx)
 }
@@ -1026,19 +1264,15 @@ pub fn connect(addr: EndpointAddr, workspace: String, cx: &mut App) -> Entity<Re
     };
     let app = cx.to_async();
     Remote::connect(
-        id,
+        id.clone(),
         workspace,
         move || {
             let addr = app.update(|cx| {
-                let mut addr = addr.clone();
-                if let Some(urls) = Settings::in_scope(cx, &scope)
-                    .and_then(|settings| settings.block::<Relays>(RELAY_BLOCK))
-                    .and_then(|relays| relays.urls().ok())
-                {
-                    addr.addrs.retain(|addr| !addr.is_relay());
-                    addr.addrs
-                        .extend(urls.into_iter().map(TransportAddr::Relay));
-                }
+                let mut addr = cx
+                    .try_global::<GlobalHosts>()
+                    .and_then(|g| g.0.read(cx).entries.get(&id)?.addr.clone())
+                    .unwrap_or_else(|| addr.clone());
+                update_relays(&mut addr, &scope, cx);
                 addr
             });
             let link = app.update(|cx| client(cx));
@@ -1046,6 +1280,16 @@ pub fn connect(addr: EndpointAddr, workspace: String, cx: &mut App) -> Entity<Re
         },
         cx,
     )
+}
+
+fn update_relays(addr: &mut EndpointAddr, scope: &ScopeId, cx: &App) {
+    if let Some(urls) = Settings::in_scope(cx, scope)
+        .and_then(|settings| settings.block::<Relays>(RELAY_BLOCK))
+        .and_then(|relays| relays.urls().ok())
+    {
+        addr.addrs.retain(|addr| !addr.is_relay());
+        addr.addrs.extend(urls.into_iter().map(TransportAddr::Relay));
+    }
 }
 
 pub async fn open(link: &Link, addr: EndpointAddr) -> Result<Pipe> {
@@ -1119,6 +1363,40 @@ fn host_key(data: &std::path::Path) -> Result<SecretKey> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paired_hosts_round_trip_in_settings() {
+        use detached_core::git::testutil::Sandbox;
+        use detached_core::settings::Settings;
+
+        let sb = Sandbox::new();
+        let addr = EndpointAddr::new(SecretKey::generate().public())
+            .with_relay_url("https://relay.example.dev".parse().unwrap())
+            .with_ip_addr("192.0.2.1:4571".parse().unwrap())
+            .with_ip_addr("[2001:db8::1]:4571".parse().unwrap());
+        let id = addr.id.to_string();
+        let host = SavedHost {
+            name: "Home".into(),
+            workspace: "dev".into(),
+            addr,
+            last_seen_at: Some(1_800_000_000),
+        };
+        sb.state.set_block("future_settings", "retained").unwrap();
+        sb.state
+            .change_block::<SavedHosts>(HOSTS_BLOCK, |hosts| {
+                hosts.insert(id.clone(), host.clone());
+            })
+            .unwrap();
+        let reloaded = Settings::load(&sb.state.config_dir);
+        assert_eq!(
+            reloaded.block::<SavedHosts>(HOSTS_BLOCK).unwrap(),
+            BTreeMap::from([(id, host)])
+        );
+        assert_eq!(
+            reloaded.block::<String>("future_settings").as_deref(),
+            Some("retained")
+        );
+    }
 
     #[test]
     fn the_host_identity_survives_restart_and_a_damaged_key_is_refused() {
