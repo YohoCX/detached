@@ -440,19 +440,18 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
     let cwd = sb.dir.path().to_path_buf();
     detached_core::api::add_folder(&sb.state, None, cwd.display().to_string()).unwrap();
     let (server, mut incoming) = mpsc::channel::<(Pipe, _)>(4);
-    host.update(|cx| {
+    let _listener = host.update(|cx| {
         kernel::init(Arc::new(sb.state), cx);
         detached_app::register(cx);
         cx.spawn(async move |cx| {
             while let Some((pipe, abort)) = incoming.next().await {
-                cx.spawn(async move |cx| {
-                    let serve = cx.update(|cx| calls::serve_local(cx, pipe));
+                let serve = cx.update(|cx| calls::serve_local(cx, pipe));
+                cx.spawn(async move |_| {
                     let _ = Abortable::new(serve, abort).await;
                 })
                 .detach();
             }
         })
-        .detach();
     });
     wait_until(&mut client, |_| {
         host.read(|cx| kernel::settings::Settings::ready(cx) && !kernel::invalidate::rescanning(cx))
@@ -477,7 +476,10 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
                         let (client, host) = Pipe::pair();
                         let (handle, abort) = AbortHandle::new_pair();
                         pipes.borrow_mut().push(handle);
-                        server.send((host, abort)).await.unwrap();
+                        server
+                            .send((host, abort))
+                            .await
+                            .map_err(|err| Error::Other(err.to_string()))?;
                         Ok(client)
                     }
                 },

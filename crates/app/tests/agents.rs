@@ -239,7 +239,9 @@ fn the_agents_page_scans_and_edits_the_selected_host(cx: &mut TestAppContext) {
 
     let host = cx.new_app();
     let sb = Sandbox::new();
-    let binary = testutil::fake_cli(sb.dir.path(), "2.1.400");
+    let bin = sb.path("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let binary = testutil::fake_cli(&bin, "2.1.400");
     claude(&sb, &binary);
     let Sandbox { dir: _dir, state } = sb;
     host.update(|cx| kernel::init(Arc::new(state), cx));

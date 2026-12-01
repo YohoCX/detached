@@ -58,7 +58,7 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
     seed.projects[0].pipelines = vec![Pipeline {
         id: 4812,
         r#ref: "feature".into(),
-        sha: home.sb.git(&repo, &["rev-parse", "HEAD"]),
+        sha: home.sb.git(&repo, &["rev-parse", "origin/feature"]),
         status: Status::Failed,
         jobs: vec![Job {
             id: 4813,
@@ -280,7 +280,7 @@ fn the_host_session_room_previews_clean_indexed_docs_and_working_changes(cx: &mu
                 && cx.find("room.preview.openSource").is_some()
         });
         app.click("room.preview.openSource");
-        wait_until(app, |cx| cx.find("doc.file.guide.md").is_some());
+        wait_until(app, |cx| cx.find("doc.file.docs/guide.md").is_some());
         app.click("doc.session-overview");
         app.click("room.lens.changes");
         wait_until(app, |cx| {

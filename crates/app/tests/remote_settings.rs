@@ -29,13 +29,15 @@ fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String>
     cx.find(id).and_then(|e| e.label().map(String::from))
 }
 
-fn click_in_settings(cx: &mut TestApp, id: impl Into<ElementId> + Clone) {
+fn click_in_settings(cx: &mut TestApp, id: impl Into<ElementId>) {
     let id = id.into();
     if let (Some(body), Some(el)) = (cx.find("settings.body"), cx.find(id.clone())) {
-        let dy = el.bounds().bottom() - body.bounds().bottom() + px(24.);
-        if dy > px(0.) {
+        let body = body.bounds();
+        let target = el.bounds();
+        if target.top() < body.top() || target.bottom() > body.bottom() {
+            let dy = body.center().y - target.center().y;
             cx.update(|w, cx| {
-                w.scroll("settings.body", ScrollDelta::Pixels(point(px(0.), -dy)), cx);
+                w.scroll("settings.body", ScrollDelta::Pixels(point(px(0.), dy)), cx);
             });
         }
     }
@@ -302,9 +304,14 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
     let server_key = SecretKey::generate().public();
     let server_fp = fingerprint_for(&server_key.to_string());
     let enrolled = Arc::new(Mutex::new(Vec::<String>::new()));
+    let relay_latencies = BTreeMap::from([(
+        "https://euw1-1.relay.n0.iroh-canary.iroh.link/".into(),
+        Some(270),
+    )]);
 
     let host_id_clone = host_key.clone();
     let enroll_log = enrolled.clone();
+    let host_latencies = relay_latencies.clone();
     host.update(|cx| {
         kremote::serve_info(
             move |_| HostInfo {
@@ -314,13 +321,7 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
                 network: NetEndpoint {
                     udp_v4: true,
                     mapping_varies_v4: Some(false),
-                    relay_latencies: BTreeMap::from([
-                        ("https://tashkent.example.dev/".into(), Some(18)),
-                        (
-                            "https://euw1-1.relay.n0.iroh-canary.iroh.link/".into(),
-                            Some(270),
-                        ),
-                    ]),
+                    relay_latencies: host_latencies.clone(),
                     ..NetEndpoint::default()
                 },
             },
@@ -370,13 +371,7 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
             Some(NetEndpoint {
                 udp_v4: true,
                 mapping_varies_v4: Some(true),
-                relay_latencies: BTreeMap::from([
-                    ("https://tashkent.example.dev/".into(), Some(18)),
-                    (
-                        "https://euw1-1.relay.n0.iroh-canary.iroh.link/".into(),
-                        Some(270),
-                    ),
-                ]),
+                relay_latencies: relay_latencies.clone(),
                 ..NetEndpoint::default()
             }),
             cx,
@@ -458,13 +453,7 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
             Some(NetEndpoint {
                 udp_v4: false,
                 udp_v6: false,
-                relay_latencies: BTreeMap::from([
-                    ("https://tashkent.example.dev/".into(), Some(18)),
-                    (
-                        "https://euw1-1.relay.n0.iroh-canary.iroh.link/".into(),
-                        Some(270),
-                    ),
-                ]),
+                relay_latencies,
                 ..NetEndpoint::default()
             }),
             cx,
@@ -538,11 +527,19 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
 
     // Own-server-only choice (Public relays off), then direct-only (remove own server).
     click_in_settings(&mut app, "settings.remote.relay.publicSwitch");
-    wait_until(&mut app, |_| {
+    wait_until(&mut app, |cx| {
+        label(cx, "settings.remote.feedback").as_deref() == Some("Public relays (n0) turned off")
+    });
+    assert!(
         !CoreSettings::load(&host_config)
             .block::<Relays>(RELAY_BLOCK)
             .unwrap()
             .public
+    );
+    wait_until(&mut app, |cx| {
+        cx.find("settings.remote.relay.publicSwitch")
+            .and_then(|el| el.checked())
+            == Some(false)
     });
     click_in_settings(&mut app, ("settings.remote.relay.remove", 0usize));
     wait_until(&mut app, |_| {
@@ -650,14 +647,15 @@ fn guarded_confirmations_protect_revoke_update_and_remote_off(cx: &mut TestAppCo
 
     click_in_settings(&mut app, ("settings.remote.device.revoke", other_idx));
     app.click("remote.danger.confirm");
-    wait_until(&mut app, |_| {
-        !host.read(|cx| {
-            devices::snapshot(cx)
-                .unwrap()
-                .paired
-                .contains_key(&other_key)
-        })
+    wait_until(&mut app, |cx| {
+        label(cx, "settings.remote.feedback").as_deref() == Some("Revoked Lost Laptop")
     });
+    assert!(!host.read(|cx| {
+        devices::snapshot(cx)
+            .unwrap()
+            .paired
+            .contains_key(&other_key)
+    }));
 
     // Update host: cancel does nothing, confirm invokes installer.
     click_in_settings(&mut app, "settings.remote.update");
@@ -821,7 +819,12 @@ fn restart_host_requires_confirmation_and_recovers_when_host_returns(cx: &mut Te
         remote::switch_to_host(remote.clone(), cx);
         settings::open(cx, "remote");
     });
-    wait_until(&mut app, |cx| cx.find("settings.remote.restart").is_some());
+    wait_until(&mut app, |cx| {
+        cx.find("settings.remote.updateStatus").is_some_and(|row| {
+            row.description()
+                .is_some_and(|text| text.contains("is up to date"))
+        })
+    });
 
     // Cancel keeps host running.
     click_in_settings(&mut app, "settings.remote.restart");
@@ -834,7 +837,8 @@ fn restart_host_requires_confirmation_and_recovers_when_host_returns(cx: &mut Te
     app.click("remote.danger.confirm");
     wait_until(&mut app, |cx| {
         *calls.lock().unwrap() == ["restart"]
-            && label(cx, "settings.remote.feedback").is_some_and(|s| s.contains("Restarting"))
+            && label(cx, "settings.remote.feedback").as_deref()
+                == Some("Restarting Home · linux — reconnecting automatically")
     });
 
     // Host drops while restarting, then comes back online.

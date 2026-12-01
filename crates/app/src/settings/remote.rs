@@ -1346,9 +1346,12 @@ impl Render for RemotePage {
                     .when_some(offer.clone(), |d, v| {
                         d.child(ui::signal_pill(Signal::Ready, format!("{v} available"), cx))
                     }),
-                Some(update_detail.into()),
+                Some(update_detail.clone().into()),
                 cx,
-            );
+            )
+            .id("settings.remote.updateStatus")
+            .test_support()
+            .aria_description(update_detail);
             if let (Some(target), Some(version)) = (update_target.clone(), offer) {
                 update_row = update_row.child(button(
                     "settings.remote.update",
