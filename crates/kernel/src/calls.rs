@@ -751,7 +751,7 @@ impl Scope {
             workspace: self.id.workspace.clone(),
             version: Version::current(),
             ticket: connection.map(|c| c.ticket.clone()),
-            call,
+            call: Box::new(call),
             cancelled,
         }
     }
@@ -966,7 +966,7 @@ pub(crate) enum Request {
         workspace: String,
         version: Version,
         ticket: Option<Ticket>,
-        call: Call,
+        call: Box<Call>,
         cancelled: bool,
     },
     Cancel {
@@ -1054,7 +1054,7 @@ pub(crate) enum Reply {
     ChatTranscript(Vec<detached_core::backend::Update>),
     ChatAttachments(Vec<std::result::Result<Attachment, String>>),
     CouncilHistory(Box<crate::council::Rounds>),
-    CouncilPreview(detached_core::council::run::Preview),
+    CouncilPreview(Box<detached_core::council::run::Preview>),
     CouncilStarted(CouncilRef),
     Accepted,
     Written,
@@ -1201,7 +1201,7 @@ fn serve_peer(cx: &App, mut pipe: Pipe, peer: Option<String>) -> Task<Result<()>
             Some("host protocol or build version differs".into())
         } else if (peer.is_some() || ticket.is_some() || call.is_write()) && connection.is_none() {
             Some("host workspace subscription expired".into())
-        } else if let Call::CouncilHistory { repo, .. } = &call
+        } else if let Call::CouncilHistory { repo, .. } = call.as_ref()
             && !cx.update(|cx| council::repo_in(&scope, repo, cx))
         {
             Some("Repository is outside this workspace".into())
@@ -1225,7 +1225,7 @@ fn serve_peer(cx: &App, mut pipe: Pipe, peer: Option<String>) -> Task<Result<()>
             if cancelled {
                 return Err(invalid());
             }
-            let work = cx.update(|cx| dispatch_write(call, &scope, true, cx));
+            let work = cx.update(|cx| dispatch_write(*call, &scope, true, cx));
             let (ack, wait) = oneshot::channel();
             // The reply pipe can close before accepted work finishes.
             cx.spawn(async move |_| {
@@ -1253,7 +1253,7 @@ fn serve_peer(cx: &App, mut pipe: Pipe, peer: Option<String>) -> Task<Result<()>
             };
             return until_disconnect(connection.as_ref(), run).await?;
         }
-        let (op, replies) = cx.update(|cx| dispatch(cx, &scope, call, cancelled));
+        let (op, replies) = cx.update(|cx| dispatch(cx, &scope, *call, cancelled));
         let control = async {
             while let Some(frame) = rx.next().await {
                 check_cancel(&frame, id)?;
@@ -1906,7 +1906,7 @@ mod tests {
                 workspace: scope.id().workspace.clone(),
                 version: Version::current(),
                 ticket: Some(old_ticket),
-                call: Call::CancelOp { op: id },
+                call: Box::new(Call::CancelOp { op: id }),
                 cancelled: false,
             })
             .await

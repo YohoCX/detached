@@ -1,7 +1,10 @@
 //! Trust marks for councils, personal and per machine in settings.json, and what they make of a
 //! subject: trusted runs in orchestrator mode, anything else gets the read-only sandbox.
 
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -118,15 +121,26 @@ fn no(why: String) -> Result<Trust> {
     })
 }
 
+fn repo_path(path: &str) -> PathBuf {
+    let path = Path::new(path);
+    crate::os::canonical(path).unwrap_or_else(|_| path.to_owned())
+}
+
 /// The mark that trusts `repo` as a whole, with its words.
 fn whole<'a>(core: &AppState, p: &'a Council, repo: &str) -> Option<(&'a Mark, String)> {
-    if let Some(m) = p.repos.iter().find(|m| m.name == repo) {
+    let path = repo_path(repo);
+    if let Some(m) = p
+        .repos
+        .iter()
+        .find(|m| m.name == repo)
+        .or_else(|| p.repos.iter().find(|m| repo_path(&m.name) == path))
+    {
         return Some((m, "trusted by repo".into()));
     }
     let settings = core.get_settings();
     let ws = settings.workspaces.iter().filter(|w| {
-        let inside = w.folders.iter().any(|f| Path::new(repo).starts_with(f));
-        inside && !w.excluded_repos.iter().any(|r| r == repo)
+        w.folders.iter().any(|f| path.starts_with(repo_path(f)))
+            && !w.excluded_repos.iter().any(|r| repo_path(r) == path)
     });
     ws.filter_map(|w| p.workspaces.iter().find(|m| m.name == w.name))
         .map(|m| (m, format!("trusted by workspace {}", m.name)))
@@ -191,10 +205,13 @@ fn local(
     branch: &str,
 ) -> Result<Trust> {
     let env = core.env();
-    let marked = p
-        .branches
-        .iter()
-        .find(|m| m.branch == branch && owners.contains(&m.repo.as_str()));
+    let branches = || p.branches.iter().filter(|m| m.branch == branch);
+    let marked = branches()
+        .find(|m| owners.contains(&m.repo.as_str()))
+        .or_else(|| {
+            let owners: Vec<_> = owners.iter().map(|p| repo_path(p)).collect();
+            branches().find(|m| owners.contains(&repo_path(&m.repo)))
+        });
     let mark = |why: String| match marked {
         Some(m) => match holds(&env, p, repo, m) {
             Ok(()) => yes("marked trusted by you".into()),
@@ -442,6 +459,35 @@ mod tests {
                 ..Mark::default()
             }]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_checkout_trust_follows_the_main_repos_path_alias() {
+        let t = T::new();
+        let core = &t.sb.state;
+        let alias = t.sb.path("alias");
+        std::os::unix::fs::symlink(&t.repo, &alias).unwrap();
+        let alias = alias.to_str().unwrap();
+        let tree = t.sb.path("linked");
+        t.git(&["worktree", "add", "-qb", "topic", tree.to_str().unwrap()]);
+
+        mark_repo(core, alias).unwrap();
+        assert!(checkout(core, &tree).unwrap().trusted);
+
+        let ws = core.save_workspace("Work".into(), None).unwrap();
+        core.add_folder(Some(ws.clone()), alias.into()).unwrap();
+        change(core, |p| {
+            p.repos.clear();
+            p.workspaces.push(Mark {
+                name: "Work".into(),
+                ..Default::default()
+            });
+        })
+        .unwrap();
+        assert!(checkout(core, &tree).unwrap().trusted);
+        core.exclude_repo(ws, alias.into()).unwrap();
+        assert!(!checkout(core, &tree).unwrap().trusted);
     }
 
     #[test]

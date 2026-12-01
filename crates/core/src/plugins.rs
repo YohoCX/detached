@@ -295,6 +295,7 @@ pub fn install(state: &AppState, from: &Path, scope: &Scope) -> Result<Plugin> {
     let from = from.canonicalize()?;
     let (files, links) = store::read_capped(&from, MAX)?;
     let m = manifest(&files, &links)?;
+    let settings = crate::sessions::lock(state)?;
     let root = root(state, scope)?;
     let dir = root.join(&m.id);
     let lock = state.locks.get(&dir);
@@ -311,7 +312,7 @@ pub fn install(state: &AppState, from: &Path, scope: &Scope) -> Result<Plugin> {
             ..Default::default()
         })
     };
-    if let Err(e) = change(state, scope, &m.id, entry) {
+    if let Err(e) = change(&settings, scope, &m.id, entry) {
         _ = fs::remove_dir_all(&dir);
         return Err(e);
     }
@@ -325,6 +326,7 @@ pub fn update(state: &AppState, p: &Plugin, from: &Path) -> Result<()> {
     if manifest(&files, &links)?.id != p.manifest.id {
         return Err(other(format!("Expected plugin {}", p.manifest.id)));
     }
+    let settings = crate::sessions::lock(state)?;
     let lock = state.locks.get(&dir);
     let _guard = lock.lock().unwrap();
     let parent = dir
@@ -340,7 +342,7 @@ pub fn update(state: &AppState, p: &Plugin, from: &Path) -> Result<()> {
         fs::rename(&old, &dir)?;
         return Err(e.into());
     }
-    if let Err(e) = change(state, &p.scope, &p.manifest.id, |entry| {
+    if let Err(e) = change(&settings, &p.scope, &p.manifest.id, |entry| {
         entry.get_or_insert_default().source = Some(from.display().to_string());
     }) {
         fs::rename(&dir, new)?;
@@ -352,6 +354,7 @@ pub fn update(state: &AppState, p: &Plugin, from: &Path) -> Result<()> {
 
 /// Accepts `p`'s files as they were when it was listed; refused once they changed.
 pub fn accept(state: &AppState, p: &Plugin) -> Result<()> {
+    let settings = crate::sessions::lock(state)?;
     let dir = home(state, p)?;
     let lock = state.locks.get(&dir);
     let _guard = lock.lock().unwrap();
@@ -359,32 +362,34 @@ pub fn accept(state: &AppState, p: &Plugin) -> Result<()> {
     if hash != p.hash {
         return Err(other(format!("{} changed: review it again", m.name)));
     }
-    change(state, &p.scope, &m.id, |e| {
+    change(&settings, &p.scope, &m.id, |e| {
         e.get_or_insert_default().hash = Some(hash)
     })
 }
 
 pub fn set_on(state: &AppState, p: &Plugin, on: bool) -> Result<()> {
+    let settings = crate::sessions::lock(state)?;
     let dir = home(state, p)?;
     let lock = state.locks.get(&dir);
     let _guard = lock.lock().unwrap();
     if !dir.is_dir() {
         return Err(other("Plugin folder is missing"));
     }
-    change(state, &p.scope, &p.manifest.id, |e| {
+    change(&settings, &p.scope, &p.manifest.id, |e| {
         e.get_or_insert_default().on = on
     })
 }
 
 /// Deletes the copy and its entry; the folder it came from stays.
 pub fn remove(state: &AppState, p: &Plugin) -> Result<()> {
+    let settings = crate::sessions::lock(state)?;
     let dir = home(state, p)?;
     let lock = state.locks.get(&dir);
     let _guard = lock.lock().unwrap();
     let trash = tempfile::tempdir_in(dir.parent().unwrap())?;
     let old = trash.path().join("plugin");
     fs::rename(&dir, &old)?;
-    if let Err(e) = change(state, &p.scope, &p.manifest.id, |entry| *entry = None) {
+    if let Err(e) = change(&settings, &p.scope, &p.manifest.id, |entry| *entry = None) {
         fs::rename(old, dir)?;
         return Err(e);
     }
@@ -599,12 +604,12 @@ fn entry(state: &AppState, scope: &Scope, id: &str) -> Entry {
 
 /// Edits one entry; a workspace that is gone loses its entries here.
 fn change(
-    state: &AppState,
+    settings: &crate::sessions::Lock<'_>,
     scope: &Scope,
     id: &str,
     edit: impl FnOnce(&mut Option<Entry>),
 ) -> Result<()> {
-    let s = state.get_settings();
+    let s = settings.core.get_settings();
     if s.other.contains_key(BLOCK) && s.block::<Block>(BLOCK).is_none() {
         return Err(other("The plugins block of settings.json is not valid"));
     }
@@ -617,7 +622,7 @@ fn change(
         b.workspaces
             .retain(|ws, e| live.contains(ws) && !e.is_empty());
     };
-    state.change_block(BLOCK, apply).map(drop)
+    settings.change_block(BLOCK, apply).map(drop)
 }
 
 /// The folder's manifest and hash; refused when the folder is not named by its id.

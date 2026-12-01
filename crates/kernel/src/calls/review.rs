@@ -13,7 +13,10 @@ use crate::workset::acceptance as review;
 
 #[derive(Serialize, Deserialize)]
 pub enum DraftEdit {
-    Start { selection: Selection, staged: Staged },
+    Start {
+        selection: Box<Selection>,
+        staged: Staged,
+    },
     Cancel { checkout: String, op: u64 },
 }
 
@@ -88,7 +91,10 @@ impl Scope {
         selection: Selection,
         staged: Staged,
     ) -> Task<Result<()>> {
-        let draft = DraftEdit::Start { selection, staged };
+        let draft = DraftEdit::Start {
+            selection: Box::new(selection),
+            staged,
+        };
         self.edit(cx, Call::DraftAcceptance { id, draft }, written)
     }
 
@@ -122,7 +128,7 @@ impl Scope {
 pub(super) fn draft(scope: ScopeId, id: String, draft: DraftEdit, cx: &mut App) -> Task<Result<Reply>> {
     match draft {
         DraftEdit::Start { selection, staged } => {
-            let done = review::start_draft(cx, scope, id, selection, staged);
+            let done = review::start_draft(cx, scope, id, *selection, staged);
             cx.spawn(async move |_| done.await.map(|()| Reply::Written))
         }
         DraftEdit::Cancel { checkout, op } => {

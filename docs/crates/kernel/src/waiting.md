@@ -42,7 +42,8 @@ The Needs you sheet and HUD, Overview, the session switcher, and the macOS Dock 
    The switcher puts waiting entries above recent tabs and avoids repeating those chats in its
    empty-query list. The session room filters by workspace and session. The sheet can answer
    permissions and questions in place, merge or dismiss a ready fix, update or ignore a stale doc,
-   or open an entry in its own workspace and session.
+   or open an entry in its own workspace and session. Opening a chat in another session restores
+   that session's layout and selects the requested chat tab (`crates/kernel/src/workspace.rs:354`).
 5. The sheet keeps its selected entry by key when the queue changes. It reads the whole input and
    Always scope from that ask's feed item. A Fix row carries the branch and reviewed commit.
    Its actions go to the serving workspace, which rechecks the record before merging or discarding.

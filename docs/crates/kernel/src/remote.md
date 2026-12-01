@@ -8,32 +8,29 @@ and operations, including agent adapter progress. The host authorizes connection
 
 ## Public API
 
-- `Remote::connect(host, workspace, open, cx)` — starts a subscription over a byte-pipe opener.
-- `Remote::loopback(host, workspace, server, cx)` — subscribes to another GPUI kernel in process.
-- `Remote::workspace(scope, workspace, cx)` — uses a host route to subscribe to another workspace
-  on the same machine.
+- `Remote::connect` subscribes over a byte pipe and `Remote::loopback` uses another kernel in process.
+  `Remote::workspace` subscribes to another workspace on the same host.
 - `Remote::scope()` — captures a route that opens calls against the current subscription.
 - `Remote::get(id, cx)` and `Remote::all(cx)` — look up live remote subscriptions.
 - `Remote::state()`, `Remote::attempt()`, `Remote::retry()` and `LinkState` — expose connection,
   retry count, manual reconnect wakeup, version mismatch and access refusal states.
 - `Remote::devices()` — returns the host's last published device roster and pending knocks.
 - `Remote::manage(command, cx)` — sends a device command from a paired client with a live subscription.
-- `devices::local(cx, command)` — runs the same commands on the trusted host path, including recovery with zero clients.
-- `devices::pending_invite(cx, code)` — finds the knock for a live invitation or reports that the invitation has expired or been resolved.
-- `devices::snapshot(cx)` and `devices::observe(cx, changed)` — read and watch the host authority for local settings and relay synchronization.
+- `devices::local` runs those commands on the host, including recovery with zero clients.
+  `devices::pending_invite` looks up the knock for a live invitation. `devices::snapshot` and
+  `devices::observe` feed local settings and relay synchronization.
 - `wait_for_settings(revision, cx)` — waits for authenticated subscriptions to acknowledge a
   settings revision, bounded by the subscription deadline.
 - `owner::service::set_start_at_login(enabled)` — enables linger and the user unit on Linux, or disables the unit's boot startup. Call it from a blocking job.
-- `Scope::check_host_update(cx)` — checks the host service's version and signed release offer. It returns the captured `HostUpdateTarget` for confirmation.
-- `HostUpdateTarget::confirm(cx, action)` — submits an update to the named version or a service restart. Remote confirmation is bound to the checked host boot.
+- `Scope::check_host_update` captures the host boot, version and signed offer in a `HostUpdateTarget`.
+  `HostUpdateTarget::confirm` requests the checked update or a service restart.
 - `Scope::remote_info(cx)` and `remote::serve_info(provider, cx)` — query the host's endpoint identity, version, service state and NAT/UDP/relay diagnostics (`HostInfo`, `NetEndpoint`).
 - `Scope::enroll_relay(cx, url, id, code)` and `remote::serve_relay_enroll(handler, cx)` — enroll an own `detached-server` on the host from a local or remote client.
 - `SettingsEdit::RemoteRelays(value)` — saves the host's `remote_relays` settings block over the scoped call layer.
 - `remote::knock(pipe, code, name, cx)` — submits an invitation on a pipe to the authenticated host. `Pairing::wait()` returns the decision.
 - `Remote::last_seen()` — returns the client's monotonic time of the last accepted frame.
 - `Version::current()` — returns the protocol and build versions used for the handshake.
-- `Activity::host_ops(scope)` — returns the boot ID and last seen operations in that scope.
-- `Activity::cancel_host_op(scope, boot, id, cx)` — asks the host to cancel that operation.
+- `Activity::host_ops` reads the scope's boot ID and operations. `Activity::cancel_host_op` cancels by scope, boot and op ID.
 
 ## Flow
 
@@ -41,15 +38,11 @@ and operations, including agent adapter progress. The host authorizes connection
    against its device file, sends its version and waits for the backing workspace listing before
    sending the snapshot. The ticket binds the host boot, subscription, workspace and endpoint.
 2. The client checks both versions, applies the snapshot on the GPUI context, then enables calls.
-   Snapshots install the scoped route and preserve existing repo entities for retained paths.
-   Chat upserts and removals are keyed by scoped host IDs. Each chat reuses retained session
-   entries by their IDs and keeps the feed order. Waiting rows resolve their session IDs after
-   chat projection. Council upserts preserve run identity and replay ordered record events.
-   The same update carries step progress, the message view, active worker sessions and agent
-   resource readings for the subscribed workspace.
-   History revisions invalidate chat and Council history resources in the subscribed scope.
-   The Agents page reads the host's CLI checks, catalog, install progress and Keep awake mode
-   from the feed. Review reads draft progress and results from the acceptance projection.
+   The snapshot installs the scoped route and reuses repo, chat, session and Council entities
+   by identity. Waiting rows resolve session IDs after chat projection, and Council replays
+   ordered records. The feed carries plan, inbox, worker and process readings. History revisions
+   invalidate scoped chat and Council history. Agents reads CLI checks, catalog and install
+   progress from the feed and Keep awake from host settings. Review reads projected draft results.
 3. The host batches changes per frame and waits for each state frame's acknowledgment. Dirtiness
    accumulates as one signal. A reader that falls behind receives a fresh snapshot after it acks.
    The same feed sends coalesced resource invalidations even if projected values stay equal.
@@ -87,13 +80,11 @@ and operations, including agent adapter progress. The host authorizes connection
     reports readiness when its owner socket begins serving. Quit any standalone owner, run
     `loginctl enable-linger`, then run `systemctl --user enable --now detached.service`. The unit
     restarts on failure and reports a competing owner as exit status 73.
-13. A graphical `detached` launch sends its display environment to the running owner. The
-    owner opens or activates its window and gives newly launched children the attached display
-    variables. Closing the last window detaches the display while the same kernel and socket
-    keep running. A service restart quits through GPUI to save drafts and reclaims the same data directory.
-14. The service checks Secret Service without requesting an unlock. A locked or unavailable
-    keyring is reported in `systemctl --user status detached.service` and in Activity. The owner
-    socket stays up. The status is refreshed every 30 seconds.
+13. A graphical launch sends its display environment to the owner, which opens or activates a
+    window and passes the display to new children. Closing the last window detaches the display
+    while the kernel and socket keep running. Restart saves drafts through GPUI before reclaiming the data directory.
+14. The service checks Secret Service every 30 seconds without requesting an unlock. A locked or
+    unavailable keyring appears in service status and Activity while the owner socket stays up.
 15. Settings › Updates shows host controls in a host workspace and in the service's local window.
     Confirmation explains that active turns and host terminal sessions end. For an update, the host
     checks the confirmed version against the signed Debian entry in `latest.json`.
@@ -139,36 +130,20 @@ and operations, including agent adapter progress. The host authorizes connection
 
 ## Tests
 
-`crates/kernel/src/remote.rs` uses loopback pipes and the GPUI clock to cover stale and gapped
-frames, status removal, boot changes, silent links, version mismatch and a stalled reader.
-Authenticated loopback covers endpoint-bound tickets, invite replay, expiry, denial, roster
-broadcasts, durable state and clearing the revoked client's chat mirror.
-The settings delivery test checks that a relay change waits for the corresponding revision.
-`crates/kernel/src/remote/devices.rs` covers atomic save retries and invitation-scoped knocks.
-`crates/core/src/owner.rs` checks owner UID authorization and tab scoping. `crates/app/tests/cli.rs`
-pairs and revokes a device through a local PTY and loopback with a windowless host.
-`crates/kernel/src/calls.rs` drops a write acknowledgment, reconnects, then cancels the original
-host operation once.
-`crates/app/src/owner.rs` uses fake windowing to exercise show, display propagation and close to
-headless. `crates/app/src/main.rs` covers a competing owner, graphical launch and reclaim after a
-stale socket. `crates/app/src/owner/service.rs` checks the unit, linger commands and keyring status.
-`crates/kernel/src/update.rs` uses a fake installer to cover host version changes, cancellation
-after the acceptance deadline, install failure and restart after success.
-`crates/core/src/update/deb.rs` checks signed package verification and the installed version guard.
-`crates/app/tests/settings.rs` covers cancelling and confirming the host controls.
-`crates/app/tests/remote_pair.rs` and `crates/app/src/remote/pair.rs` cover invitation encoding,
-ISO/IEC 18004 quad-rendered QR codes, both sides of pairing (Connect, Invite and in-place Confirm),
-expiry, denial, approval and Escape with one sheet.
-`crates/app/tests/remote_settings.rs`, `crates/app/src/settings/remote.rs` and
-`crates/app/src/remote/setup.rs` cover guided first-time setup, all relay choices, own-server
-enrollment, path/NAT network checks, device markers and fingerprints, guarded confirmations
-(revoke, self-revoke, remote off, host update, restart) and recovery after a host restart.
-`crates/kernel/src/session/tests.rs` uses a headless host and `fake_claude` to cover scoped chat
-feeds, full permission payloads, competing commands and prompt receipts after reconnect.
-`crates/kernel/src/session/plan_loop.rs` releases a fake worker with the client disconnected,
-then checks step progress, group membership and the report after reconnect and host restart.
-`crates/app/tests/remote.rs` pairs two headless desktops, compares home and client popup reads,
-checks a host settings save from both windows and reconnects before reading a host file.
-`crates/app/tests/remote_pair.rs` clicks Revoke on a pairing broadcast from a local workspace
-and checks that the paired client's link closes and the observer receives the revocation.
-`crates/app/tests/plugins.rs` checks host plugin installation, table actions and TUI input.
+- `crates/kernel/src/remote.rs` covers frame order, repo removal, boot and version changes,
+  reconnection, backpressure, authenticated tickets, pairing and revocation, and relay revisions.
+- `crates/kernel/src/remote/devices.rs` covers atomic save retries and invitation-scoped knocks.
+  `crates/kernel/src/calls.rs` covers cancelling an operation after a lost write acknowledgment.
+- `crates/core/src/owner.rs` checks UID authorization and tab scoping. `crates/app/tests/cli.rs`
+  pairs and revokes from a local PTY. The app's `owner.rs`, `main.rs` and `owner/service.rs` cover
+  window handoff, display propagation, competing owners, stale sockets, linger and keyring status.
+- Kernel `update.rs` covers version changes, cancellation, failures and restart. Core `update/deb.rs`
+  checks package signatures and the installed version. App `tests/settings.rs` checks confirmations.
+- App `tests/remote_pair.rs` and `src/remote/pair.rs` cover invitation encoding, QR rendering,
+  Connect, Invite, Confirm, Escape, expiry, denial, approval and revocation from a pairing toast.
+- App `tests/remote_settings.rs`, `src/settings/remote.rs` and `src/remote/setup.rs` cover guided
+  setup, relay choices and enrollment, network diagnostics, device labels, guarded actions and restart.
+- Kernel `session/tests.rs` and `session/plan_loop.rs` cover mirrored chats, asks, competing commands,
+  prompt receipts, step progress and reports across reconnect and host restart.
+- App `tests/remote.rs` covers pairing two desktops, popup parity, host settings and file reads
+  after reconnect. `tests/plugins.rs` checks host plugin installation, table actions and TUI input.

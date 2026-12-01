@@ -9,8 +9,8 @@ use gpui_kit::{
 
 use crate::actions::Registration;
 use crate::dock::{self, AppSpec};
-use crate::ui::{self, Icon, space, text, theme};
 use crate::ui::key_hints::HintClick;
+use crate::ui::{self, Icon, space, text, theme};
 use kernel::activity::{Activity, Level};
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
@@ -143,7 +143,9 @@ impl Render for Events {
             .child(
                 ui::titled(ui::icon_button("events.clear", Icon::Trash, cx), "Clear")
                     .test_support()
-                    .on_hint_click(|_, _, cx| Activity::global(cx).update(cx, |a, cx| a.clear_log(cx))),
+                    .on_hint_click(|_, _, cx| {
+                        Activity::global(cx).update(cx, |a, cx| a.clear_log(cx))
+                    }),
             );
         div()
             .id("events")

@@ -17,11 +17,11 @@ use kernel::workspace::Workspace;
 use super::{mission_peek::kbd_on_primary, waiting_hud};
 use crate::shell::rails::section_label;
 use crate::shell::{self, data};
+use crate::ui::key_hints::HintClick;
 use crate::ui::overlay::{Kind, Layer, size};
 use crate::ui::theme::{mono, segment};
 use crate::ui::{self, Icon, Signal, space, text, theme};
 use crate::{chat, waiting};
-use crate::ui::key_hints::HintClick;
 
 pub(crate) const ID: &str = "popup.ask";
 
@@ -152,22 +152,24 @@ impl AskSheet {
                                     .child(option.description.clone()),
                             )
                         })
-                        .on_hint_click(cx.listener(move |this, _, _, cx| {
-                            let picked = this
-                                .picked
-                                .entry(id.clone())
-                                .or_default()
-                                .entry(i)
-                                .or_default();
-                            if !multi {
-                                picked.options.clear();
-                                picked.other = None;
-                            }
-                            if !picked.options.remove(&o) {
-                                picked.options.insert(o);
-                            }
-                            cx.notify();
-                        }))
+                        .on_hint_click(cx.listener(
+                            move |this, _, _, cx| {
+                                let picked = this
+                                    .picked
+                                    .entry(id.clone())
+                                    .or_default()
+                                    .entry(i)
+                                    .or_default();
+                                if !multi {
+                                    picked.options.clear();
+                                    picked.other = None;
+                                }
+                                if !picked.options.remove(&o) {
+                                    picked.options.insert(o);
+                                }
+                                cx.notify();
+                            },
+                        ))
                     }))
                     .when(!self.native && input.is_none(), |row| {
                         let id = question_id.clone();
@@ -693,7 +695,9 @@ impl Render for AskSheet {
                     .px(space::LG)
                     .gap(space::XS)
                     .when(can_submit, |b| {
-                        b.on_hint_click(cx.listener(move |this, _, w, cx| this.act_allow(&allow, w, cx)))
+                        b.on_hint_click(
+                            cx.listener(move |this, _, w, cx| this.act_allow(&allow, w, cx)),
+                        )
                     })
                     .when(!can_submit, |b| b.opacity(0.5).cursor_default())
                     .when(!self.native, |b| b.child(kbd_on_primary("A", cx))),

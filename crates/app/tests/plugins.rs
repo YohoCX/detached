@@ -88,6 +88,7 @@ fn a_folder_table_confirms_before_dropping_and_reloads_rows(cx: &mut TestAppCont
         cx.find("rail.plugin.local-postgres.databases").is_some()
     });
     app.click("rail.plugin.local-postgres.databases");
+    assert!(app.find("doc.plugin.local-postgres.databases").is_some());
     wait_until(app, |cx| cx.find("plugin.row.1").is_some());
     app.click("plugin.row.0");
     app.click("plugin.action.drop");

@@ -41,7 +41,7 @@ impl Scope {
 
     pub fn preview_council(&self, cx: &App, start: Start) -> Task<Result<Preview>> {
         self.edit(cx, Call::PreviewCouncil(start), |r| match r {
-            Reply::CouncilPreview(preview) => Ok(preview),
+            Reply::CouncilPreview(preview) => Ok(*preview),
             _ => Err(invalid()),
         })
     }
@@ -103,7 +103,7 @@ pub(super) fn edit(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> T
         }
         Call::PreviewCouncil(start) => {
             let preview = live::preview_in(scope.clone(), start, cx);
-            return cx.spawn(async move |_| preview.await.map(Reply::CouncilPreview));
+            return cx.spawn(async move |_| preview.await.map(|p| Reply::CouncilPreview(Box::new(p))));
         }
         Call::AcceptCouncil(preview) => live::accept(*preview, cx),
         Call::MarkCouncilBranch(branch) => live::change(cx, move |p| {

@@ -1671,11 +1671,9 @@ impl AddServerSheet {
         });
         let sub = cx.subscribe(&input, |this, _, e: &InputEvent, cx| match e {
             InputEvent::PressEnter { .. } => this.check(cx),
-            InputEvent::Change => {
-                if !matches!(this.state, AddServerState::Idle) {
-                    this.state = AddServerState::Idle;
-                    cx.notify();
-                }
+            InputEvent::Change if !matches!(this.state, AddServerState::Idle) => {
+                this.state = AddServerState::Idle;
+                cx.notify();
             }
             _ => {}
         });

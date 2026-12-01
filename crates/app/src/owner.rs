@@ -25,10 +25,13 @@ use kernel::blocking;
 use kernel::remote::devices;
 use serde_json::Value;
 
+type RequestWindowing = dyn Fn(WindowingRequest, &mut App) -> Task<Result<()>>;
+type ReadEnvironment = dyn Fn(&App) -> Option<GraphicalEnvironment>;
+
 #[derive(Clone)]
 struct Windowing {
-    environment: Rc<dyn Fn(&App) -> Option<GraphicalEnvironment>>,
-    request: Rc<dyn Fn(WindowingRequest, &mut App) -> Task<Result<()>>>,
+    environment: Rc<ReadEnvironment>,
+    request: Rc<RequestWindowing>,
 }
 
 impl Default for Windowing {
@@ -118,7 +121,7 @@ fn recover(request: Recovery, cx: &mut App) -> Task<Result<Value>> {
             let workspace = kernel::workspace::Workspace::get(cx).local_id().workspace.clone();
             return cx.spawn(async move |cx| {
                 let (_, invitation) =
-                    local_invitation(default_host_name(), None, workspace, &cx).await?;
+                    local_invitation(default_host_name(), None, workspace, cx).await?;
                 Ok(Value::String(invitation.encode()?))
             });
         }
@@ -447,6 +450,7 @@ mod tests {
         cx.executor().allow_parking();
         cx.update(|cx| {
             gpui_kit::init(cx);
+            cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
             cx.set_reduce_motion(true);
             crate::actions::init(cx);
             kernel::ui_state::init(dir.path(), cx);
@@ -469,10 +473,12 @@ mod tests {
         run.join().unwrap()
     }
 
+    type FakeDisplay = Rc<RefCell<Option<GraphicalEnvironment>>>;
+
     fn install_fake_windowing(
         cx: &mut TestAppContext,
         fail: Option<&'static str>,
-    ) -> (Rc<RefCell<Option<GraphicalEnvironment>>>, Rc<RefCell<Vec<&'static str>>>) {
+    ) -> (FakeDisplay, Rc<RefCell<Vec<&'static str>>>) {
         let display = Rc::new(RefCell::new(None));
         let log = Rc::new(RefCell::new(vec![]));
         let (w_read, w_set, log_set) = (display.clone(), display.clone(), log.clone());

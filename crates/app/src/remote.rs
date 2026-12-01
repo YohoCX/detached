@@ -1058,7 +1058,7 @@ fn other(error: impl std::fmt::Display) -> Error {
 
 fn report(error: &Error, cx: &mut App) {
     Activity::global(cx).update(cx, |activity, cx| {
-        activity.say(&format!("Remote transport: {error}"), true, cx);
+        activity.say(format!("Remote transport: {error}"), true, cx);
     });
 }
 

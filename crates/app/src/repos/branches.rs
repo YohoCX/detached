@@ -21,9 +21,9 @@ use gpui_kit::{
 
 use super::api::{branch_before, checkout_in, finish_checkout};
 use super::{CheckoutTarget, State, caret, say, sync, widget};
+use crate::ui::key_hints::{HintChange, HintClick};
 use crate::ui::{self, Icon, radius, text, theme, theme::mono};
 use crate::util::fuzzy;
-use crate::ui::key_hints::{HintChange, HintClick};
 use kernel::activity::{Activity, Level, Notice};
 use kernel::calls::{BranchEdit, BranchResult, Scope};
 use kernel::invalidate;
@@ -955,10 +955,13 @@ impl Popup {
         let checkbox = Checkbox::new("branches.checkout")
             .label("Checkout branch")
             .checked(self.and_checkout)
-            .on_hint_change(true, cx.listener(|this, on: &bool, _, cx| {
-                this.and_checkout = *on;
-                cx.notify();
-            }));
+            .on_hint_change(
+                true,
+                cx.listener(|this, on: &bool, _, cx| {
+                    this.and_checkout = *on;
+                    cx.notify();
+                }),
+            );
         let name = ui::input(&self.text, cx)
             .id("branches.name")
             .aria_label("Branch name")

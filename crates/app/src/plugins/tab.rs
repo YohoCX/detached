@@ -18,8 +18,8 @@ use kernel::workspace::Workspace;
 use crate::actions::{self, Registration};
 use crate::dock::DocKind;
 use crate::terminal;
-use crate::ui::{self, page, space, theme};
 use crate::ui::key_hints::HintClick;
+use crate::ui::{self, page, space, theme};
 
 pub(super) struct Docs;
 

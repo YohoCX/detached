@@ -362,6 +362,9 @@ fn a_session_chat_passes_writable_roots_when_starting_resuming_and_prompting() {
 
     spec.extra_dirs.clear();
     let (session, rx, _) = open(&sb, &spec, Some(&opened.id));
+    until(&rx, |e| {
+        matches!(e, Event::Update(Update::PastTurn(_))).then_some(())
+    });
     session.prompt(&"say resumed".into()).unwrap();
     assert_eq!(turn(&rx).0, "resumed");
     close(session, &rx);

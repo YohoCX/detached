@@ -1686,7 +1686,7 @@ mod tests {
             workspace: workspace.into(),
             version: Version::current(),
             ticket,
-            call: crate::calls::Call::Status { repo: REPO.into() },
+            call: Box::new(crate::calls::Call::Status { repo: REPO.into() }),
             cancelled: false,
         })
         .await

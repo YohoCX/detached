@@ -323,18 +323,21 @@ impl Sheet {
                             .checked(row.checked)
                             .disabled(self.busy)
                             .label(row.repo.name.clone())
-                            .on_hint_change(!self.busy, cx.listener(move |s, checked: &bool, _, cx| {
-                                if let Some(Dialog::Form(f)) = &mut s.dialog {
-                                    if f.set.is_some() {
-                                        for row in &mut f.rows {
-                                            row.checked = false;
-                                            row.adopt = false;
+                            .on_hint_change(
+                                !self.busy,
+                                cx.listener(move |s, checked: &bool, _, cx| {
+                                    if let Some(Dialog::Form(f)) = &mut s.dialog {
+                                        if f.set.is_some() {
+                                            for row in &mut f.rows {
+                                                row.checked = false;
+                                                row.adopt = false;
+                                            }
                                         }
+                                        f.rows[i].checked = *checked;
                                     }
-                                    f.rows[i].checked = *checked;
-                                }
-                                s.preview(cx);
-                            })),
+                                    s.preview(cx);
+                                }),
+                            ),
                     )
                     .child(div().flex_1())
                     .when(row.checked && !row.adopt, |d| {

@@ -26,9 +26,9 @@ use kernel::workspace::Workspace;
 use crate::actions::Registration;
 use crate::dock::{self, AppSpec, DocKind};
 use crate::files::{DiffOptions, DiffView, Side};
+use crate::ui::key_hints::HintClick;
 use crate::ui::theme::{GAP, space, text};
 use crate::ui::{self, theme};
-use crate::ui::key_hints::HintClick;
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     dock::register_app(
@@ -257,7 +257,9 @@ impl Render for List {
                     .child(
                         ui::primary_button("council.new", "New run", cx)
                             .test_support()
-                            .on_hint_click(cx.listener(|v, _, window, cx| v.toggle_form(window, cx))),
+                            .on_hint_click(
+                                cx.listener(|v, _, window, cx| v.toggle_form(window, cx)),
+                            ),
                     )
                     .child(
                         ui::button("council.list.stats", "Stats", cx)

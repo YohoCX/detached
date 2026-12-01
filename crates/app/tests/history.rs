@@ -22,7 +22,7 @@ use detached_core::types::Side;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AppContext, ElementId, Modifiers, ScrollDelta, TestAppContext, VisualTestContext,
-    WindowOptions, point, px,
+    WindowOptions, point, px, size,
 };
 use kernel::activity::Level;
 use kernel::doc::{DiffDoc, Doc, Location};
@@ -716,6 +716,7 @@ fn the_selection_survives_a_refresh_by_sha(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_side_panel_resizes_within_its_range_and_keeps_its_width(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
+    cx.simulate_resize(size(px(1800.), px(900.)));
     cx.press("secondary-2");
     cx.press("secondary-1");
     toggle_log(cx);

@@ -30,7 +30,9 @@ const NAVIGATION: &str = "Detached && !Input && !Terminal";
 pub(crate) fn navigating(window: &Window) -> bool {
     let stack = window.context_stack();
     stack.iter().any(|c| c.contains(CONTEXT))
-        && !stack.iter().any(|c| c.contains("Input") || c.contains("Terminal"))
+        && !stack
+            .iter()
+            .any(|c| c.contains("Input") || c.contains("Terminal"))
         && !window.has_active_prompt()
 }
 
@@ -279,7 +281,8 @@ pub fn bindings(overrides: &BTreeMap<String, String>, mac: bool) -> Vec<(&'stati
     }
     out.into_iter()
         .chain(
-            LEADER_DEFAULTS.iter()
+            LEADER_DEFAULTS
+                .iter()
                 .filter(|(id, _)| !overrides.contains_key(*id))
                 .map(|&(id, key)| (id, parse(&format!("{LEADER} {key}"), mac))),
         )
@@ -344,7 +347,10 @@ pub fn chord_for(id: &str, cx: &App) -> String {
     bound.map_or(String::new(), |(_, c)| format(c, MAC))
 }
 
-pub(crate) fn continuations(window: &Window, cx: &App) -> Vec<(&'static str, String, &'static str)> {
+pub(crate) fn continuations(
+    window: &Window,
+    cx: &App,
+) -> Vec<(&'static str, String, &'static str)> {
     let Some(prefix) = window.pending_input_keystrokes() else {
         return Vec::new();
     };
@@ -400,10 +406,14 @@ pub fn bind(overrides: &BTreeMap<String, String>, cx: &mut App) {
     let review = [KeyBindingContextPredicate::parse("Review")
         .ok()
         .map(Rc::new)];
-    let navigation = [KeyBindingContextPredicate::parse(NAVIGATION).ok().map(Rc::new)];
-    let review_navigation = [KeyBindingContextPredicate::parse("Review && !Input && !Terminal")
+    let navigation = [KeyBindingContextPredicate::parse(NAVIGATION)
         .ok()
         .map(Rc::new)];
+    let review_navigation = [
+        KeyBindingContextPredicate::parse("Review && !Input && !Terminal")
+            .ok()
+            .map(Rc::new),
+    ];
     // GPUI tries the latest binding of a chord first; the first one listed has to win.
     let mut keys = vec![];
     for (id, c) in bound.iter().rev() {
@@ -425,9 +435,7 @@ pub fn bind(overrides: &BTreeMap<String, String>, cx: &mut App) {
         };
         for context in scopes {
             let run = Box::new(Run(id));
-            keys.extend(
-                KeyBinding::load(&keystroke, run, context.clone(), false, None, cx).ok(),
-            );
+            keys.extend(KeyBinding::load(&keystroke, run, context.clone(), false, None, cx).ok());
         }
     }
     let switcher = KeyBindingContextPredicate::parse(SWITCHER)
@@ -845,17 +853,20 @@ mod tests {
             actions::init(cx);
             bind(overrides, cx);
         });
-        let (root, cx) = cx.add_window_view(|window, cx| {
-            let focus = cx.focus_handle();
-            window.focus(&focus, cx);
-            let editor = cx.new(|cx| EditorState::new(window, cx));
-            Root {
-                focus,
-                editor,
-                viewer: false,
-            }
+        let (base, cx) = cx.add_window_view(|window, cx| {
+            let root = cx.new(|cx| {
+                let focus = cx.focus_handle();
+                window.focus(&focus, cx);
+                let editor = cx.new(|cx| EditorState::new(window, cx));
+                Root {
+                    focus,
+                    editor,
+                    viewer: false,
+                }
+            });
+            gpui_kit::base::Root::new(root, window, cx)
         });
-        cx.run_until_parked();
+        let root = cx.update(|_, cx| base.read(cx).view().clone().downcast().unwrap());
         (root, cx)
     }
 
@@ -927,7 +938,10 @@ mod tests {
         let (root, cx) = root(cx, &BTreeMap::new());
         let (ran, _regs) = cx.update(|_, cx| record(cx, &["nav.back", "find.inFiles"]));
         let editor = cx.update(|window, cx| {
-            root.update(cx, |r, _| r.viewer = true);
+            root.update(cx, |r, cx| {
+                r.viewer = true;
+                cx.notify();
+            });
             let editor = root.read(cx).editor.clone();
             editor.update(cx, |e, cx| {
                 e.set_value("    a", window, cx);

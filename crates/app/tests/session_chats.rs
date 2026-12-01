@@ -473,9 +473,10 @@ fn session_rows_show_open_chats_and_their_highest_priority_state(cx: &mut TestAp
     std::fs::write(cx.sb.path("claude/allow"), "").unwrap();
     wait_state(cx, 1, chat::State::Waiting);
     status(cx, "Waiting");
-    assert!(cx.shown_system_notifications().iter().any(|notice| {
-        notice.title.ends_with("is waiting for you") && notice.body == "solo · wait allow; ask"
-    }));
+    assert_eq!(
+        cx.find("title.needs").unwrap().label(),
+        Some("Needs you · 1")
+    );
     send(cx, 0, "wait never");
     wait_state(cx, 0, chat::State::Working);
     cx.update(|w, cx| {
@@ -509,13 +510,11 @@ fn session_rows_show_open_chats_and_their_highest_priority_state(cx: &mut TestAp
     cx.click("sessions.row.main");
     assert!(cx.find("chats").is_none());
     cx.click("sessions.fold");
-    cx.update(|w, cx| {
-        // The background chat is borrowed to catch any reads while the sidebar is folded.
-        chat::find(&repo, 0, cx)
-            .unwrap()
-            .update(cx, |_, cx| w.render_frame(cx));
-    });
     assert!(cx.find(row(0)).is_none());
+    assert_eq!(
+        cx.find("title.needs").unwrap().label(),
+        Some("Needs you · 1")
+    );
     cx.click("sessions.fold");
     status(cx, "Waiting");
 }
@@ -630,7 +629,9 @@ fn restored_background_chat_tabs_appear_before_their_views_are_built(cx: &mut Te
     assert!(cx.find(("chats.open", 2usize)).is_none());
     assert_eq!(cx.workspace(|w, _| w.session_id().to_string()), "main");
     cx.click(("chats.open", topic));
-    assert!(cx.find("chat.composer").unwrap().visible());
+    wait_until(cx, |cx| {
+        cx.find("chat.composer").is_some_and(|e| e.visible())
+    });
     assert!(cx.find("doc.chat.1").is_none());
     assert_eq!(cx.find(topic_row).unwrap().selected(), Some(true));
     assert_eq!(cx.workspace(|w, _| w.session_id().to_string()), session);

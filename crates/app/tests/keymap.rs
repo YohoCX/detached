@@ -12,11 +12,17 @@ fn labels(app: &mut VisualTestContext) -> Vec<(String, String)> {
             .into_iter()
             .filter(|node| {
                 node.visible()
-                    && node.path().last().is_some_and(|id| {
-                        id.to_string().starts_with("key-hint.label.")
-                    })
+                    && node
+                        .path()
+                        .last()
+                        .is_some_and(|id| id.to_string().starts_with("key-hint.label."))
             })
-            .filter_map(|node| Some((node.label()?.into(), node.description().unwrap_or("").into())))
+            .filter_map(|node| {
+                Some((
+                    node.label()?.into(),
+                    node.description().unwrap_or("").into(),
+                ))
+            })
             .collect()
     })
 }

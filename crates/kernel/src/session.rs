@@ -41,6 +41,7 @@ use crate::calls::ScopeId;
 use crate::host::Identity;
 use crate::inbox::{self, Wake};
 use crate::resource::{self, Policy, Resource};
+use crate::settings::Settings;
 use crate::waiting;
 use crate::workspace::Workspace;
 
@@ -779,7 +780,8 @@ impl Session {
         cx.new(|cx| {
             let who = Identity::of(spec.kind, &spec.repo);
             let workspace = Workspace::get(cx).local_id().clone();
-            let mut s = Self::new(spec, Some(id), who, None, workspace);
+            let backend = backend(adapters::Config::default().backend(spec.provider));
+            let mut s = Self::new(spec, Some(id), who, None, workspace, backend);
             s.state = State::Ended(End::Closed);
             s.task(cx, async move |this, cx| {
                 let read = read.await;
@@ -949,7 +951,10 @@ impl Session {
             who.workset = workset;
             let tx = cx.global::<Sessions>().tx.clone();
             spec.tools = Some(host_tools(who.clone(), cx.weak_entity(), tx, core));
-            let mut s = Self::new(spec, past, who, seat, scope);
+            let config: adapters::Config =
+                Settings::get(cx).block(adapters::BLOCK).unwrap_or_default();
+            let backend = backend(config.backend(spec.provider));
+            let mut s = Self::new(spec, past, who, seat, scope, backend);
             s.worker = worker;
             if matches!(s.worker, Some(Worker::Step(_))) {
                 cx.observe(&crate::settings::Settings::global(cx), |s, _, _| {
@@ -988,9 +993,9 @@ impl Session {
         who: Identity,
         seat: Option<Seat>,
         workspace: ScopeId,
+        backend: &'static dyn Backend,
     ) -> Self {
         let (changed, changes) = mpsc::unbounded();
-        let backend = backend(adapters::Config::default().backend(spec.provider));
         Self {
             entry_id: backend::random(),
             mirrored_queue: vec![],
@@ -1079,8 +1084,12 @@ impl Session {
         let accept = self.accept();
         let room = self.room();
         blocking::run(cx, move || {
-            let mut events = events(me.clone(), past.clone(), tx.clone());
             let backend = backend_for(&core, spec.provider);
+            let starting = me.clone();
+            let _ = tx.unbounded_send(Box::new(move |cx| {
+                let _ = starting.update(cx, |s, _| s.backend = backend);
+            }));
+            let mut events = events(me.clone(), past.clone(), tx.clone());
             let provider = spec.provider.id;
             let mut account = None;
             let quota_tx = tx.clone();
@@ -1102,7 +1111,11 @@ impl Session {
                     let _ = quota_tx.unbounded_send(Box::new(move |cx| match saved {
                         Ok(()) => crate::invalidate::limits_changed(cx),
                         Err(error) => Activity::global(cx).update(cx, |a, cx| {
-                            a.say(format!("Could not save {provider} limits: {error}"), true, cx)
+                            a.say(
+                                format!("Could not save {provider} limits: {error}"),
+                                true,
+                                cx,
+                            )
                         }),
                     }));
                 }
@@ -1118,7 +1131,15 @@ impl Session {
                 }
                 events(event);
             });
-            let started = start(&core, backend, spec.clone(), past.as_deref(), events, accept, room);
+            let started = start(
+                &core,
+                backend,
+                spec.clone(),
+                past.as_deref(),
+                events,
+                accept,
+                room,
+            );
             let started = started.map(|mut s| {
                 s.watch = s
                     .access
@@ -1534,7 +1555,11 @@ impl Session {
                 let limits = if reports_limits {
                     quota::Snapshot::load(&core).map_or_else(
                         |_| Vec::new(),
-                        |snapshot| snapshot.windows(spec.provider.id, account.as_ref()).to_vec(),
+                        |snapshot| {
+                            snapshot
+                                .windows(spec.provider.id, account.as_ref())
+                                .to_vec()
+                        },
                     )
                 } else {
                     vec![]
@@ -2139,7 +2164,9 @@ impl Session {
                 windows,
                 before_turn,
             } => {
-                if let Some(turn) = &mut self.turn && !windows.is_empty() {
+                if let Some(turn) = &mut self.turn
+                    && !windows.is_empty()
+                {
                     if before_turn {
                         quota::merge(&mut turn.limits, &windows);
                     } else if turn.reported.is_some() {
@@ -2599,7 +2626,8 @@ impl Snapshot {
         }
         cx.new(|_| {
             let spec = Spec::new(crate::chat::provider(&self.provider), &self.repo, self.kind);
-            let mut s = Session::new(spec, None, Identity::owner(), None, scope.clone());
+            let backend = backend(adapters::Config::default().backend(spec.provider));
+            let mut s = Session::new(spec, None, Identity::owner(), None, scope.clone(), backend);
             s.entry_id.clone_from(&self.entry_id);
             self.apply(&mut s);
             s

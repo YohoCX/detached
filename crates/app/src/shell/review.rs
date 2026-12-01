@@ -4,17 +4,17 @@ use detached_core::sessions::acceptance::{Action, Merge, Outcome, Row, Selection
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     App, ClipboardItem, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, prelude::FluentBuilder,
 };
 use kernel::calls::Scope;
 use kernel::resource::Interest;
 use kernel::workset::acceptance::{self, Draft, Run};
 use kernel::workspace::Workspace;
 
+use crate::ui::key_hints::HintClick;
 use crate::ui::{self, Signal, space, text, theme};
 use crate::{keymap, sessions};
-use crate::ui::key_hints::HintClick;
 
 pub(super) struct Review {
     selected: Option<String>,
@@ -597,11 +597,15 @@ impl Render for Review {
             .enumerate()
             .map(|(i, (id, name))| {
                 let selected = self.selected.as_ref() == Some(&id);
-                ui::quiet_button(("review.session", i), SharedString::from(name), cx)
+                let name = SharedString::from(name);
+                ui::quiet_button(("review.session", i), name.clone(), cx)
                     .test_support()
+                    .aria_label(name)
                     .aria_selected(selected)
                     .when(selected, |b| b.bg(t.selected).text_color(t.fg))
-                    .on_hint_click(cx.listener(move |this, _, _, cx| this.select(Some(id.clone()), cx)))
+                    .on_hint_click(
+                        cx.listener(move |this, _, _, cx| this.select(Some(id.clone()), cx)),
+                    )
             })
             .collect::<Vec<_>>();
         div()

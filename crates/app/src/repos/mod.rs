@@ -160,7 +160,7 @@ fn register_actions(cx: &mut App) -> Vec<Registration> {
             "remote.connect",
             "Connect to a Host…",
             View,
-            |window, cx| crate::remote::open_connect(window, cx),
+            crate::remote::open_connect,
         ),
     ]
 }

@@ -8,7 +8,11 @@ use kernel::session::resources::Usage;
 
 use super::{text, theme};
 
-pub(crate) fn agent_resources(id: impl Into<ElementId>, usage: Usage, cx: &App) -> impl IntoElement {
+pub(crate) fn agent_resources(
+    id: impl Into<ElementId>,
+    usage: Usage,
+    cx: &App,
+) -> impl IntoElement {
     let bytes = usage.process.memory_bytes;
     let memory = if bytes >= 1 << 30 {
         format!("{:.1} GiB", bytes as f64 / (1_u64 << 30) as f64)

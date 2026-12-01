@@ -6,9 +6,9 @@ use gpui_kit::{
 use kernel::doc::Doc;
 use kernel::workspace::Workspace;
 
+use crate::ui::key_hints::HintClick;
 use crate::ui::{self, GAP, Icon, text};
 use crate::{chat, dock, util};
-use crate::ui::key_hints::HintClick;
 
 pub(super) fn list(tabs: Vec<chat::Tab>, cx: &App) -> impl IntoElement + use<> {
     let workspace = Workspace::get(cx);

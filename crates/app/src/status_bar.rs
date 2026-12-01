@@ -13,8 +13,8 @@ use detached_core::update::Install;
 
 use crate::dock;
 use crate::settings;
-use crate::ui::{self, Icon, radius, space, text, theme};
 use crate::ui::key_hints::HintClick;
+use crate::ui::{self, Icon, radius, space, text, theme};
 use kernel::activity::{Activity, Level};
 use kernel::calls::WriteOutcome;
 use kernel::doc::Doc;
@@ -58,7 +58,9 @@ impl Render for StatusBar {
                 .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation()
                 })
-                .on_hint_click(|_, _, cx| Activity::global(cx).update(cx, |a, cx| a.clear_message(cx)))
+                .on_hint_click(|_, _, cx| {
+                    Activity::global(cx).update(cx, |a, cx| a.clear_message(cx))
+                })
                 .child(m.text.clone());
             ui::appear(m.text.clone(), message, 3., ui::motion::BASE)
         });

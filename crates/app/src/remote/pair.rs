@@ -308,20 +308,12 @@ impl ConnectSheet {
         });
         let code_sub = cx.subscribe(&code_input, |this, _, e: &InputEvent, cx| match e {
             InputEvent::PressEnter { .. } => this.decode_and_continue(cx),
-            InputEvent::Change => {
-                if this.error.take().is_some() {
-                    cx.notify();
-                }
-            }
+            InputEvent::Change if this.error.take().is_some() => cx.notify(),
             _ => {}
         });
         let name_sub = cx.subscribe(&name_input, |this, _, e: &InputEvent, cx| match e {
             InputEvent::PressEnter { .. } => this.start_knock(cx),
-            InputEvent::Change => {
-                if this.error.take().is_some() {
-                    cx.notify();
-                }
-            }
+            InputEvent::Change if this.error.take().is_some() => cx.notify(),
             _ => {}
         });
         Self {
@@ -2626,14 +2618,9 @@ mod qr {
         for &b in data {
             push_bits(&mut bits, b as usize, 8);
         }
-        for _ in 0..4.min(cap - bits.len()) {
-            bits.push(false);
-        }
-        while !bits.len().is_multiple_of(8) {
-            bits.push(false);
-        }
+        bits.resize((bits.len() + 4).min(cap).next_multiple_of(8), false);
         let mut out = Vec::with_capacity(total_data);
-        for chunk in bits.chunks_exact(8) {
+        for chunk in bits.as_chunks::<8>().0 {
             out.push(chunk.iter().fold(0u8, |acc, &bit| (acc << 1) | u8::from(bit)));
         }
         let mut pad = 0usize;

@@ -16,10 +16,10 @@ use kernel::waiting::{Entry, Kind};
 
 use super::data::{self, MissionCard};
 use super::rails::section_label;
+use crate::ui::key_hints::HintClick;
 use crate::ui::theme::{control, mono, rail, segment};
 use crate::ui::{self, Icon, Signal, radius, space, text, theme};
 use crate::{actions, chat, keymap, sessions, util, waiting};
-use crate::ui::key_hints::HintClick;
 
 #[derive(Default)]
 pub(super) struct OverviewState {

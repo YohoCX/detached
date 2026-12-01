@@ -50,7 +50,7 @@ extern "C" fn mark(signal: libc::c_int) {
 }
 
 fn recover(dir: &Path, bytes: &[u8]) -> io::Result<()> {
-    let Some(record) = bytes.chunks_exact(8).last() else {
+    let Some(record) = bytes.as_chunks::<8>().0.last() else {
         return Ok(());
     };
     let pid = i32::from_ne_bytes(record[..4].try_into().unwrap());

@@ -103,7 +103,7 @@ impl Page {
         cx.spawn(async move |this, cx| {
             let result = done.await;
             if let Some(data) = data {
-                let _ = data.update(cx, |data, cx| data.refresh(cx));
+                data.update(cx, |data, cx| data.refresh(cx));
             }
             this.update(cx, |this, cx| {
                 this.busy = false;

@@ -324,15 +324,14 @@ impl Workspaces {
                 ),
             )
             .child(
-                hover_button("remove", Icon::Close, format!("Delete {}", w.name), cx).on_hint_click(
-                    cx.listener(move |this, _, _, cx| {
+                hover_button("remove", Icon::Close, format!("Delete {}", w.name), cx)
+                    .on_hint_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         if let Some(o) = &mut this.open {
                             o.deleting = Some((remove_scope.clone(), remove_id.clone()));
                         }
                         cx.notify();
-                    }),
-                ),
+                    })),
             )
             .into_any_element()
     }

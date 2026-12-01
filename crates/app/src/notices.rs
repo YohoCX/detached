@@ -15,11 +15,11 @@ use gpui_kit::{
 use kernel::activity::{Activity, Level, Notice, ToastAction, ToastSignal};
 use kernel::blocking;
 
+use crate::ui::key_hints::HintClick;
 use crate::ui::overlay::{toast_card, toast_stack};
 use crate::ui::theme::{mono, segment};
 use crate::ui::{self, Icon, Signal, space, text, theme};
 use crate::{actions, dock, sessions, shell};
-use crate::ui::key_hints::HintClick;
 
 pub struct Notices {
     notified: HashSet<u64>,

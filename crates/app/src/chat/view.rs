@@ -6,8 +6,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use detached_core::backend::{
-    Model, Part, Past, Piece, Prompt, Question, Setting, Tool, TurnConfig, effort_label,
-    tool_label,
+    Model, Part, Past, Piece, Prompt, Question, Setting, Tool, TurnConfig, effort_label, tool_label,
 };
 use gpui_kit::base::{Button, TestSupportExt, TestTextExt};
 use gpui_kit::component::input::{
@@ -32,10 +31,10 @@ use detached_core::types::Side;
 use super::Chat;
 use kernel::chat::cached_efforts;
 use crate::files::{DragFile, Links, Markdown};
+use crate::ui::key_hints::HintClick;
 use crate::ui::theme::chat as size;
 use crate::ui::{self, DrawnMenu, Icon, radius, space, text, theme};
 use crate::util::{age, folder_name, now, span, status_of};
-use crate::ui::key_hints::HintClick;
 use detached_core::adapters::{LoginStatus, Provider, RepoTrust};
 use detached_core::chat_settings::Preset;
 use kernel::activity::Activity;
@@ -1728,7 +1727,7 @@ impl ChatView {
         &self,
         i: usize,
         label: String,
-    ) -> impl gpui_kit::Element + StatefulInteractiveElement + Styled + ParentElement + IntoElement + use<> {
+    ) -> impl gpui_kit::Element + StatefulInteractiveElement + Styled + ParentElement + use<> {
         div()
             .id(("chat.item", i))
             .test_support()
@@ -1847,12 +1846,7 @@ impl ChatView {
                 let head = line(label, status.icon(cx), name, detail)
                     .children(stats)
                     .when(!output.is_empty(), |d| {
-                        d.cursor_pointer()
-                            .hover(|s| s.text_color(t.fg))
-                            .child(match shown {
-                                true => Icon::Down.size(px(12.)).into_any_element(),
-                                false => Icon::Chevron.size(px(12.)).into_any_element(),
-                            })
+                        d.child(if shown { Icon::Down } else { Icon::Chevron }.size(px(12.)))
                     })
                     .when(file.is_some() || !output.is_empty(), |d| {
                         let me = self.me.clone();
@@ -1912,7 +1906,7 @@ impl ChatView {
                 answer,
                 always,
                 questions,
-            } => self.ask(i, id, tool, *answer, always.as_deref(), questions, cx),
+            } => self.ask((i, id), tool, *answer, always.as_deref(), questions, cx),
             Item::Changes { .. } | Item::Docs { .. } => unreachable!(),
             Item::Note(text) => self
                 .row(i, text.clone())
@@ -2059,8 +2053,7 @@ impl ChatView {
     /// A permission prompt or the agent's questions, with the buttons that answer them.
     fn ask(
         &self,
-        i: usize,
-        id: &str,
+        (i, id): (usize, &str),
         tool: &Tool,
         answer: Answer,
         always: Option<&str>,

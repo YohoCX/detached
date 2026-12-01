@@ -703,10 +703,15 @@ fn lock_file(core: &AppState) -> Result<File> {
         .open(core.config_dir.join(".sessions.lock"))?)
 }
 
-pub(crate) fn lock(core: &AppState) -> Result<File> {
+pub(crate) struct Lock<'a> {
+    pub(crate) core: &'a AppState,
+    _file: File,
+}
+
+pub(crate) fn lock(core: &AppState) -> Result<Lock<'_>> {
     let file = lock_file(core)?;
     file.lock()?;
-    Ok(file)
+    Ok(Lock { core, _file: file })
 }
 
 fn name(value: &str) -> Result<String> {

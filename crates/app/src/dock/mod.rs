@@ -545,8 +545,8 @@ fn tool_doc(name: &str, cx: &App) -> Option<Doc> {
         })
 }
 
-pub(crate) fn is_doc_view_shown(view: EntityId, cx: &App) -> bool {
-    if crate::search::palette_open(cx) {
+pub(crate) fn can_focus_doc_view(view: EntityId, window: &Window, cx: &App) -> bool {
+    if crate::search::palette_open(cx) || crate::shell::overlay_active(window, cx).is_some() {
         return false;
     }
     let (Some(area), Some(doc)) = (current_area(cx), Workspace::get(cx).shown()) else {

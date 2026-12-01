@@ -11,8 +11,8 @@ use gpui_kit::{
 };
 
 use crate::dock::{self, DocKind};
-use crate::ui::{self, GAP, segmented, text, theme};
 use crate::ui::key_hints::HintClick;
+use crate::ui::{self, GAP, segmented, text, theme};
 use kernel::activity::Activity;
 use kernel::calls::{InspectWorktrees, Scope};
 use kernel::doc::Doc;

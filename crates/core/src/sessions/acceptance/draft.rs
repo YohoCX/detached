@@ -101,9 +101,13 @@ fn capture(
         ("GIT_NO_REPLACE_OBJECTS".into(), "1".into()),
     ]);
     // write-tree can update the index cache and create objects.
-    let tree = git(&env, &["-c", "core.splitIndex=false", "write-tree"], Some(&copy))?
-        .trim()
-        .to_owned();
+    let tree = git(
+        &env,
+        &["-c", "core.splitIndex=false", "write-tree"],
+        Some(&copy),
+    )?
+    .trim()
+    .to_owned();
     let diff = if patch {
         git(
             &env,
@@ -156,7 +160,9 @@ pub fn generate(
                     && m.state == MemberState::Ready
                     && m.stage == Stage::Ready
             })
-            .ok_or_else(|| Error::Other("This checkout is no longer in the open session.".into()))?;
+            .ok_or_else(|| {
+                Error::Other("This checkout is no longer in the open session.".into())
+            })?;
         provision::repository(core, job.ws, &member.repo)?;
         let checkout = Path::new(checkout);
         git::locked(core, checkout, || {
@@ -244,7 +250,9 @@ fn one_turn(
             Ok(Event::Ended(Ok(turn), _)) if turn.stop == StopReason::EndTurn => {
                 let text = text.trim();
                 return if text.is_empty() {
-                    Err(Error::Other("The agent returned an empty commit message.".into()))
+                    Err(Error::Other(
+                        "The agent returned an empty commit message.".into(),
+                    ))
                 } else {
                     Ok(text.to_owned())
                 };
@@ -287,7 +295,13 @@ mod tests {
         let checkout = sb.path("topic");
         sb.git(
             &repo,
-            &["worktree", "add", "-qb", "topic", checkout.to_str().unwrap()],
+            &[
+                "worktree",
+                "add",
+                "-qb",
+                "topic",
+                checkout.to_str().unwrap(),
+            ],
         );
         let head = sb.git(&checkout, &["rev-parse", "HEAD"]);
         fs::write(checkout.join("f"), "staged\n").unwrap();

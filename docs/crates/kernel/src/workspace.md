@@ -24,7 +24,7 @@ use the same scope to keep their state with the workspace that owns it.
 - `invalidate::status_in(cx, id, path)` schedules a status read in its scope.
   `Workspace::project_status(id, path, status, cx)` applies a pushed status.
 - `Workspace::show_in_scope(id, session, doc, keep, cx)` selects the document's workspace and
-  session before emitting `Shown`.
+  session before emitting `Shown`. The event carries the original document, scope and session.
 - `Settings::entity_in(cx, id)` and `Settings::in_scope(cx, id)` look up the machine's
   settings entity or snapshot. `Settings::project(cx, machine, revision, value)` updates a host.
 - `nav::visit`, `nav::step` and `nav::recent` use the active workspace's history.
@@ -36,7 +36,8 @@ use the same scope to keep their state with the workspace that owns it.
    sessions together. Each listing updates its own source.
 2. A switch changes the source and emits `Event::Switched` on the existing facade. The client
    keeps the selected session, repo and document in scope-specific `ui_state` keys. Archiving
-   a selected session returns that client to Main checkouts.
+   a selected session returns that client to Main checkouts. The provision sheet defers opening
+   Files on resume so the workspace switch can restore the dock first.
 3. Status reads dispatch through the source's named status call and land in that same source.
    A newer invalidation, projection or subscription supersedes an older read. Path-based facade
    events describe the active source. The subscription applies host status failures and removals.
@@ -60,7 +61,8 @@ use the same scope to keep their state with the workspace that owns it.
 ## Tests
 
 `crates/kernel/src/workspace.rs` covers equal paths and IDs across machines, late status results,
-projection ordering and subscriptions across switches. `crates/kernel/src/settings.rs` covers
-independent settings revisions and account and Git edits over loopback.
+projection ordering, subscriptions across switches and the document carried by `Shown`.
+`crates/kernel/src/settings.rs` covers independent settings revisions and account and Git edits
+over loopback.
 `crates/kernel/src/nav.rs` covers history and recent files.
 `crates/app/tests/dock.rs` covers separate layouts for equal workspace IDs.

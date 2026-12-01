@@ -344,7 +344,9 @@ mod tests {
             assert!(core.ops.start(api).load(Ordering::SeqCst));
             assert!(!core.ops.start(web).load(Ordering::SeqCst));
             assert!(!run.read(cx).drafts.contains_key("api"));
-            assert!(matches!(run.read(cx).drafts.get("web"), Some(Draft::Running(id)) if *id == web));
+            assert!(
+                matches!(run.read(cx).drafts.get("web"), Some(Draft::Running(id)) if *id == web)
+            );
         });
     }
 

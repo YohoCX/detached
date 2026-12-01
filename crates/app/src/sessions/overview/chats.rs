@@ -7,10 +7,10 @@ use kernel::doc::Doc;
 use kernel::session::Item;
 use kernel::workspace::Workspace;
 
+use crate::ui::key_hints::HintClick;
 use crate::ui::theme::segment;
 use crate::ui::{self, space, text, theme};
 use crate::{chat, dock, util};
-use crate::ui::key_hints::HintClick;
 
 pub(super) fn block(cx: &App) -> impl IntoElement + use<> {
     let w = Workspace::get(cx);

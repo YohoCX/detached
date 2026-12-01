@@ -320,7 +320,7 @@ mod tests {
         let path = sb.path("linked").display().to_string();
         sb.git(&repo, &["worktree", "add", "-qb", "topic", &path]);
         sb.commit(Path::new(&path), "first.txt", "1\n", "first commit");
-        let set = sessions::adopt(&sb.state, &ws, "Topic", &[path.clone()]).unwrap();
+        let set = sessions::adopt(&sb.state, &ws, "Topic", std::slice::from_ref(&path)).unwrap();
         let Sandbox { dir: _dir, state } = sb;
         let env = state.env();
         let core = Arc::new(state);

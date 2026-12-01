@@ -193,11 +193,9 @@ impl SetupSheet {
         });
         let input_sub = cx.subscribe(&server_input, |this, _, e: &InputEvent, cx| match e {
             InputEvent::PressEnter { .. } => this.check_server(cx),
-            InputEvent::Change => {
-                if !matches!(this.server_check, ServerCheck::Idle) {
-                    this.server_check = ServerCheck::Idle;
-                    cx.notify();
-                }
+            InputEvent::Change if !matches!(this.server_check, ServerCheck::Idle) => {
+                this.server_check = ServerCheck::Idle;
+                cx.notify();
             }
             _ => {}
         });

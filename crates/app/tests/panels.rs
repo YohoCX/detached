@@ -108,8 +108,8 @@ fn the_sidebar_grips_resize_independently_and_restore_their_widths(cx: &mut Test
     app.click("explorer.fold");
     assert!(app.find("grip.session.list").is_none());
     assert!(app.find("grip.session.explorer").is_none());
-    app.click("sessions.fold");
     app.click("explorer.fold");
+    app.click("sessions.fold");
 
     let (saved, problem) = ui_state::load(&app.sb.state.config_dir);
     assert!(problem.is_none());
@@ -278,7 +278,8 @@ fn new_session_can_use_the_space_of_the_hidden_explorer(cx: &mut TestAppContext)
     app.simulate_resize(size(px(1100.), px(900.)));
     split_right(app);
     assert_eq!(pane_count(app), 2);
-    app.click("title.newMission");
+    new_session_form(app);
+    wait_until(app, |app| app.find("sessions.provisional").is_some());
     assert!(app.find("session.explorer").is_none());
     assert!(app.find("sessions").is_some());
 

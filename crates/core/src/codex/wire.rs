@@ -345,7 +345,7 @@ pub(super) fn turn(v: &Value, tokens: Option<(u64, u64)>) -> std::result::Result
 }
 
 pub(super) fn limits(v: &Value) -> Vec<Limit> {
-    let read_at = chrono::Utc::now().timestamp_millis() as u64;
+    let read_at = crate::os::now_ms();
     let single = &v["rateLimits"];
     let snapshots: Vec<_> = v["rateLimitsByLimitId"]
         .as_object()

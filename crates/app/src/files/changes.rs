@@ -15,10 +15,10 @@ use gpui_kit::{
 };
 
 use super::api::{DiffDoc, Location, Side, show_companion_diff};
+use crate::ui::key_hints::HintClick;
 use crate::ui::suggest::Commit;
 use crate::ui::{self, Icon, Suggest, space, text, theme};
 use crate::util::{Status, base_name, dir_name, status_of};
-use crate::ui::key_hints::HintClick;
 use kernel::calls::ScopeId;
 use kernel::doc::Doc;
 use kernel::invalidate;
@@ -249,16 +249,15 @@ impl Changes {
                 let targets: Vec<(usize, FileChange)> =
                     files.iter().map(|&(row, c)| (row, c.clone())).collect();
                 let weak = cx.weak_entity();
-                let on_select: Rc<dyn Fn(usize, &mut Window, &mut App)> =
-                    Rc::new(move |next, w, cx| {
-                        if let Some((row, change)) = targets.get(next).cloned() {
-                            weak.update(cx, |this, cx| {
-                                this.select(change, false, w, cx);
-                                this.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
-                            })
-                            .ok();
-                        }
-                    });
+                let on_select: crate::shell::popups::OnSelect = Rc::new(move |next, w, cx| {
+                    if let Some((row, change)) = targets.get(next).cloned() {
+                        weak.update(cx, |this, cx| {
+                            this.select(change, false, w, cx);
+                            this.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+                        })
+                        .ok();
+                    }
+                });
                 crate::shell::popups::open_quick_look(items, i, Some(on_select), w, cx);
             }
             "down" if k.modifiers.secondary(cx) => {

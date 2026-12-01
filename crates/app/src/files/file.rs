@@ -207,7 +207,7 @@ impl FileView {
         };
         let reveal = std::mem::take(&mut self.reveal);
         let (path, line) = (&self.loc.path, self.loc.line.unwrap_or(1));
-        let shown = reveal && crate::dock::is_doc_view_shown(self.viewer, cx);
+        let shown = reveal && crate::dock::can_focus_doc_view(self.viewer, window, cx);
         let restored = self.restored.take();
         let file = editable.then(|| (self.scope.clone(), self.source()));
         let observed = observed.as_ref().map(|text| text.as_deref());

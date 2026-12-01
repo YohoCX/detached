@@ -23,9 +23,9 @@ use kernel::resource::Interest;
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 
+use crate::ui::key_hints::HintClick;
 use crate::ui::theme::{GAP, text};
 use crate::ui::{self, Edge, space, theme};
-use crate::ui::key_hints::HintClick;
 
 /// A mode: its id, its name and what it does.
 type ModeRow = (&'static str, &'static str, &'static str);

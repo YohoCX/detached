@@ -41,12 +41,14 @@ preview use the same captured workspace as the open tab.
 
 - Main and linked checkout names, relative paths and revisions resolve on the serving machine.
   Historical and archived tabs are read-only. Drafts are keyed by machine, workspace and file
-  path. Existing local drafts move into the opening workspace when first loaded.
+  path. Existing local drafts move into the opening workspace when first loaded. Opening a
+  file with a saved draft loads its source so the draft can be recovered.
 - Repository text reads show a symlink's target name. Image reads can follow a symlink within the
   selected checkout. Loose Markdown embeds use the document's directory as their root.
 - The image reader applies the five MiB file viewer limit. Corrupt images show a decode error.
 - Tree expansion and Changes selection use workspace scope. Host paths skip OS-local reveal and
   file drag actions.
+- File loads leave keyboard focus with an open shell overlay, including Quick Look.
 
 ## Tests
 

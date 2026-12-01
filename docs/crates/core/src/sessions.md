@@ -42,7 +42,8 @@ manifests through the kernel and calls core to adopt, provision, archive, and re
 - `preview_assembly` previews a mission's worktrees. `assemble` revalidates the approved plan
   under the sessions lock, records pending members and provisions them.
 - `worker_checkout(core, ws, id, repo)` gets the specified usable worktree of a live session
-  if its checked-out branch satisfies the Council trust marks (`crates/core/src/sessions/provision.rs:240`).
+  if its checked-out branch satisfies the Council trust marks, using canonical paths to match
+  the main checkout to its marks (`crates/core/src/council/marks.rs`).
 - `add_existing(core, ws, id, worktree)` adopts a linked worktree into an open session.
 - `discard_draft(core, ws, id)` removes a draft if it still owns no worktrees.
 - `provision(core, job, override_branch)` creates, recreates, or finishes one member's checkout.
@@ -55,7 +56,7 @@ manifests through the kernel and calls core to adopt, provision, archive, and re
 
 ## Flow
 
-A mission starts with an empty manifest (`crates/core/src/sessions/provision.rs:330`).
+A mission starts with an empty manifest (`crates/core/src/sessions/provision.rs:343`).
 Its chat uses the named session's scratch path and can assemble the first repository into the
 same manifest. Recording the first member ends the tab-only stage.
 
@@ -64,17 +65,20 @@ same manifest. Recording the first member ends the tab-only stage.
    (`crates/core/src/sessions.rs:118`). The manifest saves the resulting label and commit or error.
 2. Provisioning journals worktree creation, copying, and installation in the manifest. Retries,
    branch overrides, and recreation keep the saved comparison base. Assembly retries keep it
-   when the requested base is unchanged.
+   when the requested base is unchanged. A member reports Ready after saving its ready state.
 3. If the repository has no recipe, the session records the selected plugin provider's scope
    and id before adding the worktree. Assembly previews the provider's install and reuses the
    saved provider on retry. Setup and removal recheck consent. Cleanup shows the declared
    teardown and keeps the branch. A failed provider teardown keeps the worktree for retry.
 4. The kernel refreshes the Overview comparison on worktree and repository status loads in the
-   captured workspace. Core compares the worktree's current `HEAD` to the saved
-   commit (`crates/core/src/api.rs:233`).
+   captured workspace. `compare_session_base` in `crates/core/src/api.rs` compares the worktree's
+   current `HEAD` to the saved commit.
 
 ## Gotchas
 
+- Mission creation holds the sessions lock from workspace selection through the manifest save.
+  It uses that guard to save Default. Plugin and env profile edits take the sessions lock
+  before their own locks, in the same order as worktree provisioning.
 - `base_sha` records the checkout commit for provisioning and recovery. Older manifests use that
   SHA as their comparison base and show its short hash. Provisioning preserves that fallback
   before it updates `base_sha`. An older pending record with no SHA captures its base when
@@ -89,9 +93,10 @@ same manifest. Recording the first member ends the tab-only stage.
 
 ## Tests
 
-Core tests in `crates/core/src/sessions/tests.rs` cover empty mission creation, moved refs,
-overrides, assembly and provisioning retries, replaced worktrees, recreation from older manifests, worker checkout
-eligibility, and provider setup and teardown with an encrypted override.
+Core tests in `crates/core/src/sessions/tests.rs` cover empty mission creation, concurrent first
+missions sharing one Default workspace, moved refs, overrides, assembly and provisioning retries,
+replaced worktrees, recreation from older manifests, worker checkout eligibility, and provider
+setup and teardown with an encrypted override.
 `crates/kernel/src/workspace.rs` checks that an empty mission stays selected across a rescan.
 `crates/kernel/src/workset.rs` checks a held comparison through recipe acceptance and worktree
 updates. The headless UI tests in `crates/app/tests/session_status.rs` check the Overview counts

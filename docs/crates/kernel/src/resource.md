@@ -50,9 +50,10 @@ A `Resource<T>` holds a value loaded through core, its last error and load time.
 2. `refresh` starts the job, or while one runs asks for one more after it; when it ends, `value`
    and `error` are set, `at` and the load count move, the follow-up starts if one was asked for,
    the poll starts if its condition holds, and observers are notified.
-3. A local status load publishes `On::Status(repo)` after it passes the sequence check and resets
-   `On::Head(repo)` when head, branch or upstream moved. The host forwards scoped invalidations
-   to interested subscribers, including when the projected status is identical.
+3. `Workspace::apply_status` defers `invalidate::status_loaded` until resource loaders can read
+   the updated workspace. It publishes `On::Status(repo)` and resets `On::Head(repo)` when head,
+   branch or upstream moved. The host forwards scoped invalidations to interested subscribers,
+   including when the projected status is identical.
 4. The shell's window activation observer calls `invalidate::activated`, which sends `Input::Activated`.
 5. `Resource::input` reloads for any subscribed `On` input,
    or on activation with `fresh_for` set, no load running and the value
@@ -94,6 +95,9 @@ Unit tests in `crates/kernel/src/resource.rs` use GPUI's test context on a count
 - `an_edit_while_a_load_runs_drops_that_load_s_value`.
 - `scoped_invalidations_discard_running_reads_and_leave_other_workspaces_alone`.
 - `named_view_resources_share_while_held_and_release_their_value`.
+
+The status refresh test in `crates/kernel/src/workspace.rs` checks that a resource can read the
+updated Workspace when it reloads.
 
 Real policies' polls are tested in `crates/kernel/src/forge.rs:214` (e.g.
 `a_pipeline_polls_every_5_s_only_while_it_runs_held_and_shown`). The `On::Status` path from a saved

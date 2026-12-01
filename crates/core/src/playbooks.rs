@@ -44,7 +44,7 @@ mod tests {
     #[test]
     fn the_four_playbooks_describe_the_work_and_estimate_scope() {
         for (name, expected) in [
-            ("work", "`work` action"),
+            ("work", "call `work`"),
             ("brainstorm", "\"mode\": \"brainstorm\""),
             ("plan-review", "\"mode\": \"plan-review\""),
             ("loop", "`report_step`"),

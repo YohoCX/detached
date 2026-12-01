@@ -116,6 +116,7 @@ fn each_page_opens_by_its_id(cx: &mut TestAppContext) {
         ("skills", "settings.skills"),
         ("worktrees", "settings.worktrees"),
         ("files", "settings.files"),
+        ("plugins", "settings.plugins"),
     ];
     for (id, page) in pages {
         cx.update(|_, cx| settings::open(cx, id));
@@ -210,6 +211,7 @@ fn the_pages_list_by_group_and_a_registered_one_shows_in_its_own(cx: &mut TestAp
         "Command line",
         "Env profiles",
         "Files",
+        "Plugins",
         "Modules",
         "Stub",
         "Current repository",

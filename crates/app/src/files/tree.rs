@@ -23,11 +23,11 @@ use serde::{Deserialize, Serialize};
 
 use super::api::{DiffDoc, Location, Side, show_diff};
 use crate::shell::{self, Side as Column};
+use crate::ui::key_hints::HintClick;
 use crate::ui::suggest::{Commit, Focused};
 use crate::ui::{self, Icon, Suggest, segmented, space, text, theme};
 use crate::util::{Status, base_name, dir_name, status_of};
 use crate::{actions, chat};
-use crate::ui::key_hints::HintClick;
 use kernel::blocking;
 use kernel::calls::ScopeId;
 use kernel::repo::Repo;
@@ -687,7 +687,7 @@ impl Tree {
             return false;
         };
         let weak = cx.weak_entity();
-        let on_select: Rc<dyn Fn(usize, &mut Window, &mut App)> = Rc::new(move |next, _, cx| {
+        let on_select: crate::shell::popups::OnSelect = Rc::new(move |next, _, cx| {
             if let Some((row_ix, repo, path)) = positions.get(next).cloned() {
                 weak.update(cx, |tree, cx| {
                     tree.sel = Some((repo, path));
@@ -754,8 +754,9 @@ impl Tree {
             .gap(ui::GAP / 3.)
             .child(
                 ui::titled(
-                    ui::icon_button("tree.find", Icon::Search.size(text::TITLE), cx)
-                        .on_hint_click(|_, window, cx| actions::dispatch(window, cx, "find.inFiles")),
+                    ui::icon_button("tree.find", Icon::Search.size(text::TITLE), cx).on_hint_click(
+                        |_, window, cx| actions::dispatch(window, cx, "find.inFiles"),
+                    ),
                     "Find in files",
                 )
                 .test_support(),

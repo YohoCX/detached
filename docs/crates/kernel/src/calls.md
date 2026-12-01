@@ -136,10 +136,8 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 
 `crates/kernel/src/calls.rs` covers distinct host and client repos, ordered log batches, refusals,
 early and request-ID cancellation, malformed frames and retained writes after a lost acknowledgment.
-`crates/kernel/src/calls/repos.rs` covers folder browsing, workspace edits and checkout through an
-inactive host workspace.
-`crates/kernel/src/calls/git.rs` covers stale confirmation, fetch, fast-forward and prune through
-an inactive host workspace.
+`crates/kernel/src/calls/repos.rs` and `crates/kernel/src/calls/git.rs` cover folder browsing,
+workspace edits, checkout, stale confirmation, fetch, fast-forward and prune for an inactive host workspace.
 `crates/kernel/src/calls/worksets.rs` covers stale assembly approval, publishing a workset
 through an inactive host workspace and archive refusal while a hosted terminal uses a member.
 `crates/app/tests/sessions.rs` covers creating, opening, renaming, archiving and recreating a host
@@ -149,5 +147,4 @@ Quick Open and branch creation when Git resolves the same path to different repo
 `crates/kernel/src/calls/files.rs` covers historical trees, lazy ignored folders, text, images,
 patches, comparisons, checkout selection and remote save conflicts after a lost acknowledgement.
 `crates/kernel/src/session/tests.rs` covers two clients racing to answer asks and stale restores.
-`crates/kernel/src/secrets.rs` and `crates/kernel/src/sharing.rs` cover loopback env and sharing
-edits, host worktree resolution, locked credentials and stale item acceptance.
+`crates/kernel/src/secrets.rs` and `crates/kernel/src/sharing.rs` cover loopback edits, locked credentials, host worktree resolution and stale item acceptance.

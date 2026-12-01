@@ -21,9 +21,9 @@ use gpui_kit::{
 use kernel::workspace::Workspace;
 
 use super::{DocTab, DragDoc, Missing, missing, panes};
+use crate::ui::key_hints::HintClick;
 use crate::ui::{self, DrawnMenu, Icon, TAB_TITLE, radius, space, text, theme};
 use crate::{actions, keymap};
-use crate::ui::key_hints::HintClick;
 
 pub struct Skin {
     area: WeakEntity<DockArea>,

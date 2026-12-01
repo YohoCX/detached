@@ -187,9 +187,11 @@ pub fn open(cx: &mut App) -> gpui_kit::Result<AnyWindowHandle> {
 }
 
 pub fn main_window(cx: &App) -> Option<AnyWindowHandle> {
+    let windows = cx.windows();
     cx.active_window()
+        .filter(|window| windows.contains(window))
         .into_iter()
-        .chain(cx.windows())
+        .chain(windows)
         .find(|w| w.downcast::<Root>().is_some())
 }
 
@@ -634,12 +636,15 @@ impl Shell {
             live::observe_runs(cx),
             fixes::observe_runs(cx),
             cx.subscribe_in(&workspace, window, |this, w, e: &Event, window, cx| {
-                if let (Event::Shown { keep }, Some(doc)) = (e, w.read(cx).shown().cloned()) {
+                if let Event::Shown { scope, session, doc, keep } = e {
+                    if w.read(cx).scope().id() != scope || w.read(cx).session_id() != session {
+                        return;
+                    }
                     if this.view == ShellView::ChatOnly
-                        && let Doc::Chat { ref repo, n } = doc
-                        && let Some(chat) = chat::tab_session(repo, n, cx)
+                        && let Doc::Chat { repo, n } = doc.as_ref()
+                        && let Some(chat) = chat::tab_session(repo, *n, cx)
                     {
-                        let key = (repo.clone(), n);
+                        let key = (repo.clone(), *n);
                         if this
                             .chat_only
                             .as_ref()
@@ -651,9 +656,8 @@ impl Shell {
                         cx.notify();
                     } else {
                         this.view = ShellView::Session;
-                        let keep = *keep;
-                        let scope = w.read(cx).scope().id().clone();
-                        let session = w.read(cx).session_id().to_owned();
+                        let (scope, session, doc, keep) =
+                            (scope.clone(), session.clone(), doc.as_ref().clone(), *keep);
                         window.defer(cx, move |window, cx| {
                             let w = Workspace::get(cx);
                             if *w.scope().id() == scope && w.session_id() == session {
@@ -1401,6 +1405,18 @@ mod tests {
         f: impl FnOnce(&mut Activity, &mut Context<Activity>) -> R,
     ) -> R {
         cx.update(|cx| Activity::global(cx).update(cx, f))
+    }
+
+    #[gpui_kit::test]
+    fn a_closed_shell_is_not_the_main_window(cx: &mut TestAppContext) {
+        let (_dir, w) = open_shell(cx);
+        act(cx, w, |window, cx| {
+            cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+            window.activate_window();
+        });
+        assert_eq!(cx.read(main_window), Some(w));
+        act(cx, w, |window, _| window.remove_window());
+        assert_eq!(cx.read(main_window), None);
     }
 
     #[gpui_kit::test]

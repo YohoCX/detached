@@ -963,7 +963,12 @@ fn resumed(scope: &Scope, set: &Workset, window: &mut Window, cx: &mut App) {
         a.say(format!("Resumed {} as you left it.", set.name), false, cx)
     });
     select(scope, &set.id, cx);
-    crate::files::choose_explorer(crate::files::ExplorerMode::Files, window, cx);
+    let scope = scope.id().clone();
+    window.defer(cx, move |window, cx| {
+        if Workspace::get(cx).scope().id() == &scope {
+            crate::files::choose_explorer(crate::files::ExplorerMode::Files, window, cx);
+        }
+    });
 }
 
 fn select(scope: &Scope, id: &str, cx: &mut App) {

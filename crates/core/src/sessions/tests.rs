@@ -34,6 +34,35 @@ fn a_mission_starts_live_with_a_chat_and_no_repositories() {
 }
 
 #[test]
+fn concurrent_first_missions_share_one_default_workspace() {
+    let sb = Sandbox::new();
+    let other = AppState::new(
+        sb.state.config_dir.clone(),
+        sb.state.get_settings(),
+        sb.state.env(),
+        sb.state.tokens.clone(),
+    );
+    let start = std::sync::Barrier::new(2);
+    let create = |core| {
+        start.wait();
+        new_mission(core, None).unwrap()
+    };
+    let ((ws, first), (other_ws, second)) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| create(&sb.state));
+        let second = create(&other);
+        (first.join().unwrap(), second)
+    });
+    assert_eq!(ws, other_ws);
+    assert_ne!(first.id, second.id);
+    let workspaces = sb.state.saved_workspaces().unwrap();
+    assert_eq!(workspaces.len(), 1);
+    assert_eq!(workspaces[0].name, "Default");
+    assert_eq!(workspaces[0].id, ws);
+    let saved = list(&sb.state, &ws).unwrap().sets;
+    assert!(saved.contains(&first) && saved.contains(&second));
+}
+
+#[test]
 fn a_chat_folder_stays_with_its_session_and_is_kept_on_reopen() {
     let (sb, ws, _, path) = setup();
     let set = adopt(&sb.state, &ws, "Renewal", &[path]).unwrap();

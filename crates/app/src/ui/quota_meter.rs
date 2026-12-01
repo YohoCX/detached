@@ -103,7 +103,11 @@ pub fn quota_meter(limit: &Limit, layout: QuotaLayout<'_>, cx: &App) -> impl Int
                     .gap(space::XS)
                     .text_size(text::LABEL)
                     .child(div().min_w_0().truncate().child(label))
-                    .child(number.font_family(mono(cx)).font_weight(FontWeight::SEMIBOLD)),
+                    .child(
+                        number
+                            .font_family(mono(cx))
+                            .font_weight(FontWeight::SEMIBOLD),
+                    ),
             )
             .child(track.w_full()),
         QuotaLayout::Inline => row
@@ -117,7 +121,9 @@ pub fn quota_meter(limit: &Limit, layout: QuotaLayout<'_>, cx: &App) -> impl Int
             .items_center()
             .gap(space::MD)
             .child(label)
-            .when(!shown_inline, |row| row.child(number).child(track.w(quota::WIDTH)))
+            .when(!shown_inline, |row| {
+                row.child(number).child(track.w(quota::WIDTH))
+            })
             .children(resets.map(|text| div().ml_auto().child(text))),
     }
 }

@@ -41,8 +41,9 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
    A refusal aborts the wake. If the acknowledgement is missing after 10 seconds, the session
    closes and returns queued prompts. A later mode change away from asking cancels the woken
    turn. Once idle with no wake due, `unwake` restores the owner's mode and applies held settings.
-4. `stop` holds all wakes, including report wakes. A user's prompt in any group member releases the
-   hold and clears the count.
+4. `stop` holds all wakes, including report wakes. During startup it returns queued prompts and
+   uses the selected backend's capabilities to decide whether to close the chat. A user's prompt in
+   any group member releases the hold and clears the count.
 5. `watch` observes the `Proc` entity, or holds an `Interest` in `forge::pipelines(repo)`, reloads
    it every 10 s and reads only loads made after the watch: the first fresh list fixes the lowest
    id that counts (its newest if that runs, else the next). The first answer delivers once and

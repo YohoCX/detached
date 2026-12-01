@@ -23,10 +23,10 @@ use kernel::workspace::Workspace;
 use super::data::{self, LiveTurn, RailEvent};
 use super::overview::OverviewState;
 use super::{ShellView, Side};
+use crate::ui::key_hints::HintClick;
 use crate::ui::theme::{control, mono, rail, segment};
 use crate::ui::{self, Icon, Signal, radius, space, text, theme};
 use crate::{actions, chat, dock, files, keymap, processes, sessions, settings, util, waiting};
-use crate::ui::key_hints::HintClick;
 
 pub(super) struct LeftData<'a> {
     pub view: ShellView,

@@ -23,8 +23,8 @@ use super::goto::{Goto, GotoLine};
 use super::viewer;
 use crate::actions::{self, Group, Registration};
 use crate::keymap;
-use crate::ui::{self, Icon, radius, text, theme};
 use crate::ui::key_hints::HintClick;
+use crate::ui::{self, Icon, radius, text, theme};
 use kernel::blocking;
 use kernel::calls::Scope;
 use kernel::resource::{self, Interest, On, Policy};
@@ -600,7 +600,7 @@ impl Render for DiffView {
         }
         if matches!(self.body, Body::Diff | Body::Conflict)
             && let Some(viewer) = self.focus_viewer.take()
-            && crate::dock::is_doc_view_shown(viewer, cx)
+            && crate::dock::can_focus_doc_view(viewer, window, cx)
         {
             self.focus_body(window, cx);
         }

@@ -345,7 +345,7 @@ fn save(path: &Path, set: &Workset) -> Result<()> {
 }
 
 pub fn new_mission(core: &AppState, workspace: Option<&str>) -> Result<(String, Workset)> {
-    let _guard = lock(core)?;
+    let guard = lock(core)?;
     let ws = if let Some(ws) = workspace {
         ws.to_owned()
     } else {
@@ -353,7 +353,7 @@ pub fn new_mission(core: &AppState, workspace: Option<&str>) -> Result<(String, 
         if let Some(ws) = saved.iter().find(|ws| ws.active).or(saved.first()) {
             ws.id.clone()
         } else {
-            core.save_workspace("Default".into(), None)?
+            guard.save_workspace("Default".into(), None)?
         }
     };
     let set = Workset {
@@ -634,6 +634,9 @@ fn provision_locked(
         _ => MemberState::CopyFailed,
     };
     save(&path, &set)?;
+    if set.members[i].stage == Stage::Ready {
+        (job.progress)("Ready");
+    }
     Ok(set)
 }
 

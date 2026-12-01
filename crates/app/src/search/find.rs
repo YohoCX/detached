@@ -20,9 +20,9 @@ use gpui_kit::{
 use super::Search;
 use crate::actions::{self, Group, Registration};
 use crate::files;
+use crate::ui::key_hints::{HintChange, HintClick};
 use crate::ui::{self, radius, space, text, theme};
 use crate::util::{base_name, dir_name};
-use crate::ui::key_hints::{HintChange, HintClick};
 use kernel::blocking::QueryId;
 use kernel::calls::{FindMatch, ScopeId};
 use kernel::doc::Location;
@@ -505,10 +505,13 @@ impl Render for Find {
                     .label("All repositories")
                     .text_size(text::SMALL)
                     .text_color(t.muted)
-                    .on_hint_change(true, cx.listener(|this, on: &bool, _, cx| {
-                        this.all = *on;
-                        this.changed(cx);
-                    })),
+                    .on_hint_change(
+                        true,
+                        cx.listener(|this, on: &bool, _, cx| {
+                            this.all = *on;
+                            this.changed(cx);
+                        }),
+                    ),
             );
         let line = || {
             div()

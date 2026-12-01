@@ -260,7 +260,7 @@ fn the_base_label_keeps_the_creation_error_when_the_ref_is_restored(cx: &mut Tes
 fn a_failed_forge_refresh_shows_why_and_hides_cached_results(cx: &mut TestAppContext) {
     let (mut app, forge, mut seed) = open_forge(cx);
     seed.projects[0].pipelines[0].status = Status::Failed;
-    forge.reset(seed);
+    forge.reset(seed.clone());
     let path = checkout(&app, "gitlab");
     open_session(&mut app, std::slice::from_ref(&path));
     app.workspace(|w, cx| w.set_current(Some(path.clone()), cx));
@@ -272,6 +272,15 @@ fn a_failed_forge_refresh_shows_why_and_hides_cached_results(cx: &mut TestAppCon
             && label(cx, pipeline).as_deref() == Some("Pipeline #100 · failed")
             && label(cx, "pipeline.badge").is_some()
     });
+    let loaded_at = |app: &mut VisualTestContext| {
+        app.update(|_, cx| kernel::forge::loaded_pipelines(cx, &path).and_then(|r| r.read(cx).at))
+    };
+    let before = loaded_at(&mut app).unwrap();
+    // The title bar can load pipelines for the main checkout during boot.
+    forge.reset(seed);
+    app.executor().advance_clock(Duration::from_secs(30));
+    app.update(|_, cx| invalidate::activated(cx));
+    wait_until(&mut app, |app| loaded_at(app).is_some_and(|at| at > before));
     assert_eq!(
         forge
             .requests()

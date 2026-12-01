@@ -332,7 +332,9 @@ impl Render for Overlay {
                 .test_support()
                 .role(Role::Button)
                 .aria_label("Back")
-                .on_hint_click(cx.listener(|this, _: &ClickEvent, window, cx| this.back(window, cx)))
+                .on_hint_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.back(window, cx)),
+                )
         });
         let close = titled(
             icon_button("overlay.close", Icon::Close.size(control::ICON), cx),

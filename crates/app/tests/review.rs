@@ -94,7 +94,9 @@ fn a_commit_message_draft_can_be_copied_until_the_staged_tree_changes(cx: &mut T
     fs::write(tree.join("readme"), "restaged").unwrap();
     app.sb.git(&tree, &["add", "readme"]);
     app.click("review.refresh");
-    wait_until(app, |app| app.find(("review.draft.stale", 0usize)).is_some());
+    wait_until(app, |app| {
+        app.find(("review.draft.stale", 0usize)).is_some()
+    });
     assert!(app.find(("review.draft.copy", 0usize)).is_none());
 }
 

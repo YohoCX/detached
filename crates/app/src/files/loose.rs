@@ -22,8 +22,8 @@ use super::viewer;
 use crate::actions::{self, Group, Registration};
 use crate::dock::DocKind;
 use crate::ui;
-use crate::util::folder_name;
 use crate::ui::key_hints::HintClick;
+use crate::util::folder_name;
 use kernel::calls::{FileSource, Scope, WorkspaceEdit};
 use kernel::resource::Interest;
 use kernel::workspace::Workspace;
@@ -110,7 +110,7 @@ impl Loose {
     ) {
         self.repo = repo;
         let first = matches!(self.body, Body::Loading | Body::Placeholder(_));
-        let focus = first && crate::dock::is_doc_view_shown(cx.entity_id(), cx);
+        let focus = first && crate::dock::can_focus_doc_view(cx.entity_id(), window, cx);
         let unsaved = self.code.read(cx).unsaved();
         let observed = match content {
             Ok(Loaded::File(Content::Text { text })) => Some(Some(text)),

@@ -157,7 +157,7 @@ impl DrawnMenu {
     pub fn button(
         self,
         id: impl Into<ElementId>,
-        trigger: impl gpui_kit::Element + StatefulInteractiveElement + ParentElement + IntoElement,
+        trigger: impl gpui_kit::Element + StatefulInteractiveElement + ParentElement,
         window: &mut Window,
         cx: &mut App,
     ) -> Popup {

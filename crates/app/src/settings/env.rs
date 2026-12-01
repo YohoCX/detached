@@ -181,7 +181,7 @@ impl Page {
         cx.spawn(async move |this, cx| {
             let done = done.await;
             if let Some(layers) = layers {
-                let _ = layers.update(cx, |layers, cx| layers.refresh(cx));
+                layers.update(cx, |layers, cx| layers.refresh(cx));
             }
             this.update(cx, |this, cx| {
                 this.busy = false;

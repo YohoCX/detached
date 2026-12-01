@@ -136,7 +136,10 @@ impl JobLog {
                 raw += &chunk.text;
                 let cut = offset > 20 * MB as u64;
                 if cut && chunk.more {
-                    let from = raw.ceil_char_boundary(raw.len().saturating_sub(MB));
+                    let mut from = raw.len().saturating_sub(MB);
+                    while !raw.is_char_boundary(from) {
+                        from += 1;
+                    }
                     raw.drain(..from);
                     continue;
                 }

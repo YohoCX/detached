@@ -14,9 +14,9 @@ use gpui_kit::{
 
 use crate::dock::ViewPosition;
 use crate::keymap;
+use crate::ui::key_hints::HintClick;
 use crate::ui::{self, theme};
 use crate::util::base_name;
-use crate::ui::key_hints::HintClick;
 use kernel::activity::Activity;
 use kernel::blocking;
 use kernel::calls::{FileSource, Scope, TextWrite, WriteOutcome};

@@ -22,6 +22,9 @@ const CURRENT: &str = "workspace.current";
 pub enum Event {
     /// `show` ran, even with the same doc: its tab comes forward and focuses it.
     Shown {
+        scope: ScopeId,
+        session: String,
+        doc: Box<Doc>,
         keep: bool,
     },
     /// A repo's status was refreshed, changed or not; views showing its files reload.
@@ -584,8 +587,13 @@ impl Workspace {
     }
 
     pub fn show_tab(&mut self, doc: Doc, keep: bool, cx: &mut Context<Self>) {
-        self.set_shown(Some(doc), cx);
-        cx.emit(Event::Shown { keep });
+        self.set_shown(Some(doc.clone()), cx);
+        cx.emit(Event::Shown {
+            scope: self.active.clone(),
+            session: self.session_id().into(),
+            doc: Box::new(doc),
+            keep,
+        });
         cx.notify();
     }
 
@@ -687,12 +695,14 @@ impl Workspace {
                 cx.emit(Event::Status(path.into()));
             }
             if scope.is_local() {
-                crate::invalidate::status_loaded(cx, scope, path, moved);
+                let (scope, path) = (scope.clone(), path.to_owned());
+                cx.defer(move |cx| crate::invalidate::status_loaded(cx, &scope, &path, moved));
             }
         }
         if scope.is_local() {
             if !seen.contains(key) {
-                crate::invalidate::status_loaded(cx, scope, key, moved);
+                let (scope, key) = (scope.clone(), key.to_owned());
+                cx.defer(move |cx| crate::invalidate::status_loaded(cx, &scope, &key, moved));
             }
             cx.emit(ProjectionChanged::Status(scope.clone()));
         }
@@ -903,11 +913,11 @@ impl Source {
         *n -= 1;
         if *n == 0 {
             self.held.remove(repo);
-            let key = self.path_key(repo);
+            let key = self.aliases.get(repo).map_or(repo, String::as_str);
             if !self.listed_repos().any(|r| self.path_key(&r.path) == key)
                 && !self.held.keys().any(|r| self.path_key(r) == key)
             {
-                self.entities.remove(&key.to_string());
+                self.entities.remove(key);
             }
         }
     }
@@ -1032,6 +1042,26 @@ mod tests {
 
     fn status(cx: &App, repo: &str) -> bool {
         Repo::get(cx, repo).is_some_and(|r| r.status().is_some())
+    }
+
+    #[gpui::test]
+    fn a_show_event_keeps_its_doc_when_the_dock_changes_the_shown_tab(cx: &mut TestAppContext) {
+        let _dir = crate::boot(cx);
+        let workspace = cx.read(Workspace::global);
+        let docs = Rc::new(RefCell::new(vec![]));
+        let seen = docs.clone();
+        let _sub = cx.update(|cx| {
+            cx.subscribe(&workspace, move |_, event: &Event, _| {
+                if let Event::Shown { doc, .. } = event {
+                    seen.borrow_mut().push(doc.as_ref().clone());
+                }
+            })
+        });
+        workspace.update(cx, |w, cx| {
+            w.show(Doc::NewTab, cx);
+            w.set_shown(Some(Doc::SessionOverview), cx);
+        });
+        assert_eq!(*docs.borrow(), [Doc::NewTab]);
     }
 
     /// Counts the notifications of `entity` from now on.
@@ -1309,8 +1339,29 @@ mod tests {
 
     #[gpui::test]
     fn a_status_change_notifies_its_repo_and_no_other(cx: &mut TestAppContext) {
+        use crate::resource::{self, Interest, On, Policy, Resource};
+
         let (_dir, a, b) = boot(cx);
         let workspace = cx.read(Workspace::global);
+        let held = cx.update(|cx| {
+            let repo = a.clone();
+            let resource = resource::get(cx, "change count".into(), || {
+                Resource::new(
+                    Policy {
+                        fresh_for: None,
+                        poll: None,
+                    },
+                    move |cx| {
+                        let repo = Workspace::get(cx).repo(&repo).unwrap().read(cx);
+                        let count = repo.status().unwrap().changes.len();
+                        move || Ok(count)
+                    },
+                )
+                .on(On::Status(a.clone()))
+            });
+            Interest::new(resource, cx)
+        });
+        wait_until(cx, |cx| held.read(cx).value == Some(0));
         let e = entity(cx, &a);
         let (of_a, _a) = count(cx, &e);
         let e = entity(cx, &b);
@@ -1330,7 +1381,7 @@ mod tests {
         std::fs::write(Path::new(&a).join("f"), "y\n").unwrap();
         let task = workspace.update(cx, |w, cx| w.refresh(&w.active.clone(), a.clone(), cx));
         assert!(cx.foreground_executor().block_test(task));
-        cx.run_until_parked();
+        wait_until(cx, |cx| held.read(cx).value == Some(1));
         let changes = cx.read(|cx| Repo::get(cx, &a).unwrap().status().unwrap().changes.len());
         assert_eq!(changes, 1);
         assert_eq!((of_a.get(), of_b.get(), of_w.get()), (1, 0, 0));

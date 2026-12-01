@@ -306,6 +306,7 @@ fn composer(cx: &mut VisualTestContext) -> ElementSnapshot {
     })
 }
 
+#[track_caller]
 fn wait_for_item(cx: &mut VisualTestContext, wanted: &str) {
     wait_until(cx, |cx| items(cx).iter().any(|i| i.contains(wanted)));
 }
@@ -319,6 +320,7 @@ fn idle(cx: &mut VisualTestContext) {
     wait_until(cx, |cx| cx.find("chat.stop").is_none());
 }
 
+#[track_caller]
 fn index_of(cx: &mut VisualTestContext, wanted: &str) -> usize {
     wait_for_item(cx, wanted);
     items(cx).iter().position(|i| i.contains(wanted)).unwrap()
@@ -565,6 +567,7 @@ fn an_opened_chat_starts_nothing_until_the_first_message(cx: &mut TestAppContext
     settle(&app);
     let mut restarted = TestAppContext::single();
     let cx = &mut boot_app(&mut restarted, &app.sb);
+    cx.click("sessions.row.main");
     wait_until(cx, |cx| cx.find("chat").is_some());
     assert_eq!(label(cx, "doc.chat").as_deref(), Some("New chat"));
     no_session(cx);
@@ -631,11 +634,11 @@ fn the_bar_shows_the_cached_plan_and_live_limits_after_send(cx: &mut TestAppCont
         label(cx, "chat.limit.Week").as_deref(),
         Some("Week 83% left")
     );
-    assert!(cx.find("chat.limits").is_none());
+    assert!(description(cx, "chat.more.limit.Week").is_some_and(|tip| tip.contains("Resets in")));
     cx.press("escape");
 
     // Narrower, Week leaves the bar before Model does and shows in More with its track.
-    cx.simulate_resize(size(px(1306.), px(900.)));
+    cx.simulate_resize(size(px(800.), px(900.)));
     wait_until(cx, |cx| cx.find("chat.limit.Week").is_none());
     assert!(cx.find("chat.model").is_some());
     cx.click("chat.more");
@@ -659,8 +662,8 @@ fn the_bar_shows_the_cached_plan_and_live_limits_after_send(cx: &mut TestAppCont
 
     // A different account has no windows until it reports them.
     for fake_json in [
-        json!({"rate_limits": null}),
-        json!({"lacks": ["get_usage"]}),
+        json!({"account": {"subscriptionType": "pro"}, "rate_limits": null}),
+        json!({"account": {"subscriptionType": "team"}, "lacks": ["get_usage"]}),
     ] {
         fake(&cx.sb, fake_json);
         new_chat(cx);
@@ -668,9 +671,9 @@ fn the_bar_shows_the_cached_plan_and_live_limits_after_send(cx: &mut TestAppCont
         wait_for_item(cx, "said hello");
         idle(cx);
         cx.click("chat.more");
-        assert!(cx.find("chat.limits").is_none());
         assert!(cx.find("chat.limit.5h").is_none());
         assert!(cx.find("chat.limit.Week").is_none());
+        assert!(cx.find("chat.more.limit.Week").is_none());
         cx.press("escape");
         cx.click("chat.send");
     }
@@ -735,9 +738,9 @@ fn the_pickers_are_titled_and_send_stays_in_the_card_at_any_width(cx: &mut TestA
     wait_for_item(cx, "said hello");
     idle(cx);
     for (width, week, model) in [
-        (1436., true, true),
-        (1306., false, true),
-        (1216., false, false),
+        (1400., true, true),
+        (800., false, true),
+        (700., false, false),
     ] {
         cx.simulate_resize(size(px(width), px(900.)));
         wait_until(cx, |cx| {
@@ -871,18 +874,22 @@ fn a_narrow_composer_moves_model_and_effort_into_more(cx: &mut TestAppContext) {
     let cx = &mut open_seeded(cx, warm);
     cx.simulate_resize(size(px(1400.), px(900.)));
     wait_until(cx, |cx| cx.find("chat.model").is_some());
-    // The side zones keep their widths: the chat gets 548px, its composer 508px.
-    cx.simulate_resize(size(px(1150.), px(800.)));
+    cx.simulate_resize(size(px(700.), px(800.)));
     wait_until(cx, |cx| cx.find("chat.model").is_none());
     for id in ["chat.provider.pick", "chat.mode", "chat.send"] {
         assert!(cx.find(id).unwrap().visible(), "{id}");
     }
     cx.click("chat.more");
-    wait_until(cx, |cx| menu_item(cx, "sonnet").is_some());
-    assert!(cx.find("chat.model").is_none(), "a section, not a picker");
+    wait_until(cx, |cx| {
+        menu_item(cx, "sonnet").is_some() && menu_item(cx, "High").is_some()
+    });
+    assert!(cx.find("chat.model").is_none());
+    assert!(cx.find("chat.effort").is_none());
     cx.press("escape");
     cx.simulate_resize(size(px(1400.), px(900.)));
-    wait_until(cx, |cx| cx.find("chat.model").is_some());
+    wait_until(cx, |cx| {
+        cx.find("chat.model").is_some() && cx.find("chat.effort").is_some()
+    });
 }
 
 #[gpui_kit::test]
@@ -2132,6 +2139,59 @@ fn a_chat_that_needs_you_while_the_window_is_away_notifies_and_the_notice_shows_
 }
 
 #[gpui_kit::test]
+fn a_chat_that_needs_you_while_the_window_is_away_opens_a_hud_with_the_ask(
+    cx: &mut TestAppContext,
+) {
+    let app = &mut open(cx);
+    let main = app.update(|w, cx| {
+        detached_app::shell::start_waiting_alerts(cx);
+        w.activate_window();
+        w.window_handle()
+    });
+    let hud = |app: &mut VisualTestContext| {
+        app.update(|_, cx| cx.windows().into_iter().find(|w| *w != main))
+    };
+    say(app, ASK);
+    wait_for_item(app, "waiting");
+    assert!(hud(app).is_none(), "the window has focus");
+    app.press("secondary-j");
+    app.click("ask.sheet.deny");
+    idle(app);
+    if app.find("ask.sheet").is_some() {
+        app.press("escape");
+    }
+
+    app.click("chat.composer");
+    say(app, &format!("wait hud-go; {ASK}"));
+    wait_until(app, |app| app.find("chat.stop").is_some());
+    app.deactivate_window();
+    std::fs::write(app.sb.path("claude/hud-go"), "").unwrap();
+    wait_until(app, |app| hud(app).is_some());
+    let mut popup = VisualTestContext::from_window(hud(app).unwrap(), cx);
+    assert_eq!(
+        label(&mut popup, "ask.sheet.command").as_deref(),
+        Some("rm -rf build")
+    );
+    let solo = app.sb.solo().display().to_string();
+    app.workspace(|w, cx| {
+        w.show(
+            Doc::Mr {
+                repo: solo,
+                number: 1,
+            },
+            cx,
+        )
+    });
+    popup.click("waiting.hud.open");
+    wait_until(app, |app| {
+        label(app, "ask.sheet.command").as_deref() == Some("rm -rf build")
+    });
+    app.click("ask.sheet.open");
+    assert!(app.find("chat").is_some());
+    assert!(hud(app).is_none());
+}
+
+#[gpui_kit::test]
 fn the_chats_search_keeps_the_rows_that_match_and_escape_clears_it(cx: &mut TestAppContext) {
     let cx = &mut open_seeded(cx, |sb| {
         past(sb, &sb.solo(), "a", "Fix the build", 60);
@@ -2866,6 +2926,7 @@ fn a_session_chat_reads_its_checkout_s_playbook(cx: &mut TestAppContext) {
             .write(&sb.state, Kind::Playbooks, "work.md", &files)
             .unwrap();
     });
+    cx.press("secondary-2");
     cx.click(SharedString::from(format!("sessions.row.{session}")));
     new_chat(cx);
     let q = format!(r#"query {{ playbook(name: "work", repo: {repo:?}) }}"#);
@@ -2889,6 +2950,7 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
             .id;
     });
     let row = SharedString::from(format!("sessions.row.{session}"));
+    cx.press("secondary-2");
     cx.click(row.clone());
     new_chat(cx);
     let repo = detached_core::os::canonical(&cx.sb.root().join("adopted"))
@@ -2925,7 +2987,6 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     say(cx, "die");
     wait_for_item(cx, "exited with code 3");
     idle(cx);
-    cx.press("secondary-2");
     cx.click("sessions.row.main");
     cx.update(|_, cx| {
         let chat = chat::find(&cwd, n, cx).unwrap();
@@ -3122,8 +3183,9 @@ fn a_chat_s_title_takes_the_row_s_width_and_keeps_it_on_hover(cx: &mut TestAppCo
         |cx: &mut VisualTestContext| cx.find(("chats.past.title", 0usize)).unwrap().bounds();
     let row = cx.find(("chats.past", 0usize)).unwrap().bounds();
     let rest = title(cx);
-    let inset = f32::from(row.size.width - rest.size.width);
-    assert!((inset - 20.).abs() < 1., "only the row's padding: {inset}");
+    let padding = detached_app::ui::space::MD;
+    assert_eq!(rest.left() - row.left(), padding);
+    assert_eq!(row.right() - rest.right(), padding);
     cx.update(|w, cx| w.hover(("chats.past", 0usize), cx));
     assert_eq!(title(cx), rest);
 }
@@ -4252,6 +4314,10 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
 
     let cx = &mut open_seeded(cx, |sb| {
         councils_per(CouncilStart::Ask)(sb);
+        Preset::save(&sb.state, |p| {
+            p.choices(CLAUDE.id).model = Some("sonnet".into())
+        })
+        .unwrap();
         marks::mark_repo(&sb.state, sb.repo("app").to_str().unwrap()).unwrap();
     });
     cx.press("secondary-n");
@@ -4323,7 +4389,10 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
     let shown = input.label().unwrap();
     assert!(shown.contains(&checkout) && shown.contains(brief));
     assert!(shown.contains("1 item · ~2 files · 1 repo · 1 owner decision · fits one context"));
-    assert!(shown.contains("4 of 5 comparable runs for an estimate"));
+    assert!(
+        shown.contains("4 of 5 comparable runs for an estimate"),
+        "{shown}; {model:?} {effort:?}"
+    );
     cx.click(("chat.work.decline", i));
     wait_for_item(cx, "Declined by the user.");
     idle(cx);
@@ -4350,7 +4419,7 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
         })
     });
     cx.press("secondary-j");
-    cx.click("ask.sheet.allow");
+    cx.click("ask.sheet.open");
     wait_until(cx, |cx| {
         cx.workspace(|w, _| matches!(w.shown(), Some(Doc::Chat { repo, .. }) if *repo == checkout))
     });
@@ -4367,7 +4436,7 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
         })
     });
     cx.workspace(|w, cx| w.show(conductor, cx));
-    say(cx, "query { inbox { text report } group }");
+    say(cx, "query { inbox { text report } group { id } }");
     wait_until(cx, |cx| {
         items(cx).iter().any(|text| {
             text.contains(r#""report":true"#) && text.contains("Worker report is ready")
@@ -4406,7 +4475,9 @@ fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
         .unwrap();
     });
     cx.press("secondary-n");
-    wait_until(cx, |cx| cx.find("chat.composer").is_some());
+    wait_until(cx, |cx| {
+        cx.workspace(|w, _| w.session_tab_only()) && cx.find("chat.composer").is_some()
+    });
     let repo = cx.sb.repo("app").display().to_string();
     let assemble = json!({"action": "assemble", "args": {"branch": "plan-stage", "repos": [
         {"repo": repo, "base": "HEAD"}
