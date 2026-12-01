@@ -78,6 +78,8 @@ a mouse press, scrolling or a focus change dismisses the labels.
 | `review.merge` | Accept and merge in Review | A | 0.8.0 | F |
 | `review.confirm` | Confirm an acceptance operation in Review | Enter | 0.8.0 | F |
 | `review.next` / `review.prev` | Next / previous session in Review | J / K | 0.8.0 | F |
+| `review.rework` | Rework the Review session via Diff Notes | C | 0.8.0 | F |
+| `review.skip` | Skip to the next session in Review | S | 0.8.0 | F |
 | `panel.rightRail` | Show or Hide Right Rail | — | 0.8.0 | F |
 | `session.chatOnly` | Chat Only | Cmd+Shift+M | 0.8.0 | F |
 | `peek.toggle` | Quick Look / Peek (contextual Space) | — | 0.8.0 | F |

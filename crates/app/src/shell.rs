@@ -83,28 +83,42 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
         actions::register(cx, "panel.overview", "Overview", Group::View, show_overview),
         actions::register(cx, "panel.review", "Review", Group::View, open_review),
         actions::register(cx, "review.merge", "Accept & Merge", Group::Vcs, |w, cx| {
-            review_action(w, cx, review::Review::merge);
+            review_action(w, cx, |r, _, cx| r.merge(cx));
         }),
         actions::register(
             cx,
             "review.confirm",
             "Confirm Acceptance",
             Group::Vcs,
-            |w, cx| review_action(w, cx, review::Review::confirm),
+            |w, cx| review_action(w, cx, |r, _, cx| r.confirm(cx)),
         ),
         actions::register(
             cx,
             "review.next",
             "Next in Review",
             Group::Navigate,
-            |w, cx| review_action(w, cx, |r, cx| r.step(1, cx)),
+            |w, cx| review_action(w, cx, |r, _, cx| r.step(1, cx)),
         ),
         actions::register(
             cx,
             "review.prev",
             "Previous in Review",
             Group::Navigate,
-            |w, cx| review_action(w, cx, |r, cx| r.step(-1, cx)),
+            |w, cx| review_action(w, cx, |r, _, cx| r.step(-1, cx)),
+        ),
+        actions::register(
+            cx,
+            "review.rework",
+            "Rework via Diff Notes",
+            Group::Vcs,
+            |w, cx| review_action(w, cx, review::Review::rework),
+        ),
+        actions::register(
+            cx,
+            "review.skip",
+            "Skip in Review",
+            Group::Navigate,
+            |w, cx| review_action(w, cx, |r, _, cx| r.skip(cx)),
         ),
         actions::register(
             cx,
@@ -502,13 +516,13 @@ fn show_review(id: Option<String>, window: &mut Window, cx: &mut App) {
 fn review_action(
     window: &mut Window,
     cx: &mut App,
-    action: impl FnOnce(&mut review::Review, &mut Context<review::Review>),
+    action: impl FnOnce(&mut review::Review, &mut Window, &mut Context<review::Review>),
 ) {
     if let Some(s) = shell(window, cx).map(|s| s.read(cx))
         && s.view == ShellView::Review
         && s.overlay_layer.read(cx).active().is_none()
     {
-        s.review.clone().update(cx, action);
+        s.review.clone().update(cx, |r, cx| action(r, window, cx));
     }
 }
 

@@ -1,25 +1,37 @@
+use std::collections::HashMap;
+
 use detached_core::processes::gate::Status;
-use detached_core::sessions::ComparisonBase;
 use detached_core::sessions::acceptance::{Action, Merge, Outcome, Row, Selection};
+use detached_core::sessions::{ComparisonBase, Overlap, Workset};
+use detached_core::types::{CompareBase, FileChange, Side};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, ClipboardItem, Context, Div, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
-    div, prelude::FluentBuilder,
+    AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, FontWeight,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::calls::Scope;
-use kernel::resource::Interest;
+use kernel::doc::DiffDoc;
+use kernel::resource::{self, Interest, On, Policy};
 use kernel::workset::acceptance::{self, Draft, Run};
 use kernel::workspace::Workspace;
 
+use super::data;
+use crate::files::{DiffOptions, DiffView};
 use crate::ui::key_hints::HintClick;
-use crate::ui::{self, Signal, space, text, theme};
-use crate::{keymap, sessions};
+use crate::ui::theme::{mono, review, room};
+use crate::ui::{self, Signal, radius, space, text, theme};
+use crate::{keymap, sessions, util};
+
+type Compared = (CompareBase, Vec<FileChange>);
 
 pub(super) struct Review {
     selected: Option<String>,
+    /// Skipped sessions go to the end of the queue, in the order skipped.
+    skipped: Vec<String>,
     current: Option<Current>,
     confirm: Option<(Action, Vec<Selection>)>,
+    overlaps: HashMap<String, Interest<Vec<Overlap>>>,
     _workspace: Subscription,
 }
 
@@ -28,6 +40,8 @@ struct Current {
     id: String,
     rows: Interest<Vec<Row>>,
     run: Entity<Run>,
+    files: Vec<(String, Interest<Compared>)>,
+    diff: Option<(DiffDoc, Entity<DiffView>)>,
     _run: Subscription,
 }
 
@@ -35,8 +49,10 @@ impl Review {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             selected: None,
+            skipped: vec![],
             current: None,
             confirm: None,
+            overlaps: HashMap::new(),
             _workspace: cx.observe(&Workspace::global(cx), |_, _, cx| cx.notify()),
         }
     }
@@ -52,18 +68,53 @@ impl Review {
         self.current.is_some()
     }
 
-    pub fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let sets: Vec<_> = Workspace::get(cx)
+    fn queue(&self, cx: &App) -> Vec<Workset> {
+        let mut sets: Vec<_> = Workspace::get(cx)
             .sessions()
             .iter()
             .filter(|s| s.listed() && !s.members.is_empty())
+            .cloned()
             .collect();
+        sets.sort_by_key(|s| {
+            self.skipped
+                .iter()
+                .position(|id| *id == s.id)
+                .map(|i| i + 1)
+        });
+        sets
+    }
+
+    pub fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let sets = self.queue(cx);
         if let Some(i) = sets
             .iter()
             .position(|s| Some(&s.id) == self.selected.as_ref())
         {
             let next = (i as isize + delta).rem_euclid(sets.len() as isize) as usize;
             self.select(Some(sets[next].id.clone()), cx);
+        }
+    }
+
+    pub fn skip(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        let at = self.queue(cx).iter().position(|s| s.id == id);
+        self.skipped.retain(|s| *s != id);
+        self.skipped.push(id.clone());
+        let sets = self.queue(cx);
+        let next = at
+            .and_then(|i| sets.get(i))
+            .filter(|s| s.id != id)
+            .or(sets.first());
+        if let Some(next) = next {
+            self.select(Some(next.id.clone()), cx);
+        }
+    }
+
+    pub fn rework(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.current.as_ref().map(|c| c.id.clone()) {
+            window.defer(cx, move |w, cx| sessions::open_review(&id, w, cx));
         }
     }
 
@@ -123,79 +174,139 @@ impl Review {
         .detach();
     }
 
-    fn details(&self, name: &str, cx: &mut Context<Self>) -> Div {
-        let Some(current) = &self.current else {
-            return div().child("No sessions to review.");
+    /// Keeps a compare per member with a base, and the inline diff on a file they list.
+    fn sync_files(&mut self, cx: &mut Context<Self>) {
+        let Some(current) = &mut self.current else {
+            return;
         };
+        let bases: Vec<_> = current
+            .rows
+            .loaded(cx)
+            .and_then(|r| r.value.as_deref())
+            .into_iter()
+            .flatten()
+            .filter_map(|row| match &row.base {
+                ComparisonBase::Selected { sha: Ok(sha), .. } => {
+                    Some((row.checkout.clone(), sha.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        if current.files.len() != bases.len() {
+            current.files = bases
+                .into_iter()
+                .map(|(checkout, sha)| {
+                    let compare = Interest::view(compared(cx, &checkout, &sha), cx);
+                    (checkout, compare)
+                })
+                .collect();
+        }
+        let docs = files(current, cx);
+        let shown = current.diff.as_ref().map(|(doc, _)| doc);
+        match docs.first() {
+            None => current.diff = None,
+            Some(_) if shown.is_some_and(|s| docs.iter().any(|(d, _)| d == s)) => {}
+            Some((doc, _)) => show(current, doc.clone(), cx),
+        }
+    }
+
+    fn details(&self, set: &Workset, cx: &Context<Self>) -> Div {
+        let Some(current) = &self.current else {
+            return div();
+        };
+        let t = theme(cx);
         let run = current.run.read(cx);
         let running = run.running;
         let online = Workspace::get(cx).scope().is_connected();
+        let meta = data::session_signal(cx, Some(set));
+        let overlap = self
+            .overlaps
+            .get(&set.id)
+            .and_then(|o| o.loaded(cx))
+            .and_then(|o| o.value.as_deref())
+            .map(|o| match o {
+                [] => "No file overlap with other sessions".to_owned(),
+                o => o
+                    .iter()
+                    .map(|o| format!("Overlaps {} on {}", o.session, o.paths.join(", ")))
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+            });
+        let sid = set.id.clone();
+        let head = div()
+            .flex()
+            .flex_col()
+            .gap(space::XS)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::MD)
+                    .child(ui::signal_dot(meta.signal, cx))
+                    .child(
+                        div()
+                            .id("review.title")
+                            .test_support()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(text::body())
+                            .child(set.name.clone()),
+                    )
+                    .child(
+                        ui::quiet_button("review.room", "Open room →", cx)
+                            .test_support()
+                            .on_hint_click(move |_, w, cx| sessions::select(&sid, w, cx)),
+                    ),
+            )
+            .child(
+                div()
+                    .font_family(mono(cx))
+                    .text_size(text::small())
+                    .text_color(t.muted)
+                    .child(
+                        std::iter::once(meta.sub_left)
+                            .chain(overlap)
+                            .collect::<Vec<_>>()
+                            .join(" · "),
+                    ),
+            );
+
         let loaded = current.rows.loaded(cx);
         let Some(rows) = loaded.and_then(|r| r.value.as_deref()) else {
             let message = loaded.and_then(|r| r.error.as_ref()).map_or_else(
                 || "Loading repository acceptance…".to_owned(),
                 ToString::to_string,
             );
-            return div().child(message);
+            return div()
+                .flex()
+                .flex_col()
+                .gap(space::LG)
+                .child(head)
+                .child(ui::placeholder(message, cx));
         };
-        let t = theme(cx);
         let merge = rows.iter().filter(|r| r.can_merge()).count();
         let publish = rows.iter().filter(|r| r.can_publish()).count();
-        let sid = current.id.clone();
-        let actions = if let Some((action, rows)) = &self.confirm {
-            let verb = if *action == Action::Merge {
-                "Merge"
-            } else {
-                "Push and open MRs for"
-            };
-            let names = rows
-                .iter()
-                .map(|r| {
-                    let name = Workspace::get(cx).name_of(&r.repo);
-                    let target = r.target.as_deref().unwrap_or_default();
-                    format!("{name} ({} → {target})", r.commit.branch)
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let chord = keymap::chord_for("review.confirm", cx);
-            div()
-                .id("review.confirmation")
-                .test_support()
+        let actions = match &self.confirm {
+            Some((action, rows)) => confirmation(action, rows, online, cx).into_any_element(),
+            None => div()
                 .flex()
                 .items_center()
                 .flex_wrap()
                 .gap(space::SM)
-                .child(format!("{verb} {names}?"))
-                .child(
-                    ui::primary_button("review.confirm", "Confirm", cx)
-                        .test_support()
-                        .when(!chord.is_empty(), |b| b.child(ui::kbd(chord, cx)))
-                        .when(online, |b| {
-                            b.on_hint_click(cx.listener(|this, _, _, cx| this.confirm(cx)))
-                        }),
-                )
-                .child(
-                    ui::quiet_button("review.cancel", "Cancel", cx)
-                        .test_support()
-                        .on_hint_click(cx.listener(|this, _, _, cx| {
-                            this.confirm = None;
-                            cx.notify();
-                        })),
-                )
-                .into_any_element()
-        } else {
-            let chord = keymap::chord_for("review.merge", cx);
-            let title = name.to_string();
-            div()
-                .flex()
-                .items_center()
-                .flex_wrap()
-                .gap(space::SM)
-                .child(
-                    ui::quiet_button("review.open", "Open Changes", cx)
-                        .test_support()
-                        .on_hint_click(move |_, w, cx| sessions::open_review(&sid, w, cx)),
-                )
+                .child(hinted(
+                    "review.skip",
+                    "Skip",
+                    cx.listener(|this, _, _, cx| this.skip(cx)),
+                    cx,
+                ))
+                .child(hinted(
+                    "review.rework",
+                    "Rework via Diff Notes",
+                    cx.listener(|this, _, w, cx| this.rework(w, cx)),
+                    cx,
+                ))
                 .child(
                     ui::quiet_button("review.refresh", "Refresh", cx)
                         .test_support()
@@ -205,204 +316,464 @@ impl Review {
                             }
                         })),
                 )
+                .child(div().flex_1())
+                .when(running, |d| {
+                    d.child(div().text_color(t.muted).child("Working…"))
+                })
                 .when(online && !running && publish > 0, |d| {
+                    let title = set.name.clone();
                     d.child(
-                        ui::button("review.publish", format!("Push & MR set ({publish})…"), cx)
-                            .test_support()
-                            .on_hint_click(cx.listener(move |this, _, _, cx| {
-                                this.request(
-                                    Action::Publish {
-                                        title: title.clone(),
-                                    },
-                                    cx,
-                                );
-                            })),
+                        ui::button(
+                            "review.publish",
+                            format!("Push & MR set ({})…", repos(publish)),
+                            cx,
+                        )
+                        .test_support()
+                        .on_hint_click(cx.listener(
+                            move |this, _, _, cx| {
+                                let title = title.clone();
+                                this.request(Action::Publish { title }, cx);
+                            },
+                        )),
                     )
                 })
                 .when(online && !running && merge > 0, |d| {
+                    let chord = keymap::chord_for("review.merge", cx);
                     d.child(
-                        ui::primary_button("review.merge", format!("Accept & merge ({merge})"), cx)
-                            .test_support()
-                            .when(!chord.is_empty(), |b| b.child(ui::kbd(chord, cx)))
-                            .on_hint_click(cx.listener(|this, _, _, cx| this.merge(cx))),
+                        ui::primary_button(
+                            "review.merge",
+                            format!("Accept & merge ({})", repos(merge)),
+                            cx,
+                        )
+                        .test_support()
+                        .gap(space::SM)
+                        .when(!chord.is_empty(), |b| b.child(ui::kbd(chord, cx)))
+                        .on_hint_click(cx.listener(|this, _, _, cx| this.merge(cx))),
                     )
                 })
-                .when(running, |d| d.child("Working…"))
-                .into_any_element()
+                .into_any_element(),
         };
 
-        let rows = rows
-            .iter()
-            .enumerate()
-            .map(|(i, row)| {
-                let base = match &row.base {
-                    ComparisonBase::Selected {
-                        reference,
-                        sha: Ok(sha),
-                    } => format!("{reference} @ {}", short(sha)),
-                    ComparisonBase::Selected { sha: Err(e), .. }
-                    | ComparisonBase::Unavailable(e) => e.clone(),
-                };
-                let commit = match &row.commit {
-                    Ok(c) => {
-                        let mut label = format!("{} @ {}", c.branch, short(&c.sha));
-                        if let Ok(ahead) = c.ahead {
-                            label.push_str(&format!(" · ↑{ahead}"));
-                        }
-                        label
-                    }
-                    Err(e) => e.clone(),
-                };
-                let (gate, signal) = match &row.gate {
-                    Ok(Status::Unconfigured) => ("No check configured", Signal::Neutral),
-                    Ok(Status::Needed) => ("Check required", Signal::Wait),
-                    Ok(Status::Passed) => ("Passed", Signal::Ready),
-                    Ok(Status::Failed(_)) => ("Failed", Signal::Fail),
-                    Err(e) if row.commit.is_ok() => (e.as_str(), Signal::Fail),
-                    Err(_) => ("Unavailable", Signal::Neutral),
-                };
-                let result = match &row.merge {
-                    Ok(Merge::NoCommits) => "No commits ahead".into(),
-                    Ok(Merge::AlreadyMerged) => "Already merged".into(),
-                    Ok(Merge::FastForward { .. }) => format!(
-                        "Fast-forward to {}",
-                        row.target.as_deref().unwrap_or_default()
-                    ),
-                    Err(e) if row.commit.is_ok() => e.clone(),
-                    Err(_) => "Unavailable".into(),
-                };
-                let note = match &row.gate {
-                    Ok(Status::Failed(e)) => Some(e.as_str()),
-                    _ => None,
-                };
-                let results = run.results.iter().filter(|(saved, _, outcome)| {
-                    saved.checkout == row.checkout
-                        && (matches!(outcome, Outcome::Failed(_))
-                            || row.commit.as_ref().is_ok_and(|c| c.sha == saved.commit.sha))
-                });
+        let header = [
+            "Repository",
+            "Base",
+            "Commit / Ahead",
+            "Gate",
+            "Council",
+            "Merge result",
+        ];
+        let table = div()
+            .id("review.table")
+            .test_support()
+            .flex()
+            .flex_col()
+            .px(space::LG)
+            .rounded(radius::ITEM)
+            .bg(t.card)
+            .child(
                 div()
-                    .id(("review.repo", i))
-                    .test_support()
                     .flex()
-                    .flex_col()
-                    .gap(space::SM)
-                    .p(space::MD)
-                    .rounded(ui::radius::ITEM)
-                    .bg(t.input)
-                    .child(
-                        div()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(Workspace::get(cx).name_of(&row.repo).to_owned()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap(space::XL)
-                            .child(field("Base", ("review.base", i), base, None, cx))
-                            .child(field("Commit", ("review.commit", i), commit, None, cx))
-                            .child(field(
-                                "Gate",
-                                ("review.gate", i),
-                                gate.to_owned(),
-                                Some(signal),
-                                cx,
-                            ))
-                            .child(field("Merge", ("review.result", i), result, None, cx)),
-                    )
-                    .when_some(note.filter(|s| !s.is_empty()), |d, note| {
-                        d.child(div().text_size(text::small()).child(note.to_owned()))
-                    })
-                    .children(draft_controls(current, row, i, cx))
-                    .when_some(
-                        (online && !running && self.confirm.is_none() && row.can_check())
-                            .then(|| row.selection())
-                            .flatten(),
-                        |d, selection| {
-                            d.child(
-                                div().child(
-                                    ui::quiet_button(("review.check", i), "Run check", cx)
-                                        .test_support()
-                                        .on_hint_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(current) = &this.current {
-                                                Self::start(
-                                                    current,
-                                                    vec![selection.clone()],
-                                                    Action::Check,
-                                                    cx,
-                                                );
-                                            }
-                                        })),
-                                ),
-                            )
-                        },
-                    )
-                    .children(results.filter_map(|(_, _, outcome)| {
-                        let (message, signal) = match outcome {
-                            Outcome::Merged => return None,
-                            Outcome::Checked { passed, summary } => {
-                                if !matches!(row.gate, Ok(Status::Needed)) {
-                                    return None;
-                                }
-                                if *passed {
-                                    (
-                                        "Check passed, but the checkout or definition changed."
-                                            .into(),
-                                        Signal::Wait,
-                                    )
-                                } else {
-                                    (format!("Check failed · {summary}"), Signal::Fail)
-                                }
-                            }
-                            Outcome::Published(Ok(mr)) => {
-                                let url = mr.web_url.clone();
-                                let symbol = match mr.provider {
-                                    detached_core::types::Provider::Github
-                                    | detached_core::types::Provider::GithubEnterprise => "#",
-                                    _ => "!",
-                                };
-                                return Some(
-                                    div().child(
-                                        ui::quiet_button(
-                                            ("review.mr", i),
-                                            format!("Open {symbol}{}", mr.number),
-                                            cx,
-                                        )
-                                        .test_support()
-                                        .on_hint_click(move |_, _, cx| cx.open_url(&url)),
-                                    ),
-                                );
-                            }
-                            Outcome::Published(Err(e)) => {
-                                (format!("Pushed · MR failed · {e}"), Signal::Fail)
-                            }
-                            Outcome::Failed(e) => (e.clone(), Signal::Fail),
-                        };
-                        Some(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(space::SM)
-                                .text_size(text::small())
-                                .child(ui::signal_dot(signal, cx))
-                                .child(message),
-                        )
-                    }))
-            })
-            .collect::<Vec<_>>();
+                    .gap(space::LG)
+                    .py(space::MD)
+                    .text_size(text::label())
+                    .text_color(t.muted)
+                    .children(header.map(|h| div().flex_1().min_w_0().truncate().child(h))),
+            )
+            .children(
+                rows.iter()
+                    .enumerate()
+                    .map(|(i, row)| self.row(current, row, i, online, running, cx)),
+            );
 
+        let diff = Self::diff(current, cx);
         div()
             .flex()
             .flex_col()
             .gap(space::LG)
-            .min_w_0()
+            .child(head)
+            .child(table)
+            .child(actions)
+            .children(diff)
+    }
+
+    fn row(
+        &self,
+        current: &Current,
+        row: &Row,
+        i: usize,
+        online: bool,
+        running: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let t = theme(cx);
+        let run = current.run.read(cx);
+        let no_base = matches!(row.base, ComparisonBase::Unavailable(_));
+        let base = match &row.base {
+            ComparisonBase::Selected {
+                reference,
+                sha: Ok(sha),
+            } => (format!("{reference} @ {}", short(sha)), None),
+            ComparisonBase::Selected { sha: Err(e), .. } | ComparisonBase::Unavailable(e) => {
+                (e.clone(), Some(Signal::Wait))
+            }
+        };
+        let commit = match &row.commit {
+            Ok(c) => match c.ahead {
+                Ok(ahead) => format!("{} ↑{ahead}", short(&c.sha)),
+                Err(_) => short(&c.sha).to_owned(),
+            },
+            Err(e) => e.clone(),
+        };
+        let (gate, gate_signal) = match &row.gate {
+            Ok(Status::Unconfigured) => ("No check configured", Signal::Neutral),
+            Ok(Status::Needed) => ("Check required", Signal::Wait),
+            Ok(Status::Passed) => ("Passed", Signal::Ready),
+            Ok(Status::Failed(_)) => ("Failed", Signal::Fail),
+            Err(e) if row.commit.is_ok() && !no_base => (e.as_str(), Signal::Fail),
+            Err(_) => ("Unavailable", Signal::Neutral),
+        };
+        let council = data::council_status(cx, &row.checkout);
+        let result = match &row.merge {
+            Ok(Merge::NoCommits) => ("No commits ahead".into(), Signal::Neutral),
+            Ok(Merge::AlreadyMerged) => ("Already merged".into(), Signal::Neutral),
+            Ok(Merge::FastForward { .. }) => (
+                format!(
+                    "Fast-forward to {}",
+                    row.target.as_deref().unwrap_or_default()
+                ),
+                if row.can_merge() {
+                    Signal::Ready
+                } else {
+                    Signal::Neutral
+                },
+            ),
+            Err(_) if no_base => ("Needs a base".into(), Signal::Neutral),
+            Err(e) if row.commit.is_ok() => (e.clone(), Signal::Fail),
+            Err(_) => ("Unavailable".into(), Signal::Neutral),
+        };
+        let note = match &row.gate {
+            Ok(Status::Failed(e)) if !e.is_empty() => Some(e.clone()),
+            _ => None,
+        };
+        let results = run.results.iter().filter(|(saved, _, outcome)| {
+            saved.checkout == row.checkout
+                && (matches!(outcome, Outcome::Failed(_))
+                    || row.commit.as_ref().is_ok_and(|c| c.sha == saved.commit.sha))
+        });
+        let results: Vec<_> = results
+            .filter_map(|(_, _, outcome)| {
+                let (message, signal) = match outcome {
+                    Outcome::Merged => return None,
+                    Outcome::Checked { passed, summary } => {
+                        if !matches!(row.gate, Ok(Status::Needed)) {
+                            return None;
+                        }
+                        if *passed {
+                            (
+                                "Check passed, but the checkout or definition changed.".into(),
+                                Signal::Wait,
+                            )
+                        } else {
+                            (format!("Check failed · {summary}"), Signal::Fail)
+                        }
+                    }
+                    Outcome::Published(Ok(mr)) => {
+                        let url = mr.web_url.clone();
+                        let symbol = match mr.provider {
+                            detached_core::types::Provider::Github
+                            | detached_core::types::Provider::GithubEnterprise => "#",
+                            _ => "!",
+                        };
+                        return Some(
+                            div().child(
+                                ui::quiet_button(
+                                    ("review.mr", i),
+                                    format!("Open {symbol}{}", mr.number),
+                                    cx,
+                                )
+                                .test_support()
+                                .on_hint_click(move |_, _, cx| cx.open_url(&url)),
+                            ),
+                        );
+                    }
+                    Outcome::Published(Err(e)) => {
+                        (format!("Pushed · MR failed · {e}"), Signal::Fail)
+                    }
+                    Outcome::Failed(e) => (e.clone(), Signal::Fail),
+                };
+                Some(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::SM)
+                        .text_size(text::small())
+                        .child(ui::signal_dot(signal, cx))
+                        .child(message),
+                )
+            })
+            .collect();
+        let check = (online && !running && self.confirm.is_none() && row.can_check())
+            .then(|| row.selection())
+            .flatten()
+            .map(|selection| {
+                ui::quiet_button(("review.check", i), "Run check", cx)
+                    .test_support()
+                    .on_hint_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(current) = &this.current {
+                            Self::start(current, vec![selection.clone()], Action::Check, cx);
+                        }
+                    }))
+            });
+        let extra = draft_controls(current, row, i, cx);
+        let more = note.is_some() || check.is_some() || extra.is_some() || !results.is_empty();
+        div()
+            .id(("review.repo", i))
+            .test_support()
+            .flex()
+            .flex_col()
+            .gap(space::SM)
+            .py(space::MD)
+            .border_t_1()
+            .border_color(t.line)
             .child(
                 div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(name.to_owned()),
+                    .flex()
+                    .items_center()
+                    .gap(space::LG)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(Workspace::get(cx).name_of(&row.repo).to_owned()),
+                    )
+                    .child(cell(
+                        ("review.base", i),
+                        base.0,
+                        base.1,
+                        base.1.is_none(),
+                        cx,
+                    ))
+                    .child(cell(("review.commit", i), commit, None, true, cx))
+                    .child(cell(
+                        ("review.gate", i),
+                        gate.into(),
+                        Some(gate_signal),
+                        false,
+                        cx,
+                    ))
+                    .child(cell(
+                        ("review.council", i),
+                        council.0,
+                        Some(council.1),
+                        false,
+                        cx,
+                    ))
+                    .child(cell(
+                        ("review.result", i),
+                        result.0,
+                        Some(result.1),
+                        false,
+                        cx,
+                    )),
             )
-            .child(actions)
-            .children(rows)
+            .when(more, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(space::SM)
+                        .when_some(note, |d, note| {
+                            d.child(div().text_size(text::small()).child(note))
+                        })
+                        .children(extra)
+                        .when_some(check, |d, check| d.child(div().child(check)))
+                        .children(results),
+                )
+            })
+    }
+
+    fn diff(current: &Current, cx: &Context<Self>) -> Option<Div> {
+        let docs = files(current, cx);
+        let (shown, view) = current.diff.clone()?;
+        let t = theme(cx);
+        let names = Workspace::get(cx);
+        let rows = docs.into_iter().enumerate().map(|(i, (doc, change))| {
+            let selected = doc == shown;
+            let repo = current
+                .rows
+                .loaded(cx)
+                .and_then(|r| r.value.as_deref())
+                .and_then(|rows| rows.iter().find(|r| r.checkout == doc.repo))
+                .map_or(doc.repo.as_str(), |r| names.name_of(&r.repo));
+            let label = format!("{repo} / {}", doc.path);
+            let item = ui::row(("review.file", i), selected, cx)
+                .test_support()
+                .aria_label(SharedString::from(label.clone()))
+                .aria_selected(selected)
+                .h(room::row())
+                .child(ui::status(util::status_of(&change), cx))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .font_family(mono(cx))
+                        .text_size(text::small())
+                        .child(label),
+                )
+                .on_hint_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(current) = &mut this.current {
+                        show(current, doc.clone(), cx);
+                    }
+                }));
+            item.into_any_element()
+        });
+        let rows: Vec<AnyElement> = rows.collect();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .gap(space::XS)
+                .children(rows)
+                .child(
+                    div()
+                        .id("review.diff")
+                        .test_support()
+                        .flex_1()
+                        .min_h(room::DIFF_MIN)
+                        .rounded(radius::ITEM)
+                        .overflow_hidden()
+                        .bg(t.code)
+                        .child(view),
+                ),
+        )
+    }
+}
+
+fn compared(cx: &mut App, checkout: &str, base: &str) -> Entity<resource::Resource<Compared>> {
+    let (repo, base) = (checkout.to_owned(), base.to_owned());
+    resource::named_for_view(
+        cx,
+        Workspace::get(cx).scope().clone(),
+        format!("review-files\0{repo}\0{base}"),
+        Policy {
+            fresh_for: None,
+            poll: None,
+        },
+        vec![On::Status(repo.clone())],
+        move |scope, cx| scope.compare_files(cx, repo.clone(), base.clone()),
+    )
+}
+
+fn files(current: &Current, cx: &App) -> Vec<(DiffDoc, FileChange)> {
+    current
+        .files
+        .iter()
+        .filter_map(|(checkout, i)| Some((checkout, i.loaded(cx)?.value.as_ref()?)))
+        .flat_map(|(checkout, (info, changes))| {
+            changes.iter().map(|c| {
+                let doc = DiffDoc {
+                    repo: checkout.clone(),
+                    path: c.path.clone(),
+                    orig_path: c.orig_path.clone(),
+                    left: Side::Rev {
+                        rev: info.merge_base.clone(),
+                    },
+                    right: Side::Worktree,
+                };
+                (doc, c.clone())
+            })
+        })
+        .collect()
+}
+
+fn show(current: &mut Current, doc: DiffDoc, cx: &mut Context<Review>) {
+    let view = match current.diff.take() {
+        Some((_, view)) => {
+            view.update(cx, |v, cx| v.show(doc.clone(), cx));
+            view
+        }
+        None => {
+            let (scope, doc) = (current.scope.clone(), doc.clone());
+            cx.new(|cx| DiffView::in_scope(scope, doc, DiffOptions::default(), cx))
+        }
+    };
+    view.read(cx).raise(cx);
+    current.diff = Some((doc, view));
+    cx.notify();
+}
+
+fn confirmation(
+    action: &Action,
+    rows: &[Selection],
+    online: bool,
+    cx: &Context<Review>,
+) -> impl IntoElement + use<> {
+    let verb = if *action == Action::Merge {
+        "Merge"
+    } else {
+        "Push and open MRs for"
+    };
+    let names = rows
+        .iter()
+        .map(|r| {
+            let name = Workspace::get(cx).name_of(&r.repo);
+            let target = r.target.as_deref().unwrap_or_default();
+            format!("{name} ({} → {target})", r.commit.branch)
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let chord = keymap::chord_for("review.confirm", cx);
+    div()
+        .id("review.confirmation")
+        .test_support()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(space::SM)
+        .child(format!("{verb} {names}?"))
+        .child(div().flex_1())
+        .child(
+            ui::quiet_button("review.cancel", "Cancel", cx)
+                .test_support()
+                .on_hint_click(cx.listener(|this, _, _, cx| {
+                    this.confirm = None;
+                    cx.notify();
+                })),
+        )
+        .child(
+            ui::primary_button("review.confirm", "Confirm", cx)
+                .test_support()
+                .gap(space::SM)
+                .when(!chord.is_empty(), |b| b.child(ui::kbd(chord, cx)))
+                .when(online, |b| {
+                    b.on_hint_click(cx.listener(|this, _, _, cx| this.confirm(cx)))
+                }),
+        )
+}
+
+/// A ghost button that shows its action's chord.
+fn hinted(
+    id: &'static str,
+    label: &'static str,
+    click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    let chord = keymap::chord_for(id, cx);
+    ui::quiet_button(id, label, cx)
+        .test_support()
+        .gap(space::SM)
+        .when(!chord.is_empty(), |b| b.child(ui::kbd(chord, cx)))
+        .on_hint_click(click)
+}
+
+fn repos(n: usize) -> String {
+    if n == 1 {
+        "1 repo".into()
+    } else {
+        format!("{n} repos")
     }
 }
 
@@ -529,6 +900,29 @@ fn short(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
 
+/// A table cell: an optional signal dot, then the value.
+fn cell(
+    id: (&'static str, usize),
+    value: String,
+    signal: Option<Signal>,
+    code: bool,
+    cx: &App,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(value.clone())
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(space::SM)
+        .text_size(text::small())
+        .when(code, |d| d.font_family(mono(cx)))
+        .when_some(signal, |d, signal| d.child(ui::signal_dot(signal, cx)))
+        .child(div().min_w_0().child(value))
+}
+
 fn field(
     label: &'static str,
     id: (&'static str, usize),
@@ -561,22 +955,13 @@ fn field(
 
 impl Render for Review {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let w = Workspace::get(cx);
-        let scope = w.scope().clone();
-        let sets: Vec<_> = w
-            .sessions()
-            .iter()
-            .filter(|s| s.listed() && !s.members.is_empty())
-            .collect();
+        let scope = Workspace::get(cx).scope().clone();
+        let sets = self.queue(cx);
         let selected = sets
             .iter()
             .find(|s| Some(&s.id) == self.selected.as_ref())
             .or_else(|| sets.first())
-            .map(|s| (**s).clone());
-        let queue: Vec<_> = sets
-            .into_iter()
-            .map(|s| (s.id.clone(), s.name.clone()))
-            .collect();
+            .cloned();
         if let Some(set) = &selected {
             let resource = acceptance::preview(cx, scope.clone(), set);
             if self
@@ -590,6 +975,8 @@ impl Render for Review {
                     scope,
                     id: set.id.clone(),
                     rows: Interest::view(resource, cx),
+                    files: vec![],
+                    diff: None,
                     _run: cx.observe(&run, |_, _, cx| cx.notify()),
                     run,
                 });
@@ -599,41 +986,195 @@ impl Render for Review {
             self.current = None;
             self.confirm = None;
         }
-        let name = selected.as_ref().map_or("", |s| s.name.as_str());
+        self.sync_files(cx);
+        self.overlaps
+            .retain(|id, _| sets.iter().any(|s| s.id == *id));
+        for set in &sets {
+            if !self.overlaps.contains_key(&set.id) {
+                let overlaps = kernel::workset::overlaps(cx, &set.id);
+                self.overlaps
+                    .insert(set.id.clone(), Interest::view(overlaps, cx));
+            }
+        }
+
         let t = theme(cx);
-        let queue = queue
-            .into_iter()
+        let at = sets
+            .iter()
+            .position(|s| Some(&s.id) == self.selected.as_ref())
+            .map_or(0, |i| i + 1);
+        let items: Vec<_> = sets
+            .iter()
             .enumerate()
-            .map(|(i, (id, name))| {
-                let selected = self.selected.as_ref() == Some(&id);
-                let name = SharedString::from(name);
-                ui::quiet_button(("review.session", i), name.clone(), cx)
+            .map(|(i, set)| {
+                let selected = self.selected.as_ref() == Some(&set.id);
+                let meta = data::session_signal(cx, Some(set));
+                let overlap = self
+                    .overlaps
+                    .get(&set.id)
+                    .and_then(|o| o.loaded(cx))
+                    .and_then(|o| o.value.as_ref())
+                    .and_then(|o| o.iter().flat_map(|o| &o.paths).next())
+                    .map(|path| format!("Overlap: {}", util::folder_name(path)));
+                let name = SharedString::from(set.name.clone());
+                let id = set.id.clone();
+                ui::row(("review.session", i), selected, cx)
                     .test_support()
-                    .aria_label(name)
+                    .aria_label(name.clone())
                     .aria_selected(selected)
-                    .when(selected, |b| b.bg(t.selected).text_color(t.fg))
+                    .flex_col()
+                    .items_start()
+                    .gap(space::XS)
+                    .p(space::MD)
+                    .when(selected, |r| r.bg(t.selected))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(space::SM)
+                            .min_w_0()
+                            .child(ui::signal_dot(meta.signal, cx))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.fg)
+                                    .child(name),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .font_family(mono(cx))
+                            .text_size(text::label())
+                            .text_color(t.muted)
+                            .child(meta.sub_left),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(space::XS)
+                            .child(ui::signal_pill(
+                                meta.sub_right_signal.unwrap_or(Signal::Neutral),
+                                meta.sub_right,
+                                cx,
+                            ))
+                            .when_some(overlap, |d, overlap| {
+                                d.child(
+                                    div()
+                                        .id(("review.overlap", i))
+                                        .test_support()
+                                        .aria_label(SharedString::from(overlap.clone()))
+                                        .child(ui::signal_pill(Signal::Wait, overlap, cx)),
+                                )
+                            }),
+                    )
                     .on_hint_click(
                         cx.listener(move |this, _, _, cx| this.select(Some(id.clone()), cx)),
                     )
             })
-            .collect::<Vec<_>>();
+            .collect();
+
+        let hints = [
+            ("review.merge", "Accept & merge"),
+            ("review.rework", "Rework notes"),
+            ("review.skip", "Skip"),
+            ("review.next", "Queue"),
+        ]
+        .map(|(id, label)| {
+            let mut keys = vec![keymap::chord_for(id, cx)];
+            if id == "review.next" {
+                keys.push(keymap::chord_for("review.prev", cx));
+            }
+            div()
+                .flex()
+                .items_center()
+                .gap(space::XS)
+                .children(
+                    keys.into_iter()
+                        .filter(|k| !k.is_empty())
+                        .map(|k| ui::kbd(k, cx)),
+                )
+                .child(label)
+        });
+
+        let queue = div()
+            .id("review.queue")
+            .test_support()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(review::QUEUE)
+            .p(space::SM)
+            .gap(space::XS)
+            .rounded(radius::PANEL)
+            .bg(t.card)
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .px(space::MD)
+                    .py(space::SM)
+                    .text_size(text::small())
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("Queue · {at} of {}", sets.len())),
+                    )
+                    .child(
+                        div()
+                            .font_family(mono(cx))
+                            .text_color(t.muted)
+                            .child("J / K"),
+                    ),
+            )
+            .children(items);
+
+        let details = match &selected {
+            Some(set) => self.details(set, cx),
+            None => div().child(ui::placeholder("No sessions to review.", cx)),
+        };
         div()
             .id("review.page")
             .test_support()
             .aria_label("Review")
             .size_full()
-            .overflow_y_scroll()
             .p(space::XL)
             .flex()
             .flex_col()
             .gap(space::LG)
             .child(
                 div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(text::body())
-                    .child("Review"),
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(space::LG)
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(text::body())
+                            .child("Review"),
+                    )
+                    .child(div().flex_1())
+                    .children(hints.map(|h| h.text_size(text::small()).text_color(t.muted))),
             )
-            .child(div().flex().flex_wrap().gap(space::SM).children(queue))
-            .child(self.details(name, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(space::LG)
+                    .child(queue)
+                    .child(
+                        div()
+                            .id("review.detail")
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_y_scroll()
+                            .child(details),
+                    ),
+            )
     }
 }

@@ -241,6 +241,12 @@ pub mod room {
     pub const NOTE_INSET: Pixels = px(82.);
 }
 
+pub mod review {
+    use gpui_kit::{Pixels, px};
+
+    pub const QUEUE: Pixels = px(280.);
+}
+
 pub mod chat {
     use gpui_kit::{Pixels, px};
 
