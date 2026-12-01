@@ -75,7 +75,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                     |_, w, cx| actions::dispatch(w, cx, "panel.overview"),
                     cx,
                 )))
-                .child(explorer_fold_button(cx))
+                .child(explorer_fold_button("rail.files", cx))
                 .child(fold),
         )
         .child(nav_item(
@@ -449,7 +449,7 @@ pub(super) fn slim_left(
         actions::dispatch(w, cx, "panel.chats");
     });
 
-    let explorer = explorer_folded.then(|| explorer_fold_button(cx));
+    let explorer = explorer_folded.then(|| explorer_fold_button("explorer.fold", cx));
     let session_buttons = (w.sessions().iter().filter(|s| s.listed())).map(|set| {
         let active = view == ShellView::Session && w.session_id() == set.id;
         let signal =
@@ -959,13 +959,13 @@ fn pip(signal: Signal, cx: &App) -> Div {
         .child(ui::signal_dot(signal, cx))
 }
 
-fn explorer_fold_button(cx: &App) -> AnyElement {
+fn explorer_fold_button(id: &'static str, cx: &App) -> AnyElement {
     let (icon, title, action) = match files::explorer_mode(cx) {
         files::ExplorerMode::Files => (Icon::Folder, "Show files", Some("panel.project")),
         files::ExplorerMode::Changes => (Icon::Changes, "Show changes", Some("panel.changes")),
         files::ExplorerMode::Chats => (Icon::Chat, "Show chats", None),
     };
-    let button = ui::icon_button("explorer.fold", icon.size(rail::ICON), cx);
+    let button = ui::icon_button(id, icon.size(rail::ICON), cx);
     let button = match action {
         Some(action) => ui::titled_action(button, title, action),
         None => ui::titled(button, title),
