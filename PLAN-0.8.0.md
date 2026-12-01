@@ -6,7 +6,8 @@ tech debt and backlog row done or dropped.
 **Status (2026-12-01): phases 1–3, L1–L5, phase 5 implementation, phase 6 P1–P3 and phase 7
 merged to main. The gate is green on main (fmt, clippy both ways, 1679 tests). P5 docs are done.
 Left: P4, L6, the owner's checks on macOS and the installed home Linux host (spike B), and
-the office relay run (spike A).**
+the rest of spike A: the office ↔ home run went direct and reconnected after restarts on
+both ends; reconnect after sleep and a long feed through the VPS relay remain.**
 
 Decisions: [release](docs/decisions/2026-11-27-release-0.8.0.md), [missions](docs/decisions/2026-11-27-missions.md),
 [remote transport](docs/decisions/2026-11-27-remote-transport.md), [Codex app-server](docs/decisions/2026-11-27-codex-app-server.md), [design](docs/decisions/2026-11-27-design-stillness.md), [Windows paused](docs/decisions/2026-11-30-windows-paused.md). Remote details: [PLAN-REMOTE.md](PLAN-REMOTE.md).

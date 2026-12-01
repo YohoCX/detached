@@ -1,11 +1,10 @@
 # Detached — remote development plan
 
 **Status (2026-12-01): full desktop access ships in 0.8.0. RM1–RM35 and RM37 are implemented
-and merged to main. RM36 setup docs and desktop journey coverage are in place. The office
-retest went direct after RM37b and stayed relayed after the host restarted. RM37c tries the last
-working mapping on reconnect. RM37e handles slow DNS and makes Test network take fresh measurements
-and retry direct traversal. The office reconnect retest and installed Linux host
-check (spike B) are left for real-route acceptance.**
+and merged to main. RM36 setup docs and desktop journey coverage are in place. The office ↔ home
+retest goes direct (15–30 ms) after pairing, after a host restart and after a Mac app restart:
+RM37f takes the STUN sample before the first packet to the host and bounds Test network at 20 s
+with what it tried. The installed Linux host check (spike B) is left for real-route acceptance.**
 
 Decisions: [scope](docs/decisions/2026-11-30-remote-scope.md), [relay](docs/decisions/2026-11-30-remote-relay.md),
 [full access](docs/decisions/2026-11-30-remote-full-access.md), [transport](docs/decisions/2026-11-27-remote-transport.md),
