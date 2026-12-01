@@ -708,10 +708,13 @@ fn resize(master: &Weak<Mutex<Pty>>, size: PtySize) -> io::Result<()> {
 }
 
 fn shell() -> CommandBuilder {
-    if cfg!(windows) {
-        CommandBuilder::new("powershell")
-    } else {
-        CommandBuilder::new_default_prog()
+    #[cfg(windows)]
+    return CommandBuilder::new("powershell");
+    #[cfg(unix)]
+    {
+        let mut command = CommandBuilder::new_default_prog();
+        command.env("SHELL", os::login_shell());
+        command
     }
 }
 
@@ -778,6 +781,15 @@ mod tests {
     use gpui::TestAppContext;
 
     use super::*;
+
+    #[test]
+    fn the_pty_starts_the_selected_shell_in_login_mode() {
+        let command = shell();
+        let selected = os::login_shell();
+        assert!(command.is_default_prog());
+        assert_eq!(command.get_env("SHELL"), Some(selected.as_ref()));
+        assert_eq!(command.get_shell(), selected);
+    }
 
     #[test]
     fn history_keeps_only_offsets_inside_both_retention_limits() {

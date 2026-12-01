@@ -81,7 +81,7 @@ struct Hosted {
 impl EventEmitter<Exited> for Session {}
 
 type Exit = Shared<oneshot::Receiver<()>>;
-type Launch = (Local, oneshot::Receiver<()>);
+type Launch = (Local, oneshot::Receiver<()>, String);
 
 pub struct Started {
     screen: Screen,
@@ -172,7 +172,8 @@ impl Session {
         let core = core(cx).clone();
         let folder = cwd.clone();
         let launch = blocking::run(cx, move || {
-            host.local_shell(workspace, folder, None, core.env().display, io)
+            let (run, exited) = host.local_shell(workspace, folder, None, core.env().display, io)?;
+            Ok((run, exited, shell_name()))
         });
         Ok(cx.new(|cx| {
             let lifecycle = lifecycle(launch, cx);
@@ -235,7 +236,9 @@ impl Session {
             hosted: None,
             host_target: None,
             command: program.is_some(),
-            shell: program.unwrap_or_else(shell_name),
+            shell: program.unwrap_or_else(|| {
+                if cfg!(windows) { "powershell" } else { "Terminal" }.into()
+            }),
             cwd,
             title: None,
             memory: None,
@@ -464,8 +467,9 @@ async fn follow_host(
 fn lifecycle(launch: Task<io::Result<Launch>>, cx: &mut Context<Session>) -> Task<()> {
     cx.spawn(async move |this, cx| {
         match launch.await {
-            Ok((run, exited)) => {
+            Ok((run, exited, shell)) => {
                 let attached = this.update(cx, |s, cx| {
+                    s.shell = shell;
                     s._memory = run.processes().map(|p| memory(p, cx));
                     s.run = Some(run);
                     cx.notify();
@@ -544,8 +548,7 @@ fn pty_size(grid: Grid, (w, h): (u16, u16)) -> PtySize {
 
 fn shell_name() -> String {
     #[cfg(unix)]
-    let shell = std::env::var("SHELL").unwrap_or_else(|_| "sh".into());
+    return program_name(Path::new(&os::login_shell()));
     #[cfg(windows)]
-    let shell = "powershell".to_string();
-    crate::util::base_name(&shell).to_string()
+    "powershell".into()
 }

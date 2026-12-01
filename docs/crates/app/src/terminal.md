@@ -18,6 +18,7 @@ Hosted views hold their emulator and scrollback across link drops.
    tab strip. `Cmd+T` starts a new host shell in the current checkout, the host workspace's first
    folder, or the host user's home. `Cmd+Shift+T` starts a local shell. From a host workspace,
    the local shell uses the last local workspace's folder or the local home directory.
+   A local tab uses the selected shell's basename until the shell supplies a title.
 2. The host applies output and resize events as they occur. Its Ghostty instance sends VT
    replies directly to the PTY, including when the app has no window.
 3. The viewer starts from the standard grid. It applies each output and resize in order and
@@ -42,3 +43,4 @@ Hosted views hold their emulator and scrollback across link drops.
 view of the same shell. The harness opens host and local tabs together, switches focus, and types
 during a simulated drop. It checks the cursor, modes, both screens, scrollback, resize, host VT
 replies, clipboard suppression, dropped input and tab exit.
+On Unix it also checks `SHELL` in local and hosted tabs and the local default title.

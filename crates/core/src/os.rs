@@ -145,6 +145,51 @@ pub fn reveal_path(path: &Path) -> Result<()> {
     open_path(path.parent().unwrap_or(path))
 }
 
+#[cfg(unix)]
+pub fn login_shell() -> String {
+    use nix::unistd::{AccessFlags, Uid, User, access};
+
+    let executable = |shell: String| {
+        let path = Path::new(&shell);
+        (path.is_file() && access(path, AccessFlags::X_OK).is_ok()).then_some(shell)
+    };
+    choose_login_shell(
+        || {
+            User::from_uid(Uid::current())
+                .ok()
+                .flatten()?
+                .shell
+                .into_os_string()
+                .into_string()
+                .ok()
+                .and_then(executable)
+        },
+        || std::env::var("SHELL").ok().and_then(executable),
+    )
+}
+
+#[cfg(unix)]
+fn choose_login_shell(
+    account: impl FnOnce() -> Option<String>,
+    env: impl FnOnce() -> Option<String>,
+) -> String {
+    account().or_else(env).unwrap_or_else(|| "/bin/sh".into())
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn login_shell_prefers_the_account_then_the_environment() {
+    assert_eq!(
+        choose_login_shell(|| Some("/bin/fish".into()), || panic!("account has a shell")),
+        "/bin/fish"
+    );
+    assert_eq!(
+        choose_login_shell(|| None, || Some("/bin/bash".into())),
+        "/bin/bash"
+    );
+    assert_eq!(choose_login_shell(|| None, || None), "/bin/sh");
+}
+
 /// `script` for the system's shell: `sh -c`, or `cmd /C` on Windows.
 pub fn shell(script: &str) -> Command {
     #[cfg(unix)]

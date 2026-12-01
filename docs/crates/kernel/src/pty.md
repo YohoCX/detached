@@ -24,8 +24,10 @@ clients attached. Each viewer reconstructs its screen from the same ordered stre
 
 1. The host checks the workspace subscription and opens the requested directory on its own
    filesystem. The kernel starts the command with `core::proc::pty::spawn`.
-2. Shells get the F2 owner socket. Its process-session registry and env directory lookup use
-   the host PTY ID. Plugin TUIs use their approved command environment.
+2. On Unix, local and hosted shells start in login mode. They use the shell for the current
+   UID from the account database, with `$SHELL` and then `/bin/sh` as fallbacks. The child gets
+   its selected shell in `SHELL`. Shells get the owner socket. Its process-session registry
+   and env directory lookup use the host PTY ID. Plugin TUIs use their approved command environment.
 3. Input and resize share one ordered queue. The viewer queues controls while the attachment is
    busy sending and discards pending controls when the attachment ends. The journal orders output
    and successful resizes. It feeds the host emulator before publishing each change.
@@ -48,5 +50,6 @@ clients attached. Each viewer reconstructs its screen from the same ordered stre
 
 `crates/kernel/src/calls.rs` connects two headless kernels and checks a scripted shell's
 output, input bursts, resize, replay boundaries, offset refusal and close. `crates/kernel/src/pty.rs` checks
-journal eviction and the hosted plugin's environment and exit.
+journal eviction, the Unix shell command and the hosted plugin's environment and exit.
+`crates/core/src/os.rs` checks shell selection order with injected lookups.
 `crates/app/tests/cli.rs` exercises authorization on the owner socket.

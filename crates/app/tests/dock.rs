@@ -22,19 +22,10 @@ use kernel::calls::{Pipe, Scope};
 use kernel::doc::{Doc, Location};
 use kernel::workspace::Workspace;
 
-/// A plain shell, so no rc file slows the test or changes the prompt.
-fn plain_shell() {
-    #[cfg(unix)]
-    // SAFETY: every test of this file sets the same value before any shell starts.
-    unsafe {
-        std::env::set_var("SHELL", "/bin/sh")
-    };
-}
-
 const ANSWER: &str = if cfg!(windows) {
     "echo \"answer-$(6*7)\""
 } else {
-    "echo answer-$((6*7))"
+    "sh -c 'echo answer-$((6*7))'"
 };
 
 /// Drags tab `id` onto tab `onto`, as a hand would.
@@ -119,7 +110,6 @@ fn choose_chat_checkout(cx: &mut VisualTestContext, repo: &str) {
 fn new_tab_tools_choose_a_checkout_by_keyboard_and_open_in_the_triggering_pane(
     cx: &mut TestAppContext,
 ) {
-    plain_shell();
     let cx = &mut open_app_with(cx, |sb| {
         for i in 0..11 {
             repo(sb, &format!("checkout-{i:02}"));
@@ -216,7 +206,6 @@ fn new_tab_tools_choose_a_checkout_by_keyboard_and_open_in_the_triggering_pane(
 
 #[gpui_kit::test]
 fn former_zone_apps_open_as_center_tabs_from_new_tab_and_the_palette(cx: &mut TestAppContext) {
-    plain_shell();
     let app = &mut open_app_with(cx, |sb| drop(repo(sb, "only")));
     app.simulate_resize(gpui_kit::size(px(2200.), px(900.)));
     let tools = [
@@ -852,7 +841,6 @@ fn no_switch_removes_a_tab_and_its_view_is_the_same_after(cx: &mut TestAppContex
 
 #[gpui_kit::test]
 fn a_docked_terminal_lives_on_across_workspace_switches(cx: &mut TestAppContext) {
-    plain_shell();
     let cx = &mut open_app_with(cx, two_workspaces);
     cx.update(|w, cx| dock::open("terminal", w, cx));
     settle(cx);
@@ -894,7 +882,6 @@ fn a_docked_terminal_lives_on_across_workspace_switches(cx: &mut TestAppContext)
 fn a_workspace_with_a_docked_terminal_is_not_deleted_and_otherwise_its_tabs_go(
     cx: &mut TestAppContext,
 ) {
-    plain_shell();
     let cx = &mut open_app_with(cx, two_workspaces);
     switch(cx, "Other");
     cx.press("secondary-t");
@@ -963,7 +950,6 @@ fn a_workspace_with_a_docked_terminal_is_not_deleted_and_otherwise_its_tabs_go(
 fn dropping_a_terminal_tab_on_the_bottom_zone_splits_and_releasing_outside_keeps_it(
     cx: &mut TestAppContext,
 ) {
-    plain_shell();
     let cx = &mut open_app_with(cx, |sb| drop(repo(sb, "only")));
     cx.simulate_resize(gpui_kit::size(px(1400.), px(900.)));
     cx.click("sessions.row.main");

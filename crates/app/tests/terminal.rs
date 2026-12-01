@@ -5,17 +5,7 @@ use detached_app::terminal::{Rgb, Session, Terminals};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Modifiers, MouseButton, Role, TestAppContext, VisualTestContext, point};
 
-/// A plain shell, so no rc file slows the tests or changes the prompt.
-fn plain_shell() {
-    #[cfg(unix)]
-    // SAFETY: every test of this file sets the same value before any shell starts.
-    unsafe {
-        std::env::set_var("SHELL", "/bin/sh")
-    };
-}
-
 fn open(cx: &mut TestAppContext) -> TestApp {
-    plain_shell();
     let mut app = open_app_with(cx, layout);
     let solo = app.sb.solo().display().to_string();
     app.workspace(|w, cx| w.set_current(Some(solo), cx));
@@ -52,13 +42,12 @@ fn run(cx: &mut VisualTestContext, cmd: &str) {
     cx.press("enter");
 }
 
-/// The command for the shell of this OS: sh, or PowerShell on Windows.
 const fn os(unix: &'static str, windows: &'static str) -> &'static str {
     if cfg!(windows) { windows } else { unix }
 }
 
 /// Prints 42, so the output differs from the command.
-const ANSWER: &str = os("echo answer-$((6*7))", "echo \"answer-$(6*7)\"");
+const ANSWER: &str = os("sh -c 'echo answer-$((6*7))'", "echo \"answer-$(6*7)\"");
 
 fn sessions(cx: &mut VisualTestContext) -> usize {
     cx.update(|_, cx| Terminals::global(cx).read(cx).docked.len())
@@ -72,9 +61,23 @@ fn a_terminal_tab_runs_what_is_typed(cx: &mut TestAppContext) {
     wait_for_line(cx, "answer-42");
 }
 
+#[cfg(unix)]
+#[gpui_kit::test]
+fn a_local_terminal_uses_and_names_the_account_shell(cx: &mut TestAppContext) {
+    let shell = detached_core::os::login_shell();
+    let name = std::path::Path::new(&shell).file_name().unwrap();
+    let cx = &mut open(cx);
+    run(cx, "printenv SHELL");
+    wait_for_line(cx, &shell);
+    enter_posix_shell(cx);
+    run(cx, r"printf '\033]2;custom-title\007'");
+    wait_until(cx, |cx| session(cx, |s| s.title() == "custom-title"));
+    run(cx, r"printf '\033]2;\007'");
+    wait_until(cx, |cx| session(cx, |s| s.title() == name.to_string_lossy()));
+}
+
 #[gpui_kit::test]
 fn cmd_t_opens_a_terminal_below_and_refocuses_it(cx: &mut TestAppContext) {
-    plain_shell();
     let cx = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
         claude(sb, &detached_core::testutil::claude::fake());
@@ -215,6 +218,7 @@ fn exiting_the_shell_closes_its_tab_and_the_last_one_the_panel(cx: &mut TestAppC
 #[gpui_kit::test]
 fn closing_a_shell_that_ignores_the_hangup_still_ends_its_session(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
+    enter_posix_shell(cx);
     let term = session(cx, |s| std::sync::Arc::downgrade(&s.term));
     // It keeps its side of the PTY open until the master's last copy is closed.
     run(cx, "trap '' HUP");
@@ -404,7 +408,6 @@ fn the_tab_shows_the_memory_of_the_shell(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_missing_worktree_opens_the_terminal_in_the_workspace_folder(cx: &mut TestAppContext) {
-    plain_shell();
     let cx = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
     });
@@ -433,7 +436,6 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
     use kernel::remote::{LinkState, Remote};
     use kernel::workspace::Workspace;
 
-    plain_shell();
     let host = cx.new_app();
     let mut client = open_app(cx);
     let sb = Sandbox::new();
@@ -621,6 +623,10 @@ fn host_and_local_tabs_switch_and_the_host_screen_resumes_without_replay(cx: &mu
                 })
         })
     });
+    send(&mut driver, "printenv SHELL");
+    wait_for_line(cx, &detached_core::os::login_shell());
+    send(&mut driver, POSIX_SHELL);
+    wait_for_line(cx, "detached-test-shell>");
     send(
         &mut driver,
         concat!(

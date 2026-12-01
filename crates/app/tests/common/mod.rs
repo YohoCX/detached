@@ -28,6 +28,23 @@ use kernel::workspace::Workspace;
 
 pub use detached_core::git::testutil::Sandbox;
 
+#[cfg(unix)]
+pub const POSIX_SHELL: &str = "exec env ENV= 'PS1=detached-test-shell> ' /bin/sh";
+
+#[cfg(unix)]
+pub fn enter_posix_shell(cx: &mut VisualTestContext) {
+    cx.input(POSIX_SHELL);
+    cx.press("enter");
+    wait_until(cx, |cx| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            (0usize..)
+                .map_while(|i| w.try_find(("terminal.row", i)))
+                .any(|e| e.label().map(str::trim) == Some("detached-test-shell>"))
+        })
+    });
+}
+
 pub fn open_test_pipe(tx: &UnboundedSender<Pipe>) -> detached_core::error::Result<Pipe> {
     let (client, server) = Pipe::pair();
     tx.unbounded_send(server)
