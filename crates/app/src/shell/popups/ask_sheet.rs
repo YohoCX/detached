@@ -71,7 +71,9 @@ impl AskSheet {
 
     fn groups<'a>(&self, window: &Window, cx: &'a App) -> Vec<Vec<&'a Entry>> {
         if self.native {
-            shell::desktop_waiting(cx).map(|entry| vec![entry]).collect()
+            shell::desktop_waiting(cx)
+                .map(|entry| vec![entry])
+                .collect()
         } else {
             waiting::groups(shell::waiting_entries(window, cx))
         }
@@ -608,7 +610,11 @@ impl AskSheet {
         let merge_available =
             !matches!(&entry.kind, WaitingKind::Fix { review, .. } if !review.mergeable);
         let card_id = |id: &'static str| -> ElementId {
-            if selected { id.into() } else { (id, slot).into() }
+            if selected {
+                id.into()
+            } else {
+                (id, slot).into()
+            }
         };
         let main_block = ui::card(div(), cx)
             .id(("ask.sheet.card", slot))
@@ -632,7 +638,11 @@ impl AskSheet {
                     .gap(space::SM)
                     .child(title)
                     .when(waiting::has_remote(cx), |d| {
-                        d.child(waiting::machine_pill(card_id("ask.sheet.machine"), entry, cx))
+                        d.child(waiting::machine_pill(
+                            card_id("ask.sheet.machine"),
+                            entry,
+                            cx,
+                        ))
                     }),
             )
             .child(
@@ -705,13 +715,17 @@ impl AskSheet {
                             )
                         })
                         .when(!can_submit, |b| b.opacity(0.5).cursor_default())
-                        .when(!self.native && selected, |b| b.child(kbd_on_primary("A", cx))),
+                        .when(!self.native && selected, |b| {
+                            b.child(kbd_on_primary("A", cx))
+                        }),
                 )
             });
 
         if grouped {
             (
-                main_block.child(foot_right.justify_end()).into_any_element(),
+                main_block
+                    .child(foot_right.justify_end())
+                    .into_any_element(),
                 None,
                 scope,
             )
