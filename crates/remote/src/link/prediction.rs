@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::Result;
 use futures::StreamExt;
 use futures::future::join_all;
-use iroh::endpoint::{Connection, Path, PathId};
+use iroh::endpoint::{Connection, Path, PathId, RecvStream};
 use iroh::unstable_net_report::NetReport;
 use iroh::{Endpoint, EndpointAddr, EndpointId, TransportAddr, Watcher};
 use tokio::sync::{Mutex as AsyncMutex, watch};
@@ -52,11 +52,21 @@ impl Prediction {
         addr
     }
 
-    pub(super) async fn remember(
+    pub(super) async fn observe(
         &self,
         conn: &Connection,
         observation: &watch::Sender<Observation>,
-    ) {
+    ) -> Result<()> {
+        // The host opens this stream after it sees an IP path.
+        let stream = conn.accept_uni().await?;
+        let (result, ()) = tokio::join!(
+            read_observations(stream, observation),
+            self.remember(conn, observation),
+        );
+        result
+    }
+
+    async fn remember(&self, conn: &Connection, observation: &watch::Sender<Observation>) {
         let mut paths = conn.paths_stream();
         let mut reports = observation.subscribe();
         let host = conn.remote_id();
@@ -251,11 +261,10 @@ pub(super) async fn report(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn observe(
-    conn: &Connection,
+async fn read_observations(
+    mut stream: RecvStream,
     observation: &watch::Sender<Observation>,
 ) -> Result<()> {
-    let mut stream = conn.accept_uni().await?;
     let mut bytes = [0; 10];
     while stream.read_exact(&mut bytes).await.is_ok() {
         let id = PathId::from(u32::from_be_bytes(bytes[..4].try_into()?));
@@ -297,6 +306,7 @@ mod tests {
                 .initial_windows(other, Some(fresh))
                 .eq([(*fresh.ip(), 60_001..=60_064)])
         );
+        assert!(prediction.initial_windows(other, None).next().is_none());
         assert!(
             prediction
                 .initial_windows(host, None)

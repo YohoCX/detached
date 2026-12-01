@@ -321,8 +321,7 @@ impl Link {
                     tokio::spawn(async move {
                         _ = tokio::join!(
                             prediction.run(&endpoint, &conn_task, &observed, fresh),
-                            prediction::observe(&conn_task, &observed),
-                            prediction.remember(&conn_task, &observed),
+                            prediction.observe(&conn_task, &observed),
                         );
                     });
                     *conn = Some(Outbound {
