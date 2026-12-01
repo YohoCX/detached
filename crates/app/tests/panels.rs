@@ -11,6 +11,16 @@ use gpui_kit::{
 };
 use kernel::ui_state;
 
+/// The app with the explorer at a saved 288 px, which these layouts were measured at.
+fn open_wide(cx: &mut TestAppContext) -> TestApp {
+    open_app_with(cx, |sb| {
+        write(
+            &sb.state.config_dir,
+            [("ui.json", r#"{"size.session.explorer":288}"#)],
+        )
+    })
+}
+
 fn width(app: &mut VisualTestContext, id: &'static str) -> Pixels {
     app.find(id).unwrap().bounds().size.width
 }
@@ -82,7 +92,7 @@ fn the_live_center_card_has_a_gap_on_all_sides(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_sidebar_grips_resize_independently_and_restore_their_widths(cx: &mut TestAppContext) {
-    let mut app = open_app(cx);
+    let mut app = open_wide(cx);
     app.click("sessions.row.main");
     app.click("sessions.fold");
     drag(&mut app, "grip.session.list", 60.);
@@ -187,7 +197,7 @@ fn the_activity_rail_keeps_its_position_as_the_columns_fold(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 fn a_wider_explorer_folds_to_make_room_for_existing_splits(cx: &mut TestAppContext) {
-    let app = &mut open_app(cx);
+    let app = &mut open_wide(cx);
     app.click("sessions.row.main");
     app.click("sessions.fold");
     app.simulate_resize(size(px(1184.), px(900.)));
@@ -248,7 +258,7 @@ fn sessions_can_fold_during_a_drag_and_reopen_from_the_rail(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 fn an_explorer_drag_can_continue_after_it_joins_the_rail(cx: &mut TestAppContext) {
-    let app = &mut open_app(cx);
+    let app = &mut open_wide(cx);
     app.click("sessions.row.main");
     app.simulate_resize(size(px(1100.), px(900.)));
     split_right(app);
@@ -290,7 +300,7 @@ fn new_session_can_use_the_space_of_the_hidden_explorer(cx: &mut TestAppContext)
 
 #[gpui_kit::test]
 fn a_new_split_can_use_the_full_width_freed_by_folding_the_explorer(cx: &mut TestAppContext) {
-    let app = &mut open_app(cx);
+    let app = &mut open_wide(cx);
     app.click("sessions.row.main");
     app.click("sessions.fold");
     app.simulate_resize(size(px(1220.), px(900.)));
@@ -312,7 +322,7 @@ fn a_new_split_can_use_the_explorer_width_when_sessions_is_folded(cx: &mut TestA
     app.click("explorer.fold");
     split_right(app);
     assert_eq!(pane_count(app), 2);
-    assert_eq!(width(app, "session.explorer"), px(288.));
+    assert_eq!(width(app, "session.explorer"), px(212.));
 
     split_right(app);
     assert_eq!(pane_count(app), 3);

@@ -439,24 +439,6 @@ fn find_action_runs_the_chosen_one_and_reopens_at_the_top(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-fn the_search_pill_shows_its_chord_and_opens_search_everywhere(cx: &mut TestAppContext) {
-    let (mut app, _) = open(cx);
-    let cx = &mut app;
-    let pill = cx.find("search.pill").unwrap();
-    assert_eq!(pill.label(), Some("Search everywhere"));
-    let chord = if cfg!(target_os = "macos") {
-        "⇧⇧"
-    } else {
-        "Shift Shift"
-    };
-    assert_eq!(pill.description(), Some(chord));
-    cx.click("search.pill");
-    assert_eq!(title(cx).as_deref(), Some("Search Everywhere"));
-    let empty = cx.find("palette.empty").unwrap();
-    assert_eq!(empty.label(), Some("Search files, branches and actions"));
-}
-
-#[gpui_kit::test]
 fn find_action_stays_inside_the_window_and_scrolls_its_list(cx: &mut TestAppContext) {
     let (mut app, _) = open(cx);
     let cx = &mut app;

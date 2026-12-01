@@ -139,7 +139,6 @@ fn overview_renders_the_three_zone_frame_title_bar_and_left_and_right_rails(
         "workspaces",
         "title.needs",
         "title.newMission",
-        "search.pill",
         "sync.fetch",
         "sync.pull",
         "sessions",
@@ -156,8 +155,7 @@ fn overview_renders_the_three_zone_frame_title_bar_and_left_and_right_rails(
         "overview.summary",
         "overview.ready",
         "overview.ready.0",
-        "overview.working",
-        "overview.working.0",
+        "overview.ready.1",
         "overview.dispatch",
         "shell.right",
         "right.working",
@@ -169,12 +167,11 @@ fn overview_renders_the_three_zone_frame_title_bar_and_left_and_right_rails(
     assert!(app.find("shell.rail").is_none());
     assert!(app.find("session.explorer").is_none());
     assert_eq!(app.find("rail.overview").unwrap().selected(), Some(true));
-    assert_eq!(label(app, "rail.review.count").as_deref(), Some("1"));
+    // A session with changes and nothing running waits to be accepted, not under Working.
+    assert!(app.find("overview.working").is_none());
+    assert_eq!(label(app, "rail.review.count").as_deref(), Some("2"));
     assert_eq!(label(app, "overview.ready.0").as_deref(), Some("Renewal"));
-    assert_eq!(
-        label(app, "overview.working.0").as_deref(),
-        Some("Checkout")
-    );
+    assert_eq!(label(app, "overview.ready.1").as_deref(), Some("Checkout"));
     assert!(
         app.find(SharedString::from(format!("sessions.row.{ready_id}")))
             .is_some()
@@ -228,6 +225,9 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
     );
     assert!(app.find("doc.session-overview").is_none());
     assert!(app.find("sessions.provision").is_none());
+    assert!(app.find("sessions").is_some_and(|e| e.visible()));
+    assert!(app.find("session.explorer").is_none());
+    assert_eq!(app.find("rail.chats").unwrap().selected(), Some(true));
 
     app.click("rail.overview");
     let row = SharedString::from(format!("sessions.row.{id}"));
@@ -277,10 +277,13 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn rails_collapse_when_entering_a_session_and_at_narrow_width(cx: &mut TestAppContext) {
+    let mut id = String::new();
     let app = &mut open_app_with(cx, |sb| {
         let ws = sb.state.get_settings().workspaces[0].id.clone();
         let clean = worktree(sb, "api", "renewal");
-        sessions::adopt(&sb.state, &ws, "Renewal", &[clean.display().to_string()]).unwrap();
+        id = sessions::adopt(&sb.state, &ws, "Renewal", &[clean.display().to_string()])
+            .unwrap()
+            .id;
     });
     app.simulate_resize(size(px(1400.), px(900.)));
     assert!(app.find("sessions").is_some());
@@ -298,6 +301,9 @@ fn rails_collapse_when_entering_a_session_and_at_narrow_width(cx: &mut TestAppCo
     );
     assert!(app.find("session.explorer").is_some_and(|e| e.visible()));
     assert!(app.find("shell.right").is_none());
+    assert!(label(app, "title.session").is_some_and(|l| l.starts_with("Renewal 1 repo · base ")));
+    let slim = app.find(SharedString::from(format!("rail.session.{id}")));
+    assert_eq!(slim.and_then(|e| e.selected()), Some(true));
 
     app.press("secondary-2");
     assert!(app.find("sessions").is_some());
@@ -376,6 +382,15 @@ fn needs_you_shows_live_asks_and_stale_docs_with_inline_actions_and_cmd_j(cx: &m
 
     assert!(app.find("overview.page").is_none());
     assert_eq!(label(app, "title.needs").as_deref(), Some("Needs you · 2"));
+    app.click("rail.overview");
+    assert_eq!(
+        label(app, ("needs.preview", 0usize)).as_deref(),
+        Some("Write notes.txt")
+    );
+    assert_eq!(
+        label(app, ("right.turn.detail", 0usize)).as_deref(),
+        Some("Write notes.txt")
+    );
 
     // Cmd+J opens the centered Ask sheet over any screen and toggles closed on a second Cmd+J.
     app.press("secondary-j");

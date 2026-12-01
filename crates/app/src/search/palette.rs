@@ -571,7 +571,14 @@ impl Palette {
                     .filter(|id| {
                         *id != "session.addRepo" || w.session_id() != detached_core::sessions::MAIN
                     })
-                    .filter_map(|id| actions::find(id).map(|a| Item::Action(*a, true))),
+                    .filter_map(|id| actions::find(id).map(|a| Item::Action(*a, true)))
+                    // An untitled mission's chat already reads "New mission"; one row is enough.
+                    .filter(|a| {
+                        let shown = |t: &str| t == a.text();
+                        !rows.iter().any(|r| shown(r.item.text()))
+                            && !items.iter().any(|i| shown(i.text()))
+                    })
+                    .collect::<Vec<_>>(),
                 );
                 rows.extend(hits(&items, query));
                 if rows.is_empty() {
@@ -787,7 +794,17 @@ impl Palette {
             | Item::Chat(..)
             | Item::Recent(_)
             | Item::NewSession { .. } => base
-                .child(icon(Icon::Branch))
+                .child(icon(match &row.item {
+                    Item::Session(id, _) if id == detached_core::sessions::MAIN => Icon::Home,
+                    Item::Session(..) => Icon::Folder,
+                    Item::Archived(..) => Icon::Archive,
+                    Item::Chat(..) => Icon::Chat,
+                    Item::Recent(tab) if matches!(tab.doc, Doc::Chat { .. }) => Icon::Chat,
+                    Item::Recent(_) => Icon::PanelBottom,
+                    Item::Tab(..) => Icon::File,
+                    Item::NewSession { .. } => Icon::Plus,
+                    _ => Icon::Branch,
+                }))
                 .child(name(&label, &row.indices).flex_1().min_w_0().truncate())
                 .child(small.child(detail))
                 .children(jump),

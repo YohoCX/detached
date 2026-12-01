@@ -354,7 +354,7 @@ impl Render for MissionPeek {
                         .child(
                             div()
                                 .text_size(text::small())
-                                .text_color(t.ready)
+                                .text_color(t.muted)
                                 .font_weight(FontWeight::MEDIUM)
                                 .child(r.status.clone()),
                         )

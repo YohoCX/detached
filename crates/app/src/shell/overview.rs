@@ -533,9 +533,7 @@ fn waiting_card(
     let preview = match &entry.kind {
         Kind::Ask {
             question: false, ..
-        } => ask
-            .and_then(|(tool, _, _)| chat::ask_input(tool))
-            .map(|(input, _)| util::clip(&input, 240)),
+        } => ask.map(|(tool, _, _)| chat::tool_summary(tool)),
         Kind::Ask { question: true, .. } => ask
             .and_then(|(_, _, questions)| questions.first())
             .filter(|_| choice.is_none())
@@ -564,6 +562,9 @@ fn waiting_card(
                 .when_some(preview, |d, text| {
                     d.child(
                         div()
+                            .id(("needs.preview", i))
+                            .test_support()
+                            .aria_label(SharedString::from(text.clone()))
                             .text_size(text::small())
                             .text_color(t.muted)
                             .child(text),

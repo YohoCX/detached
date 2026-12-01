@@ -513,7 +513,7 @@ fn checkout_status(
             line(("overview.status", ix), changed)
                 .aria_label(label)
                 .whitespace_nowrap()
-                .text_color(if count == 0 { t.muted } else { t.modified }),
+                .text_color(t.muted),
         )
         .when(conflicts > 0, |d| {
             let label = if conflicts == 1 {

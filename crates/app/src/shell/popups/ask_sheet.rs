@@ -4,6 +4,7 @@ use std::time::Duration;
 use detached_core::backend::Question;
 use gpui_kit::base::{SelectableText, TestSupportExt};
 use gpui_kit::component::input::{Enter, InputEvent, InputState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     AnyElement, App, AppContext, Context, ElementId, Entity, Focusable, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, ScrollHandle,
@@ -857,13 +858,11 @@ impl Render for AskSheet {
             WaitingKind::Ask { session, .. } => session.upgrade(),
             _ => None,
         };
-        let checkout = data::checkout_label_in(
-            entry.scope.as_ref(),
-            session
-                .as_ref()
-                .map_or(&entry.repo, |session| &session.read(cx).spec.repo),
-            cx,
-        );
+        let cwd = session
+            .as_ref()
+            .map_or(&entry.repo, |session| &session.read(cx).spec.repo)
+            .clone();
+        let checkout = data::checkout_label_in(entry.scope.as_ref(), &cwd, cx);
 
         let meta_grid = div()
             .grid()
@@ -881,6 +880,7 @@ impl Render for AskSheet {
                     .child(section_label("Workspace", cx))
                     .child(
                         div()
+                            .truncate()
                             .font_family(mono(cx))
                             .text_size(text::label())
                             .text_color(t.fg)
@@ -896,9 +896,11 @@ impl Render for AskSheet {
                     .flex_col()
                     .gap(space::XS)
                     .p(padding)
+                    .tooltip(move |window, cx| Tooltip::new(cwd.clone()).build(window, cx))
                     .child(section_label("Checkout", cx))
                     .child(
                         div()
+                            .truncate()
                             .font_family(mono(cx))
                             .text_size(text::label())
                             .text_color(t.fg)
