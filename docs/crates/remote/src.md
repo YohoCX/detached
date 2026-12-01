@@ -38,6 +38,7 @@ revocation and workspace authorization.
 2. An invitation supplies the host's endpoint ID and address hints. With public relays enabled,
    iroh's n0 lookup can also resolve the ID. For enrollment, compare the relay fingerprint, then
    submit the signed proof. A joining device submits its own-relay grant before dialing that relay.
+   If the grant is refused, the device still tries to dial using any access it already has.
    On approval the client saves the host's name, endpoint ID, relay URLs, direct addresses, workspace
    ID and last seen time. Remove in the workspace switcher and revocation clear the saved entry.
 3. Before a new relay-capable IPv4 dial, including reconnects, the client asks Cloudflare

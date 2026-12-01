@@ -14,7 +14,7 @@ use gpui_kit::{
 };
 use kernel::activity::Activity;
 use kernel::calls::{Scope, SettingsEdit};
-use kernel::remote::devices::{self, Command, Knock};
+use kernel::remote::devices::{self, Command, InviteStatus, Knock};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 use kernel::{blocking, core};
@@ -508,8 +508,8 @@ impl SetupSheet {
             return;
         };
         let code = code.clone();
-        match devices::pending_invite(cx, &code) {
-            Ok(Some(knock)) => {
+        match devices::invite_status(cx, &code) {
+            Ok(InviteStatus::Pending(knock)) => {
                 let deadline = deadline_from(knock.expires_at, cx);
                 self.invite = SetupInvite::Knocking {
                     knock,
@@ -519,7 +519,8 @@ impl SetupSheet {
                 self.start_tick(cx);
                 cx.notify();
             }
-            Ok(None) => {}
+            Ok(InviteStatus::Repaired(name)) => self.finish_pairing(name, cx),
+            Ok(InviteStatus::Waiting | InviteStatus::Refused(_)) => {}
             Err(_) => {
                 self._tick_task = None;
                 self.invite = SetupInvite::Expired;
@@ -549,16 +550,13 @@ impl SetupSheet {
             _ = this.update(cx, |this, cx| match result {
                 Ok(_) => {
                     if approve {
-                        this.paired_device = Some(name.clone());
                         Activity::global(cx).update(cx, |a, cx| {
                             a.say(format!("Paired {name}"), false, cx);
                         });
-                        this._tick_task = None;
-                        this.step = SetupStep::Done;
+                        this.finish_pairing(name, cx);
                     } else {
                         this.issue_invite(cx);
                     }
-                    cx.notify();
                 }
                 Err(err) => {
                     this.invite = SetupInvite::Error(err.to_string());
@@ -566,6 +564,13 @@ impl SetupSheet {
                 }
             });
         }));
+        cx.notify();
+    }
+
+    fn finish_pairing(&mut self, name: String, cx: &mut Context<Self>) {
+        self.paired_device = Some(name);
+        self._tick_task = None;
+        self.step = SetupStep::Done;
         cx.notify();
     }
 

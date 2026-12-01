@@ -22,7 +22,9 @@ use gpui_kit::{
 };
 use kernel::activity::Activity;
 use kernel::calls::{Pipe, ScopeId, WriteOutcome};
-use kernel::remote::devices::{self, AdmissionGrant, Command, Invite, InviteRoutes, Knock, Reply};
+use kernel::remote::devices::{
+    self, AdmissionGrant, Command, Invite, InviteRoutes, InviteStatus, Knock, Reply,
+};
 use kernel::remote::{LinkState, Remote, knock};
 use kernel::settings::Settings;
 use kernel::waiting::Waiting;
@@ -1346,9 +1348,18 @@ impl InviteSheet {
         let code = code.clone();
         let host_id = host_id.clone();
         match &self.target {
-            InviteTarget::Local { .. } => match devices::pending_invite(cx, &code) {
-                Ok(Some(knock)) => self.transition_to_confirm(knock, window, cx),
-                Ok(None) => {}
+            InviteTarget::Local { .. } => match devices::invite_status(cx, &code) {
+                Ok(InviteStatus::Pending(knock)) => self.transition_to_confirm(knock, window, cx),
+                Ok(InviteStatus::Repaired(_)) => {
+                    self.transitioned = true;
+                    self._tick_task = None;
+                    window.defer(cx, |window, cx| {
+                        if shell::overlay_active(window, cx).as_deref() == Some(INVITE_ID) {
+                            shell::close_overlay(window, cx);
+                        }
+                    });
+                }
+                Ok(InviteStatus::Waiting | InviteStatus::Refused(_)) => {}
                 Err(_) => {
                     self._tick_task = None;
                     self.state = InviteState::Expired { host_id };
@@ -2028,14 +2039,16 @@ async fn open_knock_pipe(
             Err(err) => admit_err = Some(err),
         }
     }
-    if !invitation.grants.is_empty()
+    // An own relay can reject the grant when the device already has access.
+    let pipe = open(&link, addr).await;
+    if pipe.is_err()
         && !admitted
         && invitation.addrs.is_empty()
         && let Some(err) = admit_err
     {
         return Err(Error::Other(err.to_string()));
     }
-    open(&link, addr).await
+    pipe
 }
 
 fn relay_urls(relays: &Relays) -> Vec<String> {

@@ -19,7 +19,7 @@ use detached_core::owner::{self, Ask};
 #[cfg(unix)]
 use detached_core::store::Tiers;
 #[cfg(unix)]
-use kernel::remote::devices::{Devices, Knock, Reply};
+use kernel::remote::devices::{Devices, InviteStatus, Reply};
 use serde_json::Value;
 
 const USAGE: &str = "usage: detached-cli q <query>
@@ -163,16 +163,20 @@ fn pair(socket: &Path) -> Result<()> {
     println!("Host fingerprint: {}", invite.fingerprint().join(" · "));
     println!("Waiting for a device to knock (Ctrl+C to stop waiting).");
     let knock = loop {
-        let pending: Option<Knock> = request(
+        match request(
             socket,
             Recovery::Pending {
                 code: invite.code.clone(),
             },
-        )?;
-        if let Some(knock) = pending {
-            break knock;
+        )? {
+            InviteStatus::Waiting => std::thread::sleep(Duration::from_millis(250)),
+            InviteStatus::Pending(knock) => break knock,
+            InviteStatus::Repaired(name) => {
+                println!("{} was already paired; reconnected", name.escape_debug());
+                return Ok(());
+            }
+            InviteStatus::Refused(reason) => return Err(Error::Other(reason)),
         }
-        std::thread::sleep(Duration::from_millis(250));
     };
     println!("Device: {:?}\nEndpoint: {:?}", knock.name, knock.endpoint);
     println!(

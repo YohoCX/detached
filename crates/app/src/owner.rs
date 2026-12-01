@@ -130,8 +130,8 @@ fn recover(request: Recovery, cx: &mut App) -> Task<Result<Value>> {
         }
         Recovery::Pending { code } => {
             return Task::ready(
-                devices::pending_invite(cx, &code)
-                    .and_then(|knock| Ok(serde_json::to_value(knock)?)),
+                devices::invite_status(cx, &code)
+                    .and_then(|status| Ok(serde_json::to_value(status)?)),
             );
         }
         Recovery::Approve { knock } => Command::Approve { knock },

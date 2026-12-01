@@ -197,67 +197,95 @@ fn host_tty_recovers_remote_access_without_paired_clients(cx: &mut TestAppContex
     assert!(listed.contains("Remote access is off.") && listed.contains("No paired devices."));
     assert!(run(&["remote", "on"]).contains("Remote access is on."));
 
-    let mut command = CommandBuilder::new(CLI);
-    command.arg("pair");
-    command.env_remove(SOCKET_VAR);
-    for (key, dir) in &dirs {
-        command.env(key, dir);
-    }
-    let pty::Spawned {
-        pty,
-        mut reader,
-        mut writer,
-        mut child,
-    } = pty::spawn(command, PtySize::default()).unwrap();
-    let (send, read) = std::sync::mpsc::channel();
-    let reader = std::thread::spawn(move || {
-        let mut buf = [0; 1024];
-        while let Ok(n @ 1..) = reader.read(&mut buf) {
-            if send.send(buf[..n].to_vec()).is_err() {
-                break;
-            }
+    for (name, expected, approve, success) in [
+        (" ", "Invalid device name", false, false),
+        (
+            "Replacement laptop",
+            "Paired \"Replacement laptop\".",
+            true,
+            true,
+        ),
+        (
+            "Renamed laptop",
+            "Renamed laptop was already paired; reconnected",
+            false,
+            true,
+        ),
+    ] {
+        let mut command = CommandBuilder::new(CLI);
+        command.arg("pair");
+        command.env_remove(SOCKET_VAR);
+        for (key, dir) in &dirs {
+            command.env(key, dir);
         }
-    });
-    let mut text = Vec::new();
-    let saw = |text: &mut Vec<u8>, needle: &str| {
-        text.extend(read.try_iter().flatten());
-        String::from_utf8_lossy(text).contains(needle)
-    };
-    wait_for_tty(cx, || saw(&mut text, "Waiting for a device to knock"));
-    let transcript = String::from_utf8_lossy(&text);
-    let encoded = transcript
-        .lines()
-        .find_map(|line| line.strip_prefix("Invitation: "))
-        .unwrap();
-    let invite = Invitation::decode(encoded).unwrap();
-    assert!(transcript.contains(&invite.fingerprint().join(" · ")));
-    let code = invite.code;
-    let (client, host) = Pipe::pair();
-    let pairing = cx.update(|cx| {
-        calls::serve(cx, host, "replacement-endpoint".into()).detach();
-        cx.spawn(async move |cx| remote::knock(client, code, "Replacement laptop".into(), cx).await)
-    });
-    let pairing = cx.foreground_executor().block_test(pairing).unwrap();
-    wait_for_tty(cx, || saw(&mut text, "Approve this device? [y/N]:"));
-    assert!(saw(&mut text, "replacement-endpoint"));
-    assert!(saw(
-        &mut text,
-        &fingerprint_for("replacement-endpoint").join(" · ")
-    ));
-    assert!(cx.read(|cx| devices::snapshot(cx).unwrap().paired.is_empty()));
-    writer.write_all(b"y\n").unwrap();
-    wait_for_tty(cx, || saw(&mut text, "Paired \"Replacement laptop\"."));
-    let mut status = None;
-    wait_for_tty(cx, || {
-        status = child.try_wait().unwrap();
-        status.is_some()
-    });
-    assert!(status.unwrap().success());
-    drop(pty);
-    reader.join().unwrap();
-    cx.foreground_executor().block_test(pairing.wait()).unwrap();
-    assert!(run(&["devices"]).contains("Replacement laptop"));
-    assert!(run(&["revoke", "Replacement laptop"]).contains("Revoked"));
+        let pty::Spawned {
+            pty,
+            mut reader,
+            mut writer,
+            mut child,
+        } = pty::spawn(command, PtySize::default()).unwrap();
+        let (send, read) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let mut buf = [0; 1024];
+            while let Ok(n @ 1..) = reader.read(&mut buf) {
+                if send.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut text = Vec::new();
+        let saw = |text: &mut Vec<u8>, needle: &str| {
+            text.extend(read.try_iter().flatten());
+            String::from_utf8_lossy(text).contains(needle)
+        };
+        wait_for_tty(cx, || saw(&mut text, "Waiting for a device to knock"));
+        let transcript = String::from_utf8_lossy(&text);
+        let encoded = transcript
+            .lines()
+            .find_map(|line| line.strip_prefix("Invitation: "))
+            .unwrap();
+        let invite = Invitation::decode(encoded).unwrap();
+        assert!(transcript.contains(&invite.fingerprint().join(" · ")));
+        let code = invite.code;
+        let (client, host) = Pipe::pair();
+        let pairing = cx.update(|cx| {
+            calls::serve(cx, host, "replacement-endpoint".into()).detach();
+            cx.spawn(async move |cx| remote::knock(client, code, name.into(), cx).await)
+        });
+        let pairing = cx.foreground_executor().block_test(pairing);
+        let prompt = "Approve this device? [y/N]:";
+        if approve {
+            wait_for_tty(cx, || saw(&mut text, prompt));
+            assert!(saw(&mut text, "replacement-endpoint"));
+            assert!(saw(
+                &mut text,
+                &fingerprint_for("replacement-endpoint").join(" · ")
+            ));
+            assert!(cx.read(|cx| devices::snapshot(cx).unwrap().paired.is_empty()));
+            writer.write_all(b"y\n").unwrap();
+        }
+        if success {
+            cx.foreground_executor()
+                .block_test(pairing.unwrap().wait())
+                .unwrap();
+        } else {
+            assert!(pairing.is_err());
+        }
+        wait_for_tty(cx, || saw(&mut text, expected));
+        assert_eq!(saw(&mut text, prompt), approve);
+        let mut status = None;
+        wait_for_tty(cx, || {
+            status = child.try_wait().unwrap();
+            status.is_some()
+        });
+        assert_eq!(status.unwrap().success(), success);
+        drop(pty);
+        reader.join().unwrap();
+    }
+
+    let listed = run(&["devices"]);
+    assert!(listed.contains("Renamed laptop") && !listed.contains("Replacement laptop"));
+    assert!(run(&["revoke", "Renamed laptop"]).contains("Revoked"));
     assert!(run(&["devices"]).contains("No paired devices."));
     assert!(cx.read(|cx| cx.windows().is_empty()));
     assert!(dir.path().join("data/remote-devices.json").is_file());

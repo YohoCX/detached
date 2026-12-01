@@ -219,6 +219,80 @@ fn connect_sheet_decodes_names_compares_fingerprints_and_opens_synced_host(
 }
 
 #[gpui_kit::test]
+fn re_pair_skips_approval_until_the_device_is_revoked(cx: &mut TestAppContext) {
+    let mut host = cx.new_app();
+    let mut home = open_app(&mut host);
+    enable_local(&mut home);
+    let mut laptop = open_app(cx);
+    let fallback_key = SecretKey::generate().public().to_string();
+    let client_key = SecretKey::generate().public().to_string();
+    let (_accept, open_pipe) = host_device_pipe(&host, &client_key);
+    laptop.update(|_, cx| {
+        remote::set_client_id(client_key.clone(), cx);
+        pair::set_pipe_opener(move |_| open_pipe(), cx);
+    });
+    let issue = |home: &mut VisualTestContext| {
+        home.update(|w, cx| {
+            pair::open_invite_for(
+                InviteTarget::Local {
+                    name: "Home".into(),
+                    host_id: Some(fallback_key.clone()),
+                    workspace: Workspace::get(cx).local_id().workspace.clone(),
+                },
+                w,
+                cx,
+            );
+        });
+        wait_until(home, |cx| cx.find("remote.invite.code").is_some());
+        label(home, "remote.invite.code").unwrap()
+    };
+    let connect = |laptop: &mut VisualTestContext, code: &str, name: &str| {
+        laptop.press("secondary-shift-c");
+        laptop.click("remote.connect.code");
+        laptop.input(code);
+        laptop.click("remote.connect.continue");
+        laptop.click("remote.connect.name");
+        laptop.press("secondary-a");
+        laptop.input(name);
+        laptop.click("remote.connect.knock");
+    };
+
+    let code = issue(&mut home);
+    let host_key = Invitation::decode(&code).unwrap().host;
+    connect(&mut laptop, &code, "Mac");
+    wait_until(&mut home, |cx| cx.find("remote.confirm.approve").is_some());
+    home.click("remote.confirm.approve");
+    wait_until(&mut laptop, |cx| cx.find("remote.connect.open").is_some());
+    laptop.click("remote.connect.open");
+    wait_until(&mut laptop, |cx| has_saved_host(cx, &host_key));
+    laptop.update(|w, cx| remote::remove_host(&host_key, w, cx));
+    wait_until(&mut laptop, |cx| !has_saved_host(cx, &host_key));
+
+    connect(&mut laptop, &issue(&mut home), "Office Mac");
+    wait_until(&mut laptop, |cx| cx.find("remote.connect.open").is_some());
+    wait_until(&mut home, |cx| cx.find("remote.invite.sheet").is_none());
+    assert!(home.find("remote.confirm.sheet").is_none());
+    let roster = host.read(|cx| devices::snapshot(cx).unwrap());
+    assert!(roster.pending.is_empty());
+    assert_eq!(
+        roster.paired,
+        std::collections::BTreeMap::from([(client_key.clone(), "Office Mac".into())])
+    );
+    laptop.click("remote.connect.open");
+    wait_until(&mut laptop, |cx| has_saved_host(cx, &host_key));
+
+    manage(&host, Command::Revoke { endpoint: client_key });
+    wait_until(&mut laptop, |cx| !has_saved_host(cx, &host_key));
+    laptop.update(|w, cx| remote::remove_host(&host_key, w, cx));
+    connect(&mut laptop, &issue(&mut home), "Office Mac");
+    wait_until(&mut home, |cx| cx.find("remote.confirm.approve").is_some());
+    assert!(laptop.find("remote.connect.open").is_none());
+    assert!(host.read(|cx| devices::snapshot(cx).unwrap().paired.is_empty()));
+    home.click("remote.confirm.approve");
+    wait_until(&mut laptop, |cx| cx.find("remote.connect.open").is_some());
+}
+
+#[gpui_kit::test]
 fn paired_host_reconnects_after_restart_and_remove_survives_it(cx: &mut TestAppContext) {
     let direct = |sb: &Sandbox| {
         sb.state

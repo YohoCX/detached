@@ -17,7 +17,7 @@ and operations, including agent adapter progress. The host authorizes connection
 - `Remote::devices()` — returns the host's last published device roster and pending knocks.
 - `Remote::manage(command, cx)` — sends a device command from a paired client with a live subscription.
 - `devices::local` runs those commands on the host, including recovery with zero clients.
-  `devices::pending_invite` looks up the knock for a live invitation. `devices::snapshot` and
+  `devices::invite_status` looks up an invitation's status by code. `devices::snapshot` and
   `devices::observe` feed local settings and relay synchronization.
 - `wait_for_settings(revision, cx)` — waits for authenticated subscriptions to acknowledge a
   settings revision, bounded by the subscription deadline.
@@ -59,10 +59,10 @@ and operations, including agent adapter progress. The host authorizes connection
    on disconnect. The client refreshes held resources after a fresh connection.
 8. The feed projects process state and readiness for the workspace's checkouts. A changed log
    revision refreshes its held log resource through a separate call.
-9. The host issues a five-minute, single-use invitation. The first valid knock binds the invitation
-   to the authenticated endpoint. A paired client or the local host approves or denies that exact
-   knock. The host supplies dial addresses and its own relay admission grants for invitations
-   issued from either desktop. An expired, denied or used invitation cannot admit a device.
+9. The host issues a five-minute, single-use invitation with dial addresses and its own relay grants.
+   A valid knock from a currently authorized endpoint consumes the invitation, refreshes its name
+   and publishes a re-pair event. A new or revoked endpoint waits for a paired client or the local
+   host to approve that exact knock. An expired, denied or used invitation cannot admit a device.
 10. The host commits device changes by atomic replacement of `remote-devices.json` in its data directory,
    then publishes the roster and recent pair and revoke events to subscribed clients. The initial
    roster sets the event baseline on each connection. Receiving the same event through several
@@ -73,8 +73,8 @@ and operations, including agent adapter progress. The host authorizes connection
 11. On a Unix host, `detached-cli devices`, `revoke <name or endpoint>`, `remote on`, and `pair`
     use the running host's owner socket in the data directory. The socket checks the peer's UID
     against the host process's effective UID. `pair` prints a desktop Connect invitation with the
-    host fingerprint, waits for its knock, and asks the owner to compare the endpoint and approve it.
-    Approval and denial use the exact knock ID.
+    host fingerprint and waits for its knock. It exits after printing a re-pair or refusal. For a
+    pending knock it asks the owner to compare the endpoint and approve or deny the exact knock ID.
 12. The Linux desktop .deb installs `packaging/detached.service` under `/usr/lib/systemd/user`.
     `detached --host-service` claims the data directory before boot and reports readiness when its
     owner socket begins serving. **Start at login** in Settings › Remote enables the unit and linger.
@@ -133,15 +133,15 @@ and operations, including agent adapter progress. The host authorizes connection
 
 - `crates/kernel/src/remote.rs` covers frame order, repo removal, boot and version changes,
   reconnection, host shutdown, backpressure, authenticated tickets, devices and relay revisions.
-- `crates/kernel/src/remote/devices.rs` covers atomic save retries and invitation-scoped knocks.
+- `crates/kernel/src/remote/devices.rs` covers save retries, invitation-scoped refusals and re-pairing.
   `crates/kernel/src/calls.rs` covers cancelling an operation after a lost write acknowledgment.
 - `crates/core/src/owner.rs` checks UID authorization and tab scoping. `crates/app/tests/cli.rs`
-  pairs and revokes from a local PTY. The app's `owner.rs`, `main.rs` and `owner/service.rs` cover
+  covers pairing, re-pairing, refusal and revocation at a local PTY. App owner and service tests cover
   window handoff, display propagation, competing owners, stale sockets, linger and keyring status.
 - Kernel `update.rs` covers version changes, cancellation, failures and restart. Core `update/deb.rs`
   checks package signatures and the installed version. App `tests/settings.rs` checks confirmations.
-- App `tests/remote_pair.rs` and `src/remote/pair.rs` cover invitation encoding, QR rendering, pairing
-  sheets, approval, denial, expiry, toast revocation and reconnect and removal across client restarts.
+- App `tests/remote_pair.rs` and `src/remote/pair.rs` cover encoding, QR rendering, pairing,
+  re-pairing, denial, expiry, toast revocation and saved host reconnect and removal across restarts.
 - App `tests/remote_settings.rs`, `src/settings/remote.rs` and `src/remote/setup.rs` cover guided
   setup, relay choices and enrollment, network diagnostics, device labels, guarded actions and restart.
 - Kernel `session/tests.rs` and `session/plan_loop.rs` cover mirrored chats, asks, competing commands,

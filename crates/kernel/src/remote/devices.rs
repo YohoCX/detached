@@ -48,6 +48,14 @@ pub struct Knock {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InviteStatus {
+    Waiting,
+    Pending(Knock),
+    Repaired(String),
+    Refused(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Devices {
     pub enabled: bool,
     pub revision: u64,
@@ -65,6 +73,8 @@ pub(super) struct Change {
     endpoint: String,
     name: String,
     paired: bool,
+    #[serde(default)]
+    repaired: bool,
 }
 
 #[derive(Default)]
@@ -155,18 +165,33 @@ impl Stored {
     }
 }
 
-struct Pending {
+struct IssuedInvite {
     issuer: Option<String>,
     deadline: Instant,
     expires_at: SystemTime,
-    knock: Option<(Knock, oneshot::Sender<Resolution>)>,
+    status: InviteStatus,
+    reply: Option<oneshot::Sender<Resolution>>,
+}
+
+impl IssuedInvite {
+    fn accepts_knock(&self, now: Instant) -> bool {
+        self.deadline > now
+            && matches!(self.status, InviteStatus::Waiting | InviteStatus::Refused(_))
+    }
+
+    fn pending(&self, now: Instant) -> Option<&Knock> {
+        match &self.status {
+            InviteStatus::Pending(knock) if self.deadline > now => Some(knock),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
 struct Authority {
     serial: Rc<Mutex<()>>,
     stored: Option<Stored>,
-    invites: BTreeMap<String, Pending>,
+    invites: BTreeMap<String, IssuedInvite>,
     online: BTreeMap<String, usize>,
     live_seen: BTreeMap<String, i64>,
     changes: VecDeque<(Change, Option<String>)>,
@@ -232,8 +257,7 @@ pub fn snapshot(cx: &App) -> Option<Devices> {
         pending: state
             .invites
             .values()
-            .filter(|invite| invite.deadline > now)
-            .filter_map(|invite| invite.knock.as_ref().map(|(knock, _)| knock.clone()))
+            .filter_map(|invite| invite.pending(now).cloned())
             .collect(),
         last_seen,
         online,
@@ -284,6 +308,7 @@ fn announce(host: Option<String>, change: Change, cx: &mut App) {
         endpoint,
         name,
         paired,
+        repaired,
         ..
     } = change;
     Activity::global(cx).update(cx, |a, cx| {
@@ -294,7 +319,9 @@ fn announce(host: Option<String>, change: Change, cx: &mut App) {
         if let Some(old) = old {
             a.dismiss(old.id, cx);
         }
-        let title = if paired {
+        let title = if repaired {
+            format!("{name} was already paired; reconnected")
+        } else if paired {
             format!("New device paired: {name}")
         } else {
             format!("Device revoked: {name}")
@@ -349,14 +376,14 @@ pub fn local(cx: &mut App, command: Command) -> Task<Result<Reply>> {
     execute(cx, None, command)
 }
 
-pub fn pending_invite(cx: &App, code: &str) -> Result<Option<Knock>> {
+pub fn invite_status(cx: &App, code: &str) -> Result<InviteStatus> {
     let now = cx.background_executor().now();
     let invite = cx
         .try_global::<Authority>()
         .and_then(|state| state.invites.get(code))
         .filter(|invite| invite.deadline > now)
         .ok_or_else(|| Error::Other("Invitation expired or was already resolved".into()))?;
-    Ok(invite.knock.as_ref().map(|(knock, _)| knock.clone()))
+    Ok(invite.status.clone())
 }
 
 pub(crate) fn execute(cx: &mut App, peer: Option<String>, command: Command) -> Task<Result<Reply>> {
@@ -406,11 +433,12 @@ async fn command_on_host(cx: &AsyncApp, peer: Option<String>, command: Command) 
             cx.update(|cx| {
                 cx.global_mut::<Authority>().invites.insert(
                     code.clone(),
-                    Pending {
+                    IssuedInvite {
                         issuer: peer,
                         deadline,
                         expires_at,
-                        knock: None,
+                        status: InviteStatus::Waiting,
+                        reply: None,
                     },
                 );
                 expire(cx, code.clone(), deadline);
@@ -429,9 +457,8 @@ async fn command_on_host(cx: &AsyncApp, peer: Option<String>, command: Command) 
                         .invites
                         .iter()
                         .find_map(|(code, invite)| {
-                            let (pending, _) = invite.knock.as_ref()?;
-                            (pending.id == *knock && invite.deadline > now)
-                                .then(|| (code.clone(), pending.clone()))
+                            let pending = invite.pending(now)?;
+                            (pending.id == *knock).then(|| (code.clone(), pending.clone()))
                         })
                 })
                 .ok_or_else(|| {
@@ -461,12 +488,7 @@ async fn command_on_host(cx: &AsyncApp, peer: Option<String>, command: Command) 
     let enabled = next.enabled;
     let mut synced = Ok(());
     if changed {
-        next.revision += 1;
-        let path = cx.update(|cx| crate::core(cx).data_dir.join(FILE));
-        let save = next.clone();
-        synced = cx
-            .update(|cx| blocking::run(cx, move || save.save(&path)))
-            .await?;
+        synced = save(cx, &mut next).await?;
     }
     cx.update(|cx| {
         let change = change.map(|(endpoint, name, paired)| Change {
@@ -474,15 +496,10 @@ async fn command_on_host(cx: &AsyncApp, peer: Option<String>, command: Command) 
             endpoint,
             name,
             paired,
+            repaired: false,
         });
         let state = cx.global_mut::<Authority>();
         state.stored = Some(next);
-        if let Some(change) = &change {
-            if state.changes.len() == RECENT_CHANGES {
-                state.changes.pop_front();
-            }
-            state.changes.push_back((change.clone(), peer));
-        }
         if let Some((code, approved)) = resolved {
             resolve(
                 state.invites.remove(&code),
@@ -495,8 +512,9 @@ async fn command_on_host(cx: &AsyncApp, peer: Option<String>, command: Command) 
         }
         if !enabled || revoked.is_some() {
             state.invites.retain(|_, invite| {
-                let remove = !enabled || invite.issuer.as_ref() == revoked.as_ref();
-                if remove && let Some((_, result)) = invite.knock.take() {
+                let remove = !matches!(invite.status, InviteStatus::Repaired(_))
+                    && (!enabled || invite.issuer.as_ref() == revoked.as_ref());
+                if remove && let Some(result) = invite.reply.take() {
                     let _ = result.send(Err("Invitation cancelled".into()));
                 }
                 !remove
@@ -506,11 +524,28 @@ async fn command_on_host(cx: &AsyncApp, peer: Option<String>, command: Command) 
             super::disconnect(cx);
         }
         if let Some(change) = change {
-            announce(None, change, cx);
+            publish(cx, change, peer);
         }
     });
     synced?;
     Ok(Reply::Done)
+}
+
+async fn save(cx: &AsyncApp, next: &mut Stored) -> Result<std::io::Result<()>> {
+    next.revision += 1;
+    let path = cx.update(|cx| crate::core(cx).data_dir.join(FILE));
+    let stored = next.clone();
+    cx.update(|cx| blocking::run(cx, move || stored.save(&path)))
+        .await
+}
+
+fn publish(cx: &mut App, change: Change, actor: Option<String>) {
+    let changes = &mut cx.global_mut::<Authority>().changes;
+    if changes.len() == RECENT_CHANGES {
+        changes.pop_front();
+    }
+    changes.push_back((change.clone(), actor));
+    announce(None, change, cx);
 }
 
 fn expire(cx: &mut App, code: String, deadline: Instant) {
@@ -523,48 +558,73 @@ fn expire(cx: &mut App, code: String, deadline: Instant) {
         let _guard = serial.lock().await;
         cx.update(|cx| {
             let state = cx.global_mut::<Authority>();
-            resolve(state.invites.remove(&code), Err("Invitation expired"));
+            if state
+                .invites
+                .get(&code)
+                .is_some_and(|invite| invite.deadline == deadline)
+            {
+                resolve(state.invites.remove(&code), Err("Invitation expired"));
+            }
         });
     })
     .detach();
 }
 
-fn resolve(invite: Option<Pending>, result: std::result::Result<(), &str>) {
-    if let Some((_, pending)) = invite.and_then(|invite| invite.knock) {
+fn resolve(invite: Option<IssuedInvite>, result: std::result::Result<(), &str>) {
+    if let Some(pending) = invite.and_then(|invite| invite.reply) {
         let _ = pending.send(result.map_err(str::to_owned));
     }
 }
 
-pub(super) async fn knock(
-    cx: &AsyncApp,
+pub(super) fn knock(
+    cx: &App,
     endpoint: String,
     code: String,
     name: String,
+) -> Task<Result<(Knock, oneshot::Receiver<Resolution>)>> {
+    let (send, receive) = oneshot::channel();
+    cx.spawn(async move |cx| {
+        let serial = cx.update(serial);
+        let guard = serial.lock().await;
+        let result = async {
+            load(cx, &guard).await?;
+            knock_on_host(cx, endpoint, &code, name.trim()).await
+        }
+        .await;
+        if let Err(error) = &result {
+            cx.update(|cx| {
+                let now = cx.background_executor().now();
+                if let Some(invite) = cx.global_mut::<Authority>().invites.get_mut(&code)
+                    && invite.accepts_knock(now)
+                {
+                    invite.status = InviteStatus::Refused(error.to_string());
+                }
+            });
+        }
+        let _ = send.send(result);
+    })
+    .detach();
+    cx.spawn(async move |_| receive.await.map_err(|_| crate::calls::closed())?)
+}
+
+async fn knock_on_host(
+    cx: &AsyncApp,
+    endpoint: String,
+    code: &str,
+    name: &str,
 ) -> Result<(Knock, oneshot::Receiver<Resolution>)> {
-    let serial = cx.update(serial);
-    let guard = serial.lock().await;
-    load(cx, &guard).await?;
-    let name = name.trim();
     if name.is_empty() || name.len() > 128 {
         return Err(Error::Other("Invalid device name".into()));
     }
     let now = cx.background_executor().now();
-    cx.update(|cx| {
-        match access(cx, &endpoint) {
-            Ok(()) => return Err(Error::Other("This device is already paired".into())),
-            Err(Access::Off) => return Err(Access::Off.into()),
-            Err(Access::Unknown | Access::Revoked) => {}
-        }
-        let state = cx.global_mut::<Authority>();
-        if !state.stored.as_ref().is_some_and(|state| state.enabled) {
+    let (knock, next) = cx.update(|cx| {
+        let state = cx.global::<Authority>();
+        let stored = state.stored.as_ref().ok_or_else(crate::calls::closed)?;
+        if !stored.enabled {
             return Err(Access::Off.into());
         }
         if state.invites.values().any(|invite| {
-            invite.deadline > now
-                && invite
-                    .knock
-                    .as_ref()
-                    .is_some_and(|(knock, _)| knock.endpoint == endpoint)
+            invite.pending(now).is_some_and(|knock| knock.endpoint == endpoint)
         }) {
             return Err(Error::Other(
                 "This device already has a pending request".into(),
@@ -572,19 +632,54 @@ pub(super) async fn knock(
         }
         let invite = state
             .invites
-            .get_mut(&code)
-            .filter(|invite| invite.deadline > now && invite.knock.is_none())
+            .get(code)
+            .filter(|invite| invite.accepts_knock(now))
             .ok_or_else(|| Error::Other("Invitation is invalid, expired or already used".into()))?;
-        let knock = Knock {
-            id: random_code()?,
-            endpoint,
-            name: name.to_owned(),
-            expires_at: invite.expires_at,
-        };
-        let (send, receive) = oneshot::channel();
-        invite.knock = Some((knock.clone(), send));
-        Ok((knock, receive))
-    })
+        let next = access(cx, &endpoint).is_ok().then(|| stored.clone());
+        Ok((
+            Knock {
+                id: random_code()?,
+                endpoint,
+                name: name.to_owned(),
+                expires_at: invite.expires_at,
+            },
+            next,
+        ))
+    })?;
+    let (send, receive) = oneshot::channel();
+    if let Some(mut next) = next {
+        next.paired.insert(knock.endpoint.clone(), knock.name.clone());
+        let synced = save(cx, &mut next).await?;
+        cx.update(|cx| {
+            let deadline = cx.background_executor().now() + LIFETIME;
+            let change = Change {
+                revision: next.revision,
+                endpoint: knock.endpoint.clone(),
+                name: knock.name.clone(),
+                paired: true,
+                repaired: true,
+            };
+            let state = cx.global_mut::<Authority>();
+            state.stored = Some(next);
+            let invite = state.invites.get_mut(code).expect("locked invitation");
+            invite.status = InviteStatus::Repaired(knock.name.clone());
+            invite.deadline = deadline;
+            expire(cx, code.to_owned(), deadline);
+            publish(cx, change, None);
+            if let Err(error) = synced {
+                Activity::global(cx).update(cx, |a, cx| a.say(error.to_string(), true, cx));
+            }
+        });
+        let _ = send.send(Ok(()));
+    } else {
+        cx.update(|cx| {
+            let state = cx.global_mut::<Authority>();
+            let invite = state.invites.get_mut(code).expect("locked invitation");
+            invite.status = InviteStatus::Pending(knock.clone());
+            invite.reply = Some(send);
+        });
+    }
+    Ok((knock, receive))
 }
 
 fn random_code() -> Result<String> {
@@ -609,6 +704,7 @@ mod tests {
             endpoint: "laptop".into(),
             name: "Laptop".into(),
             paired: true,
+            repaired: false,
         };
         cx.update(|cx| {
             announce_remote("home", "boot", pair.clone(), cx);
@@ -663,23 +759,97 @@ mod tests {
         run(Command::SetEnabled(true));
         let first = invite();
         let second = invite();
-        let pending = |code: &str| cx.read(|cx| pending_invite(cx, code));
-        assert_eq!(pending(&first).unwrap(), None);
+        let status = |code: &str| cx.read(|cx| invite_status(cx, code));
+        assert_eq!(status(&first).unwrap(), InviteStatus::Waiting);
+        assert!(
+            foreground
+                .block_test(cx.update(|cx| {
+                    knock(cx, "laptop-key".into(), second.clone(), " ".into())
+                }))
+                .is_err()
+        );
+        assert_eq!(status(&first).unwrap(), InviteStatus::Waiting);
+        assert_eq!(
+            status(&second).unwrap(),
+            InviteStatus::Refused("Invalid device name".into())
+        );
         let (device, resolution) = foreground
             .block_test(cx.update(|cx| {
-                let second = second.clone();
-                cx.spawn(async move |cx| {
-                    knock(cx, "laptop-key".into(), second, "Laptop".into()).await
-                })
+                knock(cx, "laptop-key".into(), second.clone(), "Laptop".into())
             }))
             .unwrap();
-        assert_eq!(pending(&first).unwrap(), None);
-        assert_eq!(pending(&second).unwrap(), Some(device.clone()));
+        assert_eq!(status(&first).unwrap(), InviteStatus::Waiting);
+        assert_eq!(status(&second).unwrap(), InviteStatus::Pending(device.clone()));
         run(Command::Deny { knock: device.id });
         assert!(foreground.block_test(resolution).unwrap().is_err());
-        assert!(pending(&second).is_err());
+        assert!(status(&second).is_err());
         cx.executor().advance_clock(LIFETIME);
-        assert!(pending(&first).is_err());
+        assert!(status(&first).is_err());
+    }
+
+    #[gpui::test]
+    fn paired_devices_can_repair_but_revoked_devices_need_approval(cx: &mut TestAppContext) {
+        let _host = crate::boot(cx);
+        let foreground = cx.foreground_executor();
+        let run = |command| {
+            foreground
+                .block_test(cx.update(|cx| local(cx, command)))
+                .unwrap()
+        };
+        let invite = || match run(Command::Invite) {
+            Reply::Invite(invite) => invite.code,
+            _ => panic!("expected an invitation"),
+        };
+        let submit = |code: &str, name: &str| {
+            foreground.block_test(cx.update(|cx| {
+                knock(cx, "mac-key".into(), code.to_owned(), name.to_owned())
+            }))
+        };
+        let roster = || cx.read(|cx| snapshot(cx).unwrap());
+        run(Command::SetEnabled(true));
+        let (device, resolution) = submit(&invite(), "Mac").unwrap();
+        run(Command::Approve { knock: device.id });
+        foreground.block_test(resolution).unwrap().unwrap();
+
+        let expired = invite();
+        cx.executor().advance_clock(LIFETIME);
+        assert!(submit(&expired, "Mac").is_err());
+        assert!(submit("invalid code", "Mac").is_err());
+        for name in ["Mac", "Office Mac"] {
+            let revision = roster().revision;
+            let code = invite();
+            let (_, mut resolution) = submit(&code, name).unwrap();
+            assert_eq!(resolution.try_recv().unwrap(), Some(Ok(())));
+            assert_eq!(
+                cx.read(|cx| invite_status(cx, &code)).unwrap(),
+                InviteStatus::Repaired(name.into())
+            );
+            assert!(submit(&code, name).is_err());
+            let devices = roster();
+            assert_eq!(
+                devices.paired,
+                BTreeMap::from([("mac-key".into(), name.into())])
+            );
+            assert!(devices.pending.is_empty());
+            assert_eq!(devices.revision, revision + 1);
+            let changes = cx.read(|cx| changes_after(revision, None, cx));
+            assert_eq!(changes.len(), 1);
+            assert!(changes[0].paired && changes[0].repaired);
+        }
+        let path = cx.read(|cx| crate::core(cx).data_dir.join(FILE));
+        assert_eq!(Stored::load(&path).unwrap().paired, roster().paired);
+
+        run(Command::Revoke {
+            endpoint: "mac-key".into(),
+        });
+        let code = invite();
+        let (device, mut resolution) = submit(&code, "Office Mac").unwrap();
+        assert_eq!(resolution.try_recv().unwrap(), None);
+        assert_eq!(cx.read(|cx| access(cx, "mac-key")), Err(Access::Revoked));
+        assert!(roster().paired.is_empty());
+        assert_eq!(roster().pending, [device.clone()]);
+        run(Command::Approve { knock: device.id });
+        foreground.block_test(resolution).unwrap().unwrap();
     }
 
     #[gpui::test]
@@ -716,11 +886,7 @@ mod tests {
             panic!("expected invite");
         };
         let (device, resolution) = foreground
-            .block_test(cx.update(|cx| {
-                cx.spawn(async move |cx| {
-                    knock(cx, "peer-a".into(), invite.code, "Mac".into()).await
-                })
-            }))
+            .block_test(cx.update(|cx| knock(cx, "peer-a".into(), invite.code, "Mac".into())))
             .unwrap();
         run(Command::Approve { knock: device.id });
         foreground.block_test(resolution).unwrap().unwrap();
