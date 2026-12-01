@@ -15,6 +15,8 @@ revocation and workspace authorization.
 - `Link::set_relays(relays)` changes the relay map while keeping the endpoint and its live connections.
 - `Link::relay_latencies()` reports the latest HTTPS measurements for the configured relay URLs.
 - `Link::network_report()` returns a plain `NetworkReport` (UDP IPv4/IPv6 reachability, per-destination port mapping behavior, preferred relay and measured relay latencies).
+- `Link::check_network(relays)` takes a fresh report against the selected relay list.
+- `Link::try_direct(peer)` restarts prediction on the peer's live relay connection and waits for its first pass.
 - `Link::path(peer)` reports the selected address and QUIC RTT of an outbound connection
   with `PathKind::Relayed`, `Direct` or `Predicted`.
 - `Link::close()` closes the endpoint and its connections.
@@ -41,19 +43,19 @@ revocation and workspace authorization.
    If the grant is refused, the device still tries to dial using any access it already has.
    On approval the client saves the host's name, endpoint ID, relay URLs, direct addresses, workspace
    ID and last seen time. Remove in the workspace switcher and revocation clear the saved entry.
-3. Before a new relay-capable IPv4 dial, including reconnects, the client asks Cloudflare
-   STUN for the mapping of a throwaway UDP socket, with Google STUN as fallback. Each attempt
-   lasts up to 400 ms. When a direct IPv4 path is selected, the client keeps the address the host
-   observed for it in memory, keyed by host endpoint ID for the life of the link. On a relayed
+3. As a new relay-capable IPv4 dial starts, including reconnects, the client queries Cloudflare
+   and Google STUN for a fresh UDP mapping. DNS runs concurrently with a two-second deadline,
+   followed by up to 1.5 seconds for the first binding response. A relayed connection retries a
+   failed sample once before sweeping. When a direct IPv4 path is selected, the client keeps the
+   address the host observed for it in memory, keyed by host endpoint ID for the life of the link. On a relayed
    reconnect the client first advertises the remembered port and its neighbors, from 4 below to
-   16 above. Next it tries the 64 ports above the STUN sample. When neither mapping is available,
-   ordinary traversal gets five seconds before prediction starts.
+   16 above. Next it tries the 64 ports above the STUN sample. When neither mapping is available on
+   connect, ordinary traversal gets at least five seconds before the sweep.
    The fallback uses two-second rounds of up to 128 ports, starting 32 ports below iroh's
    QAD mapping and reaching up to 4096 above. After a sweep it retries on a new report or
    after 60 seconds. Requests continue on the relay as iroh probes candidates. The client
    reports a predicted path when the host's observation for the selected path ID matches
-   an advertised guess. Settings › Remote shows the active public relay, using the live link
-   RTT when that relay has no HTTPS probe result.
+   an advertised guess.
 4. Each request gets an independent bidirectional stream on the connection. The bridge reads
    the four-byte kernel frame length and caps payloads at the kernel's frame limit.
    The host passes the authenticated peer key to `calls::serve`.
@@ -64,6 +66,11 @@ revocation and workspace authorization.
    host endpoint's map. Clients save the projected relay URLs, refresh direct hints from successful
    direct paths and track last seen while connected. A reconnect can use a saved relay to reach the
    same endpoint after its direct address changes. The kernel takes a fresh snapshot on reconnect.
+7. Settings › Remote › Test network requests fresh iroh reports on both machines using the
+   selected workspace's relays. Each starts a short-lived measurement endpoint and waits up to
+   five seconds for a report. The sheet then restarts the initial prediction windows and sweep
+   on a live relayed connection and shows the resulting path and reason. The relay still carries
+   traffic during the attempt. Its live RTT fills in when the active public relay lacks an HTTPS result.
 
 ## Gotchas
 
@@ -91,9 +98,10 @@ and rejoin, framed data and limits, and signed enrollment, admission and roster 
 per-destination mapping with a 600-port gap and exact address-and-port filtering. It checks the
 predicted path classification and exchanges frames on the original stream after stopping the relay.
 `crates/remote/src/link/prediction.rs` checks the order of the remembered and fresh STUN windows,
-host isolation, and port bounds.
-`crates/app/tests/remote_settings.rs` checks the live RTT fallback and root-dot trimming in the
-Network check sheet.
+host isolation, and port bounds. `crates/remote/src/link/prediction/stun.rs` checks the DNS and
+binding deadlines with a slow resolver on Tokio's clock.
+`crates/app/tests/remote_settings.rs` checks the live RTT fallback, root-dot trimming, and that
+Run again shows both progress stages and uses fresh client and host measurements.
 `crates/kernel/src/remote.rs` tests the settings acknowledgment barrier on the GPUI clock.
 `crates/app/src/remote.rs` covers the paired-host settings round-trip, host-key persistence and
 damaged keys. `crates/app/tests/remote_pair.rs` covers client restart, reconnect and removal over

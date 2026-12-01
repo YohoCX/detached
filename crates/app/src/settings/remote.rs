@@ -1986,12 +1986,18 @@ fn open_add_server_sheet(
     show_single(layer, window, cx);
 }
 
+#[derive(Clone, Copy)]
+enum NetCheckProgress {
+    Measuring,
+    TryingDirect,
+}
+
 struct NetCheckSheet {
     scope: Scope,
     host_name: String,
     page: Option<WeakEntity<RemotePage>>,
-    running: bool,
-    local: NetEndpoint,
+    progress: Option<NetCheckProgress>,
+    local: Option<NetEndpoint>,
     host: Option<NetEndpoint>,
     error: Option<String>,
     _task: Option<Task<()>>,
@@ -2008,8 +2014,8 @@ impl NetCheckSheet {
             scope,
             host_name,
             page,
-            running: false,
-            local: client_network(cx),
+            progress: None,
+            local: None,
             host: None,
             error: None,
             _task: None,
@@ -2019,19 +2025,62 @@ impl NetCheckSheet {
     }
 
     fn run(&mut self, cx: &mut Context<Self>) {
-        self.running = true;
+        if self.progress.is_some() {
+            return;
+        }
+        self.progress = Some(NetCheckProgress::Measuring);
         self.error = None;
-        self.local = client_network(cx);
-        let query = self.scope.remote_info(cx);
+        let local_scope = self.scope.id().is_local();
+        let local = (!local_scope).then(|| {
+            let relays = Settings::in_scope(cx, self.scope.id())
+                .and_then(|s| s.block::<Relays>(RELAY_BLOCK))
+                .unwrap_or_default();
+            remote::check_client_network(relays, cx)
+        });
+        let host = self.scope.check_network(cx);
         self._task = Some(cx.spawn(async move |this, cx| {
-            let result = query.await;
-            _ = this.update(cx, |this, cx| {
-                this.running = false;
-                this.local = client_network(cx);
-                match result {
-                    Ok(info) => this.host = Some(info.network),
-                    Err(err) => this.error = Some(err.to_string()),
+            let (local, host) = futures::join!(
+                async {
+                    match local {
+                        Some(check) => Some(check.await),
+                        None => None,
+                    }
+                },
+                host,
+            );
+            let mut errors = Vec::new();
+            if let Some(Err(err)) = &local {
+                errors.push(format!("This device: {err}"));
+            }
+            if let Err(err) = &host {
+                errors.push(format!("Host: {err}"));
+            }
+            let direct = this.update(cx, |this, cx| {
+                this.host = host.ok();
+                this.local = match local {
+                    Some(result) => result.ok(),
+                    None => this.host.clone(),
+                };
+                let host = host_for(this.scope.id(), cx)?;
+                if host.state == LinkState::Online
+                    && live_path(&host.id, cx)
+                        .or(host.path)
+                        .is_some_and(|p| p.kind == PathKind::Relayed)
+                {
+                    this.progress = Some(NetCheckProgress::TryingDirect);
+                    cx.notify();
+                    return Some(remote::try_direct(&host.id, cx));
                 }
+                None
+            });
+            if let Ok(Some(direct)) = direct
+                && let Err(err) = direct.await
+            {
+                errors.push(format!("Direct path: {err}"));
+            }
+            _ = this.update(cx, |this, cx| {
+                this.progress = None;
+                this.error = (!errors.is_empty()).then(|| errors.join("\n"));
                 cx.notify();
             });
         }));
@@ -2046,7 +2095,11 @@ impl Render for NetCheckSheet {
         let relays = Settings::in_scope(cx, self.scope.id())
             .and_then(|s| s.block::<Relays>(RELAY_BLOCK))
             .unwrap_or_default();
-        let mut latencies = self.local.relay_latencies.clone();
+        let mut latencies = self
+            .local
+            .as_ref()
+            .map(|net| net.relay_latencies.clone())
+            .unwrap_or_default();
         if let Some(host_net) = &self.host {
             for (url, ms) in &host_net.relay_latencies {
                 let local = latencies.entry(url.clone()).or_default();
@@ -2063,22 +2116,20 @@ impl Render for NetCheckSheet {
         });
         let (verdict_signal, verdict_title, verdict_detail, suggest_relay) = network_verdict(
             active.as_ref(),
-            &self.local,
+            self.local.as_ref(),
             self.host.as_ref(),
             &relays,
             &latencies,
             cx,
         );
-        let (local_udp, local_sig, local_nat) = nat_summary(&self.local);
-        let (host_udp, host_sig, host_nat) = match &self.host {
-            Some(net) => nat_summary(net),
-            None if self.running => ("Checking…", Signal::Pulse, "Checking NAT & UDP…"),
-            None => (
-                "Unavailable",
-                Signal::Neutral,
-                "Could not query host network",
-            ),
-        };
+        let unavailable = (
+            "Unavailable",
+            Signal::Neutral,
+            "Could not measure NAT or UDP",
+        );
+        let (local_udp, local_sig, local_nat) =
+            self.local.as_ref().map_or(unavailable, nat_summary);
+        let (host_udp, host_sig, host_nat) = self.host.as_ref().map_or(unavailable, nat_summary);
         let fastest = fastest_relay_url(&relays, &latencies);
         let mut relay_rows: Vec<AnyElement> = Vec::new();
         for (i, owned) in relays.owned.iter().enumerate() {
@@ -2175,8 +2226,21 @@ impl Render for NetCheckSheet {
             );
         }
 
-        let body: AnyElement = if self.running {
+        let body: AnyElement = if let Some(progress) = self.progress {
+            let (title, detail) = match progress {
+                NetCheckProgress::Measuring => (
+                    "Measuring the network…",
+                    "Checking UDP, NAT behavior and relay latency.",
+                ),
+                NetCheckProgress::TryingDirect => (
+                    "Trying a direct path…",
+                    "Testing direct UDP while the relay carries traffic.",
+                ),
+            };
             ui::card(div(), cx)
+                .id("remote.netCheck.progress")
+                .test_support()
+                .aria_label(title)
                 .p(space::LG)
                 .flex()
                 .flex_col()
@@ -2189,17 +2253,13 @@ impl Render for NetCheckSheet {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.fg)
                         .child(ui::signal_dot(Signal::Pulse, cx))
-                        .child(format!(
-                            "Checking path between {} and {}…",
-                            this_device_label(),
-                            self.host_name
-                        )),
+                        .child(title),
                 )
                 .child(
                     div()
                         .text_size(text::small())
                         .text_color(t.muted)
-                        .child("Probing NAT behavior on both ends, UDP reachability, and relay round-trip times."),
+                        .child(detail),
                 )
                 .into_any_element()
         } else {
@@ -2316,10 +2376,10 @@ impl Render for NetCheckSheet {
                                     .test_support()
                                     .role(Role::Button)
                                     .aria_label("Run again")
-                                    .when(self.running, |b| b.opacity(0.5))
+                                    .when(self.progress.is_some(), |b| b.opacity(0.5))
                                     .on_hint_click(cx.listener(|this, _, _, cx| this.run(cx))),
                             )
-                            .when(suggest_relay && !self.running, |d| {
+                            .when(suggest_relay && self.progress.is_none(), |d| {
                                 d.child(
                                     ui::button("remote.netCheck.addServer", "Add server…", cx)
                                         .test_support()
@@ -2607,7 +2667,7 @@ fn fastest_relay_url(relays: &Relays, latencies: &BTreeMap<String, Option<u32>>)
 
 fn network_verdict(
     active: Option<&HostView>,
-    local: &NetEndpoint,
+    local: Option<&NetEndpoint>,
     host: Option<&NetEndpoint>,
     relays: &Relays,
     latencies: &BTreeMap<String, Option<u32>>,
@@ -2652,8 +2712,7 @@ fn network_verdict(
                 );
             }
             PathKind::Relayed => {
-                let local_udp = local.udp_v4 || local.udp_v6;
-                let title = if !local_udp {
+                let title = if local.is_some_and(|net| !net.udp_v4 && !net.udp_v6) {
                     format!("UDP is blocked here: using {via}.")
                 } else {
                     match path.latency_ms {
@@ -2661,14 +2720,23 @@ fn network_verdict(
                         None => format!("Relayed via {via}"),
                     }
                 };
-                let detail = format!(
-                    "{} Add a relay near you for speed.",
-                    why_relayed(via, local, host)
+                let reason = local.map_or_else(
+                    || "The connection is still using a relay. This device’s network measurement was unavailable.".into(),
+                    |net| why_relayed(via, net, host),
                 );
+                let detail = format!("{reason} Add a relay near you for speed.");
                 return (Signal::Neutral, title, detail, true);
             }
         }
     }
+    let Some(local) = local else {
+        return (
+            Signal::Neutral,
+            "Network measurement unavailable".into(),
+            "Could not measure UDP or relay latency on this device.".into(),
+            false,
+        );
+    };
     let local_udp = local.udp_v4 || local.udp_v6;
     if !local_udp {
         (

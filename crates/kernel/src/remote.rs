@@ -73,16 +73,36 @@ pub struct HostInfo {
 }
 
 type InfoFn = Rc<dyn Fn(&App) -> HostInfo>;
+type CheckFn = Rc<dyn Fn(&App) -> Task<Result<NetEndpoint>>>;
 type EnrollFn = Rc<dyn Fn(String, String, String, &mut App) -> Task<Result<()>>>;
 
 struct InfoProvider(InfoFn);
 impl Global for InfoProvider {}
+
+struct CheckProvider(CheckFn);
+impl Global for CheckProvider {}
 
 struct EnrollProvider(EnrollFn);
 impl Global for EnrollProvider {}
 
 pub fn serve_info(provider: impl Fn(&App) -> HostInfo + 'static, cx: &mut App) {
     cx.set_global(InfoProvider(Rc::new(provider)));
+}
+
+pub fn serve_network_check(
+    provider: impl Fn(&App) -> Task<Result<NetEndpoint>> + 'static,
+    cx: &mut App,
+) {
+    cx.set_global(CheckProvider(Rc::new(provider)));
+}
+
+pub(crate) fn check_network(cx: &App) -> Task<Result<NetEndpoint>> {
+    match cx.try_global::<CheckProvider>() {
+        Some(provider) => (provider.0)(cx),
+        None => Task::ready(Err(Error::Other(
+            "Network measurement is unavailable on this host".into(),
+        ))),
+    }
 }
 
 pub fn serve_relay_enroll(

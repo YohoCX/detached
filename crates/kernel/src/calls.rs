@@ -286,6 +286,7 @@ pub enum Call {
         action: HostAction,
     },
     RemoteInfo,
+    CheckNetwork,
     EnrollRelay {
         url: String,
         id: String,
@@ -338,6 +339,7 @@ impl Call {
             | Self::WorktreeRecipe { .. }
             | Self::HostUpdateStatus
             | Self::RemoteInfo
+            | Self::CheckNetwork
             | Self::ReadLimits
             | Self::PreviewAcceptance(_)
             | Self::WorksetQuery(_)
@@ -688,6 +690,14 @@ impl Scope {
             Reply::RemoteInfo(info) => Ok(info),
             _ => Err(invalid()),
         })
+    }
+
+    pub fn check_network(&self, cx: &App) -> Task<Result<remote::NetEndpoint>> {
+        let check = self.query(cx, Call::CheckNetwork, |reply| match reply {
+            Reply::NetworkReport(network) => Ok(network),
+            _ => Err(invalid()),
+        });
+        cx.spawn(async move |cx| within(cx, Duration::from_secs(6), check).await)
     }
 
     pub fn enroll_relay(
@@ -1176,6 +1186,7 @@ pub(crate) enum Reply {
     PtyOpened(pty::Id),
     HostUpdateStatus(HostStatus),
     RemoteInfo(remote::HostInfo),
+    NetworkReport(remote::NetEndpoint),
     Cancelled,
     Refused(String),
 }
@@ -1561,10 +1572,24 @@ fn dispatch(
     }
     let core = crate::core(cx).clone();
     let id = op.id;
+    let (tx, rx) = mpsc::channel(BUFFER);
+    if matches!(&call, Call::CheckNetwork) {
+        core.ops.finish(id);
+        let check = if cancelled {
+            Task::ready(Err(Error::Cancelled))
+        } else {
+            remote::check_network(cx)
+        };
+        let done = cx.spawn(async move |_| match Abortable::new(check, stop).await {
+            Ok(Ok(network)) => Reply::NetworkReport(network),
+            Ok(Err(error)) => error.into(),
+            Err(_) => Reply::Cancelled,
+        });
+        return (op, rx.chain(stream::once(done)));
+    }
     let cancel = core.ops.start(id);
     let host_status = matches!(&call, Call::HostUpdateStatus).then(|| update::host_status(cx));
     let remote_info = matches!(&call, Call::RemoteInfo).then(|| remote::host_info(cx));
-    let (tx, rx) = mpsc::channel(BUFFER);
     let sessions = match call {
         Call::SessionsForMr { .. } => Workspace::get(cx).sessions_in(scope).to_vec(),
         _ => vec![],

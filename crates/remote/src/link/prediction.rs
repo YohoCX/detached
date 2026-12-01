@@ -10,8 +10,10 @@ use futures::future::join_all;
 use iroh::endpoint::{Connection, Path, PathId, RecvStream};
 use iroh::unstable_net_report::NetReport;
 use iroh::{Endpoint, EndpointAddr, EndpointId, TransportAddr, Watcher};
-use tokio::sync::{Mutex as AsyncMutex, watch};
-use tokio::time::timeout;
+use tokio::sync::{Mutex as AsyncMutex, oneshot, watch};
+use tokio::time::{Instant, timeout, timeout_at};
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::AbortOnDropHandle;
 
 mod stun;
 pub(super) use stun::fresh_mapping;
@@ -111,25 +113,49 @@ impl Prediction {
         endpoint: &Endpoint,
         conn: &Connection,
         observation: &watch::Sender<Observation>,
-        fresh: Option<SocketAddrV4>,
+        sample: Option<AbortOnDropHandle<Option<SocketAddrV4>>>,
+        stop: CancellationToken,
+        mut checked: Option<oneshot::Sender<()>>,
     ) {
         let mut paths = conn.paths_stream();
-        if paths
-            .wait_any(|path| path.is_selected() && path.is_relay())
-            .await
-            .is_none()
+        if checked.is_none()
+            && stop
+                .run_until_cancelled(paths.wait_any(|path| path.is_selected() && path.is_relay()))
+                .await
+                .flatten()
+                .is_none()
         {
             return;
         }
+        let punch_deadline = Instant::now() + PUNCH_WINDOW;
+        let retry = checked.is_none() && sample.is_some();
+        let initial = async {
+            let mut fresh = match sample {
+                Some(sample) => sample.await.ok().flatten(),
+                None => None,
+            };
+            if fresh.is_none() && retry {
+                fresh = fresh_mapping().await;
+            }
+            fresh
+        };
+        let fresh = tokio::select! {
+            _ = stop.cancelled() => return,
+            _ = paths.wait_any(direct) => return,
+            fresh = initial => fresh,
+        };
         let mut windows = self.initial_windows(conn.remote_id(), fresh).peekable();
-        if fresh.is_none()
-            && windows.peek().is_none()
-            && timeout(PUNCH_WINDOW, paths.wait_any(direct)).await.is_ok()
-        {
-            return;
+        if checked.is_none() && windows.peek().is_none() {
+            tokio::select! {
+                _ = stop.cancelled() => return,
+                result = timeout_at(punch_deadline, paths.wait_any(direct)) => if result.is_ok() { return },
+            }
         }
         for (ip, ports) in windows {
-            if self.probe(endpoint, conn, observation, ip, ports).await {
+            if self
+                .probe(endpoint, conn, observation, ip, ports, &stop)
+                .await
+            {
                 return;
             }
         }
@@ -144,7 +170,7 @@ impl Prediction {
             if let Some(base) = mapping(reports.get()) {
                 for window in sweep(base.port()) {
                     if self
-                        .probe(endpoint, conn, observation, *base.ip(), window)
+                        .probe(endpoint, conn, observation, *base.ip(), window, &stop)
                         .await
                     {
                         return;
@@ -154,7 +180,11 @@ impl Prediction {
                     }
                 }
             }
+            if let Some(done) = checked.take() {
+                _ = done.send(());
+            }
             tokio::select! {
+                _ = stop.cancelled() => return,
                 _ = paths.wait_any(direct) => return,
                 update = timeout(RETRY, reports.updated()) => {
                     if update.is_ok_and(|report| report.is_err()) {
@@ -172,13 +202,18 @@ impl Prediction {
         observation: &watch::Sender<Observation>,
         ip: Ipv4Addr,
         ports: impl Iterator<Item = u16>,
+        stop: &CancellationToken,
     ) -> bool {
         let mut paths = conn.paths_stream();
         let _lease = tokio::select! {
+            _ = stop.cancelled() => return true,
             _ = paths.wait_any(direct) => return true,
             lease = self.lease.lock() => lease,
         };
-        if conn.close_reason().is_some() || conn.paths().iter().any(|path| direct(&path)) {
+        if stop.is_cancelled()
+            || conn.close_reason().is_some()
+            || conn.paths().iter().any(|path| direct(&path))
+        {
             return true;
         }
         let addr = endpoint.addr();
@@ -199,7 +234,10 @@ impl Prediction {
                 .map(|addr| endpoint.add_external_addr(*addr)),
         )
         .await;
-        let finished = timeout(ROUND, paths.wait_any(direct)).await.is_ok();
+        let finished = tokio::select! {
+            _ = stop.cancelled() => true,
+            result = timeout(ROUND, paths.wait_any(direct)) => result.is_ok(),
+        };
         let mut addresses = endpoint.watch_addr().stream();
         join_all(
             candidates

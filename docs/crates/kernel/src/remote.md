@@ -8,8 +8,7 @@ and operations, including agent adapter progress. The host authorizes connection
 
 ## Public API
 
-- `Remote::connect` subscribes over a byte pipe and `Remote::loopback` uses another kernel in process.
-  `Remote::workspace` subscribes to another workspace on the same host.
+- `Remote::connect` subscribes over a pipe, `Remote::loopback` uses an in-process kernel and `Remote::workspace` subscribes to another workspace on that host.
 - `Remote::scope()` — captures a route that opens calls against the current subscription.
 - `Remote::get(id, cx)` and `Remote::all(cx)` — look up live remote subscriptions.
 - `Remote::state()`, `Remote::attempt()`, `Remote::retry()` and `LinkState` — expose connection,
@@ -25,6 +24,7 @@ and operations, including agent adapter progress. The host authorizes connection
 - `Scope::check_host_update` captures the host boot, version and signed offer in a `HostUpdateTarget`.
   `HostUpdateTarget::confirm` requests the checked update or a service restart.
 - `Scope::remote_info(cx)` and `remote::serve_info(provider, cx)` — query the host's endpoint identity, version, service state and NAT/UDP/relay diagnostics (`HostInfo`, `NetEndpoint`).
+- `remote::serve_network_check(provider, cx)` registers the fresh measurement requested by `Scope::check_network(cx)`.
 - `Scope::enroll_relay(cx, url, id, code)` and `remote::serve_relay_enroll(handler, cx)` — enroll an own `detached-server` on the host from a local or remote client.
 - `SettingsEdit::RemoteRelays(value)` — saves the host's `remote_relays` settings block over the scoped call layer.
 - `remote::knock(pipe, code, name, cx)` — submits an invitation on a pipe to the authenticated host. `Pairing::wait()` returns the decision.

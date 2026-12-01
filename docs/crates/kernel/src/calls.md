@@ -72,13 +72,13 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
   acceptance or Council edits on the selected kernel.
 - `Scope::process_definitions` and `edit_process` — read definitions and apply definition or run
   changes on the selected kernel.
-- `Pipe` — bounded send and receive channels of complete byte frames.
-- `Pipe::pair()` — creates two connected ends.
+- `Pipe::pair()` creates two connected ends with bounded channels of complete byte frames.
 - `serve(cx, pipe, endpoint)` — serves one authenticated request until it completes or the app closes.
 - `serve_local(cx, pipe)` — serves a trusted, in-process pipe.
 - `Scope::open_pty`, `attach_pty` and `close_pty` open, subscribe to and stop a [hosted terminal](pty.md).
 - `Scope::check_host_update` and `HostUpdateTarget::confirm` read the host release offer and
   submit a confirmed update or restart through the authenticated subscription.
+- `Scope::check_network` requests a fresh network report from the serving kernel's transport.
 - `WriteOutcome<T>` — confirmed result, refusal, or unknown outcome after a lost acknowledgment.
 
 ## Flow

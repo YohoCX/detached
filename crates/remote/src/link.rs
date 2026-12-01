@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
+use std::net::SocketAddrV4;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -7,17 +8,20 @@ use anyhow::{Context, Result, ensure};
 use futures::channel::mpsc;
 use futures::{SinkExt, StreamExt};
 use iroh::address_lookup::{AddressLookupBuilder, DnsAddressLookup, PkarrPublisher, PkarrResolver};
-use iroh::endpoint::{Builder, Connection, QuicTransportConfig, RecvStream, SendStream, presets};
-use iroh::unstable_net_report::Probe;
+use iroh::endpoint::{
+    Builder, Connection, PortmapperConfig, QuicTransportConfig, RecvStream, SendStream, presets,
+};
+use iroh::unstable_net_report::{NetReport, Probe};
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, NetReportConfig, RelayMap, RelayMode, RelayUrl, SecretKey,
     TransportAddr, Watcher,
 };
 use serde::{Deserialize, Serialize};
 use tokio::runtime::Runtime;
-use tokio::sync::{Mutex as AsyncMutex, mpsc as queue, watch};
+use tokio::sync::{Mutex as AsyncMutex, mpsc as queue, oneshot, watch};
 use tokio::task::JoinSet;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout, timeout_at};
+use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 
 use crate::relay::{Relays, Sync, sync};
@@ -76,6 +80,13 @@ impl Drop for Reactor {
 struct Outbound {
     connection: Connection,
     observation: watch::Sender<Observation>,
+    prediction: CancellationToken,
+}
+
+impl Drop for Outbound {
+    fn drop(&mut self) {
+        self.prediction.cancel();
+    }
 }
 
 type Peer = Arc<AsyncMutex<Option<Outbound>>>;
@@ -215,50 +226,80 @@ impl Link {
     }
 
     pub fn relay_latencies(&self) -> BTreeMap<RelayUrl, Option<Duration>> {
-        let mut latencies: BTreeMap<_, _> = self
-            .0
-            .relays
-            .urls::<Vec<_>>()
-            .into_iter()
-            .map(|url| (url, None))
-            .collect();
-        if let Some(report) = self.0.endpoint.net_report().get() {
-            for (probe, url, latency) in report.relay_latency.iter() {
-                if probe == Probe::Https
-                    && let Some(value) = latencies.get_mut(url)
-                {
-                    *value = Some(latency);
-                }
-            }
-        }
-        latencies
+        relay_latencies(&self.0.relays, self.0.endpoint.net_report().get().as_ref())
     }
 
     pub fn network_report(&self) -> NetworkReport {
-        let relay_latencies = self
-            .relay_latencies()
-            .into_iter()
-            .map(|(url, dur)| {
-                (
-                    url.to_string(),
-                    dur.map(|d| u32::try_from(d.as_millis()).unwrap_or(u32::MAX)),
-                )
+        network_report(&self.0.relays, self.0.endpoint.net_report().get().as_ref())
+    }
+
+    pub async fn check_network(&self, relays: Relays) -> Result<NetworkReport> {
+        let map = relays.map()?;
+        let live = self.0.endpoint.clone();
+        self.spawn(async move {
+            ensure!(
+                !map.is_empty(),
+                "No relays configured for network measurements"
+            );
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let probe = timeout_at(deadline, async {
+                live.network_change().await;
+                let mut config = NetReportConfig::default();
+                config.captive_portal_check = false;
+                // Iroh only publishes live reports when their values change.
+                Endpoint::builder(presets::Minimal)
+                    .relay_mode(RelayMode::Custom(map.clone()))
+                    .portmapper_config(PortmapperConfig::Disabled)
+                    .net_report_config(config)
+                    .bind()
+                    .await
             })
-            .collect();
-        let Some(report) = self.0.endpoint.net_report().get() else {
-            return NetworkReport {
-                relay_latencies,
-                ..NetworkReport::default()
+            .await
+            .context("Network measurement timed out")??;
+            let report = timeout_at(deadline, probe.net_report().initialized()).await;
+            probe.close().await;
+            let report = report.context("Network measurement timed out")?;
+            Ok(network_report(&map, Some(&report)))
+        })
+        .await
+    }
+
+    pub async fn try_direct(&self, id: EndpointId) -> Result<()> {
+        let link = self.clone();
+        self.spawn(async move {
+            let peer = link.0.peers.lock().unwrap().get(&id).cloned();
+            let peer = peer.context("No live connection to the host")?;
+            let (connection, stop, done) = {
+                let mut peer = peer.lock().await;
+                let outbound = peer.as_mut().context("No live connection to the host")?;
+                ensure!(
+                    outbound.connection.close_reason().is_none(),
+                    "Host disconnected"
+                );
+                if !outbound
+                    .connection
+                    .paths()
+                    .iter()
+                    .any(|path| path.is_selected() && path.is_relay())
+                {
+                    return Ok(());
+                }
+                outbound.prediction.cancel();
+                outbound.prediction = CancellationToken::new();
+                let (checked, done) = oneshot::channel();
+                link.predict(outbound, link.stun_sample(), Some(checked));
+                (
+                    outbound.connection.clone(),
+                    outbound.prediction.clone(),
+                    done,
+                )
             };
-        };
-        NetworkReport {
-            udp_v4: report.udp_v4,
-            udp_v6: report.udp_v6,
-            mapping_varies_v4: report.mapping_varies_by_dest_ipv4,
-            mapping_varies_v6: report.mapping_varies_by_dest_ipv6,
-            preferred_relay: report.preferred_relay.as_ref().map(ToString::to_string),
-            relay_latencies,
-        }
+            _ = done.await;
+            ensure!(connection.close_reason().is_none(), "Host disconnected");
+            ensure!(!stop.is_cancelled(), "Direct path check was restarted");
+            Ok(())
+        })
+        .await
     }
 
     pub fn path(&self, peer: EndpointId) -> Option<Path> {
@@ -303,31 +344,23 @@ impl Link {
                     .is_none_or(|outbound| outbound.connection.close_reason().is_some())
                 {
                     let endpoint = &link.0.endpoint;
-                    let fresh = if (!link.0.relays.is_empty() || addr.relay_urls().next().is_some())
-                        && endpoint
-                            .bound_sockets()
-                            .iter()
-                            .any(|addr| addr.is_ipv4() && !addr.ip().is_loopback())
-                    {
-                        prediction::fresh_mapping().await
-                    } else {
-                        None
-                    };
+                    let sample = (!link.0.relays.is_empty() || addr.relay_urls().next().is_some())
+                        .then(|| link.stun_sample())
+                        .flatten();
                     let connection = endpoint.connect(addr, ALPN).await?;
-                    let endpoint = endpoint.clone();
                     let prediction = link.0.prediction.clone();
                     let observation = watch::Sender::new(Observation::default());
                     let (conn_task, observed) = (connection.clone(), observation.clone());
                     tokio::spawn(async move {
-                        _ = tokio::join!(
-                            prediction.run(&endpoint, &conn_task, &observed, fresh),
-                            prediction.observe(&conn_task, &observed),
-                        );
+                        _ = prediction.observe(&conn_task, &observed).await;
                     });
-                    *conn = Some(Outbound {
+                    let outbound = Outbound {
                         connection,
                         observation,
-                    });
+                        prediction: CancellationToken::new(),
+                    };
+                    link.predict(&outbound, sample, None);
+                    *conn = Some(outbound);
                 }
                 let conn = &conn.as_ref().unwrap().connection;
                 let (send, recv) = conn.open_bi().await?;
@@ -336,6 +369,33 @@ impl Link {
             .await?
         })
         .await
+    }
+
+    fn stun_sample(&self) -> Option<AbortOnDropHandle<Option<SocketAddrV4>>> {
+        self.0
+            .endpoint
+            .bound_sockets()
+            .iter()
+            .any(|addr| addr.is_ipv4() && !addr.ip().is_loopback())
+            .then(|| AbortOnDropHandle::new(tokio::spawn(prediction::fresh_mapping())))
+    }
+
+    fn predict(
+        &self,
+        outbound: &Outbound,
+        sample: Option<AbortOnDropHandle<Option<SocketAddrV4>>>,
+        checked: Option<oneshot::Sender<()>>,
+    ) {
+        let endpoint = self.0.endpoint.clone();
+        let prediction = self.0.prediction.clone();
+        let connection = outbound.connection.clone();
+        let observation = outbound.observation.clone();
+        let stop = outbound.prediction.clone();
+        tokio::spawn(async move {
+            prediction
+                .run(&endpoint, &connection, &observation, sample, stop, checked)
+                .await;
+        });
     }
 
     pub async fn close(&self) {
@@ -376,6 +436,50 @@ impl Link {
     ) -> Result<T> {
         AbortOnDropHandle::new(self.runtime().spawn(future)).await?
     }
+}
+
+fn relay_latencies(
+    map: &RelayMap,
+    report: Option<&NetReport>,
+) -> BTreeMap<RelayUrl, Option<Duration>> {
+    let mut latencies: BTreeMap<_, _> = map
+        .urls::<Vec<_>>()
+        .into_iter()
+        .map(|url| (url, None))
+        .collect();
+    if let Some(report) = report {
+        for (probe, url, latency) in report.relay_latency.iter() {
+            if probe == Probe::Https
+                && let Some(value) = latencies.get_mut(url)
+            {
+                *value = Some(latency);
+            }
+        }
+    }
+    latencies
+}
+
+fn network_report(map: &RelayMap, report: Option<&NetReport>) -> NetworkReport {
+    let mut network = NetworkReport {
+        relay_latencies: relay_latencies(map, report)
+            .into_iter()
+            .map(|(url, dur)| {
+                (
+                    url.to_string(),
+                    dur.map(|d| u32::try_from(d.as_millis()).unwrap_or(u32::MAX)),
+                )
+            })
+            .collect(),
+        ..NetworkReport::default()
+    };
+    if let Some(report) = report {
+        network.udp_v4 = report.udp_v4;
+        network.udp_v6 = report.udp_v6;
+        network.mapping_varies_v4 = report.mapping_varies_by_dest_ipv4;
+        network.mapping_varies_v6 = report.mapping_varies_by_dest_ipv6;
+        network.preferred_relay = report.preferred_relay.as_ref().map(ToString::to_string);
+    }
+    network
 }
 
 async fn accept(endpoint: Endpoint, incoming: queue::Sender<Incoming>, max_frame: usize) {

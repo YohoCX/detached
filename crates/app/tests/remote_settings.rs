@@ -17,7 +17,7 @@ use detached_core::update::Install;
 use detached_core::update::testutil::{Server, keys};
 use detached_remote::{PathKind, Relays, SecretKey, enrollment_code};
 use futures::StreamExt;
-use futures::channel::mpsc;
+use futures::channel::{mpsc, oneshot};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, ScrollDelta, Task, TestAppContext, VisualTestContext, point, px};
 use kernel::calls::{self, Pipe};
@@ -312,6 +312,7 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
     let host_id_clone = host_key.clone();
     let enroll_log = enrolled.clone();
     let host_latencies = relay_latencies.clone();
+    let host_checks = Rc::new(Cell::new(0));
     host.update(|cx| {
         kremote::serve_info(
             move |_| HostInfo {
@@ -324,6 +325,20 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
                     relay_latencies: host_latencies.clone(),
                     ..NetEndpoint::default()
                 },
+            },
+            cx,
+        );
+        let checks = host_checks.clone();
+        let latencies = relay_latencies.clone();
+        kremote::serve_network_check(
+            move |_| {
+                checks.set(checks.get() + 1);
+                Task::ready(Ok(NetEndpoint {
+                    udp_v4: true,
+                    mapping_varies_v4: Some(false),
+                    relay_latencies: latencies.clone(),
+                    ..NetEndpoint::default()
+                }))
             },
             cx,
         );
@@ -358,6 +373,8 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
 
     let remote = app.update(|_, cx| {
         remote::set_client_id(client_key.clone(), cx);
+        remote::set_network_check(|cx| Task::ready(Ok(remote::client_network(cx))), cx);
+        remote::set_direct_check(|_, _| Task::ready(Ok(())), cx);
         remote::set_relay_probe(
             move |_| {
                 Ok(RelayProbe {
@@ -527,6 +544,49 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
         label(&mut app, "remote.netCheck.relay.public").as_deref(),
         Some("Public relays (n0) · euc1-1.relay.n0.iroh.link · 307 ms link RTT · in use")
     );
+
+    assert_eq!(host_checks.get(), 2);
+    let calls = Rc::new(Cell::new(0));
+    let (complete, pending) = oneshot::channel();
+    let pending = Cell::new(Some(pending));
+    let (direct_done, direct_pending) = oneshot::channel();
+    let direct_pending = Cell::new(Some(direct_pending));
+    let checks = calls.clone();
+    let expected_host = host_key.clone();
+    app.update(|_, cx| {
+        remote::set_network_check(
+            move |cx| {
+                checks.set(checks.get() + 1);
+                let pending = pending.take().unwrap();
+                cx.spawn(async move |_| Ok(pending.await.unwrap()))
+            },
+            cx,
+        );
+        remote::set_direct_check(
+            move |id, cx| {
+                assert_eq!(id, expected_host);
+                let pending = direct_pending.take().unwrap();
+                cx.spawn(async move |_| Ok(pending.await.unwrap()))
+            },
+            cx,
+        );
+    });
+    app.click("remote.netCheck.rerun");
+    wait_until(&mut app, |cx| {
+        label(cx, "remote.netCheck.progress").as_deref() == Some("Measuring the network…")
+    });
+    assert_eq!(calls.get(), 1);
+    assert!(app.find("remote.netCheck.verdict").is_none());
+    wait_until(&mut app, |_| host_checks.get() == 3);
+    complete.send(NetEndpoint::default()).unwrap();
+    wait_until(&mut app, |cx| {
+        label(cx, "remote.netCheck.progress").as_deref() == Some("Trying a direct path…")
+    });
+    direct_done.send(()).unwrap();
+    wait_until(&mut app, |cx| {
+        label(cx, "remote.netCheck.verdict")
+            .is_some_and(|label| label.contains("UDP is blocked here"))
+    });
     app.click("remote.netCheck.close");
 
     // Add server from Settings -> saved on HOST only, not local.

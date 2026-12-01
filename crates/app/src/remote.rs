@@ -842,11 +842,15 @@ pub struct RelayProbe {
 
 type RelayProbeFn = Rc<dyn Fn(RelayUrl) -> Result<RelayProbe>>;
 type StartLoginFn = Rc<dyn Fn(bool) -> Result<()>>;
+type NetworkCheckFn = Rc<dyn Fn(&App) -> Task<Result<NetEndpoint>>>;
+type DirectCheckFn = Rc<dyn Fn(&str, &App) -> Task<Result<()>>>;
 
 #[derive(Default)]
 struct RemoteHooks {
     relay_probe: Option<RelayProbeFn>,
     client_network: Option<NetEndpoint>,
+    network_check: Option<NetworkCheckFn>,
+    direct_check: Option<DirectCheckFn>,
     start_at_login: Option<StartLoginFn>,
 }
 
@@ -858,6 +862,17 @@ pub fn set_relay_probe(probe: impl Fn(RelayUrl) -> Result<RelayProbe> + 'static,
 
 pub fn set_client_network(report: Option<NetEndpoint>, cx: &mut App) {
     cx.default_global::<RemoteHooks>().client_network = report;
+}
+
+pub fn set_network_check(
+    check: impl Fn(&App) -> Task<Result<NetEndpoint>> + 'static,
+    cx: &mut App,
+) {
+    cx.default_global::<RemoteHooks>().network_check = Some(Rc::new(check));
+}
+
+pub fn set_direct_check(check: impl Fn(&str, &App) -> Task<Result<()>> + 'static, cx: &mut App) {
+    cx.default_global::<RemoteHooks>().direct_check = Some(Rc::new(check));
 }
 
 pub fn set_start_at_login_runner(runner: impl Fn(bool) -> Result<()> + 'static, cx: &mut App) {
@@ -921,6 +936,40 @@ pub fn client_network(cx: &App) -> NetEndpoint {
         return net_endpoint(report);
     }
     NetEndpoint::default()
+}
+
+pub(crate) fn check_client_network(relays: Relays, cx: &App) -> Task<Result<NetEndpoint>> {
+    if let Some(check) = cx
+        .try_global::<RemoteHooks>()
+        .and_then(|h| h.network_check.as_ref())
+    {
+        return check(cx);
+    }
+    check_network(client(cx), relays, cx)
+}
+
+fn check_network(link: Task<Result<Link>>, relays: Relays, cx: &App) -> Task<Result<NetEndpoint>> {
+    cx.spawn(async move |_| {
+        let report = link.await?.check_network(relays).await.map_err(other)?;
+        Ok(net_endpoint(report))
+    })
+}
+
+pub(crate) fn try_direct(host_id: &str, cx: &App) -> Task<Result<()>> {
+    if let Some(check) = cx
+        .try_global::<RemoteHooks>()
+        .and_then(|h| h.direct_check.as_ref())
+    {
+        return check(host_id, cx);
+    }
+    let link = cx
+        .try_global::<Transport>()
+        .and_then(|t| t.client.try_lock()?.clone());
+    let id = host_id.parse::<EndpointId>().map_err(other);
+    cx.spawn(async move |_| {
+        let link = link.ok_or_else(|| Error::Other("No live connection to the host".into()))?;
+        link.try_direct(id?).await.map_err(other)
+    })
 }
 
 pub fn set_start_at_login(enabled: bool, cx: &App) -> Task<Result<()>> {
@@ -1049,6 +1098,22 @@ pub fn install(cx: &mut App) {
                 service_active: kernel::update::serving_host(cx),
                 network,
             }
+        },
+        cx,
+    );
+    kernel::remote::serve_network_check(
+        |cx| {
+            let relays = Settings::global(cx)
+                .read(cx)
+                .block::<Relays>(RELAY_BLOCK)
+                .unwrap_or_default();
+            let link = cx
+                .global::<Transport>()
+                .host
+                .try_lock()
+                .and_then(|g| g.clone());
+            let link = link.map_or_else(|| client(cx), |link| Task::ready(Ok(link)));
+            check_network(link, relays, cx)
         },
         cx,
     );

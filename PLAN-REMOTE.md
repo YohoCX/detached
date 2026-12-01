@@ -2,8 +2,9 @@
 
 **Status (2026-12-01): full desktop access ships in 0.8.0. RM1–RM35 and RM37 are implemented
 and merged to main. RM36 setup docs and desktop journey coverage are in place. The office
-retest went direct after RM37b and stayed relayed after the host restarted. RM37c now tries
-the last working mapping on reconnect. The office reconnect retest and installed Linux host
+retest went direct after RM37b and stayed relayed after the host restarted. RM37c tries the last
+working mapping on reconnect. RM37e handles slow DNS and makes Test network take fresh measurements
+and retry direct traversal. The office reconnect retest and installed Linux host
 check (spike B) are left for real-route acceptance.**
 
 Decisions: [scope](docs/decisions/2026-11-30-remote-scope.md), [relay](docs/decisions/2026-11-30-remote-relay.md),
