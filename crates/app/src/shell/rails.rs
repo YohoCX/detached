@@ -75,6 +75,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                     |_, w, cx| actions::dispatch(w, cx, "panel.overview"),
                     cx,
                 )))
+                .child(explorer_fold_button(cx))
                 .child(fold),
         )
         .child(nav_item(
@@ -972,8 +973,11 @@ fn explorer_fold_button(cx: &App) -> AnyElement {
     button
         .test_support()
         .on_hint_click(|_, w, cx| {
+            let in_session =
+                super::shell(w, cx).is_some_and(|s| s.read(cx).view == ShellView::Session);
+            let shown = in_session && super::side_open(Side::Explorer, w, cx);
             super::enter_session(w, cx);
-            super::toggle_side(Side::Explorer, w, cx);
+            super::set_side(Side::Explorer, !shown, w, cx);
         })
         .into_any_element()
 }

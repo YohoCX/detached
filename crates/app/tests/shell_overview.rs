@@ -588,3 +588,13 @@ fn right_rail_lists_live_turns_with_stop_events_and_processes(cx: &mut TestAppCo
         })
     });
 }
+
+#[gpui_kit::test]
+fn the_full_rail_opens_the_file_tree(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |_| {});
+    app.simulate_resize(size(px(1400.), px(900.)));
+    assert!(app.find("sessions").is_some());
+    assert!(app.find("session.explorer").is_none());
+    app.click("explorer.fold");
+    assert!(app.find("session.explorer").is_some_and(|e| e.visible()));
+}
