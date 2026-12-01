@@ -1,9 +1,10 @@
 # Detached — remote development plan
 
 **Status (2026-12-01): full desktop access ships in 0.8.0. RM1–RM35 and RM37 are implemented
-and merged to main. RM36 setup docs and desktop journey coverage are in place. The office run
-(spike A) stayed relayed and prompted RM37b. The office retest and installed Linux host check
-(spike B) are left for real-route acceptance.**
+and merged to main. RM36 setup docs and desktop journey coverage are in place. The office
+retest went direct after RM37b and stayed relayed after the host restarted. RM37c now tries
+the last working mapping on reconnect. The office reconnect retest and installed Linux host
+check (spike B) are left for real-route acceptance.**
 
 Decisions: [scope](docs/decisions/2026-11-30-remote-scope.md), [relay](docs/decisions/2026-11-30-remote-relay.md),
 [full access](docs/decisions/2026-11-30-remote-full-access.md), [transport](docs/decisions/2026-11-27-remote-transport.md),
@@ -217,8 +218,10 @@ App tests use the headless harness. Use loopback first and local fakes for any a
   route. Needs RM24, RM28.
 - **RM37 Port prediction.** Remote `link/prediction.rs`. RM37b samples a fresh IPv4 mapping with
   STUN before each new relay-capable connection, including reconnects, and tries the next 64 ports
-  as soon as the relay path is selected. The fallback sweeps up to 4096 ports above the QAD mapping
-  and 32 below in 128-port rounds, then retries after 60 s or on a new report while relayed. Iroh
+  when the relay path is selected. RM37c keeps the client's last working IPv4 mapping per host
+  for the life of the link and tries a window around it before the fresh STUN window.
+  The fallback sweeps up to 4096 ports above the QAD mapping and 32 below in 128-port rounds,
+  then retries after 60 s or on a new report while relayed. Iroh
   probes on the live connection and Detached reports a selected predicted path. The two-NAT fixture
   covers a 600-port gap. `detached-server` serves QUIC address discovery on UDP 7842.
   [Probe order](docs/decisions/2026-12-01-rm37-probes.md) and

@@ -9,7 +9,7 @@ use futures::StreamExt;
 use futures::future::join_all;
 use iroh::endpoint::{Connection, Path, PathId};
 use iroh::unstable_net_report::NetReport;
-use iroh::{Endpoint, EndpointAddr, TransportAddr, Watcher};
+use iroh::{Endpoint, EndpointAddr, EndpointId, TransportAddr, Watcher};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 use tokio::time::timeout;
 
@@ -22,10 +22,6 @@ const PUNCH_WINDOW: Duration = Duration::from_secs(5);
 const ROUND: Duration = Duration::from_secs(2);
 const RETRY: Duration = Duration::from_secs(60);
 pub(super) const MAX_CANDIDATES: u8 = PORTS as u8 + 32;
-
-fn fresh_ports(port: u16) -> impl Iterator<Item = u16> {
-    (port..port.saturating_add(FRESH_PORTS)).map(|port| port + 1)
-}
 
 fn sweep(port: u16) -> impl Iterator<Item = RangeInclusive<u16>> {
     let end = port.saturating_add(4096);
@@ -42,6 +38,7 @@ fn direct(path: &Path<'_>) -> bool {
 pub(super) struct Prediction {
     lease: AsyncMutex<()>,
     active: Mutex<Arc<BTreeSet<SocketAddr>>>,
+    remembered: Mutex<BTreeMap<EndpointId, SocketAddrV4>>,
 }
 
 impl Prediction {
@@ -53,6 +50,43 @@ impl Prediction {
             _ => true,
         });
         addr
+    }
+
+    pub(super) async fn remember(&self, conn: &Connection, observation: &watch::Sender<Observation>) {
+        let mut paths = conn.paths_stream();
+        let mut reports = observation.subscribe();
+        let host = conn.remote_id();
+        loop {
+            tokio::select! {
+                update = paths.next() => if update.is_none() { return },
+                _ = reports.changed() => {}
+            }
+            let current = conn.paths();
+            if let Some(path) = current.iter().find(|path| path.is_selected())
+                && matches!(path.remote_addr(), TransportAddr::Ip(SocketAddr::V4(_)))
+                && let Some(&addr) = reports.borrow_and_update().paths.get(&path.id())
+            {
+                self.remembered.lock().unwrap().insert(host, addr);
+            }
+        }
+    }
+
+    fn initial_windows(
+        &self,
+        host: EndpointId,
+        fresh: Option<SocketAddrV4>,
+    ) -> impl Iterator<Item = (Ipv4Addr, RangeInclusive<u16>)> {
+        let remembered = self.remembered.lock().unwrap().get(&host).map(|addr| {
+            let port = addr.port();
+            (*addr.ip(), port.saturating_sub(4).max(1)..=port.saturating_add(16))
+        });
+        remembered.into_iter().chain(fresh.and_then(|addr| {
+            let port = addr.port();
+            Some((
+                *addr.ip(),
+                port.checked_add(1)?..=port.saturating_add(FRESH_PORTS),
+            ))
+        }))
     }
 
     pub(super) async fn run(
@@ -70,21 +104,17 @@ impl Prediction {
         {
             return;
         }
-        if let Some(mapping) = fresh {
-            if self
-                .probe(
-                    endpoint,
-                    conn,
-                    observation,
-                    *mapping.ip(),
-                    fresh_ports(mapping.port()),
-                )
-                .await
-            {
+        let mut windows = self.initial_windows(conn.remote_id(), fresh).peekable();
+        if fresh.is_none()
+            && windows.peek().is_none()
+            && timeout(PUNCH_WINDOW, paths.wait_any(direct)).await.is_ok()
+        {
+            return;
+        }
+        for (ip, ports) in windows {
+            if self.probe(endpoint, conn, observation, ip, ports).await {
                 return;
             }
-        } else if timeout(PUNCH_WINDOW, paths.wait_any(direct)).await.is_ok() {
-            return;
         }
 
         let mut reports = endpoint.net_report();
@@ -176,14 +206,14 @@ impl Prediction {
 #[derive(Default)]
 pub(super) struct Observation {
     candidates: BTreeSet<SocketAddr>,
-    paths: BTreeMap<PathId, SocketAddr>,
+    paths: BTreeMap<PathId, SocketAddrV4>,
 }
 
 impl Observation {
     pub(super) fn is_predicted(&self, id: PathId) -> bool {
         self.paths
             .get(&id)
-            .is_some_and(|addr| self.candidates.contains(addr))
+            .is_some_and(|addr| self.candidates.contains(&SocketAddr::V4(*addr)))
     }
 }
 
@@ -225,7 +255,7 @@ pub(super) async fn observe(
         let ip = Ipv4Addr::new(bytes[4], bytes[5], bytes[6], bytes[7]);
         let port = u16::from_be_bytes([bytes[8], bytes[9]]);
         observation.send_modify(|state| {
-            state.paths.insert(id, SocketAddrV4::new(ip, port).into());
+            state.paths.insert(id, SocketAddrV4::new(ip, port));
             if state.paths.len() > 16 {
                 state.paths.pop_first();
             }
@@ -239,11 +269,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reconnect_tries_the_hosts_remembered_mapping_before_fresh_stun() {
+        let prediction = Prediction::default();
+        let host = iroh::SecretKey::generate().public();
+        let other = iroh::SecretKey::generate().public();
+        let remembered = SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 1), 20_000);
+        let fresh = SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 2), 60_000);
+        prediction.remembered.lock().unwrap().insert(host, remembered);
+
+        assert!(
+            prediction.initial_windows(host, Some(fresh)).eq([
+                (*remembered.ip(), 19_996..=20_016),
+                (*fresh.ip(), 60_001..=60_064),
+            ])
+        );
+        assert!(
+            prediction
+                .initial_windows(other, Some(fresh))
+                .eq([(*fresh.ip(), 60_001..=60_064)])
+        );
+        assert!(
+            prediction
+                .initial_windows(host, None)
+                .eq([(*remembered.ip(), 19_996..=20_016)])
+        );
+    }
+
+    #[test]
     fn prediction_windows_are_contiguous_bounded_and_do_not_wrap() {
-        assert!(fresh_ports(60000).eq(60001..=60064));
+        let prediction = Prediction::default();
+        let host = iroh::SecretKey::generate().public();
+        let mut mapping = SocketAddrV4::new(Ipv4Addr::new(192, 0, 2, 1), u16::MAX - 2);
         assert_eq!(
-            fresh_ports(u16::MAX - 2).collect::<Vec<_>>(),
-            [u16::MAX - 1, u16::MAX]
+            prediction.initial_windows(host, Some(mapping)).next(),
+            Some((*mapping.ip(), u16::MAX - 1..=u16::MAX))
+        );
+        mapping.set_port(u16::MAX);
+        assert!(
+            prediction
+                .initial_windows(host, Some(mapping))
+                .next()
+                .is_none()
+        );
+        prediction.remembered.lock().unwrap().insert(host, mapping);
+        assert_eq!(
+            prediction.initial_windows(host, None).next(),
+            Some((*mapping.ip(), u16::MAX - 4..=u16::MAX))
+        );
+        mapping.set_port(2);
+        prediction.remembered.lock().unwrap().insert(host, mapping);
+        assert_eq!(
+            prediction.initial_windows(host, None).next(),
+            Some((*mapping.ip(), 1..=18))
         );
         let windows: Vec<_> = sweep(60000).collect();
         assert!(

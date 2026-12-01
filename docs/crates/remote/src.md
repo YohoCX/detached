@@ -43,8 +43,11 @@ revocation and workspace authorization.
    ID and last seen time. Remove in the workspace switcher and revocation clear the saved entry.
 3. Before a new relay-capable IPv4 dial, including reconnects, the client asks Cloudflare
    STUN for the mapping of a throwaway UDP socket, with Google STUN as fallback. Each attempt
-   lasts up to 400 ms. On a relayed path the client first advertises 64 ports above that sample.
-   If STUN is unavailable, ordinary traversal gets five seconds before prediction starts.
+   lasts up to 400 ms. When a direct IPv4 path is selected, the client keeps the address the host
+   observed for it in memory, keyed by host endpoint ID for the life of the link. On a relayed
+   reconnect the client first advertises the remembered port and its neighbors, from 4 below to
+   16 above. Next it tries the 64 ports above the STUN sample. When neither mapping is available,
+   ordinary traversal gets five seconds before prediction starts.
    The fallback uses two-second rounds of up to 128 ports, starting 32 ports below iroh's
    QAD mapping and reaching up to 4096 above. After a sweep it retries on a new report or
    after 60 seconds. Requests continue on the relay as iroh probes candidates. The client
@@ -87,6 +90,8 @@ and rejoin, framed data and limits, and signed enrollment, admission and roster 
 `crates/remote/src/link/tests/nat.rs` uses Linux loopback proxies to model sequential
 per-destination mapping with a 600-port gap and exact address-and-port filtering. It checks the
 predicted path classification and exchanges frames on the original stream after stopping the relay.
+`crates/remote/src/link/prediction.rs` checks the order of the remembered and fresh STUN windows,
+host isolation, and port bounds.
 `crates/app/tests/remote_settings.rs` checks the live RTT fallback and root-dot trimming in the
 Network check sheet.
 `crates/kernel/src/remote.rs` tests the settings acknowledgment barrier on the GPUI clock.
