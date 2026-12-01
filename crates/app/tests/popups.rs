@@ -159,8 +159,12 @@ fn mission_peek_opens_from_card_and_space_steps_cards_and_opens_room(cx: &mut Te
 
     app.click("mission.peek.accept");
     assert!(app.find("mission.peek").is_none());
-    assert!(app.find("session.overview").is_some_and(|e| e.visible()));
-    assert!(app.find("overlay.toasts").is_some_and(|e| e.visible()));
+    assert!(app.find("review.page").is_some_and(|e| e.visible()));
+    assert!(
+        (0..2usize).any(|i| app
+            .find(("review.session", i))
+            .is_some_and(|row| { row.selected() == Some(true) && row.label() == Some("Renewal") }))
+    );
 
     app.click("rail.overview");
     app.click("overview.working.0");
@@ -179,7 +183,10 @@ fn ask_sheet_shows_full_command_workspace_checkout_always_scope_and_slides_next(
         write(
             &r,
             [
-                ("docs/INDEX.md", "- docs/src.md — src — core docs.\n"),
+                (
+                    "docs/INDEX.md",
+                    "- docs/src.md — src — read when changing core.\n",
+                ),
                 (
                     "docs/src.md",
                     "---\ncovers:\n  - src\n---\n# src\n\n## Purpose\nCore.\n",
@@ -385,18 +392,29 @@ fn quick_look_previews_code_markdown_image_diff_and_commit_and_opens_tab(cx: &mu
     };
     wait_until(app, |cx| find_tree_row(cx, "a_code.rs").is_some());
     let code_row = find_tree_row(app, "a_code.rs").unwrap();
+    let repo = app.workspace(|w, _| w.session_current().unwrap().to_owned());
+    let (started, release) = detached_core::testutil::hold_file_read(&repo, "a_code.rs");
     app.click(("tree.row", code_row));
+    wait_until(app, |_| started.try_recv().is_ok());
     app.press("space");
     assert!(app.find("ql.peek").is_some_and(|e| e.visible()));
     assert!(label(app, "ql.path").is_some_and(|p| p.ends_with("a_code.rs")));
     wait_until(app, |cx| cx.find("ql.code").is_some());
+    release.send(()).unwrap();
+    wait_until(app, |cx| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            w.find_all("input-state").into_iter().any(|e| {
+                e.path().contains(&ElementId::from("viewer.code"))
+                    && e.value().is_some_and(|text| text.contains("\"hello\""))
+            })
+        })
+    });
 
     // Step to markdown sibling and then image sibling.
     app.press("right");
-    wait_until(app, |cx| {
-        label(cx, "ql.path").is_some_and(|p| p.ends_with("b_guide.md"))
-            && cx.find("ql.markdown").is_some()
-    });
+    assert_eq!(label(app, "ql.path").as_deref(), Some("api / b_guide.md"));
+    wait_until(app, |cx| cx.find("ql.markdown").is_some());
     app.press("right");
     wait_until(app, |cx| {
         label(cx, "ql.path").is_some_and(|p| p.ends_with("c_dot.png"))
@@ -443,7 +461,10 @@ fn event_popover_anchors_to_ci_failure_council_finding_and_stale_doc(cx: &mut Te
     write(
         &gl_repo,
         [
-            ("docs/INDEX.md", "- docs/src.md — src — core docs.\n"),
+            (
+                "docs/INDEX.md",
+                "- docs/src.md — src — read when changing core.\n",
+            ),
             (
                 "docs/src.md",
                 "---\ncovers:\n  - src\n---\n# src\n\n## Purpose\nCore.\n",
@@ -459,7 +480,7 @@ fn event_popover_anchors_to_ci_failure_council_finding_and_stale_doc(cx: &mut Te
         "let p = self.root.join(id);\n// touched\n",
         "touch",
     );
-    let head_sha = app.sb.git(&gl_repo, &["rev-parse", "HEAD"]);
+    let head_sha = app.sb.git(&gl_repo, &["rev-parse", "origin/feature"]);
     seed_council_finding(&app.sb, &gl_repo);
 
     // Replace gitlab pipeline with a failed pipeline and failing test output.

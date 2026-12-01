@@ -219,7 +219,7 @@ impl FileView {
             Err(e) => return self.placeholder(e, cx),
         };
         let (path, line) = (&self.loc.path, self.loc.line.unwrap_or(1));
-        let shown = reveal && crate::dock::is_doc_view_shown(self.viewer, cx);
+        let shown = reveal && crate::dock::can_focus_doc_view(self.viewer, window, cx);
         let restored = self.restored.take();
         let file = editable.then(|| Path::new(&self.loc.repo).join(&self.loc.path));
         self.code.update(cx, |c, cx| {

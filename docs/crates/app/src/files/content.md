@@ -20,6 +20,7 @@ Provide shared image loading and rendering for repository and loose-file tabs in
 ## Gotchas
 
 - A file with a saved editor draft loads source so the draft can be recovered.
+- File loads leave keyboard focus with an open shell overlay, including Quick Look.
 - The image reader applies the five MiB file viewer limit. Corrupt images show a decode error in the tab.
 - Repository image reads in the working tree stay inside the selected checkout. Loose Markdown embeds use the same boundary check with the document's directory as the root.
 

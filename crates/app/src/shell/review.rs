@@ -564,8 +564,10 @@ impl Render for Review {
             .enumerate()
             .map(|(i, (id, name))| {
                 let selected = self.selected.as_ref() == Some(&id);
-                ui::quiet_button(("review.session", i), SharedString::from(name), cx)
+                let name = SharedString::from(name);
+                ui::quiet_button(("review.session", i), name.clone(), cx)
                     .test_support()
+                    .aria_label(name)
                     .aria_selected(selected)
                     .when(selected, |b| b.bg(t.selected).text_color(t.fg))
                     .on_hint_click(

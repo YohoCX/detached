@@ -138,7 +138,7 @@ fn images_open_in_loose_and_repo_tabs(cx: &mut TestAppContext) {
     wait_until(cx, |cx| cx.find("file.placeholder").is_some());
     assert!(cx.find("file.image").is_none());
 
-    let repo = cx.sb.repo("api");
+    let repo = cx.sb.path("repos/api");
     let logo = repo.join("logo.svg");
     open(cx, &logo);
     wait_until(cx, |cx| cx.find("file.image").is_some());
@@ -339,6 +339,7 @@ fn closing_the_window_asks_and_saves_or_discards(outer: &mut TestAppContext) {
     second.quit();
 
     let mut reopened = boot_app(outer, &sb);
+    reopened.click("sessions.row.main");
     wait_until(&mut reopened, |cx| {
         editor_text(cx).as_deref() == Some("orig")
     });
@@ -384,6 +385,7 @@ fn an_unprompted_quit_keeps_drafts_across_restarts_and_save_or_discard_clears_th
     std::fs::write(&loose, "loose on disk").unwrap();
     let mut second = TestAppContext::single();
     let mut cx = boot_app(&mut second, &sb);
+    cx.click("sessions.row.main");
     wait_until(&mut cx, |cx| {
         editor_text(cx).as_deref() == Some("Lloose text")
     });
@@ -412,6 +414,7 @@ fn an_unprompted_quit_keeps_drafts_across_restarts_and_save_or_discard_clears_th
     second.quit();
 
     let mut third = boot_app(outer, &sb);
+    third.click("sessions.row.main");
     wait_until(&mut third, |cx| {
         editor_text(cx).as_deref() == Some("repo text\n")
     });
@@ -439,6 +442,7 @@ fn an_unprompted_window_close_keeps_drafts_for_the_next_window(outer: &mut TestA
 
     let w = cx.cx.update(shell::open).unwrap();
     let mut next = VisualTestContext::from_window(w, &cx.cx);
+    next.click("sessions.row.main");
     wait_until(&mut next, |cx| {
         editor_text(cx).as_deref() == Some("Xbefore")
     });

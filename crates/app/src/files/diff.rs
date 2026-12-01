@@ -548,7 +548,7 @@ impl Render for DiffView {
         }
         if matches!(self.body, Body::Diff | Body::Conflict)
             && let Some(viewer) = self.focus_viewer.take()
-            && crate::dock::is_doc_view_shown(viewer, cx)
+            && crate::dock::can_focus_doc_view(viewer, window, cx)
         {
             self.focus_body(window, cx);
         }

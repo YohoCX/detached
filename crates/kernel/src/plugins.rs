@@ -73,7 +73,7 @@ pub fn rows(
                 let query = crate::blocking::QueryId::new(cx);
                 let (ws, plugin, tab, cwd) = (ws.clone(), plugin.clone(), tab.clone(), cwd.clone());
                 move || {
-                    core.op(query.id, |cancel| {
+                    let result = core.op(query.id, |cancel| {
                         plugins::rows(
                             &core,
                             &ws,
@@ -82,7 +82,9 @@ pub fn rows(
                             std::path::Path::new(&cwd),
                             cancel,
                         )
-                    })
+                    });
+                    drop(query);
+                    result
                 }
             },
         )

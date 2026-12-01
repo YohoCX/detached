@@ -119,7 +119,7 @@ impl Loose {
     ) {
         self.repo = repo;
         let first = matches!(self.body, Body::Loading);
-        let focus = first && crate::dock::is_doc_view_shown(cx.entity_id(), cx);
+        let focus = first && crate::dock::can_focus_doc_view(cx.entity_id(), window, cx);
         let text = match content {
             Ok(Loaded::File(Content::Text { text })) => Some(text),
             _ if self.code.read(cx).unsaved() => return,

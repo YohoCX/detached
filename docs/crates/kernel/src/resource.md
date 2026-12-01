@@ -46,9 +46,10 @@ last error and load time. An `Interest<T>` holds it; while at least one is alive
 2. `refresh` starts the job, or while one runs asks for one more after it; when it ends, `value`
    and `error` are set, `at` and the load count move, the follow-up starts if one was asked for,
    the poll starts if its condition holds, and observers are notified.
-3. A repo's status loads in `Workspace::refresh`, which calls `invalidate::status_loaded`
-   (`crates/kernel/src/workspace.rs:138`). That sends `Input::On(On::Status(repo))`, and also
-   `Input::On(On::Head(repo))` when head or branch moved (`crates/kernel/src/invalidate.rs:109`).
+3. `Workspace::refresh` installs the repo's status and defers `invalidate::status_loaded`
+   until resource loaders can read the updated Workspace (`crates/kernel/src/workspace.rs:442`).
+   That sends `On::Status(repo)` and resets resources subscribed to `On::Head(repo)` when the head
+   or branch moved (`crates/kernel/src/invalidate.rs:138`).
    Status loads come from the watcher, job ends, rescans and activation (see `core::watch`).
 4. The shell's window activation observer (`crates/app/src/shell.rs:119`) calls
    `invalidate::activated`, which sends `Input::Activated`
@@ -87,6 +88,9 @@ Unit tests in `crates/kernel/src/resource.rs:283`, in GPUI's test context on a c
 - `an_interest_taken_while_a_load_runs_is_served_by_the_load_after_it`: `loaded` waits for the
   follow-up load.
 - `an_edit_while_a_load_runs_drops_that_load_s_value`.
+
+The status refresh test in `crates/kernel/src/workspace.rs` checks that a resource can read the
+updated Workspace when it reloads.
 
 Real policies' polls are tested in `crates/kernel/src/forge.rs:214` (e.g.
 `a_pipeline_polls_every_5_s_only_while_it_runs_held_and_shown`). The `On::Status` path from a saved

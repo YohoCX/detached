@@ -437,8 +437,9 @@ impl Workspace {
                     .chain(paths)
                     .filter(|p| w.path_key(p) == key.as_str() && seen.insert(*p))
                 {
-                    cx.emit(Event::Status(path.into()));
-                    crate::invalidate::status_loaded(cx, path, moved);
+                    let path = path.to_owned();
+                    cx.emit(Event::Status(path.clone()));
+                    cx.defer(move |cx| crate::invalidate::status_loaded(cx, &path, moved));
                 }
                 true
             })
@@ -849,8 +850,29 @@ mod tests {
 
     #[gpui::test]
     fn a_status_change_notifies_its_repo_and_no_other(cx: &mut TestAppContext) {
+        use crate::resource::{self, Interest, On, Policy, Resource};
+
         let (_dir, a, b) = boot(cx);
         let workspace = cx.read(Workspace::global);
+        let held = cx.update(|cx| {
+            let repo = a.clone();
+            let resource = resource::get(cx, "change count".into(), || {
+                Resource::new(
+                    Policy {
+                        fresh_for: None,
+                        poll: None,
+                    },
+                    move |cx| {
+                        let repo = Workspace::get(cx).repo(&repo).unwrap().read(cx);
+                        let count = repo.status().unwrap().changes.len();
+                        move || Ok(count)
+                    },
+                )
+                .on(On::Status(a.clone()))
+            });
+            Interest::new(resource, cx)
+        });
+        wait_until(cx, |cx| held.read(cx).value == Some(0));
         let e = entity(cx, &a);
         let (of_a, _a) = count(cx, &e);
         let e = entity(cx, &b);
@@ -870,7 +892,7 @@ mod tests {
         std::fs::write(Path::new(&a).join("f"), "y\n").unwrap();
         let task = workspace.update(cx, |w, cx| w.refresh(a.clone(), cx));
         assert!(cx.foreground_executor().block_test(task));
-        cx.run_until_parked();
+        wait_until(cx, |cx| held.read(cx).value == Some(1));
         let changes = cx.read(|cx| Repo::get(cx, &a).unwrap().status().unwrap().changes.len());
         assert_eq!(changes, 1);
         assert_eq!((of_a.get(), of_b.get(), of_w.get()), (1, 0, 0));

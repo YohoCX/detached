@@ -131,7 +131,7 @@ fn a_refused_watch_is_visible_in_the_window(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
         repo(sb, "app");
     });
-    std::fs::remove_dir_all(cx.sb.repo("app").join(".git/refs")).unwrap();
+    std::fs::remove_dir_all(cx.sb.path("repos/app/.git/refs")).unwrap();
     cx.update(|_, cx| kernel::invalidate::watch(cx));
     wait_until(cx, |cx| {
         let id = cx.activity(|a, _| {
@@ -174,6 +174,7 @@ fn the_empty_state_adds_folders_and_creates_default(cx: &mut TestAppContext) {
     });
     assert!(cx.settings(|s| s.workspaces.is_empty()));
     assert!(cx.workspace(|w, _| w.session_repos().is_empty()));
+    cx.click("overview.main");
     cx.click("overview.addFolder");
     let picked = vec![cx.sb.ws(), cx.sb.solo()];
     cx.simulate_path_prompt_response(|o| {
@@ -198,6 +199,7 @@ fn the_main_checkouts_menu_adds_a_folder(cx: &mut TestAppContext) {
         repo(sb, "app");
         sb.clone_pair("extra");
     });
+    cx.click("sessions.row.main");
     cx.click("session.more");
     let item = (0usize..)
         .map_while(|i| cx.find(("menu.item", i)))
