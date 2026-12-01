@@ -85,12 +85,10 @@ pub fn panel<E: Styled>(e: E, cx: &App) -> E {
         .rounded(radius::PANEL)
 }
 
-/// Popups, notices, the palette and dialogs.
+/// Popups, notices, the palette and dialogs: lifted by tone and shadow, no outline.
 pub fn glass<E: Styled>(e: E, cx: &App) -> E {
     let t = theme(cx);
     e.bg(t.popover_bg)
-        .border_1()
-        .border_color(t.panel_edge)
         .shadow(t.shadow.clone())
         .rounded(radius::GLASS)
 }
@@ -273,13 +271,12 @@ pub fn icon_button(id: impl Into<ElementId>, icon: impl IntoElement, cx: &App) -
         .child(icon)
 }
 
-/// A pill with a label.
+/// A ghost pill: a secondary action, filled only when hovered.
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Stateful<Div> {
     let t = theme(cx);
     pill(id, label)
-        .border_color(t.line)
-        .bg(t.input)
-        .hover(|s| s.bg(t.hover).border_color(t.selected_ring))
+        .border_color(transparent_black())
+        .hover(|s| s.bg(t.hover))
 }
 
 /// A `button` the eye goes to first.
