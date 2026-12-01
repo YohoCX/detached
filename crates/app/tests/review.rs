@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use common::*;
 use detached_core::sessions;
 use detached_forge_fake::{Kind, Project, Seed};
-use gpui_kit::{ClipboardItem, TestAppContext, px, size};
+use gpui_kit::{ClipboardItem, TestAppContext, VisualTestContext, px, size};
 
 fn member(sb: &Sandbox, name: &str, commit: bool) -> (PathBuf, PathBuf) {
     let bare = sb.path(&format!("{name}.git"));
@@ -46,12 +46,16 @@ fn member(sb: &Sandbox, name: &str, commit: bool) -> (PathBuf, PathBuf) {
 }
 
 fn adopt(sb: &Sandbox, trees: &[&Path]) {
+    adopt_as(sb, "Topic", trees);
+}
+
+fn adopt_as(sb: &Sandbox, name: &str, trees: &[&Path]) {
     let ws = sb.state.get_settings().workspaces[0].id.clone();
     let paths = trees
         .iter()
         .map(|p| p.display().to_string())
         .collect::<Vec<_>>();
-    sessions::adopt(&sb.state, &ws, "Topic", &paths).unwrap();
+    sessions::adopt(&sb.state, &ws, name, &paths).unwrap();
 }
 
 #[gpui_kit::test]
@@ -115,6 +119,7 @@ fn review_shows_each_repo_and_requires_a_second_key_to_merge_two(cx: &mut TestAp
             ("review.base", "origin/HEAD"),
             ("review.commit", "↑1"),
             ("review.gate", "No check configured"),
+            ("review.council", "No run"),
             ("review.result", "Fast-forward to main"),
         ] {
             assert!(app.find((id, i)).unwrap().label().unwrap().contains(text));
@@ -311,4 +316,92 @@ fn review_drafts_from_the_host_index(cx: &mut TestAppContext) {
         app.find(("review.draft.text", 0usize)).unwrap().label(),
         Some("Describe host edits")
     );
+}
+
+fn selected(app: &mut VisualTestContext) -> Option<String> {
+    (0..3usize)
+        .filter_map(|i| app.find(("review.session", i)))
+        .find(|e| e.selected() == Some(true))
+        .and_then(|e| e.label().map(str::to_owned))
+}
+
+#[gpui_kit::test]
+fn the_queue_steps_with_j_and_k_and_skip_sends_a_session_to_the_end(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        for name in ["api", "web", "docs"] {
+            let (_, tree) = member(sb, name, true);
+            adopt_as(sb, name, &[&tree]);
+        }
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click("rail.review");
+    wait_until(app, |app| app.find("review.merge").is_some());
+    let order = |app: &mut VisualTestContext| {
+        (0..3usize)
+            .map(|i| {
+                app.find(("review.session", i))
+                    .unwrap()
+                    .label()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
+    let first = order(app);
+    assert_eq!(selected(app).as_ref(), Some(&first[0]));
+    app.press("j");
+    wait_until(app, |app| selected(app).as_ref() == Some(&first[1]));
+    app.press("k");
+    wait_until(app, |app| selected(app).as_ref() == Some(&first[0]));
+    app.press("k");
+    wait_until(app, |app| selected(app).as_ref() == Some(&first[2]));
+    app.press("j");
+
+    app.press("s");
+    wait_until(app, |app| selected(app).as_ref() == Some(&first[1]));
+    assert_eq!(order(app), [&*first[1], &first[2], &first[0]]);
+    wait_until(app, |app| app.find(("review.file", 0usize)).is_some());
+    assert!(app.find("review.diff").is_some());
+}
+
+#[gpui_kit::test]
+fn c_opens_the_sessions_changes_for_diff_notes(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        let (_, tree) = member(sb, "api", true);
+        fs::write(tree.join("readme"), "edited").unwrap();
+        adopt(sb, &[&tree]);
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click("rail.review");
+    wait_until(app, |app| app.find(("review.base", 0usize)).is_some());
+    let id = app.update(|_, cx| {
+        kernel::workspace::Workspace::get(cx).sessions()[0]
+            .id
+            .clone()
+    });
+    app.press("c");
+    wait_until(app, |app| app.find("room.changes.diff").is_some());
+    assert!(app.find("review.page").is_none());
+    assert_eq!(app.workspace(|w, _| w.session_id().to_owned()), id);
+}
+
+#[gpui_kit::test]
+fn a_repo_without_an_upstream_says_it_has_no_base(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        let (repo, tree) = member(sb, "api", true);
+        sb.git(&repo, &["remote", "remove", "origin"]);
+        adopt(sb, &[&tree]);
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click("rail.review");
+    wait_until(app, |app| app.find(("review.base", 0usize)).is_some());
+    assert_eq!(
+        app.find(("review.base", 0usize)).unwrap().label(),
+        Some("No base: the repo has no upstream")
+    );
+    assert_eq!(
+        app.find(("review.result", 0usize)).unwrap().label(),
+        Some("Needs a base")
+    );
+    assert!(app.find("review.merge").is_none());
 }

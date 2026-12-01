@@ -121,6 +121,8 @@ pub const ACTIONS: &[Action] = &[
     a("review.confirm", "Confirm Acceptance", Group::Vcs),
     a("review.next", "Next in Review", Group::Navigate),
     a("review.prev", "Previous in Review", Group::Navigate),
+    a("review.rework", "Rework via Diff Notes", Group::Vcs),
+    a("review.skip", "Skip in Review", Group::Navigate),
     a("workspace.switch", "Switch Workspace or Host", Group::View),
     a("remote.connect", "Connect to a Host…", Group::View),
     a("hints.open", "Show Navigation Labels", Group::Navigate),

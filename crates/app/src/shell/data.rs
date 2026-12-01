@@ -1119,6 +1119,41 @@ pub struct RailEvent {
     pub kind: RailEventKind,
 }
 
+/// A checkout's latest Council gate, or its open findings.
+pub(crate) fn council_status(cx: &App, path: &str) -> (String, Signal) {
+    let Some(rd) = rounds(cx, path) else {
+        return ("No run".into(), Signal::Neutral);
+    };
+    let gate = rd
+        .records
+        .values()
+        .filter_map(|round| match (&round.started, &round.ended) {
+            (Some(started), Some(End::Done { gate: Some(gate) }))
+                if started.subject.repo == path =>
+            {
+                Some((round.last, *gate))
+            }
+            _ => None,
+        })
+        .max_by_key(|(at, _)| *at)
+        .map(|(_, gate)| gate);
+    let open = rd
+        .tasks
+        .values()
+        .filter_map(|e| e.track.as_ref())
+        .flat_map(|t| &t.threads)
+        .filter(|th| matches!(th.fate, Fate::Open | Fate::FixReady))
+        .count();
+    match (gate, open) {
+        (Some(Gate::Block), _) => ("Gate blocked".into(), Signal::Fail),
+        (_, n) if n > 0 => (format!("{n} open"), Signal::Wait),
+        (Some(Gate::Ship), _) => ("Gate passed".into(), Signal::Ready),
+        (Some(Gate::Incomplete), _) => ("Gate incomplete".into(), Signal::Wait),
+        (None, _) if rd.records.is_empty() => ("No run".into(), Signal::Neutral),
+        (None, _) => ("No open findings".into(), Signal::Neutral),
+    }
+}
+
 fn rounds<'a>(cx: &'a App, repo: &str) -> Option<&'a kernel::council::Rounds> {
     if Workspace::get(cx).scope().id().is_local() {
         Waiting::get(cx).rounds(repo, cx)

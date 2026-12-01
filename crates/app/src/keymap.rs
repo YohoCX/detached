@@ -99,6 +99,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("review.confirm", "Enter"),
     ("review.next", "J"),
     ("review.prev", "K"),
+    ("review.rework", "C"),
+    ("review.skip", "S"),
     ("workspace.switch", "Cmd+Shift+H"),
     ("remote.connect", "Cmd+Shift+C"),
     ("hints.open", "F"),
