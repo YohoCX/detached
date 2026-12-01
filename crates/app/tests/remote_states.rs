@@ -55,26 +55,21 @@ fn boot_host(
 fn host_device_pipe(
     host: &TestAppContext,
     endpoint: &str,
-) -> impl Fn() -> std::future::Ready<detached_core::error::Result<Pipe>> + Clone + use<> {
+) -> (
+    Task<()>,
+    impl Fn() -> std::future::Ready<detached_core::error::Result<Pipe>> + Clone + use<>,
+) {
     let (tx, mut rx) = mpsc::unbounded();
     let endpoint = endpoint.to_owned();
-    host.update(|cx| {
+    let accept = host.update(|cx| {
         cx.spawn(async move |cx| {
             while let Some(pipe) = rx.next().await {
                 let endpoint = endpoint.clone();
                 cx.update(|cx| calls::serve(cx, pipe, endpoint)).detach();
             }
         })
-        .detach();
     });
-    move || {
-        let (client, server) = Pipe::pair();
-        std::future::ready(
-            tx.unbounded_send(server)
-                .map(|_| client)
-                .map_err(|_| Error::Other("closed".into())),
-        )
-    }
+    (accept, move || std::future::ready(open_test_pipe(&tx)))
 }
 
 fn manage(host: &TestAppContext, command: Command) -> Reply {
@@ -268,14 +263,13 @@ fn reconnecting_down_cached_read_and_retry_show_last_seen_and_live_work(cx: &mut
     ));
     let (tx, mut rx) = mpsc::unbounded::<Pipe>();
     let served = feeds.clone();
-    host.update(|cx| {
+    let _accept = host.update(|cx| {
         cx.spawn(async move |cx| {
             while let Some(pipe) = rx.next().await {
                 let task = cx.update(|cx| calls::serve_local(cx, pipe));
                 served.borrow_mut().push(task);
             }
         })
-        .detach();
     });
 
     let flag = online.clone();
@@ -287,9 +281,7 @@ fn reconnecting_down_cached_read_and_retry_show_last_seen_and_live_work(cx: &mut
                 if !flag.get() {
                     return std::future::ready(Err(Error::Other("offline".into())));
                 }
-                let (client, server) = Pipe::pair();
-                tx.unbounded_send(server).unwrap();
-                std::future::ready(Ok(client))
+                std::future::ready(open_test_pipe(&tx))
             },
             cx,
         );
@@ -407,7 +399,7 @@ fn revoked_device_shows_fingerprint_and_supports_pair_switch_and_remove(cx: &mut
     let Reply::Invite(invite) = manage(&host, Command::Invite) else {
         panic!("expected invite");
     };
-    let open_pipe = host_device_pipe(&host, &endpoint);
+    let (_accept, open_pipe) = host_device_pipe(&host, &endpoint);
     let pipe = cx.foreground_executor().block_test(open_pipe()).unwrap();
     let knock_task = cx.update(|_, cx| {
         let code = invite.code;
@@ -481,7 +473,7 @@ fn protocol_mismatch_and_remote_off_render_clear_states(cx: &mut TestAppContext)
     let (host, _host_dir, home) = boot_host(cx, |_| {});
     let mut cx = open_app(cx);
 
-    let off_pipe = host_device_pipe(&host, "client-off");
+    let (_accept_off, off_pipe) = host_device_pipe(&host, "client-off");
     let off = cx.update(|_, cx| {
         let remote = Remote::connect("home-off".into(), home.clone(), off_pipe, cx);
         remote::register_host("Home · off".into(), remote.clone(), cx);
@@ -509,24 +501,19 @@ fn protocol_mismatch_and_remote_off_render_clear_states(cx: &mut TestAppContext)
     };
     let (tx, mut rx) = mpsc::unbounded::<Pipe>();
     let reply = old_version.clone();
-    cx.update(|_, cx| {
+    let _accept_old = cx.update(|_, cx| {
         cx.spawn(async move |_| {
             while let Some(mut pipe) = rx.next().await {
                 let _ = pipe.rx.next().await;
                 let _ = pipe.tx.send(frame(&reply)).await;
             }
         })
-        .detach();
     });
     let mismatch = cx.update(|_, cx| {
         let remote = Remote::connect(
             "home-old".into(),
             "ws".into(),
-            move || {
-                let (client, server) = Pipe::pair();
-                tx.unbounded_send(server).unwrap();
-                std::future::ready(Ok(client))
-            },
+            move || std::future::ready(open_test_pipe(&tx)),
             cx,
         );
         remote::register_host("Home · old".into(), remote.clone(), cx);

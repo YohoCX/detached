@@ -17,7 +17,7 @@ use gpui_kit::{
     ElementId, SharedString, SystemNotificationResponse, TestAppContext, VisualTestContext, px,
     size,
 };
-use kernel::calls::{self, Pipe};
+use kernel::calls;
 use kernel::doc::Doc;
 use kernel::remote::devices::{self, Command};
 use kernel::remote::{LinkState, Remote};
@@ -86,10 +86,10 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
     let online = Rc::new(Cell::new(true));
     let served = Rc::new(RefCell::new(Vec::new()));
     let (tx, mut rx) = mpsc::unbounded();
-    home.update(|w, cx| {
+    let _accept = home.update(|w, cx| {
         let tasks = served.clone();
         let peer = client_id.clone();
-        cx.spawn(async move |cx| {
+        let accept = cx.spawn(async move |cx| {
             while let Some(pipe) = rx.next().await {
                 let task = cx.update(|cx| calls::serve(cx, pipe, peer.clone()));
                 tasks
@@ -97,8 +97,7 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
                     .retain(|task: &gpui_kit::Task<_>| !task.is_ready());
                 tasks.borrow_mut().push(task);
             }
-        })
-        .detach();
+        });
         pair::open_invite_for(
             InviteTarget::Local {
                 name: "Home".into(),
@@ -108,6 +107,7 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
             w,
             cx,
         );
+        accept
     });
     client.update(|_, cx| {
         remote::set_client_id(client_id, cx);
@@ -117,9 +117,7 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
                 if !online.get() {
                     return Err(Error::Other("Test link is down".into()));
                 }
-                let (client, server) = Pipe::pair();
-                tx.unbounded_send(server).unwrap();
-                Ok(client)
+                open_test_pipe(&tx)
             },
             cx,
         );
@@ -310,7 +308,7 @@ fn remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting(cx: &mut 
     let online = Rc::new(Cell::new(true));
     let served = Rc::new(RefCell::new(Vec::new()));
     let (tx, mut rx) = mpsc::unbounded();
-    host.update(|cx| {
+    let _accept = host.update(|cx| {
         let served = served.clone();
         cx.spawn(async move |cx| {
             while let Some(pipe) = rx.next().await {
@@ -319,7 +317,6 @@ fn remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting(cx: &mut 
                     .push(cx.update(|cx| calls::serve_local(cx, pipe)));
             }
         })
-        .detach();
     });
     let remote = client.update(|_, cx| {
         shell::start_waiting_alerts(cx);
@@ -329,9 +326,7 @@ fn remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting(cx: &mut 
             workspace,
             move || {
                 let pipe = if online.get() {
-                    let (client, server) = Pipe::pair();
-                    tx.unbounded_send(server).unwrap();
-                    Ok(client)
+                    open_test_pipe(&tx)
                 } else {
                     Err(Error::Other("Test link is down".into()))
                 };

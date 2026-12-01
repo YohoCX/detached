@@ -14,17 +14,26 @@ use detached_core::settings::Settings;
 use detached_core::state::AppState;
 use detached_core::types::{AccountInput, Provider};
 use detached_forge_fake::{Forge, Job, Kind, Mr, MrState, Pipeline, Project, Seed, Status};
+use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::platform::{current_headless_renderer, current_platform};
 use gpui_kit::test::{ElementSnapshot, TestWindowExt};
 use gpui_kit::{
     AnyWindowHandle, App, Context, ElementId, HeadlessAppContext, TestAppContext, VisualTestContext,
 };
 use kernel::activity::Activity;
+use kernel::calls::Pipe;
 use kernel::repo::Repo;
 use kernel::ui_state;
 use kernel::workspace::Workspace;
 
 pub use detached_core::git::testutil::Sandbox;
+
+pub fn open_test_pipe(tx: &UnboundedSender<Pipe>) -> detached_core::error::Result<Pipe> {
+    let (client, server) = Pipe::pair();
+    tx.unbounded_send(server)
+        .map(|_| client)
+        .map_err(|_| detached_core::error::Error::Other("Test host closed".into()))
+}
 
 /// Makes `cli` Claude's CLI, with its config dir `claude/` in the sandbox and every other name of
 /// its manifest empty, so nothing of the caller's login or cloud reaches it. Returns the config dir.

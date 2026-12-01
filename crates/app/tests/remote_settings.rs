@@ -79,7 +79,7 @@ fn pair_device(host: &TestAppContext, app: &mut TestApp, endpoint: &str, name: &
     };
     let (client_pipe, server_pipe) = Pipe::pair();
     let ep = endpoint.to_owned();
-    host.update(|cx| calls::serve(cx, server_pipe, ep).detach());
+    let _serve = host.update(|cx| calls::serve(cx, server_pipe, ep));
     let name = name.to_owned();
     let task =
         app.update(|_, cx| cx.spawn(async move |cx| knock(client_pipe, inv.code, name, cx).await));
@@ -256,7 +256,7 @@ fn first_setup_enables_remote_covers_relay_choices_pairs_own_server_and_invites(
     let joiner_key = SecretKey::generate().public().to_string();
     let joiner_fp = fingerprint_for(&joiner_key).join(" · ");
     let (client_pipe, server_pipe) = Pipe::pair();
-    app.update(|_, cx| calls::serve(cx, server_pipe, joiner_key.clone()).detach());
+    let _serve = app.update(|_, cx| calls::serve(cx, server_pipe, joiner_key.clone()));
     let knock_task = app.update(|_, cx| {
         let code = decoded.code.clone();
         cx.spawn(async move |cx| knock(client_pipe, code, "Office MacBook Pro".into(), cx).await)
@@ -344,15 +344,16 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
     pair_device(&host, &mut app, &other_key, "Backup ThinkPad");
 
     let (tx, mut rx) = mpsc::unbounded();
+    let client_pipes = tx.clone();
     let peer = client_key.clone();
-    host.update(|cx| {
+    // The shared executor can still poll tasks after the host is dropped.
+    let _accept = host.update(|cx| {
         cx.spawn(async move |cx| {
             while let Some(pipe) = rx.next().await {
                 let peer = peer.clone();
                 cx.update(|cx| calls::serve(cx, pipe, peer)).detach();
             }
         })
-        .detach();
     });
 
     let remote = app.update(|_, cx| {
@@ -379,11 +380,7 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
         let remote = Remote::connect(
             host_key.clone(),
             home.clone(),
-            move || {
-                let (client, server) = Pipe::pair();
-                tx.unbounded_send(server).unwrap();
-                std::future::ready(Ok(client))
-            },
+            move || std::future::ready(open_test_pipe(&client_pipes)),
             cx,
         );
         remote::register_host("Home · linux".into(), remote.clone(), cx);
@@ -559,6 +556,9 @@ fn host_scoped_settings_covers_relays_path_diagnostics_and_devices(cx: &mut Test
             .unwrap_or_default()
             .contains(&fingerprint_for(&client_key).join(" · "))
     );
+
+    // Leave a pipe queued for the executor's teardown pass.
+    open_test_pipe(&tx).unwrap();
 }
 
 #[gpui_kit::test]
@@ -594,25 +594,20 @@ fn guarded_confirmations_protect_revoke_update_and_remote_off(cx: &mut TestAppCo
 
     let (tx, mut rx) = mpsc::unbounded();
     let peer = client_key.clone();
-    host.update(|cx| {
+    let _accept = host.update(|cx| {
         cx.spawn(async move |cx| {
             while let Some(pipe) = rx.next().await {
                 let peer = peer.clone();
                 cx.update(|cx| calls::serve(cx, pipe, peer)).detach();
             }
         })
-        .detach();
     });
     let remote = app.update(|_, cx| {
         remote::set_client_id(client_key.clone(), cx);
         let remote = Remote::connect(
             host_key.clone(),
             home.clone(),
-            move || {
-                let (client, server) = Pipe::pair();
-                tx.unbounded_send(server).unwrap();
-                std::future::ready(Ok(client))
-            },
+            move || std::future::ready(open_test_pipe(&tx)),
             cx,
         );
         remote::register_host("Home · linux".into(), remote.clone(), cx);
@@ -701,25 +696,20 @@ fn self_revoke_requires_confirmation_and_drops_to_revoked(cx: &mut TestAppContex
 
     let (tx, mut rx) = mpsc::unbounded();
     let peer = client_key.clone();
-    host.update(|cx| {
+    let _accept = host.update(|cx| {
         cx.spawn(async move |cx| {
             while let Some(pipe) = rx.next().await {
                 let peer = peer.clone();
                 cx.update(|cx| calls::serve(cx, pipe, peer)).detach();
             }
         })
-        .detach();
     });
     let remote = app.update(|_, cx| {
         remote::set_client_id(client_key.clone(), cx);
         let remote = Remote::connect(
             host_key.clone(),
             home.clone(),
-            move || {
-                let (client, server) = Pipe::pair();
-                tx.unbounded_send(server).unwrap();
-                std::future::ready(Ok(client))
-            },
+            move || std::future::ready(open_test_pipe(&tx)),
             cx,
         );
         remote::register_host("Home · linux".into(), remote.clone(), cx);
@@ -782,7 +772,7 @@ fn restart_host_requires_confirmation_and_recovers_when_host_returns(cx: &mut Te
     let (tx, mut rx) = mpsc::unbounded::<Pipe>();
     let served = feeds.clone();
     let peer = client_key.clone();
-    host.update(|cx| {
+    let _accept = host.update(|cx| {
         cx.spawn(async move |cx| {
             while let Some(pipe) = rx.next().await {
                 let peer = peer.clone();
@@ -790,7 +780,6 @@ fn restart_host_requires_confirmation_and_recovers_when_host_returns(cx: &mut Te
                 served.borrow_mut().push(task);
             }
         })
-        .detach();
     });
 
     let flag = online.clone();
@@ -803,9 +792,7 @@ fn restart_host_requires_confirmation_and_recovers_when_host_returns(cx: &mut Te
                 if !flag.get() {
                     return std::future::ready(Err(Error::Other("restarting".into())));
                 }
-                let (client, server) = Pipe::pair();
-                tx.unbounded_send(server).unwrap();
-                std::future::ready(Ok(client))
+                std::future::ready(open_test_pipe(&tx))
             },
             cx,
         );

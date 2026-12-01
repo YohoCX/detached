@@ -7,11 +7,10 @@ use common::*;
 use detached_app::remote::pair::{self, Invitation, InviteTarget};
 use detached_app::remote::{self, fingerprint_for};
 use detached_core::api;
-use detached_core::error::Error;
 use detached_remote::SecretKey;
 use futures::StreamExt;
 use futures::channel::mpsc;
-use gpui_kit::{ElementId, TestAppContext, VisualTestContext};
+use gpui_kit::{ElementId, Task, TestAppContext, VisualTestContext};
 use kernel::activity::Activity;
 use kernel::calls::{self, Pipe};
 use kernel::remote::devices::{self, Access, Command, Reply};
@@ -43,24 +42,21 @@ fn boot_host(
 fn host_device_pipe(
     host: &TestAppContext,
     endpoint: &str,
-) -> impl Fn() -> detached_core::error::Result<Pipe> + Clone + use<> {
+) -> (
+    Task<()>,
+    impl Fn() -> detached_core::error::Result<Pipe> + Clone + use<>,
+) {
     let (tx, mut rx) = mpsc::unbounded();
     let endpoint = endpoint.to_owned();
-    host.update(|cx| {
+    let accept = host.update(|cx| {
         cx.spawn(async move |cx| {
             while let Some(pipe) = rx.next().await {
                 let endpoint = endpoint.clone();
                 cx.update(|cx| calls::serve(cx, pipe, endpoint)).detach();
             }
         })
-        .detach();
     });
-    move || {
-        let (client, server) = Pipe::pair();
-        tx.unbounded_send(server)
-            .map(|_| client)
-            .map_err(|_| Error::Other("closed".into()))
-    }
+    (accept, move || open_test_pipe(&tx))
 }
 
 fn manage(host: &TestAppContext, command: Command) -> Reply {
@@ -113,7 +109,7 @@ fn connect_sheet_decodes_names_compares_fingerprints_and_opens_synced_host(
     let host_fp = fingerprint_for(&host_key).join(" · ");
     let client_fp = fingerprint_for(&client_key).join(" · ");
 
-    let open_pipe = host_device_pipe(&host, &client_key);
+    let (_accept, open_pipe) = host_device_pipe(&host, &client_key);
     app.update(|_, cx| {
         remote::set_client_id(client_key.clone(), cx);
         pair::set_pipe_opener(move |_| open_pipe(), cx);
@@ -283,9 +279,7 @@ fn invite_sheet_copies_code_renders_quad_qr_and_replaces_with_confirm_on_knock(
     let second = Invitation::decode(&second_code).unwrap();
 
     let (client_pipe, server_pipe) = Pipe::pair();
-    app.update(|_, cx| {
-        calls::serve(cx, server_pipe, joiner_key.clone()).detach();
-    });
+    let _serve = app.update(|_, cx| calls::serve(cx, server_pipe, joiner_key.clone()));
     let knock_task = app.update(|_, cx| {
         let code = second.code.clone();
         cx.spawn(async move |cx| knock(client_pipe, code, "Office MacBook Pro".into(), cx).await)
@@ -332,7 +326,7 @@ fn paired_remote_client_can_invite_and_approve_a_new_device(cx: &mut TestAppCont
     let joiner_key = SecretKey::generate().public().to_string();
 
     let mut app = open_app(cx);
-    let owner_pipe = host_device_pipe(&host, &owner_key);
+    let (_accept_owner, owner_pipe) = host_device_pipe(&host, &owner_key);
     host.update(|cx| {
         devices::serve_invite_routes(
             |_, _, _| {
@@ -400,8 +394,8 @@ fn paired_remote_client_can_invite_and_approve_a_new_device(cx: &mut TestAppCont
     assert_eq!(decoded.addrs, ["127.0.0.1:443"]);
     assert_eq!(decoded.grants[0].id, "relay-key");
 
-    let joiner_pipe = host_device_pipe(&host, &joiner_key)();
-    let pipe = joiner_pipe.unwrap();
+    let (_accept_joiner, joiner_pipe) = host_device_pipe(&host, &joiner_key);
+    let pipe = joiner_pipe().unwrap();
     let knock_task = app.update(|_, cx| {
         let code = decoded.code.clone();
         cx.spawn(async move |cx| knock(pipe, code, "Second Laptop".into(), cx).await)
@@ -454,7 +448,7 @@ fn a_pair_broadcast_can_revoke_the_new_device_from_another_workspace(cx: &mut Te
             .block_test(pairing.wait())
             .unwrap();
     };
-    let office_pipe = host_device_pipe(&host, "office-key");
+    let (_accept_office, office_pipe) = host_device_pipe(&host, "office-key");
     pair(&mut office, &office_pipe, "Office");
     let office_remote = office.update(|_, cx| {
         Remote::connect(
@@ -474,7 +468,7 @@ fn a_pair_broadcast_can_revoke_the_new_device_from_another_workspace(cx: &mut Te
 
     let mut laptop_app = cx.new_app();
     let mut laptop = open_app(&mut laptop_app);
-    let laptop_pipe = host_device_pipe(&host, "laptop-key");
+    let (_accept_laptop, laptop_pipe) = host_device_pipe(&host, "laptop-key");
     pair(&mut laptop, &laptop_pipe, "Laptop");
     let laptop_remote = laptop.update(|_, cx| {
         Remote::connect(
@@ -536,7 +530,7 @@ fn deny_on_confirm_sheet_rejects_the_knocking_peer(cx: &mut TestAppContext) {
     let decoded = Invitation::decode(&label(&mut app, "remote.invite.code").unwrap()).unwrap();
 
     let (client_pipe, server_pipe) = Pipe::pair();
-    app.update(|_, cx| calls::serve(cx, server_pipe, joiner_key.clone()).detach());
+    let _serve = app.update(|_, cx| calls::serve(cx, server_pipe, joiner_key.clone()));
     let knock_task = app.update(|_, cx| {
         let code = decoded.code.clone();
         cx.spawn(async move |cx| knock(client_pipe, code, "Stranger Laptop".into(), cx).await)
@@ -568,7 +562,7 @@ fn deny_from_host_surfaces_on_connect_sheet(cx: &mut TestAppContext) {
     let mut app = open_app(cx);
     let host_key = SecretKey::generate().public().to_string();
     let client_key = SecretKey::generate().public().to_string();
-    let open_pipe = host_device_pipe(&host, &client_key);
+    let (_accept, open_pipe) = host_device_pipe(&host, &client_key);
     app.update(|_, cx| {
         remote::set_client_id(client_key.clone(), cx);
         pair::set_pipe_opener(move |_| open_pipe(), cx);
@@ -636,7 +630,7 @@ fn invite_and_confirm_sheets_expire_after_five_minutes(cx: &mut TestAppContext) 
     let decoded = Invitation::decode(&label(&mut app, "remote.invite.code").unwrap()).unwrap();
 
     let (client_pipe, server_pipe) = Pipe::pair();
-    app.update(|_, cx| calls::serve(cx, server_pipe, joiner_key.clone()).detach());
+    let _serve = app.update(|_, cx| calls::serve(cx, server_pipe, joiner_key.clone()));
     let knock_task = app.update(|_, cx| {
         let code = decoded.code.clone();
         cx.spawn(async move |cx| knock(client_pipe, code, "Timeout Mac".into(), cx).await)
@@ -657,7 +651,7 @@ fn connect_sheet_expires_while_waiting_for_approval(cx: &mut TestAppContext) {
     let mut app = open_app(cx);
     let host_key = SecretKey::generate().public().to_string();
     let client_key = SecretKey::generate().public().to_string();
-    let open_pipe = host_device_pipe(&host, &client_key);
+    let (_accept, open_pipe) = host_device_pipe(&host, &client_key);
     app.update(|_, cx| {
         remote::set_client_id(client_key.clone(), cx);
         pair::set_pipe_opener(move |_| open_pipe(), cx);
@@ -743,7 +737,7 @@ fn escape_closes_pairing_sheets_with_one_sheet_even_when_inputs_are_focused(
     let decoded = Invitation::decode(&label(&mut app, "remote.invite.code").unwrap()).unwrap();
 
     let (client_pipe, server_pipe) = Pipe::pair();
-    app.update(|_, cx| calls::serve(cx, server_pipe, joiner_key.clone()).detach());
+    let _serve = app.update(|_, cx| calls::serve(cx, server_pipe, joiner_key.clone()));
     let knock_task = app.update(|_, cx| {
         let code = decoded.code.clone();
         cx.spawn(async move |cx| knock(client_pipe, code, "Escape Mac".into(), cx).await)
