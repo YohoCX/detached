@@ -50,7 +50,7 @@ minisign = { version = "0.10", optional = true }
 minisign = "0.10"
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.28", features = ["fs", "poll", "user"] }
+nix = { version = "0.28", features = ["fs", "hostname", "poll", "user"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "0.10"

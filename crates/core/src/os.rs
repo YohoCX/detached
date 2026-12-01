@@ -145,6 +145,19 @@ pub fn reveal_path(path: &Path) -> Result<()> {
     open_path(path.parent().unwrap_or(path))
 }
 
+/// The machine's name: $HOSTNAME, else the system's host name without a `.local` suffix.
+pub fn host_name() -> Option<String> {
+    let name = std::env::var("HOSTNAME")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    #[cfg(unix)]
+    let name = name.or_else(|| nix::unistd::gethostname().ok()?.into_string().ok());
+    let name = name?;
+    let name = name.trim();
+    let name = name.strip_suffix(".local").unwrap_or(name);
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
 #[cfg(unix)]
 pub fn login_shell() -> String {
     use nix::unistd::{AccessFlags, Uid, User, access};

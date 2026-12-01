@@ -697,8 +697,12 @@ impl Render for RemotePage {
                             .aria_label(access_label),
                     ),
                 Some(
-                    "Windowless host process under `systemd --user`. Every paired client has full equal access."
-                        .into(),
+                    if cfg!(target_os = "linux") {
+                        "Windowless host process under `systemd --user`. Every paired client has full equal access."
+                    } else {
+                        "Paired devices connect while Detached runs here. Every paired client has full equal access."
+                    }
+                    .into(),
                 ),
                 cx,
             )

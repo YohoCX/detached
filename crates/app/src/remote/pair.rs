@@ -2483,27 +2483,18 @@ fn device_name_prompt() -> &'static str {
 }
 
 pub(crate) fn default_device_name() -> String {
-    if let Some(host) = std::env::var("HOSTNAME")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-    {
-        return host.trim().to_owned();
-    }
-    if cfg!(target_os = "macos") {
-        "My Mac".into()
-    } else {
-        "This computer".into()
-    }
+    detached_core::os::host_name().unwrap_or_else(|| {
+        if cfg!(target_os = "macos") {
+            "My Mac"
+        } else {
+            "This computer"
+        }
+        .into()
+    })
 }
 
 pub(crate) fn default_host_name() -> String {
-    if let Some(host) = std::env::var("HOSTNAME")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-    {
-        return host.trim().to_owned();
-    }
-    "Home · linux".into()
+    detached_core::os::host_name().unwrap_or_else(|| "This computer".into())
 }
 
 pub use qr::QrMatrix;
