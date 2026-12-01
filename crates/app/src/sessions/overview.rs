@@ -798,7 +798,7 @@ fn start_actions(cx: &App) -> impl IntoElement + use<> {
         .flex_wrap()
         .gap(space::SM)
         .child(
-            ui::primary_button("overview.chat", "New chat", cx)
+            ui::quiet_button("overview.chat", "New chat", cx)
                 .test_support()
                 .on_hint_click(|_, w, cx| crate::chat::choose_chat(w, cx)),
         )

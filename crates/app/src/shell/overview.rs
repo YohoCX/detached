@@ -18,7 +18,7 @@ use super::data::{self, MissionCard};
 use super::rails::section_label;
 use crate::ui::key_hints::HintClick;
 use crate::ui::theme::{control, mono, rail, segment};
-use crate::ui::{self, Icon, Signal, radius, space, text, theme};
+use crate::ui::{self, Icon, Signal, space, text, theme};
 use crate::{actions, chat, keymap, sessions, util, waiting};
 
 #[derive(Default)]
@@ -43,10 +43,11 @@ pub(super) fn render(
     let t = theme(cx);
     let jump_chord = keymap::chord_for("waiting.show", cx);
     let summary = format!(
-        "{} waiting for you · {} ready to accept · {} turns running",
+        "{} waiting for you · {} ready to accept · {} {} running",
         waiting.len(),
         ready.len(),
         live_turns_count,
+        if live_turns_count == 1 { "turn" } else { "turns" },
     );
 
     let head = div()
@@ -583,7 +584,7 @@ fn waiting_card(
                         question: false, ..
                     } => [
                         ("needs.deny", "Deny", Answer::Rejected),
-                        ("needs.always", "Always", Answer::Always),
+                        ("needs.always", "Always allow", Answer::Always),
                         ("needs.allow", "Allow once", Answer::Once),
                     ]
                     .into_iter()
@@ -601,6 +602,7 @@ fn waiting_card(
                         };
                         button
                             .test_support()
+                            .aria_label(label)
                             .h(segment::height())
                             .when(online, |b| {
                                 b.on_hint_click(move |_, _, cx| {
@@ -708,7 +710,6 @@ pub(super) fn question_choices(
     select: impl Fn(String, &mut App) + Clone + 'static,
     cx: &App,
 ) -> AnyElement {
-    let t = theme(cx);
     div()
         .flex()
         .flex_col()
@@ -718,22 +719,12 @@ pub(super) fn question_choices(
             question.options.iter().enumerate().map(|(i, option)| {
                 let on = picked == option.label;
                 let (label, select) = (option.label.clone(), select.clone());
-                ui::pressable((id, i))
+                ui::option_chip((id, i), option, on, false, cx)
                     .test_support()
-                    .role(Role::RadioButton)
-                    .aria_label(label.clone())
-                    .aria_selected(on)
-                    .h(segment::height())
-                    .px(space::MD)
-                    .rounded(radius::PILL)
-                    .bg(if on { t.active_bg } else { t.card_inset })
-                    .when(on, |d| d.shadow(vec![ui::marker(cx)]))
-                    .when(!on, |d| d.hover(|s| s.bg(t.hover)))
                     .on_hint_click(move |_, _, cx| {
                         cx.stop_propagation();
                         select(label.clone(), cx);
                     })
-                    .child(option.label.clone())
             }),
         ))
         .into_any_element()

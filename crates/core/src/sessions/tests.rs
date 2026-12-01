@@ -632,7 +632,21 @@ fn preview_uses_local_refs_and_create_tracks_a_branch_found_during_fetch() {
     .unwrap();
     assert!(!set.visible());
     let cancel = crate::state::Cancel::default();
-    let set = provision(&sb.state, job(&ws, &set.id, &request.repo, &cancel), None).unwrap();
+    let progress = std::sync::Mutex::new(Vec::new());
+    let record = |line: &str| progress.lock().unwrap().push(line.to_owned());
+    let set = provision(
+        &sb.state,
+        Job {
+            progress: &record,
+            ..job(&ws, &set.id, &request.repo, &cancel)
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        progress.lock().unwrap().first().map(String::as_str),
+        Some("Working on api · feature/arriving")
+    );
     let member = &set.members[0];
     assert!(set.visible());
     assert_eq!(member.stage, Stage::Ready);

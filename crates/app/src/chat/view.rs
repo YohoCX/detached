@@ -2174,14 +2174,15 @@ impl ChatView {
         cx: &App,
     ) -> AnyElement {
         let t = theme(cx);
+        let asking = questions.is_empty();
         let state = match answer {
             Answer::Waiting => "waiting",
+            Answer::Once if !asking => "answered",
             Answer::Once => "allowed",
             Answer::Always => "always allowed",
             Answer::Rejected => "denied",
             Answer::Gone => "no answer",
         };
-        let asking = questions.is_empty();
         let council = tool.kind.as_deref() == Some(launch::KIND);
         let assembly = tool.kind.as_deref() == Some(kernel::workset::assembly::KIND);
         let work = tool.kind.as_deref() == Some(kernel::session::work::KIND);
@@ -2311,9 +2312,12 @@ impl ChatView {
                 true => ui::primary_button((btn, i), label, cx),
                 false => ui::button((btn, i), label, cx),
             };
-            b.test_support().on_hint_click(move |_, _, cx| {
-                Self::reply(&session, &ask_id, AskAnswer::Permission(answer), cx);
-            })
+            b.role(Role::Button)
+                .aria_label(label)
+                .test_support()
+                .on_hint_click(move |_, _, cx| {
+                    Self::reply(&session, &ask_id, AskAnswer::Permission(answer), cx);
+                })
         };
         let interactive = open && super::connected(self.session.read(cx), cx);
         let complete = interactive && self.answers(id, questions, cx).is_some();
@@ -2325,31 +2329,19 @@ impl ChatView {
             let options = question.options.iter().enumerate().map(|(o, c)| {
                 let on = choice.is_some_and(|c| c.options.contains(&o));
                 let (me, multi, ask_id) = (self.me.clone(), question.multi, id.to_string());
-                ui::row(
+                ui::option_chip(
                     SharedString::from(format!("chat.option.{i}.{q}.{o}")),
+                    c,
                     on,
+                    multi,
                     cx,
                 )
                 .test_support()
-                .aria_label(SharedString::from(c.label.clone()))
-                .flex_col()
-                .items_start()
                 .when(interactive, |b| {
                     b.on_hint_click(move |_, _, cx| {
                         me.update(cx, |v, cx| v.pick(&ask_id, q, o, multi, cx)).ok();
                     })
                 })
-                .child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(c.label.clone()),
-                )
-                .child(
-                    div()
-                        .text_size(text::small())
-                        .text_color(t.muted)
-                        .child(c.description.clone()),
-                )
             });
             let (me, ask_id) = (self.me.clone(), id.to_string());
             let other = interactive.then(|| {
@@ -2358,10 +2350,14 @@ impl ChatView {
                     .accessibility_label("Other…")
                     .aria_expanded(input.is_some())
                     .justify_start()
-                    .h(size::control())
-                    .px(theme::GAP)
-                    .rounded(radius::ITEM)
-                    .when(input.is_some(), |d| d.bg(t.selected))
+                    .px(space::MD)
+                    .py(space::XS)
+                    .rounded(radius::PILL)
+                    .text_size(text::small())
+                    .bg(t.card_inset)
+                    .when(input.is_some(), |d| {
+                        d.bg(t.active_bg).shadow(vec![ui::marker(cx)])
+                    })
                     .hover(|s| s.bg(t.hover))
                     .child("Other…");
                 ui::key_hints::hint_button(button, "Other…", true, move |_, window, cx| {
@@ -2405,12 +2401,17 @@ impl ChatView {
                         .child(question.header.clone()),
                 )
                 .child(div().child(question.question.clone()))
-                .children(options)
-                .children(other)
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(space::SM)
+                        .children(options)
+                        .children(other),
+                )
                 .children(field)
                 .children(answered)
         });
-        // Reversed: the primary, added first, sits at the right end with the ghosts before it.
         let buttons = interactive.then(|| {
             let b = div().flex().flex_row_reverse().gap(space::MD);
             match asking {
@@ -2479,31 +2480,27 @@ impl ChatView {
                         ))
                 }
                 true => b
-                    .child(button("chat.allow", "Allow", true, Answer::Once))
+                    .child(button("chat.allow", "Allow once", true, Answer::Once))
                     .when(always.is_some(), |b| {
                         b.child(button("chat.always", "Always allow", false, Answer::Always))
                     })
                     .child(button("chat.deny", "Deny", false, Answer::Rejected)),
                 false => {
                     let (me, ask_id) = (self.me.clone(), id.to_string());
-                    b.when(complete, |b| {
-                        b.child(
-                            ui::primary_button(("chat.allow", i), "Answer", cx)
-                                .test_support()
-                                .on_hint_click(move |_, window, cx| {
-                                    me.update(cx, |this, cx| {
-                                        this.submit_questions(&ask_id, window, cx)
-                                    })
-                                    .ok();
-                                }),
-                        )
-                    })
-                    .child(button(
-                        "chat.deny",
-                        "Skip",
-                        false,
-                        Answer::Rejected,
-                    ))
+                    let submit = ui::primary_button(("chat.allow", i), "Send answer", cx)
+                        .role(Role::Button)
+                        .aria_label("Send answer")
+                        .when(complete, |b| {
+                            b.on_hint_click(move |_, window, cx| {
+                                me.update(cx, |this, cx| {
+                                    this.submit_questions(&ask_id, window, cx)
+                                })
+                                .ok();
+                            })
+                        })
+                        .when(!complete, |b| b.opacity(0.5).cursor_default());
+                    b.child(ui::disabled(submit, !complete).test_support())
+                        .child(button("chat.deny", "Skip", false, Answer::Rejected))
                 }
             }
         });

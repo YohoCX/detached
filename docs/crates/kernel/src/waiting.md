@@ -50,6 +50,8 @@ The Needs you sheet and HUD, Overview, the session switcher, and the macOS Dock 
    reveals the rest in place and becomes Show fewer. Left and Right in Cmd+J skip hidden docs
    and select the count row, where Enter toggles it. Expansion lives in each view and the
    waiting counts include hidden docs.
+   Permission actions use Deny, Always allow and Allow once across the Overview, sheet and chat.
+   The sheet shows question choices as chips with inline descriptions and submits through Send answer.
 5. The sheet keeps its selected entry by key when the queue changes. It reads the whole input and
    Always scope from that ask's feed item. A Fix row carries the branch and reviewed commit.
    Its actions go to the serving workspace, which rechecks the record before merging or discarding.
@@ -63,7 +65,8 @@ The Needs you sheet and HUD, Overview, the session switcher, and the macOS Dock 
    controls background Needs you alerts.
 7. The macOS Dock badge totals waiting items and unseen chat completions. A finished chat is seen
    when its tab is visible in the active main window. Overview lists working and done chats across
-   workspaces, with their last message and a link back to the tab.
+   workspaces, with their last message and a link back to the tab. An amber dot in Working now marks
+   a turn waiting for an answer.
 8. Each host subscription projects waiting rows by workspace and entry ID. An ask uses its
    mirrored chat's session when available. A standalone ask projects the passive session needed
    to draw its card. The opening snapshot on each connection fills the queue and sets the

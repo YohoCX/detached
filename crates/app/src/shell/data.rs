@@ -431,6 +431,7 @@ pub struct LiveTurn {
     pub elapsed: Option<String>,
     pub meta: String,
     pub resources: Option<Usage>,
+    pub waiting: bool,
     pub target: TurnTarget,
 }
 
@@ -462,6 +463,7 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
             elapsed,
             meta: format!("{session_label} · {model}"),
             resources: s.resources(cx),
+            waiting: s.is_waiting(),
             target: TurnTarget::Chat(chat_entity),
         });
     }
@@ -481,6 +483,7 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
             elapsed: turn_elapsed(s, cx),
             meta: format!("{session_label} · {}", turn_model(s)),
             resources: s.resources(cx),
+            waiting: s.is_waiting(),
             target: TurnTarget::Worker(worker),
         });
     }
@@ -499,12 +502,25 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
             let detail = session.and_then(active_detail).unwrap_or_else(|| c.title());
             let elapsed = session.and_then(|s| turn_elapsed(s, cx));
             let model = session.map_or(m.model.as_str(), turn_model);
+            let waiting = session.map_or_else(
+                || {
+                    Waiting::get(cx).entries().any(|e| {
+                        matches!(&e.kind, Kind::Ask { session, .. }
+                            if session.upgrade().is_some_and(|s| {
+                                let s = s.read(cx);
+                                s.workspace() == c.scope() && s.entry_id() == entry
+                            }))
+                    })
+                },
+                Session::is_waiting,
+            );
             out.push(LiveTurn {
                 title: m.name.clone(),
                 detail,
                 elapsed,
                 meta: format!("{session_label} · {model}"),
                 resources,
+                waiting,
                 target: TurnTarget::Council {
                     repo: c.repo.clone(),
                     task: c.task.clone(),
@@ -537,6 +553,7 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
             elapsed,
             meta: format!("{session_label} · {}", turn_model(s)),
             resources: s.resources(cx),
+            waiting: s.is_waiting(),
             target: TurnTarget::Fix {
                 repo: f.repo.clone(),
                 task: f.task.clone(),

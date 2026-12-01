@@ -65,7 +65,9 @@ same manifest. Recording the first member ends the tab-only stage.
    (`crates/core/src/sessions.rs:118`). The manifest saves the resulting label and commit or error.
 2. Provisioning journals worktree creation, copying, and installation in the manifest. Retries,
    branch overrides, and recreation keep the saved comparison base. Assembly retries keep it
-   when the requested base is unchanged. A member reports Ready after saving its ready state.
+   when the requested base is unchanged. Progress identifies each repository by name and branch.
+   The result page shows the same labels and offers checkout paths on hover. A member reports
+   Ready after saving its ready state.
 3. If the repository has no recipe, the session records the selected plugin provider's scope
    and id before adding the worktree. Assembly previews the provider's install and reuses the
    saved provider on retry. Setup and removal recheck consent. Cleanup shows the declared
@@ -98,6 +100,7 @@ missions sharing one Default workspace, moved refs, overrides, assembly and prov
 replaced worktrees, recreation from older manifests, worker checkout eligibility, and provider
 setup and teardown with an encrypted override.
 `crates/kernel/src/workspace.rs` checks that an empty mission stays selected across a rescan.
+`crates/kernel/src/calls/worksets.rs` checks multi-repository progress labels.
 `crates/kernel/src/workset.rs` checks a held comparison through recipe acceptance and worktree
 updates. The headless UI tests in `crates/app/tests/session_status.rs` check the Overview counts
 and error label. All run through the workspace `make check` gate.

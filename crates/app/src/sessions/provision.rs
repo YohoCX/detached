@@ -83,24 +83,27 @@ pub(crate) fn page(cx: &App) -> Option<AnyView> {
     (sheet.read(cx).page_mode() && sheet.read(cx).in_scope(cx)).then(|| sheet.into())
 }
 
-pub(crate) fn provisional(cx: &App) -> Option<String> {
+pub(crate) fn new_page(cx: &App) -> Option<(String, Option<String>)> {
     let sheet = sheet(cx)?;
     let s = sheet.read(cx);
-    if s.page_mode() && s.in_scope(cx) {
-        match &s.dialog {
-            Some(Dialog::Form(_)) => {
-                let value = s.name.read(cx).value();
-                return Some(if value.is_empty() {
+    if !s.in_scope(cx) {
+        return None;
+    }
+    match &s.dialog {
+        Some(Dialog::Form(Form { set: None, .. })) => {
+            let name = s.name.read(cx).value();
+            Some((
+                if name.trim().is_empty() {
                     "New session".into()
                 } else {
-                    value.to_string()
-                });
-            }
-            Some(Dialog::Result(_, set, _)) => return Some(set.name.clone()),
-            _ => {}
+                    name.trim().to_owned()
+                },
+                None,
+            ))
         }
+        Some(Dialog::Result(_, set, true)) => Some((set.name.clone(), Some(set.id.clone()))),
+        _ => None,
     }
-    None
 }
 
 fn sheet(cx: &App) -> Option<Entity<Sheet>> {

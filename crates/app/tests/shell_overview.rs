@@ -220,14 +220,19 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
     });
     assert_eq!(label(app, "doc.chat").as_deref(), Some("New mission"));
     assert_eq!(
-        label(app, "tabs.noRepos").as_deref(),
-        Some("No repos attached")
+        label(app, "title.session").as_deref(),
+        Some("New mission No repos attached")
     );
     assert!(app.find("doc.session-overview").is_none());
     assert!(app.find("sessions.provision").is_none());
     assert!(app.find("sessions").is_some_and(|e| e.visible()));
     assert!(app.find("session.explorer").is_none());
     assert_eq!(app.find("rail.chats").unwrap().selected(), Some(true));
+    app.click("title.chatOnly");
+    assert!(app.find("chat.only").is_some());
+    app.click("title.chatTab");
+    assert!(app.find("chat.only").is_none());
+    assert!(app.find("doc.session-overview").is_none());
 
     app.click("rail.overview");
     let row = SharedString::from(format!("sessions.row.{id}"));
@@ -273,6 +278,57 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
     wait_until(app, |app| {
         app.workspace(|w, _| w.session_id() == sessions::MAIN)
     });
+}
+
+#[gpui_kit::test]
+fn the_new_session_page_has_one_rail_selection_and_its_own_breadcrumb(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click("title.newMission");
+    wait_until(app, |app| app.find("chat.send").is_some());
+    app.input("pong");
+    app.press("enter");
+    wait_until(app, |app| label(app, "doc.chat").as_deref() == Some("pong"));
+    assert_eq!(
+        label(app, "title.session").as_deref(),
+        Some("pong No repos attached")
+    );
+
+    app.click("sessions.new");
+    assert_eq!(label(app, "title.session").as_deref(), Some("New session"));
+    let selected = |app: &mut VisualTestContext, id| app.find(id).unwrap().selected();
+    assert_eq!(selected(app, "rail.chats"), Some(false));
+    assert_eq!(selected(app, "sessions.row.main"), Some(false));
+    assert_eq!(selected(app, "sessions.provisional"), Some(true));
+
+    app.input("Provisioned");
+    app.click(("sessions.repository", 0usize));
+    wait_until(app, |app| {
+        app.find("sessions.create.submit")
+            .is_some_and(|button| button.disabled().is_none())
+    });
+    app.click("sessions.create.submit");
+    wait_until(app, |app| {
+        app.find("sessions.openCreated")
+            .is_some_and(|button| button.disabled().is_none())
+    });
+    let id = app.workspace(|w, _| {
+        w.sessions()
+            .iter()
+            .find(|set| set.name == "Provisioned")
+            .unwrap()
+            .id
+            .clone()
+    });
+    let row = SharedString::from(format!("sessions.row.{id}"));
+    assert_eq!(app.find(row).unwrap().selected(), Some(true));
+    assert!(app.find("sessions.provisional").is_none());
+    assert_eq!(selected(app, "rail.chats"), Some(false));
+    assert_eq!(selected(app, "sessions.row.main"), Some(false));
+    assert_eq!(label(app, "title.session").as_deref(), Some("Provisioned"));
 }
 
 #[gpui_kit::test]
@@ -391,21 +447,26 @@ fn needs_you_shows_live_asks_and_stale_docs_with_inline_actions_and_cmd_j(cx: &m
         label(app, ("right.turn.detail", 0usize)).as_deref(),
         Some("Write notes.txt")
     );
+    assert_eq!(
+        app.find(("right.turn.open", 0usize)).unwrap().description(),
+        Some("Waiting for you")
+    );
+    assert!(label(app, "overview.summary").unwrap().ends_with("1 turn running"));
 
     // Cmd+J opens the centered Ask sheet over any screen and toggles closed on a second Cmd+J.
     app.press("secondary-j");
     assert!(app.find("ask.sheet").is_some_and(|e| e.visible()));
-    assert!(app.find("ask.sheet.allow").is_some());
-    assert!(app.find("ask.sheet.always").is_some());
-    assert!(app.find("ask.sheet.deny").is_some());
+    assert_eq!(label(app, "ask.sheet.allow").as_deref(), Some("Allow once"));
+    assert_eq!(label(app, "ask.sheet.always").as_deref(), Some("Always allow"));
+    assert_eq!(label(app, "ask.sheet.deny").as_deref(), Some("Deny"));
     app.press("secondary-j");
     assert!(app.find("ask.sheet").is_none());
 
     app.click("rail.overview");
     assert!(app.find("overview.page").is_some_and(|e| e.visible()));
-    assert!(app.find(("needs.allow", 0usize)).is_some());
-    assert!(app.find(("needs.always", 0usize)).is_some());
-    assert!(app.find(("needs.deny", 0usize)).is_some());
+    assert_eq!(label(app, ("needs.allow", 0usize)).as_deref(), Some("Allow once"));
+    assert_eq!(label(app, ("needs.always", 0usize)).as_deref(), Some("Always allow"));
+    assert_eq!(label(app, ("needs.deny", 0usize)).as_deref(), Some("Deny"));
 
     app.click(("needs.deny", 0usize));
     wait_until(app, |cx| cx.find(("needs.deny", 0usize)).is_none());

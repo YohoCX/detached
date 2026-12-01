@@ -18,8 +18,6 @@ use gpui_kit::{
     Render, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, WeakEntity, Window,
     div, prelude::FluentBuilder, px,
 };
-use kernel::workspace::Workspace;
-
 use super::{DocTab, DragDoc, Missing, missing, panes};
 use crate::ui::key_hints::HintClick;
 use crate::ui::{self, DrawnMenu, Icon, TAB_TITLE, radius, space, text, theme};
@@ -356,7 +354,7 @@ impl TabGroupRenderer for Group {
                         let icon = match &tab.read(cx).doc {
                             kernel::doc::Doc::Chat { .. } => Icon::Chat,
                             kernel::doc::Doc::File(_) => Icon::File,
-                            kernel::doc::Doc::Diff(_) => Icon::Edit,
+                            kernel::doc::Doc::Diff(_) => Icon::Changes,
                             kernel::doc::Doc::Mr { .. } => Icon::Mr,
                             kernel::doc::Doc::Log { .. } => Icon::Branch,
                             kernel::doc::Doc::Terminal { .. }
@@ -407,7 +405,6 @@ impl TabGroupRenderer for Group {
             menu.button(("tabs.more", node.as_u64() as usize), trigger, window, cx)
         });
         let fit = self.1.clone();
-        let tab_only = Workspace::get(cx).session_tab_only();
         let area = div()
             .flex()
             .flex_1()
@@ -461,20 +458,7 @@ impl TabGroupRenderer for Group {
                 self.0
                     .upgrade()
                     .is_some_and(|a| panes::is_first(a.read(cx), node)),
-                |d| {
-                    d.when(tab_only, |d| {
-                        d.child(
-                            div()
-                                .id("tabs.noRepos")
-                                .test_support()
-                                .aria_label("No repos attached")
-                                .text_size(text::small())
-                                .text_color(t.muted)
-                                .child("No repos attached"),
-                        )
-                    })
-                    .child(crate::sessions::more(window, cx))
-                },
+                |d| d.child(crate::sessions::more(window, cx)),
             )
             .into_any_element()
     }

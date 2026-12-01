@@ -162,7 +162,6 @@ pub fn assemble(
         if cancel.load(Ordering::SeqCst) {
             break;
         }
-        progress(&format!("Provisioning {}", row.name));
         let repo = &row.request.repo;
         let job = Job {
             ws,
@@ -656,6 +655,7 @@ fn provision_one(
         .branch
         .as_deref()
         .ok_or_else(|| Error::Other("This worktree no longer has a branch".into()))?;
+    (job.progress)(&format!("Working on {} · {branch}", info.name));
     let advance = |stage, head: Option<String>, registration: Option<PathBuf>| {
         let mut set = set.borrow_mut();
         set.members[i].stage = stage;

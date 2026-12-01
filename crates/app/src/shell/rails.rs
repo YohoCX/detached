@@ -42,11 +42,23 @@ pub(super) struct LeftData<'a> {
 pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
     let t = theme(cx);
     let w = Workspace::get(cx);
-    let draft = sessions::provision::provisional(cx);
-    let browsing = draft.is_none();
+    let new = (d.view == ShellView::Session)
+        .then(|| sessions::provision::new_page(cx))
+        .flatten();
+    let saved = new.as_ref().and_then(|(_, id)| id.as_deref());
+    let browsing = d.view == ShellView::Session && new.is_none();
     let in_overview = d.view == ShellView::Overview;
-    let in_chats =
-        d.view == ShellView::Session && (dock::is_shown("chats", cx) || w.session_tab_only());
+    let in_chats = browsing && chats_selected(cx);
+    let archived = browsing && w.shown() == Some(&Doc::SessionArchive);
+    let selected_session = if browsing && !in_chats && !archived {
+        Some(w.session_id())
+    } else {
+        saved
+    };
+    let selected_chat = browsing.then(|| w.shown()).flatten();
+    let provisional = new.as_ref().filter(|_| {
+        !w.sessions().iter().any(|s| s.listed() && saved == Some(s.id.as_str()))
+    });
 
     let fold = ui::titled_action(
         ui::icon_button("sessions.fold", Icon::PanelLeft.size(rail::ICON), cx),
@@ -140,17 +152,18 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .gap(space::XXS)
         .child(session_row(
             None,
-            d.view,
             chats_by_session.remove(MAIN).unwrap_or_default(),
-            browsing,
+            selected_session,
+            selected_chat,
             cx,
         ))
-        .when_some(draft, |list, name| {
+        .when_some(provisional, |list, (name, _)| {
             list.child(
                 div()
                     .id("sessions.provisional")
                     .test_support()
                     .role(Role::ListItem)
+                    .aria_label(name.clone())
                     .aria_selected(true)
                     .px(space::MD)
                     .py(space::SM)
@@ -159,15 +172,15 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                     .shadow(vec![ui::marker(cx)])
                     .text_size(text::body())
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(name),
+                    .child(name.clone()),
             )
         })
         .children(w.sessions().iter().filter(|s| s.listed()).map(|set| {
             session_row(
                 Some(set),
-                d.view,
                 chats_by_session.remove(&set.id).unwrap_or_default(),
-                browsing,
+                selected_session,
+                selected_chat,
                 cx,
             )
         }));
@@ -278,7 +291,6 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
 
     let archive_count = dock::archived_tabs(cx).len()
         + w.sessions().iter().filter(|s| s.archived.is_some()).count();
-    let archived = d.view == ShellView::Session && w.shown() == Some(&Doc::SessionArchive);
     let archive_label = if archive_count > 0 {
         format!("Archive · {archive_count}")
     } else {
@@ -389,6 +401,12 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+fn chats_selected(cx: &App) -> bool {
+    let w = Workspace::get(cx);
+    dock::is_shown("chats", cx)
+        || w.session_tab_only() && matches!(w.shown(), Some(Doc::Chat { .. }))
+}
+
 pub(super) fn slim_left(
     view: ShellView,
     waiting_count: usize,
@@ -399,9 +417,17 @@ pub(super) fn slim_left(
     let t = theme(cx);
     let w = Workspace::get(cx);
     let in_overview = view == ShellView::Overview;
-    let in_chats =
-        view == ShellView::Session && (dock::is_shown("chats", cx) || w.session_tab_only());
-    let archived = view == ShellView::Session && w.shown() == Some(&Doc::SessionArchive);
+    let new = (view == ShellView::Session)
+        .then(|| sessions::provision::new_page(cx))
+        .flatten();
+    let browsing = view == ShellView::Session && new.is_none();
+    let in_chats = browsing && chats_selected(cx);
+    let archived = browsing && w.shown() == Some(&Doc::SessionArchive);
+    let selected_session = if browsing && !in_chats && !archived {
+        Some(w.session_id())
+    } else {
+        new.as_ref().and_then(|(_, id)| id.as_deref())
+    };
     let archive_count = dock::archived_tabs(cx).len()
         + w.sessions().iter().filter(|s| s.archived.is_some()).count();
 
@@ -451,7 +477,7 @@ pub(super) fn slim_left(
 
     let explorer = explorer_folded.then(|| explorer_fold_button("explorer.fold", cx));
     let session_buttons = (w.sessions().iter().filter(|s| s.listed())).map(|set| {
-        let active = view == ShellView::Session && w.session_id() == set.id;
+        let active = selected_session == Some(set.id.as_str());
         let signal =
             Some(data::session_signal(cx, Some(set)).signal).filter(|s| *s != Signal::Neutral);
         let letter: String = set.name.chars().take(1).collect();
@@ -821,8 +847,12 @@ fn turn_card(i: usize, turn: &LiveTurn, cx: &App) -> AnyElement {
                         .text_size(text::small())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.fg)
+                        .when(turn.waiting, |d| d.aria_description("Waiting for you"))
                         .on_hint_click(move |_, w, cx| open_target.open(w, cx))
-                        .child(ui::signal_dot(Signal::Pulse, cx))
+                        .child(ui::signal_dot(
+                            if turn.waiting { Signal::Wait } else { Signal::Pulse },
+                            cx,
+                        ))
                         .child(div().min_w_0().truncate().child(turn.title.clone())),
                 )
                 .child(
@@ -1019,9 +1049,9 @@ fn plugin_row(plugin: &Plugin, cx: &App) -> AnyElement {
 
 fn session_row(
     set: Option<&Workset>,
-    view: ShellView,
     chats: Vec<chat::Tab>,
-    browsing: bool,
+    selected_session: Option<&str>,
+    selected_chat: Option<&Doc>,
     cx: &App,
 ) -> AnyElement {
     let w = Workspace::get(cx);
@@ -1030,10 +1060,11 @@ fn session_row(
         (set.id.as_str(), set.name.as_str())
     });
     let expanded = w.session_id() == id;
-    let selected = view == ShellView::Session
-        && browsing
-        && expanded
-        && w.shown() != Some(&Doc::SessionArchive);
+    let active_chat = |repo: &str, n| {
+        expanded && matches!(selected_chat, Some(Doc::Chat { repo: r, n: i }) if r == repo && *i == n)
+    };
+    let selected =
+        selected_session == Some(id) && !chats.iter().any(|tab| active_chat(&tab.repo, tab.n));
     let meta = data::session_signal(cx, set);
 
     let chats: Vec<_> = chats
@@ -1066,7 +1097,7 @@ fn session_row(
             repo: repo.clone(),
             n,
         };
-        let active = selected && w.shown() == Some(&doc);
+        let active = active_chat(&repo, n);
         let title = chat
             .as_ref()
             .and_then(|c| c.read(cx).topic(cx))
