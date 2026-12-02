@@ -57,8 +57,9 @@ Darwin)
   for arch in arm64:aarch64 x64:x86_64; do
     target=${arch#*:}-apple-darwin
     arch=${arch%:*}
-    # One target at a time: both at once stalled the CI runner for hours.
-    cargo build --release -p detached-app --target "$target"
+    # One target and binary at a time: each LTO link peaks near 6 GB, more than a CI runner holds twice.
+    cargo build --release -p detached-app --target "$target" --bin detached-cli
+    cargo build --release -p detached-app --target "$target" --bin detached
     package --target "$target" -f app
     mkdir "$out/$arch"
     mv "$out/Detached.app" "$out/$arch/"
