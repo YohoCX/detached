@@ -53,29 +53,27 @@ Darwin)
     echo "warning: no valid \"Detached Dev\" identity (see make sign-setup): signing ad-hoc." >&2
     identity=-
   fi
-  rustup target add aarch64-apple-darwin x86_64-apple-darwin
-  for arch in arm64:aarch64 x64:x86_64; do
-    target=${arch#*:}-apple-darwin
-    arch=${arch%:*}
-    # One target and binary at a time: each LTO link peaks near 6 GB, more than a CI runner holds twice.
-    cargo build --release -p detached-app --target "$target" --bin detached-cli
-    cargo build --release -p detached-app --target "$target" --bin detached
-    package --target "$target" -f app
-    mkdir "$out/$arch"
-    mv "$out/Detached.app" "$out/$arch/"
-    # The packager cannot set the rank: Owner makes Detached the default app for its file types.
-    plist="$out/$arch/Detached.app/Contents/Info.plist"
-    for i in $(seq 0 $(($(plutil -extract CFBundleDocumentTypes raw "$plist") - 1))); do
-      /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:$i:LSHandlerRank string Owner" "$plist"
-    done
-    # Nested code is signed before the bundle that holds it.
-    codesign --force --options runtime -s "$identity" "$out/$arch/Detached.app/Contents/MacOS/detached-cli"
-    codesign --force --options runtime -s "$identity" "$out/$arch/Detached.app"
-    ditto -c -k --keepParent "$out/$arch/Detached.app" "$out/Detached-macos-$arch.zip"
-    # Cargo's detached.dSYM is a link to deps/detached-<hash>.dSYM.
-    cp -RL "target/$target/release/detached.dSYM" "$out/$arch/"
-    ditto -c -k --keepParent "$out/$arch/detached.dSYM" "$out/Detached-macos-$arch-dSYM.zip"
+  target=aarch64-apple-darwin
+  arch=arm64
+  rustup target add $target
+  # One binary at a time: each LTO link peaks near 6 GB, more than a CI runner holds twice.
+  cargo build --release -p detached-app --target "$target" --bin detached-cli
+  cargo build --release -p detached-app --target "$target" --bin detached
+  package --target "$target" -f app
+  mkdir "$out/$arch"
+  mv "$out/Detached.app" "$out/$arch/"
+  # The packager cannot set the rank: Owner makes Detached the default app for its file types.
+  plist="$out/$arch/Detached.app/Contents/Info.plist"
+  for i in $(seq 0 $(($(plutil -extract CFBundleDocumentTypes raw "$plist") - 1))); do
+    /usr/libexec/PlistBuddy -c "Add :CFBundleDocumentTypes:$i:LSHandlerRank string Owner" "$plist"
   done
+  # Nested code is signed before the bundle that holds it.
+  codesign --force --options runtime -s "$identity" "$out/$arch/Detached.app/Contents/MacOS/detached-cli"
+  codesign --force --options runtime -s "$identity" "$out/$arch/Detached.app"
+  ditto -c -k --keepParent "$out/$arch/Detached.app" "$out/Detached-macos-$arch.zip"
+  # Cargo's detached.dSYM is a link to deps/detached-<hash>.dSYM.
+  cp -RL "target/$target/release/detached.dSYM" "$out/$arch/"
+  ditto -c -k --keepParent "$out/$arch/detached.dSYM" "$out/Detached-macos-$arch-dSYM.zip"
   ;;
 MINGW* | MSYS* | CYGWIN*)
   cargo build --release -p detached-app

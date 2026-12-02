@@ -5,11 +5,18 @@ in separate checkouts and run Claude Code, Codex or Antigravity beside your code
 
 ## Install
 
-On macOS 15 or later (Apple silicon or Intel), use the installer script to put Detached
+On macOS 15 or later on Apple silicon, use the installer script to put Detached
 in `/Applications`.
 
 ```sh
 curl -fsSL https://github.com/YohoCX/detached/releases/latest/download/install.sh | sh
+```
+
+Intel Macs stay on 0.8.0, the last build for them:
+
+```sh
+curl -fsSL https://github.com/YohoCX/detached/releases/latest/download/install.sh |
+  DETACHED_URL=https://github.com/YohoCX/detached/releases/download/v0.8.0/Detached-macos-x64.zip sh
 ```
 
 On Linux x86-64 with a Vulkan or GL driver, download `Detached-linux-amd64.deb` or

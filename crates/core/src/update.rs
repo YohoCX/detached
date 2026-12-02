@@ -502,7 +502,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let packages = [
             ("macos-aarch64", "Detached-macos-arm64.zip"),
-            ("macos-x86_64", "Detached-macos-x64.zip"),
             ("linux-x86_64", "Detached-linux-x86_64.AppImage"),
             ("linux-x86_64-deb", "Detached-linux-amd64.deb"),
         ];
@@ -530,15 +529,11 @@ mod tests {
             assert_eq!(release.url, format!("https://x/{file}"));
             verify(file.as_bytes(), &release.signature, &key).unwrap();
         }
-        if cfg!(target_os = "macos") {
-            let arch = if cfg!(target_arch = "aarch64") {
-                "arm64"
-            } else {
-                "x64"
-            };
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
             let mine = release(json, &platform(), "0.2.9").unwrap().unwrap();
-            assert_eq!(mine.url, format!("https://x/Detached-macos-{arch}.zip"));
+            assert_eq!(mine.url, "https://x/Detached-macos-arm64.zip");
         }
+        assert_eq!(release(json, "macos-x86_64", "0.2.9").unwrap(), None);
         assert_eq!(release(json, "linux-aarch64", "0.2.9").unwrap(), None);
         assert_eq!(release(json, "windows-x86_64", "0.2.9").unwrap(), None);
         assert!(release(&json[..40], "linux-x86_64", "0.2.9").is_err());
