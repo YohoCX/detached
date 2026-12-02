@@ -85,13 +85,15 @@ dpkg --install "$relay"
 installed=true
 [ "$(/usr/bin/detached-server --version)" = "detached-server $version" ]
 cmp crates/server/packaging/detached-server@.service "/usr/lib/systemd/system/detached-server@.service"
+# ExecStartPre runs as the dynamic user, which cannot read systemd 249's credentials.
+chmod 0644 "$work/$cache"
 mkdir -p "$dropin"
 cat > "$dropin/tls.conf" <<EOF
 [Service]
 PrivateNetwork=yes
-LoadCredential=relay-cert:$work/$cache
+BindReadOnlyPaths=$work/$cache:/run/relay-cert
 ExecStartPre=/usr/bin/install -d -m 0700 /var/lib/detached-server/acme
-ExecStartPre=/usr/bin/install -m 0600 \${CREDENTIALS_DIRECTORY}/relay-cert /var/lib/detached-server/acme/$cache
+ExecStartPre=/usr/bin/install -m 0600 /run/relay-cert /var/lib/detached-server/acme/$cache
 EOF
 systemctl daemon-reload
 systemctl start "$unit" || { journalctl -u "$unit" --no-pager -n 60; exit 1; }
