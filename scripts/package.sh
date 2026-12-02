@@ -54,10 +54,11 @@ Darwin)
     identity=-
   fi
   rustup target add aarch64-apple-darwin x86_64-apple-darwin
-  cargo build --release -p detached-app --target aarch64-apple-darwin --target x86_64-apple-darwin
   for arch in arm64:aarch64 x64:x86_64; do
     target=${arch#*:}-apple-darwin
     arch=${arch%:*}
+    # One target at a time: both at once stalled the CI runner for hours.
+    cargo build --release -p detached-app --target "$target"
     package --target "$target" -f app
     mkdir "$out/$arch"
     mv "$out/Detached.app" "$out/$arch/"
