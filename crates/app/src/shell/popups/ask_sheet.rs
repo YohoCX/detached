@@ -179,6 +179,7 @@ impl AskSheet {
                         cx.notify();
                     }))
                 });
+                let listed = q.options.iter().any(|o| !o.description.is_empty());
                 let chips = div()
                     .flex()
                     .flex_wrap()
@@ -189,8 +190,10 @@ impl AskSheet {
                         row.child(
                             ui::quiet_button(("ask.sheet.other", i), "Other…", cx)
                                 .test_support()
-                                .h(segment::height())
-                                .rounded(ui::radius::PILL)
+                                .map(|b| match listed {
+                                    true => b.w_full().py(space::SM).rounded(ui::radius::ITEM),
+                                    false => b.h(segment::height()).rounded(ui::radius::PILL),
+                                })
                                 .bg(theme(cx).card_inset)
                                 .on_hint_click(cx.listener(move |this, _, window, cx| {
                                     let picked = this

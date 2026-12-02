@@ -1295,19 +1295,29 @@ impl ChatView {
             .child(provider)
             .children(pickers)
             .child(more);
+        // While a turn runs, Stop stands in for an empty Send.
+        let send = (stop.is_none() || !empty).then_some(send);
+        let end = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(size::GAP)
+            .children(ctx)
+            .children(week)
+            .children(stop)
+            .children(restart)
+            .when(terminal, |bar| bar.child("In terminal"))
+            .children(send);
         div()
             .flex()
             .items_end()
             .gap(size::GAP)
             .text_size(text::small())
             .when(online, |d| d.child(pickers))
-            .when(!online, |d| d.child("Waiting for host"))
-            .children(ctx)
-            .children(week)
-            .children(stop)
-            .children(restart)
-            .when(terminal, |bar| bar.child("In terminal"))
-            .child(send)
+            .when(!online, |d| {
+                d.child(div().flex_1().child("Waiting for host"))
+            })
+            .child(end)
     }
 
     fn provider(&self, preset: &Preset, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -2344,6 +2354,7 @@ impl ChatView {
                 })
             });
             let (me, ask_id) = (self.me.clone(), id.to_string());
+            let listed = question.options.iter().any(|o| !o.description.is_empty());
             let other = interactive.then(|| {
                 let multi = question.multi;
                 let button = Button::new(SharedString::from(format!("chat.other.{i}.{q}")))
@@ -2351,8 +2362,10 @@ impl ChatView {
                     .aria_expanded(input.is_some())
                     .justify_start()
                     .px(space::MD)
-                    .py(space::XS)
-                    .rounded(radius::PILL)
+                    .map(|b| match listed {
+                        true => b.w_full().py(space::SM).rounded(radius::ITEM),
+                        false => b.py(space::XS).rounded(radius::PILL),
+                    })
                     .text_size(text::small())
                     .bg(t.card_inset)
                     .when(input.is_some(), |d| {
@@ -2393,7 +2406,7 @@ impl ChatView {
             div()
                 .flex()
                 .flex_col()
-                .gap(space::XS)
+                .gap(space::SM)
                 .child(
                     div()
                         .text_size(text::small())
@@ -2412,6 +2425,7 @@ impl ChatView {
                 .children(field)
                 .children(answered)
         });
+        let rows: Vec<_> = rows.collect();
         let buttons = interactive.then(|| {
             let b = div().flex().flex_row_reverse().gap(space::MD);
             match asking {
@@ -2529,7 +2543,9 @@ impl ChatView {
             .children(header_detail)
             .children(input_block)
             .children(lines)
-            .children(rows)
+            .when(!rows.is_empty(), |d| {
+                d.child(div().flex().flex_col().gap(space::LG).children(rows))
+            })
             .children(always_note)
             .children(buttons)
             .when(!open, |b| {

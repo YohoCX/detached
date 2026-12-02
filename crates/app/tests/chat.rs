@@ -1513,8 +1513,8 @@ fn question_chips_enable_send_answer_and_the_card_reports_answered(cx: &mut Test
     let right = cx.find(right_id.clone()).unwrap();
     assert_eq!(right.label(), Some("Right"));
     assert_eq!(right.description(), Some("r"));
-    assert!(left.bounds().right() <= right.bounds().left());
-    assert_eq!(left.bounds().top(), right.bounds().top());
+    assert!(left.bounds().bottom() <= right.bounds().top());
+    assert_eq!(left.bounds().left(), right.bounds().left());
     assert_eq!(label(cx, ("chat.deny", i)).as_deref(), Some("Skip"));
     let send = ("chat.allow", i);
     assert_eq!(label(cx, send).as_deref(), Some("Send answer"));

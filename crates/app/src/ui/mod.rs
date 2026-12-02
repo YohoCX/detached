@@ -327,11 +327,19 @@ pub(crate) fn option_chip(
         .aria_selected(selected)
         .aria_toggled(selected.into())
         .max_w_full()
-        .gap(space::XS)
         .px(space::MD)
-        .py(space::XS)
-        .rounded(radius::PILL)
         .text_size(text::small())
+        // A described option is a row of a list, its description under the label.
+        .map(|d| match option.description.is_empty() {
+            true => d.gap(space::XS).py(space::XS).rounded(radius::PILL),
+            false => d
+                .w_full()
+                .flex_col()
+                .items_start()
+                .gap(space::XXS)
+                .py(space::SM)
+                .rounded(radius::ITEM),
+        })
         .bg(if selected { t.active_bg } else { t.card_inset })
         .when(selected, |d| d.shadow(vec![marker(cx)]))
         .when(!selected, |d| d.hover(|s| s.bg(t.hover)))
