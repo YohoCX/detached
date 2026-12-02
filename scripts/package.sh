@@ -82,6 +82,12 @@ MINGW* | MSYS* | CYGWIN*)
   ;;
 *)
   cargo build --release -p detached-app
+  # appimagetool rejects an AppRun others cannot execute; the packager downloads it as 0764.
+  tools="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage"
+  mkdir -p "$tools"
+  [ -f "$tools/AppRun-x86_64" ] || curl -fsSL -o "$tools/AppRun-x86_64" \
+    https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+  chmod 755 "$tools/AppRun-x86_64"
   package -f deb,appimage
   mv "$out"/*.deb "$out/Detached-linux-amd64.deb"
   mv "$out"/*.AppImage "$out/Detached-linux-x86_64.AppImage"
