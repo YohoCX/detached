@@ -21,7 +21,9 @@ commands their tabs and worktree recipes may run.
 - `active(state, ws, id)` resolves the install in a workspace. `provider(state, ws)` selects
   a worktree recipe. `Provider::load(state)` checks the provider recorded by a session.
 - `spec(state, plugin, cmd, cwd)` resolves argv and a filtered environment. `run(spec, cancel)`
-  captures its output. `execute` and `with_spec` check consent through spawn. `rows(state, ws, id, tab, cwd, cancel)` parses a table's output.
+  captures its output. `execute` and `with_spec` check consent through spawn; `execute` refuses a
+  confirmed command whose program or arguments changed. `rows(state, ws, id, tab, cwd, cancel)`
+  parses a table's output; `rows_for` does the same for an already resolved `Plugin`.
 
 ## Flow
 
@@ -49,7 +51,7 @@ commands their tabs and worktree recipes may run.
 
 - Consent covers the copied files at their accepted hash. Programs on the login PATH can
   change independently. Each command checks consent against the installed files again
-  (`crates/core/src/plugins.rs:363`).
+  (`crates/core/src/plugins.rs:420`).
 - Programs are absolute entries resolved from the login PATH or relative files in the installed
   plugin. They inherit the login environment with `DETACHED_*` removed.
 - A selected provider that is off or needs review stops the operation with its name. A failed

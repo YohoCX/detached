@@ -23,8 +23,9 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
 - `join_worker(cx, conductor, worker)` saves both IDs in the conductor's existing group or creates one.
 - `report(cx, from, to, text) -> Task<Result<()>>` saves a worker's final report for its assigned conductor.
   It follows that assignment across group changes. Repeating the same report is idempotent.
-- `watch(cx, watcher, &WatchAct) -> Result<String>` — one message once a running process is ready
+- `watch(cx, watcher, &Identity, &WatchAct) -> Result<String>` — one message once a running process is ready
   (or exits or fails first), or once a pipeline ends.
+- `workers(scope, cx)` lists the local worker sessions or the scope's mirrored workers.
 - `stop(cx, &session)` — cancels the running turns of the session's group and holds its wakes.
 - `WAKE`, `CAP` (5), `HELD` (the note of a wake refused), `DETACHED`.
 

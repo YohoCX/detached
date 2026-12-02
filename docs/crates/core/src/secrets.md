@@ -28,7 +28,7 @@ A session provider can populate a checkout's override as part of worktree setup.
    The editor shows names and takes new values through masked fields.
 2. In a defined process or an authorized terminal, the store applies global values, values
    shared by the repository's checkouts, and then values for the checkout
-   (`crates/core/src/secrets.rs:171`). Terminal requests use the tab's starting checkout.
+   (`crates/core/src/secrets.rs:186`). Terminal requests use the tab's starting checkout.
 3. Plugin provider setup can write a checkout layer from JSON stdout. The process picker
    includes profiles present only in the active checkout. Successful managed worktree
    removal clears its checkout layer.

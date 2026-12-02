@@ -24,13 +24,13 @@ holds a resource in the selected workspace and machine.
 - `Skill::loads()` — trusted, no error, not overridden.
 - `Skills { folders, all }` — the folder list and every skill found, in precedence order.
 - `Skills::load(core, repo) -> Result<Skills>` — reads the list; `repo: None` reads the user's
-  folders alone, as used for a session chat's scratch directory (`crates/core/src/skills.rs:83`).
+  folders alone, as used for a session chat's scratch directory (`crates/core/src/skills.rs:84`).
 - `kernel::skills::get(cx, scope, repo)` holds the named listing. Repo status, the source
   toggle and reconnect refresh interested views.
 - `Scope::read_agents_skills(cx, on)` saves the source toggle on the captured machine.
 - `Skills::active()` — the skills that load.
 - `copy(skill, to) -> Result<()>` — writes the skill's files under `to`; refuses a store item whose
-  files no longer match its accepted hash (`crates/core/src/skills.rs:212`).
+  files no longer match its accepted hash (`crates/core/src/skills.rs:218`).
 
 ## Flow
 1. Read `Config` from settings and resolve the home and Claude config dir from the env.
@@ -42,7 +42,7 @@ holds a resource in the selected workspace and machine.
 5. Entries are read sorted by name, skipping `.detached-trash`; a folder without a `SKILL.md` is
    not a skill. Non-store skills get an error if `store::read` refuses their files.
 6. `add` sets `overridden` to the source of an earlier same-name skill that loads, and reads the
-   `description:` line of `SKILL.md`'s front matter (`crates/core/src/skills.rs:147`).
+   `description:` line of `SKILL.md`'s front matter (`crates/core/src/skills.rs:150`).
 
 ## Gotchas
 - Only a skill that loads overrides: an untrusted or broken skill earlier in the list lets a later
@@ -50,13 +50,13 @@ holds a resource in the selected workspace and machine.
 - A special file inside a skill folder is an error, listed with why. Links follow the CLI: in
   user and project skills any link loads and is copied as a link pointing back at the original; a
   store item's links must be relative and stay inside its folder; on Windows a copied skill with a
-  link inside is an error, since the plugin passes copies there (`crates/core/src/skills.rs:157`).
+  link inside is an error, since the plugin passes copies there (`crates/core/src/skills.rs:160`).
 - A store entry whose item opens but has no `SKILL.md` is skipped silently; one whose item fails
   to open is listed, untrusted, with the error, `SKILL.md` or not.
 - `copy` checks the hash only for store items (`hash: Some`); other skills copy as read.
 - `description` is a plain line scan, not YAML: it strips quotes, nothing more.
 - Session start ignores a load error and starts with no skills
-  (`crates/kernel/src/session.rs:1266`).
+  (`crates/kernel/src/session.rs:2835`).
 
 ## Tests
 - Unit tests in `crates/core/src/skills.rs`, on `Sandbox` with its own `CLAUDE_CONFIG_DIR`:

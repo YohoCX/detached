@@ -28,8 +28,9 @@ Runs a checkout's configured check for the host and saves its diagnostics and re
 1. Load `check` through the process store and require `agents = "start"`. Configure its
    command, working folder and env profile in Processes.
 2. The process runner checks the active branch against the existing subject trust rules.
-   Linked worktrees can use the main checkout's marks. A detached checkout is refused.
-   The rule also applies to manual starts of `check`. See `crates/core/src/council/marks.rs:170`.
+   Linked worktrees can use the main checkout's marks, matched by canonical path so a
+   symlinked alias counts. A detached checkout is refused.
+   The rule also applies to manual starts of `check`. See `crates/core/src/council/marks.rs:184`.
 3. The PTY runner spools its usual plain-text, redacted lines to a file on the host. The
    exit code determines success. A failure summary keeps diagnostic lines and nearby stack
    frames, with a short tail for output it cannot recognize. The fingerprint uses a sorted,

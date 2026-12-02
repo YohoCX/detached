@@ -20,7 +20,7 @@ Records Rust panics and native crashes so the kernel can show a notice on the ne
 ## Flow
 
 1. The primary process claims ownership before opening the marker file and installing the
-   handlers (`crates/app/src/main.rs:69`).
+   handlers (`crates/app/src/main.rs:83`).
 2. A fatal signal writes the PID and signal number to the open marker file. The handler restores
    the default action and raises the signal again (`crates/core/src/crash/native.rs:38`).
 3. The next primary process converts the marker into a report and clears the marker. The report

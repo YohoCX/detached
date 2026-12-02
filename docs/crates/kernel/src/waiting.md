@@ -44,7 +44,7 @@ The Needs you sheet and HUD, Overview, the session switcher, and the macOS Dock 
    empty-query list. The session room filters by workspace and session. The sheet can answer
    permissions and questions in place, merge or dismiss a ready fix, update or ignore a stale doc,
    or open an entry in its own workspace and session. Opening a chat in another session restores
-   that session's layout and selects the requested chat tab (`crates/kernel/src/workspace.rs:354`).
+   that session's layout and selects the requested chat tab (`crates/kernel/src/workspace.rs:563`).
    Overview and Cmd+J show other waiting items first, then stale docs grouped by checkout and
    host scope. Each group leads with the doc with the most newer commits. The muted count row
    reveals the rest in place and becomes Show fewer. Left and Right in Cmd+J skip hidden docs

@@ -20,7 +20,8 @@ controls the interval, and the repository row shows fetch errors.
 
 ## Flow
 
-1. The kernel restarts the timer when the interval changes. A tick skips while a manual fetch,
+1. Git Settings saves the interval on the selected machine through `Scope::edit_settings` with
+   `SettingsEdit::AutoFetchSeconds`. The kernel restarts the timer when the interval changes. A tick skips while a manual fetch,
    pull or automatic round is in progress (`crates/kernel/src/autofetch.rs:68`).
 2. The round takes up to four repositories at a time from the local backing workspace, sharing one
    fetch across linked worktrees. Git fetches all remotes with the configured credentials.

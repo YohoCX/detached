@@ -45,6 +45,8 @@ clients attached. Each viewer reconstructs its screen from the same ordered stre
 - The journal retains up to 8 MiB of output or 8,192 changes per PTY, whichever fills first.
   A request for an older offset is refused. The PTY and caught-up viewers keep running.
 - The local view's document ID is independent of the ID used by the owner socket.
+- Under `cfg(test)` or core's `e2e` feature, an executable `$SHELL` wins over the account's
+  shell, so tests run a plain shell without the owner's rc files.
 
 ## Tests
 

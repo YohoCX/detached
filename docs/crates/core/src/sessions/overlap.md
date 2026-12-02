@@ -22,9 +22,9 @@ repository. Each warning names the repository, the other session and their share
    registrations and compares usable members of the same local
    repository. It combines Git status paths with the committed diff from the merge base of the
    saved comparison commit and the worktree's HEAD. It includes both paths of a rename
-   (`crates/core/src/sessions/overlap.rs:66`).
+   (`crates/core/src/sessions/overlap.rs:99`).
 3. The resource reloads on window activation and polls every five seconds while held and visible.
-   Polling covers peers outside the current workspace's watches (`crates/kernel/src/workset.rs:16`).
+   Polling covers peers outside the current workspace's watches (`crates/kernel/src/workset.rs:17`).
 
 ## Gotchas
 - If the default remote head was unavailable when the base was saved, overlap uses Git's default

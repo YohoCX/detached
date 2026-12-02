@@ -15,7 +15,7 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 - `Scope::remote(machine, workspace, open)` — constructs a byte-pipe route.
 - `Scope::loopback(machine, workspace, host)` — constructs a route to a kernel in the same process.
 - `Scope::status(cx, repo)` — returns a task for the repository status or an error.
-- `Scope::working_line_counts(cx, repo)` — returns a task for the per-file Git diff counts.
+- `Scope::working_line_counts(cx, repo)` — per-file Git diff counts; `compare_line_counts` takes a `base`.
 - `Scope::folders(cx, path)` — lists the target machine's subfolders at an absolute path or its home.
 - `Scope::branches(cx, repo)` — returns the local and remote-tracking branches of a checkout.
 - `Scope::edit_workspace(cx, edit)` — applies a `WorkspaceEdit`, returning the ID for a workspace save
@@ -88,7 +88,7 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
    a live ticket from the same endpoint and workspace for network calls and PTY attachments.
 2. The serving kernel allocates its own core operation ID and dispatches the call on a blocking
    worker. The machine selects the client's route and the workspace travels with the request.
-   Status, working line counts and log use the supplied repository path.
+   Status, line counts and log use the supplied repository path.
 3. The dispatcher forwards ordered Git log rows or search matches, then returns a typed result
    or refusal. The client collects chunks for up to one `blocking::FRAME` and resolves the task
    after the last batch.
@@ -138,8 +138,8 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 early and request-ID cancellation, malformed frames and retained writes after a lost acknowledgment.
 `crates/kernel/src/calls/repos.rs` and `crates/kernel/src/calls/git.rs` cover folder browsing,
 workspace edits, checkout, stale confirmation, fetch, fast-forward and prune for an inactive host workspace.
-`crates/kernel/src/calls/worksets.rs` covers stale assembly approval, publishing a workset
-through an inactive host workspace and archive refusal while a hosted terminal uses a member.
+`crates/kernel/src/calls/worksets.rs` covers per-repo provisioning progress, stale assembly approval,
+publishing through an inactive host workspace and archive refusal while a hosted terminal uses a member.
 `crates/app/tests/sessions.rs` covers creating, opening, renaming, archiving and recreating a host
 workset while the host window stays in its own session.
 `crates/kernel/src/calls/history.rs` covers commit details, ordered matches, in-flight cancellation,

@@ -22,6 +22,8 @@ The serving kernel owns catalog checks, adapter files, settings edits and intera
    ID, downloads and verifies the release, and publishes progress from the agent state.
 4. Log in and Run installer open a terminal on the selected machine. For a host scope the
    host resolves the command and the client attaches through the PTY stream.
+5. Keep awake (`Edit::KeepAwake`) saves Auto, On or Off in the serving kernel's
+   `KeepAwake::BLOCK`. Auto keeps the host awake while an agent turn runs or waits.
 
 ## Gotchas
 

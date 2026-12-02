@@ -2,9 +2,9 @@
 
 ## Purpose
 
-Runs the user's `codex` CLI as a blocking backend for chats and Council participants. A process
-owns one live conversation. The backend translates between Codex and the session events used by
-Detached.
+Runs the user's `codex` CLI as a blocking backend for chats, Council participants and one-turn
+drafts such as commit messages. A process owns one live conversation. The backend translates
+between Codex and the session events used by Detached.
 
 ## Public API
 
@@ -36,7 +36,7 @@ Detached.
 
 - Chats load their project layer only after Detached's trust check. An untrusted participant uses
   a private Codex home and an explicit read-only reviewer profile with its deny paths. Verifiers
-  run read-only with approvals disabled.
+  and drafts run read-only with approvals disabled.
 - A session chat starts in its scratch directory. Trusted session checkouts are additional
   writable roots in workspace-write mode and are passed again with turn and mode settings.
 - Configured MCP servers are disabled for the thread. The host tools' loopback URL travels in

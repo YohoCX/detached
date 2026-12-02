@@ -34,7 +34,7 @@ with the current session checkout as their command folder.
    drops. The client reattaches to the same PTY while the tab stays open.
 4. With a workspace provider enabled, choose New chat in a worktree from the pane menu
    or the Chats menu. The form preselects the repository and opens a chat after setup succeeds
-   (`crates/app/src/chat/list.rs:221`). Chat deletion can open the session cleanup sheet to
+   (`crates/app/src/sessions/provision.rs:175`). Chat deletion can open the session cleanup sheet to
    review the worktree folder and teardown.
 
 ## Gotchas

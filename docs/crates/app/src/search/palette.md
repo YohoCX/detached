@@ -29,7 +29,7 @@ waiting entries, sessions and tabs.
    numbered shortcuts that apply while the query is empty.
 4. With a query like `!123` or `#123`, the selected kernel reads the MR once per member repository and
    matches its source project and branch to the checkout's Git push or upstream branch
-   (`crates/core/src/forge/mod.rs:218`). A match can open a live session or resume an archived one.
+   (`crates/core/src/forge/mod.rs:219`). A match can open a live session or resume an archived one.
 5. An unmatched session query offers to open New Session with the query in its name field.
 6. An empty mission is reachable through its chat tab. A visited tab appears once in the
    empty-query list and remains searchable by its title.

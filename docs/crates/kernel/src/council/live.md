@@ -35,6 +35,7 @@ The serving kernel retains each run independently of the windows and subscribers
 - `Council::resume(cx)` — continues an online, paused run.
 - `Council::retry(name, cx)` — queues a degraded participant in the current stage.
 - `Council::tokens(cx)` — total usage, including running turns.
+- `Live::activity(cx)` — a working participant's entry ID and resource sample, local or mirrored.
 - `title(Start)`, `Council::title()`, `ended(End)` — labels for the run and its outcome.
 - `limits(cx)` — reads the Council settings snapshot.
 - `change(cx, f)` — updates Council settings.
@@ -58,7 +59,8 @@ The serving kernel retains each run independently of the windows and subscribers
 5. Teardown checks what the finders left, cleans up the trees, and records the run's outcome and any
    gate decision.
 6. The subscription sends a snapshot with each run's ordered events and participant display
-   state. Updates add the next event suffix. The client applies it at the recorded offset and
+   state, including each working participant's entry and resource sample. Updates add the next
+   event suffix. The client applies it at the recorded offset and
    reuses the run entity when a fresh subscription replays the full record.
 7. A persisted run or stage change invalidates the scoped history resource. The host computes
    history, including the imported rounds and comparisons, from its own checkout.
@@ -69,7 +71,7 @@ The serving kernel retains each run independently of the windows and subscribers
 
 ## Gotchas
 - The run stays in `Ending` until the CLIs are reaped. On Windows, exit also waits for the process
-  job to empty (`crates/core/src/proc.rs:155`).
+  job to empty (`crates/core/src/proc.rs:163`).
 - The untrusted root lock stays held until the queued record writes finish.
 - Fix actions on the same finding exclude one another until their work and record update finish.
   Different findings can run in parallel.
@@ -89,7 +91,8 @@ The serving kernel retains each run independently of the windows and subscribers
   a participant's turn metrics and the gate decision from disk.
 - Rate-limit tests advance the GPUI clock through a reported reset and the fallback back-off.
 - The loopback test in `crates/kernel/src/council/tests.rs` advances a stalled fake run with
-  no clients, then checks the reconnected entity, event order, persisted history and remote Stop.
+  no clients, then checks the mirrored participant activity, the reconnected entity, event order,
+  persisted history and remote Stop.
 - `crates/kernel/src/council/tests/fixes.rs` covers concurrent Fixes, stale starts, and the
   host and client Waiting and Activity updates during a discard.
 - `crates/app/tests/council.rs` opens a host round from the Council list over loopback.
