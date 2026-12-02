@@ -381,8 +381,10 @@ fn the_queue_steps_with_j_and_k_and_skip_sends_a_session_to_the_end(cx: &mut Tes
             })
             .collect::<Vec<_>>()
     };
+    // Review opens on the first session that turned ready, which varies with load.
+    app.click(("review.session", 0usize));
+    wait_until(app, |app| selected(app) == Some(order(app)[0].clone()));
     let first = order(app);
-    assert_eq!(selected(app).as_ref(), Some(&first[0]));
     app.press("j");
     wait_until(app, |app| selected(app).as_ref() == Some(&first[1]));
     app.press("k");

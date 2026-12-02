@@ -936,10 +936,23 @@ mod tests {
         assert_eq!(seen.lock().unwrap().take(), Some(Ask::Show(env)));
         drop(server);
 
-        let bound = bind(&path).unwrap();
+        let bound = rebind(&path);
         drop(bound);
         #[cfg(unix)]
         assert!(!path.exists());
-        let _again = bind(&path).unwrap();
+        let _again = rebind(&path);
+    }
+
+    /// A process another test forks inherits the lock until its exec closes it.
+    fn rebind(path: &Path) -> Bound {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match bind(path) {
+                Err(e) if is_in_use(&e) && std::time::Instant::now() < deadline => {
+                    std::thread::yield_now()
+                }
+                bound => return bound.unwrap(),
+            }
+        }
     }
 }
