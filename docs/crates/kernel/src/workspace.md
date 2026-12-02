@@ -1,3 +1,6 @@
+---
+checked: 2026-12-02
+---
 # crates/kernel/src/workspace.rs
 
 ## Purpose

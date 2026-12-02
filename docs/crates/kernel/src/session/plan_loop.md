@@ -1,4 +1,5 @@
 ---
+checked: 2026-12-02
 covers:
   - crates/kernel/src/session/plan_loop.rs
   - crates/core/src/sessions/plan_loop.rs

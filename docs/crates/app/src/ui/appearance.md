@@ -1,3 +1,6 @@
+---
+checked: 2026-12-02
+---
 # crates/app/src/ui/appearance.rs
 
 ## Purpose

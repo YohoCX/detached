@@ -1,4 +1,5 @@
 ---
+checked: 2026-12-02
 covers:
   - crates/core/src/inbox.rs
 ---
