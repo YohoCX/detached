@@ -94,6 +94,6 @@ ExecStartPre=/usr/bin/install -d -m 0700 /var/lib/detached-server/acme
 ExecStartPre=/usr/bin/install -m 0600 \${CREDENTIALS_DIRECTORY}/relay-cert /var/lib/detached-server/acme/$cache
 EOF
 systemctl daemon-reload
-systemctl start "$unit"
+systemctl start "$unit" || { journalctl -u "$unit" --no-pager -n 60; exit 1; }
 pid=$(systemctl show -p MainPID --value "$unit")
 probe 443 nsenter --target "$pid" --net
