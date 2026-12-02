@@ -325,8 +325,8 @@ fn the_ask_sheet_sends_multiple_choices_and_custom_text_in_place(cx: &mut TestAp
     let left = app.find("ask.sheet.option.0.0").unwrap();
     let right = app.find("ask.sheet.option.0.1").unwrap();
     assert_eq!(left.description(), Some("l"));
-    assert!(left.bounds().right() <= right.bounds().left());
-    assert_eq!(left.bounds().top(), right.bounds().top());
+    assert!(left.bounds().bottom() <= right.bounds().top());
+    assert_eq!(left.bounds().left(), right.bounds().left());
     app.click("ask.sheet.option.0.0");
     assert_eq!(
         app.find("ask.sheet.option.0.0").unwrap().selected(),
