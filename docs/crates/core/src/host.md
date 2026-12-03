@@ -18,7 +18,7 @@ Streamable HTTP on 127.0.0.1 with a secret path per session.
 - `Call` — a parsed tool call: `Read(query)` or `Act(Act)`.
 - `Act` — `ReportFinding(Finding)`, `ReportVerdict(Verdict)`, `ReportGroup(Group)`,
   `ReportOutcome(Outcome)`, `ReportSynthesis(Synthesis)`, `ReportIdea(Idea)`, `ReportRank(Rank)`,
-  `Done(Done)`, `Proc(ProcAct)`, `Gate(GateAct)`, `Send(SendAct)`, `Watch(WatchAct)`,
+  `Done(Done)`, `Proc(ProcAct)`, `Define(DefineAct)`, `Gate(GateAct)`, `Send(SendAct)`, `Watch(WatchAct)`,
   `Council(CouncilAct)`, `Assemble(AssembleAct)`, `Work(WorkAct)`,
   `Loop(Plan)`, `ResumeLoop(ResumeLoop)`, `ReportStep(StepReport)`,
   serde-tagged as `{"action": "<snake_case>", "args": {...}}` (`crates/core/src/host.rs:23`).
@@ -36,6 +36,10 @@ Streamable HTTP on 127.0.0.1 with a secret path per session.
 - `Done` — `nothing_found`, optional note.
 - `ProcAct` — `op` (`Op`: `start`, `stop`, `restart`), the repo's path and the process's name; the
   kernel runs it only where the definition's `agents` is `start` (`crates/core/src/host.rs:223`).
+- `DefineAct` — `repo`, `name`, `command`, optional `folder`, `ready` (a regex) and `profile`,
+  unknown fields refused. The kernel saves it as the repo's defined process: a new one with
+  `agents = start`, a changed one with the `agents` its owner set
+  ([kernel::proc](../../kernel/src/proc.md)).
 - `GateAct` — `repo` takes the checkout's path. The kernel returns the exit result, diagnostic
   summary and log references.
 - `SendAct` — `to` (a session's id), `text`, optional `reply_to` (a message's id); the kernel
@@ -52,9 +56,10 @@ Streamable HTTP on 127.0.0.1 with a secret path per session.
   and the historical `estimate` when scope is supplied. See [worker dispatch](../../kernel/src/session/work.md).
 - `server(answer) -> backend::Tools` — the server; `answer(Call)` returns the result or an error
   string the agent sees (`crates/core/src/host.rs:300`).
-- `server_with_mission(mission, answer)` advertises `work`, `loop`, `resume_loop` and playbook
-  instructions to mission conductors. [Plan loop](../../kernel/src/session/plan_loop.md)
-- `step_server(answer)` exposes `detached_act` with `proc` and `report_step` to a step worker.
+- `server_as(role, answer)` — `Role::Chat` is `server`'s; `Role::Session` (any chat of a named
+  session) adds `work`, `loop` and `resume_loop`; `Role::Mission` (the session's own chat) adds
+  the conductor's guidance and playbooks; `Role::Step` exposes `detached_act` with `proc` and
+  `report_step` alone. [Plan loop](../../kernel/src/session/plan_loop.md)
 - `http::Route::new(tools, breach)` opens a private loopback path. Dropping the route revokes it.
 
 ## Flow
@@ -69,6 +74,9 @@ Streamable HTTP on 127.0.0.1 with a secret path per session.
 
 ## Gotchas
 - `detached_read`'s description points every agent to the recipes in `{ playbook(name: "cookbook") }`.
+- `detached_act`'s description tells the agent that in Auto or Full mode the actions the user
+  would confirm run at once, so it should use them on its own
+  ([decision](../../../decisions/2026-12-03-agents-in-auto-mode.md)).
 - Tool errors are never JSON-RPC errors: they come back as a normal result with `isError: true`,
   so the agent reads them.
 - `answer` is called on the backend's thread (the HTTP connection's for direct Codex and ACP) and blocks it; the
@@ -91,8 +99,10 @@ Streamable HTTP on 127.0.0.1 with a secret path per session.
 - `a_mission_s_read_tool_advertises_the_playbooks` checks that discovery advertises playbooks to
   a conductor.
 - `the_gate_action_takes_only_the_checkout_path` checks discovery and rejects command overrides.
-- `work_is_advertised_to_conductors_and_requires_a_checkout_and_brief` covers discovery, dispatch
-  shape, typed scope and malformed arguments (`crates/core/src/host.rs`).
+- `work_is_advertised_to_session_chats_and_requires_a_checkout_and_brief` covers discovery per
+  role, dispatch shape, typed scope and malformed arguments (`crates/core/src/host.rs`).
+- `define_lists_its_schema_and_refuses_unknown_fields` checks `define`'s required args and that
+  it cannot carry `agents`.
 - `the_cookbook_s_actions_exist_with_their_required_args` checks each action in the cookbook.
 - `only_the_step_worker_lists_the_typed_step_report` covers step discovery, report validation
   and refusal of other tools and actions.

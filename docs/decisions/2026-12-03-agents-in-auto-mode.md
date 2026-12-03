@@ -1,0 +1,26 @@
+# Agents act on their own in Auto mode
+
+2026-12-03, decided with the owner.
+
+- One rule: when a chat's permission mode is Auto or Full, its own action cards for `work`,
+  `loop`, `resume_loop`, `council`, `assemble` and `define` are allowed at once. The card stays
+  in the feed, marked "allowed automatically", as the record. Ask, Edits and Plan modes still
+  wait for the user. A worker started from a chat in Auto or Full mode runs in that mode. New
+  chats default to Auto, so this is the out-of-the-box behavior.
+- Still refused or asked in any mode: Settings › Agents set to Never refuses workers, loops and
+  Councils; a Council blocked on an unaccepted trusted checkout keeps its card waiting; resuming
+  a plan after a trust checkpoint waits for the user. A patience or token budget pause resumes
+  on `resume_loop` without asking in Auto or Full mode.
+- `work`, `loop` and `resume_loop` are offered to every chat of a named session, not only its
+  conductor. Chats outside a named session still get an error from them.
+- A new act, `define`, creates or changes a repo's defined process (`command`, `folder`, `ready`,
+  `profile`). A new definition lets agents start it, so `proc` runs it next; a changed one keeps
+  the `agents` access its owner set, so an Off or Read process stays out of the agent's reach.
+- The tool descriptions and the cookbook tell the agent that in Auto or Full mode these actions
+  run at once and it should use them on its own.
+
+Why: the owner does not want to babysit an agent he has already put in Auto mode; the mode is
+his consent to let it work, and a card per action defeats it.
+
+Rejected: keeping the per-action confirmation cards in Auto mode; letting `define` raise an
+existing definition's agent access.

@@ -6,8 +6,8 @@ covers:
 
 ## Purpose
 
-Run a mission conductor's brief in a fresh agent session on one of the mission's worktrees
-and deliver the worker's report to that conductor.
+Run a brief from any chat of a named session in a fresh agent session on one of the session's
+worktrees and deliver the worker's report to that chat (the conductor).
 
 ## Public API
 
@@ -22,9 +22,11 @@ and deliver the worker's report to that conductor.
 
 1. The host resolves a usable, trusted worktree in the conductor's mission. The Council launch
    setting controls dispatch. In Ask, the conductor's chat shows the checkout, full brief,
-   supplied scope and comparable history. Without asking proceeds after validation. Never
-   refuses the call.
-2. The worker opens with the conductor's provider, model, effort and permission mode.
+   supplied scope and comparable history; in the chat's Auto or Full mode that card is allowed at
+   once and stays as a record (`Session::ask_action`). Without asking proceeds after validation.
+   Never refuses the call.
+2. The worker opens with the conductor's provider, model and effort, in its Auto or Full mode
+   when the conductor runs in one, else in asking mode.
    The host saves group membership before sending the brief. A new group is created when
    the conductor has none.
 3. The brief's turn saves the agreed scope with its run record. After the turn, the host saves the
@@ -51,6 +53,7 @@ and deliver the worker's report to that conductor.
 - `crates/core/src/host.rs` tests discovery and the action's arguments.
 - `crates/core/src/sessions/tests.rs` tests membership and branch trust.
 - `crates/kernel/src/session/tests.rs` covers Never and Without asking, worktree scope,
+  dispatch from a non-conductor chat in Auto mode without a waiting card and in Ask mode with one,
   permission handling, group Stop, the saved report and reuse of the scoped turn record.
 - `crates/app/tests/chat.rs` covers approval, decline, opening a worker question and reading
   the report. It also checks scope and historical estimates on the approval card.

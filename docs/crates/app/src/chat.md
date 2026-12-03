@@ -43,6 +43,8 @@ Main checkouts. The empty mission's breadcrumb follows the chat title and shows 
 6. When Settings › Agents is set to Ask, `work` shows the checkout and full brief in the
    conductor's chat. The card shows the supplied scope and the estimate from comparable runs
    when available. Assembly confirmations can show the proposed scope before any repo is added.
+   In the chat's Auto or Full mode these cards (and Council, loop and `define` cards) are
+   answered at once and read "allowed automatically".
    A worker's permission requests appear in Needs you. Opening a worker's question can show its
    live conversation in a tab in the owning session.
 7. A host workspace's Chats list and tabs use the same kernel read accessors on passive mirrors.
@@ -94,7 +96,9 @@ first prompt creating a session chat.
 already selected. The assembly test in `crates/app/tests/chat.rs` checks that adding the first repository
 opens up the session Overview while keeping the same chat selected.
 `crates/app/tests/chat.rs` also covers the worker card's scope and five-run estimate threshold,
-a declined launch and a report in the conductor's inbox.
+a declined launch and a report in the conductor's inbox. Its card tests seed Manual mode (new
+chats default to Auto); `an_auto_mode_chat_starts_a_council_at_once_and_keeps_its_card` checks
+the Auto record.
 `crates/kernel/src/session/tests.rs` compares the host and mirrored feeds for two worksets,
 checks the full permission card, and verifies that a resume and reconnect keep the earlier
 session entity. `crates/app/tests/chat.rs` opens a file link from the mirrored reply in the

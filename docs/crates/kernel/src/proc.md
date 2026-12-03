@@ -12,6 +12,10 @@ session room and right rail show runs from the workspace they display.
 - `proc::log_in` loads a remote run's retained log tail when the view holds it.
 - `Scope::edit_process` saves or deletes a definition or starts, stops or restarts its run.
 - `proc::act` handles a local agent's request and checks the definition's agent grant.
+- `proc::define` handles a chat's `define`: it validates the definition with `processes::check`,
+  asks through `Session::ask_action` (allowed at once in Auto or Full mode), then saves it with
+  `processes::save`. A new definition gets `agents = start`; an existing one keeps its `agents`,
+  read again just before the save, so the owner's Off or Read stays and `proc` keeps refusing it.
 
 ## Flow
 
@@ -33,6 +37,8 @@ session room and right rail show runs from the workspace they display.
 
 ## Tests
 
+`define_makes_a_startable_process_and_keeps_an_owner_s_lower_access` in
+`crates/kernel/src/session/tests.rs` covers `define` in Auto and Ask mode.
 `crates/kernel/src/proc.rs` covers start and stop races, agent grants and a loopback drop while a
 scripted process is running. The loopback test checks the same host PID and restored readiness and
 log tail. `crates/app/tests/processes.rs` covers editing, controlling and reading a host process

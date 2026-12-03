@@ -17,7 +17,9 @@ defined check and the run-record store.
   positive `budget` counts reported input and output tokens for the whole plan.
 - `report_step` takes the full commit `sha` and a `summary`. Each worker attempt can submit one.
 - `resume_loop` takes the returned `plan` id and an optional retry `hint`. Patience and budget
-  pauses and trust checkpoints require approval in the conductor chat. Reports go to its inbox.
+  pauses and trust checkpoints require approval in the conductor chat; in its Auto or Full mode
+  patience and budget pauses are allowed at once, trust checkpoints still wait for the user.
+  Reports go to its inbox. Any chat of a named session can launch and resume a plan.
 - `plans(scope, cx)` reads active steps on the local kernel or the subscribed host. Each
   `StepView` carries the workset, conductor, step, total and current state.
 
@@ -57,7 +59,8 @@ defined check and the run-record store.
 
 ## Gotchas
 
-- The launch always requires a one-time confirmation. The Council launch setting can refuse it.
+- The launch requires a one-time confirmation, allowed at once in the chat's Auto or Full mode.
+  The Council launch setting can refuse it.
 - One plan loop owns the checkout until it completes or stops. The worker commits its changes.
 - The worker, its defined processes and the plan's check start with Git transports disabled
   through `GIT_ALLOW_PROTOCOL`. Orchestrator mode gives the worker a full shell.
@@ -100,7 +103,8 @@ defined check and the run-record store.
   its own connection.
 - `crates/kernel/src/session/plan_loop.rs` replays saved dispatches and checks that a landed
   commit reuses its gate result and a dirty checkout starts the step again with a backup.
-  Its loopback test finishes a worker during a drop, restarts from a saved pause and checks
+  `auto_mode_resumes_a_budget_pause_and_a_trust_checkpoint_still_waits` checks the two pauses
+  in Auto mode. Its loopback test finishes a worker during a drop, restarts from a saved pause and checks
   that the gate ran once and the record and inbox each contain one result.
 - `crates/app/tests/chat.rs` covers the budget on the launch and continuation cards, the reason
   for a trust checkpoint and declining either action.
