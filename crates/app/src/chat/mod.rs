@@ -6,6 +6,7 @@ mod session;
 mod settings;
 mod view;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::base::TestSupportExt;
@@ -779,10 +780,17 @@ fn fresh(repo: &str, cx: &mut App) -> u32 {
     }
     let w = Workspace::get(cx);
     let tabs: Vec<_> = tabs(cx).into_iter().filter(|t| t.repo == repo).collect();
+    let (ws, session) = owner_of(repo, cx);
+    let reserved: Vec<_> = model::placed(&ws, &session, cx)
+        .into_iter()
+        .filter(|(_, _, cwd, _)| *cwd == repo)
+        .filter_map(|(.., home)| home.tab)
+        .collect();
     if let Some(tab) = tabs.iter().find(|t| {
         t.owner
             .as_ref()
             .is_some_and(|(_, session)| *session == w.session_id())
+            && !reserved.contains(&t.n)
             && mine.iter().all(|(_, n, _)| *n != t.n)
     }) {
         return tab.n;
@@ -790,6 +798,7 @@ fn fresh(repo: &str, cx: &mut App) -> u32 {
     mine.iter()
         .map(|(_, n, _)| *n)
         .chain(tabs.iter().map(|t| t.n))
+        .chain(reserved)
         .chain(
             sessions::chat_owner(kernel::core(cx), repo)
                 .into_iter()
@@ -895,6 +904,151 @@ pub(crate) fn with_untabbed(
     tabs
 }
 
+/// A chat of a session: a tab, a registered chat without one, or a past conversation the index
+/// places there.
+pub(crate) struct SessionChat {
+    pub tab: Tab,
+    pub past_only: bool,
+    /// The saved conversation as (provider, id, title), when no live chat shows it.
+    pub past: Option<(&'static Provider, String, Option<String>)>,
+}
+
+impl SessionChat {
+    /// Its conversation's id, else its live chat's, else its tab's place; a chat keeps its key
+    /// when it ends and becomes a past one.
+    pub fn key(&self, cx: &App) -> String {
+        if let Some((_, id, _)) = &self.past {
+            return id.clone();
+        }
+        match &self.tab.chat {
+            Some(chat) => {
+                let chat = chat.read(cx);
+                chat.conversation(cx).unwrap_or(chat.id()).into()
+            }
+            None => format!("{}#{}", self.tab.repo, self.tab.n),
+        }
+    }
+
+    pub fn title(&self, cx: &App) -> String {
+        if let Some((.., title)) = &self.past {
+            return title.as_deref().map_or("Earlier chat".into(), first_line);
+        }
+        let topic = self.tab.chat.as_ref().and_then(|c| c.read(cx).topic(cx));
+        topic.map_or_else(|| "New chat".into(), first_line)
+    }
+
+    pub fn state(&self, cx: &App) -> State {
+        self.tab
+            .chat
+            .as_ref()
+            .map_or(State::Idle, |c| c.read(cx).state(cx))
+    }
+
+    /// Opens the existing tab or resumes a past conversation.
+    pub fn open(&self, cx: &mut App) {
+        let Tab { owner, repo, n, .. } = &self.tab;
+        if let Some(chat) = &self.tab.chat {
+            return show_chat(chat, cx);
+        }
+        let (Some((p, id, _)), Some(owner)) =
+            (self.past.as_ref().filter(|_| self.past_only), owner)
+        else {
+            return show_owned(
+                owner.clone(),
+                Doc::Chat {
+                    repo: repo.clone(),
+                    n: *n,
+                },
+                cx,
+            );
+        };
+        if !provider_config(cx).shows(p) {
+            return say(format!("{} is disabled in Settings › Agents", p.name), cx);
+        }
+        let n = fresh(repo, cx);
+        let chat = session_in(owner.clone(), repo, n, cx);
+        chat.update(cx, |c, cx| c.open_past(p, id.clone(), cx));
+        show_chat(&chat, cx);
+    }
+}
+
+/// Session `session`'s chats in `scope`: its tabs and its registered chats without one, by
+/// place, then the past conversations the index places there, newest first.
+pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionChat> {
+    let ws = scope.workspace.as_str();
+    let owner = Some((ws.to_string(), session.to_string()));
+    let set = Workspace::get(cx)
+        .sessions_in(scope)
+        .iter()
+        .find(|s| s.id == session);
+    let mut tabs = vec![];
+    if scope.is_local() {
+        for (repo, n) in dock::session_chats(ws, session, cx) {
+            tabs.push(Tab {
+                owner: owner.clone(),
+                chat: model::find(scope, session, &repo, n, cx),
+                place: place_in(&repo, set, cx),
+                repo,
+                n,
+            });
+        }
+    }
+    for chat in model::all(scope, cx) {
+        let c = chat.read(cx);
+        if c.owned_by(ws, session) && !tabs.iter().any(|t| t.repo == c.repo && t.n == c.number) {
+            tabs.push(Tab {
+                owner: c.owner.clone(),
+                repo: c.repo.clone(),
+                n: c.number,
+                place: chat_place(c, cx),
+                chat: Some(chat.clone()),
+            });
+        }
+    }
+    tabs.sort_by(|a, b| (&a.place, a.n, &a.repo).cmp(&(&b.place, b.n, &b.repo)));
+    let mut all: Vec<_> = (tabs.into_iter())
+        .map(|tab| SessionChat {
+            tab,
+            past: None,
+            past_only: false,
+        })
+        .collect();
+    if scope.is_local() {
+        let live: HashSet<_> = all
+            .iter()
+            .filter(|c| c.tab.chat.is_some())
+            .map(|c| c.key(cx))
+            .collect();
+        for (id, p, cwd, home) in model::placed(ws, session, cx) {
+            if live.contains(id) {
+                continue;
+            }
+            let past = Some((p, id.into(), home.title.clone()));
+            if let Some(c) = all.iter_mut().find(|c| {
+                c.tab.chat.is_none()
+                    && c.past.is_none()
+                    && c.tab.repo == cwd
+                    && Some(c.tab.n) == home.tab
+            }) {
+                c.past = past;
+            } else {
+                all.push(SessionChat {
+                    tab: Tab {
+                        owner: owner.clone(),
+                        repo: cwd.into(),
+                        n: home.tab.unwrap_or_default(),
+                        place: place_in(cwd, set, cx),
+                        chat: None,
+                    },
+                    past_only: true,
+                    past,
+                });
+            }
+        }
+    }
+    all
+}
+
 /// The current session's active or primary chat: the shown chat, else waiting/working, else first.
 pub(crate) fn session_primary(cx: &App) -> Option<(String, u32, Entity<Chat>)> {
     let w = Workspace::get(cx);
@@ -964,10 +1118,7 @@ fn tabs_in(only_session: Option<&str>, cx: &App) -> Vec<Tab> {
             .collect();
     }
     let mut tabs = Vec::new();
-    let sets = w
-        .sessions()
-        .iter()
-        .filter(|s| s.listed() || (only_session == Some(s.id.as_str()) && s.visible()));
+    let sets = w.sessions().iter().filter(|s| s.visible());
     for set in std::iter::once(None).chain(sets.map(Some)) {
         let session = set.map_or(MAIN, |s| s.id.as_str());
         if only_session.is_some_and(|id| id != session) {

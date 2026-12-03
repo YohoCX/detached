@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-02
+checked: 2026-12-03
 ---
 # crates/app/src/chat
 
@@ -10,7 +10,16 @@ composer and supports handing a local Claude or Codex conversation to a terminal
 
 ## Public API
 
-- `chat::session(repo, n, cx)` gets or creates a local kernel chat for a dock tab.
+- `chat::session(repo, n, cx)` gets or creates a local kernel chat. Its owner is the session
+  whose scratch folder or member worktree holds `repo`, else the current one
+  ([decision](../../../decisions/2026-12-03-chat-identity.md)).
+- `chat::find(repo, n, cx)` finds the current session's chat only; `kernel::chat::find` matches
+  the owner exactly, a chat without one being Main's. `chat::show_chat(chat, cx)` shows a chat a
+  caller holds in its owner's session.
+- `chat::chats_of(scope, session, cx)` lists a session's tabs, its chats without a tab and its
+  past chats from the index, each with `key`, `title`, `state` and `open`.
+- `kernel::chat::placed(workspace, session, cx)` reads the past chats the index places in a
+  session. `kernel::chat::restore(chat, cx)` makes a restored tab's chat show its conversation.
 - `kernel::chat::local(workspace, workset, repo, n, checkouts, cx)` opens a chat on a host.
   `kernel::chat::by_id(scope, id, cx)` resolves the same live chat or its client mirror.
   `kernel::chat::by_host_id(host, id, cx)` resolves a mirror for notification clicks from any workspace.
@@ -43,8 +52,9 @@ Main checkouts. The empty mission's breadcrumb follows the chat title and shows 
 5. A named session's room uses its existing chat for quick prompts and Chat only. If the session
    has no chat, it gives the new conversation its own scratch directory. The Session room button
    in Chat only selects the session's Overview tab. An empty mission returns to its chat tab.
-   The room lists and counts the session's tabs and its registered chats without one, as a
-   paired client's on the host. `chat::name_of` names a plan step's worker by its item.
+   The room and explorer use `chats_of` for the session's tabs and registered chats. In a local
+   workspace they also list past conversations from the host's index. A past conversation opens
+   in that session. `chat::name_of` names a plan step's worker by its item.
 6. When Settings › Agents is set to Ask, `work` shows the checkout and full brief in the
    conductor's chat. The card shows the supplied scope and the estimate from comparable runs
    when available. Assembly confirmations can show the proposed scope before any repo is added.
@@ -54,8 +64,8 @@ Main checkouts. The empty mission's breadcrumb follows the chat title and shows 
    live conversation in a tab in the owning session.
 7. A host workspace's Chats list and tabs use the same kernel read accessors on passive mirrors.
    The feed includes the ask ID, full tool input, checkout, workset and Always scope.
-   Closing the mirrored tab leaves the host chat running. A local chat closed elsewhere, as
-   archiving its session does, closes its tab. File links and `@` suggestions resolve
+   Closing the mirrored tab leaves the host chat running. Ending a local chat closes its tab.
+   Archiving its session keeps the layout for Resume. File links and `@` suggestions resolve
    on the chat's machine. Chats and Archive read history and transcripts through scoped resources
    and calls.
 8. The host accepts prompts with images, inline text files and host file references. An offline
@@ -78,7 +88,22 @@ Main checkouts. The empty mission's breadcrumb follows the chat title and shows 
     Several questions show one per page; until all are answered, Next, a single pick and Enter
     in “Other…” go to the next unanswered one, wrapping, and Skip reads “Skip all”.
 
+14. Each local chat writes its conversation, owner, tab number, title and mode, model and effort
+    to the host's chat index (`core::chat_index`, `Home`) once it has a conversation and when its
+    settings change. The kernel processes index saves and history reloads in order, then
+    refreshes the lists that display saved conversations. A tab mounted without a chat makes one that opens the conversation the index places
+    on that session, folder and number. `open_past` takes the conversation's saved settings.
+15. Closing a chat tab leaves the chat registered under its owner; one with nothing in it
+    closes. The Chats list's End, a deletion and archiving the session end it. An archived
+    session's chat tabs stay and are built again on Resume, bound to their conversations.
+    Overview, Working now and the Chats list show the active workspace's chats only; Needs you
+    and notifications still reach every workspace.
+
 ## Gotchas
+
+- The index's first read gives the chats made before homes were recorded the session of their
+  folder (scratch folder or member worktree) and leaves a `.chat-homes` marker; unknown ones stay
+  without a home.
 
 - An active tab in any visible pane counts as on screen, including an unfocused pane. In Chat
   only, the displayed chat counts as on screen.
@@ -99,9 +124,13 @@ Main checkouts. The empty mission's breadcrumb follows the chat title and shows 
 ordering. `crates/app/tests/chat.rs` covers Restart, reopening a hibernated tab, and bringing
 terminal transcript additions back into chat. `crates/app/tests/session_room.rs` covers the room's
 first prompt creating a session chat.
-`crates/app/tests/shell_overview.rs` checks empty mission navigation and breadcrumb updates.
+`crates/app/tests/shell_overview.rs` checks mission navigation, breadcrumbs and workspace filtering
+for working and completed chats. `crates/app/tests/sessions.rs` reopens an archived session and
+checks its original conversation ID and reply.
 `crates/app/tests/session_chats.rs` checks returning from Chat only to the room with a chat tab
-already selected. The assembly test in `crates/app/tests/chat.rs` checks that adding the first repository
+already selected, a restored tab appearing once in the explorer before it is mounted, its
+conversation and settings after opening, and closed and ended chats staying in the room. `crates/app/tests/dock.rs` closes a working
+chat's pane without stopping it. The assembly test in `crates/app/tests/chat.rs` checks that adding the first repository
 opens up the session Overview while keeping the same chat selected.
 `crates/app/tests/chat.rs` also covers the worker card's scope and five-run estimate threshold,
 a declined launch and a report in the conductor's inbox. Its card tests seed Manual mode (new

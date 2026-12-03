@@ -1,6 +1,7 @@
 //! Host-owned chats and their session chains.
 
 use std::cell::OnceCell;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 
 use detached_core::adapters::{self, CLAUDE, Config, PROVIDERS, Provider};
@@ -1130,6 +1131,21 @@ fn entries(cx: &App) -> impl Iterator<Item = (&String, &Entry, &Home, &'static P
         let p = home.provider.as_deref().or(e.owner.as_deref())?;
         (!e.deleted_by.iter().any(|d| d == p)).then(|| (id, e, home, provider(p)))
     })
+}
+
+/// The conversations the index places in `workspace`'s `session`, newest first, as (id,
+/// provider, folder, home).
+pub fn placed<'a>(
+    workspace: &str,
+    session: &str,
+    cx: &'a App,
+) -> Vec<(&'a str, &'static Provider, &'a str, &'a Home)> {
+    let mut all: Vec<_> = entries(cx)
+        .filter(|(_, _, h, _)| h.workspace == workspace && h.session == session)
+        .filter_map(|(id, e, h, p)| Some((id.as_str(), p, e.cwd.as_deref()?, h)))
+        .collect();
+    all.sort_by_key(|(.., h)| Reverse(h.at));
+    all
 }
 
 /// Shows the conversation a restored tab showed in `chat`, now or once the index is loaded.

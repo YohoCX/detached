@@ -5,8 +5,8 @@ use gpui_kit::{
     AnyElement, Context, EntityId, FontWeight, InteractiveElement, IntoElement, ParentElement,
     Role, SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
-use kernel::doc::Doc;
 use kernel::session::Item;
+use kernel::workspace::Workspace;
 
 use super::Overview;
 use super::room::{self, SessionTurn};
@@ -21,7 +21,8 @@ pub(super) fn block(
     open_chats: &HashSet<EntityId>,
     cx: &Context<Overview>,
 ) -> impl IntoElement + use<> {
-    let rows = chat::session_chats(cx)
+    let w = Workspace::get(cx);
+    let rows = chat::chats_of(w.scope().id(), w.session_id(), cx)
         .into_iter()
         .enumerate()
         .map(|(i, tab)| row(i, tab, turns, open_turns, open_chats, cx))
@@ -46,7 +47,7 @@ pub(super) fn block(
                 ),
         )
         .when(rows.is_empty(), |d| {
-            let note = "No open chats in this session.";
+            let note = "No chats in this session.";
             d.child(
                 div()
                     .id("overview.chats.empty")
@@ -62,32 +63,29 @@ pub(super) fn block(
 
 fn row(
     i: usize,
-    tab: chat::Tab,
+    item: chat::SessionChat,
     turns: &[SessionTurn],
     open_turns: &HashSet<(EntityId, (usize, usize))>,
     open_chats: &HashSet<EntityId>,
     cx: &Context<Overview>,
 ) -> AnyElement {
     let t = theme(cx);
+    let (title, state) = (item.title(cx), item.state(cx));
     let chat::Tab {
-        owner,
         repo,
         n,
         place,
         chat,
-    } = tab;
+        ..
+    } = &item.tab;
     let key = chat.as_ref().map(|chat| chat.entity_id());
     let expanded = key.is_some_and(|k| open_chats.contains(&k));
     let mine: Vec<_> = turns
         .iter()
         .enumerate()
-        .filter(|(_, turn)| turn.chat_repo == repo && turn.chat_n == n)
+        .filter(|(_, turn)| key.is_some() && turn.chat_repo == *repo && turn.chat_n == *n)
         .collect();
     let chat = chat.as_ref().map(|chat| chat.read(cx));
-    let state = chat.map_or(chat::State::Idle, |chat| chat.state(cx));
-    let title = chat
-        .and_then(|chat| chat.topic(cx))
-        .map_or_else(|| "New chat".into(), util::first_line);
     let preview = chat.and_then(|chat| {
         let snippet = |message: &str| {
             let line = message.trim_start().lines().next()?;
@@ -104,7 +102,6 @@ fn row(
                 })
             })
     });
-    let doc = Doc::Chat { repo, n };
     let card = ui::card_button(("overview.chats.row", i), cx)
         .test_support()
         .role(Role::Button)
@@ -139,7 +136,7 @@ fn row(
                         .child(preview)
                 })),
         )
-        .on_hint_click(move |_, _, cx| chat::show_owned(owner.clone(), doc.clone(), cx));
+        .on_hint_click(move |_, _, cx| item.open(cx));
     let toggle = key.filter(|_| !mine.is_empty()).map(|key| {
         let count = match mine.len() {
             1 => "1 turn".to_string(),
