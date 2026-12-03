@@ -3023,6 +3023,15 @@ fn the_chats_app_lists_open_chats_and_past_ones_in_the_workspace(cx: &mut TestAp
         label(cx, ("chats.past", 0usize)).as_deref() == Some("Elsewhere")
     });
     assert!(cx.find(("chats.past", 1usize)).is_none());
+    assert!(
+        cx.find(("chats.open", 0usize)).is_none(),
+        "the other workspace's open chat"
+    );
+    cx.workspace(|w, cx| w.switch(original.clone(), cx));
+    wait_until(cx, |cx| {
+        cx.workspace(|w, _| w.id() == Some(original.as_str()))
+    });
+    show_chats(cx);
     cx.update(|w, cx| w.click_at(("chats.open", 0usize), at, cx));
     let repo = cx.sb.solo().display().to_string();
     wait_until(cx, |cx| {

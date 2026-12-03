@@ -838,21 +838,12 @@ pub fn open(cx: &App) -> Vec<(String, u32, Entity<Chat>)> {
     all
 }
 
+/// The active workspace's chats.
 fn registered(cx: &App) -> impl Iterator<Item = (&String, u32, &Entity<Chat>)> {
-    let scope = Workspace::get(cx).scope().id();
-    let (local, host) = if scope.is_local() {
-        (Some(model::locals(cx)), None)
-    } else {
-        (None, Some(model::all(scope, cx)))
-    };
-    local
-        .into_iter()
-        .flatten()
-        .chain(host.into_iter().flatten())
-        .map(|s| {
-            let chat = s.read(cx);
-            (&chat.repo, chat.number, s)
-        })
+    model::all(Workspace::get(cx).scope().id(), cx).map(|s| {
+        let chat = s.read(cx);
+        (&chat.repo, chat.number, s)
+    })
 }
 
 pub(crate) fn observe_open<V: 'static>(cx: &mut Context<V>) -> Subscription {

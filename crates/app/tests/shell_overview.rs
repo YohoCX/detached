@@ -69,7 +69,7 @@ fn worktree(sb: &Sandbox, name: &str, branch: &str) -> PathBuf {
 }
 
 #[gpui_kit::test]
-fn overview_lists_working_and_done_chats_from_another_workspace(cx: &mut TestAppContext) {
+fn overview_lists_working_and_done_chats_only_in_the_active_workspace(cx: &mut TestAppContext) {
     let mut other = String::new();
     let app = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
@@ -91,14 +91,29 @@ fn overview_lists_working_and_done_chats_from_another_workspace(cx: &mut TestApp
                 .is_some_and(|chat| chat.read(cx).state(cx) == chat::State::Working)
         })
     });
+    app.click("rail.overview");
+    wait_until(app, |app| {
+        app.find(("overview.workingChats", 0usize)).is_some()
+    });
+    let working = app.update(|_, cx| chat::find(&repo, 0, cx).unwrap());
     app.workspace(|w, cx| w.switch(other.clone(), cx));
     wait_until(app, |app| {
         app.workspace(|w, _| w.id() == Some(other.as_str()))
     });
     app.click("rail.overview");
-    assert!(app.find(("overview.workingChats", 0usize)).is_some());
+    assert!(app.find("overview.page").is_some());
+    assert!(app.find(("overview.workingChats", 0usize)).is_none());
 
     std::fs::write(app.sb.path("claude/overview-gate"), "").unwrap();
+    wait_until(app, |app| {
+        app.update(|_, cx| working.read(cx).state(cx) == chat::State::Done)
+    });
+    assert!(app.find(("overview.doneChats", 0usize)).is_none());
+    app.workspace(|w, cx| w.switch(original.clone(), cx));
+    wait_until(app, |app| {
+        app.workspace(|w, _| w.id() == Some(original.as_str()))
+    });
+    app.click("rail.overview");
     wait_until(app, |app| {
         app.find(("overview.doneChats", 0usize)).is_some()
     });
