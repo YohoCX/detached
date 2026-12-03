@@ -935,3 +935,33 @@ fn an_antigravity_receiver_wakes_asking_from_edits_and_in_auto_from_auto(cx: &mu
         wait_until(cx, |cx| s.read(cx).option("mode") == Some(mode));
     }
 }
+
+#[gpui::test]
+fn startup_reports_an_interrupted_worker_once(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let saved = cx.update(|cx| {
+        dispatch(
+            cx,
+            "worker".into(),
+            Dispatch {
+                conductor: "conductor".into(),
+                checkout: "/tree".into(),
+                brief: "finish the fix".into(),
+            },
+        )
+    });
+    finish(cx, saved).unwrap();
+    cx.update(init);
+    wait_until(cx, |cx| !Messages::get(cx).inbox("conductor").is_empty());
+    let first = inbox_of("conductor", cx);
+    assert_eq!(first.len(), 1);
+    let m = &first[0];
+    assert!(m.report && !m.read && m.from == "worker");
+    for text in ["interrupted", "worker", "/tree", "finish the fix"] {
+        assert!(m.text.contains(text));
+    }
+    cx.update(init);
+    wait_until(cx, |cx| Messages::global(cx).read(cx).loaded);
+    assert_eq!(inbox_of("conductor", cx), first);
+    assert!(cx.read(|cx| Messages::get(cx).saved.dispatches.is_empty()));
+}

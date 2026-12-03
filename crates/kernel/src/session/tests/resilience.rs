@@ -277,3 +277,45 @@ fn a_manual_chat_s_limited_turn_fails_without_waiting(cx: &mut TestAppContext) {
     wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Failed);
     assert!(current(&chat, cx).read_with(cx, |s, _| s.resume_at.is_none()));
 }
+
+#[gpui::test]
+fn a_worker_keeps_its_report_and_tells_the_conductor_while_storage_is_unavailable(
+    cx: &mut TestAppContext,
+) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (conductor, checkout) = conductor(&f, cx);
+    let brief = "fake: wait finish; say Worker done.";
+    let result: Value =
+        serde_json::from_str(&turn(&conductor, &work(&checkout, brief), cx)).unwrap();
+    let id = result["worker"].as_str().unwrap();
+    let store = detached_core::inbox::Store::open(&f.core).unwrap();
+    let dispatch = &store.load().unwrap().dispatches[id];
+    assert_eq!(dispatch.checkout, checkout);
+    assert_eq!(dispatch.brief, brief);
+    assert_eq!(
+        Some(&dispatch.conductor),
+        conductor.read_with(cx, |s, _| s.id.clone()).as_ref()
+    );
+    let file = f.core.data_dir.join("messages.json");
+    let backup = file.with_extension("bak");
+    std::fs::rename(&file, &backup).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    std::fs::write(f.dir.path().join("claude-config/finish"), "").unwrap();
+    wait_until(cx, |cx| {
+        conductor
+            .read(cx)
+            .items
+            .iter()
+            .any(|i| matches!(i, Item::Note(t) if t.contains(id) && t.contains("Could not save")))
+    });
+    assert!(cx.read(|cx| {
+        all(cx).any(|s| s.read(cx).id.as_deref() == Some(id) && s.read(cx).state == State::Idle)
+    }));
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::rename(backup, file).unwrap();
+    cx.executor().advance_clock(Duration::from_secs(60));
+    wait_until(cx, |cx| {
+        report(&conductor, cx).as_deref() == Some("Worker done.")
+    });
+    assert!(store.load().unwrap().dispatches.is_empty());
+}

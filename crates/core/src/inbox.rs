@@ -31,11 +31,20 @@ pub struct Group {
     pub members: Vec<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Dispatch {
+    pub conductor: String,
+    pub checkout: String,
+    pub brief: String,
+}
+
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
     pub inboxes: HashMap<String, Inbox>,
     pub groups: Vec<Group>,
     pub wake: HashSet<String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub dispatches: HashMap<String, Dispatch>,
 }
 
 #[derive(Clone)]

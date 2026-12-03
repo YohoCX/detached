@@ -10,8 +10,8 @@ use std::rc::Rc;
 use detached_core::backend;
 use detached_core::error::{Error, Result};
 use detached_core::host::{SendAct, WatchAct};
+use detached_core::inbox::{Dispatch, Saved, Store};
 pub use detached_core::inbox::{Group, Inbox, Message};
-use detached_core::inbox::{Saved, Store};
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
 use gpui::{App, AppContext, AsyncApp, Entity, Global, Task};
@@ -120,6 +120,10 @@ pub(crate) fn init(cx: &mut App) {
                         .filter(|id| has_report(&saved, id))
                         .cloned()
                         .collect();
+                    for (worker, dispatch) in &saved.dispatches {
+                        let text = format!("Worker {worker} was interrupted before saving its report. Checkout: {}. Brief: {}", dispatch.checkout, dispatch.brief);
+                        save_report(cx, worker.clone(), dispatch.conductor.clone(), text).detach();
+                    }
                     m.update(cx, |m, cx| {
                         m.local.saved = saved;
                         m.loaded = true;
@@ -339,6 +343,7 @@ pub(crate) fn capture(scope: &ScopeId, cx: &App) -> View {
     View {
         plans,
         saved: Saved {
+            dispatches: HashMap::new(),
             groups: local.saved.groups.clone(),
             inboxes: local
                 .saved
@@ -422,28 +427,54 @@ pub(super) fn join_worker(
     write(
         cx,
         move |saved| {
-            leave(saved, &worker);
-            // The conductor waits for the report, so the report wakes it.
-            if wake {
-                saved.wake.insert(conductor.clone());
-            }
-            if let Some(g) = saved
-                .groups
-                .iter_mut()
-                .find(|g| g.members.contains(&conductor))
-            {
-                g.members.push(worker);
-            } else {
-                let name = fresh_name(saved);
-                saved.groups.push(Group {
-                    name,
-                    members: vec![conductor, worker],
-                });
-            }
+            group_worker(saved, conductor, worker, wake);
             Ok(true)
         },
         None,
     )
+}
+
+pub(crate) fn dispatch(cx: &App, worker: String, dispatch: Dispatch) -> Task<Result<()>> {
+    write(
+        cx,
+        move |saved| {
+            if saved.dispatches.contains_key(&worker)
+                || saved
+                    .inboxes
+                    .get(&dispatch.conductor)
+                    .is_some_and(|i| i.messages.iter().any(|m| m.report && m.from == worker))
+            {
+                return Err(Error::Other(
+                    "The provider reused an earlier worker conversation.".into(),
+                ));
+            }
+            group_worker(saved, dispatch.conductor.clone(), worker.clone(), true);
+            saved.dispatches.insert(worker, dispatch);
+            Ok(true)
+        },
+        None,
+    )
+}
+
+fn group_worker(saved: &mut Saved, conductor: String, worker: String, wake: bool) {
+    leave(saved, &worker);
+    // The conductor waits for the report, so the report wakes it.
+    if wake {
+        saved.wake.insert(conductor.clone());
+    }
+    if let Some(g) = saved
+        .groups
+        .iter_mut()
+        .find(|g| g.members.contains(&conductor))
+    {
+        g.members.push(worker);
+    } else {
+        let name = fresh_name(saved);
+        saved.groups.push(Group {
+            name,
+            members: vec![conductor, worker],
+        });
+    }
 }
 
 pub(crate) fn action(cx: &App, id: &str, action: MessageAction) -> Task<Result<()>> {
@@ -508,6 +539,36 @@ pub fn report(cx: &App, from: &str, to: &str, text: String) -> Task<Result<()>> 
     report_as(cx, from, to, format!("report:{from}"), text)
 }
 
+pub(crate) fn save_report(cx: &App, worker: String, conductor: String, text: String) -> Task<()> {
+    cx.spawn(async move |cx| {
+        let mut warned = false;
+        loop {
+            let saved = cx
+                .update(|cx| report(cx, &worker, &conductor, text.clone()))
+                .await;
+            let Err(e) = saved else { return };
+            if !warned {
+                let why = format!(
+                    "Could not save worker {worker}’s report: {e}. Retrying in one minute."
+                );
+                cx.update(|cx| {
+                    if let Some(s) = live(cx, &conductor) {
+                        s.update(cx, |s, cx| {
+                            s.note(why.clone());
+                            cx.notify();
+                        });
+                    }
+                    problem(cx, &why);
+                });
+                warned = true;
+            }
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(60))
+                .await;
+        }
+    })
+}
+
 pub(crate) fn report_as(
     cx: &App,
     from: &str,
@@ -547,6 +608,15 @@ fn deliver(cx: &App, to: String, grouped: bool, message: Message) -> Task<Result
                 return Err(Error::Other(format!(
                     "{to} is not another session of this one's group: `group` lists those `send` reaches."
                 )));
+            }
+            if message.report
+                && message.id == format!("report:{from}")
+                && saved
+                    .dispatches
+                    .get(from)
+                    .is_some_and(|d| d.conductor == to)
+            {
+                saved.dispatches.remove(from);
             }
             let inbox = &mut saved.inboxes.entry(to).or_default().messages;
             if message.report
@@ -660,7 +730,8 @@ pub(crate) fn forget(cx: &mut App, id: String) -> Task<Result<()>> {
             leave(saved, &id);
             let woke = saved.wake.remove(&id);
             let had_inbox = saved.inboxes.remove(&id).is_some();
-            Ok(grouped || woke || had_inbox)
+            let dispatched = saved.dispatches.remove(&id).is_some();
+            Ok(grouped || woke || had_inbox || dispatched)
         },
         None,
     )
