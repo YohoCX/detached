@@ -3501,6 +3501,14 @@ fn an_open_chat_shows_whether_it_waits_for_you_or_is_done(cx: &mut TestAppContex
     wait_for_item(cx, "waiting");
     show_chats(cx);
     assert_eq!(state(cx).as_deref(), Some("Waiting · solo"));
+    cx.update(|w, cx| w.right_click(("chats.open", 0usize), cx));
+    cx.update(|w, cx| assert!(!menu::pick("Archive", w, cx)));
+    cx.press("escape");
+    cx.click("chats.list");
+    cx.press("down");
+    cx.press("down");
+    cx.press("e");
+    assert_eq!(state(cx).as_deref(), Some("Waiting · solo"));
     back_to_chat(cx);
     let i = index_of(cx, "waiting");
     cx.click(("chat.allow", i));

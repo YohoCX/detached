@@ -530,10 +530,20 @@ impl ChatList {
         }
     }
 
+    fn busy(id: &str, provider: &Provider, cx: &App) -> bool {
+        super::registered(cx).any(|(.., chat)| {
+            let chat = chat.read(cx);
+            chat.provider.id == provider.id && chat.shows(id, cx) && chat.busy(cx)
+        })
+    }
+
     fn archive(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) {
         let Some((cwd, id, provider)) = self.conversation(key, cx) else {
             return;
         };
+        if Self::busy(&id, provider, cx) {
+            return;
+        }
         let next = self.next(key, cx);
         let was = self.all(cx).iter().any(|p| p.id == id && p.archived());
         let archived = matches!(key, Key::Open(..)) || !was;
@@ -1077,14 +1087,16 @@ impl ChatList {
                 this.update(cx, |l, cx| f(l, &key, window, cx)).ok();
             }
         };
-        let said = self.conversation(key, cx).is_some();
+        let conversation = self.conversation(key, cx);
+        let said = conversation.is_some();
+        let can_archive = conversation.is_some_and(|(_, id, p)| !Self::busy(&id, p, cx));
         let archived = matches!(key, Key::Past(id) if self.all(cx).iter().any(|p| p.id == *id && p.archived()));
         let mut menu = Menu::default();
         if matches!(key, Key::Open(..)) {
             menu = menu.item("End Chat", act(Self::end));
         }
         let archive = if archived { "Unarchive" } else { "Archive" };
-        menu.item_if(said, archive, act(Self::archive))
+        menu.item_if(can_archive, archive, act(Self::archive))
             .item_if(
                 said,
                 "Delete…",
