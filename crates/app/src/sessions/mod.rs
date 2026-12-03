@@ -101,7 +101,8 @@ pub(crate) fn more(window: &mut Window, cx: &mut App) -> impl IntoElement + use<
     let main = w.session_id() == MAIN;
     let mut menu = ui::DrawnMenu::default();
     if !w.session_tab_only() {
-        menu = menu.item("Overview", |w, cx| {
+        let room = if main { "Checkouts" } else { "Session room" };
+        menu = menu.item(room, |w, cx| {
             dock::open_doc(Doc::SessionOverview, true, w, cx)
         });
     }

@@ -13,6 +13,7 @@ use gpui_kit::{
 use kernel::calls::Machine;
 use kernel::session::{Answer, Item};
 use kernel::waiting::{Entry, Kind};
+use kernel::workspace::Workspace;
 
 use super::data::{self, MissionCard};
 use super::rails::section_label;
@@ -40,6 +41,9 @@ pub(super) fn render(
 ) -> AnyElement {
     let t = theme(cx);
     let jump_chord = keymap::chord_for("waiting.show", cx);
+    let heading = Workspace::get(cx)
+        .name(cx)
+        .map_or_else(|| "Overview".into(), |name| format!("Overview · {name}"));
     let summary = format!(
         "{} waiting for you · {} ready to accept · {} {} running",
         waiting.len(),
@@ -64,10 +68,13 @@ pub(super) fn render(
                 .gap(space::XXS)
                 .child(
                     div()
+                        .id("overview.heading")
+                        .test_support()
+                        .aria_label(heading.clone())
                         .text_size(text::page())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.fg)
-                        .child("Overview"),
+                        .child(heading),
                 )
                 .child(
                     div()
@@ -237,7 +244,7 @@ pub(super) fn render(
             ))
     });
 
-    let chats = chat::open(cx);
+    let chats = data::chats_here(cx);
     let working_chats = chat_rows(
         "Working chats",
         "overview.workingChats",
@@ -401,8 +408,12 @@ fn chat_rows(
         .map(|(i, (repo, n, chat_entity))| {
             let chat = chat_entity.read(cx);
             let title = chat::tab_title(repo, *n, cx);
-            let workspace = data::workspace_label(chat.owner().map(|(ws, _)| ws), cx);
-            let place = chat::chat_place(chat, cx);
+            let (session, place) = (data::chat_session(chat, cx), chat::chat_place(chat, cx));
+            let at = if session == place {
+                session
+            } else {
+                format!("{session} · {place}")
+            };
             let last = chat.feed(cx).rev().find_map(|(_, item)| match item {
                 Item::User(text) | Item::Text(text) => Some(util::clip(text, 240)),
                 _ => None,
@@ -410,7 +421,7 @@ fn chat_rows(
             let (repo, n) = (repo.clone(), *n);
             ui::card_button((id, i), cx)
                 .test_support()
-                .aria_label(format!("{title} · {workspace} · {place}"))
+                .aria_label(format!("{title} · {at}"))
                 .flex_col()
                 .items_start()
                 .gap(space::XS)
@@ -423,12 +434,7 @@ fn chat_rows(
                         .aria_label(message.clone())
                         .child(message)
                 }))
-                .child(
-                    div()
-                        .text_size(text::label())
-                        .text_color(t.muted)
-                        .child(format!("{workspace} · {place}")),
-                )
+                .child(div().text_size(text::label()).text_color(t.muted).child(at))
                 .on_hint_click(move |_, _, cx| chat::foreground(repo.clone(), n, cx))
         })
         .collect::<Vec<_>>();

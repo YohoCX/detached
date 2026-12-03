@@ -69,13 +69,14 @@ fn worktree(sb: &Sandbox, name: &str, branch: &str) -> PathBuf {
 }
 
 #[gpui_kit::test]
-fn overview_lists_working_and_done_chats_from_another_workspace(cx: &mut TestAppContext) {
+fn overview_and_working_now_list_only_the_active_workspaces_chats(cx: &mut TestAppContext) {
     let mut other = String::new();
     let app = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
         claude(sb, &detached_core::testutil::claude::fake());
         other = sb.state.save_workspace("Other".into(), None).unwrap();
     });
+    app.simulate_resize(size(px(1400.), px(900.)));
     let (original, repo) =
         app.workspace(|w, _| (w.id().unwrap().to_owned(), w.repos()[0].path.clone()));
     app.update(|_, cx| {
@@ -96,7 +97,25 @@ fn overview_lists_working_and_done_chats_from_another_workspace(cx: &mut TestApp
         app.workspace(|w, _| w.id() == Some(other.as_str()))
     });
     app.click("rail.overview");
-    assert!(app.find(("overview.workingChats", 0usize)).is_some());
+    assert!(app.find(("overview.workingChats", 0usize)).is_none());
+    assert!(app.find(("right.turn", 0usize)).is_none());
+    assert_eq!(
+        label(app, "overview.heading").as_deref(),
+        Some("Overview · Other")
+    );
+
+    app.workspace(|w, cx| w.switch(original.clone(), cx));
+    wait_until(app, |app| {
+        app.find(("overview.workingChats", 0usize)).is_some()
+    });
+    assert!(app.find(("right.turn", 0usize)).is_some());
+    assert_eq!(
+        label(app, ("overview.workingChats", 0usize))
+            .unwrap()
+            .split(" · ")
+            .nth(1),
+        Some("Main checkouts")
+    );
 
     std::fs::write(app.sb.path("claude/overview-gate"), "").unwrap();
     wait_until(app, |app| {
@@ -257,13 +276,14 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
     });
     wait_until(app, |app| {
         app.find(("palette.row", 0usize))
-            .is_some_and(|r| r.label() == Some("New mission") && r.description() == Some("Chat"))
+            .is_some_and(|r| r.label() == Some("New mission") && r.description() == r.label())
     });
     assert_eq!(
         (0usize..)
             .map_while(|i| app.find(("palette.row", i)))
             .filter(|r| {
-                r.label() == Some("New mission") && matches!(r.description(), Some("Chat" | "Tab"))
+                r.label() == Some("New mission")
+                    && matches!(r.description(), Some("New mission" | "Tab"))
             })
             .count(),
         1

@@ -709,12 +709,9 @@ impl Palette {
             Item::Archived(..) => ("Archived · Resume".to_string(), false),
             Item::Tab(..) | Item::Chat(..) => ("Tab".to_string(), false),
             Item::Recent(tab) => {
-                let detail = if matches!(tab.doc, Doc::Chat { .. }) {
-                    "Chat"
-                } else {
-                    "Terminal"
-                };
-                (detail.into(), false)
+                let w = Workspace::get(cx);
+                let set = w.sessions().iter().find(|s| s.id == tab.session);
+                (set.map_or("Main checkouts", |s| &s.name).into(), false)
             }
             Item::Waiting(..) => ("Needs you".to_string(), false),
             Item::NewSession { .. } => (String::new(), false),

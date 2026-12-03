@@ -663,6 +663,10 @@ impl Shell {
                     window.defer(cx, dock::restore);
                 } else if matches!(e, Event::Switched) {
                     this.chat_only = None;
+                    this.overview_state.update(cx, |s, _| {
+                        s.focused_card = None;
+                        s.anchored_event = None;
+                    });
                     window.defer(cx, dock::restore);
                 }
             }),

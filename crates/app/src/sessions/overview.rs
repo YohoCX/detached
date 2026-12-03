@@ -94,7 +94,7 @@ impl DocKind for OverviewDoc {
 
     fn title(&self, _: &Doc, _: Option<&AnyView>, cx: &App) -> SharedString {
         if Workspace::get(cx).session_id() == MAIN {
-            "Overview".into()
+            "Checkouts".into()
         } else {
             "Session room".into()
         }

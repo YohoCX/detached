@@ -1273,7 +1273,7 @@ fn tab_switcher_lists_only_the_focused_pane_and_moves_the_tab_at_a_facing_edge(
     assert_eq!(label(app, "palette").as_deref(), Some("Switch Tab"));
     assert_eq!(
         label(app, ("palette.row", 0usize)).as_deref(),
-        Some("Overview")
+        Some("Checkouts")
     );
     assert_eq!(
         label(app, ("palette.row", 1usize)).as_deref(),
@@ -1850,7 +1850,7 @@ fn a_waiting_chat_appears_in_its_overview_and_the_global_queue(cx: &mut TestAppC
     });
     assert!(
         app.find(("palette.row", 1usize))
-            .is_some_and(|e| e.description() == Some("Chat"))
+            .is_some_and(|e| e.description() == Some(web.name.as_str()))
     );
     app.press("secondary-1");
     wait_until(app, |app| {

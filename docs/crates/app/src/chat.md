@@ -42,7 +42,7 @@ Main checkouts. The empty mission's breadcrumb follows the chat title and shows 
    Chats can also open conversations created from the CLI.
 5. A named session's room uses its existing chat for quick prompts and Chat only. If the session
    has no chat, it gives the new conversation its own scratch directory. The Session room button
-   in Chat only selects the session's Overview tab. An empty mission returns to its chat tab.
+   in Chat only selects the session's room tab. An empty mission returns to its chat tab.
    The room lists and counts the session's tabs and its registered chats without one, as a
    paired client's on the host. `chat::name_of` names a plan step's worker by its item.
 6. When Settings › Agents is set to Ask, `work` shows the checkout and full brief in the
