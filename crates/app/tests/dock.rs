@@ -497,14 +497,13 @@ fn a_running_chat_moves_to_another_pane_with_its_turn_going_on(cx: &mut TestAppC
     let now = cx.update(|_, cx| chat::find(&solo, 0, cx).unwrap().entity_id());
     assert_eq!(now, session, "the same session");
     run(cx, "pane.close");
-    assert!(cx.cx.has_pending_prompt());
-    cx.cx.simulate_prompt_answer("Cancel");
-    settle(cx);
-    assert!(cx.find("chat.stop").is_some());
-    run(cx, "pane.close");
-    cx.cx.simulate_prompt_answer("Close");
+    assert!(
+        !cx.cx.has_pending_prompt(),
+        "closing the tab does not stop the chat"
+    );
     wait_until(cx, |cx| cx.find("doc.chat").is_none());
-    assert!(cx.update(|_, cx| chat::find(&solo, 0, cx).is_none()));
+    let working = cx.update(|_, cx| chat::find(&solo, 0, cx).map(|c| c.read(cx).busy(cx)));
+    assert_eq!(working, Some(true));
 }
 
 fn file(repo: &Path, path: &str) -> Doc {

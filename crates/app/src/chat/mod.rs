@@ -1251,20 +1251,12 @@ impl DocKind for ChatDocs {
         })
     }
 
-    fn running(&self, doc: &Doc, _: Option<&AnyView>, cx: &App) -> Option<String> {
-        let Doc::Chat { repo, n } = doc else {
-            return None;
-        };
-        let chat = find_here(repo, *n, cx)?;
-        let chat = chat.read(cx);
-        (!chat.is_mirror() && chat.busy(cx))
-            .then(|| format!("{} is working.", self.title(doc, None, cx)))
-    }
-
+    /// Only a chat with nothing in it closes with its tab; the others go on under their owner.
     fn closing(&self, doc: &Doc, scope: &ScopeId, workset: &str, cx: &mut App) {
         if scope.is_local()
             && let Doc::Chat { repo, n } = doc
             && let Some(chat) = model::find(scope, workset, repo, *n, cx)
+            && chat.read(cx).is_new(cx)
         {
             model::close(&chat, cx);
         }

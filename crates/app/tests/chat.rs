@@ -2079,13 +2079,12 @@ fn message_group_and_wake_survive_closing_and_reopening_a_chat(cx: &mut TestAppC
         cx.update(|_, cx| kernel::inbox::Messages::get(cx).saved.wake.contains("old1"))
     });
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "tab.close"));
-    wait_until(cx, |cx| {
-        cx.update(|_, cx| {
-            chat::open(cx)
-                .iter()
-                .all(|(.., chat)| !chat.read(cx).shows("old1", cx))
-        })
-    });
+    let open = cx.update(|_, cx| chat::find(&repo, 0, cx).unwrap());
+    assert!(
+        cx.update(|_, cx| open.read(cx).shows("old1", cx)),
+        "the closed tab's chat goes on"
+    );
+    cx.update(|_, cx| kernel::chat::close(&open, cx));
     cx.update(|_, cx| chat::resume(repo, &CLAUDE, "old1".into(), cx));
     wait_for_item(cx, "said hello");
     cx.click("chat.more");
