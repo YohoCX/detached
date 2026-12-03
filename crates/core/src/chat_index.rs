@@ -1,14 +1,19 @@
-//! The host's ownership and archive flags, beside the agents' own transcripts.
+//! The host's ownership and archive flags, beside the agents' own transcripts, and the session
+//! each chat belongs to.
 
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
 use crate::error::Result;
+use crate::sessions;
 use crate::state::AppState;
 
 const FILE: &str = "sessions.json";
+/// Present once the chats made before homes were recorded have been given theirs.
+const HOMED: &str = ".chat-homes";
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub struct Entry {
@@ -20,8 +25,33 @@ pub struct Entry {
     pub cwd: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub deleted_by: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home: Option<Home>,
     #[serde(flatten)]
     other: BTreeMap<String, serde_json::Value>,
+}
+
+/// The session a chat belongs to, and what reopens it there.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Home {
+    pub workspace: String,
+    pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// The number of its tab on the entry's `cwd`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    /// Milliseconds since the epoch.
+    #[serde(default)]
+    pub at: u64,
 }
 
 fn read(core: &AppState) -> Result<BTreeMap<String, Entry>> {
@@ -33,6 +63,9 @@ fn read(core: &AppState) -> Result<BTreeMap<String, Entry>> {
 }
 
 pub fn index(core: &AppState) -> BTreeMap<String, Entry> {
+    if !core.data_dir.join(HOMED).exists() {
+        _ = edit(core, |_| {});
+    }
     let pending = core.pending_chat_owners.lock().unwrap();
     let mut all = read(core).unwrap_or_default();
     for (id, owner) in pending.iter() {
@@ -69,6 +102,55 @@ pub fn created_in(core: &AppState, id: &str, provider: &str, cwd: Option<&str>) 
         },
     );
     edit(core, |_| {}).map(drop)
+}
+
+/// Records chat `id`'s home on `cwd`; another chat on the same tab there loses the tab.
+pub fn place(core: &AppState, id: &str, cwd: &str, home: Home) -> Result<BTreeMap<String, Entry>> {
+    edit(core, |all| place_in(all, id, cwd, home))
+}
+
+pub fn place_in(all: &mut BTreeMap<String, Entry>, id: &str, cwd: &str, home: Home) {
+    for (other, e) in all.iter_mut() {
+        if let Some(h) = e.home.as_mut()
+            && other != id
+            && e.cwd.as_deref() == Some(cwd)
+            && (&h.workspace, &h.session, h.tab) == (&home.workspace, &home.session, home.tab)
+        {
+            h.tab = None;
+        }
+    }
+    let e = all.entry(id.into()).or_default();
+    let title = home.title.or_else(|| e.home.take()?.title);
+    e.cwd = Some(cwd.into());
+    e.home = Some(Home { title, ..home });
+}
+
+/// Gives chats Detached made before homes were recorded the session whose folder holds them.
+fn find_homes(core: &AppState, all: &mut BTreeMap<String, Entry>) {
+    let mut members = None;
+    for e in all
+        .values_mut()
+        .filter(|e| e.home.is_none() && e.owner.is_some())
+    {
+        let Some(cwd) = e.cwd.as_deref() else {
+            continue;
+        };
+        let owner = sessions::chat_owner(core, cwd)
+            .map(|(w, s)| (w.to_owned(), s.to_owned()))
+            .or_else(|| {
+                let members = members.get_or_insert_with(|| sessions::member_paths(core));
+                let (_, w, s) = members
+                    .iter()
+                    .find(|(p, ..)| Path::new(cwd).starts_with(p))?;
+                Some((w.clone(), s.clone()))
+            });
+        e.home = owner.map(|(workspace, session)| Home {
+            workspace,
+            session,
+            provider: e.owner.clone(),
+            ..Home::default()
+        });
+    }
 }
 
 fn set_owner(all: &mut BTreeMap<String, Entry>, id: &str, owner: &Entry) {
@@ -116,15 +198,59 @@ fn edit(
     for (id, owner) in pending.iter() {
         set_owner(&mut all, id, owner);
     }
+    let homed = core.data_dir.join(HOMED);
+    let unhomed = !homed.exists();
+    if unhomed {
+        find_homes(core, &mut all);
+    }
     f(&mut all);
     crate::store::atomic(&core.data_dir.join(FILE), &serde_json::to_vec(&all)?)?;
     pending.clear();
+    if unhomed {
+        _ = std::fs::write(homed, b"");
+    }
     Ok(all)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::Home;
     use crate::git::testutil::Sandbox;
+
+    #[test]
+    fn old_chats_find_their_session_once_and_a_place_takes_its_tab() {
+        let sb = Sandbox::new();
+        let chats = sb.state.data_dir.join("workspaces/w1/sessions/s1/chats");
+        let scratch = chats.join("c1").display().to_string();
+        std::fs::create_dir_all(&sb.state.data_dir).unwrap();
+        let old = serde_json::json!({
+            "old": {"owner": "claude", "cwd": scratch},
+            "cli": {"cwd": "/elsewhere"},
+        });
+        std::fs::write(sb.state.data_dir.join(super::FILE), old.to_string()).unwrap();
+        let all = super::index(&sb.state);
+        let home = all["old"].home.as_ref().unwrap();
+        assert_eq!(
+            (home.workspace.as_str(), home.session.as_str()),
+            ("w1", "s1")
+        );
+        assert_eq!(home.provider.as_deref(), Some("claude"));
+        assert_eq!(all["cli"].home, None);
+
+        let main = |tab| Home {
+            workspace: "w1".into(),
+            session: "main".into(),
+            tab,
+            ..Home::default()
+        };
+        super::place(&sb.state, "a", "/repo", main(Some(0))).unwrap();
+        super::place(&sb.state, "b", "/repo", main(Some(0))).unwrap();
+        super::place(&sb.state, "c", "/other", main(Some(0))).unwrap();
+        let all = super::index(&sb.state);
+        let tab = |id: &str| all[id].home.as_ref().unwrap().tab;
+        assert_eq!((tab("a"), tab("b"), tab("c")), (None, Some(0), Some(0)));
+        assert_eq!(all["b"].cwd.as_deref(), Some("/repo"));
+    }
 
     #[test]
     fn deletion_releases_ownership_and_leaves_a_provider_marker() {

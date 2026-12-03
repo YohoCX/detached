@@ -8,7 +8,7 @@ mod tabs;
 pub use doc::{DocKind, DocTab, ViewPosition, doc_kind, register_doc};
 pub(crate) use tabs::tabs_in;
 pub use tabs::tabs_of;
-pub(crate) use tabs::{CATEGORIES, close_terminal};
+pub(crate) use tabs::{CATEGORIES, close_terminal, unmount_where};
 
 use serde::{Deserialize, Serialize};
 use std::{cell::RefCell, collections::HashMap, sync::Arc};

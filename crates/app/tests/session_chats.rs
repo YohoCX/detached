@@ -169,8 +169,18 @@ fn explorer_lists_and_opens_only_the_current_sessions_chats(cx: &mut TestAppCont
     assert_eq!(cx.workspace(|w, _| w.shown().cloned()), Some(doc.clone()));
     assert_eq!(cx.find(row).unwrap().selected(), Some(true));
     cx.update(|w, cx| dock::close_docs(|d| d == &doc, w, cx));
-    assert_eq!(count(cx), "0");
-    assert!(cx.find(row).is_none());
+    assert_eq!(
+        count(cx),
+        "1",
+        "closing the tab leaves the chat in the session"
+    );
+    assert_eq!(cx.find(row).unwrap().description(), Some("Done · Topic"));
+    cx.click(row);
+    assert_eq!(cx.workspace(|w, _| w.shown().cloned()), Some(doc.clone()));
+    assert_eq!(
+        cx.find("doc.chat").unwrap().label(),
+        Some("wait finish-explorer; hi")
+    );
 
     cx.click("sessions.row.main");
     assert_eq!(count(cx), "1");
@@ -294,6 +304,9 @@ fn overview_shows_empty_chats_and_all_chats_opens_twice(cx: &mut TestAppContext)
     cx.update(|_, cx| chat::new_chat(repo, cx));
     cx.press("secondary-2");
     cx.click(SharedString::from(format!("sessions.row.{session}")));
+    let empty = cx.find("overview.chats.empty").unwrap();
+    assert!(empty.visible());
+    assert_eq!(empty.label(), Some("No chats in this session."));
     let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
     cx.update(|_, cx| chat::ask(repo.clone(), "saved chat".into(), cx));
     wait_until(cx, |cx| {
@@ -306,23 +319,45 @@ fn overview_shows_empty_chats_and_all_chats_opens_twice(cx: &mut TestAppContext)
             cx,
         )
     });
+    let (row, other) = (
+        ("overview.chats.row", 0usize),
+        ("overview.chats.row", 1usize),
+    );
     assert!(cx.find("overview.chats").unwrap().visible());
-    let empty = cx.find("overview.chats.empty").unwrap();
-    assert!(empty.visible());
-    assert_eq!(empty.label(), Some("No open chats in this session."));
-    assert!(cx.find(("overview.chats.row", 0usize)).is_none());
+    assert_eq!(cx.find(row).unwrap().label(), Some("saved chat"));
+    assert_eq!(cx.find(row).unwrap().description(), Some("Done · solo"));
+    let saved = cx.update(|_, cx| chat::find(&repo, 0, cx).unwrap());
+    let id = cx.update(|_, cx| saved.read(cx).conversation(cx).unwrap().to_string());
+    cx.update(|_, cx| kernel::chat::close(&saved, cx));
+    wait_until(cx, |cx| {
+        cx.find(row)
+            .is_some_and(|r| r.description() == Some("Idle · solo"))
+    });
+    assert_eq!(cx.find(row).unwrap().label(), Some("saved chat"));
     let ws = cx.workspace(|w, _| w.id().unwrap().to_string());
     let untabbed =
         cx.update(|_, cx| kernel::chat::local(ws, session.clone(), repo.clone(), 7, vec![], cx));
-    wait_until(cx, |cx| cx.find(("overview.chats.row", 0usize)).is_some());
+    wait_until(cx, |cx| cx.find(other).is_some());
+    assert_eq!(cx.find(row).unwrap().label(), Some("New chat"));
     cx.update(|_, cx| kernel::chat::close(&untabbed, cx));
-    wait_until(cx, |cx| cx.find("overview.chats.empty").is_some());
+    wait_until(cx, |cx| cx.find(other).is_none());
     assert!(cx.find("tab.chats").is_none());
     cx.click("overview.allChats");
     assert!(cx.find("chats").unwrap().visible());
     wait_until(cx, |cx| {
         cx.find(("chats.past", 0usize))
             .is_some_and(|row| row.label() == Some("saved chat"))
+    });
+    cx.click("doc.session-overview");
+    cx.click(row);
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            let Some(Doc::Chat { repo: path, n }) = kernel::workspace::Workspace::get(cx).shown()
+            else {
+                return false;
+            };
+            path == &repo && chat::find(path, *n, cx).is_some_and(|c| c.read(cx).shows(&id, cx))
+        })
     });
     cx.click("doc.session-overview");
     cx.click("overview.allChats");
@@ -434,8 +469,10 @@ fn session_rows_show_open_chats_and_their_highest_priority_state(cx: &mut TestAp
     cx.click(SharedString::from(format!("sessions.row.{session}")));
     cx.press("secondary-2");
     let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
+    let scope = cx.workspace(|w, _| w.scope().id().clone());
     let row = |n| SharedString::from(format!("sessions.chat.{repo}.{n}"));
     let badge = SharedString::from(format!("sessions.row.{session}.state"));
+    let find = |n, cx: &gpui_kit::App| kernel::chat::find(&scope, &session, &repo, n, cx);
     let new_chat = |cx: &mut VisualTestContext| {
         cx.update(|_, cx| chat::new_chat(repo.clone(), cx));
     };
@@ -449,14 +486,14 @@ fn session_rows_show_open_chats_and_their_highest_priority_state(cx: &mut TestAp
     let send = |cx: &mut VisualTestContext, n, prompt: &str| {
         cx.update(|w, cx| {
             w.dispatch_keystroke(key.clone(), cx);
-            chat::find(&repo, n, cx)
+            find(n, cx)
                 .unwrap()
                 .update(cx, |chat, cx| chat.send(prompt, cx));
         });
     };
     let wait_state = |cx: &mut VisualTestContext, n, state| {
         wait_until(cx, |cx| {
-            cx.update(|_, cx| chat::find(&repo, n, cx).unwrap().read(cx).state(cx) == state)
+            cx.update(|_, cx| find(n, cx).unwrap().read(cx).state(cx) == state)
         });
     };
     let status = |cx: &mut VisualTestContext, want| {
@@ -677,4 +714,87 @@ fn restored_background_chat_tabs_appear_before_their_views_are_built(cx: &mut Te
     assert!(cx.find("doc.chat.1").is_none());
     assert_eq!(cx.find(topic_row).unwrap().selected(), Some(true));
     assert_eq!(cx.workspace(|w, _| w.session_id().to_string()), session);
+}
+
+#[gpui_kit::test]
+fn a_restored_chat_tab_goes_on_with_its_conversation_and_settings(cx: &mut TestAppContext) {
+    let mut main = String::new();
+    let cx = &mut open_app_with(cx, |sb| {
+        layout(sb);
+        claude(sb, &detached_core::testutil::claude::fake());
+        main = sb.solo().display().to_string();
+        let workspace = sb.state.get_settings().workspaces[0].id.clone();
+        let cwd = std::fs::canonicalize(sb.solo())
+            .unwrap()
+            .display()
+            .to_string();
+        let project: String = (cwd.chars())
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let lines = [
+            json!({"type": "user", "uuid": "u1", "parentUuid": null, "sessionId": "c1",
+                "message": {"role": "user", "content": "fix it"}}),
+            json!({"type": "assistant", "uuid": "u2", "parentUuid": "u1", "sessionId": "c1",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "fixed"}]}}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        write(
+            &sb.path("claude/projects").join(project),
+            [("c1.jsonl", text)],
+        );
+        let home = json!({"workspace": workspace, "session": "main", "provider": "claude",
+            "tab": 0, "title": "fix it", "mode": "plan", "model": "opus", "effort": "high"});
+        let index = json!({"c1": {"owner": "claude", "cwd": main, "home": home}});
+        write(&sb.state.data_dir, [("sessions.json", index.to_string())]);
+        let panel = |doc| PanelState {
+            info: PanelInfo::panel(
+                json!({"doc": doc, "keep": true, "workspace": workspace, "session": "main"}),
+            ),
+            ..PanelState::new("doc")
+        };
+        let dock = DockAreaState {
+            version: Some(2),
+            center: PanelState {
+                info: PanelInfo::tabs(0),
+                children: vec![
+                    panel(Doc::SessionOverview),
+                    panel(Doc::Chat {
+                        repo: main.clone(),
+                        n: 0,
+                    }),
+                ],
+                ..PanelState::new("TabPanel")
+            },
+            ..DockAreaState::default()
+        };
+        let layout =
+            json!({format!("session.{workspace}.main.layout"): {"dock": dock, "focus": 0}});
+        write(&sb.state.config_dir, [("ui.json", layout.to_string())]);
+    });
+    cx.click("sessions.row.main");
+    cx.press("secondary-2");
+    cx.click("tree.chats");
+    let row = ("tree.chats.row", 0usize);
+    wait_until(cx, |cx| {
+        cx.find(row).is_some_and(|r| r.label() == Some("fix it"))
+    });
+    assert!(cx.find(("tree.chats.row", 1usize)).is_none());
+    cx.click(row);
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            chat::find(&main, 0, cx).is_some_and(|c| {
+                let c = c.read(cx);
+                c.shows("c1", cx) && c.topic(cx) == Some("fix it")
+            })
+        })
+    });
+    cx.update(|_, cx| {
+        let c = chat::find(&main, 0, cx).unwrap();
+        let c = c.read(cx);
+        assert_eq!(
+            (c.mode(), c.model.as_deref(), c.effort.as_deref()),
+            ("plan", Some("opus"), Some("high"))
+        );
+    });
+    assert_eq!(cx.find("doc.chat").unwrap().label(), Some("fix it"));
 }

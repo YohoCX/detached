@@ -1,18 +1,23 @@
 //! Host-owned chats and their session chains.
 
 use std::cell::OnceCell;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 
 use detached_core::adapters::{self, CLAUDE, Config, PROVIDERS, Provider};
 use detached_core::backend::{
     Kind, Model, Prompt, Setting, SlashCommand, Spec, StopReason, Update, random,
 };
+use detached_core::chat_index::{self, Entry, Home};
 use detached_core::chat_settings::{Choices, Preset};
 use detached_core::error::{Error, Result};
+use detached_core::sessions::MAIN;
 use detached_core::trust::{self, Project};
 use detached_core::types::RepoInfo;
 use futures::channel::oneshot;
-use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, Subscription, Task};
+use gpui::{
+    App, AppContext, Context, Entity, EventEmitter, Global, Subscription, Task, WeakEntity,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -71,6 +76,8 @@ pub struct Chat {
     visible: bool,
     pub terminal: bool,
     was_busy: bool,
+    /// The conversation and home last written to the index.
+    home: Option<(String, Home)>,
     _watch: Vec<Subscription>,
     _work: Vec<Task<()>>,
 }
@@ -119,6 +126,7 @@ impl Chat {
             visible: false,
             terminal: false,
             was_busy: false,
+            home: None,
             _watch: vec![],
             _work: vec![],
         }
@@ -433,8 +441,73 @@ impl Chat {
                 self.check_trust(cx);
             }
             self.was_busy = busy;
+            self.place(cx);
         }
         cx.notify();
+    }
+
+    /// Writes where the conversation lives and its settings to the index, for a restart or a
+    /// resume to find.
+    fn place(&mut self, cx: &mut Context<Self>) {
+        let Some((workspace, session)) = self.owner.clone().filter(|_| !self.is_mirror()) else {
+            return;
+        };
+        let Some(id) = self
+            .sessions
+            .iter()
+            .rev()
+            .find_map(|s| s.read(cx).id.clone())
+        else {
+            return;
+        };
+        let home = Home {
+            workspace,
+            session,
+            provider: Some(self.provider.id.into()),
+            tab: Some(self.number),
+            mode: self.mode.clone(),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+            ..Home::default()
+        };
+        if self.home.as_ref() == Some(&(id.clone(), home.clone())) || !self.shows(&id, cx) {
+            return;
+        }
+        self.home = Some((id.clone(), home.clone()));
+        let title = self.topic(cx).and_then(|t| t.lines().next());
+        let home = Home {
+            title: title.map(|t| t.chars().take(200).collect()),
+            at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64),
+            ..home
+        };
+        let cwd = self.repo.clone();
+        if let Some(all) = cx.default_global::<Index>().all.as_mut() {
+            chat_index::place_in(all, &id, &cwd, home.clone());
+        }
+        let core = crate::core(cx).clone();
+        update_index(cx, move || chat_index::place(&core, &id, &cwd, home));
+    }
+
+    /// Shows the conversation the index places in this chat's tab, as a restored tab does.
+    fn rebind(&mut self, cx: &mut Context<Self>) {
+        if self.is_mirror() || !self.untouched(cx) {
+            return;
+        }
+        let Some((workspace, session)) = self.owner() else {
+            return;
+        };
+        let found = entries(cx).find_map(|(id, e, h, p)| {
+            (h.workspace == workspace
+                && h.session == session
+                && h.tab == Some(self.number)
+                && e.cwd.as_deref() == Some(self.repo.as_str()))
+            .then(|| (p, id.clone()))
+        });
+        if let Some((p, id)) = found {
+            self.open_past(p, id, cx);
+        }
     }
 
     fn command_key(&self) -> String {
@@ -566,6 +639,7 @@ impl Chat {
             Setting::Model(m) => self.model = Some(m),
             Setting::Effort(e) => self.effort = Some(e),
         }
+        self.place(cx);
         cx.notify();
         Ok(())
     }
@@ -794,16 +868,22 @@ impl Chat {
         self._work.push(cx.spawn(f));
     }
 
-    /// Shows `p`'s past conversation `id` in place of this one; the next message goes on with it.
+    /// Shows `p`'s past conversation `id` in place of this one, with its last settings; the next
+    /// message goes on with it.
     pub fn open_past(&mut self, p: &'static Provider, id: String, cx: &mut Context<Self>) {
         if self.is_mirror() {
             return;
         }
         self.end(cx);
         self.apply(p, Choices::default());
+        let saved = index(cx).and_then(|all| all.get(&id)?.home.clone());
+        if let Some(h) = saved.filter(|h| h.provider.as_deref() == Some(p.id)) {
+            (self.mode, self.model, self.effort) = (h.mode, h.model, h.effort);
+        }
         self.resumed = true;
         let s = Session::past(Spec::new(p, &self.repo, Kind::Chat), id, cx);
         self.track(s, cx);
+        self.place(cx);
     }
 
     /// Where the chat stands, for its icon in the lists.
@@ -945,13 +1025,14 @@ pub fn by_host_id(host: &str, id: &str, cx: &App) -> Option<Entity<Chat>> {
         .cloned()
 }
 
+/// Session `workset`'s chat on `repo` numbered `n`; a chat without an owner is Main's.
 pub fn find(scope: &ScopeId, workset: &str, repo: &str, n: u32, cx: &App) -> Option<Entity<Chat>> {
     all(scope, cx)
         .find(|chat| {
             let chat = chat.read(cx);
             chat.repo == repo
                 && chat.number == n
-                && chat.owner().is_none_or(|(_, id)| id == workset)
+                && chat.owner().map_or(MAIN, |(_, id)| id) == workset
         })
         .cloned()
 }
@@ -1003,6 +1084,107 @@ fn insert(scope: ScopeId, chat: Entity<Chat>, cx: &mut App) {
         .entry(scope)
         .or_default()
         .insert(id, chat);
+}
+
+/// The host's chat index, loaded at start and kept in step with the writes made here.
+#[derive(Default)]
+struct Index {
+    all: Option<BTreeMap<String, Entry>>,
+    revision: u64,
+    pending: Option<Task<()>>,
+    /// Restored chats that wait for the index to show their conversation.
+    waiting: Vec<WeakEntity<Chat>>,
+}
+
+impl Global for Index {}
+
+pub(crate) fn init(cx: &mut App) {
+    load_index(cx);
+    cx.observe_global::<session::HistoryRevision>(load_index)
+        .detach();
+}
+
+fn load_index(cx: &mut App) {
+    let core = crate::core(cx).clone();
+    update_index(cx, move || Ok(chat_index::index(&core)));
+}
+
+fn update_index(
+    cx: &mut App,
+    edit: impl FnOnce() -> Result<BTreeMap<String, Entry>> + Send + 'static,
+) {
+    let index = cx.default_global::<Index>();
+    index.revision += 1;
+    let revision = index.revision;
+    let previous = index.pending.take();
+    let task = cx.spawn(async move |cx| {
+        if let Some(previous) = previous {
+            previous.await;
+        }
+        let result = cx.update(|cx| blocking::run(cx, edit)).await;
+        cx.update(|cx| {
+            let all = match result {
+                Ok(all) => all,
+                Err(e) => {
+                    Activity::global(cx).update(cx, |a, cx| {
+                        a.say(format!("Could not save the chat's place: {e}"), true, cx)
+                    });
+                    return;
+                }
+            };
+            let index = cx.default_global::<Index>();
+            if index.revision != revision && index.all.is_some() {
+                return;
+            }
+            index.all = Some(all);
+            for chat in std::mem::take(&mut index.waiting) {
+                if let Some(chat) = chat.upgrade() {
+                    chat.update(cx, Chat::rebind);
+                }
+            }
+            cx.default_global::<Chats>();
+        });
+    });
+    cx.default_global::<Index>().pending = Some(task);
+}
+
+fn index(cx: &App) -> Option<&BTreeMap<String, Entry>> {
+    cx.try_global::<Index>()?.all.as_ref()
+}
+
+/// The index's placed chats but archived ones, with the provider that shows each unless it
+/// deleted it.
+fn entries(cx: &App) -> impl Iterator<Item = (&String, &Entry, &Home, &'static Provider)> {
+    index(cx).into_iter().flatten().filter_map(|(id, e)| {
+        let home = e.home.as_ref().filter(|_| !e.archived)?;
+        let p = home.provider.as_deref().or(e.owner.as_deref())?;
+        (!e.deleted_by.iter().any(|d| d == p)).then(|| (id, e, home, provider(p)))
+    })
+}
+
+/// The conversations the index places in `workspace`'s `session`, newest first, as (id,
+/// provider, folder, home).
+pub fn placed<'a>(
+    workspace: &str,
+    session: &str,
+    cx: &'a App,
+) -> Vec<(&'a str, &'static Provider, &'a str, &'a Home)> {
+    let mut all: Vec<_> = entries(cx)
+        .filter(|(_, _, h, _)| h.workspace == workspace && h.session == session)
+        .filter_map(|(id, e, h, p)| Some((id.as_str(), p, e.cwd.as_deref()?, h)))
+        .collect();
+    all.sort_by_key(|(.., h)| Reverse(h.at));
+    all
+}
+
+/// Shows the conversation a restored tab showed in `chat`, now or once the index is loaded.
+pub fn restore(chat: &Entity<Chat>, cx: &mut App) {
+    let index = cx.default_global::<Index>();
+    if index.all.is_some() {
+        chat.update(cx, Chat::rebind);
+    } else {
+        index.waiting.push(chat.downgrade());
+    }
 }
 
 pub fn close(chat: &Entity<Chat>, cx: &mut App) {

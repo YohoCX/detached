@@ -8,33 +8,29 @@ use kernel::workspace::Workspace;
 
 use crate::ui::key_hints::HintClick;
 use crate::ui::{self, GAP, Icon, text, theme};
-use crate::{chat, dock, util};
+use crate::{chat, dock};
 
-pub(super) fn list(tabs: Vec<chat::Tab>, cx: &App) -> impl IntoElement + use<> {
+pub(super) fn list(chats: Vec<chat::SessionChat>, cx: &App) -> impl IntoElement + use<> {
     let workspace = Workspace::get(cx);
-    let rows = tabs.into_iter().enumerate().map(|(i, tab)| {
-        let chat = tab.chat.as_ref().map(|chat| chat.read(cx));
-        let state = chat.map_or(chat::State::Idle, |chat| chat.state(cx));
-        let title = chat
-            .and_then(|chat| chat.topic(cx))
-            .map_or_else(|| "New chat".into(), util::first_line);
+    let rows = chats.into_iter().enumerate().map(|(i, item)| {
+        let (title, state) = (item.title(cx), item.state(cx));
         let doc = Doc::Chat {
-            repo: tab.repo,
-            n: tab.n,
+            repo: item.tab.repo.clone(),
+            n: item.tab.n,
         };
-        let selected = workspace.shown() == Some(&doc);
+        let selected = !item.past_only && workspace.shown() == Some(&doc);
         ui::row(("tree.chats.row", i), selected, cx)
             .test_support()
             .role(Role::Button)
             .aria_selected(selected)
             .aria_label(title.clone())
-            .aria_description(format!("{state:?} · {}", tab.place))
+            .aria_description(format!("{state:?} · {}", item.tab.place))
             .flex_none()
             .py(GAP / 3.)
             .text_size(text::small())
             .child(div().flex_none().child(chat::state_icon(state, cx)))
             .child(div().min_w_0().truncate().child(title))
-            .on_hint_click(move |_, _, cx| chat::show_owned(tab.owner.clone(), doc.clone(), cx))
+            .on_hint_click(move |_, _, cx| item.open(cx))
     });
     div()
         .flex()

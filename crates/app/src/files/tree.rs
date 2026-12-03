@@ -1184,7 +1184,8 @@ impl Render for Tree {
             mode => mode,
         };
         let tabs = if self.live {
-            chat::session_tabs(cx)
+            let w = Workspace::get(cx);
+            chat::chats_of(w.scope().id(), w.session_id(), cx)
         } else {
             vec![]
         };

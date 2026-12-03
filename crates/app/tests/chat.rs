@@ -2079,13 +2079,12 @@ fn message_group_and_wake_survive_closing_and_reopening_a_chat(cx: &mut TestAppC
         cx.update(|_, cx| kernel::inbox::Messages::get(cx).saved.wake.contains("old1"))
     });
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "tab.close"));
-    wait_until(cx, |cx| {
-        cx.update(|_, cx| {
-            chat::open(cx)
-                .iter()
-                .all(|(.., chat)| !chat.read(cx).shows("old1", cx))
-        })
-    });
+    let open = cx.update(|_, cx| chat::find(&repo, 0, cx).unwrap());
+    assert!(
+        cx.update(|_, cx| open.read(cx).shows("old1", cx)),
+        "the closed tab's chat goes on"
+    );
+    cx.update(|_, cx| kernel::chat::close(&open, cx));
     cx.update(|_, cx| chat::resume(repo, &CLAUDE, "old1".into(), cx));
     wait_for_item(cx, "said hello");
     cx.click("chat.more");
@@ -3024,6 +3023,15 @@ fn the_chats_app_lists_open_chats_and_past_ones_in_the_workspace(cx: &mut TestAp
         label(cx, ("chats.past", 0usize)).as_deref() == Some("Elsewhere")
     });
     assert!(cx.find(("chats.past", 1usize)).is_none());
+    assert!(
+        cx.find(("chats.open", 0usize)).is_none(),
+        "the other workspace's open chat"
+    );
+    cx.workspace(|w, cx| w.switch(original.clone(), cx));
+    wait_until(cx, |cx| {
+        cx.workspace(|w, _| w.id() == Some(original.as_str()))
+    });
+    show_chats(cx);
     cx.update(|w, cx| w.click_at(("chats.open", 0usize), at, cx));
     let repo = cx.sb.solo().display().to_string();
     wait_until(cx, |cx| {
@@ -3127,7 +3135,8 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     idle(cx);
     cx.click("sessions.row.main");
     cx.update(|_, cx| {
-        let chat = chat::find(&cwd, n, cx).unwrap();
+        let scope = kernel::calls::ScopeId::local(owner.0.into());
+        let chat = kernel::chat::find(&scope, owner.1, &cwd, n, cx).unwrap();
         chat.update(cx, |chat, cx| {
             chat.send("query { workspace { repos { path } } }", cx)
         });

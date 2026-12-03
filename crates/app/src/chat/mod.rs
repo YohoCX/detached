@@ -6,6 +6,7 @@ mod session;
 mod settings;
 mod view;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::base::TestSupportExt;
@@ -37,11 +38,29 @@ struct CreatingMission;
 
 impl Global for CreatingMission {}
 
+/// The local chat on `repo` numbered `n`, made for its owner by `owner_of` when there is none.
 pub fn session(repo: &str, n: u32, cx: &mut App) -> Entity<Chat> {
+    let owner = owner_of(repo, cx);
+    session_in(owner, repo, n, cx)
+}
+
+/// Who owns a chat begun on `repo`: the session whose scratch folder or worktree holds it, else
+/// the current one.
+fn owner_of(repo: &str, cx: &App) -> (String, String) {
+    if let Some((ws, id)) = sessions::chat_owner(kernel::core(cx), repo) {
+        return (ws.into(), id.into());
+    }
     let w = Workspace::get(cx);
-    let owner = sessions::chat_owner(kernel::core(cx), repo)
-        .unwrap_or((&w.local_id().workspace, w.session_id()));
-    let (ws, workset) = (owner.0.to_owned(), owner.1.to_owned());
+    let member = w
+        .sessions()
+        .iter()
+        .find(|s| s.visible() && (s.members.iter()).any(|m| Path::new(repo).starts_with(&m.path)));
+    let session = member.map_or(w.session_id(), |s| s.id.as_str());
+    (w.local_id().workspace.clone(), session.into())
+}
+
+fn session_in((ws, workset): (String, String), repo: &str, n: u32, cx: &mut App) -> Entity<Chat> {
+    let w = Workspace::get(cx);
     let checkouts = if w.id() == Some(&ws) && w.session_id() == workset {
         w.session_repos().to_vec()
     } else {
@@ -56,29 +75,26 @@ pub fn session(repo: &str, n: u32, cx: &mut App) -> Entity<Chat> {
     chat
 }
 
+/// The chat a tab of the current session shows; a restored one goes on with its conversation.
 pub(crate) fn tab_session(repo: &str, n: u32, cx: &mut App) -> Option<Entity<Chat>> {
-    if Workspace::get(cx).scope().id().is_local() {
-        Some(session(repo, n, cx))
-    } else {
-        find_here(repo, n, cx)
+    let w = Workspace::get(cx);
+    if let Some(chat) = find(repo, n, cx) {
+        return Some(chat);
     }
+    if !w.scope().id().is_local() {
+        return None;
+    }
+    let owner = match sessions::chat_owner(kernel::core(cx), repo) {
+        Some((ws, id)) => (ws.into(), id.into()),
+        None => (w.local_id().workspace.clone(), w.session_id().into()),
+    };
+    let chat = session_in(owner, repo, n, cx);
+    model::restore(&chat, cx);
+    Some(chat)
 }
 
+/// The current session's chat on `repo` numbered `n`.
 pub fn find(repo: &str, n: u32, cx: &App) -> Option<Entity<Chat>> {
-    find_here(repo, n, cx).or_else(|| {
-        if !Workspace::get(cx).scope().id().is_local() {
-            return None;
-        }
-        model::locals(cx)
-            .find(|chat| {
-                let chat = chat.read(cx);
-                chat.repo == repo && chat.number == n
-            })
-            .cloned()
-    })
-}
-
-fn find_here(repo: &str, n: u32, cx: &App) -> Option<Entity<Chat>> {
     let w = Workspace::get(cx);
     model::find(w.scope().id(), w.session_id(), repo, n, cx)
 }
@@ -148,8 +164,15 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     };
     dock::register_app(cx, chats);
     dock::register_doc(cx, "chat", ChatDocs);
-    cx.observe_global::<Chats>(|cx| dock::close_docs_where(view::ended, cx))
-        .detach();
+    // A chat that ended closes its tab, but in an archived session, whose tabs reopen on Resume.
+    cx.observe_global::<Chats>(|cx| {
+        dock::unmount_where(
+            |v, cx| view::ended(v, cx).is_some_and(|c| archived(&c, cx)),
+            cx,
+        );
+        dock::close_docs_where(|v, cx| view::ended(v, cx).is_some(), cx);
+    })
+    .detach();
     cx.on_system_notification_response(|r, cx| {
         if crate::shell::popups::waiting_hud::notification_response(&r.tag, cx) {
             return;
@@ -244,6 +267,14 @@ pub fn show(repo: String, cx: &mut App) {
     }
 }
 
+fn archived(chat: &Entity<Chat>, cx: &App) -> bool {
+    let chat = chat.read(cx);
+    chat.owner().is_some_and(|(_, id)| {
+        let sets = Workspace::get(cx).sessions_in(chat.scope());
+        sets.iter().any(|s| s.id == id && s.archived.is_some())
+    })
+}
+
 fn owned_here(chat: &Chat, cx: &App) -> bool {
     let w = Workspace::get(cx);
     chat.owner
@@ -251,29 +282,21 @@ fn owned_here(chat: &Chat, cx: &App) -> bool {
         .is_none_or(|(ws, session)| w.id() == Some(ws) && w.session_id() == session)
 }
 
+/// Shows the chat on `repo` numbered `n`: the current session's, else its owner's by
+/// `owner_of`, else its tab's. A caller holding the chat calls `show_chat`.
 pub(crate) fn foreground(repo: String, n: u32, cx: &mut App) {
     if let Some(chat) = find(&repo, n, cx) {
-        return show_chat(&chat, cx);
-    }
-    let w = Workspace::get(cx);
-    let chat = model::all(w.scope().id(), cx)
-        .find(|c| c.read(cx).repo == repo && c.read(cx).number == n)
-        .cloned();
-    if let Some(chat) = chat {
         return show_chat(&chat, cx);
     }
     if !Workspace::get(cx).scope().id().is_local() {
         return;
     }
-    let owner = match sessions::chat_owner(kernel::core(cx), &repo) {
-        Some((ws, id)) => Some((ws.into(), id.into())),
-        None => {
-            let Some(tab) = tabs(cx).into_iter().find(|t| t.repo == repo && t.n == n) else {
-                return;
-            };
-            tab.owner
-        }
-    };
+    let (ws, id) = owner_of(&repo, cx);
+    if let Some(chat) = model::find(&ScopeId::local(ws.clone()), &id, &repo, n, cx) {
+        return show_chat(&chat, cx);
+    }
+    let tab = tabs(cx).into_iter().find(|t| t.repo == repo && t.n == n);
+    let owner = tab.map_or(Some((ws, id)), |t| t.owner);
     show_owned(owner, Doc::Chat { repo, n }, cx);
 }
 
@@ -335,15 +358,17 @@ pub(crate) fn foreground_worker(worker: Entity<kernel::session::Session>, cx: &m
     show_chat(&chat, cx);
 }
 
+/// Whether a chat on `repo` can begin from here: in the current session, or in the session
+/// whose scratch folder or worktree holds it.
 fn can_open_here(repo: &str, cx: &mut App) -> bool {
     let w = Workspace::get(cx);
     if !w.scope().id().is_local() {
         return false;
     }
-    if let Some((ws, id)) = sessions::chat_owner(kernel::core(cx), repo) {
-        return w.id() == Some(ws) && w.session_id() == id;
-    }
-    if w.session_id() == MAIN || w.session_repos().iter().any(|r| r.path == repo) {
+    if w.session_id() == MAIN
+        || w.session_repos().iter().any(|r| r.path == repo)
+        || owner_of(repo, cx).1 != w.session_id()
+    {
         return true;
     }
     Activity::global(cx).update(cx, |a, cx| {
@@ -619,8 +644,22 @@ pub fn new_chat(repo: String, cx: &mut App) {
         return;
     }
     let n = fresh(&repo, cx);
-    session(&repo, n, cx).update(cx, |s, cx| s.refresh_defaults(cx));
-    Workspace::global(cx).update(cx, |w, cx| w.show(Doc::Chat { repo, n }, cx));
+    let chat = session(&repo, n, cx);
+    chat.update(cx, |s, cx| s.refresh_defaults(cx));
+    reveal(&chat, cx);
+}
+
+/// Shows a chat just begun: here, or in its owner's session when that is another.
+fn reveal(chat: &Entity<Chat>, cx: &mut App) {
+    if owned_here(chat.read(cx), cx) {
+        let doc = Doc::Chat {
+            repo: chat.read(cx).repo.clone(),
+            n: chat.read(cx).number,
+        };
+        Workspace::global(cx).update(cx, |w, cx| w.show(doc, cx));
+    } else {
+        show_chat(chat, cx);
+    }
 }
 
 /// Sends `prompt` in a chat on `repo` with nothing in it, and shows it.
@@ -632,11 +671,12 @@ pub fn ask(repo: String, prompt: String, cx: &mut App) {
         return;
     }
     let n = fresh(&repo, cx);
-    session(&repo, n, cx).update(cx, |s, cx| {
+    let chat = session(&repo, n, cx);
+    chat.update(cx, |s, cx| {
         s.refresh_defaults(cx);
         s.send(prompt, cx);
     });
-    Workspace::global(cx).update(cx, |w, cx| w.show(Doc::Chat { repo, n }, cx));
+    reveal(&chat, cx);
 }
 
 pub(crate) fn route(id: &ScopeId, cx: &App) -> Option<Scope> {
@@ -715,21 +755,19 @@ pub fn resume(cwd: String, p: &'static Provider, id: String, cx: &mut App) {
         );
         return;
     }
-    let (repo, n) = match open(cx)
+    if let Some((.., chat)) = open(cx)
         .into_iter()
         .find(|(.., s)| s.read(cx).shows(&id, cx))
     {
-        Some((repo, n, _)) => return foreground(repo, n, cx),
-        None => {
-            if !can_open_here(&cwd, cx) || !provider_config(cx).shows(p) {
-                return;
-            }
-            let n = fresh(&cwd, cx);
-            session(&cwd, n, cx).update(cx, |s, cx| s.open_past(p, id, cx));
-            (cwd, n)
-        }
-    };
-    Workspace::global(cx).update(cx, |w, cx| w.show(Doc::Chat { repo, n }, cx));
+        return show_chat(&chat, cx);
+    }
+    if !can_open_here(&cwd, cx) || !provider_config(cx).shows(p) {
+        return;
+    }
+    let n = fresh(&cwd, cx);
+    let chat = session(&cwd, n, cx);
+    chat.update(cx, |s, cx| s.open_past(p, id, cx));
+    reveal(&chat, cx);
 }
 
 fn fresh(repo: &str, cx: &mut App) -> u32 {
@@ -742,10 +780,17 @@ fn fresh(repo: &str, cx: &mut App) -> u32 {
     }
     let w = Workspace::get(cx);
     let tabs: Vec<_> = tabs(cx).into_iter().filter(|t| t.repo == repo).collect();
+    let (ws, session) = owner_of(repo, cx);
+    let reserved: Vec<_> = model::placed(&ws, &session, cx)
+        .into_iter()
+        .filter(|(_, _, cwd, _)| *cwd == repo)
+        .filter_map(|(.., home)| home.tab)
+        .collect();
     if let Some(tab) = tabs.iter().find(|t| {
         t.owner
             .as_ref()
             .is_some_and(|(_, session)| *session == w.session_id())
+            && !reserved.contains(&t.n)
             && mine.iter().all(|(_, n, _)| *n != t.n)
     }) {
         return tab.n;
@@ -753,6 +798,7 @@ fn fresh(repo: &str, cx: &mut App) -> u32 {
     mine.iter()
         .map(|(_, n, _)| *n)
         .chain(tabs.iter().map(|t| t.n))
+        .chain(reserved)
         .chain(
             sessions::chat_owner(kernel::core(cx), repo)
                 .into_iter()
@@ -801,21 +847,12 @@ pub fn open(cx: &App) -> Vec<(String, u32, Entity<Chat>)> {
     all
 }
 
+/// The active workspace's chats.
 fn registered(cx: &App) -> impl Iterator<Item = (&String, u32, &Entity<Chat>)> {
-    let scope = Workspace::get(cx).scope().id();
-    let (local, host) = if scope.is_local() {
-        (Some(model::locals(cx)), None)
-    } else {
-        (None, Some(model::all(scope, cx)))
-    };
-    local
-        .into_iter()
-        .flatten()
-        .chain(host.into_iter().flatten())
-        .map(|s| {
-            let chat = s.read(cx);
-            (&chat.repo, chat.number, s)
-        })
+    model::all(Workspace::get(cx).scope().id(), cx).map(|s| {
+        let chat = s.read(cx);
+        (&chat.repo, chat.number, s)
+    })
 }
 
 pub(crate) fn observe_open<V: 'static>(cx: &mut Context<V>) -> Subscription {
@@ -867,11 +904,156 @@ pub(crate) fn with_untabbed(
     tabs
 }
 
+/// A chat of a session: a tab, a registered chat without one, or a past conversation the index
+/// places there.
+pub(crate) struct SessionChat {
+    pub tab: Tab,
+    pub past_only: bool,
+    /// The saved conversation as (provider, id, title), when no live chat shows it.
+    pub past: Option<(&'static Provider, String, Option<String>)>,
+}
+
+impl SessionChat {
+    /// Its conversation's id, else its live chat's, else its tab's place; a chat keeps its key
+    /// when it ends and becomes a past one.
+    pub fn key(&self, cx: &App) -> String {
+        if let Some((_, id, _)) = &self.past {
+            return id.clone();
+        }
+        match &self.tab.chat {
+            Some(chat) => {
+                let chat = chat.read(cx);
+                chat.conversation(cx).unwrap_or(chat.id()).into()
+            }
+            None => format!("{}#{}", self.tab.repo, self.tab.n),
+        }
+    }
+
+    pub fn title(&self, cx: &App) -> String {
+        if let Some((.., title)) = &self.past {
+            return title.as_deref().map_or("Earlier chat".into(), first_line);
+        }
+        let topic = self.tab.chat.as_ref().and_then(|c| c.read(cx).topic(cx));
+        topic.map_or_else(|| "New chat".into(), first_line)
+    }
+
+    pub fn state(&self, cx: &App) -> State {
+        self.tab
+            .chat
+            .as_ref()
+            .map_or(State::Idle, |c| c.read(cx).state(cx))
+    }
+
+    /// Opens the existing tab or resumes a past conversation.
+    pub fn open(&self, cx: &mut App) {
+        let Tab { owner, repo, n, .. } = &self.tab;
+        if let Some(chat) = &self.tab.chat {
+            return show_chat(chat, cx);
+        }
+        let (Some((p, id, _)), Some(owner)) =
+            (self.past.as_ref().filter(|_| self.past_only), owner)
+        else {
+            return show_owned(
+                owner.clone(),
+                Doc::Chat {
+                    repo: repo.clone(),
+                    n: *n,
+                },
+                cx,
+            );
+        };
+        if !provider_config(cx).shows(p) {
+            return say(format!("{} is disabled in Settings › Agents", p.name), cx);
+        }
+        let n = fresh(repo, cx);
+        let chat = session_in(owner.clone(), repo, n, cx);
+        chat.update(cx, |c, cx| c.open_past(p, id.clone(), cx));
+        show_chat(&chat, cx);
+    }
+}
+
+/// Session `session`'s chats in `scope`: its tabs and its registered chats without one, by
+/// place, then the past conversations the index places there, newest first.
+pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionChat> {
+    let ws = scope.workspace.as_str();
+    let owner = Some((ws.to_string(), session.to_string()));
+    let set = Workspace::get(cx)
+        .sessions_in(scope)
+        .iter()
+        .find(|s| s.id == session);
+    let mut tabs = vec![];
+    if scope.is_local() {
+        for (repo, n) in dock::session_chats(ws, session, cx) {
+            tabs.push(Tab {
+                owner: owner.clone(),
+                chat: model::find(scope, session, &repo, n, cx),
+                place: place_in(&repo, set, cx),
+                repo,
+                n,
+            });
+        }
+    }
+    for chat in model::all(scope, cx) {
+        let c = chat.read(cx);
+        if c.owned_by(ws, session) && !tabs.iter().any(|t| t.repo == c.repo && t.n == c.number) {
+            tabs.push(Tab {
+                owner: c.owner.clone(),
+                repo: c.repo.clone(),
+                n: c.number,
+                place: chat_place(c, cx),
+                chat: Some(chat.clone()),
+            });
+        }
+    }
+    tabs.sort_by(|a, b| (&a.place, a.n, &a.repo).cmp(&(&b.place, b.n, &b.repo)));
+    let mut all: Vec<_> = (tabs.into_iter())
+        .map(|tab| SessionChat {
+            tab,
+            past: None,
+            past_only: false,
+        })
+        .collect();
+    if scope.is_local() {
+        let live: HashSet<_> = all
+            .iter()
+            .filter(|c| c.tab.chat.is_some())
+            .map(|c| c.key(cx))
+            .collect();
+        for (id, p, cwd, home) in model::placed(ws, session, cx) {
+            if live.contains(id) {
+                continue;
+            }
+            let past = Some((p, id.into(), home.title.clone()));
+            if let Some(c) = all.iter_mut().find(|c| {
+                c.tab.chat.is_none()
+                    && c.past.is_none()
+                    && c.tab.repo == cwd
+                    && Some(c.tab.n) == home.tab
+            }) {
+                c.past = past;
+            } else {
+                all.push(SessionChat {
+                    tab: Tab {
+                        owner: owner.clone(),
+                        repo: cwd.into(),
+                        n: home.tab.unwrap_or_default(),
+                        place: place_in(cwd, set, cx),
+                        chat: None,
+                    },
+                    past_only: true,
+                    past,
+                });
+            }
+        }
+    }
+    all
+}
+
 /// The current session's active or primary chat: the shown chat, else waiting/working, else first.
 pub(crate) fn session_primary(cx: &App) -> Option<(String, u32, Entity<Chat>)> {
     let w = Workspace::get(cx);
     if let Some(Doc::Chat { repo, n }) = w.shown()
-        && let Some(c) = find_here(repo, *n, cx)
+        && let Some(c) = find(repo, *n, cx)
     {
         return Some((repo.clone(), *n, c));
     }
@@ -936,10 +1118,7 @@ fn tabs_in(only_session: Option<&str>, cx: &App) -> Vec<Tab> {
             .collect();
     }
     let mut tabs = Vec::new();
-    let sets = w
-        .sessions()
-        .iter()
-        .filter(|s| s.listed() || (only_session == Some(s.id.as_str()) && s.visible()));
+    let sets = w.sessions().iter().filter(|s| s.visible());
     for set in std::iter::once(None).chain(sets.map(Some)) {
         let session = set.map_or(MAIN, |s| s.id.as_str());
         if only_session.is_some_and(|id| id != session) {
@@ -1103,7 +1282,7 @@ pub(crate) fn state_icon(state: State, cx: &App) -> AnyElement {
 }
 
 pub(crate) fn tab_title(repo: &str, n: u32, cx: &App) -> SharedString {
-    let chat = find_here(repo, n, cx);
+    let chat = find(repo, n, cx);
     let topic = chat.as_ref().and_then(|s| s.read(cx).topic(cx));
     let mission = (Workspace::get(cx).scope().id().is_local())
         .then(|| sessions::chat_owner(kernel::core(cx), repo))
@@ -1154,7 +1333,7 @@ impl DocKind for ChatDocs {
         let Doc::Chat { repo, n } = doc else {
             return None;
         };
-        let chat = find_here(repo, *n, cx);
+        let chat = find(repo, *n, cx);
         let name = chat
             .as_ref()
             .map_or(CLAUDE.name, |s| s.read(cx).provider.name);
@@ -1183,7 +1362,7 @@ impl DocKind for ChatDocs {
         let Doc::Chat { repo, n } = doc else {
             unreachable!()
         };
-        let state = find_here(repo, *n, cx)?.read(cx).state(cx);
+        let state = find(repo, *n, cx)?.read(cx).state(cx);
         matches!(state, State::Working | State::Waiting).then(|| {
             div()
                 .id(SharedString::from(format!("{}.state", self.id(doc))))
@@ -1194,20 +1373,12 @@ impl DocKind for ChatDocs {
         })
     }
 
-    fn running(&self, doc: &Doc, _: Option<&AnyView>, cx: &App) -> Option<String> {
-        let Doc::Chat { repo, n } = doc else {
-            return None;
-        };
-        let chat = find_here(repo, *n, cx)?;
-        let chat = chat.read(cx);
-        (!chat.is_mirror() && chat.busy(cx))
-            .then(|| format!("{} is working.", self.title(doc, None, cx)))
-    }
-
+    /// Only a chat with nothing in it closes with its tab; the others go on under their owner.
     fn closing(&self, doc: &Doc, scope: &ScopeId, workset: &str, cx: &mut App) {
         if scope.is_local()
             && let Doc::Chat { repo, n } = doc
             && let Some(chat) = model::find(scope, workset, repo, *n, cx)
+            && chat.read(cx).is_new(cx)
         {
             model::close(&chat, cx);
         }
@@ -1234,7 +1405,7 @@ impl DocKind for ChatDocs {
         let Doc::Chat { repo, n } = new else {
             return false;
         };
-        let Some(chat) = find_here(repo, *n, cx) else {
+        let Some(chat) = find(repo, *n, cx) else {
             return false;
         };
         let Ok(view) = view.clone().downcast::<view::ChatView>() else {

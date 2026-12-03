@@ -292,6 +292,24 @@ pub fn chat_owner<'a>(core: &AppState, cwd: &'a str) -> Option<(&'a str, &'a str
     .then_some((workspace, session))
 }
 
+/// Every session's member worktrees, archived ones included, as (path, workspace, session).
+pub fn member_paths(core: &AppState) -> Vec<(PathBuf, String, String)> {
+    let mut all = vec![];
+    for dir in workspace_dirs(core).into_iter().flatten() {
+        let Some(ws) = dir.file_name().and_then(|n| n.to_str()).map(String::from) else {
+            continue;
+        };
+        for set in directories(&dir.join("sessions")).unwrap_or_default() {
+            if let Ok(Some(set)) = manifest(&set.join(MANIFEST)) {
+                for m in set.members.iter().filter(|m| m.claims_path()) {
+                    all.push((m.path.clone().into(), ws.clone(), set.id.clone()));
+                }
+            }
+        }
+    }
+    all
+}
+
 fn manifest(path: &Path) -> Result<Option<Workset>> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,

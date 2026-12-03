@@ -1,4 +1,4 @@
-use gpui_kit::{App, Entity, Window};
+use gpui_kit::{AnyView, App, Entity, Window};
 
 use super::DocTab;
 use crate::actions::{self, Group, Registration};
@@ -46,6 +46,22 @@ pub(crate) fn tabs_in(id: &ScopeId, cx: &App) -> Vec<Entity<DocTab>> {
         tab.machine == id.machine && tab.workspace.as_deref() == Some(id.workspace.as_str())
     })
     .collect()
+}
+
+/// Drops the built views `stale` names; their tabs build them again when next shown.
+pub(crate) fn unmount_where(stale: fn(&AnyView, &App) -> bool, cx: &mut App) {
+    let tabs: Vec<_> = (super::areas(cx)
+        .iter()
+        .flat_map(|a| super::docs(a.read(cx))))
+    .map(|(_, t)| t)
+    .filter(|t| t.read(cx).view.as_ref().is_some_and(|v| stale(v, cx)))
+    .collect();
+    for tab in tabs {
+        tab.update(cx, |t, cx| {
+            t.view = None;
+            cx.notify();
+        });
+    }
 }
 
 pub(crate) fn close_terminal(id: u64, window: &mut Window, cx: &mut App) {
