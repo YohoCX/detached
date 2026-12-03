@@ -336,6 +336,8 @@ fn session_room_shows_slim_rail_turns_snapshots_restore_group_and_commits(cx: &m
         })
     });
     app.click("doc.session-overview");
+    wait_until(app, |cx| cx.find(("room.chat.turns", 0usize)).is_some());
+    app.click(("room.chat.turns", 0usize));
     wait_until(app, |cx| {
         cx.find(("room.turn", 0usize)).is_some()
             && cx.find(("room.turn.snapshot", 0usize)).is_some()
@@ -425,6 +427,74 @@ fn session_room_shows_slim_rail_turns_snapshots_restore_group_and_commits(cx: &m
     wait_until(app, |cx| {
         cx.find("room.lens.changes").and_then(|e| e.checked()) == Some(true)
     });
+}
+
+#[gpui_kit::test]
+fn the_room_nests_turns_in_chats_and_shortens_group_ids(cx: &mut TestAppContext) {
+    let mut session_id = String::new();
+    let mut api_path = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        api_path = worktree(sb, "api", "topic").display().to_string();
+        claude(sb, &detached_core::testutil::claude::fake());
+        session_id = sessions::adopt(&sb.state, &ws, "Pair", &[api_path.clone()])
+            .unwrap()
+            .id;
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click(SharedString::from(format!("sessions.row.{session_id}")));
+    for n in 0..2 {
+        app.update(|_, cx| chat::ask(api_path.clone(), "pong".into(), cx));
+        wait_until(app, |cx| {
+            cx.update(|_, cx| {
+                chat::find(&api_path, n, cx)
+                    .is_some_and(|c| c.read(cx).state(cx) == chat::State::Done)
+            })
+        });
+    }
+    app.click("doc.session-overview");
+    wait_until(app, |cx| cx.find(("room.chat.turns", 1usize)).is_some());
+    assert_eq!(
+        label(app, ("room.chat.turns", 0usize)).as_deref(),
+        Some("1 turn")
+    );
+    let turns = |cx: &mut VisualTestContext| {
+        (0..2usize)
+            .filter(|&i| cx.find(("room.turn", i)).is_some())
+            .count()
+    };
+    assert_eq!(turns(app), 0);
+    app.click(("room.chat.turns", 1usize));
+    wait_until(app, |cx| turns(cx) == 1);
+    app.click(("room.chat.turns", 0usize));
+    wait_until(app, |cx| turns(cx) == 2);
+
+    let worker = "f5f6c665-9dfe-485a-a3fd-3d6265fbb1b7";
+    app.update(|_, cx| {
+        let conv = chat::find(&api_path, 0, cx)
+            .unwrap()
+            .read(cx)
+            .conversation(cx)
+            .unwrap()
+            .to_string();
+        inbox::join(cx, &conv, Some("Pair".into()));
+        inbox::join(cx, worker, Some("Pair".into()));
+        let text =
+            "Plan 4264f9d9f5c2995814ca12 passed at 76e9dc40099064e00e3eca077cd9f360d3be9a27.";
+        let act = SendAct {
+            to: conv,
+            text: text.into(),
+            reply_to: None,
+        };
+        inbox::send(cx, worker, &act).detach();
+    });
+    wait_until(app, |cx| cx.find(("room.group.msg", 0usize)).is_some());
+    let msg = label(app, ("room.group.msg", 0usize)).unwrap();
+    assert!(msg.starts_with("f5f6c665 → "), "{msg}");
+    assert!(
+        msg.ends_with(": Plan 4264f9d9 passed at 76e9dc40."),
+        "{msg}"
+    );
 }
 
 #[gpui_kit::test]

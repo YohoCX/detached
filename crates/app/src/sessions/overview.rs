@@ -125,6 +125,7 @@ struct NamedOverview {
     lens: Lens,
     narrow: bool,
     expanded_turns: HashSet<(EntityId, (usize, usize))>,
+    expanded_chats: HashSet<EntityId>,
     prompt: Entity<InputState>,
     quick_prompt: Option<(String, String, Task<()>)>,
     _prompt_sub: Subscription,
@@ -153,6 +154,7 @@ impl NamedOverview {
             lens: Lens::Changes,
             narrow: false,
             expanded_turns: HashSet::new(),
+            expanded_chats: HashSet::new(),
             prompt,
             quick_prompt: None,
             _prompt_sub,
@@ -438,7 +440,7 @@ impl Overview {
                     .text_size(text::small())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(t.fg)
-                    .child("Turns, group & commits"),
+                    .child("Chats, group & commits"),
             )
             .child(
                 div()
@@ -513,9 +515,13 @@ impl Overview {
                         .children(running),
                 )
             })
+            .child(chats::block(
+                &turns,
+                &named.expanded_turns,
+                &named.expanded_chats,
+                cx,
+            ))
             .child(named.tasks.clone())
-            .child(room::turns_section(&turns, &named.expanded_turns, cx))
-            .child(chats::block(cx))
             .child(room::group_section(&group, cx))
             .child(room::commits_section(&commits, cx));
 

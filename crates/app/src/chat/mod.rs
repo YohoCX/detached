@@ -1063,12 +1063,29 @@ pub fn forget(id: &str, cx: &mut App) {
     }
 }
 
-/// The open chat on conversation `id` as "place · title", else the id.
+/// The open chat on conversation `id` as "place · title", a worker as "Worker · task", else
+/// the id's first 8 characters.
 pub fn name_of(id: &str, cx: &App) -> String {
     let chat = open(cx)
         .into_iter()
         .find(|(.., s)| s.read(cx).conversation(cx) == Some(id));
-    chat.map_or(id.into(), |(repo, n, chat)| named(repo, n, &chat, cx))
+    if let Some((repo, n, chat)) = chat {
+        return named(repo, n, &chat, cx);
+    }
+    let worker = kernel::session::all(cx).find(|s| {
+        let s = s.read(cx);
+        s.is_worker() && s.id.as_deref() == Some(id)
+    });
+    match worker {
+        Some(s) => {
+            let task = s.read(cx).items.iter().find_map(|i| match i {
+                kernel::session::Item::User(t) => Some(t.as_str()),
+                _ => None,
+            });
+            format!("Worker · {}", first_line(task.unwrap_or_default()))
+        }
+        None => id.chars().take(8).collect(),
+    }
 }
 
 /// How a chat stands: working, waiting for you, done, stopped, or not started.

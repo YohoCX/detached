@@ -1,4 +1,4 @@
-//! Data feeds and views for the Stillness Session Room: Turns (snapshots + restore),
+//! Data feeds and views for the Stillness Session Room: turn cards (snapshots + restore),
 //! Group (inbox + watches), Commits ahead of base, and the Preview / Council & CI / Processes & Files lenses.
 
 use std::cmp::Reverse;
@@ -51,7 +51,6 @@ pub(super) struct SessionTurn {
     pub chat: Entity<chat::Chat>,
     pub chat_repo: String,
     pub chat_n: u32,
-    pub actor: String,
     pub model: String,
     pub duration: Option<String>,
     pub running: bool,
@@ -67,16 +66,13 @@ pub(super) fn session_turns(cx: &App) -> Vec<SessionTurn> {
     };
     let sid = w.session_id();
     let mut turns = Vec::new();
-    let mut seq = 0usize;
 
     for (repo, n, chat_entity) in chat::open(cx) {
         let c = chat_entity.read(cx);
         if !c.owned_by(ws, sid) {
             continue;
         }
-        let actor = c
-            .topic(cx)
-            .map_or_else(|| chat::label(&repo, cx), util::first_line);
+        let mut seq = 0usize;
         let default_model = c
             .model
             .as_deref()
@@ -110,7 +106,6 @@ pub(super) fn session_turns(cx: &App) -> Vec<SessionTurn> {
                         chat: chat_entity.clone(),
                         chat_repo: repo.clone(),
                         chat_n: n,
-                        actor: actor.clone(),
                         model: default_model.clone(),
                         duration: None,
                         running: false,
@@ -129,7 +124,6 @@ pub(super) fn session_turns(cx: &App) -> Vec<SessionTurn> {
                         chat: chat_entity.clone(),
                         chat_repo: repo.clone(),
                         chat_n: n,
-                        actor: actor.clone(),
                         model: default_model.clone(),
                         duration: None,
                         running: false,
@@ -266,7 +260,7 @@ pub(super) fn session_group(cx: &App) -> SessionGroup {
             messages.push(GroupMessage {
                 from,
                 to: to_name.clone(),
-                text: util::clip(m.text.trim(), 160),
+                text: util::clip(&short_ids(m.text.trim()), 160),
                 unread: !m.read,
             });
         }
@@ -473,99 +467,81 @@ fn proc_status(p: &procs::Proc) -> (bool, Signal, String) {
     }
 }
 
-pub(super) fn turns_section(
-    turns: &[SessionTurn],
+pub(super) fn turn_card(
+    ix: usize,
+    turn: &SessionTurn,
     expanded: &HashSet<(EntityId, (usize, usize))>,
     cx: &Context<Overview>,
 ) -> AnyElement {
     let t = theme(cx);
-    div()
-        .id("room.turns")
+    let signal = if turn.running {
+        Signal::Pulse
+    } else {
+        Signal::Neutral
+    };
+    let meta = match &turn.duration {
+        Some(dur) => format!("{} · {dur}", turn.model),
+        None => turn.model.clone(),
+    };
+    let open_repo = turn.chat_repo.clone();
+    let open_n = turn.chat_n;
+    ui::card(div(), cx)
+        .id(("room.turn", ix))
         .test_support()
         .flex()
         .flex_col()
         .gap(space::SM)
-        .child(section_label("room.turns.head", "Turns · snapshots", cx))
-        .when(turns.is_empty(), |d| {
-            d.child(
-                div()
-                    .id("room.turns.empty")
-                    .test_support()
-                    .text_size(text::small())
-                    .text_color(t.muted)
-                    .child("No turns yet in this session."),
-            )
-        })
-        .children(turns.iter().enumerate().map(|(ix, turn)| {
-            let signal = if turn.running {
-                Signal::Pulse
-            } else {
-                Signal::Neutral
-            };
-            let meta = match &turn.duration {
-                Some(dur) => format!("{} · {dur}", turn.model),
-                None => turn.model.clone(),
-            };
-            let open_repo = turn.chat_repo.clone();
-            let open_n = turn.chat_n;
-            ui::card(div(), cx)
-                .id(("room.turn", ix))
-                .test_support()
+        .p(space::MD)
+        .child(
+            div()
                 .flex()
-                .flex_col()
+                .items_center()
+                .justify_between()
                 .gap(space::SM)
-                .p(space::MD)
                 .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
+                    ui::pressable(("room.turn.open", ix))
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
                         .gap(space::SM)
-                        .child(
-                            ui::pressable(("room.turn.open", ix))
-                                .test_support()
-                                .flex_1()
-                                .min_w_0()
-                                .gap(space::SM)
-                                .text_size(text::small())
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(t.fg)
-                                .on_hint_click(move |_, _, cx| {
-                                    chat::foreground(open_repo.clone(), open_n, cx)
-                                })
-                                .child(ui::signal_dot(signal, cx))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
-                                        .child(format!("Turn #{} · {}", turn.number, turn.actor)),
-                                ),
-                        )
+                        .text_size(text::small())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.fg)
+                        .on_hint_click(move |_, _, cx| {
+                            chat::foreground(open_repo.clone(), open_n, cx)
+                        })
+                        .child(ui::signal_dot(signal, cx))
                         .child(
                             div()
-                                .flex_none()
-                                .font_family(mono(cx))
-                                .text_size(text::label())
-                                .text_color(t.muted)
-                                .id(("room.turn.metrics", ix))
-                                .test_support()
-                                .aria_label(meta.clone())
-                                .child(meta),
+                                .min_w_0()
+                                .truncate()
+                                .child(format!("Turn #{}", turn.number)),
                         ),
                 )
                 .child(
                     div()
-                        .text_size(text::small())
+                        .flex_none()
+                        .font_family(mono(cx))
+                        .text_size(text::label())
                         .text_color(t.muted)
-                        .child(turn.summary.clone()),
-                )
-                .children(
-                    turn.snapshots
-                        .iter()
-                        .enumerate()
-                        .map(|(si, snap)| snapshot_bar(ix * 16 + si, turn, snap, expanded, cx)),
-                )
-        }))
+                        .id(("room.turn.metrics", ix))
+                        .test_support()
+                        .aria_label(meta.clone())
+                        .child(meta),
+                ),
+        )
+        .child(
+            div()
+                .text_size(text::small())
+                .text_color(t.muted)
+                .child(turn.summary.clone()),
+        )
+        .children(
+            turn.snapshots
+                .iter()
+                .enumerate()
+                .map(|(si, snap)| snapshot_bar(ix * 16 + si, turn, snap, expanded, cx)),
+        )
         .into_any_element()
 }
 
@@ -885,6 +861,7 @@ pub(super) fn group_section(group: &SessionGroup, cx: &App) -> AnyElement {
             ui::card(div(), cx)
                 .id(("room.group.msg", i))
                 .test_support()
+                .aria_label(format!("{} → {}: {}", msg.from, msg.to, msg.text))
                 .flex()
                 .flex_col()
                 .gap(space::XXS)
@@ -1693,6 +1670,20 @@ pub(super) fn processes_files_lens(
         .child(procs_section)
         .child(files_section)
         .into_any_element()
+}
+
+/// Cuts runs of 12+ hex digits, such as shas and plan ids, to their first 8.
+fn short_ids(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find(|c: char| c.is_ascii_hexdigit()) {
+        let len = rest[start..]
+            .find(|c: char| !c.is_ascii_hexdigit())
+            .unwrap_or(rest.len() - start);
+        out.push_str(&rest[..start + if len >= 12 { 8 } else { len }]);
+        rest = &rest[start + len..];
+    }
+    out + rest
 }
 
 fn first_non_empty(text: &str) -> Option<String> {
