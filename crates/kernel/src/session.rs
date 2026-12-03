@@ -1413,12 +1413,13 @@ impl Session {
         } else if resume {
             self.go_on(cx);
         }
-        if self
-            .id
-            .as_deref()
-            .is_some_and(|id| inbox::pending_report(cx, id))
+        if self.wake_due != Some(Wake::Retry)
+            && self
+                .id
+                .as_deref()
+                .is_some_and(|id| inbox::pending_report(cx, id))
         {
-            self.wake_due.get_or_insert(Wake::Report);
+            self.wake_due = Some(Wake::Report);
         }
         if let Some(why) = self.wake_due.take() {
             self.wake(why, cx);

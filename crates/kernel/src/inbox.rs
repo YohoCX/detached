@@ -123,7 +123,11 @@ pub(crate) fn init(cx: &mut App) {
                         .collect();
                     for (worker, dispatch) in &saved.dispatches {
                         let text = format!("Worker {worker} was interrupted before saving its report. Checkout: {}. Brief: {}", dispatch.checkout, dispatch.brief);
-                        save_report(cx, worker.clone(), dispatch.conductor.clone(), text).detach();
+                        let (worker, conductor) = (worker.clone(), dispatch.conductor.clone());
+                        cx.spawn(async move |cx| {
+                            save_report(cx, &worker, &conductor, text).await;
+                            cx.update(|cx| open_conductor(cx, conductor));
+                        }).detach();
                     }
                     m.update(cx, |m, cx| {
                         m.local.saved = saved;
@@ -132,6 +136,7 @@ pub(crate) fn init(cx: &mut App) {
                     });
                     for id in pending {
                         wake(cx, &id, Wake::Report);
+                        open_conductor(cx, id);
                     }
                 });
                 Ok(store)
@@ -540,34 +545,31 @@ pub fn report(cx: &App, from: &str, to: &str, text: String) -> Task<Result<()>> 
     report_as(cx, from, to, format!("report:{from}"), text)
 }
 
-pub(crate) fn save_report(cx: &App, worker: String, conductor: String, text: String) -> Task<()> {
-    cx.spawn(async move |cx| {
-        let mut warned = false;
-        loop {
-            let saved = cx
-                .update(|cx| report(cx, &worker, &conductor, text.clone()))
-                .await;
-            let Err(e) = saved else { return };
-            if !warned {
-                let why = format!(
-                    "Could not save worker {worker}’s report: {e}. Retrying in one minute."
-                );
-                cx.update(|cx| {
-                    if let Some(s) = live(cx, &conductor) {
-                        s.update(cx, |s, cx| {
-                            s.note(why.clone());
-                            cx.notify();
-                        });
-                    }
-                    problem(cx, &why);
-                });
-                warned = true;
-            }
-            cx.background_executor()
-                .timer(std::time::Duration::from_secs(60))
-                .await;
+pub(crate) async fn save_report(cx: &mut AsyncApp, worker: &str, conductor: &str, text: String) {
+    let mut warned = false;
+    loop {
+        let saved = cx
+            .update(|cx| report(cx, worker, conductor, text.clone()))
+            .await;
+        let Err(e) = saved else { return };
+        if !warned {
+            let why =
+                format!("Could not save worker {worker}’s report: {e}. Retrying in one minute.");
+            cx.update(|cx| {
+                if let Some(s) = live(cx, conductor) {
+                    s.update(cx, |s, cx| {
+                        s.note(why.clone());
+                        cx.notify();
+                    });
+                }
+                problem(cx, &why);
+            });
+            warned = true;
         }
-    })
+        cx.background_executor()
+            .timer(std::time::Duration::from_secs(60))
+            .await;
+    }
 }
 
 pub(crate) fn report_as(
@@ -647,8 +649,6 @@ fn wake(cx: &mut App, id: &str, why: Wake) {
     };
     if let Some(s) = live(cx, id).or_else(latest) {
         s.update(cx, |s, cx| s.wake(why, cx));
-    } else if why == Wake::Report {
-        open_conductor(cx, id.to_owned());
     }
 }
 
@@ -656,6 +656,12 @@ fn open_conductor(cx: &App, id: String) {
     use crate::chat;
     use detached_core::{adapters, chat_index, sessions};
 
+    let absent = |cx: &App, id: &str| {
+        pending_report(cx, id) && !session::all(cx).any(|s| s.read(cx).id.as_deref() == Some(id))
+    };
+    if !absent(cx, &id) {
+        return;
+    }
     let core = crate::core(cx).clone();
     let lookup = id.clone();
     let found = blocking::run(cx, move || {
@@ -698,9 +704,7 @@ fn open_conductor(cx: &App, id: String) {
             return;
         };
         cx.update(|cx| {
-            if !pending_report(cx, &id)
-                || session::all(cx).any(|s| s.read(cx).id.as_deref() == Some(&id))
-            {
+            if !absent(cx, &id) {
                 return;
             }
             let scope = ScopeId::local(ws.clone());

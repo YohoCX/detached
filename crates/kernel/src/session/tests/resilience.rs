@@ -332,10 +332,11 @@ fn startup_wakes_a_conductor_without_a_tab(cx: &mut TestAppContext) {
     let id = s.read_with(cx, |s, _| s.id.clone().unwrap());
     s.update(cx, |s, cx| s.end(cx));
     drop(s);
-    let saved = cx.update(|cx| inbox::report(cx, "worker", &id, "ready for review".into()));
-    cx.foreground_executor().block_test(saved).unwrap();
     let on = cx.update(|cx| inbox::action(cx, &id, inbox::MessageAction::Wake(true)));
     cx.foreground_executor().block_test(on).unwrap();
+    let saved = cx.update(|cx| inbox::report(cx, "worker", &id, "ready for review".into()));
+    cx.foreground_executor().block_test(saved).unwrap();
+    assert!(cx.read(|cx| chat::locals(cx).next().is_none()));
     cx.update(inbox::init);
     wait_until(cx, |cx| {
         inbox::Messages::get(cx).inbox(&id).iter().any(|m| m.read)
