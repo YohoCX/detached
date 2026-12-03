@@ -47,10 +47,11 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
 4. `stop` holds all wakes, including report wakes. During startup it returns queued prompts and
    uses the selected backend's capabilities to decide whether to close the chat. A user's prompt in
    any group member releases the hold and clears the count.
-5. `watch` observes the `Proc` entity, or holds an `Interest` in `forge::pipelines(repo)`, reloads
-   it every 10 s and reads only loads made after the watch: the first fresh list fixes the lowest
-   id that counts (its newest if that runs, else the next). The first answer delivers once and
-   drops the watch.
+5. Registering a watch enables wake for its watcher. `watch` observes the `Proc` entity, or holds an `Interest` in `forge::pipelines(repo)`, reloads
+   it every 10 s and reads only loads made after registration. An explicit id waits for that
+   pipeline to end. Without an id, the first fresh list sets the lowest eligible id to its
+   newest running pipeline if it is the newest entry, or the next id otherwise. Three consecutive
+   load failures deliver the error. Each watch delivers once.
 6. Chat menu actions go through the scoped chat command. The serving kernel checks the current
    session entry and queues the edit with the inbox writer. The subscription carries group
    membership, relevant inboxes and watches, and active workers. The session room and chat menu

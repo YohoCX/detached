@@ -656,6 +656,7 @@ fn a_process_becoming_ready_puts_one_message_into_the_watcher_s_inbox(cx: &mut T
     std::fs::write(Path::new(&f.repo).join("go"), "").unwrap();
     wait_until(cx, |cx| !Messages::get(cx).inbox("w").is_empty());
     wait_until(cx, |cx| Messages::get(cx).watches().next().is_none());
+    assert!(cx.read(|cx| Messages::get(cx).saved.wake.contains("w")));
     let stopped = cx.update(|cx| proc::stop(cx, &f.repo, "dev", false));
     cx.foreground_executor().block_test(stopped).unwrap();
     cx.run_until_parked();
@@ -727,17 +728,62 @@ fn a_pipeline_ending_after_the_watch_puts_one_message_into_the_watcher_s_inbox(
     ]));
     tick(cx);
     assert!(inbox_of("w", cx).is_empty(), "the new one runs");
+    let exact = WatchAct {
+        pipeline: Some("7".into()),
+        ..w.clone()
+    };
+    cx.update(|cx| watch(cx, "exact", &Identity::owner(), &exact))
+        .unwrap();
+    wait_until(cx, |cx| {
+        Messages::get(cx).saved.wake.contains("exact") && !held.read(cx).loading()
+    });
+    let outage = || {
+        forge.reset(Seed {
+            user: "tester".into(),
+            projects: vec![],
+        })
+    };
+    outage();
+    tick(cx);
+    assert!(cx.read(|cx| held.read(cx).error.is_some()));
+    assert!(inbox_of("exact", cx).is_empty());
     forge.reset(seed(vec![
-        pipeline(7, Status::Success),
-        pipeline(6, Status::Success),
+        pipeline(8, Status::Success),
+        pipeline(7, Status::Running),
     ]));
-    for _ in 0..3 {
-        tick(cx);
-    }
-    wait_until(cx, |cx| Messages::get(cx).watches().next().is_none());
-    let got = inbox_of("w", cx);
+    tick(cx);
+    wait_until(cx, |cx| !Messages::get(cx).inbox("w").is_empty());
+    assert_eq!(
+        inbox_of("w", cx)[0].text,
+        "Pipeline 8 on main in a: success."
+    );
+    assert!(inbox_of("exact", cx).is_empty());
+    forge.reset(seed(vec![
+        pipeline(8, Status::Success),
+        pipeline(7, Status::Success),
+    ]));
+    tick(cx);
+    wait_until(cx, |cx| !Messages::get(cx).inbox("exact").is_empty());
+    let got = inbox_of("exact", cx);
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].text, "Pipeline 7 on main in a: success.");
+
+    outage();
+    cx.update(|cx| watch(cx, "failed", &Identity::owner(), &exact))
+        .unwrap();
+    wait_until(cx, |cx| {
+        held.read(cx).error.is_some() && !held.read(cx).loading()
+    });
+    tick(cx);
+    assert!(inbox_of("failed", cx).is_empty());
+    tick(cx);
+    wait_until(cx, |cx| !Messages::get(cx).inbox("failed").is_empty());
+    assert!(
+        inbox_of("failed", cx)[0]
+            .text
+            .contains("pipelines did not load")
+    );
+    assert!(cx.read(|cx| Messages::get(cx).watches().next().is_none()));
 }
 
 #[gpui::test]

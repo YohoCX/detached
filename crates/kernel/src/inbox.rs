@@ -768,23 +768,33 @@ pub fn watch(cx: &mut App, watcher: &str, who: &Identity, w: &WatchAct) -> Resul
             cx.update(|cx| reload.refresh(cx));
         }
     });
-    // The lowest id that counts: the newest at the watch while it runs, else the next one.
-    let start = Cell::new(given);
+    let start = Cell::new(None);
+    let last_load = Cell::new(None);
+    let failures = Cell::new(0);
     let check = move |cx: &App| {
         let r = held.loaded(cx)?;
-        let list = match (&r.error, &r.value) {
-            (Some(e), _) => return Some(format!("{repo}'s pipelines did not load: {e}")),
-            (None, Some(l)) => l,
-            (None, None) => return None,
-        };
-        let newest = list.iter().max_by_key(|p| p.id);
-        let newest = newest.map_or(0, |p| p.id + !forge::active(&p.status) as u64);
-        let from = start.get().unwrap_or(newest);
-        start.set(Some(from));
-        let ended = list
-            .iter()
-            .filter(|p| p.id >= from && !forge::active(&p.status));
-        let p = ended.max_by_key(|p| p.id)?;
+        if last_load.replace(r.at) == r.at {
+            return None;
+        }
+        if let Some(e) = &r.error {
+            failures.set(failures.get() + 1);
+            return (failures.get() >= 3).then(|| format!("{repo}'s pipelines did not load: {e}"));
+        }
+        failures.set(0);
+        let list = r.value.as_ref()?;
+        let p = if let Some(id) = given {
+            list.iter()
+                .find(|p| p.id == id && !forge::active(&p.status))
+        } else {
+            let from = start.get().unwrap_or_else(|| {
+                let newest = list.iter().max_by_key(|p| p.id);
+                newest.map_or(0, |p| p.id + u64::from(!forge::active(&p.status)))
+            });
+            start.set(Some(from));
+            list.iter()
+                .filter(|p| p.id >= from && !forge::active(&p.status))
+                .max_by_key(|p| p.id)
+        }?;
         let status = format!("{:?}", p.status).to_lowercase();
         let (id, on) = (p.id, &p.ref_);
         Some(format!("Pipeline {id} on {on} in {repo}: {status}."))
@@ -803,6 +813,7 @@ fn on_change<T: 'static>(
     keep: impl Any,
     check: impl Fn(&App) -> Option<String> + 'static,
 ) {
+    set_wake(cx, watcher, true);
     let (to, fired) = (watcher.to_string(), Rc::new(Cell::new(false)));
     let n = Messages::global(cx).update(cx, |m, _| {
         m.next += 1;
