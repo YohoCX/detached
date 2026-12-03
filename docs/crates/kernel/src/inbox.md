@@ -38,7 +38,8 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
    `spend` counts ordinary wakes against the group's cap (a lone session counts alone). Reports
    skip the count and take priority when wake requests arrive during a turn. The woken turn keeps
    the owner's Auto or Full while the agent runs in it, else asks (`wake_mode`); the backend must
-   acknowledge that mode before the session records `Item::Woken` and sends `WAKE`.
+   acknowledge that mode before the session records `Item::Woken` and sends `WAKE`. An agent
+   already in that mode skips the switch.
 3. While a wake is pending or running, the session suspends always-rules and holds settings.
    A refusal aborts the wake. If the acknowledgement is missing after 10 seconds, the session
    closes and returns queued prompts. A later mode change away from the wake's mode cancels
@@ -69,7 +70,7 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
 - `crates/kernel/src/inbox/tests.rs` on `fake_claude` (`fake-wake:`, `reply`, `bash`): a message is
   a tool result and never prompt text; wake only with wake on, and after a busy turn; the sixth
   woken turn held until a user turn; always-rules suspended; `edits` asked in and back after; `auto` woken in
-  `auto` with its `define` card allowed at once; a
+  `auto` with its `define` card allowed at once; `full` woken in `full`; a
   frame in another mode stops the turn; two sessions finish one change and one Stop ends both; a
   process's readiness and a pipeline's end each give one message.
 - The same tests cover a reload, a report save failure and retry, a report waking at the cap, and a

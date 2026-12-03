@@ -583,12 +583,17 @@ fn sources(spec: &Spec) -> &'static str {
     }
 }
 
+fn may_run_full(spec: &Spec) -> bool {
+    spec.kind == Kind::Verifier || (spec.kind == Kind::Chat && spec.trusted)
+}
+
 fn start_mode(spec: &Spec) -> Result<&'static str> {
     if let Some(m) = spec.provider.mode(&spec.mode) {
         return Ok(m.wire);
     }
-    let full = spec.kind == Kind::Verifier || (spec.kind == Kind::Chat && spec.trusted);
-    if full && let Some(wire) = spec.provider.wire_mode(&spec.mode) {
+    if may_run_full(spec)
+        && let Some(wire) = spec.provider.wire_mode(&spec.mode)
+    {
         return Ok(wire);
     }
     Err(Error::Other(format!(
@@ -710,6 +715,7 @@ struct Client {
     /// Stdout carried a line that is not JSON.
     stray: AtomicBool,
     tools: Option<backend::Tools>,
+    full: bool,
     /// Removed once the CLI is gone and the session dropped.
     _plugin: Option<TempDir>,
 }
@@ -762,6 +768,7 @@ impl Live {
             closing: AtomicBool::new(false),
             stray: AtomicBool::new(false),
             tools: spec.tools.clone(),
+            full: may_run_full(spec),
             _plugin: plugin,
         });
         let reader = c.clone();
@@ -867,11 +874,15 @@ impl backend::Session for Live {
                 ("effort", e, body)
             }
             Setting::Mode(m) => {
-                let Some(mode) = adapters::CLAUDE.mode(&m) else {
+                let full = backend::Mode::parse(&m) == Some(backend::Mode::Full);
+                let Some(wire) = adapters::CLAUDE
+                    .wire_mode(&m)
+                    .filter(|_| !full || self.0.full)
+                else {
                     return Err(Error::Other(format!("This claude offers no mode {m}")));
                 };
-                let body = json!({"subtype": "set_permission_mode", "mode": mode.wire});
-                ("mode", mode.mode.as_str().into(), body)
+                let body = json!({"subtype": "set_permission_mode", "mode": wire});
+                ("mode", adapters::CLAUDE.canonical_mode(wire), body)
             }
         };
         st.setting_seq += 1;

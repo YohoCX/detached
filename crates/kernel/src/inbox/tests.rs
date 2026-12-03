@@ -773,6 +773,22 @@ fn a_woken_turn_that_reports_another_mode_than_asking_is_stopped(cx: &mut TestAp
     });
 }
 
+#[gpui::test]
+fn a_claude_receiver_in_full_is_woken_in_full(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    detached_core::council::marks::mark_repo(&f.core, &f.repo).unwrap();
+    let (a, x) = open(&f, "default", "say here", cx);
+    let (b, y) = open(&f, "full", "fake: say ready\nfake-wake: bash touch y", cx);
+    let mode = |cx: &App| b.read(cx).option("mode").map(String::from);
+    assert_eq!(cx.read(mode).as_deref(), Some("full"));
+    group(&[&x, &y], &[&y], cx);
+    turn(&a, &send(&y, "go"), cx);
+    wait_until(cx, |cx| woken(&b, cx) == 1);
+    settled(&[&a, &b], cx);
+    assert!(said_since_woken(&b, cx).starts_with("ran touch y"));
+    assert_eq!(cx.read(mode).as_deref(), Some("full"));
+}
+
 /// A Codex chat in `mode`, on the fake app server, after its first turn; with its id.
 fn codex_receiver(f: &Fixture, mode: Mode, cx: &mut TestAppContext) -> (Entity<Session>, String) {
     use detached_core::adapters::{BLOCK, CODEX, Config};
@@ -881,6 +897,8 @@ fn a_missing_wake_ack_closes_the_session_and_returns_its_queued_prompt(cx: &mut 
     wait_for(cx, Duration::from_secs(60), |cx| {
         b.read(cx).state == State::Idle
     });
+    // The agent runs in Auto while the owner's pick is Ask, so the wake has to switch.
+    b.update(cx, |s, _| s.spec.mode = Mode::Ask.as_str().into());
     let y = b.read_with(cx, |s, _| s.id.clone().unwrap());
     group(&["sender", &y], &[&y], cx);
     let hold = Path::new(&f.repo).join("hold-config");

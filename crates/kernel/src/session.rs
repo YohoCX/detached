@@ -1558,10 +1558,10 @@ impl Session {
             // Apply the backend's config update before starting the turn.
             let _ = tx.unbounded_send(Box::new(move |_| _ = ack.send(result)));
         });
-        if let Err(e) = o.set_with_ack(
-            Setting::Mode(self.wake_mode().as_str().into()),
-            Some(confirmed),
-        ) {
+        let mode = self.wake_mode().as_str();
+        if self.option("mode") == Some(mode) {
+            confirmed(Ok(()));
+        } else if let Err(e) = o.set_with_ack(Setting::Mode(mode.into()), Some(confirmed)) {
             self.fail(format!("The wake could not set its mode: {e}"));
             self.unwake();
             return cx.notify();
