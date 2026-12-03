@@ -36,7 +36,8 @@ defined check and the run-record store.
 2. Wait for active chats using the same provider before dispatching a step or retry. Open a
    fresh worker conversation for each step in orchestrator mode, with the conductor's provider
    and model choices. Its host actions are `proc` on the stage checkout and `report_step`.
-   Save the worker in the conductor's group. Give it the item, check, current STATE summary,
+   Save the worker in the conductor's group; only the loop's first worker turns the conductor's
+   wake on, so the owner turning it off sticks. Give it the item, check, current STATE summary,
    branch, SHA, previous verified report and matching `Docs::may_need` references. Save the
    dispatch and its starting HEAD before sending the brief.
 3. Wait for the worker to end its turn and for its process to exit. Require a typed report that

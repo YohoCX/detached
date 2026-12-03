@@ -1196,7 +1196,10 @@ impl Run {
                 ));
             }
             if past.is_none() {
-                cx.update(|cx| inbox::join_worker(cx, self.launch.conductor.clone(), id.clone()))
+                // Only the loop's first worker turns wake on, so the owner's off sticks.
+                let wake = p.step.index == 1 && p.step.attempts == 1;
+                let conductor = self.launch.conductor.clone();
+                cx.update(|cx| inbox::join_worker(cx, conductor, id.clone(), wake))
                     .await
                     .map_err(|e| e.to_string())?;
             }

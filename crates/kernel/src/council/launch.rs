@@ -94,11 +94,7 @@ pub fn start(cx: &mut App, me: Entity<Session>, act: CouncilAct) -> Task<Result<
         s.head = Some(pv.subject.head_sha.clone());
         let unaccepted = !pv.accepted && !pv.items.is_empty();
         let blocked = unaccepted && pv.trust.trusted;
-        let ask = gate(cx)? == CouncilStart::Ask;
-        if blocked && !ask {
-            return Err(UNACCEPTED.into());
-        }
-        if ask {
+        if gate(cx)? == CouncilStart::Ask || blocked {
             let until = cx.background_executor().now() + WAIT;
             while !cx.update(|cx| rounds.loaded(cx).is_some())
                 && cx.background_executor().now() < until

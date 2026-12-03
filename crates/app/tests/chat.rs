@@ -4850,9 +4850,19 @@ fn a_council_ask_shows_the_repo_the_whole_subject_and_the_budget(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-fn a_trusted_subject_with_unaccepted_settings_offers_no_start(cx: &mut TestAppContext) {
+fn a_trusted_subject_with_unaccepted_settings_offers_no_start_even_when_free(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::adapters::{self, CouncilStart};
     use detached_core::council::marks::{self, Council, Mark};
     let cx = &mut open_seeded(cx, |sb| {
+        let mut agents: adapters::Config = sb
+            .state
+            .get_settings()
+            .block(adapters::BLOCK)
+            .unwrap_or_default();
+        agents.council = CouncilStart::Free;
+        sb.state.set_block(adapters::BLOCK, agents).unwrap();
         let r = sb.solo();
         sb.git(&r, &["switch", "-qc", "feat"]);
         std::fs::create_dir_all(r.join(".claude")).unwrap();

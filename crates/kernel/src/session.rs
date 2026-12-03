@@ -980,23 +980,34 @@ impl Session {
                     who.can = &["proc", "report_step"];
                 }
             } else if workset.is_some() {
-                who.can = &[
-                    "proc",
-                    "define",
-                    "gate",
-                    "send",
-                    "watch",
-                    "council",
-                    "assemble",
-                    "work",
-                    "loop",
-                    "resume_loop",
-                    "track",
-                    "name",
-                ];
-                if !spec.session_chat {
-                    who.can = &who.can[..10];
-                }
+                who.can = match spec.session_chat {
+                    true => &[
+                        "proc",
+                        "define",
+                        "gate",
+                        "send",
+                        "watch",
+                        "council",
+                        "assemble",
+                        "work",
+                        "loop",
+                        "resume_loop",
+                        "track",
+                        "name",
+                    ],
+                    false => &[
+                        "proc",
+                        "define",
+                        "gate",
+                        "send",
+                        "watch",
+                        "council",
+                        "assemble",
+                        "work",
+                        "loop",
+                        "resume_loop",
+                    ],
+                };
             }
             let core = spec.session_chat.then(|| crate::core(cx).clone());
             let repos = if core.is_some() {

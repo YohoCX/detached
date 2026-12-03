@@ -132,14 +132,14 @@ pub(super) fn start(
     if act.brief.trim().is_empty() {
         return Task::ready(Err("Give the worker a brief.".into()));
     }
-    let spec = spec(s, &act.repo);
+    let asked = spec(s, &act.repo);
     let model = s
         .turn
         .as_ref()
-        .filter(|turn| turn.model_choice == spec.model)
+        .filter(|turn| turn.model_choice == asked.model)
         .and_then(|turn| turn.metrics.model.clone())
         .or_else(|| {
-            let id = spec.model.as_deref().filter(|id| !id.is_empty())?;
+            let id = asked.model.as_deref().filter(|id| !id.is_empty())?;
             let resolved = Model::find(&s.models, id).and_then(|m| m.resolved.as_deref());
             Some(resolved.unwrap_or(id).into())
         });
@@ -147,7 +147,7 @@ pub(super) fn start(
         let core = crate::core(cx).clone();
         let (ws, id) = owner.clone();
         let repo = act.repo.clone();
-        let (scope, provider, effort) = (act.scope, spec.provider.id, spec.effort.clone());
+        let (scope, provider, effort) = (act.scope, asked.provider.id, asked.effort.clone());
         blocking::run(cx, move || {
             let checkout = sessions::worker_checkout(&core, &ws, &id, &repo)?;
             let estimate = scope
@@ -203,6 +203,7 @@ pub(super) fn start(
         let mut worker = cx.update(|cx| {
             policy(&me, cx)?;
             check_plan(cx, &act.repo)?;
+            let spec = spec(me.read(cx), &act.repo);
             Ok::<_, String>(Live::open(spec, None, checkout, owner, Worker::Brief, cx))
         })?;
         let id = worker.ready(cx).await?;
@@ -211,7 +212,7 @@ pub(super) fn start(
         }
         let joined = cx.update(|cx| {
             policy(&me, cx)?;
-            Ok::<_, String>(inbox::join_worker(cx, conductor.clone(), id.clone()))
+            Ok::<_, String>(inbox::join_worker(cx, conductor.clone(), id.clone(), true))
         })?;
         joined.await.map_err(|e| e.to_string())?;
         cx.update(|cx| {

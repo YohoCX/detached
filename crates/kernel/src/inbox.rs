@@ -412,13 +412,21 @@ pub fn new_group(cx: &mut App, id: &str) {
     save_in_background(cx, done);
 }
 
-pub(super) fn join_worker(cx: &App, conductor: String, worker: String) -> Task<Result<()>> {
+/// Groups `worker` with `conductor`; `wake` also turns the conductor's wake on.
+pub(super) fn join_worker(
+    cx: &App,
+    conductor: String,
+    worker: String,
+    wake: bool,
+) -> Task<Result<()>> {
     write(
         cx,
         move |saved| {
             leave(saved, &worker);
             // The conductor waits for the report, so the report wakes it.
-            saved.wake.insert(conductor.clone());
+            if wake {
+                saved.wake.insert(conductor.clone());
+            }
             if let Some(g) = saved
                 .groups
                 .iter_mut()
