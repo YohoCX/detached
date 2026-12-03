@@ -261,7 +261,15 @@ impl TabGroupRenderer for Group {
                 let l = &labels[ix];
                 let (on, id, closable) = (active == ix, ids[ix], closable[ix]);
                 let preview = l.doc.as_ref().is_some_and(|d| !d.read(cx).keep);
-                let (clicked, group_) = (group.clone(), group.clone());
+                let group_ = group.clone();
+                let clicked = group.clone();
+                let select = Rc::new(move |window: &mut Window, cx: &mut App| {
+                    clicked.select_tab(ix, window, cx);
+                    if let Some(a) = super::current_area(cx) {
+                        a.update(cx, |a, cx| super::reveal(a, id, window, cx));
+                    }
+                });
+                let pressed = select.clone();
                 let doc = l.doc.clone();
                 let closed = move |window: &mut Window, cx: &mut App| match &doc {
                     Some(d) => super::close_doc(d.clone(), window, cx),
@@ -327,11 +335,10 @@ impl TabGroupRenderer for Group {
                             .hover(|s| s.bg(t.tab_unfocused).text_color(t.fg))
                             .active(|s| s.bg(t.tab_active).text_color(t.fg)),
                     })
+                    // On press: a click that slips past GPUI's 2px drag threshold is never a click.
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| pressed(window, cx))
                     .on_hint_click(move |e, window, cx| {
-                        clicked.select_tab(ix, window, cx);
-                        if let Some(a) = super::current_area(cx) {
-                            a.update(cx, |a, cx| super::reveal(a, id, window, cx));
-                        }
+                        select(window, cx);
                         if let (2, Some(d)) = (e.click_count(), &kept) {
                             d.update(cx, |d, cx| d.keep(cx));
                         }

@@ -605,6 +605,24 @@ fn tab_steps_target_the_focused_pane(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_click_that_slips_a_few_pixels_still_selects_the_tab(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, layout);
+    let app = cx.sb.repo("app");
+    show(cx, file(&app, "src/index.ts"));
+    cx.update(|w, cx| w.double_click("doc.file.src/index.ts", cx));
+    show(cx, file(&app, "README.md"));
+    let tab = cx.find("doc.file.src/index.ts").unwrap().bounds();
+    // Off its right edge into the gap before the next tab, where nothing takes the drop.
+    let from = point(tab.right() - px(1.), tab.center().y);
+    cx.update(|w, cx| w.drag(from, from + point(px(3.), px(0.)), cx));
+    settle(cx);
+    assert_eq!(
+        cx.find("doc.file.src/index.ts").unwrap().checked(),
+        Some(true)
+    );
+}
+
+#[gpui_kit::test]
 fn the_active_tab_is_a_quiet_fill_without_an_outline(cx: &mut TestAppContext) {
     let cx = &mut open_app(cx);
     run(cx, "pane.splitDown");

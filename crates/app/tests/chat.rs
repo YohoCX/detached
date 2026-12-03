@@ -1248,6 +1248,20 @@ fn the_end_of_a_turn_refreshes_the_repo(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_clipped_tab_title_shows_whole_in_its_tooltip(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    let line = "hello there, this first line runs long";
+    say(cx, line);
+    wait_for_item(cx, &format!("said {line}"));
+    assert_eq!(
+        label(cx, "doc.chat").as_deref(),
+        Some("hello there, this first…")
+    );
+    let tip = format!("{line}\n{} · solo", CLAUDE.name);
+    assert_eq!(description(cx, "doc.chat"), Some(tip));
+}
+
+#[gpui_kit::test]
 fn the_chats_plus_opens_another_chat_beside_and_ending_one_stops_its_session(
     cx: &mut TestAppContext,
 ) {

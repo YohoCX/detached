@@ -1145,7 +1145,15 @@ impl DocKind for ChatDocs {
         let place = chat
             .as_ref()
             .map_or_else(|| label(repo, cx), |s| chat_place(s.read(cx), cx));
-        Some(format!("{name} · {place}").into())
+        // The tab clips its topic, and two workers' briefs often start alike.
+        let topic = chat
+            .as_ref()
+            .and_then(|s| s.read(cx).topic(cx)?.lines().next().map(str::to_owned))
+            .filter(|line| first_line(line) != *line);
+        Some(match topic {
+            Some(line) => format!("{line}\n{name} · {place}").into(),
+            None => format!("{name} · {place}").into(),
+        })
     }
 
     /// While it works or waits for you.
