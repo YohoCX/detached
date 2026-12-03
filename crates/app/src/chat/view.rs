@@ -3614,6 +3614,14 @@ fn tokens(n: u64) -> String {
     }
 }
 
+/// Whether `view` shows a local chat that was closed elsewhere, as archiving its session does.
+pub(super) fn ended(view: &gpui_kit::AnyView, cx: &App) -> bool {
+    view.clone().downcast::<ChatView>().is_ok_and(|v| {
+        let chat = v.read(cx).session.read(cx);
+        !chat.is_mirror() && kernel::chat::by_id(chat.scope(), chat.id(), cx).is_none()
+    })
+}
+
 impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let chat = self.session.read(cx);

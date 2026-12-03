@@ -150,9 +150,16 @@ pub fn blocker(
                 .workset
                 .as_ref()
                 .is_some_and(|(ws, id)| ws == &scope.workspace && id == &set.id);
-        if chat.busy() && (owns || chat.repos(cx).iter().any(|p| paths.contains(&p.as_str()))) {
+        let doing = if chat.busy() {
+            "is working"
+        } else if !chat.tasks.is_empty() {
+            "has a background task running"
+        } else {
+            continue;
+        };
+        if owns || chat.repos(cx).iter().any(|p| paths.contains(&p.as_str())) {
             return Some(format!(
-                "{} is working in {}.",
+                "{} {doing} in {}.",
                 chat.spec.provider.name,
                 chat.items
                     .iter()
@@ -163,6 +170,14 @@ pub fn blocker(
                     .unwrap_or("a chat")
             ));
         }
+    }
+    let looping = crate::session::plan_loop::plans(scope, cx)
+        .find(|v| (repos.is_none() && v.workset == set.id) || paths.contains(&v.repo.as_str()));
+    if let Some(plan) = looping {
+        return Some(format!(
+            "the plan loop in {} is at step {} of {}; stop it first.",
+            plan.repo, plan.step.index, plan.total
+        ));
     }
     for path in &paths {
         for process in crate::proc::runs_in(cx, scope, path) {

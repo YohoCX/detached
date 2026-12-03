@@ -1460,6 +1460,73 @@ mod tests {
 
     #[cfg(unix)]
     #[gpui::test]
+    fn archiving_waits_for_a_background_task_and_a_loop_in_any_phase(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::tests::{Fake, boot_fake, plan_chat};
+        use crate::workspace::Workspace;
+
+        let f = boot_fake(cx, Fake::Claude);
+        let (chat, checkout) = plan_chat(&f, "true", cx);
+        let (workspace, id) = chat.read_with(cx, |s, _| s.who.workset.clone().unwrap());
+        let (scope, set) = cx.read(|cx| {
+            let w = Workspace::get(cx);
+            let scope = w.local_id().clone();
+            let set = w.sessions_in(&scope).iter().find(|s| s.id == id).cloned();
+            (scope, set.unwrap())
+        });
+        let blocker = |cx: &mut gpui::TestAppContext| {
+            cx.read(|cx| crate::workset::blocker(&scope, &set, None, cx))
+        };
+        assert_eq!(blocker(cx), None);
+
+        let task = backend::Task {
+            id: "bg".into(),
+            description: "npm run watch".into(),
+        };
+        chat.update(cx, |s, _| s.tasks.push(task));
+        assert!(blocker(cx).unwrap().contains("background task"));
+        chat.update(cx, |s, _| s.tasks.clear());
+
+        let step = PlanStep {
+            plan: "p".into(),
+            index: 2,
+            item: String::new(),
+            branch: String::new(),
+            base_sha: String::new(),
+            worker: None,
+            attempts: 1,
+            report: None,
+            failure: None,
+            log_id: None,
+        };
+        let control = Control {
+            workspace,
+            view: StepView {
+                repo: checkout,
+                workset: id,
+                conductor: String::new(),
+                total: 3,
+                step,
+                state: StepState::Sleeping(0),
+            },
+            stop: None,
+            resume: None,
+            worker: None,
+            gate: None,
+            workers: HashSet::new(),
+            _run: Task::ready(()),
+        };
+        cx.update(|cx| {
+            cx.global_mut::<Sessions>()
+                .loops
+                .insert("p".into(), control)
+        });
+        assert!(blocker(cx).unwrap().contains("step 2 of 3; stop it first"));
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
     fn a_dropped_loop_reports_and_recovers_once_on_a_new_host(cx: &mut gpui::TestAppContext) {
         use std::fs;
 

@@ -127,8 +127,8 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 - An early cancellation skips the Git call and returns `Error::Cancelled`. A dropped pipe or
   expired subscription cancels a query and releases the receiver. A status read inside Git can finish.
 - `Remote::connect` and `Remote::loopback` provide the subscription and readiness gate for workspace calls.
-- Session archive and removal check for live chats, processes, terminals and operations on
-  the serving kernel. A removal checks the inspected member against the current manifest.
+- Session archive and removal check for live chats, background tasks, plan loops in any phase,
+  processes, terminals and operations on the serving kernel. A removal checks the inspected member against the current manifest.
 - Env write requests carry supplied values. Replies, settings snapshots and credential store
   refusals keep them out of view data and diagnostics.
 

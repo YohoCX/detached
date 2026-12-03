@@ -775,6 +775,24 @@ pub fn close_docs(gone: impl Fn(&Doc) -> bool, window: &mut Window, cx: &mut App
     }
 }
 
+/// Closes the tabs, in any session, whose built view is `gone`.
+pub(crate) fn close_docs_where(gone: fn(&AnyView, &App) -> bool, cx: &mut App) {
+    let tabs: Vec<_> = (areas(cx).iter().flat_map(|a| docs(a.read(cx))))
+        .map(|(_, t)| t)
+        .filter(|t| t.read(cx).view.as_ref().is_some_and(|v| gone(v, cx)))
+        .collect();
+    let id = cx.try_global::<Layouts>().and_then(|l| l.window);
+    if let Some(window) = cx.windows().into_iter().find(|w| Some(w.window_id()) == id)
+        && !tabs.is_empty()
+    {
+        _ = window.update(cx, |_, window, cx| {
+            for tab in tabs {
+                remove_doc(tab, window, cx);
+            }
+        });
+    }
+}
+
 pub(crate) fn close_chat(
     workspace: &str,
     session: &str,

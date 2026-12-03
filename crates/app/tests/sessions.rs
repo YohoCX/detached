@@ -984,6 +984,8 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
     );
     let api = &set.members[0].path;
     assert!(PathBuf::from(api).join("notes.txt").exists());
+    app.update(|_, cx| detached_app::chat::new_chat(api.clone(), cx));
+    wait_until(&mut app, |app| app.find("doc.chat").is_some());
     let loc = Location {
         repo: api.clone(),
         path: "notes.txt".into(),
@@ -1017,6 +1019,7 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
     });
     app.press("enter");
     wait_until(&mut app, |cx| in_list(cx, &set.id) && code_open(cx));
+    assert!(app.find("doc.chat").is_none());
     assert_eq!(
         app.find("sessions.archive").unwrap().selected(),
         Some(false)

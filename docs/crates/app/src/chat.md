@@ -52,7 +52,8 @@ Main checkouts. The empty mission's breadcrumb follows the chat title and shows 
    live conversation in a tab in the owning session.
 7. A host workspace's Chats list and tabs use the same kernel read accessors on passive mirrors.
    The feed includes the ask ID, full tool input, checkout, workset and Always scope.
-   Closing the mirrored tab leaves the host chat running. File links and `@` suggestions resolve
+   Closing the mirrored tab leaves the host chat running. A local chat closed elsewhere, as
+   archiving its session does, closes its tab. File links and `@` suggestions resolve
    on the chat's machine. Chats and Archive read history and transcripts through scoped resources
    and calls.
 8. The host accepts prompts with images, inline text files and host file references. An offline

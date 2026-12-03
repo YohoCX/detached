@@ -148,6 +148,8 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     };
     dock::register_app(cx, chats);
     dock::register_doc(cx, "chat", ChatDocs);
+    cx.observe_global::<Chats>(|cx| dock::close_docs_where(view::ended, cx))
+        .detach();
     cx.on_system_notification_response(|r, cx| {
         if crate::shell::popups::waiting_hud::notification_response(&r.tag, cx) {
             return;
