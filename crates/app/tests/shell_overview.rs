@@ -365,7 +365,7 @@ fn the_new_session_page_has_one_rail_selection_and_its_own_breadcrumb(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn rails_collapse_when_entering_a_session_and_at_narrow_width(cx: &mut TestAppContext) {
+fn the_rail_form_is_the_owners_choice_and_collapses_at_narrow_width(cx: &mut TestAppContext) {
     let mut id = String::new();
     let app = &mut open_app_with(cx, |sb| {
         let ws = sb.state.get_settings().workspaces[0].id.clone();
@@ -385,31 +385,31 @@ fn rails_collapse_when_entering_a_session_and_at_narrow_width(cx: &mut TestAppCo
     app.press("enter");
     assert!(app.find("overview.page").is_none());
     assert!(app.find("session.overview").is_some_and(|e| e.visible()));
+    assert!(app.find("sessions").is_some());
+    assert!(app.find("shell.rail").is_none());
+    assert!(app.find("shell.right").is_none());
+    assert!(label(app, "title.session").is_some_and(|l| l.starts_with("Renewal 1 repo · base ")));
+
+    app.press("secondary-2");
     assert!(app.find("sessions").is_none());
     assert_eq!(
         app.find("shell.rail").unwrap().bounds().size.width,
         rail::WIDTH
     );
-    assert!(app.find("session.explorer").is_some_and(|e| e.visible()));
-    assert!(app.find("shell.right").is_none());
-    assert!(label(app, "title.session").is_some_and(|l| l.starts_with("Renewal 1 repo · base ")));
     let slim = app.find(SharedString::from(format!("rail.session.{id}")));
     assert_eq!(slim.and_then(|e| e.selected()), Some(true));
-
-    app.press("secondary-2");
-    assert!(app.find("sessions").is_some());
-    assert!(app.find("shell.rail").is_none());
-    app.press("secondary-2");
-    assert!(app.find("sessions").is_none());
-    assert!(app.find("shell.rail").is_some());
-
-    app.press("secondary-1");
-    assert!(app.find("session.explorer").is_none());
-    app.press("secondary-1");
-    assert!(app.find("session.explorer").is_some());
+    app.click("rail.session.main");
+    assert!(app.workspace(|w, _| w.session_id() == sessions::MAIN));
+    assert_eq!(
+        app.find("rail.session.main").unwrap().selected(),
+        Some(true)
+    );
 
     app.click("rail.overview");
     assert!(app.find("overview.page").is_some_and(|e| e.visible()));
+    assert!(app.find("sessions").is_none());
+    assert!(app.find("shell.rail").is_some());
+    app.press("secondary-2");
     assert!(app.find("sessions").is_some());
     assert!(app.find("shell.right").is_some());
     assert!(app.find("session.explorer").is_none());

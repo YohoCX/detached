@@ -472,22 +472,25 @@ pub(super) fn slim_left(
     });
 
     let explorer = explorer_folded.then(|| explorer_fold_button("explorer.fold", cx));
-    let session_buttons = (w.sessions().iter().filter(|s| s.visible())).map(|set| {
-        let active = selected_session == Some(set.id.as_str());
-        let signal =
-            Some(data::session_signal(cx, Some(set)).signal).filter(|s| *s != Signal::Neutral);
-        let letter: String = set.name.chars().take(1).collect();
-        let id = set.id.clone();
+    let sets = w.sessions().iter().filter(|s| s.visible());
+    let session_buttons = std::iter::once(None).chain(sets.map(Some)).map(|set| {
+        let (id, name) = set.map_or((MAIN, "Main checkouts"), |s| (&s.id, &s.name));
+        let active = selected_session == Some(id);
+        let signal = set
+            .map(|set| data::session_signal(cx, Some(set)).signal)
+            .filter(|s| *s != Signal::Neutral);
+        let face = match set {
+            Some(set) => div()
+                .text_size(text::small())
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(set.name.chars().take(1).collect::<String>())
+                .into_any_element(),
+            None => Icon::Home.size(rail::ICON).into_any_element(),
+        };
+        let id = id.to_string();
         ui::titled(
-            ui::icon_button(
-                SharedString::from(format!("rail.session.{id}")),
-                div()
-                    .text_size(text::small())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(letter),
-                cx,
-            ),
-            set.name.clone(),
+            ui::icon_button(SharedString::from(format!("rail.session.{id}")), face, cx),
+            name.to_string(),
         )
         .relative()
         .size(rail::SLIM_ICON)

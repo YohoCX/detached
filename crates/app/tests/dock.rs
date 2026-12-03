@@ -1005,7 +1005,7 @@ fn dropping_a_terminal_tab_on_the_bottom_zone_splits_and_releasing_outside_keeps
         node.unwrap()
     });
     let pane = cx.find(("pane.body", pane_id)).unwrap().bounds();
-    let rail = cx.find("shell.rail").unwrap().bounds().center();
+    let rail = cx.find("sessions").unwrap().bounds().center();
     let tab_bounds = cx.find(tab.clone()).unwrap().bounds();
     let from = point(tab_bounds.left() + px(4.), tab_bounds.center().y);
     cx.update(|w, cx| w.drag(from, rail, cx));

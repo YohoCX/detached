@@ -3064,7 +3064,6 @@ fn a_session_chat_reads_its_checkout_s_playbook(cx: &mut TestAppContext) {
             .write(&sb.state, Kind::Playbooks, "work.md", &files)
             .unwrap();
     });
-    cx.press("secondary-2");
     cx.click(SharedString::from(format!("sessions.row.{session}")));
     new_chat(cx);
     let q = format!(r#"query {{ playbook(name: "work", repo: {repo:?}) }}"#);
@@ -3088,7 +3087,6 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
             .id;
     });
     let row = SharedString::from(format!("sessions.row.{session}"));
-    cx.press("secondary-2");
     cx.click(row.clone());
     new_chat(cx);
     let repo = detached_core::os::canonical(&cx.sb.root().join("adopted"))

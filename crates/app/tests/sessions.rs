@@ -341,7 +341,6 @@ fn the_list_switches_the_tree_go_to_file_and_find_to_the_session_members(cx: &mu
     assert_eq!(named.label(), Some("Renewal"));
     assert!(main.bounds().top() < named.bounds().top());
     cx.click("sessions.row.main");
-    cx.press("secondary-2");
     assert!(in_list(cx, sessions::MAIN));
     wait_until(cx, |cx| root(cx, 1).as_deref() == Some("web"));
     assert_eq!(root(cx, 0).as_deref(), Some("api"));
@@ -444,7 +443,6 @@ fn adopts_one_worktree_per_repo_and_keeps_the_name_editable(cx: &mut TestAppCont
     let list = sessions::list(&cx.sb.state, &ws).unwrap().sets;
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].members.len(), 1);
-    cx.press("secondary-2");
     cx.click("sessions.rename");
     cx.input("Next release");
     cx.click("sessions.submit");
@@ -959,7 +957,6 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
     wait_until(&mut app, |cx| {
         cx.workspace(|w, _| w.session_name() == "Banner copy")
     });
-    app.press("secondary-2");
 
     session_menu(&mut app, "Add repository…");
     wait_until(&mut app, |cx| {
@@ -1614,7 +1611,6 @@ fn the_live_columns_list_a_session_without_its_ready_repos_and_fold_to_the_rail(
     });
     assert_eq!(repos.len(), 11);
     app.click("sessions.row.main");
-    app.press("secondary-2");
     for path in &repos {
         let row = SharedString::from(format!("sessions.member.{path}"));
         assert!(app.find(row).is_none(), "the explorer lists {path}");
@@ -1668,7 +1664,6 @@ fn revealing_a_background_document_restores_its_session_and_existing_tab(cx: &mu
     });
     let ws = workspace(&app.sb);
     app.click(SharedString::from(format!("sessions.row.{named}")));
-    app.press("secondary-2");
     let doc = Doc::File(Location {
         repo: app.sb.path("api-topic").display().to_string(),
         path: "api-topic.txt".into(),
@@ -1809,7 +1804,6 @@ fn a_waiting_chat_appears_in_its_overview_and_the_global_queue(cx: &mut TestAppC
     let api_tab = SharedString::from(format!("sessions.row.{}", api.id));
     let web_tab = SharedString::from(format!("sessions.row.{}", web.id));
     app.click(api_tab);
-    app.press("secondary-2");
     wait_until(app, |app| in_list(app, &api.id));
     app.update(|_, cx| {
         detached_app::chat::ask(repo.clone(), "wait overview-allow; ask".into(), cx)
@@ -1861,7 +1855,6 @@ fn a_waiting_chat_appears_in_its_overview_and_the_global_queue(cx: &mut TestAppC
     });
     assert!(!in_list(app, &api.id));
     app.click("sessions.row.main");
-    app.press("secondary-2");
     app.click("rail.overview");
     wait_until(app, |app| app.find(("needs.deny", 0usize)).is_some());
     app.press("secondary-j");

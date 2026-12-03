@@ -302,6 +302,8 @@ fn session_room_shows_slim_rail_turns_snapshots_restore_group_and_commits(cx: &m
 
     app.click(SharedString::from(format!("sessions.row.{session_id}")));
     assert!(app.find("session.room").is_some_and(|e| e.visible()));
+    assert!(app.find("sessions").is_some());
+    app.press("secondary-2");
     assert!(app.find("sessions").is_none());
     assert_eq!(
         app.find("shell.rail").unwrap().bounds().size.width,
@@ -632,7 +634,7 @@ fn chat_only_centers_conversation_hides_rails_keeps_file_tree_toggle_and_returns
 
     app.click("title.sessionRoom");
     assert!(app.find("session.overview").is_some_and(|e| e.visible()));
-    assert!(app.find("shell.rail").is_some_and(|e| e.visible()));
+    assert!(app.find("sessions").is_some_and(|e| e.visible()));
     assert!(app.find("chat.only").is_none());
 
     app.press("secondary-shift-m");
@@ -640,7 +642,7 @@ fn chat_only_centers_conversation_hides_rails_keeps_file_tree_toggle_and_returns
     assert!(app.find("shell.rail").is_none());
     app.press("secondary-shift-m");
     assert!(app.find("session.overview").is_some_and(|e| e.visible()));
-    assert!(app.find("shell.rail").is_some_and(|e| e.visible()));
+    assert!(app.find("sessions").is_some_and(|e| e.visible()));
     assert!(app.find("chat.only").is_none());
 }
 
