@@ -36,7 +36,8 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
    intact. The read tool also saves read status before returning the messages.
 2. `Session::wake`: busy or starting, it sets `wake_due` and is woken when its turn ends; idle,
    `spend` counts ordinary wakes against the group's cap (a lone session counts alone). Reports
-   skip the count and take priority when wake requests arrive during a turn. The woken turn keeps
+   skip the count in every mode. Watch results also skip it in Auto and Full. A queued report
+   takes priority over a watch, and a watch takes priority over a message. The woken turn keeps
    the owner's Auto or Full while the agent runs in it, else asks (`wake_mode`); the backend must
    acknowledge that mode before the session records `Item::Woken` and sends `WAKE`. An agent
    already in that mode skips the switch.
@@ -44,13 +45,13 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
    A refusal aborts the wake. If the acknowledgement is missing after 10 seconds, the session
    closes and returns queued prompts. A later mode change away from the wake's mode cancels
    the woken turn. Once idle with no wake due, `unwake` restores the owner's mode and applies held settings.
-4. `stop` holds all wakes, including report wakes. During startup it returns queued prompts and
+4. `stop` holds all wakes, including report and watch wakes. During startup it returns queued prompts and
    uses the selected backend's capabilities to decide whether to close the chat. A user's prompt in
    any group member releases the hold and clears the count.
 5. Registering a watch enables wake for its watcher. `watch` observes the `Proc` entity, or holds an `Interest` in `forge::pipelines(repo)`, reloads
    it every 10 s and reads only loads made after registration. An explicit id waits for that
    pipeline to end. Without an id, the first fresh list sets the lowest eligible id to its
-   newest running pipeline if it is the newest entry, or the next id otherwise. Three consecutive
+   newest id if that pipeline is running, or the following id if it has ended. Three consecutive
    load failures deliver the error. Each watch delivers once.
 6. Chat menu actions go through the scoped chat command. The serving kernel checks the current
    session entry and queues the edit with the inbox writer. The subscription carries group
@@ -64,8 +65,8 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
   for the Join menu and inboxes for the workspace's conversations, active plans and groupmates.
 - Report wakes honor the recipient's wake setting. A conversation that resumes with wake enabled
   can pick up an unread report received while its agent was closed.
-- Waking requires the provider to support an in-session mode switch. In Auto or Full the woken
-  turn's action cards are allowed at once (`Session::free` reads the live mode).
+- A wake that changes mode requires an acknowledged in-session switch. In Auto or Full,
+  the woken turn's action cards are allowed at once (`Session::free` reads the live mode).
 
 ## Tests
 - `crates/kernel/src/inbox/tests.rs` on `fake_claude` (`fake-wake:`, `reply`, `bash`): a message is
@@ -73,7 +74,8 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
   woken turn held until a user turn; always-rules suspended; `edits` asked in and back after; `auto` woken in
   `auto` with its `define` card allowed at once; `full` woken in `full`; a
   frame in another mode stops the turn; two sessions finish one change and one Stop ends both; a
-  process's readiness and a pipeline's end each give one message.
+  process ready in Auto wakes its watcher at the cap. Pipeline tests cover exact ids,
+  transient and repeated errors, and delivery once.
 - The same tests cover a reload, a report save failure and retry, a report waking at the cap, and a
   resumed receiver waking for an unread report.
 - Codex and Antigravity tests cover confirmed wakes asking from Edits, in Auto from Auto, and

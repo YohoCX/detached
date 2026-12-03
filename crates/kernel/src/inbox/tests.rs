@@ -150,11 +150,11 @@ fn a_worker_report_survives_a_failed_write_and_wakes_off_the_cap(cx: &mut TestAp
         crate::session::tests::said_from(&s, 0, cx).contains("busy")
     });
     cx.update(|cx| {
-        assert!(spend(cx, &y, Wake::Report));
+        assert!(spend(cx, &y, Wake::Report, Mode::Ask));
         for _ in 0..CAP {
-            assert!(spend(cx, &y, Wake::Message));
+            assert!(spend(cx, &y, Wake::Message, Mode::Auto));
         }
-        assert!(!spend(cx, &y, Wake::Message));
+        assert!(!spend(cx, &y, Wake::Message, Mode::Auto));
     });
 
     let file = f.core.data_dir.join("messages.json");
@@ -210,9 +210,12 @@ fn a_worker_report_survives_a_failed_write_and_wakes_off_the_cap(cx: &mut TestAp
     assert_eq!(inbox_of(&y, cx).len(), 1);
     assert_eq!(cx.read(|cx| woken(&s, cx)), 1);
     cx.update(|cx| {
-        assert!(!spend(cx, &y, Wake::Message));
+        assert!(!spend(cx, &y, Wake::Message, Mode::Auto));
+        assert!(!spend(cx, &y, Wake::Watch, Mode::Ask));
+        assert!(spend(cx, &y, Wake::Watch, Mode::Full));
         stop(cx, &s);
-        assert!(!spend(cx, &y, Wake::Report));
+        assert!(!spend(cx, &y, Wake::Report, Mode::Ask));
+        assert!(!spend(cx, &y, Wake::Watch, Mode::Full));
     });
 }
 
@@ -625,6 +628,7 @@ fn a_process_becoming_ready_puts_one_message_into_the_watcher_s_inbox(cx: &mut T
     use detached_core::processes::{self, Agents, Definition};
     let f = boot(cx);
     f.list(cx);
+    let (chat, watcher) = open(&f, "auto", "fake: say ready\nfake-wake: say awake", cx);
     let def = Definition {
         name: "dev".into(),
         command: "while [ ! -f go ]; do sleep 0.05; done; echo listening; echo listening; sleep 30"
@@ -639,28 +643,36 @@ fn a_process_becoming_ready_puts_one_message_into_the_watcher_s_inbox(cx: &mut T
         process: process.map(String::from),
         pipeline: None,
     };
-    let refused = cx.update(|cx| watch(cx, "w", &Identity::owner(), &w(Some("dev"))));
+    let refused = cx.update(|cx| watch(cx, &watcher, &Identity::owner(), &w(Some("dev"))));
     assert!(refused.unwrap_err().to_string().contains("does not run"));
     let started = cx.update(|cx| proc::start(cx, &f.repo, "dev", false));
     cx.foreground_executor().block_test(started).unwrap();
-    cx.update(|cx| watch(cx, "w", &Identity::owner(), &w(Some("dev"))))
+    cx.update(|cx| watch(cx, &watcher, &Identity::owner(), &w(Some("dev"))))
         .unwrap();
     cx.run_until_parked();
-    assert!(inbox_of("w", cx).is_empty());
+    assert!(inbox_of(&watcher, cx).is_empty());
     cx.read(|cx| {
         let active: Vec<_> = Messages::get(cx).watches().collect();
         assert_eq!(active.len(), 1);
-        assert_eq!(active[0].watcher, "w");
+        assert_eq!(active[0].watcher, watcher);
         assert_eq!(active[0].target, "process: dev");
     });
+    cx.update(|cx| {
+        for _ in 0..CAP {
+            assert!(spend(cx, &watcher, Wake::Message, Mode::Auto));
+        }
+    });
     std::fs::write(Path::new(&f.repo).join("go"), "").unwrap();
-    wait_until(cx, |cx| !Messages::get(cx).inbox("w").is_empty());
-    wait_until(cx, |cx| Messages::get(cx).watches().next().is_none());
-    assert!(cx.read(|cx| Messages::get(cx).saved.wake.contains("w")));
+    wait_until(cx, |cx| !Messages::get(cx).inbox(&watcher).is_empty());
+    wait_until(cx, |cx| {
+        woken(&chat, cx) == 1 && chat.read(cx).state == State::Idle
+    });
+    assert!(cx.read(|cx| Messages::get(cx).watches().next().is_none()));
+    assert!(cx.read(|cx| Messages::get(cx).saved.wake.contains(&watcher)));
     let stopped = cx.update(|cx| proc::stop(cx, &f.repo, "dev", false));
     cx.foreground_executor().block_test(stopped).unwrap();
     cx.run_until_parked();
-    let got = inbox_of("w", cx);
+    let got = inbox_of(&watcher, cx);
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].from, DETACHED);
     assert!(got[0].text.ends_with("is ready."), "{}", got[0].text);

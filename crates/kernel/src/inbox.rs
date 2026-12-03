@@ -43,6 +43,7 @@ pub const HELD: &str = "New messages wait: this group's woken turns are held aft
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Wake {
     Message,
+    Watch,
     Report,
 }
 
@@ -487,7 +488,7 @@ pub fn send(cx: &App, from: &str, m: &SendAct) -> Task<Result<String>> {
     let done = deliver(
         cx,
         to.clone(),
-        true,
+        Wake::Message,
         Message {
             id: backend::random(),
             from: from.into(),
@@ -518,7 +519,7 @@ pub(crate) fn report_as(
     deliver(
         cx,
         to.into(),
-        false,
+        Wake::Report,
         Message {
             id,
             from: from.into(),
@@ -530,18 +531,13 @@ pub(crate) fn report_as(
     )
 }
 
-fn deliver(cx: &App, to: String, grouped: bool, message: Message) -> Task<Result<()>> {
-    let why = if message.report {
-        Wake::Report
-    } else {
-        Wake::Message
-    };
+fn deliver(cx: &App, to: String, why: Wake, message: Message) -> Task<Result<()>> {
     let arrival = Some((to.clone(), why));
     write(
         cx,
         move |saved| {
             let from = &message.from;
-            if grouped
+            if why == Wake::Message
                 && (from == &to || !group(saved, from).is_some_and(|g| g.members.contains(&to)))
             {
                 return Err(Error::Other(format!(
@@ -603,14 +599,16 @@ fn live(cx: &App, id: &str) -> Option<Entity<Session>> {
 }
 
 /// An explicit Stop holds all wakes. The count holds ordinary wakes only.
-pub(crate) fn spend(cx: &mut App, id: &str, why: Wake) -> bool {
+pub(crate) fn spend(cx: &mut App, id: &str, why: Wake, mode: backend::Mode) -> bool {
+    let capped = why == Wake::Message
+        || (why == Wake::Watch && !matches!(mode, backend::Mode::Auto | backend::Mode::Full));
     Messages::global(cx).update(cx, |m, _| {
         let key = m.circle(id);
         let budget = m.woken.entry(key).or_default();
-        if budget.stopped || (why == Wake::Message && budget.turns >= CAP) {
+        if budget.stopped || (capped && budget.turns >= CAP) {
             return false;
         }
-        budget.turns += u32::from(why == Wake::Message);
+        budget.turns += u32::from(capped);
         true
     })
 }
@@ -833,7 +831,7 @@ fn on_change<T: 'static>(
         let done = deliver(
             cx,
             to.clone(),
-            false,
+            Wake::Watch,
             Message {
                 id: backend::random(),
                 from: DETACHED.into(),
