@@ -461,6 +461,9 @@ struct Progress {
     /// The ids of the steps' tasks, once written.
     #[serde(default)]
     tasks: Option<Vec<u32>>,
+    /// The step's attempts that hit a usage limit, which the hard limit does not count.
+    #[serde(default)]
+    quota_attempts: usize,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -538,6 +541,7 @@ impl Progress {
             baseline: None,
             checkpoint: None,
             tasks: None,
+            quota_attempts: 0,
         }
     }
 
@@ -844,6 +848,7 @@ impl Run {
                         p.metrics = Metrics::default();
                         p.patience = Patience::default();
                         p.recovery_head = None;
+                        p.quota_attempts = 0;
                     }
                     p.phase = Phase::Ready { hint, reset };
                     self.save(cx, &p).await?;
@@ -968,7 +973,11 @@ impl Run {
         p.spent = p.spent.saturating_add(attempt.metrics.total_tokens());
         p.metrics.add_turn(&attempt.metrics);
         let stopped = cx.update(|cx| self.running(cx)).is_err();
-        let hard_stop = result.is_err() && p.step.attempts >= MAX_ATTEMPTS;
+        if result.is_err() && attempt.quota {
+            p.quota_attempts += 1;
+        }
+        let hard_stop =
+            result.is_err() && p.step.attempts.saturating_sub(p.quota_attempts) >= MAX_ATTEMPTS;
         let finished = result.is_ok() && p.step.index == self.launch.plan.steps.len();
         let budget_reason = if !stopped
             && !hard_stop

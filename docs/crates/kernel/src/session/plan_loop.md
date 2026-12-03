@@ -52,7 +52,7 @@ defined check and the run-record store.
    without a known reset pauses for resume. A retry reopens the same worker with the last reason,
    STATE and any guidance.
 6. After two consecutive repeats of the same stage snapshot or gate failing set, pause for
-   approval and clear the streak on approved resume. A fifth unsuccessful attempt ends the plan.
+   approval and clear the streak on approved resume. Five unsuccessful attempts end the step and the plan. Usage-limit failures are exempt.
    A spent budget also pauses for approval before another dispatch, even after a passing step.
 7. On startup, reopen active checkpoints in the workspace repositories. Restore saved pauses
    and reset waits. For an interrupted dispatch, a clean descendant of the dispatched HEAD goes

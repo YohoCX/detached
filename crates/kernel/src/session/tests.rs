@@ -1689,6 +1689,50 @@ fn a_plan_does_not_wait_for_a_chat_that_waits_for_the_owner(cx: &mut TestAppCont
 
 #[cfg(unix)]
 #[gpui::test]
+fn usage_limits_do_not_count_toward_the_hard_limit_of_attempts(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, checkout) = plan_chat(&f, "test -f result.txt", cx);
+    let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    let limited = (2..=5)
+        .map(|n| format!("first q{n} fail rate limit exceeded; "))
+        .collect::<String>();
+    let plan = json!({"action": "loop", "args": {
+        "repo": checkout, "branch": "loop-tree", "steps": [{
+            "item": format!("fake: fail rate limit exceeded\n\
+                fake-resume: {limited}write result.txt done; commit result; report-step Added result"),
+            "check": "result.txt exists"
+        }]
+    }});
+    let prompt = format!("act {}", plan.to_string().replace(';', r"\u003b"));
+    chat.update(cx, |s, cx| s.prompt(prompt, cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    answer_plan(&chat, Answer::Once, cx);
+    let reports = |cx: &App, text: &str| {
+        inbox::Messages::get(cx)
+            .inbox(&conductor)
+            .iter()
+            .filter(|m| m.report && m.text.contains(text))
+            .count()
+    };
+    let store = run_record::Store::open(&f.core, Path::new(&checkout)).unwrap();
+    wait_until(cx, |cx| reports(cx, "rate limit exceeded") == 1);
+    let plan = store.steps().unwrap()[0].step.clone().unwrap().plan;
+    let resume = format!(
+        "act {}",
+        json!({"action": "resume_loop", "args": {"plan": plan}})
+    );
+    for count in 1..=5 {
+        wait_until(cx, |cx| {
+            reports(cx, "rate limit exceeded") == count && chat.read(cx).state == State::Idle
+        });
+        assert!(turn(&chat, &resume, cx).contains(r#""resuming":true"#));
+    }
+    wait_until(cx, |cx| reports(cx, "passed step 1 of 1") == 1);
+    assert_eq!(store.steps().unwrap()[0].step.as_ref().unwrap().attempts, 6);
+}
+
+#[cfg(unix)]
+#[gpui::test]
 fn a_plan_sleeps_to_a_reset_reported_by_an_earlier_chat(cx: &mut TestAppContext) {
     let f = boot_fake(cx, Fake::Claude);
     std::fs::write(
