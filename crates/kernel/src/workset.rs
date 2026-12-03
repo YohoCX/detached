@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::activity::Activity;
 use crate::calls::ScopeId;
+use crate::council::live;
 use crate::resource::{self, On, Policy, Resource};
 use crate::workspace::Workspace;
 
@@ -171,6 +172,18 @@ pub fn blocker(
             ));
         }
     }
+    let council = live::all_in(scope, cx).into_iter().find(|c| {
+        let c = c.read(cx);
+        running(&c.phase) && paths.contains(&c.repo.as_str())
+    });
+    if let Some(council) = council {
+        let c = council.read(cx);
+        return Some(format!(
+            "the Council {} runs in {}; stop it first.",
+            c.title(),
+            c.repo
+        ));
+    }
     let looping = crate::session::plan_loop::plans(scope, cx)
         .find(|v| (repos.is_none() && v.workset == set.id) || paths.contains(&v.repo.as_str()));
     if let Some(plan) = looping {
@@ -206,6 +219,43 @@ pub fn blocker(
                     .any(|m| m.repo == op.repo && repos.is_none_or(|repos| repos.contains(&m.repo)))
         })
         .map(|op| format!("{} is running.", op.label))
+}
+
+fn running(phase: &live::Phase) -> bool {
+    matches!(
+        phase,
+        live::Phase::Preparing | live::Phase::Running | live::Phase::Ending
+    )
+}
+
+pub fn running_work(cx: &App) -> Vec<String> {
+    let name = |path: &str| {
+        std::path::Path::new(path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(path)
+            .to_owned()
+    };
+    let mut out: Vec<_> = crate::session::all(cx)
+        .map(|s| s.read(cx))
+        .filter(|s| s.is_worker() && s.workspace().is_local() && !s.quiet())
+        .map(|s| format!("{} · {} worker", name(&s.spec.repo), s.spec.provider.name))
+        .collect();
+    for council in live::owners(cx) {
+        let c = council.read(cx);
+        if running(&c.phase) {
+            out.push(format!("{} · Council: {}", name(&c.repo), c.title()));
+        }
+    }
+    out.extend(crate::session::plan_loop::local_plans(cx).map(|p| {
+        format!(
+            "{} · plan loop, step {} of {}",
+            name(&p.repo),
+            p.step.index,
+            p.total
+        )
+    }));
+    out
 }
 
 #[cfg(test)]

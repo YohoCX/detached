@@ -262,17 +262,39 @@ pub fn sync_display(cx: &App) {
     }
 }
 
+#[derive(Default)]
+struct Closing {
+    headless: bool,
+    stay: bool,
+}
+
+impl Global for Closing {}
+
+pub(crate) fn quits_on_close(cx: &App) -> bool {
+    cx.try_global::<Closing>().is_none_or(|c| !c.headless)
+}
+
+pub(crate) fn stay_on_close(cx: &mut App) {
+    cx.default_global::<Closing>().stay = true;
+}
+
 pub fn watch_window_close(keep_running: bool, cx: &mut App) {
+    cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+    cx.set_global(Closing {
+        headless: keep_running,
+        stay: false,
+    });
     cx.on_window_closed(move |cx, _| {
-        if crate::shell::main_window(cx).is_none() {
-            crate::shell::dismiss_waiting_hud(cx);
-        }
         if cx.windows().is_empty() {
-            if keep_running {
+            if keep_running || std::mem::take(&mut cx.global_mut::<Closing>().stay) {
                 go_headless(cx);
             } else {
                 cx.quit();
             }
+        } else if crate::shell::main_window(cx).is_none() {
+            crate::shell::dismiss_waiting_hud(cx);
+        } else {
+            cx.global_mut::<Closing>().stay = false;
         }
     })
     .detach();
@@ -555,6 +577,34 @@ mod tests {
         assert_eq!(cx.update(|cx| cx.windows().len()), 1);
         assert!(windowed.borrow().is_some());
         assert_eq!(&*log.borrow(), &["windowed", "headless", "windowed"]);
+    }
+
+    #[gpui_kit::test]
+    fn closing_the_last_window_can_keep_live_chats_in_the_background(cx: &mut TestAppContext) {
+        let (_dir, data) = boot_windowless(cx);
+        let bound = owner::bind(&owner::socket(&data)).unwrap();
+        cx.update(|cx| {
+            watch_window_close(false, cx);
+            attach(bound, |_, _| Task::ready(Ok(Value::Null)), cx).unwrap();
+        });
+        let (windowed, _) = install_fake_windowing(cx, None);
+        send_show(cx, &data, DisplayEnv::default()).unwrap();
+        let handle = cx.update(|cx| {
+            let chat = crate::chat::session("/x/api", 0, cx);
+            chat.update(cx, |s, _| s.topic = Some("review login".into()));
+            crate::shell::main_window(cx).unwrap()
+        });
+        let mut window = gpui_kit::VisualTestContext::from_window(handle, cx);
+        assert!(!window.simulate_close());
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert!(windowed.borrow().is_some());
+        assert!(!window.simulate_close());
+        cx.simulate_prompt_answer("Keep running in the background");
+        cx.run_until_parked();
+        assert!(windowed.borrow().is_none());
+        send_show(cx, &data, DisplayEnv::default()).unwrap();
+        assert!(cx.read(|cx| !crate::chat::live(cx).is_empty()));
     }
 
     #[gpui_kit::test]

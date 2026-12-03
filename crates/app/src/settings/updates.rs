@@ -13,7 +13,7 @@ use kernel::workspace::Workspace;
 
 use crate::ui::page::{button, card, item, labeled, layout, primary};
 use crate::ui::{self, space, text, theme};
-use crate::{chat, dock, terminal};
+use crate::{dock, terminal};
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
@@ -135,7 +135,7 @@ impl Render for Updates {
                     self.warning.is_none(),
                     cx,
                     |this, w, cx| {
-                        let live = [chat::live(cx), terminal::live(cx)].concat();
+                        let live = [dock::running(cx), terminal::live(cx)].concat();
                         match live.is_empty() {
                             true => restart(w, cx),
                             false => this.warning = Some(live),

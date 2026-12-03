@@ -61,6 +61,10 @@ pub enum StepState {
     Stopping,
 }
 
+pub(crate) fn local_plans(cx: &App) -> impl Iterator<Item = &StepView> {
+    cx.global::<Sessions>().loops.values().map(|c| &c.view)
+}
+
 pub fn plans<'a>(scope: &'a ScopeId, cx: &'a App) -> impl Iterator<Item = &'a StepView> {
     cx.global::<Sessions>()
         .loops
@@ -1498,6 +1502,33 @@ mod tests {
         };
         assert_eq!(blocker(cx), None);
 
+        let council = cx.update(|cx| {
+            crate::council::live::start(
+                detached_core::council::run::Start {
+                    repo: checkout.clone(),
+                    branch: "main".into(),
+                    remote: false,
+                    base: "main".into(),
+                    mode: "review".into(),
+                    untrusted: false,
+                    budget: None,
+                    codex: false,
+                    roles: vec![],
+                    over: Default::default(),
+                    head: None,
+                },
+                cx,
+            )
+        });
+        assert!(blocker(cx).unwrap().contains("Council"));
+        assert!(
+            cx.read(crate::workset::running_work)
+                .iter()
+                .any(|w| w.contains("Council"))
+        );
+        council.update(cx, |c, _| c.phase = crate::council::live::Phase::Ended);
+        assert_eq!(blocker(cx), None);
+
         let task = backend::Task {
             id: "bg".into(),
             description: "npm run watch".into(),
@@ -1541,6 +1572,11 @@ mod tests {
                 .insert("p".into(), control)
         });
         assert!(blocker(cx).unwrap().contains("step 2 of 3; stop it first"));
+        assert!(
+            cx.read(crate::workset::running_work)
+                .iter()
+                .any(|w| w.contains("step 2 of 3"))
+        );
     }
 
     #[cfg(unix)]
