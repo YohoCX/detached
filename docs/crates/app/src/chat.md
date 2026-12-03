@@ -46,8 +46,8 @@ Main checkouts. The empty mission's breadcrumb follows the chat title and shows 
 6. When Settings › Agents is set to Ask, `work` shows the checkout and full brief in the
    conductor's chat. The card shows the supplied scope and the estimate from comparable runs
    when available. Assembly confirmations can show the proposed scope before any repo is added.
-   In the chat's Auto or Full mode these cards (and Council, loop and `define` cards) are
-   answered at once and read "allowed automatically".
+   In the chat's Auto or Full mode these cards (and Council, loop and new `define` cards) are
+   answered at once and read "allowed automatically". A `define` card shows its input unfolded.
    A worker's permission requests appear in Needs you. Opening a worker's question can show its
    live conversation in a tab in the owning session.
 7. A host workspace's Chats list and tabs use the same kernel read accessors on passive mirrors.

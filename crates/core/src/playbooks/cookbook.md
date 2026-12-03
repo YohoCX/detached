@@ -86,8 +86,10 @@ Only a process whose `agents` is START can be started, stopped or restarted (`op
 {"action": "define", "args": {"repo": "<repo path>", "name": "dev", "command": "npm run dev", "ready": "listening on"}}
 ```
 Creates or replaces the definition `name`; `folder` (relative to the repo) and `profile` (an env
-profile) are optional. A new one has agents START, so `proc` starts it next; a changed one keeps
-the `agents` its owner set. The owner confirms first unless you are in Auto or Full mode.
+profile) are optional. A new one has agents START, so `proc` starts it next, unless the repo shares
+its processes and the owner has to accept it first. The owner confirms a new one unless you are in
+Auto or Full mode; changing one, a `profile` or the name `check` waits for the owner in every mode.
+A process its owner set to OFF or READ is refused.
 
 ### Read a process's log
 ```graphql

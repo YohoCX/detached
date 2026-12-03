@@ -258,8 +258,11 @@ pub struct DefineAct {
     pub repo: String,
     pub name: String,
     pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
 }
 
@@ -585,10 +588,9 @@ fn tools(role: Role) -> Value {
         "Reports to Detached: a finding, a verdict on a finding, a group of duplicate findings \
          or ideas, a triage's outcome, a dialectic's synthesis, an idea, an idea's rank, or `done` \
          at the end of the work, which every turn of a council ends with; `proc` starts, stops or \
-         restarts a defined process where its definition lets agents; `define` creates or changes \
-         a repo's defined process: one it creates lets agents start it, a changed one keeps the \
-         access its owner set; `gate` runs a trusted \
-         checkout's agent-enabled `check` process and waits for its exit result and failure summary. \
+         restarts a defined process where its definition lets agents; `define` creates a repo's \
+         defined process that agents may start, or changes one that already lets them; one its \
+         owner keeps from agents is refused; `gate` runs a trusted checkout's agent-enabled `check` process and waits for its exit result and failure summary. \
          Use the returned `logQuery` in `detached_read` for its log. `send` messages a session of \
          this one's group; `watch` puts one message into this session's inbox when a process is \
          ready or a pipeline ends; `council` starts a Council, several agents that review a branch, \
@@ -597,9 +599,10 @@ fn tools(role: Role) -> Value {
          A Council's own participants cannot. `assemble` adds repositories in managed worktrees \
          to this chat's named session after the user confirms. Call it with `repos: []` to list \
          its workspace's repositories. Include the proposed work's `scope` when assembling for a mission. \
-         The user confirms `council`, `assemble` and `define` first unless this chat is in Auto or \
-         Full mode; in those modes they run at once, so use them on your own whenever they serve \
-         the task.",
+         The user confirms `council`, `assemble` and a new `define` first unless this chat is in \
+         Auto or Full mode; in those modes they run at once, so use them on your own whenever they \
+         serve the task. Changing a defined process, giving one a `profile` or defining `check` \
+         waits for the user in every mode.",
     );
     let mut read_description = String::from(
         "Reads Detached's data: its repos, their status, merge requests, skills, docs and defined \

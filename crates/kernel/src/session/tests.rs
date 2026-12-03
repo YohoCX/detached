@@ -2918,8 +2918,8 @@ fn auto_mode_starts_a_worker_from_any_session_chat_and_ask_mode_waits(cx: &mut T
 }
 
 #[gpui::test]
-fn define_makes_a_startable_process_and_keeps_an_owner_s_lower_access(cx: &mut TestAppContext) {
-    use detached_core::processes::{self, Agents, Definition};
+fn define_goes_by_the_mode_only_for_a_new_plain_process(cx: &mut TestAppContext) {
+    use detached_core::processes::{self, Agents, Definition, gate};
 
     let f = boot_fake(cx, Fake::Claude);
     f.list(cx);
@@ -2927,13 +2927,27 @@ fn define_makes_a_startable_process_and_keeps_an_owner_s_lower_access(cx: &mut T
     let mut spec = f.spec(Kind::Chat);
     spec.mode = Mode::Auto.as_str().into();
     let chat = open_spec(spec, None, cx);
-    let define = |name: &str, ready: &str| {
-        let act = json!({"action": "define", "args": {"repo": f.repo, "name": name,
-            "command": "echo up", "ready": ready}});
-        format!("act {act}")
+    let define = |name: &str, more: Value| {
+        let mut args = json!({"repo": f.repo, "name": name, "command": "echo up", "ready": "up"});
+        args.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        format!("act {}", json!({"action": "define", "args": args}))
     };
+    let waits =
+        |chat: &Entity<Session>, prompt: String, answer: Answer, cx: &mut TestAppContext| {
+            let from = chat.read_with(cx, |s, _| s.items.len());
+            chat.update(cx, |s, cx| s.prompt(prompt, cx));
+            wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+            chat.update(cx, |s, cx| {
+                let ask = s.replies.keys().next().unwrap().clone();
+                s.answer(&ask, answer, cx).unwrap();
+            });
+            wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+            said(chat, from, cx)
+        };
 
-    assert!(turn(&chat, &define("dev", "up"), cx).contains("proc starts it"));
+    assert!(turn(&chat, &define("dev", json!({})), cx).contains("proc starts it"));
     let dev = processes::get(&f.core, repo, "dev").unwrap();
     assert_eq!(
         (dev.agents, dev.ready.as_deref()),
@@ -2941,26 +2955,38 @@ fn define_makes_a_startable_process_and_keeps_an_owner_s_lower_access(cx: &mut T
     );
     chat.read_with(cx, |s, _| assert!(auto_card(s, crate::proc::DEFINE)));
 
-    let db = Definition {
-        name: "db".into(),
-        command: "echo old".into(),
-        ..Default::default()
-    };
-    processes::save(&f.core, repo, &db).unwrap();
-    assert!(turn(&chat, &define("db", "up"), cx).contains("does not let agents start it"));
-    let db = processes::get(&f.core, repo, "db").unwrap();
-    assert_eq!((db.command.as_str(), db.agents), ("echo up", Agents::Off));
-    assert!(turn(&chat, &define("bad", "("), cx).contains("readiness pattern"));
+    let changed = define("dev", json!({"command": "echo changed"}));
+    assert!(waits(&chat, changed, Answer::Rejected, cx).contains("Declined"));
+    assert_eq!(
+        processes::get(&f.core, repo, "dev").unwrap().command,
+        "echo up"
+    );
+    let profiled = define("env", json!({"profile": "prod"}));
+    assert!(waits(&chat, profiled, Answer::Rejected, cx).contains("Declined"));
+    assert!(processes::get(&f.core, repo, "env").is_err());
+    assert!(
+        waits(&chat, define(gate::NAME, json!({})), Answer::Once, cx).contains("proc starts it")
+    );
+
+    for (name, agents) in [("db", Agents::Off), ("logs", Agents::Read)] {
+        let def = Definition {
+            name: name.into(),
+            command: "echo old".into(),
+            agents,
+            ..Default::default()
+        };
+        processes::save(&f.core, repo, &def).unwrap();
+        assert!(turn(&chat, &define(name, json!({})), cx).contains("out of agents' reach"));
+        assert_eq!(
+            processes::get(&f.core, repo, name).unwrap().command,
+            "echo old"
+        );
+    }
+    assert!(turn(&chat, &define("bad", json!({"ready": "("})), cx).contains("readiness pattern"));
     assert!(processes::get(&f.core, repo, "bad").is_err());
 
     let asking = open(&f, Kind::Chat, cx);
-    asking.update(cx, |s, cx| s.prompt(define("web", "up"), cx));
-    wait_until(cx, |cx| !asking.read(cx).replies.is_empty());
-    asking.update(cx, |s, cx| {
-        let ask = s.replies.keys().next().unwrap().clone();
-        s.answer(&ask, Answer::Once, cx).unwrap();
-    });
-    wait_until(cx, |cx| asking.read(cx).state == State::Idle);
+    waits(&asking, define("web", json!({})), Answer::Once, cx);
     assert_eq!(
         processes::get(&f.core, repo, "web").unwrap().agents,
         Agents::Start

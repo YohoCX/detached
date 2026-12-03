@@ -3439,7 +3439,8 @@ pub(crate) fn ask_input(tool: &Tool) -> Option<(String, bool)> {
             .join("\n"),
         _ => serde_json::to_string_pretty(input).unwrap_or_else(|_| input.to_string()),
     };
-    (!text.is_empty()).then_some((text, bash || work))
+    let define = tool.kind.as_deref() == Some(kernel::proc::DEFINE);
+    (!text.is_empty()).then_some((text, bash || work || define))
 }
 
 fn assembly_lines(tool: &Tool) -> Vec<String> {

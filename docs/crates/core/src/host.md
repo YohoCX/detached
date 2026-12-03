@@ -37,8 +37,8 @@ Streamable HTTP on 127.0.0.1 with a secret path per session.
 - `ProcAct` — `op` (`Op`: `start`, `stop`, `restart`), the repo's path and the process's name; the
   kernel runs it only where the definition's `agents` is `start` (`crates/core/src/host.rs:223`).
 - `DefineAct` — `repo`, `name`, `command`, optional `folder`, `ready` (a regex) and `profile`,
-  unknown fields refused. The kernel saves it as the repo's defined process: a new one with
-  `agents = start`, a changed one with the `agents` its owner set
+  unknown fields refused and left-out ones not serialized. The kernel saves it as the repo's
+  defined process with `agents = start`; it refuses one its owner set to Off or Read
   ([kernel::proc](../../kernel/src/proc.md)).
 - `GateAct` — `repo` takes the checkout's path. The kernel returns the exit result, diagnostic
   summary and log references.

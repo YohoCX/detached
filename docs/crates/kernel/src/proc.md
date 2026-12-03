@@ -15,10 +15,12 @@ session room and right rail show runs from the workspace they display.
 - `proc::log_in` loads a remote run's retained log tail when the view holds it.
 - `Scope::edit_process` saves or deletes a definition or starts, stops or restarts its run.
 - `proc::act` handles a local agent's request and checks the definition's agent grant.
-- `proc::define` handles a chat's `define`: it validates the definition with `processes::check`,
-  asks through `Session::ask_action` (allowed at once in Auto or Full mode), then saves it with
-  `processes::save`. A new definition gets `agents = start`; an existing one keeps its `agents`,
-  read again just before the save, so the owner's Off or Read stays and `proc` keeps refusing it.
+- `proc::define` handles a chat's `define`: it validates the definition with `processes::check`
+  and refuses one whose owner set agents to Off or Read. A brand-new one without a `profile`,
+  not named `check`, asks through `Session::ask_action` (allowed at once in Auto or Full mode);
+  a change, a `profile` or the gate asks through `Session::ask_user` in every mode. It saves with
+  `agents = start` once the turn is still the same and the existing definition did not change
+  meanwhile; the reply says when the owner has to accept a shared one on the Sharing page.
 
 ## Flow
 
@@ -40,7 +42,7 @@ session room and right rail show runs from the workspace they display.
 
 ## Tests
 
-`define_makes_a_startable_process_and_keeps_an_owner_s_lower_access` in
+`define_goes_by_the_mode_only_for_a_new_plain_process` in
 `crates/kernel/src/session/tests.rs` covers `define` in Auto and Ask mode.
 `crates/kernel/src/proc.rs` covers start and stop races, agent grants and a loopback drop while a
 scripted process is running. The loopback test checks the same host PID and restored readiness and
