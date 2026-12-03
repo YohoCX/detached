@@ -3,6 +3,7 @@
 //! view draws `items`.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::mem::take;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -63,6 +64,13 @@ const TRUST_CHANGED: &str = "The repo's agent settings changed, so the session e
     loads them only once you trust them.";
 
 const WAKE_MODE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Restarts after crashes within `RESTART_WINDOW`; past them the session stays ended.
+const RESTARTS: usize = 3;
+const RESTART_WINDOW: Duration = Duration::from_secs(10 * 60);
+
+/// The prompt of a turn the host starts by itself after a crash or a limit's reset.
+pub const CONTINUE: &str = "Continue where you left off.";
 
 pub const NO_DONE: &str = "The turn ended without `done`.";
 
@@ -233,6 +241,7 @@ pub struct Session {
     mirrored_metrics: Option<Metrics>,
     mirrored_resources: Option<resources::Usage>,
     mirrored_limits_support: bool,
+    mirrored_recovering: bool,
     workspace: ScopeId,
     pub spec: Spec,
     /// Whom its host tools answer as.
@@ -312,6 +321,12 @@ pub struct Session {
     wake_pending: bool,
     /// New messages came while it was busy: it is woken once idle.
     pub(crate) wake_due: Option<Wake>,
+    /// Restarts after a crash, carried to the session that goes on.
+    restarts: Vec<Instant>,
+    /// When the crashed agent restarts in a new session.
+    restart_at: Option<Instant>,
+    /// A crash cut its turn: the session that goes on continues it.
+    resume: bool,
     /// Asks for a trust recheck, from the watcher or the agent's own report.
     changed: mpsc::UnboundedSender<()>,
     /// Taken by the recheck loop once the session started.
@@ -1090,6 +1105,7 @@ impl Session {
             mirrored_metrics: None,
             mirrored_resources: None,
             mirrored_limits_support: false,
+            mirrored_recovering: false,
             blocks: backend.caps().blocks,
             backend,
             workspace,
@@ -1140,6 +1156,9 @@ impl Session {
             woken: false,
             wake_pending: false,
             wake_due: None,
+            restarts: vec![],
+            restart_at: None,
+            resume: false,
             changed,
             changes: Some(changes),
             _watch: vec![],
@@ -1383,8 +1402,11 @@ impl Session {
         for setting in std::mem::take(&mut self.picked) {
             let _ = self.set(setting);
         }
+        let resume = take(&mut self.resume);
         if let Some(p) = self.queue.pop_front() {
             self.submit(p, cx);
+        } else if resume {
+            self.go_on(cx);
         }
         if self
             .id
@@ -1399,9 +1421,28 @@ impl Session {
         self.arm_hibernation(cx);
     }
 
-    /// A turn runs, or waits for the session to start.
+    /// A turn runs, waits for the session to start, or comes after a crash's restart.
     pub fn busy(&self) -> bool {
-        self.state == State::Running || !self.queue.is_empty() || !self.mirrored_queue.is_empty()
+        self.state == State::Running
+            || !self.queue.is_empty()
+            || !self.mirrored_queue.is_empty()
+            || self.recovering()
+            || self.mirrored_recovering
+    }
+
+    fn recovering(&self) -> bool {
+        self.restart_at.is_some() || self.resume
+    }
+
+    /// The crashed agent's backoff is over: its chat or worker reopens the conversation.
+    pub fn restart_due(&self, cx: &App) -> bool {
+        self.restart_at
+            .is_some_and(|at| cx.background_executor().now() >= at)
+    }
+
+    /// The owner left it to run by itself: it restarts after a crash.
+    fn unattended(&self) -> bool {
+        matches!(Mode::parse(&self.spec.mode), Some(Mode::Auto | Mode::Full))
     }
 
     pub fn is_working(&self) -> bool {
@@ -1441,20 +1482,69 @@ impl Session {
         self.state == State::Ended(End::Hibernated) && self.wake_due.is_some()
     }
 
-    pub fn resume_wake(&mut self, previous: &Entity<Self>, cx: &mut Context<Self>) {
+    /// Goes on from the ended `previous`: a wake it got meanwhile, its restarts and, when it
+    /// was to restart, its queue and cut turn.
+    pub fn take_over(&mut self, previous: &Entity<Self>, cx: &mut Context<Self>) {
         if self.is_mirror() {
             return;
         }
-        let why = previous.update(cx, |s, _| {
-            if s.wake_requested() {
-                s.wake_due.take()
+        let (why, restarts, queue, resume) = previous.update(cx, |s, cx| {
+            let why = s.wake_requested().then(|| s.wake_due.take()).flatten();
+            let restart = s.restart_at.take().is_some();
+            let queue = if restart {
+                take(&mut s.queue)
             } else {
-                None
-            }
+                VecDeque::new()
+            };
+            cx.notify();
+            (
+                why,
+                take(&mut s.restarts),
+                queue,
+                restart && take(&mut s.resume),
+            )
         });
+        (self.restarts, self.resume) = (restarts, resume);
+        self.queue.extend(queue);
         if let Some(why) = why {
             self.wake(why, cx);
         }
+    }
+
+    /// Starts a turn by itself to go on after a crash or a limit's reset.
+    fn go_on(&mut self, cx: &mut Context<Self>) {
+        self.items.push(Item::User(CONTINUE.into()));
+        self.begin(Prompt::from(CONTINUE).into(), cx);
+    }
+
+    /// After a crash in Auto or Full, a chat or worker gets a new session on its conversation
+    /// after a backoff, up to `RESTARTS` times in `RESTART_WINDOW`.
+    fn restart_later(&mut self, cut: bool, cx: &mut Context<Self>) {
+        if !self.unattended()
+            || self.id.is_none()
+            || self.seat.is_some()
+            || self.spec.kind != backend::Kind::Chat
+            || matches!(self.worker, Some(Worker::Step(_)))
+        {
+            return;
+        }
+        let now = cx.background_executor().now();
+        self.restarts
+            .retain(|at| now.duration_since(*at) < RESTART_WINDOW);
+        if self.restarts.len() >= RESTARTS {
+            return self.note(format!(
+                "The agent exited {RESTARTS} times in {} minutes, so it stays stopped.",
+                RESTART_WINDOW.as_secs() / 60
+            ));
+        }
+        self.restarts.push(now);
+        let delay = Duration::from_secs(5 << (self.restarts.len() - 1));
+        (self.restart_at, self.resume) = (Some(now + delay), cut);
+        self.note(format!("The agent restarts in {} s.", delay.as_secs()));
+        self.task(cx, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        });
     }
 
     /// The repos the session snapshots: its own, or each one of its workspace in its folder.
@@ -1828,7 +1918,7 @@ impl Session {
         if self.is_mirror() {
             return;
         }
-        self.wake_due = None;
+        (self.wake_due, self.restart_at) = (None, None);
         self.return_queue();
         cx.notify();
         let (Some(o), State::Running) = (&self.open, &self.state) else {
@@ -2081,6 +2171,10 @@ impl Session {
 
     fn close(&mut self, end: End, cx: &mut Context<Self>) {
         if matches!(self.state, State::Ended(_)) {
+            if self.restart_at.take().is_some() {
+                self.return_queue();
+                cx.notify();
+            }
             return;
         }
         if self.state == State::Starting && self.version.is_some() {
@@ -2125,6 +2219,7 @@ impl Session {
                     }
                 });
             }
+            _ if self.restart_at.is_some() => {}
             _ => self.return_queue(),
         }
         self.interrupt_run(cx);
@@ -2239,6 +2334,7 @@ impl Session {
             Event::Exited(x) => {
                 let said = crashed(&x);
                 self.fail(said.clone());
+                self.restart_later(self.state == State::Running, cx);
                 self.close(End::Crashed(said), cx);
             }
         }
@@ -2731,6 +2827,8 @@ pub(crate) struct Snapshot {
     resources: Option<resources::Usage>,
     #[serde(default)]
     limits_support: bool,
+    #[serde(default)]
+    recovering: bool,
 }
 
 impl Snapshot {
@@ -2771,6 +2869,7 @@ impl Snapshot {
             last_run: s.last_run.clone(),
             resources: s.resources(cx),
             limits_support: s.supports_limits(),
+            recovering: s.recovering(),
         }
     }
 
@@ -2832,6 +2931,7 @@ impl Snapshot {
         s.last_run = self.last_run;
         s.mirrored_resources = self.resources;
         s.mirrored_limits_support = self.limits_support;
+        s.mirrored_recovering = self.recovering;
         s.who.session.clone_from(&s.id);
     }
 }

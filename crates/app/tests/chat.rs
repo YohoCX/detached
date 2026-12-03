@@ -1046,7 +1046,7 @@ fn a_crash_says_why_and_the_next_message_resumes(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn restart_reopens_an_exited_agent_without_sending_a_prompt(cx: &mut TestAppContext) {
-    let cx = &mut open(cx);
+    let cx = &mut open_seeded(cx, manual);
     say(cx, "hello");
     wait_for_item(cx, "said hello");
     idle(cx);

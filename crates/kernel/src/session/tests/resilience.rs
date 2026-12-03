@@ -1,6 +1,9 @@
 //! Crashes, failed turns and limits in chats and workers left to run by themselves.
 
+use detached_core::adapters::CouncilStart;
 use detached_core::backend::Setting;
+use detached_core::council::marks;
+use detached_core::git::runner::{Kind as Git, out};
 
 use super::*;
 use crate::chat::{self, Chat, State as ChatState};
@@ -58,4 +61,144 @@ fn a_crash_or_failed_turn_shows_failed_and_a_stop_stopped(cx: &mut TestAppContex
     chat.update(cx, |c, cx| c.stop(cx));
     wait_until(cx, |cx| chat.read(cx).state(cx) != ChatState::Working);
     assert_eq!(chat_state(&chat, cx), ChatState::Stopped);
+}
+
+fn current(chat: &Entity<Chat>, cx: &mut TestAppContext) -> Entity<Session> {
+    chat.read_with(cx, |c, _| c.current().unwrap().clone())
+}
+
+/// The crashed session's backoff passes and its chat reopens the conversation.
+fn restarted(chat: &Entity<Chat>, secs: u64, cx: &mut TestAppContext) -> Entity<Session> {
+    let crashed = current(chat, cx);
+    wait_until(cx, |cx| {
+        matches!(crashed.read(cx).state, State::Ended(End::Crashed(_)))
+    });
+    assert_eq!(chat_state(chat, cx), ChatState::Working);
+    cx.executor().advance_clock(Duration::from_secs(secs));
+    wait_until(cx, |cx| chat.read(cx).current() != Some(&crashed));
+    let s = current(chat, cx);
+    assert_eq!(
+        s.read_with(cx, |s, _| s.id.clone()),
+        crashed.read_with(cx, |s, _| s.id.clone())
+    );
+    s
+}
+
+#[gpui::test]
+fn an_auto_chat_restarts_after_a_crash_keeps_its_queue_and_stops_after_three(
+    cx: &mut TestAppContext,
+) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Auto, cx);
+    send(&chat, "wait go; die", cx);
+    wait_until(cx, |cx| {
+        let c = chat.read(cx);
+        c.current().is_some_and(|s| s.read(cx).turn_at().is_some())
+    });
+    send(&chat, "say queued", cx);
+    std::fs::write(f.dir.path().join("claude-config/go"), "").unwrap();
+    let s = restarted(&chat, 5, cx);
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
+    let said = s.read_with(cx, |s, _| lines(&s.items[s.history..]));
+    assert!(said.contains(&"queued".to_string()), "{said:?}");
+    assert!(s.read_with(cx, |s, _| s.returned.is_none()));
+
+    send(&chat, "die", cx);
+    let s = restarted(&chat, 10, cx);
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
+    let said = s.read_with(cx, |s, _| lines(&s.items[s.history..]));
+    assert!(said.contains(&format!("> {CONTINUE}")), "{said:?}");
+
+    send(&chat, "die", cx);
+    restarted(&chat, 20, cx);
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
+    send(&chat, "die", cx);
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Failed);
+    let s = current(&chat, cx);
+    assert!(s.read_with(cx, |s, _| {
+        s.items
+            .iter()
+            .any(|i| matches!(i, Item::Note(n) if n.contains("stays stopped")))
+    }));
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert_eq!(current(&chat, cx), s);
+}
+
+#[gpui::test]
+fn a_manual_chat_waits_for_restart_and_gets_its_queue_back(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    send(&chat, "wait go; die", cx);
+    wait_until(cx, |cx| {
+        let c = chat.read(cx);
+        c.current().is_some_and(|s| s.read(cx).turn_at().is_some())
+    });
+    send(&chat, "say queued", cx);
+    std::fs::write(f.dir.path().join("claude-config/go"), "").unwrap();
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Failed);
+    let s = current(&chat, cx);
+    assert!(s.read_with(cx, |s, _| s.queue.is_empty()));
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert_eq!(current(&chat, cx), s);
+}
+
+/// A mission's conductor in Auto on a worktree it may start workers in.
+pub(super) fn conductor(f: &Fixture, cx: &mut TestAppContext) -> (Entity<Session>, String) {
+    f.list(cx);
+    let ws = cx.update(|cx| Workspace::get(cx).id().unwrap().to_string());
+    let checkout = f.dir.path().join("worker-tree");
+    let checkout = checkout.to_str().unwrap();
+    let add = ["worktree", "add", "-b", "worker-tree", checkout];
+    out(&f.core.env(), Path::new(&f.repo), &add, Git::Write).unwrap();
+    let set = sessions::adopt(&f.core, &ws, "Work", &[checkout.into()]).unwrap();
+    marks::mark_repo(&f.core, &set.members[0].repo).unwrap();
+    let member = set.members[0].path.clone();
+    let root = sessions::chat_root(&f.core, &ws, &set.id)
+        .unwrap()
+        .join("chat");
+    let mut spec = Spec::new(f.provider, root.to_str().unwrap(), Kind::Chat);
+    spec.mode = Mode::Auto.as_str().into();
+    let chat = cx.update(|cx| Session::open_in_workset(spec, None, vec![], (ws, set.id), cx));
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    let free = cx.update(|cx| crate::agents::set_council(cx, CouncilStart::Free));
+    assert!(cx.foreground_executor().block_test(free));
+    (chat, member)
+}
+
+pub(super) fn work(checkout: &str, brief: &str) -> String {
+    let act = json!({"action": "work", "args": {"repo": checkout, "brief": brief}});
+    format!("act {}", act.to_string().replace(';', r"\u003b"))
+}
+
+fn report(conductor: &Entity<Session>, cx: &App) -> Option<String> {
+    let id = conductor.read(cx).id.clone()?;
+    let messages = inbox::Messages::get(cx);
+    let report = messages.inbox(&id).iter().rev().find(|m| m.report)?;
+    Some(report.text.clone())
+}
+
+#[gpui::test]
+fn an_auto_worker_restarts_after_a_crash_and_reports(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (conductor, checkout) = conductor(&f, cx);
+    let brief = "fake: first crashed die\nfake-resume: say Worker done.";
+    let result: Value =
+        serde_json::from_str(&turn(&conductor, &work(&checkout, brief), cx)).unwrap();
+    let id = result["worker"].as_str().unwrap().to_owned();
+    let crashed = |cx: &App| {
+        all(cx).any(|s| {
+            let s = s.read(cx);
+            s.id.as_deref() == Some(&*id) && matches!(s.state, State::Ended(End::Crashed(_)))
+        })
+    };
+    wait_until(cx, crashed);
+    assert!(cx.read(|cx| report(&conductor, cx)).is_none());
+    cx.executor().advance_clock(Duration::from_secs(5));
+    wait_until(cx, |cx| report(&conductor, cx).is_some());
+    assert_eq!(
+        cx.read(|cx| report(&conductor, cx)).unwrap(),
+        "Worker done."
+    );
 }

@@ -160,6 +160,7 @@ impl Chat {
     }
 
     fn open(&mut self, past: Option<String>, cx: &mut Context<Self>) -> Entity<Session> {
+        let previous = self.current().cloned();
         self.remembered = None;
         let mut spec = Spec::new(self.provider, &self.repo, Kind::Chat);
         spec.mode = self.mode().into();
@@ -171,7 +172,12 @@ impl Chat {
             Some(owner) => Session::open_in_workset(spec, past, repos, owner, cx),
             None => Session::open_scoped(spec, past, repos, cx),
         };
-        s.update(cx, |s, cx| s.set_visible(self.visible, cx));
+        s.update(cx, |s, cx| {
+            s.set_visible(self.visible, cx);
+            if let Some(previous) = &previous {
+                s.take_over(previous, cx);
+            }
+        });
         self.track(s.clone(), cx);
         s
     }
@@ -191,12 +197,9 @@ impl Chat {
     }
 
     fn reopen(&mut self, cx: &mut Context<Self>) {
-        let Some(previous) = self.current().cloned() else {
-            return;
-        };
-        let id = previous.read(cx).id.clone();
-        let s = self.open(id, cx);
-        s.update(cx, |s, cx| s.resume_wake(&previous, cx));
+        if let Some(id) = self.current().map(|s| s.read(cx).id.clone()) {
+            self.open(id, cx);
+        }
     }
 
     pub fn can_restart(&self, cx: &App) -> bool {
@@ -338,7 +341,7 @@ impl Chat {
     fn changed(&mut self, s: Entity<Session>, cx: &mut Context<Self>) {
         if Some(&s) == self.current() {
             let run = s.read(cx);
-            if run.wake_requested() && !self.terminal {
+            if (run.wake_requested() || run.restart_due(cx)) && !self.terminal {
                 self.reopen(cx);
                 return;
             }

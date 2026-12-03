@@ -329,7 +329,7 @@ fn a_message_wakes_a_hibernated_receiver_when_it_resumes(cx: &mut TestAppContext
             Some(id.clone()),
             cx,
         );
-        resumed.update(cx, |resumed, cx| resumed.resume_wake(&s, cx));
+        resumed.update(cx, |resumed, cx| resumed.take_over(&s, cx));
         resumed
     });
     wait_until(cx, |cx| woken(&resumed, cx) == 1);

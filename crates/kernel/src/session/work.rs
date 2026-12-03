@@ -66,6 +66,10 @@ impl Live {
             Some(kind),
             cx,
         );
+        Self::watch(session, cx)
+    }
+
+    fn watch(session: Entity<Session>, cx: &mut App) -> Self {
         let (changed, updates) = mpsc::unbounded();
         let watch = cx.observe(&session, move |_, _| _ = changed.unbounded_send(()));
         Self {
@@ -73,6 +77,17 @@ impl Live {
             updates,
             _watch: watch,
         }
+    }
+
+    /// A new session on the crashed worker's conversation, which goes on with its turn.
+    fn restart(&mut self, cx: &mut App) {
+        let previous = self.session.clone();
+        let s = previous.read(cx);
+        let (spec, id, worker) = (s.spec.clone(), s.id.clone(), s.worker.clone());
+        let (repos, owner) = (s.who.repos(cx).to_vec(), s.who.workset.clone());
+        let session = Session::open_with(spec, id, None, Some(repos), owner, worker, cx);
+        session.update(cx, |s, cx| s.take_over(&previous, cx));
+        *self = Self::watch(session, cx);
     }
 
     pub(super) async fn ready(&mut self, cx: &mut AsyncApp) -> Result<String, String> {
@@ -102,8 +117,17 @@ impl Live {
     }
 
     pub(super) async fn finish(&mut self, cx: &mut AsyncApp) {
-        while cx.update(|cx| self.session.read(cx).busy()) {
-            let _ = self.updates.next().await;
+        loop {
+            while cx.update(|cx| {
+                let s = self.session.read(cx);
+                s.busy() && !s.restart_due(cx)
+            }) {
+                let _ = self.updates.next().await;
+            }
+            if !cx.update(|cx| self.session.read(cx).restart_due(cx)) {
+                break;
+            }
+            cx.update(|cx| self.restart(cx));
         }
         cx.update(inbox::changed);
     }
