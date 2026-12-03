@@ -374,7 +374,10 @@ fn session_config(
         .collect();
     if let Some(route) = route {
         let name = format!("detached-host-{}", &backend::random()[..8]);
-        servers.insert(name, json!({"url": route.url, "required": true}));
+        servers.insert(
+            name,
+            json!({"url": route.url, "required": true, "tool_timeout_sec": 3600}),
+        );
     }
     Ok(json!({"model": config.get("model"), "mcp_servers": servers}))
 }
