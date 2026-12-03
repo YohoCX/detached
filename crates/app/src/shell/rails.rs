@@ -1086,6 +1086,7 @@ fn session_row(
         .collect();
     let badge = [
         chat::State::Waiting,
+        chat::State::Failed,
         chat::State::Working,
         chat::State::Done,
     ]

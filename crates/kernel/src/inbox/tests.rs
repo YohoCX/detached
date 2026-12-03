@@ -332,7 +332,7 @@ fn a_message_wakes_a_hibernated_receiver_when_it_resumes(cx: &mut TestAppContext
             Some(id.clone()),
             cx,
         );
-        resumed.update(cx, |resumed, cx| resumed.resume_wake(&s, cx));
+        resumed.update(cx, |resumed, cx| resumed.take_over(&s, cx));
         resumed
     });
     wait_until(cx, |cx| woken(&resumed, cx) == 1);
@@ -937,7 +937,9 @@ fn a_codex_receiver_in_auto_is_woken_in_auto(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_missing_wake_ack_closes_the_session_and_returns_its_queued_prompt(cx: &mut TestAppContext) {
+fn a_missing_wake_ack_retries_once_then_leaves_the_message_pending_and_the_session_usable(
+    cx: &mut TestAppContext,
+) {
     use detached_core::adapters::{BLOCK, CODEX, Config};
     let f = boot(cx);
     let fake = detached_acp::testutil::fake();
@@ -953,8 +955,9 @@ fn a_missing_wake_ack_closes_the_session_and_returns_its_queued_prompt(cx: &mut 
     spec.mode = Mode::Auto.as_str().into();
     let b = cx.update(|cx| Session::open(spec, None, cx));
     wait_for(cx, Duration::from_secs(60), |cx| {
-        b.read(cx).state == State::Idle
+        b.read(cx).state != State::Starting
     });
+    assert_eq!(b.read_with(cx, |s, _| s.state.clone()), State::Idle);
     // The agent runs in Auto while the owner's pick is Ask, so the wake has to switch.
     b.update(cx, |s, _| s.spec.mode = Mode::Ask.as_str().into());
     let y = b.read_with(cx, |s, _| s.id.clone().unwrap());
@@ -966,16 +969,37 @@ fn a_missing_wake_ack_closes_the_session_and_returns_its_queued_prompt(cx: &mut 
     wait_until(cx, |_| !hold.exists());
     b.update(cx, |s, cx| s.prompt("my next prompt".into(), cx));
     assert_eq!(cx.read(|cx| woken(&b, cx)), 0);
+    std::fs::write(&hold, "").unwrap();
     cx.executor().advance_clock(Duration::from_secs(11));
-    wait_until(cx, |cx| {
-        matches!(
-            b.read(cx).state,
-            State::Ended(crate::session::End::Failed(_))
-        )
-    });
+    wait_until(cx, |_| !hold.exists());
+    assert_eq!(cx.read(|cx| woken(&b, cx)), 0);
+    cx.executor().advance_clock(Duration::from_secs(11));
+    wait_until(cx, |cx| b.read(cx).state == State::Idle);
     assert_eq!(cx.read(|cx| woken(&b, cx)), 0);
     assert!(b.read_with(cx, |s, _| s.returned.as_deref() == Some("my next prompt")));
-    assert!(inbox_of(&y, cx).iter().any(|m| m.text == "the result"));
+    assert!(
+        inbox_of(&y, cx)
+            .iter()
+            .any(|m| !m.read && m.text == "the result")
+    );
+    assert!(b.read_with(cx, |s, _| {
+        s.items
+            .iter()
+            .any(|i| matches!(i, Item::Note(t) if t.contains("two attempts")))
+    }));
+    assert_eq!(
+        turn(&b, "acp: say still here\nacp-wake: say awake", cx),
+        "still here"
+    );
+
+    std::fs::write(&hold, "").unwrap();
+    let kept = cx.update(|cx| report_as(cx, "sender", &y, "next report".into(), "done".into()));
+    finish(cx, kept).unwrap();
+    wait_until(cx, |_| !hold.exists());
+    cx.executor().advance_clock(Duration::from_secs(11));
+    wait_until(cx, |cx| {
+        woken(&b, cx) == 1 && b.read(cx).state == State::Idle
+    });
 }
 
 #[gpui::test]
@@ -1010,4 +1034,81 @@ fn an_antigravity_receiver_wakes_asking_from_edits_and_in_auto_from_auto(cx: &mu
         );
         wait_until(cx, |cx| s.read(cx).option("mode") == Some(mode));
     }
+}
+
+#[gpui::test]
+fn startup_reports_an_interrupted_worker_once(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let saved = cx.update(|cx| {
+        dispatch(
+            cx,
+            "worker".into(),
+            Dispatch {
+                conductor: "conductor".into(),
+                checkout: "/tree".into(),
+                brief: "finish the fix".into(),
+            },
+        )
+    });
+    finish(cx, saved).unwrap();
+    cx.update(init);
+    wait_until(cx, |cx| !Messages::get(cx).inbox("conductor").is_empty());
+    let first = inbox_of("conductor", cx);
+    assert_eq!(first.len(), 1);
+    let m = &first[0];
+    assert!(m.report && !m.read && m.from == "worker");
+    for text in ["interrupted", "worker", "/tree", "finish the fix"] {
+        assert!(m.text.contains(text));
+    }
+    cx.update(init);
+    wait_until(cx, |cx| Messages::global(cx).read(cx).loaded);
+    assert_eq!(inbox_of("conductor", cx), first);
+    assert!(cx.read(|cx| Messages::get(cx).saved.dispatches.is_empty()));
+}
+
+#[gpui::test]
+fn a_failed_wake_retries_an_unread_report_under_the_group_cap(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    let (s, id) = open(
+        &f,
+        "auto",
+        "fake: say ready\nfake-wake: fail unavailable",
+        cx,
+    );
+    group(&[&id], &[&id], cx);
+    wait_until(cx, |cx| Messages::get(cx).saved.wake.contains(&id));
+    cx.update(|cx| {
+        for _ in 1..CAP {
+            assert!(spend(cx, &id, Wake::Message, Mode::Auto));
+        }
+    });
+    let saved = cx.update(|cx| report(cx, "worker", &id, "done".into()));
+    finish(cx, saved).unwrap();
+    wait_until(cx, |cx| s.read(cx).items.contains(&Item::Note(HELD.into())));
+    assert_eq!(cx.read(|cx| woken(&s, cx)), 2);
+    assert!(!inbox_of(&id, cx)[0].read);
+}
+
+#[gpui::test]
+fn a_limited_wake_waits_for_reset_before_retrying_the_unread_report(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    let reset = detached_core::council::record::now() / 1000 + 8;
+    let first = format!(
+        "fake: say ready\nfake-wake: first limited limited-until {reset}; query {{ inbox {{ text }} }}"
+    );
+    let (s, id) = open(&f, "auto", &first, cx);
+    group(&[&id], &[&id], cx);
+    let saved = cx.update(|cx| report(cx, "worker", &id, "done".into()));
+    finish(cx, saved).unwrap();
+    wait_until(cx, |cx| {
+        s.read(cx).state == State::Idle && s.read(cx).busy()
+    });
+    assert_eq!(cx.read(|cx| woken(&s, cx)), 1);
+    assert!(!inbox_of(&id, cx)[0].read);
+    wait_until(cx, |_| {
+        detached_core::council::record::now() >= reset * 1000
+    });
+    cx.executor().advance_clock(Duration::from_secs(8));
+    wait_until(cx, |cx| Messages::get(cx).inbox(&id)[0].read);
+    assert_eq!(cx.read(|cx| woken(&s, cx)), 2);
 }

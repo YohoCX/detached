@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 
 use crate::adapters::CODEX;
 use crate::backend::{
-    Answer, Config, Event, Events, Failure, Kind, Mode, Opened, Piece, Reply, Setting, SettingAck,
-    StopReason, Task, Tool, Turn, TurnConfig, Update,
+    Answer, Cause, Config, Event, Events, Failure, Kind, Mode, Opened, Piece, Reply, Setting,
+    SettingAck, StopReason, Task, Tool, Turn, TurnConfig, Update,
 };
 use crate::error::{Error, Result};
 use crate::host::http::Route;
@@ -275,7 +275,9 @@ impl Live {
             .filter_map(|(id, (at, _))| (*at <= now).then_some(*id))
             .collect();
         for id in expired {
-            if let Some((_, request)) = self.pending.remove(&id) {
+            if let Some((_, request)) = self.pending.remove(&id)
+                && !matches!(request, Request::Set(_, Some(_)))
+            {
                 self.answered(request, Err("Codex did not answer in time.".into()))?;
             }
         }
@@ -509,12 +511,22 @@ impl Live {
                     ack(result.map(|_| ()));
                 }
             }
-            Request::Limits(ended) => {
+            Request::Limits(mut ended) => {
                 match result {
-                    Ok(value) => self.update(Update::Limits {
-                        windows: wire::limits(value),
-                        before_turn: ended.is_none(),
-                    }),
+                    Ok(value) => {
+                        let windows = wire::limits(value);
+                        if let Some((Err(f), _)) = &mut ended
+                            && f.cause == Some(Cause::UsageLimitExceeded)
+                            && let Some(resets) =
+                                crate::limits::reset(&windows, crate::os::now_ms())
+                        {
+                            f.cause = Some(Cause::RateLimited { resets });
+                        }
+                        self.update(Update::Limits {
+                            windows,
+                            before_turn: ended.is_none(),
+                        })
+                    }
                     Err(_) if ended.is_none() => {
                         self.can_read_limits = false;
                         self.update(Update::Lacks(Piece::Limits));

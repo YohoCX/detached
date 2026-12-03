@@ -4,11 +4,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use detached_core::adapters::{self, Config, CouncilStart, PROVIDERS};
-use detached_core::backend::{self, Answer, Cause, Limit, Mode, Reply, Spec, StopReason, Tool};
+use detached_core::backend::{self, Answer, Cause, Mode, Reply, Spec, StopReason, Tool};
 use detached_core::council::record::now;
 use detached_core::error::Error;
 use detached_core::host::{Act, ResumeLoop};
-use detached_core::limits::Snapshot;
 use detached_core::processes::gate;
 use detached_core::run_record::{GateResult, Metrics, PlanStep, StepRecord, Store, TurnOutcome};
 use detached_core::sessions::plan_loop::{Guard, Plan, Recovery, StepReport};
@@ -19,7 +18,7 @@ use gpui::{App, AsyncApp, Context, Entity, Task, WeakEntity};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{End, Item, Session, Sessions, State, Worker, all, work};
+use super::{End, Item, Session, Sessions, State, Worker, all, limits, work};
 use crate::activity::Activity;
 use crate::calls::ScopeId;
 use crate::workset::tasks;
@@ -1248,27 +1247,21 @@ impl Run {
                 self.running(cx)?;
                 attempt.tree.clone_from(&s.step_tree);
                 if let Some(failure) = &s.failure {
-                    let text = failure.text.to_ascii_lowercase();
-                    attempt.quota = failure.cause.is_some()
-                        || ["rate limit", "rate_limit", "usage limit", "429"]
-                            .iter()
-                            .any(|part| text.contains(part));
-                    attempt.reset = match failure.cause {
-                        Some(Cause::RateLimited { resets }) => Some(resets),
-                        None if attempt.quota && s.supports_limits() => {
-                            let (provider, account) = (s.spec.provider.id, s.account.clone());
-                            let core = crate::core(cx).clone();
-                            cached_reset = Some(blocking::run(cx, move || {
-                                let snapshot = Snapshot::load(&core).ok()?;
-                                quota_reset(
-                                    snapshot.windows(provider, account.as_ref()),
-                                    now() as u64,
-                                )
-                            }));
-                            None
+                    attempt.quota = limits::limited(failure);
+                    match failure.cause {
+                        Some(Cause::RateLimited { resets }) => attempt.reset = Some(resets),
+                        None | Some(Cause::UsageLimitExceeded)
+                            if attempt.quota && s.supports_limits() =>
+                        {
+                            cached_reset = Some(limits::reset_after(
+                                failure,
+                                s.spec.provider.id,
+                                s.account.clone(),
+                                cx,
+                            ));
                         }
-                        _ => None,
-                    };
+                        _ => {}
+                    }
                 }
                 if s.state != State::Idle
                     || s.cancelled
@@ -1379,14 +1372,6 @@ fn check_recovery_policy(core: &detached_core::state::AppState) -> Result<(), Er
         ));
     }
     Ok(())
-}
-
-fn quota_reset(limits: &[Limit], now: u64) -> Option<u64> {
-    limits
-        .iter()
-        .filter(|l| l.used >= 100. && l.resets.is_none_or(|reset| reset > now))
-        .try_fold(0, |latest, limit| Some(latest.max(limit.resets?)))
-        .filter(|&latest| latest != 0)
 }
 
 fn reset_deadline(cx: &AsyncApp, at: u64) -> Option<Instant> {

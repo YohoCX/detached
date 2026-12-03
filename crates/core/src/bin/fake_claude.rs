@@ -533,6 +533,9 @@ fn quit(code: i32) -> ! {
 }
 
 enum Stop {
+    MaxTurns,
+    MaxTokens,
+    Refusal,
     Cancelled,
     Error(String),
 }
@@ -584,14 +587,17 @@ impl Turn<'_> {
         s.turned = true;
         let id = s.id.clone();
         drop(s);
-        let (subtype, error, result) = match result {
-            Ok(()) => ("success", false, said),
-            Err(Stop::Cancelled) => ("error_during_execution", true, String::new()),
-            Err(Stop::Error(e)) => ("success", true, e),
+        let (subtype, reason, error, result) = match result {
+            Ok(()) => ("success", "end_turn", false, said),
+            Err(Stop::MaxTokens) => ("success", "max_tokens", false, said),
+            Err(Stop::MaxTurns) => ("error_max_turns", "end_turn", true, said),
+            Err(Stop::Refusal) => ("success", "refusal", false, said),
+            Err(Stop::Cancelled) => ("error_during_execution", "end_turn", true, String::new()),
+            Err(Stop::Error(e)) => ("success", "end_turn", true, e),
         };
         self.send(
             json!({"type": "result", "subtype": subtype, "is_error": error,
-            "result": result, "stop_reason": "end_turn", "total_cost_usd": 0.01,
+            "result": result, "stop_reason": reason, "total_cost_usd": 0.01,
             "usage": {"input_tokens": 100, "output_tokens": 10}, "session_id": id}),
         );
     }
@@ -884,6 +890,9 @@ impl Turn<'_> {
                 self.say(&format!("{read} {sent} "));
             }
             "probe" => self.probe().map_err(err)?,
+            "max-tokens" => return Err(Stop::MaxTokens),
+            "max-turns" => return Err(Stop::MaxTurns),
+            "refusal" => return Err(Stop::Refusal),
             "fail" => return Err(Stop::Error(rest.into())),
             "limited-until" => {
                 let resets = rest.parse::<u64>().map_err(err)?;

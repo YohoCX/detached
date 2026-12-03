@@ -98,6 +98,25 @@ pub fn record(
     })
 }
 
+/// When the full windows reset: the latest reset, while each full one has one after `now`.
+pub fn reset(windows: &[Limit], now: u64) -> Option<u64> {
+    windows
+        .iter()
+        .filter(|l| l.used >= 100. && l.resets.is_none_or(|reset| reset > now))
+        .try_fold(0, |latest, limit| Some(latest.max(limit.resets?)))
+        .filter(|&latest| latest != 0)
+}
+
+pub fn reset_time(at: u64) -> String {
+    i64::try_from(at)
+        .ok()
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .map_or_else(
+            || format!("{at} ms since the epoch"),
+            |t| t.format("%Y-%m-%d %H:%M:%S UTC").to_string(),
+        )
+}
+
 pub fn merge(saved: &mut Vec<Limit>, windows: &[Limit]) -> bool {
     let mut changed = false;
     for window in windows.iter().filter(|l| l.used.is_finite()) {

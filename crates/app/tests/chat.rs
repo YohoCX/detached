@@ -1046,7 +1046,7 @@ fn a_crash_says_why_and_the_next_message_resumes(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn restart_reopens_an_exited_agent_without_sending_a_prompt(cx: &mut TestAppContext) {
-    let cx = &mut open(cx);
+    let cx = &mut open_seeded(cx, manual);
     say(cx, "hello");
     wait_for_item(cx, "said hello");
     idle(cx);
@@ -3633,6 +3633,7 @@ fn chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_o
     wait_for_item(cx, "Done in");
     idle(cx);
     new_chat(cx);
+    pick(cx, "chat.mode", "Edits");
     let solo = cx.sb.solo().display().to_string();
     cx.update(|_, cx| {
         let chat = chat::find(&solo, 1, cx).unwrap();

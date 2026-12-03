@@ -4,6 +4,7 @@ use detached_core::adapters::{self, CouncilStart};
 use detached_core::backend::{Answer, Kind, Model, Reply, Spec, StopReason, Tool};
 use detached_core::error::Error;
 use detached_core::host::{Act, WorkAct};
+use detached_core::inbox::Dispatch;
 use detached_core::run_record::{self, Scope};
 use detached_core::sessions;
 use detached_core::types::RepoInfo;
@@ -66,6 +67,10 @@ impl Live {
             Some(kind),
             cx,
         );
+        Self::watch(session, cx)
+    }
+
+    fn watch(session: Entity<Session>, cx: &mut App) -> Self {
         let (changed, updates) = mpsc::unbounded();
         let watch = cx.observe(&session, move |_, _| _ = changed.unbounded_send(()));
         Self {
@@ -73,6 +78,17 @@ impl Live {
             updates,
             _watch: watch,
         }
+    }
+
+    /// A new session on the crashed worker's conversation, which goes on with its turn.
+    fn restart(&mut self, cx: &mut App) {
+        let previous = self.session.clone();
+        let s = previous.read(cx);
+        let (spec, id, worker) = (s.spec.clone(), s.id.clone(), s.worker.clone());
+        let (repos, owner) = (s.who.repos(cx).to_vec(), s.who.workset.clone());
+        let session = Session::open_with(spec, id, None, Some(repos), owner, worker, cx);
+        session.update(cx, |s, cx| s.take_over(&previous, cx));
+        *self = Self::watch(session, cx);
     }
 
     pub(super) async fn ready(&mut self, cx: &mut AsyncApp) -> Result<String, String> {
@@ -102,8 +118,17 @@ impl Live {
     }
 
     pub(super) async fn finish(&mut self, cx: &mut AsyncApp) {
-        while cx.update(|cx| self.session.read(cx).busy()) {
-            let _ = self.updates.next().await;
+        loop {
+            while cx.update(|cx| {
+                let s = self.session.read(cx);
+                s.busy() && !s.restart_due(cx)
+            }) {
+                let _ = self.updates.next().await;
+            }
+            if !cx.update(|cx| self.session.read(cx).restart_due(cx)) {
+                break;
+            }
+            cx.update(|cx| self.restart(cx));
         }
         cx.update(inbox::changed);
     }
@@ -212,7 +237,8 @@ pub(super) fn start(
         }
         let joined = cx.update(|cx| {
             policy(&me, cx)?;
-            Ok::<_, String>(inbox::join_worker(cx, conductor.clone(), id.clone(), true))
+            let dispatch = Dispatch { conductor: conductor.clone(), checkout: act.repo.clone(), brief: act.brief.clone() };
+            Ok::<_, String>(inbox::dispatch(cx, id.clone(), dispatch))
         })?;
         joined.await.map_err(|e| e.to_string())?;
         cx.update(|cx| {
@@ -238,18 +264,9 @@ pub(super) fn start(
             me.update(cx, |s, cx| s.acted(Act::Work(act), cx));
             cx.spawn(async move |cx| {
                 worker.finish(cx).await;
-                let saved = cx.update(|cx| {
-                    inbox::report(cx, &id, &conductor, report(worker.session.read(cx)))
-                });
-                let saved = saved.await;
-                cx.update(|cx| {
-                    worker.session.update(cx, Session::end);
-                    if let Err(e) = saved {
-                        Activity::global(cx).update(cx, |a, cx| {
-                            a.say(format!("Could not save the worker's report: {e}"), true, cx);
-                        });
-                    }
-                });
+                let text = cx.update(|cx| report(worker.session.read(cx)));
+                inbox::save_report(cx, &id, &conductor, text).await;
+                cx.update(|cx| worker.session.update(cx, Session::end));
             })
             .detach();
             Ok(result)

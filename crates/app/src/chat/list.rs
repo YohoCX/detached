@@ -957,6 +957,7 @@ impl ChatList {
                     State::Working => t.accent,
                     State::Waiting => t.warning,
                     State::Done => t.success,
+                    State::Failed => t.error,
                     State::Idle | State::Stopped => t.muted,
                 };
                 let row = row(("chats.open", i).into(), title.clone(), cx)

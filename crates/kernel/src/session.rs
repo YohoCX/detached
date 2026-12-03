@@ -3,6 +3,7 @@
 //! view draws `items`.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::mem::take;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -63,6 +64,13 @@ const TRUST_CHANGED: &str = "The repo's agent settings changed, so the session e
     loads them only once you trust them.";
 
 const WAKE_MODE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Restarts after crashes within `RESTART_WINDOW`; past them the session stays ended.
+const RESTARTS: usize = 3;
+const RESTART_WINDOW: Duration = Duration::from_secs(10 * 60);
+
+/// The prompt of a turn the host starts by itself after a crash or a limit's reset.
+pub const CONTINUE: &str = "Continue where you left off.";
 
 pub const NO_DONE: &str = "The turn ended without `done`.";
 
@@ -233,6 +241,7 @@ pub struct Session {
     mirrored_metrics: Option<Metrics>,
     mirrored_resources: Option<resources::Usage>,
     mirrored_limits_support: bool,
+    mirrored_recovering: bool,
     workspace: ScopeId,
     pub spec: Spec,
     /// Whom its host tools answer as.
@@ -312,6 +321,14 @@ pub struct Session {
     wake_pending: bool,
     /// New messages came while it was busy: it is woken once idle.
     pub(crate) wake_due: Option<Wake>,
+    /// Restarts after a crash, carried to the session that goes on.
+    restarts: Vec<Instant>,
+    /// When the crashed agent restarts in a new session.
+    restart_at: Option<Instant>,
+    /// A crash cut its turn: the session that goes on continues it.
+    resume: bool,
+    /// When the limit that failed its turn resets, in ms since the epoch: the turn goes on then.
+    resume_at: Option<u64>,
     /// Asks for a trust recheck, from the watcher or the agent's own report.
     changed: mpsc::UnboundedSender<()>,
     /// Taken by the recheck loop once the session started.
@@ -1090,6 +1107,7 @@ impl Session {
             mirrored_metrics: None,
             mirrored_resources: None,
             mirrored_limits_support: false,
+            mirrored_recovering: false,
             blocks: backend.caps().blocks,
             backend,
             workspace,
@@ -1140,6 +1158,10 @@ impl Session {
             woken: false,
             wake_pending: false,
             wake_due: None,
+            restarts: vec![],
+            restart_at: None,
+            resume: false,
+            resume_at: None,
             changed,
             changes: Some(changes),
             _watch: vec![],
@@ -1383,13 +1405,19 @@ impl Session {
         for setting in std::mem::take(&mut self.picked) {
             let _ = self.set(setting);
         }
-        if let Some(p) = self.queue.pop_front() {
+        let resume = take(&mut self.resume);
+        if let Some(at) = self.resume_at {
+            self.wait_for_reset(at, self.wake_due == Some(Wake::Retry), cx);
+        } else if let Some(p) = self.queue.pop_front() {
             self.submit(p, cx);
+        } else if resume {
+            self.go_on(cx);
         }
-        if self
-            .id
-            .as_deref()
-            .is_some_and(|id| inbox::pending_report(cx, id))
+        if self.wake_due != Some(Wake::Retry)
+            && self
+                .id
+                .as_deref()
+                .is_some_and(|id| inbox::pending_report(cx, id))
         {
             self.wake_due = Some(Wake::Report);
         }
@@ -1399,9 +1427,32 @@ impl Session {
         self.arm_hibernation(cx);
     }
 
-    /// A turn runs, or waits for the session to start.
+    /// A turn runs, waits for the session to start, or comes after a crash's restart.
     pub fn busy(&self) -> bool {
-        self.state == State::Running || !self.queue.is_empty() || !self.mirrored_queue.is_empty()
+        self.state == State::Running
+            || !self.queue.is_empty()
+            || !self.mirrored_queue.is_empty()
+            || self.recovering()
+            || self.mirrored_recovering
+    }
+
+    fn recovering(&self) -> bool {
+        self.restart_at.is_some() || self.resume || self.resume_at.is_some()
+    }
+
+    /// The crashed agent's backoff is over: its chat or worker reopens the conversation.
+    pub fn restart_due(&self, cx: &App) -> bool {
+        self.restart_at
+            .is_some_and(|at| cx.background_executor().now() >= at)
+    }
+
+    /// A chat or `work` worker the owner left to run by itself in Auto or Full: it goes on after
+    /// a crash or a limit. A plan step's retries are the loop's.
+    fn unattended(&self) -> bool {
+        matches!(Mode::parse(&self.spec.mode), Some(Mode::Auto | Mode::Full))
+            && self.seat.is_none()
+            && self.spec.kind == backend::Kind::Chat
+            && !matches!(self.worker, Some(Worker::Step(_)))
     }
 
     pub fn is_working(&self) -> bool {
@@ -1438,23 +1489,105 @@ impl Session {
     }
 
     pub fn wake_requested(&self) -> bool {
-        self.state == State::Ended(End::Hibernated) && self.wake_due.is_some()
+        self.wakeable_end() && self.wake_due.is_some() && self.restart_at.is_none()
     }
 
-    pub fn resume_wake(&mut self, previous: &Entity<Self>, cx: &mut Context<Self>) {
+    fn wakeable_end(&self) -> bool {
+        matches!(
+            self.state,
+            State::Ended(End::Hibernated | End::Failed(_) | End::Crashed(_))
+        )
+    }
+
+    /// Goes on from the ended `previous`: a wake it got meanwhile, its restarts and, when it
+    /// was to restart, its queue and cut turn.
+    pub fn take_over(&mut self, previous: &Entity<Self>, cx: &mut Context<Self>) {
         if self.is_mirror() {
             return;
         }
-        let why = previous.update(cx, |s, _| {
-            if s.wake_requested() {
-                s.wake_due.take()
-            } else {
-                None
+        previous.update(cx, |s, cx| {
+            if s.wakeable_end() {
+                self.wake_due = s.wake_due.take();
             }
+            self.restarts = take(&mut s.restarts);
+            if s.restart_at.take().is_some() {
+                self.queue.append(&mut s.queue);
+                self.resume = take(&mut s.resume);
+                self.resume_at = s.resume_at.take();
+            }
+            cx.notify();
         });
-        if let Some(why) = why {
-            self.wake(why, cx);
+    }
+
+    /// Waits for the limit's reset at `at` on the wall clock, which goes on while the host
+    /// sleeps, then goes on with the turn.
+    fn wait_for_reset(&mut self, at: u64, retry_wake: bool, cx: &mut Context<Self>) {
+        self.unwake();
+        self.resume_at = Some(at);
+        self.note(format!(
+            "The turn will continue when the limit resets at {}.",
+            detached_core::limits::reset_time(at)
+        ));
+        self.task(cx, async move |this, cx| {
+            loop {
+                let left = at.saturating_sub(council_record::now().max(0) as u64);
+                if left == 0 {
+                    break;
+                }
+                let wait = Duration::from_millis(left).min(Duration::from_secs(60));
+                cx.background_executor().timer(wait).await;
+                if this
+                    .read_with(cx, |s, _| s.resume_at != Some(at))
+                    .unwrap_or(true)
+                {
+                    return;
+                }
+            }
+            this.update(cx, |s, cx| {
+                if s.resume_at == Some(at) && s.state == State::Idle {
+                    s.resume_at = None;
+                    if retry_wake {
+                        s.next_turn(cx);
+                        s.arm_hibernation(cx);
+                    } else {
+                        s.go_on(cx);
+                    }
+                    cx.notify();
+                }
+            })
+            .ok();
+        });
+    }
+
+    /// Starts a turn by itself to go on after a crash or a limit's reset.
+    fn go_on(&mut self, cx: &mut Context<Self>) {
+        self.items.push(Item::User(CONTINUE.into()));
+        self.begin(Prompt::from(CONTINUE).into(), cx);
+    }
+
+    /// After a crash in Auto or Full, a chat or worker gets a new session on its conversation
+    /// after a backoff, up to `RESTARTS` times in `RESTART_WINDOW`.
+    fn restart_later(&mut self, cut: bool, cx: &mut Context<Self>) {
+        if !self.unattended() || self.id.is_none() || self.cancelled || self.ending.is_some() {
+            return;
         }
+        let now = cx.background_executor().now();
+        self.restarts
+            .retain(|at| now.duration_since(*at) < RESTART_WINDOW);
+        if self.restarts.len() >= RESTARTS {
+            return self.note(format!(
+                "The agent exited {RESTARTS} times in {} minutes, so it stays stopped.",
+                RESTART_WINDOW.as_secs() / 60
+            ));
+        }
+        self.restarts.push(now);
+        let delay = Duration::from_secs(5 << (self.restarts.len() - 1));
+        (self.restart_at, self.resume) = (Some(now + delay), cut);
+        self.note(format!("The agent restarts in {} s.", delay.as_secs()));
+        self.task(cx, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        });
     }
 
     /// The repos the session snapshots: its own, or each one of its workspace in its folder.
@@ -1495,7 +1628,7 @@ impl Session {
         if let Some(id) = &submission.receipt {
             self.prompt_states.insert(id.clone(), PromptState::Queued);
         }
-        if matches!(self.state, State::Starting | State::Running) {
+        if matches!(self.state, State::Starting | State::Running) || self.resume_at.is_some() {
             self.queue.push_back(submission);
             return cx.notify();
         }
@@ -1533,50 +1666,63 @@ impl Session {
         if self.is_mirror() || self.worker.is_some() {
             return;
         }
-        if self.state == State::Ended(End::Hibernated) {
+        if self.wakeable_end() {
             self.wake_due = self.wake_due.max(Some(why));
             return cx.notify();
         }
-        if self.state != State::Idle || !self.queue.is_empty() {
+        if self.state != State::Idle || !self.queue.is_empty() || self.resume_at.is_some() {
             if !matches!(self.state, State::Ended(_)) {
                 self.wake_due = self.wake_due.max(Some(why));
             }
             return;
         }
         let why = self.wake_due.take().map_or(why, |due| due.max(why));
-        let (Some(id), Some(o)) = (self.id.clone(), self.open.as_ref()) else {
+        let Some(id) = self.id.as_ref().filter(|_| self.open.is_some()) else {
             return;
         };
+        let why = match why {
+            Wake::Retry if inbox::pending_report(cx, id) => Wake::Message,
+            Wake::Retry => {
+                self.unwake();
+                return cx.notify();
+            }
+            why => why,
+        };
         let mode = self.wake_mode();
-        if !inbox::spend(cx, &id, why, mode) {
+        if !inbox::spend(cx, id, why, mode) {
             self.note(inbox::HELD.into());
             self.unwake();
             return cx.notify();
         }
+        (self.state, self.woken, self.cancelled) = (State::Running, true, false);
+        self.hibernation = None;
+        self.confirm_wake(mode, true, cx);
+    }
+
+    fn confirm_wake(&mut self, mode: Mode, can_retry: bool, cx: &mut Context<Self>) {
+        let Some(o) = &self.open else { return };
         let (ack, answer) = oneshot::channel();
         let tx = cx.global::<Sessions>().tx.clone();
         let confirmed: backend::SettingAck = Box::new(move |result| {
             // Apply the backend's config update before starting the turn.
             let _ = tx.unbounded_send(Box::new(move |_| _ = ack.send(result)));
         });
-        let mode = mode.as_str();
-        if self.option("mode") == Some(mode) {
+        if self.option("mode") == Some(mode.as_str()) {
             confirmed(Ok(()));
-        } else if let Err(e) = o.set_with_ack(Setting::Mode(mode.into()), Some(confirmed)) {
+        } else if let Err(e) = o.set_with_ack(Setting::Mode(mode.as_str().into()), Some(confirmed))
+        {
             self.fail(format!("The wake could not set its mode: {e}"));
-            self.unwake();
-            return cx.notify();
+            return self.wake_cancelled(cx);
         }
-        (self.state, self.woken, self.wake_pending, self.cancelled) =
-            (State::Running, true, true, false);
-        self.hibernation = None;
+        self.wake_pending = true;
         let timeout = cx.background_executor().timer(WAKE_MODE_TIMEOUT);
         self.task(cx, async move |this, cx| {
             let result = match select(answer, timeout).await {
                 Either::Left((Ok(result), _)) => Some(result),
                 _ => None,
             };
-            this.update(cx, |s, cx| s.wake_confirmed(result, cx)).ok();
+            this.update(cx, |s, cx| s.wake_confirmed(result, mode, can_retry, cx))
+                .ok();
         });
         cx.notify();
     }
@@ -1584,6 +1730,8 @@ impl Session {
     fn wake_confirmed(
         &mut self,
         result: Option<std::result::Result<(), String>>,
+        mode: Mode,
+        can_retry: bool,
         cx: &mut Context<Self>,
     ) {
         if !std::mem::take(&mut self.wake_pending) {
@@ -1594,13 +1742,18 @@ impl Session {
         }
         match result {
             None => {
-                let why = "The agent did not confirm the wake's mode, so the session ended.";
-                self.fail(why.into());
-                self.close(End::Failed(why.into()), cx);
+                if let Some(o) = &self.open {
+                    o.abandon_setting_ack();
+                }
+                if can_retry && !self.cancelled {
+                    return self.confirm_wake(mode, false, cx);
+                }
+                if !self.cancelled {
+                    self.note("The agent did not confirm the wake mode after two attempts. The message is still in the inbox.".into());
+                }
+                self.wake_cancelled(cx);
             }
-            Some(Ok(()))
-                if !self.cancelled && self.option("mode") == Some(self.wake_mode().as_str()) =>
-            {
+            Some(Ok(())) if !self.cancelled && self.option("mode") == Some(mode.as_str()) => {
                 self.items.push(Item::Woken);
                 self.begin(Prompt::from(inbox::WAKE).into(), cx);
             }
@@ -1633,6 +1786,7 @@ impl Session {
 
     fn begin(&mut self, prompt: Submission, cx: &mut Context<Self>) {
         (self.state, self.cancelled, self.done) = (State::Running, false, false);
+        self.resume_at = None;
         self.hibernation = None;
         let core = crate::core(cx).clone();
         let (spec, was) = (self.spec.clone(), self.access.clone());
@@ -1829,7 +1983,8 @@ impl Session {
         if self.is_mirror() {
             return;
         }
-        self.wake_due = None;
+        (self.wake_due, self.restart_at, self.resume_at) = (None, None, None);
+        self.resume = false;
         self.return_queue();
         cx.notify();
         let (Some(o), State::Running) = (&self.open, &self.state) else {
@@ -2082,6 +2237,13 @@ impl Session {
 
     fn close(&mut self, end: End, cx: &mut Context<Self>) {
         if matches!(self.state, State::Ended(_)) {
+            if self.restart_at.take().is_some() {
+                self.resume = false;
+                self.resume_at = None;
+                self.wake_due = None;
+                self.return_queue();
+                cx.notify();
+            }
             return;
         }
         if self.state == State::Starting && self.version.is_some() {
@@ -2102,6 +2264,11 @@ impl Session {
         self.drop_replies(cx);
         drop(self.spec.exit_guard.take());
         self.wake_pending = false;
+        if self.restart_at.is_none() {
+            self.wake_due = None;
+            self.resume_at = None;
+            self.resume = false;
+        }
         if let Some(o) = self.open.take()
             && self.turn.is_some()
         {
@@ -2126,6 +2293,7 @@ impl Session {
                     }
                 });
             }
+            _ if self.restart_at.is_some() => {}
             _ => self.return_queue(),
         }
         self.interrupt_run(cx);
@@ -2240,6 +2408,7 @@ impl Session {
             Event::Exited(x) => {
                 let said = crashed(&x);
                 self.fail(said.clone());
+                self.restart_later(self.state == State::Running, cx);
                 self.close(End::Crashed(said), cx);
             }
         }
@@ -2367,8 +2536,14 @@ impl Session {
     ) {
         self.drop_replies(cx);
         self.failure = r.as_ref().err().cloned();
+        let reset = match &r {
+            Err(f) if self.unattended() && limits::limited(f) => {
+                let account = self.account.clone();
+                Some(limits::reset_after(f, self.spec.provider.id, account, cx))
+            }
+            _ => None,
+        };
         let tokens = r.as_ref().ok().and_then(|t| t.tokens);
-        let normal = matches!(&r, Ok(t) if t.stop == StopReason::EndTurn);
         let stop = match r {
             Ok(t) => Some(t.stop),
             Err(f) if f.cause == Some(Cause::OutOfExtraUsage) => {
@@ -2433,6 +2608,10 @@ impl Session {
         });
         self.task(cx, async move |this, cx| {
             let (all, trust_moved) = found.await;
+            let reset = match reset {
+                Some(reset) => reset.await,
+                None => None,
+            };
             this.update(cx, |s, cx| {
                 for (changes, repo) in all {
                     crate::invalidate::status_in(cx, &s.workspace, &repo).detach();
@@ -2471,18 +2650,28 @@ impl Session {
                     None if trust_moved => s.close(End::Trust, cx),
                     None if s.state == State::Running => {
                         s.state = State::Idle;
-                        if !normal {
-                            s.return_queue();
+                        let retry_wake = stop.is_none()
+                            && s.woken
+                            && !s.cancelled
+                            && s.id
+                                .as_deref()
+                                .is_some_and(|id| inbox::pending_report(cx, id));
+                        if retry_wake {
+                            s.wake_due.get_or_insert(Wake::Retry);
                         }
-                        match s.queue.pop_front() {
-                            Some(p) => {
-                                s.unwake();
-                                s.submit(p, cx);
+                        if let Some(at) = reset.filter(|_| !s.cancelled) {
+                            s.wait_for_reset(at, retry_wake, cx);
+                        } else {
+                            let keep_queue = stop == Some(StopReason::EndTurn)
+                                || s.unattended()
+                                    && matches!(
+                                        stop,
+                                        Some(StopReason::MaxTokens | StopReason::MaxTurnRequests)
+                                    );
+                            if !keep_queue {
+                                s.return_queue();
                             }
-                            None => match s.wake_due.take() {
-                                Some(why) => s.wake(why, cx),
-                                None => s.unwake(),
-                            },
+                            s.next_turn(cx);
                         }
                     }
                     None => {}
@@ -2492,6 +2681,17 @@ impl Session {
             })
             .ok();
         });
+    }
+
+    fn next_turn(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = self.queue.pop_front() {
+            self.unwake();
+            self.submit(p, cx);
+        } else if let Some(why) = self.wake_due.take() {
+            self.wake(why, cx);
+        } else {
+            self.unwake();
+        }
     }
 
     fn interrupt_run(&mut self, cx: &App) {
@@ -2732,6 +2932,8 @@ pub(crate) struct Snapshot {
     resources: Option<resources::Usage>,
     #[serde(default)]
     limits_support: bool,
+    #[serde(default)]
+    recovering: bool,
 }
 
 impl Snapshot {
@@ -2772,6 +2974,7 @@ impl Snapshot {
             last_run: s.last_run.clone(),
             resources: s.resources(cx),
             limits_support: s.supports_limits(),
+            recovering: s.recovering(),
         }
     }
 
@@ -2833,6 +3036,7 @@ impl Snapshot {
         s.last_run = self.last_run;
         s.mirrored_resources = self.resources;
         s.mirrored_limits_support = self.limits_support;
+        s.mirrored_recovering = self.recovering;
         s.who.session.clone_from(&s.id);
     }
 }

@@ -27,11 +27,12 @@ worktrees and deliver the worker's report to that chat (the conductor).
    Never refuses the call.
 2. The worker opens with the conductor's provider, model and effort, in its Auto or Full mode
    when the conductor runs in one, else in asking mode.
-   The host saves group membership before sending the brief. A new group is created when
+   The host saves the worker ID, conductor ID, checkout, brief and group membership together before sending the brief. A new group is created when
    the conductor has none.
 3. The brief's turn saves the agreed scope with its run record. After the turn, the host saves the
    report to the conductor's inbox before the notice and closes the worker. Dispatch turns on
-   the conductor's wake, so the report wakes it.
+   the conductor's wake, so the report wakes it. Saving the report clears its dispatch in the same write.
+   On startup a pending dispatch produces an interrupted report from the original worker ID.
 4. The host keeps the worker running across link drops. It publishes group membership,
    worker activity and saved reports to the conductor's scoped message view.
 
@@ -43,7 +44,8 @@ worktrees and deliver the worker's report to that chat (the conductor).
 - The worker's host repo scope is its checkout. It can use group messages, permitted processes,
   checks and watches. Group Stop cancels the brief.
 - Opening a worker's question through Needs you shows its live chat in the owning session.
-- If the inbox save fails, the host reports the error. The provider transcript holds the reply.
+- If the inbox save fails, the host keeps the worker and retries the same report every minute.
+  The live conductor and Activity show the first error.
 - If the estimate lookup fails, the host reports the error and the worker can still dispatch.
   The estimate uses the conductor's reported model while its selection matches the start of the
   turn. Otherwise it uses the configured model. Comparability rules are in [run records](../../../core/src/run_record.md).

@@ -10,8 +10,8 @@ use std::rc::Rc;
 use detached_core::backend;
 use detached_core::error::{Error, Result};
 use detached_core::host::{SendAct, WatchAct};
+use detached_core::inbox::{Dispatch, Saved, Store};
 pub use detached_core::inbox::{Group, Inbox, Message};
-use detached_core::inbox::{Saved, Store};
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
 use gpui::{App, AppContext, AsyncApp, Entity, Global, Task};
@@ -42,6 +42,7 @@ pub const HELD: &str = "New messages wait: this group's woken turns are held aft
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Wake {
+    Retry,
     Message,
     Watch,
     Report,
@@ -121,6 +122,14 @@ pub(crate) fn init(cx: &mut App) {
                         .filter(|id| has_report(&saved, id))
                         .cloned()
                         .collect();
+                    for (worker, dispatch) in &saved.dispatches {
+                        let text = format!("Worker {worker} was interrupted before saving its report. Checkout: {}. Brief: {}", dispatch.checkout, dispatch.brief);
+                        let (worker, conductor) = (worker.clone(), dispatch.conductor.clone());
+                        cx.spawn(async move |cx| {
+                            save_report(cx, &worker, &conductor, text).await;
+                            cx.update(|cx| open_conductor(cx, conductor));
+                        }).detach();
+                    }
                     m.update(cx, |m, cx| {
                         m.local.saved = saved;
                         m.loaded = true;
@@ -128,6 +137,7 @@ pub(crate) fn init(cx: &mut App) {
                     });
                     for id in pending {
                         wake(cx, &id, Wake::Report);
+                        open_conductor(cx, id);
                     }
                 });
                 Ok(store)
@@ -340,6 +350,7 @@ pub(crate) fn capture(scope: &ScopeId, cx: &App) -> View {
     View {
         plans,
         saved: Saved {
+            dispatches: HashMap::new(),
             groups: local.saved.groups.clone(),
             inboxes: local
                 .saved
@@ -423,28 +434,54 @@ pub(super) fn join_worker(
     write(
         cx,
         move |saved| {
-            leave(saved, &worker);
-            // The conductor waits for the report, so the report wakes it.
-            if wake {
-                saved.wake.insert(conductor.clone());
-            }
-            if let Some(g) = saved
-                .groups
-                .iter_mut()
-                .find(|g| g.members.contains(&conductor))
-            {
-                g.members.push(worker);
-            } else {
-                let name = fresh_name(saved);
-                saved.groups.push(Group {
-                    name,
-                    members: vec![conductor, worker],
-                });
-            }
+            group_worker(saved, conductor, worker, wake);
             Ok(true)
         },
         None,
     )
+}
+
+pub(crate) fn dispatch(cx: &App, worker: String, dispatch: Dispatch) -> Task<Result<()>> {
+    write(
+        cx,
+        move |saved| {
+            if saved.dispatches.contains_key(&worker)
+                || saved
+                    .inboxes
+                    .get(&dispatch.conductor)
+                    .is_some_and(|i| i.messages.iter().any(|m| m.report && m.from == worker))
+            {
+                return Err(Error::Other(
+                    "The provider reused an earlier worker conversation.".into(),
+                ));
+            }
+            group_worker(saved, dispatch.conductor.clone(), worker.clone(), true);
+            saved.dispatches.insert(worker, dispatch);
+            Ok(true)
+        },
+        None,
+    )
+}
+
+fn group_worker(saved: &mut Saved, conductor: String, worker: String, wake: bool) {
+    leave(saved, &worker);
+    // The conductor waits for the report, so the report wakes it.
+    if wake {
+        saved.wake.insert(conductor.clone());
+    }
+    if let Some(g) = saved
+        .groups
+        .iter_mut()
+        .find(|g| g.members.contains(&conductor))
+    {
+        g.members.push(worker);
+    } else {
+        let name = fresh_name(saved);
+        saved.groups.push(Group {
+            name,
+            members: vec![conductor, worker],
+        });
+    }
 }
 
 pub(crate) fn action(cx: &App, id: &str, action: MessageAction) -> Task<Result<()>> {
@@ -509,6 +546,33 @@ pub fn report(cx: &App, from: &str, to: &str, text: String) -> Task<Result<()>> 
     report_as(cx, from, to, format!("report:{from}"), text)
 }
 
+pub(crate) async fn save_report(cx: &mut AsyncApp, worker: &str, conductor: &str, text: String) {
+    let mut warned = false;
+    loop {
+        let saved = cx
+            .update(|cx| report(cx, worker, conductor, text.clone()))
+            .await;
+        let Err(e) = saved else { return };
+        if !warned {
+            let why =
+                format!("Could not save worker {worker}’s report: {e}. Retrying in one minute.");
+            cx.update(|cx| {
+                if let Some(s) = live(cx, conductor) {
+                    s.update(cx, |s, cx| {
+                        s.note(why.clone());
+                        cx.notify();
+                    });
+                }
+                problem(cx, &why);
+            });
+            warned = true;
+        }
+        cx.background_executor()
+            .timer(std::time::Duration::from_secs(60))
+            .await;
+    }
+}
+
 pub(crate) fn report_as(
     cx: &App,
     from: &str,
@@ -544,6 +608,15 @@ fn deliver(cx: &App, to: String, why: Wake, message: Message) -> Task<Result<()>
                     "{to} is not another session of this one's group: `group` lists those `send` reaches."
                 )));
             }
+            if message.report
+                && message.id == format!("report:{from}")
+                && saved
+                    .dispatches
+                    .get(from)
+                    .is_some_and(|d| d.conductor == to)
+            {
+                saved.dispatches.remove(from);
+            }
             let inbox = &mut saved.inboxes.entry(to).or_default().messages;
             if message.report
                 && let Some(kept) = inbox.iter().find(|m| m.id == message.id)
@@ -565,17 +638,83 @@ fn wake(cx: &mut App, id: &str, why: Wake) {
     if !Messages::get(cx).saved.wake.contains(id) {
         return;
     }
-    let sleeper = || {
+    let latest = || {
         session::all(cx)
-            .filter(|s| {
-                let s = s.read(cx);
-                s.id.as_deref() == Some(id) && s.state == State::Ended(session::End::Hibernated)
-            })
+            .filter(|s| s.read(cx).id.as_deref() == Some(id))
             .last()
     };
-    if let Some(s) = live(cx, id).or_else(sleeper) {
+    if let Some(s) = live(cx, id).or_else(latest) {
         s.update(cx, |s, cx| s.wake(why, cx));
     }
+}
+
+fn open_conductor(cx: &App, id: String) {
+    use crate::chat;
+    use detached_core::{adapters, chat_index, sessions};
+
+    let absent = |cx: &App, id: &str| {
+        pending_report(cx, id) && !session::all(cx).any(|s| s.read(cx).id.as_deref() == Some(id))
+    };
+    if !absent(cx, &id) {
+        return;
+    }
+    let core = crate::core(cx).clone();
+    let lookup = id.clone();
+    let found = blocking::run(cx, move || {
+        let entry = chat_index::index(&core).remove(&lookup)?;
+        let cwd = entry.cwd?;
+        let settings = core.get_settings();
+        let config: adapters::Config = settings.block(adapters::BLOCK).unwrap_or_default();
+        let provider = adapters::PROVIDERS
+            .into_iter()
+            .find(|p| Some(p.id) == entry.owner.as_deref() && config.shows(p))?;
+        if entry.archived {
+            return None;
+        }
+        let (ws, set) = if let Some((ws, set)) = sessions::chat_owner(&core, &cwd) {
+            if !sessions::get(&core, ws, set).ok()?.visible() {
+                return None;
+            }
+            (ws.to_owned(), set.to_owned())
+        } else {
+            let mut owners = settings.workspaces.iter().flat_map(|ws| {
+                sessions::list(&core, &ws.id)
+                    .into_iter()
+                    .flat_map(|l| l.sets)
+                    .filter(|s| {
+                        s.visible() && s.members.iter().any(|m| m.state.usable() && m.path == cwd)
+                    })
+                    .map(|s| (ws.id.clone(), s.id))
+            });
+            let owner = owners.next()?;
+            if owners.next().is_some() {
+                return None;
+            }
+            owner
+        };
+        let repos = sessions::chat_repos(&core, &ws, &set).ok()?;
+        Some((ws, set, cwd, provider, repos))
+    });
+    cx.spawn(async move |cx| {
+        let Some((ws, set, cwd, provider, repos)) = found.await else {
+            return;
+        };
+        cx.update(|cx| {
+            if !absent(cx, &id) {
+                return;
+            }
+            let scope = ScopeId::local(ws.clone());
+            let existing = chat::all(&scope, cx)
+                .find(|c| c.read(cx).shows(&id, cx))
+                .cloned();
+            let chat = existing.unwrap_or_else(|| {
+                let n = chat::next_number(&scope, &cwd, cx);
+                chat::local(ws, set, cwd, n, repos, cx)
+            });
+            chat.update(cx, |c, cx| c.wake_past(provider, id, cx));
+        });
+    })
+    .detach();
 }
 
 fn has_report(saved: &Saved, id: &str) -> bool {
@@ -658,7 +797,8 @@ pub(crate) fn forget(cx: &mut App, id: String) -> Task<Result<()>> {
             leave(saved, &id);
             let woke = saved.wake.remove(&id);
             let had_inbox = saved.inboxes.remove(&id).is_some();
-            Ok(grouped || woke || had_inbox)
+            let dispatched = saved.dispatches.remove(&id).is_some();
+            Ok(grouped || woke || had_inbox || dispatched)
         },
         None,
     )
@@ -674,7 +814,12 @@ pub fn stop(cx: &mut App, s: &Entity<Session>) {
             m.woken.entry(key).or_default().stopped = true;
             m.local.group(&id).map_or(vec![], |g| g.members.clone())
         });
-        all.extend(mates.iter().filter_map(|x| live(cx, x)).filter(|x| x != s));
+        all.extend(session::all(cx).filter(|mate| {
+            let run = mate.read(cx);
+            mate != s
+                && run.id.as_ref().is_some_and(|id| mates.contains(id))
+                && (!matches!(run.state, State::Ended(_)) || run.busy())
+        }));
         let mut stopped = mates;
         stopped.push(id);
         for worker in session::plan_loop::stop(cx, &stopped) {

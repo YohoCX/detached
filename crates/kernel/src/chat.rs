@@ -35,7 +35,10 @@ pub enum State {
     Waiting,
     Working,
     Done,
+    /// By the user.
     Stopped,
+    /// The agent exited, could not start or lost its trust, or the last turn failed.
+    Failed,
     /// No turn yet.
     Idle,
 }
@@ -157,6 +160,7 @@ impl Chat {
     }
 
     fn open(&mut self, past: Option<String>, cx: &mut Context<Self>) -> Entity<Session> {
+        let previous = self.current().cloned();
         self.remembered = None;
         let mut spec = Spec::new(self.provider, &self.repo, Kind::Chat);
         spec.mode = self.mode().into();
@@ -168,7 +172,12 @@ impl Chat {
             Some(owner) => Session::open_in_workset(spec, past, repos, owner, cx),
             None => Session::open_scoped(spec, past, repos, cx),
         };
-        s.update(cx, |s, cx| s.set_visible(self.visible, cx));
+        s.update(cx, |s, cx| {
+            s.set_visible(self.visible, cx);
+            if let Some(previous) = &previous {
+                s.take_over(previous, cx);
+            }
+        });
         self.track(s.clone(), cx);
         s
     }
@@ -188,12 +197,26 @@ impl Chat {
     }
 
     fn reopen(&mut self, cx: &mut Context<Self>) {
-        let Some(previous) = self.current().cloned() else {
+        if let Some(id) = self.current().map(|s| s.read(cx).id.clone()) {
+            self.open(id, cx);
+        }
+    }
+
+    pub(crate) fn wake_past(
+        &mut self,
+        provider: &'static Provider,
+        id: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.terminal || self.live(cx).is_some() {
             return;
-        };
-        let id = previous.read(cx).id.clone();
-        let s = self.open(id, cx);
-        s.update(cx, |s, cx| s.resume_wake(&previous, cx));
+        }
+        if self.current().is_none() || self.current().is_some_and(|s| s.read(cx).is_passive()) {
+            self.provider = provider;
+            self.resumed = true;
+            self.mode = Some(detached_core::backend::Mode::Ask.as_str().into());
+            self.open(Some(id), cx);
+        }
     }
 
     pub fn can_restart(&self, cx: &App) -> bool {
@@ -335,7 +358,7 @@ impl Chat {
     fn changed(&mut self, s: Entity<Session>, cx: &mut Context<Self>) {
         if Some(&s) == self.current() {
             let run = s.read(cx);
-            if run.wake_requested() && !self.terminal {
+            if (run.wake_requested() || run.restart_due(cx)) && !self.terminal {
                 self.reopen(cx);
                 return;
             }
@@ -796,13 +819,19 @@ impl Chat {
         if s.busy() || !s.tasks.is_empty() {
             return State::Working;
         }
+        match &s.state {
+            Run::Ended(End::Crashed(_) | End::Failed(_)) => return State::Failed,
+            Run::Ended(End::Trust) if !s.spec.session_chat => return State::Failed,
+            _ => {}
+        }
         let mut all = (self.sessions.iter().rev()).flat_map(|s| s.read(cx).items.iter().rev());
         match all.find_map(|i| match i {
-            Item::End { stop, .. } => Some(done(*stop)),
+            Item::End { stop, .. } => Some(*stop),
             _ => None,
         }) {
-            Some(true) => State::Done,
-            Some(false) => State::Stopped,
+            Some(Some(StopReason::Cancelled)) => State::Stopped,
+            Some(Some(_)) => State::Done,
+            Some(None) => State::Failed,
             None => State::Idle,
         }
     }

@@ -216,6 +216,8 @@ pub trait Session: Send {
     }
     /// Reports the result of this request, including whether it set the requested value.
     fn set_with_ack(&self, setting: Setting, ack: Option<SettingAck>) -> Result<()>;
+    /// Releases a timed-out acknowledged setting so later requests can proceed.
+    fn abandon_setting_ack(&self) {}
     /// Stops a running task.
     fn stop_task(&self, id: &str);
 }
@@ -786,6 +788,7 @@ pub struct Failure {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Cause {
+    UsageLimitExceeded,
     OutOfExtraUsage,
     /// The rejected window's reset in milliseconds since the epoch.
     RateLimited {

@@ -18,6 +18,7 @@ use crate::{wait_for, wait_until};
 
 mod claude;
 pub(crate) mod real;
+mod resilience;
 
 /// The fakes the seam's tests run on, each through the same body.
 #[derive(Clone, Copy, Debug, PartialEq)]

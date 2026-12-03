@@ -38,11 +38,12 @@ pub(super) fn track(chat: &Entity<Chat>, cx: &mut App) {
     cx.observe(chat, move |chat, cx| {
         let state = chat.read(cx).state(cx);
         let completed = matches!(was, State::Working | State::Waiting) && state == State::Done;
+        let failed = was != State::Failed && state == State::Failed;
         was = state;
         if state == State::Idle && mark_seen(&chat, cx) {
             cx.defer(crate::shell::popups::waiting_hud::refresh);
         }
-        if !completed {
+        if !completed && !failed {
             return;
         }
         let focused = crate::shell::main_active(cx);
@@ -52,7 +53,7 @@ pub(super) fn track(chat: &Entity<Chat>, cx: &mut App) {
             composer.unseen = true;
             cx.defer(crate::shell::popups::waiting_hud::refresh);
             if !focused {
-                super::alert_completion(&chat, cx);
+                super::alert_completion(&chat, failed, cx);
             }
         }
     })

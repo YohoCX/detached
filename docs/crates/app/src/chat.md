@@ -30,7 +30,12 @@ Cmd+K can return to its open chat tab after a session switch. Closing its last t
 Main checkouts. The empty mission's breadcrumb follows the chat title and shows “No repos attached.”
 
 1. Restart opens a new agent with the chat's folder, settings and existing conversation ID.
-   The feed retains the earlier turns.
+   The feed retains the earlier turns. In Auto or Full a chat or `work` worker whose agent
+   exits restarts by itself after 5, 10 and 20 s, at most 3 times in 10 minutes, keeping its
+   queue. A cut turn continues on restart. After the last attempt the chat stays Failed.
+   On a quota failure with a known reset, Auto and Full wait until that time, continue the turn,
+   then send queued prompts. Stop cancels the wait. Auto and Full also send the next queued prompt
+   when a turn reaches its token or request limit. A crash during a quota wait preserves its deadline. A refusal returns the queue to the composer.
 2. An idle chat off screen for 30 minutes closes its agent. A queued turn, an unanswered ask
    or a running background task keeps it open. Showing the tab or an enabled inbox wake starts
    the agent on the same conversation.
@@ -96,7 +101,8 @@ Main checkouts. The empty mission's breadcrumb follows the chat title and shows 
 ## Tests
 
 `crates/kernel/src/session/tests.rs` exercises the timer and the handoff's close and resume
-ordering. `crates/app/tests/chat.rs` covers Restart, reopening a hibernated tab, and bringing
+ordering. `crates/kernel/src/session/tests/resilience.rs` covers the Failed state, automatic
+restarts of chats and workers and their cap. `crates/app/tests/chat.rs` covers Restart, reopening a hibernated tab, and bringing
 terminal transcript additions back into chat. `crates/app/tests/session_room.rs` covers the room's
 first prompt creating a session chat.
 `crates/app/tests/shell_overview.rs` checks empty mission navigation and breadcrumb updates.

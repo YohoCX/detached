@@ -1,8 +1,9 @@
 use std::time::Duration;
 
 use detached_core::adapters::{self, Provider};
-use detached_core::limits::Snapshot;
-use gpui::{App, Entity};
+use detached_core::backend::{Account, Cause, Failure};
+use detached_core::limits::{self, Snapshot};
+use gpui::{App, Entity, Task};
 
 use crate::calls::{Call, Reply, Scope, ScopeId, invalid};
 use crate::resource::{self, On, Policy, Resource};
@@ -32,6 +33,37 @@ pub fn supported(provider: &Provider, scope: &ScopeId, cx: &App) -> bool {
         .and_then(|settings| settings.block(adapters::BLOCK))
         .unwrap_or_default();
     config.shows(provider) && super::backend(config.backend(provider)).caps().limits
+}
+
+/// Whether a turn failed on a rate or usage limit.
+pub(crate) fn limited(failure: &Failure) -> bool {
+    let text = failure.text.to_ascii_lowercase();
+    failure.cause.is_some()
+        || ["rate limit", "rate_limit", "usage limit", "429"]
+            .iter()
+            .any(|part| text.contains(part))
+}
+
+/// When the limit that failed a turn resets: the one reported, else from the saved windows.
+pub(crate) fn reset_after(
+    failure: &Failure,
+    provider: &'static str,
+    account: Option<Account>,
+    cx: &App,
+) -> Task<Option<u64>> {
+    let now = detached_core::council::record::now().max(0) as u64;
+    if let Some(Cause::RateLimited { resets }) = failure.cause {
+        return Task::ready((resets > now).then_some(resets));
+    }
+    let core = crate::core(cx).clone();
+    crate::blocking::run(cx, move || {
+        limits::reset(
+            Snapshot::load(&core)
+                .ok()?
+                .windows(provider, account.as_ref()),
+            now,
+        )
+    })
 }
 
 #[cfg(test)]

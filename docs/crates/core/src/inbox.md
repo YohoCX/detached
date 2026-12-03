@@ -9,7 +9,7 @@ covers:
 Persists cross-repository conversation groups and inboxes for `kernel::inbox` in the host's data directory.
 
 ## Public API
-- `Saved` holds groups, inboxes and conversation IDs with wake enabled.
+- `Saved` holds groups, inboxes conversation IDs with wake enabled, and pending worker dispatches keyed by worker ID.
 - `Inbox` holds messages in delivery order. `Group` holds its name and member conversation IDs.
 - `Message` holds the sender, text, ID, optional reply ID, read status and report flag.
 - `Store::open(core)` resolves `messages.json` in the data directory.
