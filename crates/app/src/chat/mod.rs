@@ -838,6 +838,35 @@ pub(crate) fn session_tabs(cx: &App) -> Vec<Tab> {
     tabs_in(Some(Workspace::get(cx).session_id()), cx)
 }
 
+/// The current session's tabs, then its registered chats without one, as a paired client's.
+pub(crate) fn session_chats(cx: &App) -> Vec<Tab> {
+    let w = Workspace::get(cx);
+    let (ws, id) = (w.id().unwrap_or_default(), w.session_id());
+    with_untabbed(session_tabs(cx), |c| c.owned_by(ws, id), cx)
+}
+
+/// `tabs` and the registered chats `keep` takes that have none.
+pub(crate) fn with_untabbed(
+    mut tabs: Vec<Tab>,
+    keep: impl Fn(&Chat) -> bool,
+    cx: &App,
+) -> Vec<Tab> {
+    for (repo, n, chat) in registered(cx) {
+        let s = chat.read(cx);
+        let tabbed = |t: &Tab| t.repo == *repo && t.n == n && t.owner == s.owner;
+        if keep(s) && !tabs.iter().any(tabbed) {
+            tabs.push(Tab {
+                owner: s.owner.clone(),
+                place: chat_place(s, cx),
+                repo: repo.clone(),
+                n,
+                chat: Some(chat.clone()),
+            });
+        }
+    }
+    tabs
+}
+
 /// The current session's active or primary chat: the shown chat, else waiting/working, else first.
 pub(crate) fn session_primary(cx: &App) -> Option<(String, u32, Entity<Chat>)> {
     let w = Workspace::get(cx);
@@ -1041,7 +1070,16 @@ pub fn name_of(id: &str, cx: &App) -> String {
                 kernel::session::Item::User(t) => Some(t.as_str()),
                 _ => None,
             });
-            format!("Worker · {}", first_line(task.unwrap_or_default()))
+            let mut lines = task.unwrap_or_default().lines().map(str::trim);
+            // A plan step's brief opens with an "Item" heading over the item's text.
+            let topic = match lines.find(|l| !l.is_empty()) {
+                Some("Item") => lines.find(|l| !l.is_empty()),
+                line => line,
+            };
+            topic.map_or_else(
+                || "Worker".into(),
+                |t| format!("Worker · {}", first_line(t)),
+            )
         }
         None => id.chars().take(8).collect(),
     }
@@ -1125,7 +1163,13 @@ impl DocKind for ChatDocs {
         // The tab clips its topic, and two workers' briefs often start alike.
         let topic = chat
             .as_ref()
-            .and_then(|s| s.read(cx).topic(cx)?.lines().next().map(str::to_owned))
+            .and_then(|s| {
+                s.read(cx)
+                    .topic(cx)?
+                    .lines()
+                    .next()
+                    .map(|l| crate::util::clip(l, 200))
+            })
             .filter(|line| first_line(line) != *line);
         Some(match topic {
             Some(line) => format!("{line}\n{name} · {place}").into(),

@@ -1672,16 +1672,28 @@ pub(super) fn processes_files_lens(
         .into_any_element()
 }
 
-/// Cuts runs of 12+ hex digits, such as shas and plan ids, to their first 8.
+/// Cuts words of 12+ hex digits with a letter, such as shas and plan ids, and UUIDs to their
+/// first 8.
 fn short_ids(text: &str) -> String {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let hex = |c: char| matches!(c, '0'..='9' | 'a'..='f');
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(start) = rest.find(|c: char| c.is_ascii_hexdigit()) {
-        let len = rest[start..]
-            .find(|c: char| !c.is_ascii_hexdigit())
-            .unwrap_or(rest.len() - start);
-        out.push_str(&rest[..start + if len >= 12 { 8 } else { len }]);
-        rest = &rest[start + len..];
+    while let Some(start) = rest.find(word) {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let end = rest.find(|c| !word(c)).unwrap_or(rest.len());
+        let uuid = rest.get(..36).is_some_and(|id| {
+            id.char_indices().all(|(i, c)| match i {
+                8 | 13 | 18 | 23 => c == '-',
+                _ => hex(c),
+            }) && !rest[36..].starts_with(word)
+        });
+        let id = &rest[..if uuid { 36 } else { end }];
+        let short = (uuid || (id.len() >= 12 && id.chars().all(hex)))
+            && id.chars().any(|c| c.is_ascii_alphabetic());
+        out.push_str(if short { &id[..8] } else { id });
+        rest = &rest[id.len()..];
     }
     out + rest
 }
@@ -1697,5 +1709,18 @@ fn format_ms(ms: u64) -> String {
         format!("{secs}s")
     } else {
         format!("{}m {:02}s", secs / 60, secs % 60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn short_ids_cut_hex_ids_and_uuids_but_not_numbers_or_words() {
+        let text = "sha 0123456789abcdef0123, plan 3f2a9c1e-7b4d-4e8a-9f00-1234567890ab; \
+                    id 123456789012345 x0123456789abcdef deadbeefcafe_x abc.";
+        assert_eq!(
+            super::short_ids(text),
+            "sha 01234567, plan 3f2a9c1e; id 123456789012345 x0123456789abcdef deadbeefcafe_x abc."
+        );
     }
 }

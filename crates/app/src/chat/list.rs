@@ -606,22 +606,7 @@ impl ChatList {
     }
 
     fn open_tabs(cx: &App) -> Vec<super::Tab> {
-        let mut tabs = super::tabs(cx);
-        for (repo, n, chat) in super::registered(cx) {
-            let s = chat.read(cx);
-            if !tabs
-                .iter()
-                .any(|t| t.repo == *repo && t.n == n && t.owner == s.owner)
-            {
-                tabs.push(super::Tab {
-                    owner: s.owner.clone(),
-                    place: super::chat_place(s, cx),
-                    repo: repo.clone(),
-                    n,
-                    chat: Some(chat.clone()),
-                });
-            }
-        }
+        let mut tabs = super::with_untabbed(super::tabs(cx), |_| true, cx);
         tabs.sort_by_key(|tab| tab.n);
         tabs
     }

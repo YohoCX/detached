@@ -418,7 +418,7 @@ impl Overview {
         let named = self.named.as_ref().expect("named overview");
         let overlaps = named.overlaps.as_ref().and_then(|i| i.loaded(cx));
         let turns_count = turns.len();
-        let chats_count = chat::session_tabs(cx).len();
+        let chats_count = chat::session_chats(cx).len();
         let left_meta = format!(
             "{turns_count} {} · {chats_count} {}",
             if turns_count == 1 { "turn" } else { "turns" },

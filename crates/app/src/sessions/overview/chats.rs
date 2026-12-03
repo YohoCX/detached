@@ -7,7 +7,6 @@ use gpui_kit::{
 };
 use kernel::doc::Doc;
 use kernel::session::Item;
-use kernel::workspace::Workspace;
 
 use super::Overview;
 use super::room::{self, SessionTurn};
@@ -22,14 +21,8 @@ pub(super) fn block(
     open_chats: &HashSet<EntityId>,
     cx: &Context<Overview>,
 ) -> impl IntoElement + use<> {
-    let w = Workspace::get(cx);
-    let rows = chat::tabs(cx)
+    let rows = chat::session_chats(cx)
         .into_iter()
-        .filter(|tab| {
-            tab.owner
-                .as_ref()
-                .is_some_and(|(ws, session)| w.id() == Some(ws) && w.session_id() == session)
-        })
         .enumerate()
         .map(|(i, tab)| row(i, tab, turns, open_turns, open_chats, cx))
         .collect::<Vec<_>>();

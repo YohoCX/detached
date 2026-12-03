@@ -311,6 +311,12 @@ fn overview_shows_empty_chats_and_all_chats_opens_twice(cx: &mut TestAppContext)
     assert!(empty.visible());
     assert_eq!(empty.label(), Some("No open chats in this session."));
     assert!(cx.find(("overview.chats.row", 0usize)).is_none());
+    let ws = cx.workspace(|w, _| w.id().unwrap().to_string());
+    let untabbed =
+        cx.update(|_, cx| kernel::chat::local(ws, session.clone(), repo.clone(), 7, vec![], cx));
+    wait_until(cx, |cx| cx.find(("overview.chats.row", 0usize)).is_some());
+    cx.update(|_, cx| kernel::chat::close(&untabbed, cx));
+    wait_until(cx, |cx| cx.find("overview.chats.empty").is_some());
     assert!(cx.find("tab.chats").is_none());
     cx.click("overview.allChats");
     assert!(cx.find("chats").unwrap().visible());
