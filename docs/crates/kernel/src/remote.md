@@ -119,18 +119,15 @@ and operations, including agent adapter progress. The host authorizes connection
   host even when a relay continues opening pipes for a revoked endpoint.
 - TTY recovery uses the host's `DETACHED_CONFIG_DIR` and `DETACHED_DATA_DIR` settings for socket
   discovery. `q` and `env run` still require a registered Detached terminal tab.
-- A custom data directory must match in the service and in launchers. Disabling boot startup
-  leaves linger enabled. Linger keeps the user manager running after logout and starts it at boot.
-  The service's clean Quit leaves it stopped until started again.
+- A custom data directory must match in the service and in launchers. Disabling boot startup leaves
+  linger on, which keeps the user manager up after logout. A clean Quit leaves the service stopped.
 - The desktop .deb installs `detached-cli host-update` and puts the opt-in sudoers template at
   `/usr/share/doc/detached/detached-update.sudoers.example`. To grant access, copy its rule
   with `visudo -f /etc/sudoers.d/detached-update` and replace `HOST_USER` with the service account.
   The command receives only a release version on stdin. It chooses the source, signing key and
   package path itself.
-- Cancel in Activity stops an update before dpkg begins. Once dpkg starts, it runs to completion.
-  An install failure leaves the service running. If the update installed but restart failed, use
-  Restart host to start the installed version. A lost reply leaves the outcome unknown until
-  the client checks the host again.
+- Cancel in Activity stops an update before dpkg begins; dpkg then runs to completion. A failed
+  install leaves the service running; after a failed restart, Restart host starts the new version.
 
 ## Tests
 
@@ -147,7 +144,6 @@ and operations, including agent adapter progress. The host authorizes connection
   re-pairing, denial, expiry, toast revocation and saved host reconnect and removal across restarts.
 - App `tests/remote_settings.rs`, `src/settings/remote.rs` and `src/remote/setup.rs` cover guided
   setup, relay choices and enrollment, network diagnostics, device labels, guarded actions and restart.
-- Kernel `session/tests.rs` and `session/plan_loop.rs` cover mirrored chats, asks, competing commands,
-  prompt receipts, step progress and reports across reconnect and host restart.
+- Kernel `session/tests.rs` and `session/plan_loop.rs` cover mirrored chats, asks and step reports across reconnects.
 - App `tests/remote.rs` covers pairing two desktops, popup parity, host settings and file reads
   after reconnect. `tests/plugins.rs` checks host plugin installation, table actions and TUI input.
