@@ -147,7 +147,7 @@ pub(crate) fn recover(cx: &mut App) {
                     spec.model.clone_from(&launch.model);
                     spec.effort.clone_from(&launch.effort);
                     spec.validate_choices = true;
-                    launch_run(cx, id, launch, spec, store, progress);
+                    drop(launch_run(cx, id, launch, spec, store, progress));
                 } else {
                     notice(
                         cx,
@@ -250,10 +250,10 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
             Ok(Answer::Reject) => return Err("Declined by the user.".into()),
             _ => return Err("The turn ended before the plan started.".into()),
         }
-        cx.update(|cx| {
+        let act = Act::Loop(plan.clone());
+        let (result, saved) = cx.update(|cx| {
             allowed(cx, &me, &plan.repo)?;
             let id = backend::random();
-            me.update(cx, |s, cx| s.acted(Act::Loop(plan.clone()), cx));
             let result = json!({"plan": id, "steps": plan.steps.len(), "repo": plan.repo});
             let launch = Launch {
                 plan,
@@ -266,9 +266,11 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
             };
             let mut progress = Progress::first(&id, &launch);
             progress.baseline = Some(guard);
-            launch_run(cx, id, launch, spec, store, progress);
-            Ok(result)
-        })
+            Ok::<_, String>((result, launch_run(cx, id, launch, spec, store, progress)))
+        })?;
+        saved.await.map_err(|_| STOPPED)??;
+        cx.update(|cx| me.update(cx, |s, cx| s.acted(act, cx)));
+        Ok(result)
     })
 }
 
@@ -279,7 +281,7 @@ fn launch_run(
     mut spec: Spec,
     store: Arc<Store>,
     progress: Progress,
-) {
+) -> oneshot::Receiver<Result<(), String>> {
     spec.mode = Mode::Full.as_str().into();
     spec.local_git = true;
     let (stop, cancelled) = oneshot::channel();
@@ -300,8 +302,14 @@ fn launch_run(
         store,
         cancelled: cancelled.shared(),
     };
+    let (started, saved) = oneshot::channel();
     let task = cx.spawn(async move |cx| {
-        let result = run.execute(progress, cx).await;
+        let result = run.save(cx, &progress).await;
+        _ = started.send(result.as_ref().map(|_| ()).map_err(ToString::to_string));
+        let result = match result {
+            Ok(()) => run.execute(progress, cx).await,
+            Err(e) => Err(e),
+        };
         cx.update(|cx| {
             cx.global_mut::<Sessions>().loops.remove(&run.id);
             inbox::changed(cx);
@@ -324,6 +332,7 @@ fn launch_run(
         },
     );
     inbox::changed(cx);
+    saved
 }
 
 pub(super) fn resume(
@@ -659,8 +668,8 @@ impl Run {
             let owner = self.launch.owner.clone();
             let started = cx.update(|cx| tasks::plan_started(cx, owner, &self.id, steps));
             p.tasks = Some(started.await);
+            self.save(cx, &p).await?;
         }
-        self.save(cx, &p).await?;
         let mut state = self.save_progress(cx, None).await?;
         loop {
             let running = cx.update(|cx| self.running(cx)).is_ok();
@@ -1806,6 +1815,15 @@ mod tests {
             attempt: Attempt::default(),
         };
         store.save_plan("plan", &(&launch, p)).unwrap();
+        let started = cx.update(|cx| {
+            tasks::plan_started(
+                cx,
+                launch.owner.clone(),
+                "plan",
+                vec![launch.plan.steps[0].item.clone()],
+            )
+        });
+        let original_tasks = cx.foreground_executor().block_test(started);
         let checked = if dirty {
             fs::write(Path::new(&repo).join("abandoned.txt"), "unfinished").unwrap();
             None
@@ -1826,6 +1844,10 @@ mod tests {
 
         cx.update(recover);
         crate::wait_until(cx, |cx| !busy(cx, &repo));
+        let (ws, owner) = &launch.owner;
+        let tasks = detached_core::sessions::tasks::list(&f.core, ws, owner).unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].id, original_tasks[0]);
         let records = store.steps().unwrap();
         assert_eq!(records.len(), 1);
         let record = &records[0];

@@ -1280,6 +1280,41 @@ fn answer_plan(chat: &Entity<Session>, answer: Answer, cx: &mut TestAppContext) 
 
 #[cfg(unix)]
 #[gpui::test]
+fn a_plan_launch_fails_if_its_first_checkpoint_cannot_be_saved(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, checkout) = plan_chat(&f, "true", cx);
+    let plan = json!({"action": "loop", "args": {
+        "repo": checkout, "branch": "loop-tree",
+        "steps": [{"item": "fake: wait pending", "check": "true"}]
+    }});
+    chat.update(cx, |s, cx| s.prompt(format!("act {plan}"), cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    let store = run_record::Store::open(&f.core, Path::new(&checkout)).unwrap();
+    std::fs::write(store.plan_store().unwrap(), "").unwrap();
+    answer_plan(&chat, Answer::Once, cx);
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    let response = cx.read(|cx| said_from(&chat, 0, cx));
+    assert!(response.contains("error: "), "{response}");
+    cx.read(|cx| {
+        assert!(!plan_loop::busy(cx, &checkout));
+        assert!(
+            !chat
+                .read(cx)
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Act(Act::Loop(_))))
+        );
+        let (ws, owner) = chat.read(cx).who.workset.as_ref().unwrap();
+        assert!(
+            sessions::tasks::list(&f.core, ws, owner)
+                .unwrap()
+                .is_empty()
+        );
+    });
+}
+
+#[cfg(unix)]
+#[gpui::test]
 fn a_plan_retries_a_failed_gate_in_place_then_dispatches_a_fresh_worker(cx: &mut TestAppContext) {
     use detached_core::run_record::GateResult;
 

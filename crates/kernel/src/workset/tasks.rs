@@ -93,12 +93,22 @@ pub(crate) fn plan_started(
         remove: vec![],
     };
     let done = logged(cx, owner, move |core, ws, id| {
-        tasks::edit(core, ws, id, &edit)
+        let kept: Vec<_> = tasks::list(core, ws, id)?
+            .into_iter()
+            .filter(|t| t.by == by)
+            .collect();
+        if kept.is_empty() {
+            let mut all = tasks::edit(core, ws, id, &edit)?;
+            Ok(all.split_off(all.len() - n))
+        } else {
+            Ok(kept)
+        }
     });
     cx.spawn(async move |_| {
-        let all = done.await.unwrap_or_default();
-        all[all.len().saturating_sub(n)..]
-            .iter()
+        done.await
+            .filter(|tasks| tasks.len() == n)
+            .unwrap_or_default()
+            .into_iter()
             .map(|t| t.id)
             .collect()
     })

@@ -29,9 +29,10 @@ defined check and the run-record store.
 1. Verify the checkout is a clean, trusted worktree in the mission, its agent settings are trusted
    and its defined check allows agent starts. Capture the trust fingerprint and protected refs.
    Show the plan, checkout, stage branch and starting SHA for confirmation, then publish initial STATE.
-   Once confirmed, the run adds one session task per step (`by: loop:<plan id>`) before its first
-   step and saves their ids in its progress; a passing step ticks its own task by id, so a
-   replayed step ticks nothing new (`crates/kernel/src/workset/tasks.rs`). A failed task write
+   The launch returns its id after saving the approved plan in `active.json`. A failed save
+   returns an error and releases the checkout. The run then adds one session task per step (`by: loop:<plan id>`) before its first
+   step and saves their ids in its progress. Recovery reuses tasks marked with that plan id.
+   A passing step ticks its own task by id, so replaying the step ticks nothing new (`crates/kernel/src/workset/tasks.rs`). A failed task write
    is a notice, never a stop.
 2. Wait for busy chats on the same provider before dispatching a step or retry, except the
    conductor and chats waiting for the owner's answer. Open a
@@ -52,7 +53,8 @@ defined check and the run-record store.
    without a known reset pauses for resume. A retry reopens the same worker with the last reason,
    STATE and any guidance.
 6. After two consecutive repeats of the same stage snapshot or gate failing set, pause for
-   approval and clear the streak on approved resume. Five unsuccessful attempts end the step and the plan. Usage-limit failures are exempt.
+   approval and clear the streak on approved resume. Five unsuccessful attempts end the plan.
+   Usage-limit failures are exempt.
    A spent budget also pauses for approval before another dispatch, even after a passing step.
 7. On startup, reopen active checkpoints in the workspace repositories. Restore saved pauses
    and reset waits. For an interrupted dispatch, a clean descendant of the dispatched HEAD goes
