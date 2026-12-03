@@ -70,10 +70,10 @@ defined check and the run-record store.
 - One plan loop owns the checkout until it completes or stops. The worker commits its changes.
 - The worker, its defined processes and the plan's check start with Git transports disabled
   through `GIT_ALLOW_PROTOCOL`. Orchestrator mode gives the worker a full shell.
-- The runner compares refs in the stage repository to the approved baseline. The stage branch
-  and Detached's turn and recovery refs may move. A change to any other ref pauses the plan,
-  including a change made from another checkout. The owner must restore those refs before
-  continuing.
+- The runner compares local branches to the approved baseline. A branch that existed then and
+  is checked out in no worktree pauses the plan if it moves or goes. The stage branch, branches
+  checked out elsewhere, new branches, tags, remote-tracking refs and the stash may change.
+  The owner's confirmation takes the current branches as the new baseline.
 - A trust change ends the active worker and saves a checkpoint. Resuming rechecks checkout
   trust and agent settings before accepting the current fingerprint. A saved plan from before
   trust baselines were recorded also requires confirmation before continuing.
@@ -97,14 +97,15 @@ defined check and the run-record store.
 ## Tests
 
 - `crates/core/src/sessions/plan_loop.rs` covers brief content, checkout and report validation,
-  rejecting a check that changes the worktree, detecting changed trust and protected refs,
+  rejecting a check that changes the worktree, detecting changed trust and protected branches,
   blocking a Git push from a plan check, and classifying interrupted dispatches.
 - `crates/core/src/git/snapshot.rs` checks that both staged and working contents are backed up
   before cleanup and ignored files are kept.
 - `crates/kernel/src/session/tests.rs` covers a failed gate, the resumed conversation, a fresh
   worker for the next step, saved reports and metrics, and STATE on disk and in the brief after
   approval. It also covers budget approval, patience, the hard stop, reset timing, and chat
-  priority before retry, and checkpointing a running step on trust revocation.
+  priority before retry, checkpointing a running step on trust revocation, and a confirmed
+  resume accepting a deleted branch.
 - The session tests also check a worker that sleeps to a saved reset without receiving one from
   its own connection.
 - `crates/kernel/src/session/plan_loop.rs` replays saved dispatches and checks that a landed

@@ -265,7 +265,7 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
                 start: base,
             };
             let mut progress = Progress::first(&id, &launch);
-            progress.guard = Some(guard);
+            progress.baseline = Some(guard);
             launch_run(cx, id, launch, spec, store, progress);
             Ok(result)
         })
@@ -455,7 +455,7 @@ struct Progress {
     recovery_head: Option<String>,
     phase: Phase,
     #[serde(default)]
-    guard: Option<Guard>,
+    baseline: Option<Guard>,
     #[serde(default)]
     checkpoint: Option<String>,
     /// The ids of the steps' tasks, once written.
@@ -535,7 +535,7 @@ impl Progress {
                 hint: None,
                 reset: None,
             },
-            guard: None,
+            baseline: None,
             checkpoint: None,
             tasks: None,
         }
@@ -664,7 +664,7 @@ impl Run {
             if !running && !matches!(p.phase, Phase::Settled { .. }) {
                 break;
             }
-            let guard = p.guard.clone();
+            let guard = p.baseline.clone();
             match p.phase.clone() {
                 Phase::Ready { reset, .. } => {
                     if let Some(at) = reset
@@ -866,7 +866,7 @@ impl Run {
     }
 
     async fn guard_issue(&self, cx: &mut AsyncApp, p: &Progress) -> Option<String> {
-        match (p.guard.as_ref(), self.guard(cx).await) {
+        match (p.baseline.as_ref(), self.guard(cx).await) {
             (_, Err(e)) => Some(e.to_string()),
             (Some(guard), Ok(current)) => guard.check(&current).err().map(|e| e.to_string()),
             (None, Ok(_)) => Some("This saved plan needs a trust and ref checkpoint.".into()),
@@ -940,12 +940,8 @@ impl Run {
                 return Ok(false);
             };
             match self.guard(cx).await {
-                Ok(current)
-                    if p.guard
-                        .as_ref()
-                        .is_none_or(|guard| guard.refs == current.refs) =>
-                {
-                    p.guard = Some(current);
+                Ok(current) => {
+                    p.baseline = Some(current);
                     p.checkpoint = None;
                     if let Phase::Ready { hint: previous, .. } = &mut p.phase
                         && hint.is_some()
@@ -953,13 +949,6 @@ impl Run {
                         *previous = hint;
                     }
                     self.save(cx, p).await?;
-                }
-                Ok(current) => {
-                    p.checkpoint = p
-                        .guard
-                        .as_ref()
-                        .and_then(|guard| guard.check(&current).err())
-                        .map(|e| e.to_string());
                 }
                 Err(e) => p.checkpoint = Some(e.to_string()),
             }
@@ -1117,7 +1106,10 @@ impl Run {
             unreachable!("dispatch starts from a ready step");
         };
         let step = &mut p.step;
-        let guard = p.guard.clone().expect("a dispatch has a trust checkpoint");
+        let guard = p
+            .baseline
+            .clone()
+            .expect("a dispatch has a trust checkpoint");
         let trust = guard.trust.clone();
         let past = step.worker.clone();
         let retry = step.failure.take();
@@ -1795,7 +1787,7 @@ mod tests {
         };
         let store = Store::open(&f.core, Path::new(&repo)).unwrap();
         let mut p = Progress::first("plan", &launch);
-        p.guard = Some(launch.plan.guard(&f.core, &launch.owner, &CLAUDE).unwrap());
+        p.baseline = Some(launch.plan.guard(&f.core, &launch.owner, &CLAUDE).unwrap());
         p.step.attempts = 1;
         p.phase = Phase::Dispatched {
             id: "dispatch".into(),

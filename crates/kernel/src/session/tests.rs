@@ -1488,6 +1488,53 @@ fn a_plan_checkpoints_when_a_running_steps_trust_is_revoked(cx: &mut TestAppCont
 
 #[cfg(unix)]
 #[gpui::test]
+fn a_confirmed_resume_accepts_a_branch_moved_outside_the_plan(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, checkout) = plan_chat(&f, "true", cx);
+    let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    let git = |args: &[&str]| {
+        use detached_core::git::runner::{Kind, out};
+        out(&f.core.env(), Path::new(&f.repo), args, Kind::Write).unwrap();
+    };
+    git(&["branch", "kept"]);
+    let plan = json!({"action": "loop", "args": {
+        "repo": checkout, "branch": "loop-tree", "steps": [{
+            "item": "fake: wait moved; write result.txt done; commit result; report-step Done",
+            "check": "Check the result"
+        }]
+    }});
+    let prompt = format!("act {}", plan.to_string().replace(';', r"\u003b"));
+    chat.update(cx, |s, cx| s.prompt(prompt, cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    answer_plan(&chat, Answer::Once, cx);
+    wait_until(cx, |cx| all(cx).any(|s| s.read(cx).is_worker()));
+    git(&["tag", "fetched"]);
+    git(&["update-ref", "refs/remotes/origin/fetched", "HEAD"]);
+    git(&["branch", "-D", "kept"]);
+    std::fs::write(f.dir.path().join("claude-config/moved"), "").unwrap();
+    let reported = |cx: &App, text: &str| {
+        inbox::Messages::get(cx)
+            .inbox(&conductor)
+            .iter()
+            .any(|m| m.report && m.text.contains(text))
+    };
+    wait_until(cx, |cx| {
+        reported(cx, "Branch kept moved") && chat.read(cx).state == State::Idle
+    });
+    let store = run_record::Store::open(&f.core, Path::new(&checkout)).unwrap();
+    let (id, _) = store.active_plans::<Value>().unwrap().remove(0).unwrap();
+    let resume = format!(
+        "act {}",
+        json!({"action": "resume_loop", "args": {"plan": id}})
+    );
+    chat.update(cx, |s, cx| s.prompt(resume, cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    answer_plan(&chat, Answer::Once, cx);
+    wait_until(cx, |cx| reported(cx, "passed step 1 of 1"));
+}
+
+#[cfg(unix)]
+#[gpui::test]
 fn a_stalled_plan_requires_approval_and_hard_stops_at_five_attempts(cx: &mut TestAppContext) {
     let f = boot_fake(cx, Fake::Claude);
     let (chat, checkout) = plan_chat(&f, "echo 'error: still broken'; exit 7", cx);

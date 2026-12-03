@@ -1,13 +1,13 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use super::{acceptance::ancestor, worker_checkout};
 use crate::adapters::Provider;
 use crate::docs::Docs;
 use crate::error::{Error, Result};
-use crate::git::runner::{Kind, Opts, out, run};
+use crate::git::runner::{Kind, out};
 use crate::git::{arg, locked, snapshot, status};
 use crate::processes::{self, Agents, gate};
 use crate::state::AppState;
@@ -51,16 +51,22 @@ pub enum Recovery {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Guard {
     pub trust: String,
-    pub refs: String,
+    /// Local branches other than the stage; empty for one checked out in a worktree.
+    pub heads: BTreeMap<String, String>,
 }
 
 impl Guard {
     pub fn check(&self, current: &Self) -> Result<()> {
-        if self.refs != current.refs {
-            return Err(Error::Other(
-                "A Git ref outside the stage branch moved. Restore the other refs before continuing."
-                    .into(),
-            ));
+        for (name, oid) in self.heads.iter().filter(|(_, oid)| !oid.is_empty()) {
+            if current
+                .heads
+                .get(name)
+                .is_none_or(|now| !now.is_empty() && now != oid)
+            {
+                return Err(Error::Other(format!(
+                    "Branch {name} moved outside the plan. Continuing accepts the current branches."
+                )));
+            }
         }
         if self.trust != current.trust {
             return Err(Error::Other(
@@ -96,32 +102,31 @@ impl Plan {
     ) -> Result<Guard> {
         worker_checkout(core, &owner.0, &owner.1, &self.repo)?;
         let trust = trusted_project(core, &self.repo, provider)?;
-        let refs = run(
+        let refs = out(
             &core.env(),
             Path::new(&self.repo),
             &[
                 "for-each-ref",
-                "--format=%(refname) %(objectname) %(symref)",
+                "--format=%(refname:strip=2)%00%(objectname)%00%(worktreepath)",
+                "refs/heads",
             ],
             Kind::Read,
-            Opts::default(),
-        )?
-        .ok()?
-        .stdout;
-        let stage = format!("refs/heads/{} ", self.branch);
-        let mut hash = Sha256::new();
-        for line in refs.split_inclusive(|&b| b == b'\n') {
-            if !line.starts_with(stage.as_bytes())
-                && !line.starts_with(snapshot::REFS.as_bytes())
-                && !line.starts_with(b"refs/detached/loop/")
-            {
-                hash.update(line);
-            }
-        }
-        Ok(Guard {
-            trust,
-            refs: hex::encode(hash.finalize()),
-        })
+        )?;
+        let heads = refs
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.split('\0');
+                let (name, oid) = (parts.next()?, parts.next()?);
+                let checked_out = parts.next().is_some_and(|path| !path.is_empty());
+                (name != self.branch).then(|| {
+                    (
+                        name.to_owned(),
+                        if checked_out { "" } else { oid }.to_owned(),
+                    )
+                })
+            })
+            .collect();
+        Ok(Guard { trust, heads })
     }
 
     pub fn prepare(&self, core: &AppState, owner: &(String, String)) -> Result<String> {
@@ -383,6 +388,7 @@ mod tests {
         );
         marks::mark_repo(&sb.state, repo.to_str().unwrap()).unwrap();
         let base = plan.prepare(&sb.state, &owner).unwrap();
+        sb.git(&repo, &["branch", "kept"]);
         let read_guard = || plan.guard(&sb.state, &owner, &CLAUDE);
         let guard = read_guard().unwrap();
         let mut report = StepReport {
@@ -404,14 +410,29 @@ mod tests {
         assert!(plan.verify(&sb.state, &owner, &base, &report).is_ok());
         assert!(guard.check(&read_guard().unwrap()).is_ok());
         sb.git(tree, &["tag", "other"]);
+        sb.git(
+            tree,
+            &["update-ref", "refs/remotes/origin/main", &report.sha],
+        );
+        sb.git(tree, &["branch", "new"]);
+        sb.commit(
+            &repo,
+            "main.md",
+            "elsewhere",
+            "main moves in its own checkout",
+        );
+        assert!(guard.check(&read_guard().unwrap()).is_ok());
+        sb.git(tree, &["branch", "-f", "kept", &report.sha]);
+        let moved = read_guard().unwrap();
         assert!(
             guard
-                .check(&read_guard().unwrap())
+                .check(&moved)
                 .unwrap_err()
                 .to_string()
-                .contains("outside the stage branch")
+                .contains("Branch kept moved")
         );
-        sb.git(tree, &["tag", "-d", "other"]);
+        assert!(moved.check(&read_guard().unwrap()).is_ok());
+        sb.git(tree, &["branch", "-f", "kept", &base]);
         assert!(matches!(
             plan.recover(&sb.state, &owner, &base, "dispatch", None).unwrap(),
             Recovery::Verify(recovered) if recovered.sha == report.sha && recovered.summary == "step"
