@@ -57,7 +57,7 @@ fn step(by: isize, window: &mut Window, cx: &mut App) {
         .chain(
             w.sessions()
                 .iter()
-                .filter(|s| s.listed())
+                .filter(|s| s.visible())
                 .map(|s| s.id.as_str()),
         )
         .collect();

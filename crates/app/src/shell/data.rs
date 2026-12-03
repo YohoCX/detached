@@ -620,7 +620,7 @@ pub(crate) fn mission_cards(cx: &App) -> (Vec<MissionCard>, Vec<MissionCard>) {
     let mut ready = Vec::new();
     let mut working = Vec::new();
 
-    for set in w.sessions().iter().filter(|s| s.listed()) {
+    for set in w.sessions().iter().filter(|s| s.visible()) {
         let asks = session_asks(ws, &set.id, cx).count();
         let running = chat::open(cx)
             .into_iter()

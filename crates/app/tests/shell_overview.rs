@@ -231,7 +231,10 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
     assert!(app.find("sessions.provision").is_none());
     assert!(app.find("sessions").is_some_and(|e| e.visible()));
     assert!(app.find("session.explorer").is_none());
-    assert_eq!(app.find("rail.chats").unwrap().selected(), Some(true));
+    let row = SharedString::from(format!("sessions.row.{id}"));
+    assert_eq!(app.find("rail.chats").unwrap().selected(), Some(false));
+    assert_eq!(app.find(row.clone()).unwrap().selected(), Some(true));
+    assert_eq!(label(app, row.clone()).as_deref(), Some("New mission"));
     app.click("title.chatOnly");
     assert!(app.find("chat.only").is_some());
     app.click("title.chatTab");
@@ -239,10 +242,12 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
     assert!(app.find("doc.session-overview").is_none());
 
     app.click("rail.overview");
-    let row = SharedString::from(format!("sessions.row.{id}"));
-    assert!(app.find(row).is_none());
+    assert!(app.find(row.clone()).is_some());
     assert!(app.find("overview.ready").is_none());
-    assert!(app.find("overview.working").is_none());
+    assert!(app.find("overview.working").is_some());
+    app.click("sessions.row.main");
+    app.update(|w, cx| actions::dispatch(w, cx, "session.next"));
+    assert!(app.workspace(|w, _| w.session_id() == id));
     app.click("sessions.row.main");
     assert!(app.workspace(|w, _| w.session_id() == sessions::MAIN));
     app.press(if cfg!(target_os = "macos") {
@@ -277,7 +282,7 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
     assert!(app.workspace(|w, _| w.session_id() == id && w.shown() == doc.as_ref()));
 
     app.click("rail.overview");
-    app.click("overview.newMission");
+    app.click("title.newMission");
     wait_until(app, |app| {
         app.workspace(|w, _| w.session_tab_only() && w.session_id() != id)
             && app.find("chat.composer").is_some()

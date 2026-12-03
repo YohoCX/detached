@@ -527,7 +527,12 @@ impl Palette {
                     detached_core::sessions::MAIN.into(),
                     "Main checkouts".into(),
                 )];
-                items.extend(w.sessions().iter().filter(|s| s.listed()).map(session_item));
+                items.extend(
+                    w.sessions()
+                        .iter()
+                        .filter(|s| s.visible())
+                        .map(session_item),
+                );
                 items.extend(
                     dock::switchable_tabs(cx, query.is_empty())
                         .into_iter()
