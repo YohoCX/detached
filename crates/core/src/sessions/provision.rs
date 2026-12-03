@@ -357,7 +357,7 @@ pub fn new_mission(core: &AppState, workspace: Option<&str>) -> Result<(String, 
     };
     let set = Workset {
         id: crate::backend::random()[..16].into(),
-        name: "New mission".into(),
+        name: NEW_MISSION.into(),
         members: vec![],
         branch: None,
         archived: None,

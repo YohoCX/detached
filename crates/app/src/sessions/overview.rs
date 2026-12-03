@@ -4,6 +4,7 @@ mod chats;
 mod checkouts;
 mod room;
 mod status;
+mod tasks;
 
 use std::collections::{HashMap, HashSet};
 
@@ -128,6 +129,7 @@ struct NamedOverview {
     quick_prompt: Option<(String, String, Task<()>)>,
     _prompt_sub: Subscription,
     changes: Entity<WorkingChanges>,
+    tasks: Entity<tasks::TaskList>,
     activity: OverviewActivity,
     overlaps: Option<Interest<Vec<Overlap>>>,
     preview: PreviewPane,
@@ -155,6 +157,7 @@ impl NamedOverview {
             quick_prompt: None,
             _prompt_sub,
             changes: cx.new(WorkingChanges::new),
+            tasks: cx.new(|cx| tasks::TaskList::new(window, cx)),
             activity: OverviewActivity::new(cx),
             preview: PreviewPane::default(),
             pipelines: None,
@@ -510,6 +513,7 @@ impl Overview {
                         .children(running),
                 )
             })
+            .child(named.tasks.clone())
             .child(room::turns_section(&turns, &named.expanded_turns, cx))
             .child(chats::block(cx))
             .child(room::group_section(&group, cx))

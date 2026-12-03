@@ -584,6 +584,7 @@ pub struct Shell {
     review_bases: HashMap<EntityId, Interest<detached_core::api::SessionBase>>,
     plugins: (kernel::calls::ScopeId, Interest<Vec<Plugin>>),
     quota: Interest<Snapshot>,
+    tasks: Interest<kernel::workset::tasks::Tasks>,
     plugin_tabs: Vec<Registration>,
     plugin_keys: Vec<(String, String)>,
     observed: HashMap<EntityId, Subscription>,
@@ -609,7 +610,8 @@ impl Shell {
         let scope = Workspace::get(cx).scope().clone();
         let plugin_scope = scope.id().clone();
         let plugins_interest = Interest::view(kernel::plugins::list(cx, scope.clone()), cx);
-        let quota = Interest::shared_view(session::limits::get(cx, scope), cx);
+        let quota = Interest::shared_view(session::limits::get(cx, scope.clone()), cx);
+        let tasks = Interest::shared_view(kernel::workset::tasks::get(cx, scope), cx);
         let hosts = crate::remote::Hosts::global(cx);
         window.on_window_should_close(cx, dock::confirm_window_close);
         let mut subscriptions = vec![
@@ -756,6 +758,7 @@ impl Shell {
             review_bases: HashMap::new(),
             plugins: (plugin_scope, plugins_interest),
             quota,
+            tasks,
             plugin_tabs: vec![],
             plugin_keys: vec![],
             observed: HashMap::new(),
@@ -771,6 +774,7 @@ impl Shell {
         let scope = Workspace::get(cx).scope().clone();
         if &self.plugins.0 != scope.id() {
             self.quota = Interest::shared_view(session::limits::get(cx, scope.clone()), cx);
+            self.tasks = Interest::shared_view(kernel::workset::tasks::get(cx, scope.clone()), cx);
             self.plugins = (
                 scope.id().clone(),
                 Interest::view(kernel::plugins::list(cx, scope.clone()), cx),

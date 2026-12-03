@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use super::{End, Item, Session, Sessions, State, Worker, all, work};
 use crate::activity::Activity;
 use crate::calls::ScopeId;
+use crate::workset::tasks;
 use crate::{blocking, inbox};
 
 pub const KIND: &str = "loop";
@@ -254,6 +255,8 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
             let id = backend::random();
             me.update(cx, |s, cx| s.acted(Act::Loop(plan.clone()), cx));
             let result = json!({"plan": id, "steps": plan.steps.len(), "repo": plan.repo});
+            let items = plan.steps.iter().map(|s| s.item.clone()).collect();
+            tasks::plan_started(cx, owner.clone(), &id, items);
             let launch = Launch {
                 plan,
                 owner,
@@ -793,6 +796,10 @@ impl Run {
                         None
                     };
                     cx.update(|cx| self.publish(cx, &p));
+                    if p.step.failure.is_none() {
+                        let (owner, item) = (self.launch.owner.clone(), p.step.item.clone());
+                        cx.update(|cx| tasks::step_passed(cx, owner, &self.id, item));
+                    }
                     self.deliver(cx, &p.step, self.outcome(&p.step, &next))
                         .await?;
                     let (hint, reset) = match next {

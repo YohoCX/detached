@@ -28,6 +28,8 @@ defined check and the run-record store.
 1. Verify the checkout is a clean, trusted worktree in the mission, its agent settings are trusted
    and its defined check allows agent starts. Capture the trust fingerprint and protected refs.
    Show the plan, checkout, stage branch and starting SHA for confirmation, then publish initial STATE.
+   Once confirmed, add one session task per step (`by: loop:<plan id>`); a passing step ticks its
+   task (`crates/kernel/src/workset/tasks.rs`). A failed task write is a notice, never a stop.
 2. Wait for active chats using the same provider before dispatching a step or retry. Open a
    fresh worker conversation for each step in orchestrator mode, with the conductor's provider
    and model choices. Its host actions are `proc` on the stage checkout and `report_step`.

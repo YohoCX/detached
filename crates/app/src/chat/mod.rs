@@ -1089,17 +1089,18 @@ pub(crate) fn state_icon(state: State, cx: &App) -> AnyElement {
 
 pub(crate) fn tab_title(repo: &str, n: u32, cx: &App) -> SharedString {
     let chat = find_here(repo, n, cx);
-    if let Some(topic) = chat.as_ref().and_then(|s| s.read(cx).topic(cx)) {
-        return first_line(topic).into();
-    }
-    if Workspace::get(cx).scope().id().is_local()
-        && sessions::chat_owner(kernel::core(cx), repo)
-            .and_then(|(ws, id)| session_workset(ws, id, cx))
-            .is_some_and(Workset::tab_only)
-    {
-        "New mission".into()
-    } else {
-        "New chat".into()
+    let topic = chat.as_ref().and_then(|s| s.read(cx).topic(cx));
+    let mission = (Workspace::get(cx).scope().id().is_local())
+        .then(|| sessions::chat_owner(kernel::core(cx), repo))
+        .flatten()
+        .and_then(|(ws, id)| session_workset(ws, id, cx))
+        .filter(|set| set.tab_only());
+    match (mission, topic) {
+        (Some(set), topic) if set.name != sessions::NEW_MISSION || topic.is_none() => {
+            set.name.clone().into()
+        }
+        (_, Some(topic)) => first_line(topic).into(),
+        _ => "New chat".into(),
     }
 }
 

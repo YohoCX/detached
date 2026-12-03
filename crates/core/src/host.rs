@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::backend::Tools;
 use crate::run_record::Scope;
 use crate::sessions::plan_loop::{Plan, StepReport};
+use crate::sessions::tasks::Edit;
 
 pub const READ: &str = "detached_read";
 pub const ACT: &str = "detached_act";
@@ -44,6 +45,8 @@ pub enum Act {
     Loop(Plan),
     ResumeLoop(ResumeLoop),
     ReportStep(StepReport),
+    Track(Edit),
+    Name(NameAct),
 }
 
 impl Act {
@@ -68,6 +71,8 @@ impl Act {
             Act::Loop(_) => "loop",
             Act::ResumeLoop(_) => "resume_loop",
             Act::ReportStep(_) => "report_step",
+            Act::Track(_) => "track",
+            Act::Name(_) => "name",
         }
     }
 }
@@ -271,6 +276,12 @@ pub struct WorkAct {
     pub brief: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Scope>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NameAct {
+    pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -637,7 +648,25 @@ fn tools(role: Role) -> Value {
         );
     }
     if role == Role::Mission {
-        act_description.push_str(" As the mission conductor, use the scope the owner agreed to.");
+        actions.extend(["track", "name"]);
+        args.extend([
+            object(
+                json!({"items": {"type": "array", "items": object(
+                    json!({"id": {"type": "integer", "description": "A task's id; leave out to add one"},
+                        "title": s("Required for a new task"), "done": {"type": "boolean"},
+                        "by": s("Who does it: a worker id or loop:<plan id>")}), &[])},
+                    "remove": {"type": "array", "items": {"type": "integer"}, "description": "Ids to remove"}}),
+                &[],
+            ),
+            object(json!({"name": s("A few words, like a task title")}), &["name"]),
+        ]);
+        act_description.push_str(
+            " As the mission conductor, use the scope the owner agreed to. `track` keeps this \
+             session's task checklist: add items, tick them done, name who does one (`by`: a \
+             worker id or `loop:<plan id>`), remove; returns the list. Keep it current as work \
+             moves. `name` names this mission once, while it is still \"New mission\"; the \
+             owner's name stays.",
+        );
         read_description.push_str(
             " As the mission conductor, ask the owner for the goal, limits, what done looks like, \
              and how to check it. Before proposing a way of working, read its playbook, \
@@ -645,7 +674,9 @@ fn tools(role: Role) -> Value {
              options, plan-review for a written plan, or loop for several independently checkable \
              results. Pass `repo` with a session checkout's path for its override, or omit it for \
              the built-in. Estimate scope only. Leave implementation to workers except for a small \
-             change the owner asks you to make directly.",
+             change the owner asks you to make directly. Write the agreed plan into `track` and \
+             tick each item as it finishes. Once the goal is agreed, name the mission with `name`: \
+             a few words in the owner's language, like a task title.",
         );
     }
     let act = object(
@@ -818,6 +849,39 @@ mod tests {
         let extra = json!({"action": "define", "args": {"repo": "/api", "name": "dev",
             "command": "npm run dev", "agents": "start"}});
         assert_eq!(call(&tools, ACT, extra)["isError"], true);
+    }
+
+    #[test]
+    fn track_and_name_are_advertised_to_missions_alone() {
+        for (role, mission) in [(Role::Session, false), (Role::Mission, true)] {
+            let listed =
+                server_as(role, |_| Ok(Value::Null))(json!({"id": 1, "method": "tools/list"}));
+            let actions = &listed["result"]["tools"][1]["inputSchema"]["properties"]["action"];
+            for act in ["track", "name"] {
+                assert_eq!(
+                    actions["enum"].as_array().unwrap().contains(&json!(act)),
+                    mission
+                );
+            }
+        }
+        let tools = server_as(Role::Mission, |call| match call {
+            Call::Act(act @ (Act::Track(_) | Act::Name(_))) => Ok(json!(act)),
+            _ => Err("Expected track or name".into()),
+        });
+        let list = call(&tools, ACT, json!({"action": "track", "args": {}}));
+        let got: Value =
+            serde_json::from_str(list["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(got["args"], json!({"items": [], "remove": []}));
+        let tick = json!({"action": "track", "args": {"items": [{"id": 2, "done": true}]}});
+        assert_eq!(call(&tools, ACT, tick)["isError"], false);
+        let extra = json!({"action": "track", "args": {"items": [{"id": 2, "state": "done"}]}});
+        assert_eq!(call(&tools, ACT, extra)["isError"], true);
+        let name = json!({"action": "name", "args": {"name": "Faster search"}});
+        assert_eq!(call(&tools, ACT, name)["isError"], false);
+        assert_eq!(
+            call(&tools, ACT, json!({"action": "name", "args": {}}))["isError"],
+            true
+        );
     }
 
     #[test]

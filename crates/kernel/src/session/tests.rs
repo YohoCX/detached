@@ -1398,6 +1398,12 @@ fn a_plan_retries_a_failed_gate_in_place_then_dispatches_a_fresh_worker(cx: &mut
         std::fs::read_to_string(Path::new(checkout).join("second.txt")).unwrap(),
         "done"
     );
+    let (ws, id) = chat.read_with(cx, |s, _| s.who.workset.clone().unwrap());
+    let by = format!("loop:{}", first.plan);
+    wait_until(cx, |_| {
+        let tasks = sessions::tasks::list(&f.core, &ws, &id).unwrap();
+        tasks.len() == 2 && tasks.iter().all(|t| t.done && t.by.as_deref() == Some(&by))
+    });
 }
 
 #[cfg(unix)]
@@ -2959,4 +2965,50 @@ fn define_makes_a_startable_process_and_keeps_an_owner_s_lower_access(cx: &mut T
         processes::get(&f.core, repo, "web").unwrap().agents,
         Agents::Start
     );
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_mission_keeps_its_tasks_and_names_itself_once(cx: &mut TestAppContext) {
+    use crate::resource::Interest;
+    use crate::workset::tasks;
+
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, _) = plan_chat(&f, "true", cx);
+    let (_, adopted) = chat.read_with(cx, |s, _| s.who.workset.clone().unwrap());
+    let _held = cx.update(|cx| {
+        let scope = Workspace::get(cx).scope().clone();
+        Interest::new(tasks::get(cx, scope), cx)
+    });
+    let add =
+        json!({"action": "track", "args": {"items": [{"title": "Parse"}, {"title": "Test"}]}});
+    assert!(turn(&chat, &format!("act {add}"), cx).contains(r#""title":"Parse""#));
+    wait_until(cx, |cx| tasks::progress(cx, &adopted) == Some((0, 2)));
+    let tick =
+        json!({"action": "track", "args": {"items": [{"id": 2, "done": true}], "remove": [1]}});
+    turn(&chat, &format!("act {tick}"), cx);
+    wait_until(cx, |cx| tasks::progress(cx, &adopted) == Some((1, 1)));
+    let unknown = json!({"action": "track", "args": {"remove": [7]}});
+    assert!(turn(&chat, &format!("act {unknown}"), cx).contains("No task 7"));
+    let name = json!({"action": "name", "args": {"name": "Faster search"}});
+    assert!(turn(&chat, &format!("act {name}"), cx).contains("keep its name"));
+
+    let ws = cx.update(|cx| Workspace::get(cx).id().unwrap().to_string());
+    let (_, mission) = sessions::new_mission(&f.core, Some(&ws)).unwrap();
+    let root = sessions::chat_root(&f.core, &ws, &mission.id)
+        .unwrap()
+        .join("chat");
+    let spec = Spec::new(f.provider, root.to_str().unwrap(), Kind::Chat);
+    let owner = (ws.clone(), mission.id.clone());
+    let conductor = cx.update(|cx| Session::open_in_workset(spec, None, vec![], owner, cx));
+    wait_until(cx, |cx| conductor.read(cx).state == State::Idle);
+    assert!(turn(&conductor, &format!("act {name}"), cx).contains("Faster search"));
+    wait_until(cx, |cx| {
+        Workspace::get(cx)
+            .sessions()
+            .iter()
+            .any(|s| s.id == mission.id && s.name == "Faster search")
+    });
+    let again = json!({"action": "name", "args": {"name": "Other"}});
+    assert!(turn(&conductor, &format!("act {again}"), cx).contains("keep its name"));
 }

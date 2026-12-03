@@ -5,6 +5,7 @@ use detached_core::api::{self, SessionBase};
 use detached_core::error::{Error, Result};
 use detached_core::git::worktree::{Cleanup, Preview, check_branch};
 use detached_core::host::AssembleAct;
+use detached_core::sessions::tasks::{self, Edit as TaskEdit};
 use detached_core::sessions::{self, Assembly, Candidate, Job, Member, Overlap, Request, Workset};
 use detached_core::state::{AppState, Cancel};
 use detached_core::types::{CommitSummary, RepoInfo};
@@ -47,6 +48,7 @@ pub enum WorksetQuery {
         id: String,
         act: AssembleAct,
     },
+    Tasks,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -73,6 +75,10 @@ pub enum EditSession {
         id: String,
         act: AssembleAct,
         approved: Assembly,
+    },
+    Tasks {
+        id: String,
+        edit: TaskEdit,
     },
 }
 
@@ -115,6 +121,7 @@ pub(crate) enum WorksetReply {
     AssemblyPreview(Assembly),
     Saved(Option<Workset>),
     Ran(WorksetRun),
+    Tasks(workset::tasks::Tasks),
 }
 
 impl Scope {
@@ -234,6 +241,24 @@ impl Scope {
         )
     }
 
+    pub(crate) fn session_tasks(&self, cx: &App) -> Task<Result<workset::tasks::Tasks>> {
+        self.workset_query(cx, WorksetQuery::Tasks, |reply| match reply {
+            WorksetReply::Tasks(tasks) => Some(tasks),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn edit_tasks(&self, cx: &App, id: String, edit: TaskEdit) -> Task<Result<()>> {
+        self.edit(
+            cx,
+            Call::EditSession(EditSession::Tasks { id, edit }),
+            |reply| match reply {
+                Reply::Workset(WorksetReply::Saved(None)) => Ok(()),
+                _ => Err(invalid()),
+            },
+        )
+    }
+
     pub fn edit_session(&self, cx: &App, edit: EditSession) -> Task<Result<Option<Workset>>> {
         self.edit(cx, Call::EditSession(edit), |reply| match reply {
             Reply::Workset(WorksetReply::Saved(set)) => Ok(set),
@@ -282,6 +307,7 @@ pub(super) fn query(core: &AppState, ws: &str, query: WorksetQuery) -> Result<Re
         WorksetQuery::PreviewAssembly { id, act } => {
             WorksetReply::AssemblyPreview(sessions::preview_assembly(core, ws, &id, &act)?)
         }
+        WorksetQuery::Tasks => WorksetReply::Tasks(tasks::all(core, ws)?),
     };
     Ok(Reply::Workset(reply))
 }
@@ -296,6 +322,15 @@ pub(super) fn edit(edit: EditSession, scope: &ScopeId, cx: &mut App) -> Task<Res
     };
     if let Err(e) = guard {
         return Task::ready(Err(e));
+    }
+    if let EditSession::Tasks { id, edit } = edit {
+        let done = workset::tasks::apply(cx, scope.workspace.clone(), id, move |core, ws, id| {
+            tasks::edit(core, ws, id, &edit)
+        });
+        return cx.spawn(async move |_| {
+            done.await
+                .map(|_| Reply::Workset(WorksetReply::Saved(None)))
+        });
     }
     if let EditSession::Assemble { id, act, approved } = edit {
         let (_, done) = workset::assembly::apply(scope.clone(), id, act, approved, cx);
@@ -316,7 +351,9 @@ pub(super) fn edit(edit: EditSession, scope: &ScopeId, cx: &mut App) -> Task<Res
             EditSession::Archive(id) => sessions::archive(&core, &ws, &id),
             EditSession::Resume(id) => sessions::resume(&core, &ws, &id, false),
             EditSession::Drop { id, repo } => sessions::drop_member(&core, &ws, &id, &repo),
-            EditSession::Assemble { .. } => unreachable!("assembly dispatches as an operation"),
+            EditSession::Assemble { .. } | EditSession::Tasks { .. } => {
+                unreachable!("dispatched above")
+            }
         }
         .map(Some)
     });

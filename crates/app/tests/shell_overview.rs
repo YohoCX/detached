@@ -682,3 +682,27 @@ fn the_full_rail_opens_the_file_tree(cx: &mut TestAppContext) {
     app.click("rail.files");
     assert!(app.find("session.explorer").is_some_and(|e| e.visible()));
 }
+
+#[gpui_kit::test]
+fn the_conductor_names_its_mission_once(cx: &mut TestAppContext) {
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        claude(sb, &detached_core::testutil::claude::fake());
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click("title.newMission");
+    wait_until(app, |app| app.find("chat.composer").is_some());
+    app.click("chat.composer");
+    app.input(r#"act {"action": "name", "args": {"name": "Faster search"}}"#);
+    app.press("enter");
+    wait_until(app, |app| {
+        label(app, "doc.chat").as_deref() == Some("Faster search")
+            && label(app, "title.session").is_some_and(|l| l.starts_with("Faster search"))
+    });
+    let (ws, id) = app.workspace(|w, _| (w.id().unwrap().to_owned(), w.session_id().to_owned()));
+    let again = sessions::name_mission(&app.sb.state, &ws, &id, "Other").unwrap_err();
+    assert_eq!(
+        again.to_string(),
+        "The owner named this session; keep its name."
+    );
+}

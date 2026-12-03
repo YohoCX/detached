@@ -1191,6 +1191,21 @@ fn session_row(
             .child(chat::state_icon(state, cx))
     });
 
+    let progress = set
+        .and_then(|set| kernel::workset::tasks::progress(cx, &set.id))
+        .map(|(done, total)| {
+            let label = format!("{done}/{total}");
+            div()
+                .id(SharedString::from(format!("sessions.row.{id}.tasks")))
+                .test_support()
+                .aria_label(label.clone())
+                .flex_none()
+                .font_family(mono(cx))
+                .text_size(text::label())
+                .text_color(t.muted)
+                .child(label)
+        });
+
     let sub_right_color = match meta.sub_right_signal {
         Some(Signal::Wait) => t.wait,
         Some(Signal::Ready) => t.ready,
@@ -1305,6 +1320,7 @@ fn session_row(
                                 })
                                 .child(title),
                         )
+                        .children(progress)
                         .children(badge_el)
                         .when(editable && selected, |d| {
                             d.child(

@@ -582,6 +582,42 @@ fn host_tools(
                     _ = said.send(result);
                 })
             }
+            Call::Act(act @ (Act::Track(_) | Act::Name(_))) => {
+                who.may(&act)?;
+                let (ws, id) = who.workset.clone().ok_or("Only a mission can do that.")?;
+                Box::new(move |cx| {
+                    let done = match &act {
+                        Act::Track(edit) => {
+                            let edit = edit.clone();
+                            let done = crate::workset::tasks::apply(cx, ws, id, move |c, w, s| {
+                                sessions::tasks::edit(c, w, s, &edit)
+                            });
+                            cx.spawn(async move |_| done.await.map(|t| serde_json::json!(t)))
+                        }
+                        Act::Name(n) => {
+                            let (core, name) = (crate::core(cx).clone(), n.name.clone());
+                            let scope = ScopeId::local(ws.clone());
+                            let done = blocking::run(cx, move || {
+                                sessions::name_mission(&core, &ws, &id, &name)
+                            });
+                            cx.spawn(async move |cx| {
+                                let name = done.await?;
+                                cx.update(|cx| crate::workset::publish(&scope, None, cx));
+                                Ok(serde_json::json!(name))
+                            })
+                        }
+                        _ => unreachable!("matched above"),
+                    };
+                    cx.spawn(async move |cx| {
+                        let done = done.await;
+                        if done.is_ok() {
+                            me.update(cx, |s, cx| s.acted(act, cx)).ok();
+                        }
+                        _ = said.send(done.map_err(|e| e.to_string()));
+                    })
+                    .detach();
+                })
+            }
             Call::Act(act @ (Act::Send(_) | Act::Watch(_))) => {
                 who.may(&act)?;
                 Box::new(move |cx| {
@@ -947,7 +983,12 @@ impl Session {
                     "work",
                     "loop",
                     "resume_loop",
+                    "track",
+                    "name",
                 ];
+                if !spec.session_chat {
+                    who.can = &who.can[..10];
+                }
             }
             let core = spec.session_chat.then(|| crate::core(cx).clone());
             let repos = if core.is_some() {

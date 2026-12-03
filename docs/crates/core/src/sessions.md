@@ -2,6 +2,7 @@
 covers:
   - crates/core/src/sessions.rs
   - crates/core/src/sessions/provision.rs
+  - crates/core/src/sessions/tasks.rs
 ---
 # core::sessions
 
@@ -32,6 +33,11 @@ manifests through the kernel and calls core to adopt, provision, archive, and re
 - `candidates(core, workspace)` lists linked worktrees and their adoption eligibility.
 - `adopt(core, workspace, label, paths)` creates a session from existing linked worktrees.
 - `rename(core, workspace, id, label)` updates the session name in its manifest.
+  `name_mission` does the same for the conductor's `name` act, only while the name is still
+  `NEW_MISSION`, so the owner's own name stays.
+- `tasks::list`, `tasks::all` and `tasks::edit` read and write a session's checklist in
+  `tasks.json` beside its manifest, under the sessions lock. An edit's item without an id adds a
+  task; ids grow and are never reused. A bad item or id leaves the file unchanged.
 - `new_mission(core, workspace)` saves a live empty session and returns its workspace and
   manifest. With no selected workspace it uses the active or first workspace, or creates Default.
 - `Request` carries a repository, branch, and optional base for a new member.
@@ -95,7 +101,8 @@ same manifest. Recording the first member ends the tab-only stage.
 
 ## Tests
 
-Core tests in `crates/core/src/sessions/tests.rs` cover empty mission creation, concurrent first
+`crates/core/src/sessions/tasks.rs` tests the checklist's edits and refusals.
+Core tests in `crates/core/src/sessions/tests.rs` cover naming a mission once, empty mission creation, concurrent first
 missions sharing one Default workspace, moved refs, overrides, assembly and provisioning retries,
 replaced worktrees, recreation from older manifests, worker checkout eligibility, and provider
 setup and teardown with an encrypted override.

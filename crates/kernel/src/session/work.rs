@@ -38,9 +38,6 @@ pub(super) fn spec(s: &Session, repo: &str) -> Spec {
         spec.mode = mode.into();
     }
     spec.effort = s.option("effort").map(String::from);
-    if let Some(mode) = s.option("mode") {
-        spec.mode = mode.into();
-    }
     spec.validate_choices = true;
     spec
 }

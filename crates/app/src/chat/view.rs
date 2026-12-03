@@ -2066,6 +2066,8 @@ impl ChatView {
                     Act::Gate(g) => format!("Checked {}", g.repo),
                     Act::Work(work) => format!("Started a worker in {}", work.repo),
                     Act::Loop(plan) => format!("Started a plan loop on {}", plan.branch),
+                    Act::Track(_) => "Updated the task list".into(),
+                    Act::Name(n) => format!("Named the mission {}", n.name),
                     Act::ReportStep(report) => {
                         format!("Reported step at {}\n{}", report.sha, report.summary)
                     }

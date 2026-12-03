@@ -48,6 +48,8 @@ pub enum On {
     File(String),
     /// A first read may have finished before the host installed its watch.
     RepoWatched(String),
+    /// A session's task list changed.
+    Tasks,
 }
 
 impl On {
@@ -67,7 +69,8 @@ impl On {
             | Self::Refs(_)
             | Self::Plugins
             | Self::Skills
-            | Self::Limits => None,
+            | Self::Limits
+            | Self::Tasks => None,
         }
     }
 }

@@ -140,6 +140,31 @@ fn adopts_without_touching_the_checkout_and_renames_by_id() {
 }
 
 #[test]
+fn a_mission_is_named_once_and_never_over_the_owner() {
+    let sb = Sandbox::new();
+    let (ws, set) = new_mission(&sb.state, None).unwrap();
+    let named = |label| name_mission(&sb.state, &ws, &set.id, label);
+    assert!(named(" ").is_err());
+    assert_eq!(named(" Faster search ").unwrap(), "Faster search");
+    assert!(named("Again").is_err());
+    let (_, other) = new_mission(&sb.state, Some(&ws)).unwrap();
+    rename(&sb.state, &ws, &other.id, "Owner's").unwrap();
+    let refused = name_mission(&sb.state, &ws, &other.id, "Agent's").unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "The owner named this session; keep its name."
+    );
+    let mut names: Vec<_> = list(&sb.state, &ws)
+        .unwrap()
+        .sets
+        .into_iter()
+        .map(|s| s.name)
+        .collect();
+    names.sort();
+    assert_eq!(names, ["Faster search", "Owner's"]);
+}
+
+#[test]
 fn assembly_previews_without_writes_and_keeps_ready_worktrees_on_cancel() {
     use crate::host::{AssembleAct, AssembleRepo};
     use crate::state::Cancel;

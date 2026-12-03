@@ -193,6 +193,19 @@ pauses arrive as inbox reports.
 After a trust checkpoint the owner confirms; after a patience pause or a spent budget too, unless
 you are in Auto or Full mode.
 
+### Keep the mission's task list (mission conductor)
+```json
+{"action": "track", "args": {"items": [{"title": "Parse the new config key"}, {"id": 1, "done": true}], "remove": [3]}}
+```
+Without an `id` an item is a new task; with one it changes that task. `{"args": {}}` lists them.
+A plan loop adds its steps with `by: "loop:<plan id>"` and ticks each as it passes.
+
+### Name the mission (mission conductor)
+```json
+{"action": "name", "args": {"name": "Faster repo search"}}
+```
+Once the goal is agreed; refused after the owner named the session.
+
 ## Limits
 
 - Reads: one query, no mutations, fragments, variables, directives or introspection; at most 8
@@ -202,7 +215,8 @@ you are in Auto or Full mode.
 - Scope: you see your session's repos alone; a Council participant sees its subject alone and
   cannot start a Council.
 - Actions by session: a chat has `proc`, `define`, `gate`, `send`, `watch`, `council`; a named
-  session's chat adds `assemble`, `work`, `loop`, `resume_loop`; a worker has no `define` or
-  `council`; a plan step has `proc` and `report_step` alone, and no reads.
+  session's chat adds `assemble`, `work`, `loop`, `resume_loop`; a mission conductor adds `track`
+  and `name`; a worker has no `define` or `council`; a plan step has `proc` and `report_step`
+  alone, and no reads.
 - No action commits, pushes, moves a ref or edits a file: do those with your own tools, within the
   owner's permission mode and your brief.

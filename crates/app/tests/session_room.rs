@@ -666,3 +666,56 @@ fn changes_lens_lists_committed_files_and_keeps_a_diff_note_inline(cx: &mut Test
     wait_until(app, |app| app.find(untracked.clone()).is_some());
     assert!(app.find(committed).is_some());
 }
+
+#[gpui_kit::test]
+fn the_room_keeps_a_task_list_and_the_row_shows_its_progress(cx: &mut TestAppContext) {
+    use detached_core::sessions::tasks::{self, Edit, Item};
+
+    let mut owner = (String::new(), String::new());
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = sb.state.get_settings().workspaces[0].id.clone();
+        let api = worktree(sb, "api", "topic");
+        let id = sessions::adopt(&sb.state, &ws, "Tasks", &[api.display().to_string()])
+            .unwrap()
+            .id;
+        owner = (ws, id);
+    });
+    let (ws, id) = owner;
+    app.simulate_resize(size(px(1400.), px(900.)));
+    app.click(SharedString::from(format!("sessions.row.{id}")));
+    assert!(app.find("tasks.progress").is_none());
+    app.click("tasks.add");
+    app.input("Write the parser");
+    app.press("enter");
+    wait_until(app, |app| {
+        label(app, "tasks.row.1").as_deref() == Some("Write the parser")
+    });
+    assert_eq!(label(app, "tasks.progress").as_deref(), Some("0/1"));
+    app.click("tasks.check.1");
+    wait_until(app, |app| {
+        label(app, "tasks.progress").as_deref() == Some("1/1")
+    });
+    let progress = SharedString::from(format!("sessions.row.{id}.tasks"));
+    app.click("rail.overview");
+    assert_eq!(label(app, progress.clone()).as_deref(), Some("1/1"));
+    app.click(SharedString::from(format!("sessions.row.{id}")));
+
+    let added = Edit {
+        items: vec![Item {
+            title: Some("Test it".into()),
+            by: Some("loop:p1".into()),
+            ..Item::default()
+        }],
+        remove: vec![],
+    };
+    tasks::edit(&app.sb.state, &ws, &id, &added).unwrap();
+    app.update(|_, cx| kernel::invalidate::activated(cx));
+    wait_until(app, |app| {
+        label(app, "tasks.progress").as_deref() == Some("1/2")
+    });
+    assert!(app.find("tasks.row.2").is_some());
+    app.update(|w, cx| w.hover("tasks.row.2", cx));
+    app.click("tasks.remove.2");
+    wait_until(app, |app| app.find("tasks.row.2").is_none());
+    assert_eq!(tasks::list(&app.sb.state, &ws, &id).unwrap().len(), 1);
+}

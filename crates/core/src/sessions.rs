@@ -17,6 +17,7 @@ use crate::types::RepoInfo;
 
 const MANIFEST: &str = "manifest.json";
 pub const MAIN: &str = "main";
+pub const NEW_MISSION: &str = "New mission";
 
 pub struct Listing {
     pub sets: Vec<Workset>,
@@ -770,6 +771,21 @@ pub fn adopt(core: &AppState, workspace: &str, label: &str, paths: &[String]) ->
 }
 
 pub fn rename(core: &AppState, workspace: &str, id: &str, label: &str) -> Result<()> {
+    retitle(core, workspace, id, label, false).map(drop)
+}
+
+/// The agent's naming: only while the session still has the default name.
+pub fn name_mission(core: &AppState, workspace: &str, id: &str, label: &str) -> Result<String> {
+    retitle(core, workspace, id, label, true)
+}
+
+fn retitle(
+    core: &AppState,
+    workspace: &str,
+    id: &str,
+    label: &str,
+    mission: bool,
+) -> Result<String> {
     let name = name(label)?;
     if !segment(id) || id == MAIN {
         return Err(Error::Other("Choose a named session to rename".into()));
@@ -785,14 +801,21 @@ pub fn rename(core: &AppState, workspace: &str, id: &str, label: &str) -> Result
     if value.get("id").and_then(serde_json::Value::as_str) != Some(id) {
         return Err(Error::Other(format!("Invalid session {id}")));
     }
-    value["name"] = name.into();
-    crate::store::atomic(&path, &serde_json::to_vec_pretty(&value)?)
+    if mission && value["name"] != NEW_MISSION {
+        return Err(Error::Other(
+            "The owner named this session; keep its name.".into(),
+        ));
+    }
+    value["name"] = name.clone().into();
+    crate::store::atomic(&path, &serde_json::to_vec_pretty(&value)?)?;
+    Ok(name)
 }
 
 pub mod acceptance;
 mod overlap;
 pub mod plan_loop;
 mod provision;
+pub mod tasks;
 pub use overlap::{Overlap, overlaps};
 pub use provision::*;
 
