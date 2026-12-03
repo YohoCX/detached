@@ -965,3 +965,50 @@ fn startup_reports_an_interrupted_worker_once(cx: &mut TestAppContext) {
     assert_eq!(inbox_of("conductor", cx), first);
     assert!(cx.read(|cx| Messages::get(cx).saved.dispatches.is_empty()));
 }
+
+#[gpui::test]
+fn a_failed_wake_retries_an_unread_report_under_the_group_cap(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    let (s, id) = open(
+        &f,
+        "auto",
+        "fake: say ready\nfake-wake: fail unavailable",
+        cx,
+    );
+    group(&[&id], &[&id], cx);
+    wait_until(cx, |cx| Messages::get(cx).saved.wake.contains(&id));
+    cx.update(|cx| {
+        for _ in 1..CAP {
+            assert!(spend(cx, &id, Wake::Message));
+        }
+    });
+    let saved = cx.update(|cx| report(cx, "worker", &id, "done".into()));
+    finish(cx, saved).unwrap();
+    wait_until(cx, |cx| s.read(cx).items.contains(&Item::Note(HELD.into())));
+    assert_eq!(cx.read(|cx| woken(&s, cx)), 2);
+    assert!(!inbox_of(&id, cx)[0].read);
+}
+
+#[gpui::test]
+fn a_limited_wake_waits_for_reset_before_retrying_the_unread_report(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    let reset = detached_core::council::record::now() / 1000 + 8;
+    let first = format!(
+        "fake: say ready\nfake-wake: first limited limited-until {reset}; query {{ inbox {{ text }} }}"
+    );
+    let (s, id) = open(&f, "auto", &first, cx);
+    group(&[&id], &[&id], cx);
+    let saved = cx.update(|cx| report(cx, "worker", &id, "done".into()));
+    finish(cx, saved).unwrap();
+    wait_until(cx, |cx| {
+        s.read(cx).state == State::Idle && s.read(cx).busy()
+    });
+    assert_eq!(cx.read(|cx| woken(&s, cx)), 1);
+    assert!(!inbox_of(&id, cx)[0].read);
+    wait_until(cx, |_| {
+        detached_core::council::record::now() >= reset * 1000
+    });
+    cx.executor().advance_clock(Duration::from_secs(8));
+    wait_until(cx, |cx| Messages::get(cx).inbox(&id)[0].read);
+    assert_eq!(cx.read(|cx| woken(&s, cx)), 2);
+}

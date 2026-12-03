@@ -42,6 +42,7 @@ pub const HELD: &str = "New messages wait: this group's woken turns are held aft
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Wake {
+    Retry,
     Message,
     Report,
 }

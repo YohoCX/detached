@@ -38,7 +38,9 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
    intact. The read tool also saves read status before returning the messages.
 2. `Session::wake`: busy or starting, it sets `wake_due` and is woken when its turn ends; idle,
    `spend` counts ordinary wakes against the group's cap (a lone session counts alone). Reports
-   skip the count and take priority when wake requests arrive during a turn. The woken turn keeps
+   skip the count and take priority when wake requests arrive during a turn. If a woken turn fails
+   with a report still unread, its retry uses the ordinary wake budget. A known quota reset delays
+   this retry in Auto and Full. The woken turn keeps
    the owner's Auto or Full while the agent runs in it, else asks (`wake_mode`); the backend must
    acknowledge that mode before the session records `Item::Woken` and sends `WAKE`.
 3. While a wake is pending or running, the session suspends always-rules and holds settings.

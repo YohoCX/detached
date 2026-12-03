@@ -1527,7 +1527,8 @@ impl Session {
 
     /// Waits for the limit's reset at `at` on the wall clock, which goes on while the host
     /// sleeps, then goes on with the turn.
-    fn wait_for_reset(&mut self, at: u64, cx: &mut Context<Self>) {
+    fn wait_for_reset(&mut self, at: u64, retry_wake: bool, cx: &mut Context<Self>) {
+        self.unwake();
         self.resume_at = Some(at);
         self.note(format!(
             "The turn will continue when the limit resets at {}.",
@@ -1550,7 +1551,14 @@ impl Session {
             }
             this.update(cx, |s, cx| {
                 if s.resume_at == Some(at) && s.state == State::Idle {
-                    s.go_on(cx);
+                    s.resume_at = None;
+                    if retry_wake {
+                        s.next_turn(cx);
+                        s.arm_hibernation(cx);
+                    } else {
+                        s.go_on(cx);
+                    }
+                    cx.notify();
                 }
             })
             .ok();
@@ -1677,6 +1685,14 @@ impl Session {
         let why = self.wake_due.take().map_or(why, |due| due.max(why));
         let (Some(id), Some(o)) = (self.id.clone(), self.open.as_ref()) else {
             return;
+        };
+        let why = match why {
+            Wake::Retry if inbox::pending_report(cx, &id) => Wake::Message,
+            Wake::Retry => {
+                self.unwake();
+                return cx.notify();
+            }
+            why => why,
         };
         if !inbox::spend(cx, &id, why) {
             self.note(inbox::HELD.into());
@@ -2621,20 +2637,22 @@ impl Session {
                     None if trust_moved => s.close(End::Trust, cx),
                     None if s.state == State::Running => {
                         s.state = State::Idle;
-                        if let Some(at) = reset.filter(|_| !s.cancelled) {
-                            s.wait_for_reset(at, cx);
-                        } else if !normal {
-                            s.return_queue();
+                        let retry_wake = stop.is_none()
+                            && s.woken
+                            && !s.cancelled
+                            && s.id
+                                .as_deref()
+                                .is_some_and(|id| inbox::pending_report(cx, id));
+                        if retry_wake {
+                            s.wake_due.get_or_insert(Wake::Retry);
                         }
-                        if s.resume_at.is_some() {
-                            s.unwake();
-                        } else if let Some(p) = s.queue.pop_front() {
-                            s.unwake();
-                            s.submit(p, cx);
-                        } else if let Some(why) = s.wake_due.take() {
-                            s.wake(why, cx);
+                        if let Some(at) = reset.filter(|_| !s.cancelled) {
+                            s.wait_for_reset(at, retry_wake, cx);
                         } else {
-                            s.unwake();
+                            if !normal {
+                                s.return_queue();
+                            }
+                            s.next_turn(cx);
                         }
                     }
                     None => {}
@@ -2644,6 +2662,17 @@ impl Session {
             })
             .ok();
         });
+    }
+
+    fn next_turn(&mut self, cx: &mut Context<Self>) {
+        if let Some(p) = self.queue.pop_front() {
+            self.unwake();
+            self.submit(p, cx);
+        } else if let Some(why) = self.wake_due.take() {
+            self.wake(why, cx);
+        } else {
+            self.unwake();
+        }
     }
 
     fn interrupt_run(&mut self, cx: &App) {
