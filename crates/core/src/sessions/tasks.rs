@@ -1,13 +1,13 @@
 //! A named session's task checklist, in `tasks.json` beside its manifest.
 
 use std::collections::BTreeMap;
-use std::fs;
+use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{lock, provision::path, require_workspace, root, segment};
+use super::{provision::path, require_workspace, root, segment};
 use crate::error::{Error, Result};
 use crate::paths::directories;
 use crate::state::AppState;
@@ -64,32 +64,51 @@ pub fn list(core: &AppState, workspace: &str, session: &str) -> Result<Vec<Task>
     Ok(read(&file(core, workspace, session)?)?.tasks)
 }
 
-/// Every session's tasks in the workspace, by session id; sessions without any are left out.
+/// Every session's tasks in the workspace, by session id; sessions without any, or whose list
+/// does not read, are left out.
 pub fn all(core: &AppState, workspace: &str) -> Result<BTreeMap<String, Vec<Task>>> {
     require_workspace(core, workspace)?;
     let mut all = BTreeMap::new();
     for dir in directories(&root(core).join(workspace).join("sessions"))? {
-        let tasks = read(&dir.join(FILE))?.tasks;
-        if let Some(id) = dir.file_name().and_then(|n| n.to_str())
-            && segment(id)
-            && !tasks.is_empty()
-        {
-            all.insert(id.to_owned(), tasks);
+        let Some(id) = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|id| segment(id))
+        else {
+            continue;
+        };
+        match read(&dir.join(FILE)) {
+            Ok(saved) if !saved.tasks.is_empty() => drop(all.insert(id.to_owned(), saved.tasks)),
+            Ok(_) => {}
+            Err(e) => eprintln!("tasks of session {id}: {e}"),
         }
     }
     Ok(all)
 }
 
+/// Writes under a lock of its own, so it never waits on provisioning; reads need none, as the
+/// file is replaced whole.
 pub fn edit(core: &AppState, workspace: &str, session: &str, edit: &Edit) -> Result<Vec<Task>> {
     let path = file(core, workspace, session)?;
-    let _lock = lock(core)?;
     if !path.with_file_name(super::MANIFEST).is_file() {
         return Err(Error::Other("Session no longer exists".into()));
     }
+    let lock = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path.with_extension("lock"))?;
+    lock.lock()?;
     let mut saved = read(&path)?;
     let title = |t: &str| match t.trim() {
         "" => Err(Error::Other("A task needs a title".into())),
         t => Ok(t.to_owned()),
+    };
+    let by = |by: &Option<String>| {
+        by.as_deref()
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+            .map(Into::into)
     };
     for item in &edit.items {
         let Some(id) = item.id else {
@@ -98,7 +117,7 @@ pub fn edit(core: &AppState, workspace: &str, session: &str, edit: &Edit) -> Res
                 id: saved.next,
                 title: title(item.title.as_deref().unwrap_or_default())?,
                 done: item.done.unwrap_or_default(),
-                by: item.by.clone(),
+                by: by(&item.by),
             });
             continue;
         };
@@ -114,7 +133,7 @@ pub fn edit(core: &AppState, workspace: &str, session: &str, edit: &Edit) -> Res
             task.done = done;
         }
         if item.by.is_some() {
-            task.by.clone_from(&item.by);
+            task.by = by(&item.by);
         }
     }
     for id in &edit.remove {
@@ -185,6 +204,30 @@ mod tests {
         assert_eq!(next.last().unwrap().id, 4);
         assert_eq!(list(core, &ws, &set.id).unwrap(), next);
         assert_eq!(all(core, &ws).unwrap()[&set.id], next);
+
+        let blank = Item {
+            id: Some(4),
+            by: Some("  ".into()),
+            ..Item::default()
+        };
+        let trimmed = Item {
+            by: Some(" loop:p1 ".into()),
+            ..add("Trim")
+        };
+        let after = edited(Edit {
+            items: vec![blank, trimmed],
+            ..Edit::default()
+        })
+        .unwrap();
+        assert_eq!(
+            (after[1].by.as_deref(), after[2].by.as_deref()),
+            (None, Some("loop:p1"))
+        );
+
+        let (_, broken) = new_mission(core, Some(&ws)).unwrap();
+        fs::write(file(core, &ws, &broken.id).unwrap(), "{").unwrap();
+        let listed = all(core, &ws).unwrap();
+        assert!(listed.contains_key(&set.id) && !listed.contains_key(&broken.id));
     }
 
     #[test]

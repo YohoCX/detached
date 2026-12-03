@@ -71,9 +71,15 @@ pub(crate) fn apply(
     })
 }
 
-/// A started plan loop's steps, as tasks `by` the loop.
-pub(crate) fn plan_started(cx: &mut App, owner: (String, String), plan: &str, steps: Vec<String>) {
-    let by = Some(format!("loop:{plan}"));
+/// A started plan loop's steps, as tasks `by` the loop; their ids in step order, none when the
+/// write failed.
+pub(crate) fn plan_started(
+    cx: &mut App,
+    owner: (String, String),
+    plan: &str,
+    steps: Vec<String>,
+) -> Task<Vec<u32>> {
+    let (n, by) = (steps.len(), Some(format!("loop:{plan}")));
     let items = steps
         .into_iter()
         .map(|title| Item {
@@ -86,53 +92,54 @@ pub(crate) fn plan_started(cx: &mut App, owner: (String, String), plan: &str, st
         items,
         remove: vec![],
     };
-    logged(cx, owner, move |core, ws, id| {
+    let done = logged(cx, owner, move |core, ws, id| {
         tasks::edit(core, ws, id, &edit)
     });
+    cx.spawn(async move |_| {
+        let all = done.await.unwrap_or_default();
+        all[all.len().saturating_sub(n)..]
+            .iter()
+            .map(|t| t.id)
+            .collect()
+    })
 }
 
-/// Ticks the loop's first open task of the passed step.
-pub(crate) fn step_passed(cx: &mut App, owner: (String, String), plan: &str, item: String) {
-    let by = format!("loop:{plan}");
+/// Ticks the task of a passed step, unless it is done or gone.
+pub(crate) fn step_passed(cx: &mut App, owner: (String, String), task: u32) {
     logged(cx, owner, move |core, ws, id| {
         let list = tasks::list(core, ws, id)?;
-        let Some(task) = list
-            .iter()
-            .find(|t| !t.done && t.title == item.trim() && t.by.as_deref() == Some(&by))
-        else {
+        if !list.iter().any(|t| t.id == task && !t.done) {
             return Ok(list);
-        };
+        }
         let tick = Item {
-            id: Some(task.id),
+            id: Some(task),
             done: Some(true),
             ..Item::default()
         };
-        tasks::edit(
-            core,
-            ws,
-            id,
-            &Edit {
-                items: vec![tick],
-                remove: vec![],
-            },
-        )
-    });
+        let edit = Edit {
+            items: vec![tick],
+            remove: vec![],
+        };
+        tasks::edit(core, ws, id, &edit)
+    })
+    .detach();
 }
 
 fn logged(
     cx: &mut App,
     (ws, session): (String, String),
     f: impl FnOnce(&AppState, &str, &str) -> Result<Vec<Entry>> + Send + 'static,
-) {
+) -> Task<Option<Vec<Entry>>> {
     let done = apply(cx, ws, session, f);
-    cx.spawn(async move |cx| {
-        if let Err(e) = done.await {
+    cx.spawn(async move |cx| match done.await {
+        Ok(tasks) => Some(tasks),
+        Err(e) => {
             cx.update(|cx| {
                 Activity::global(cx).update(cx, |a, cx| {
                     a.say(format!("Could not update the task list. {e}"), true, cx)
                 })
             });
+            None
         }
     })
-    .detach();
 }

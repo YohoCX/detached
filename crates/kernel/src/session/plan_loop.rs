@@ -255,8 +255,6 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
             let id = backend::random();
             me.update(cx, |s, cx| s.acted(Act::Loop(plan.clone()), cx));
             let result = json!({"plan": id, "steps": plan.steps.len(), "repo": plan.repo});
-            let items = plan.steps.iter().map(|s| s.item.clone()).collect();
-            tasks::plan_started(cx, owner.clone(), &id, items);
             let launch = Launch {
                 plan,
                 owner,
@@ -460,6 +458,9 @@ struct Progress {
     guard: Option<Guard>,
     #[serde(default)]
     checkpoint: Option<String>,
+    /// The ids of the steps' tasks, once written.
+    #[serde(default)]
+    tasks: Option<Vec<u32>>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -536,6 +537,7 @@ impl Progress {
             },
             guard: None,
             checkpoint: None,
+            tasks: None,
         }
     }
 
@@ -640,6 +642,18 @@ impl Run {
     }
 
     async fn execute(&self, mut p: Progress, cx: &mut AsyncApp) -> Result<(), Error> {
+        if p.tasks.is_none() {
+            let steps = self
+                .launch
+                .plan
+                .steps
+                .iter()
+                .map(|s| s.item.clone())
+                .collect();
+            let owner = self.launch.owner.clone();
+            let started = cx.update(|cx| tasks::plan_started(cx, owner, &self.id, steps));
+            p.tasks = Some(started.await);
+        }
         self.save(cx, &p).await?;
         let mut state = self.save_progress(cx, None).await?;
         loop {
@@ -796,9 +810,10 @@ impl Run {
                         None
                     };
                     cx.update(|cx| self.publish(cx, &p));
-                    if p.step.failure.is_none() {
-                        let (owner, item) = (self.launch.owner.clone(), p.step.item.clone());
-                        cx.update(|cx| tasks::step_passed(cx, owner, &self.id, item));
+                    let task = p.tasks.as_deref().and_then(|t| t.get(p.step.index - 1));
+                    if let Some(&task) = task.filter(|_| p.step.failure.is_none()) {
+                        let owner = self.launch.owner.clone();
+                        cx.update(|cx| tasks::step_passed(cx, owner, task));
                     }
                     self.deliver(cx, &p.step, self.outcome(&p.step, &next))
                         .await?;

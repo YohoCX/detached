@@ -783,7 +783,11 @@ fn the_room_keeps_a_task_list_and_the_row_shows_its_progress(cx: &mut TestAppCon
     wait_until(app, |app| {
         label(app, "tasks.progress").as_deref() == Some("1/2")
     });
-    assert!(app.find("tasks.row.2").is_some());
+    let by = app.find("tasks.by.2").unwrap();
+    assert_eq!(
+        (by.label(), by.description()),
+        (Some("loop p1"), Some("loop:p1"))
+    );
     app.update(|w, cx| w.hover("tasks.row.2", cx));
     app.click("tasks.remove.2");
     wait_until(app, |app| app.find("tasks.row.2").is_none());

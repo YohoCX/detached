@@ -60,7 +60,7 @@ Streamable HTTP on 127.0.0.1 with a secret path per session.
   session) adds `work`, `loop` and `resume_loop`; `Role::Mission` (the session's own chat) adds
   `track`, `name` and the conductor's guidance and playbooks; `Role::Step` exposes `detached_act`
   with `proc` and `report_step` alone. `track` takes a `sessions::tasks::Edit` and returns the
-  session's task list; `name` names a mission still called "New mission".
+  session's task list; an empty one only reads it; `name` names a mission still called "New mission".
   [Plan loop](../../kernel/src/session/plan_loop.md)
 - `http::Route::new(tools, breach)` opens a private loopback path. Dropping the route revokes it.
 

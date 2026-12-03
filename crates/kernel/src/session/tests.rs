@@ -3014,6 +3014,15 @@ fn a_mission_keeps_its_tasks_and_names_itself_once(cx: &mut TestAppContext) {
         json!({"action": "track", "args": {"items": [{"id": 2, "done": true}], "remove": [1]}});
     turn(&chat, &format!("act {tick}"), cx);
     wait_until(cx, |cx| tasks::progress(cx, &adopted) == Some((1, 1)));
+    let acts = |cx: &mut TestAppContext| {
+        chat.read_with(cx, |s, _| {
+            s.items.iter().filter(|i| matches!(i, Item::Act(_))).count()
+        })
+    };
+    let before = acts(cx);
+    let read = json!({"action": "track", "args": {}});
+    assert!(turn(&chat, &format!("act {read}"), cx).contains(r#""title":"Test""#));
+    assert_eq!(acts(cx), before);
     let unknown = json!({"action": "track", "args": {"remove": [7]}});
     assert!(turn(&chat, &format!("act {unknown}"), cx).contains("No task 7"));
     let name = json!({"action": "name", "args": {"name": "Faster search"}});

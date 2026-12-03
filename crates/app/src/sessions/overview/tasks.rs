@@ -4,7 +4,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task as Job, Window, div,
     prelude::FluentBuilder, px,
 };
 use kernel::calls::Scope;
@@ -32,17 +32,28 @@ impl TaskList {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Add a task…"));
         let _enter = cx.subscribe_in(&input, window, |this, input, e: &InputEvent, w, cx| {
             let title = input.read(cx).value().trim().to_owned();
-            if matches!(e, InputEvent::PressEnter { .. }) && !title.is_empty() {
-                input.update(cx, |i, cx| i.set_value("", w, cx));
-                this.edit(
-                    vec![Item {
-                        title: Some(title),
-                        ..Item::default()
-                    }],
-                    vec![],
-                    cx,
-                );
+            if !matches!(e, InputEvent::PressEnter { .. }) || title.is_empty() {
+                return;
             }
+            input.update(cx, |i, cx| i.set_value("", w, cx));
+            let add = Item {
+                title: Some(title.clone()),
+                ..Item::default()
+            };
+            let saved = this.edit(vec![add], vec![], cx);
+            let input = input.clone();
+            cx.spawn_in(w, async move |_, cx| {
+                if !saved.await {
+                    _ = cx.update(|w, cx| {
+                        input.update(cx, |i, cx| {
+                            if i.value().is_empty() {
+                                i.set_value(title, w, cx);
+                            }
+                        })
+                    });
+                }
+            })
+            .detach();
         });
         Self {
             tasks: Interest::view(tasks::get(cx, scope.clone()), cx),
@@ -53,23 +64,28 @@ impl TaskList {
         }
     }
 
-    fn edit(&self, items: Vec<Item>, remove: Vec<u32>, cx: &mut Context<Self>) {
+    /// Whether it saved; a failure is said.
+    fn edit(&self, items: Vec<Item>, remove: Vec<u32>, cx: &mut Context<Self>) -> Job<bool> {
         let edit = Edit { items, remove };
         let done = tasks::edit(cx, self.scope.clone(), self.session.clone(), edit);
-        cx.spawn(async move |_, cx| {
-            if let Err(e) = done.await {
+        cx.spawn(async move |_, cx| match done.await {
+            Ok(()) => true,
+            Err(e) => {
                 cx.update(|cx| chat::say(e, cx));
+                false
             }
         })
-        .detach();
     }
 
     fn row(&self, task: &Task, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
         let id = task.id;
-        let by = task.by.as_deref().map(|by| match by.strip_prefix("loop:") {
-            Some(_) => "plan loop",
-            None => "worker",
+        let by = task.by.as_deref().map(|by| {
+            let shown = match by.strip_prefix("loop:") {
+                Some(plan) => format!("loop {}", plan.chars().take(6).collect::<String>()),
+                None => chat::name_of(by, cx),
+            };
+            (shown, by.to_owned())
         });
         div()
             .id(SharedString::from(format!("tasks.row.{id}")))
@@ -91,7 +107,7 @@ impl TaskList {
                                 done: Some(*done),
                                 ..Item::default()
                             };
-                            this.edit(vec![tick], vec![], cx);
+                            this.edit(vec![tick], vec![], cx).detach();
                         }),
                     ),
             )
@@ -105,12 +121,18 @@ impl TaskList {
                     .when(task.done, |d| d.line_through())
                     .child(task.title.clone()),
             )
-            .children(by.map(|by| {
+            .children(by.map(|(shown, by)| {
                 div()
+                    .id(SharedString::from(format!("tasks.by.{id}")))
+                    .test_support()
+                    .aria_label(shown.clone())
+                    .aria_description(by)
                     .flex_none()
+                    .max_w(px(160.))
+                    .truncate()
                     .text_size(text::label())
                     .text_color(t.muted)
-                    .child(by)
+                    .child(shown)
             }))
             .child(
                 ui::hover_button(
@@ -120,7 +142,9 @@ impl TaskList {
                     cx,
                 )
                 .test_support()
-                .on_hint_click(cx.listener(move |this, _, _, cx| this.edit(vec![], vec![id], cx))),
+                .on_hint_click(
+                    cx.listener(move |this, _, _, cx| this.edit(vec![], vec![id], cx).detach()),
+                ),
             )
     }
 }

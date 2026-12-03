@@ -585,8 +585,16 @@ fn host_tools(
             Call::Act(act @ (Act::Track(_) | Act::Name(_))) => {
                 who.may(&act)?;
                 let (ws, id) = who.workset.clone().ok_or("Only a mission can do that.")?;
+                let read =
+                    matches!(&act, Act::Track(e) if e.items.is_empty() && e.remove.is_empty());
                 Box::new(move |cx| {
                     let done = match &act {
+                        Act::Track(_) if read => {
+                            let core = crate::core(cx).clone();
+                            blocking::run(cx, move || {
+                                sessions::tasks::list(&core, &ws, &id).map(|t| serde_json::json!(t))
+                            })
+                        }
                         Act::Track(edit) => {
                             let edit = edit.clone();
                             let done = crate::workset::tasks::apply(cx, ws, id, move |c, w, s| {
@@ -610,7 +618,7 @@ fn host_tools(
                     };
                     cx.spawn(async move |cx| {
                         let done = done.await;
-                        if done.is_ok() {
+                        if done.is_ok() && !read {
                             me.update(cx, |s, cx| s.acted(act, cx)).ok();
                         }
                         _ = said.send(done.map_err(|e| e.to_string()));

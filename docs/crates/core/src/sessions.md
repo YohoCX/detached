@@ -36,8 +36,10 @@ manifests through the kernel and calls core to adopt, provision, archive, and re
   `name_mission` does the same for the conductor's `name` act, only while the name is still
   `NEW_MISSION`, so the owner's own name stays.
 - `tasks::list`, `tasks::all` and `tasks::edit` read and write a session's checklist in
-  `tasks.json` beside its manifest, under the sessions lock. An edit's item without an id adds a
-  task; ids grow and are never reused. A bad item or id leaves the file unchanged.
+  `tasks.json` beside its manifest. Only `edit` locks, with `tasks.lock` of its own, so it never
+  waits on provisioning; reads see whole files because writes are atomic. `all` skips a session
+  whose list does not read. An edit's item without an id adds a task; ids grow and are never
+  reused; a blank `by` is none. A bad item or id leaves the file unchanged.
 - `new_mission(core, workspace)` saves a live empty session and returns its workspace and
   manifest. With no selected workspace it uses the active or first workspace, or creates Default.
 - `Request` carries a repository, branch, and optional base for a new member.
