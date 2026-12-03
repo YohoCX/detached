@@ -1520,7 +1520,15 @@ impl Session {
         self.worker.is_some() || self.mirrored_worker
     }
 
-    /// New messages: an idle session takes a woken turn in the asking mode, a busy one once idle.
+    /// A woken turn keeps the owner's Auto or Full while the agent runs in it, otherwise it asks.
+    fn wake_mode(&self) -> Mode {
+        match Mode::parse(&self.spec.mode) {
+            Some(m @ (Mode::Auto | Mode::Full)) if self.option("mode") == Some(m.as_str()) => m,
+            _ => Mode::Ask,
+        }
+    }
+
+    /// New messages: an idle session takes a woken turn in `wake_mode`, a busy one once idle.
     pub(crate) fn wake(&mut self, why: Wake, cx: &mut Context<Self>) {
         if self.is_mirror() || self.worker.is_some() {
             return;
@@ -1550,8 +1558,11 @@ impl Session {
             // Apply the backend's config update before starting the turn.
             let _ = tx.unbounded_send(Box::new(move |_| _ = ack.send(result)));
         });
-        if let Err(e) = o.set_with_ack(Setting::Mode(Mode::Ask.as_str().into()), Some(confirmed)) {
-            self.fail(format!("The wake could not switch to asking first: {e}"));
+        if let Err(e) = o.set_with_ack(
+            Setting::Mode(self.wake_mode().as_str().into()),
+            Some(confirmed),
+        ) {
+            self.fail(format!("The wake could not set its mode: {e}"));
             self.unwake();
             return cx.notify();
         }
@@ -1582,17 +1593,19 @@ impl Session {
         }
         match result {
             None => {
-                let why = "The agent did not confirm asking mode, so the session ended.";
+                let why = "The agent did not confirm the wake's mode, so the session ended.";
                 self.fail(why.into());
                 self.close(End::Failed(why.into()), cx);
             }
-            Some(Ok(())) if !self.cancelled && self.option("mode") == Some(Mode::Ask.as_str()) => {
+            Some(Ok(()))
+                if !self.cancelled && self.option("mode") == Some(self.wake_mode().as_str()) =>
+            {
                 self.items.push(Item::Woken);
                 self.begin(Prompt::from(inbox::WAKE).into(), cx);
             }
             Some(result) => {
                 if let Err(why) = result {
-                    self.fail(format!("The wake could not switch to asking first: {why}"));
+                    self.fail(format!("The wake could not set its mode: {why}"));
                 } else if !self.cancelled {
                     self.fail("The agent changed mode before the wake could start.".into());
                 }
@@ -1608,7 +1621,7 @@ impl Session {
         }
         let picked = std::mem::take(&mut self.picked);
         let mode = picked.iter().any(|s| matches!(s, Setting::Mode(_)));
-        let back = (!mode && self.spec.mode != Mode::Ask.as_str())
+        let back = (!mode && self.spec.mode != self.wake_mode().as_str())
             .then(|| Setting::Mode(self.spec.mode.clone()));
         for setting in back.into_iter().chain(picked) {
             if let Err(e) = self.set(setting) {
@@ -1725,7 +1738,7 @@ impl Session {
         let began = cx.background_executor().now();
         let scope = self.worker_scope.take();
         let sent = if self.woken {
-            o.prompt_in_mode(prompt, Mode::Ask)
+            o.prompt_in_mode(prompt, self.wake_mode())
         } else {
             o.prompt(prompt)
         };
@@ -2231,7 +2244,7 @@ impl Session {
         }
         // The agent drops a mode by itself, as `auto` on a model without it.
         let want = match self.woken {
-            true => Mode::Ask.as_str().to_string(),
+            true => self.wake_mode().as_str().to_string(),
             false => self.spec.mode.clone(),
         };
         let now = self.option("mode");
@@ -2325,7 +2338,9 @@ impl Session {
             && !self.wake_pending
             && !self.cancelled
             && self.state == State::Running
-            && let Some(mode) = self.option("mode").filter(|&m| m != Mode::Ask.as_str())
+            && let Some(mode) = self
+                .option("mode")
+                .filter(|&m| m != self.wake_mode().as_str())
         {
             self.note(format!(
                 "The woken turn stopped when the agent reported mode {mode}."

@@ -11,6 +11,8 @@
   Councils; a Council blocked on an unaccepted trusted checkout keeps its card waiting; resuming
   a plan after a trust checkpoint waits for the user. A patience or token budget pause resumes
   on `resume_loop` without asking in Auto or Full mode.
+- A woken turn (a chat woken by a message, as a worker's report) keeps the owner's Auto or Full,
+  so its cards and the workers it starts go by that mode; in the other modes it still asks.
 - `work`, `loop` and `resume_loop` are offered to every chat of a named session, not only its
   conductor. Chats outside a named session still get an error from them.
 - A new act, `define`, creates or changes a repo's defined process (`command`, `folder`, `ready`,

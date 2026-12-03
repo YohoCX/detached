@@ -17,8 +17,8 @@ between Codex and the session events used by Detached.
 1. Start probes the CLI version, initializes the connection, reads the effective project
   configuration and lists models. The thread opens with the requested mode, model and effort.
 2. Each setting change waits for a bounded acknowledgement. The backend publishes the confirmed
-  setting before returning its acknowledgement to the kernel. A wake prompt requires confirmed
-  asking mode.
+  setting before returning its acknowledgement to the kernel. A wake prompt requires its mode
+  confirmed.
 3. A turn streams text, reasoning, tool output and usage. Codex's approval and question requests
   become the session's ask cards. Replies keep the server's request ID.
 4. Stop interrupts the active turn and waits for background-terminal cleanup before ending it.

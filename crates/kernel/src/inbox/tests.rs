@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use detached_core::adapters::CLAUDE;
-use detached_core::backend::{Kind, Setting, Spec, StopReason};
+use detached_core::backend::{Kind, Mode, Setting, Spec, StopReason};
 use detached_core::host::Act;
 use detached_core::testutil::claude;
 use detached_forge_fake::{Kind as Forge, Pipeline as Seeded, Project, Seed, Status};
@@ -449,20 +449,12 @@ fn asked(s: &Entity<Session>, prompt: &str, cx: &mut TestAppContext) -> Answer {
 }
 
 #[gpui::test]
-fn a_receiver_in_auto_is_woken_asking_and_auto_is_back_after_the_turn(cx: &mut TestAppContext) {
+fn a_receiver_in_edits_is_woken_asking_and_edits_is_back_after_the_turn(cx: &mut TestAppContext) {
     let f = boot(cx);
     let (a, x) = open(&f, "default", "say here", cx);
-    let (b, y) = open(
-        &f,
-        "auto",
-        "fake: bash touch x\nfake-wake: bash touch y",
-        cx,
-    );
+    let (b, y) = open(&f, "edits", "fake: say ready\nfake-wake: bash touch y", cx);
     let mode = |cx: &App| b.read(cx).option("mode").map(String::from);
-    b.read_with(cx, |s, _| {
-        assert!(!s.items.iter().any(|i| matches!(i, Item::Ask { .. })));
-        assert_eq!(s.option("mode"), Some("auto"));
-    });
+    assert_eq!(cx.read(mode).as_deref(), Some("edits"));
     group(&[&x, &y], &[&y], cx);
     let from = b.read_with(cx, |s, _| s.items.len());
     turn(&a, &send(&y, "go"), cx);
@@ -471,8 +463,8 @@ fn a_receiver_in_auto_is_woken_asking_and_auto_is_back_after_the_turn(cx: &mut T
     b.update(cx, |s, cx| s.answer(&id, Answer::Once, cx))
         .unwrap();
     settled(&[&a, &b], cx);
-    wait_until(cx, |cx| mode(cx).as_deref() == Some("auto"));
-    assert_eq!(turn(&b, "fake: model", cx), "default auto");
+    wait_until(cx, |cx| mode(cx).as_deref() == Some("edits"));
+    assert_eq!(turn(&b, "fake: model", cx), "default acceptEdits");
     b.read_with(cx, |s, _| {
         let notes = s
             .items
@@ -490,7 +482,7 @@ fn back_to_back_woken_turns_both_ask_and_a_model_picked_meanwhile_waits_for_thei
     let (a, x) = open(&f, "default", "say here", cx);
     let (b, y) = open(
         &f,
-        "auto",
+        "edits",
         "fake: say ready\nfake-wake: bash touch y;model",
         cx,
     );
@@ -523,9 +515,38 @@ fn back_to_back_woken_turns_both_ask_and_a_model_picked_meanwhile_waits_for_thei
         )
     };
     wait_until(cx, |cx| {
-        now(cx) == (Some("haiku".into()), Some("auto".into()))
+        now(cx) == (Some("haiku".into()), Some("edits".into()))
     });
-    assert_eq!(turn(&b, "fake: model", cx), "haiku auto");
+    assert_eq!(turn(&b, "fake: model", cx), "haiku acceptEdits");
+}
+
+#[gpui::test]
+fn a_receiver_in_auto_is_woken_in_auto_and_its_actions_are_allowed_at_once(
+    cx: &mut TestAppContext,
+) {
+    let f = boot(cx);
+    f.list(cx);
+    let (a, x) = open(&f, "default", "say here", cx);
+    let define = json!({"action": "define",
+        "args": {"repo": f.repo, "name": "dev", "command": "echo up", "ready": "up"}});
+    let first = format!("fake: say ready\nfake-wake: bash touch y;act {define}");
+    let (b, y) = open(&f, "auto", &first, cx);
+    group(&[&x, &y], &[&y], cx);
+    turn(&a, &send(&y, "go"), cx);
+    wait_until(cx, |cx| woken(&b, cx) == 1);
+    settled(&[&a, &b], cx);
+    assert!(said_since_woken(&b, cx).starts_with("ran touch y"));
+    b.read_with(cx, |s, _| {
+        assert_eq!(s.option("mode"), Some("auto"));
+        let at = s.items.iter().position(|i| *i == Item::Woken).unwrap();
+        let allowed = s.items[at..].iter().any(|i| {
+            matches!(i, Item::Ask { tool, answer: Answer::Auto, .. }
+                if tool.kind.as_deref() == Some(crate::proc::DEFINE))
+        });
+        assert!(allowed, "{:?}", s.items);
+    });
+    let repo = Path::new(&f.repo);
+    assert!(detached_core::processes::get(&f.core, repo, "dev").is_ok());
 }
 
 #[gpui::test]
@@ -725,7 +746,7 @@ fn a_woken_turn_that_reports_another_mode_than_asking_is_stopped(cx: &mut TestAp
     let (a, x) = open(&f, "default", "say here", cx);
     let (b, y) = open(
         &f,
-        "auto",
+        "edits",
         "fake: say ready\nfake-wake: say started;wait never",
         cx,
     );
@@ -752,13 +773,9 @@ fn a_woken_turn_that_reports_another_mode_than_asking_is_stopped(cx: &mut TestAp
     });
 }
 
-#[gpui::test]
-fn a_codex_receiver_is_woken_read_only_and_its_mode_is_back_after_the_turn(
-    cx: &mut TestAppContext,
-) {
+/// A Codex chat in `mode`, on the fake app server, after its first turn; with its id.
+fn codex_receiver(f: &Fixture, mode: Mode, cx: &mut TestAppContext) -> (Entity<Session>, String) {
     use detached_core::adapters::{BLOCK, CODEX, Config};
-    let f = boot(cx);
-    let fake = detached_core::testutil::codex::fake();
     let home = f.core.data_dir.join("codex-home");
     std::fs::create_dir_all(&home).unwrap();
     {
@@ -767,6 +784,7 @@ fn a_codex_receiver_is_woken_read_only_and_its_mode_is_back_after_the_turn(
         env.vars
             .push(("CODEX_HOME".into(), home.display().to_string()));
     }
+    let fake = detached_core::testutil::codex::fake();
     let config = Config {
         cli: [
             (CLAUDE.id.into(), claude::fake().display().to_string()),
@@ -777,15 +795,24 @@ fn a_codex_receiver_is_woken_read_only_and_its_mode_is_back_after_the_turn(
         ..Config::default()
     };
     f.core.set_block(BLOCK, config).unwrap();
-    let (a, x) = open(&f, "default", "say here", cx);
     let mut spec = Spec::new(&CODEX, &f.repo, Kind::Chat);
-    spec.mode = detached_core::backend::Mode::Auto.as_str().into();
+    spec.mode = mode.as_str().into();
     let b = cx.update(|cx| Session::open(spec, None, cx));
     wait_for(cx, Duration::from_secs(60), |cx| {
         b.read(cx).state == State::Idle
     });
     turn(&b, "say ready", cx);
     let y = b.read_with(cx, |s, _| s.id.clone().unwrap());
+    (b, y)
+}
+
+#[gpui::test]
+fn a_codex_receiver_is_woken_read_only_and_its_mode_is_back_after_the_turn(
+    cx: &mut TestAppContext,
+) {
+    let f = boot(cx);
+    let (a, x) = open(&f, "default", "say here", cx);
+    let (b, y) = codex_receiver(&f, Mode::Edits, cx);
     group(&[&x, &y], &[&y], cx);
     let report = cx.update(|cx| report(cx, &x, &y, "the result".into()));
     finish(cx, report).unwrap();
@@ -793,7 +820,7 @@ fn a_codex_receiver_is_woken_read_only_and_its_mode_is_back_after_the_turn(
     settled(&[&a, &b], cx);
     assert_eq!(said_since_woken(&b, cx), "gpt-5.5-mini medium readOnly");
     let mode = |cx: &App| b.read(cx).option("mode").map(String::from);
-    wait_until(cx, |cx| mode(cx).as_deref() == Some("auto"));
+    wait_until(cx, |cx| mode(cx).as_deref() == Some("edits"));
     b.read_with(cx, |s, _| {
         let notes = s
             .items
@@ -802,16 +829,37 @@ fn a_codex_receiver_is_woken_read_only_and_its_mode_is_back_after_the_turn(
         assert_eq!(notes.count(), 0, "{:?}", s.items);
     });
 
+    let home = f.core.data_dir.join("codex-home");
     std::fs::write(home.join("refuse-setting"), "").unwrap();
     turn(&a, &send(&y, "again"), cx);
     wait_until(cx, |cx| {
         b.read(cx)
             .items
             .iter()
-            .any(|i| matches!(i, Item::Error(e) if e.contains("could not switch to asking")))
+            .any(|i| matches!(i, Item::Error(e) if e.contains("could not set its mode")))
     });
     assert_eq!(cx.read(|cx| woken(&b, cx)), 1);
-    assert_eq!(cx.read(mode).as_deref(), Some("auto"));
+    assert_eq!(cx.read(mode).as_deref(), Some("edits"));
+}
+
+#[gpui::test]
+fn a_codex_receiver_in_auto_is_woken_in_auto(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    let (b, y) = codex_receiver(&f, Mode::Auto, cx);
+    group(&["worker", &y], &[&y], cx);
+    let report = cx.update(|cx| report(cx, "worker", &y, "the result".into()));
+    finish(cx, report).unwrap();
+    wait_until(cx, |cx| woken(&b, cx) == 1);
+    settled(&[&b], cx);
+    assert_eq!(
+        said_since_woken(&b, cx),
+        "gpt-5.5-mini medium workspaceWrite"
+    );
+    assert_eq!(
+        b.read_with(cx, |s, _| s.option("mode").map(String::from))
+            .as_deref(),
+        Some("auto")
+    );
 }
 
 #[gpui::test]
@@ -828,7 +876,7 @@ fn a_missing_wake_ack_closes_the_session_and_returns_its_queued_prompt(cx: &mut 
     config.codex_acp = true;
     f.core.set_block(BLOCK, config).unwrap();
     let mut spec = Spec::new(&CODEX, &f.repo, Kind::Chat);
-    spec.mode = detached_core::backend::Mode::Auto.as_str().into();
+    spec.mode = Mode::Auto.as_str().into();
     let b = cx.update(|cx| Session::open(spec, None, cx));
     wait_for(cx, Duration::from_secs(60), |cx| {
         b.read(cx).state == State::Idle
@@ -855,7 +903,7 @@ fn a_missing_wake_ack_closes_the_session_and_returns_its_queued_prompt(cx: &mut 
 }
 
 #[gpui::test]
-fn an_antigravity_receiver_wakes_in_asking_mode(cx: &mut TestAppContext) {
+fn an_antigravity_receiver_wakes_asking_from_edits_and_in_auto_from_auto(cx: &mut TestAppContext) {
     use detached_core::adapters::{ANTIGRAVITY, BLOCK, Config};
     let f = boot(cx);
     let fake = detached_acp::testutil::fake();
@@ -865,19 +913,25 @@ fn an_antigravity_receiver_wakes_in_asking_mode(cx: &mut TestAppContext) {
         .insert(ANTIGRAVITY.id.into(), fake.display().to_string());
     config.antigravity = true;
     f.core.set_block(BLOCK, config).unwrap();
-    let mut spec = Spec::new(&ANTIGRAVITY, &f.repo, Kind::Chat);
-    spec.mode = "auto".into();
-    let s = cx.update(|cx| Session::open(spec, None, cx));
-    wait_for(cx, Duration::from_secs(60), |cx| {
-        s.read(cx).state == State::Idle
-    });
-    turn(&s, "acp: say ready\nacp-wake: model", cx);
-    let id = s.read_with(cx, |s, _| s.id.clone().unwrap());
-    group(&["worker", &id], &[&id], cx);
-    let kept = cx.update(|cx| report(cx, "worker", &id, "the result".into()));
-    finish(cx, kept).unwrap();
-    wait_until(cx, |cx| woken(&s, cx) == 1);
-    settled(&[&s], cx);
-    assert_eq!(said_since_woken(&s, cx), "gemini-4-neon default");
-    wait_until(cx, |cx| s.read(cx).option("mode") == Some("auto"));
+    for (mode, woken_in) in [("edits", "default"), ("auto", "auto")] {
+        let mut spec = Spec::new(&ANTIGRAVITY, &f.repo, Kind::Chat);
+        spec.mode = mode.into();
+        let s = cx.update(|cx| Session::open(spec, None, cx));
+        wait_for(cx, Duration::from_secs(60), |cx| {
+            s.read(cx).state == State::Idle
+        });
+        turn(&s, "acp: say ready\nacp-wake: model", cx);
+        let id = s.read_with(cx, |s, _| s.id.clone().unwrap());
+        let worker = format!("worker-{mode}");
+        group(&[&worker, &id], &[&id], cx);
+        let kept = cx.update(|cx| report(cx, &worker, &id, "the result".into()));
+        finish(cx, kept).unwrap();
+        wait_until(cx, |cx| woken(&s, cx) == 1);
+        settled(&[&s], cx);
+        assert_eq!(
+            said_since_woken(&s, cx),
+            format!("gemini-4-neon {woken_in}")
+        );
+        wait_until(cx, |cx| s.read(cx).option("mode") == Some(mode));
+    }
 }

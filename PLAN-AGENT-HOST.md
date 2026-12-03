@@ -621,6 +621,8 @@ For every provider: until the owner accepts what a repo would run, a session loa
   mode. Before sending the wake prompt, the host sets `mode` to the asking mode (Claude's
   `default`) through the backend's mode switch: `set_permission_mode` on Claude (spike 0c row 7),
   `session/set_config_option` on ACP (spike 0). It sets the previous mode back when that turn ends.
+  An owner in Auto or Full keeps that mode for the woken turn
+  ([2026-12-03](docs/decisions/2026-12-03-agents-in-auto-mode.md)).
 
 ## 6. Sessions
 

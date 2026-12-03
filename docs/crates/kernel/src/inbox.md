@@ -36,12 +36,13 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
    intact. The read tool also saves read status before returning the messages.
 2. `Session::wake`: busy or starting, it sets `wake_due` and is woken when its turn ends; idle,
    `spend` counts ordinary wakes against the group's cap (a lone session counts alone). Reports
-   skip the count and take priority when wake requests arrive during a turn. The backend must
-   acknowledge asking mode before the session records `Item::Woken` and sends `WAKE`.
+   skip the count and take priority when wake requests arrive during a turn. The woken turn keeps
+   the owner's Auto or Full while the agent runs in it, else asks (`wake_mode`); the backend must
+   acknowledge that mode before the session records `Item::Woken` and sends `WAKE`.
 3. While a wake is pending or running, the session suspends always-rules and holds settings.
    A refusal aborts the wake. If the acknowledgement is missing after 10 seconds, the session
-   closes and returns queued prompts. A later mode change away from asking cancels the woken
-   turn. Once idle with no wake due, `unwake` restores the owner's mode and applies held settings.
+   closes and returns queued prompts. A later mode change away from the wake's mode cancels
+   the woken turn. Once idle with no wake due, `unwake` restores the owner's mode and applies held settings.
 4. `stop` holds all wakes, including report wakes. During startup it returns queued prompts and
    uses the selected backend's capabilities to decide whether to close the chat. A user's prompt in
    any group member releases the hold and clears the count.
@@ -61,17 +62,20 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
   for the Join menu and inboxes for the workspace's conversations, active plans and groupmates.
 - Report wakes honor the recipient's wake setting. A conversation that resumes with wake enabled
   can pick up an unread report received while its agent was closed.
-- Waking requires the provider to support an in-session switch to asking mode.
+- Waking requires the provider to support an in-session mode switch. In Auto or Full the woken
+  turn's action cards are allowed at once (`Session::free` reads the live mode).
 
 ## Tests
 - `crates/kernel/src/inbox/tests.rs` on `fake_claude` (`fake-wake:`, `reply`, `bash`): a message is
   a tool result and never prompt text; wake only with wake on, and after a busy turn; the sixth
-  woken turn held until a user turn; always-rules suspended; `auto` asked in and back after; a
+  woken turn held until a user turn; always-rules suspended; `edits` asked in and back after; `auto` woken in
+  `auto` with its `define` card allowed at once; a
   frame in another mode stops the turn; two sessions finish one change and one Stop ends both; a
   process's readiness and a pipeline's end each give one message.
 - The same tests cover a reload, a report save failure and retry, a report waking at the cap, and a
   resumed receiver waking for an unread report.
-- Codex and Antigravity tests cover confirmed wakes in asking mode and previous mode restoration.
+- Codex and Antigravity tests cover confirmed wakes asking from Edits, in Auto from Auto, and
+  previous mode restoration.
   The direct Codex test covers a refused switch. The adapter test covers a missing acknowledgement
   and the returned queued prompt. A hibernation test checks that an ordinary wake survives the reopen.
 - `crates/app/tests/chat.rs` checks the message menu after reopening a chat and the inbox after a
