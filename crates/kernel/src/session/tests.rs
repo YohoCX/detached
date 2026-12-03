@@ -1661,6 +1661,34 @@ fn a_plan_waits_for_its_quota_reset_then_yields_to_chat(cx: &mut TestAppContext)
 
 #[cfg(unix)]
 #[gpui::test]
+fn a_plan_does_not_wait_for_a_chat_that_waits_for_the_owner(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, checkout) = plan_chat(&f, "true", cx);
+    let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    let other = open(&f, Kind::Chat, cx);
+    other.update(cx, |s, cx| s.prompt("fake: bash touch asked".into(), cx));
+    wait_until(cx, |cx| !other.read(cx).replies.is_empty());
+    let plan = json!({"action": "loop", "args": {
+        "repo": checkout, "branch": "loop-tree", "steps": [{
+            "item": "fake: write result.txt done; commit result; report-step Done",
+            "check": "Check the result"
+        }]
+    }});
+    let prompt = format!("act {}", plan.to_string().replace(';', r"\u003b"));
+    chat.update(cx, |s, cx| s.prompt(prompt, cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    answer_plan(&chat, Answer::Once, cx);
+    wait_until(cx, |cx| {
+        inbox::Messages::get(cx)
+            .inbox(&conductor)
+            .iter()
+            .any(|m| m.report && m.text.contains("passed step 1 of 1"))
+    });
+    assert!(other.read_with(cx, |s, _| s.busy() && !s.replies.is_empty()));
+}
+
+#[cfg(unix)]
+#[gpui::test]
 fn a_plan_sleeps_to_a_reset_reported_by_an_earlier_chat(cx: &mut TestAppContext) {
     let f = boot_fake(cx, Fake::Claude);
     std::fs::write(

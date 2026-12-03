@@ -33,7 +33,8 @@ defined check and the run-record store.
    step and saves their ids in its progress; a passing step ticks its own task by id, so a
    replayed step ticks nothing new (`crates/kernel/src/workset/tasks.rs`). A failed task write
    is a notice, never a stop.
-2. Wait for active chats using the same provider before dispatching a step or retry. Open a
+2. Wait for busy chats on the same provider before dispatching a step or retry, except the
+   conductor and chats waiting for the owner's answer. Open a
    fresh worker conversation for each step in orchestrator mode, with the conductor's provider
    and model choices. Its host actions are `proc` on the stage checkout and `report_step`.
    Save the worker in the conductor's group; only the loop's first worker turns the conductor's
@@ -104,7 +105,7 @@ defined check and the run-record store.
 - `crates/kernel/src/session/tests.rs` covers a failed gate, the resumed conversation, a fresh
   worker for the next step, saved reports and metrics, and STATE on disk and in the brief after
   approval. It also covers budget approval, patience, the hard stop, reset timing, and chat
-  priority before retry, checkpointing a running step on trust revocation, and a confirmed
+  priority before retry but not to a chat waiting for the owner, checkpointing a running step on trust revocation, and a confirmed
   resume accepting a deleted branch.
 - The session tests also check a worker that sleeps to a saved reset without receiving one from
   its own connection.

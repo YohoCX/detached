@@ -618,6 +618,8 @@ impl Run {
                         && s.spec.kind == backend::Kind::Chat
                         && s.seat.is_none()
                         && !s.is_worker()
+                        && s.id.as_ref() != Some(&self.launch.conductor)
+                        && s.replies.is_empty()
                         && s.busy()
                 });
                 Ok::<_, String>(chat.map(|chat| {
