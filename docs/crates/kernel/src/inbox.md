@@ -31,8 +31,10 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
 
 ## Flow
 1. `deliver` queues an inbox append. The writer saves to `messages.json` in the data directory before
-   publishing the updated inbox, posting a report notice, or waking the receiver. A hibernated chat
-   resumes and carries the wake reason into its reopened session. A failed save leaves the live state
+   publishing the updated inbox, posting a report notice, or waking the receiver. A hibernated, crashed or failed chat resumes on a new wake. A pending crash backoff still applies.
+   After host startup, an enabled unread report reopens its conductor even without a tab. Recovery
+   uses the indexed provider and a visible mission’s scratch folder or uniquely owned checkout.
+   A cold open uses Ask when the previous mode is unavailable. A failed save leaves the live state
    intact. The read tool also saves read status before returning the messages.
 2. `Session::wake`: busy or starting, it sets `wake_due` and is woken when its turn ends; idle,
    `spend` counts ordinary wakes against the group's cap (a lone session counts alone). Reports

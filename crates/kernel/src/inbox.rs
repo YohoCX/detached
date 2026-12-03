@@ -639,17 +639,81 @@ fn wake(cx: &mut App, id: &str, why: Wake) {
     if !Messages::get(cx).saved.wake.contains(id) {
         return;
     }
-    let sleeper = || {
+    let latest = || {
         session::all(cx)
-            .filter(|s| {
-                let s = s.read(cx);
-                s.id.as_deref() == Some(id) && s.state == State::Ended(session::End::Hibernated)
-            })
+            .filter(|s| s.read(cx).id.as_deref() == Some(id))
             .last()
     };
-    if let Some(s) = live(cx, id).or_else(sleeper) {
+    if let Some(s) = live(cx, id).or_else(latest) {
         s.update(cx, |s, cx| s.wake(why, cx));
+    } else if why == Wake::Report {
+        open_conductor(cx, id.to_owned());
     }
+}
+
+fn open_conductor(cx: &App, id: String) {
+    use crate::chat;
+    use detached_core::{adapters, chat_index, sessions};
+
+    let core = crate::core(cx).clone();
+    let lookup = id.clone();
+    let found = blocking::run(cx, move || {
+        let entry = chat_index::index(&core).remove(&lookup)?;
+        let cwd = entry.cwd?;
+        let settings = core.get_settings();
+        let config: adapters::Config = settings.block(adapters::BLOCK).unwrap_or_default();
+        let provider = adapters::PROVIDERS
+            .into_iter()
+            .find(|p| Some(p.id) == entry.owner.as_deref() && config.shows(p))?;
+        if entry.archived {
+            return None;
+        }
+        let (ws, set) = if let Some((ws, set)) = sessions::chat_owner(&core, &cwd) {
+            if !sessions::get(&core, ws, set).ok()?.visible() {
+                return None;
+            }
+            (ws.to_owned(), set.to_owned())
+        } else {
+            let mut owners = settings.workspaces.iter().flat_map(|ws| {
+                sessions::list(&core, &ws.id)
+                    .into_iter()
+                    .flat_map(|l| l.sets)
+                    .filter(|s| {
+                        s.visible() && s.members.iter().any(|m| m.state.usable() && m.path == cwd)
+                    })
+                    .map(|s| (ws.id.clone(), s.id))
+            });
+            let owner = owners.next()?;
+            if owners.next().is_some() {
+                return None;
+            }
+            owner
+        };
+        let repos = sessions::chat_repos(&core, &ws, &set).ok()?;
+        Some((ws, set, cwd, provider, repos))
+    });
+    cx.spawn(async move |cx| {
+        let Some((ws, set, cwd, provider, repos)) = found.await else {
+            return;
+        };
+        cx.update(|cx| {
+            if !pending_report(cx, &id)
+                || session::all(cx).any(|s| s.read(cx).id.as_deref() == Some(&id))
+            {
+                return;
+            }
+            let scope = ScopeId::local(ws.clone());
+            let existing = chat::all(&scope, cx)
+                .find(|c| c.read(cx).shows(&id, cx))
+                .cloned();
+            let chat = existing.unwrap_or_else(|| {
+                let n = chat::next_number(&scope, &cwd, cx);
+                chat::local(ws, set, cwd, n, repos, cx)
+            });
+            chat.update(cx, |c, cx| c.wake_past(provider, id, cx));
+        });
+    })
+    .detach();
 }
 
 fn has_report(saved: &Saved, id: &str) -> bool {

@@ -202,6 +202,23 @@ impl Chat {
         }
     }
 
+    pub(crate) fn wake_past(
+        &mut self,
+        provider: &'static Provider,
+        id: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.terminal || self.live(cx).is_some() {
+            return;
+        }
+        if self.current().is_none() || self.current().is_some_and(|s| s.read(cx).is_passive()) {
+            self.provider = provider;
+            self.resumed = true;
+            self.mode = Some(detached_core::backend::Mode::Ask.as_str().into());
+            self.open(Some(id), cx);
+        }
+    }
+
     pub fn can_restart(&self, cx: &App) -> bool {
         !self.terminal
             && self.current().is_some_and(|s| {

@@ -1486,7 +1486,14 @@ impl Session {
     }
 
     pub fn wake_requested(&self) -> bool {
-        self.state == State::Ended(End::Hibernated) && self.wake_due.is_some()
+        self.wakeable_end() && self.wake_due.is_some() && self.restart_at.is_none()
+    }
+
+    fn wakeable_end(&self) -> bool {
+        matches!(
+            self.state,
+            State::Ended(End::Hibernated | End::Failed(_) | End::Crashed(_))
+        )
     }
 
     /// Goes on from the ended `previous`: a wake it got meanwhile, its restarts and, when it
@@ -1496,7 +1503,7 @@ impl Session {
             return;
         }
         let (why, restarts, queue, resume) = previous.update(cx, |s, cx| {
-            let why = s.wake_requested().then(|| s.wake_due.take()).flatten();
+            let why = s.wakeable_end().then(|| s.wake_due.take()).flatten();
             let restart = s.restart_at.take().is_some();
             let queue = if restart {
                 take(&mut s.queue)
@@ -1657,7 +1664,7 @@ impl Session {
         if self.is_mirror() || self.worker.is_some() {
             return;
         }
-        if self.state == State::Ended(End::Hibernated) {
+        if self.wakeable_end() {
             self.wake_due = self.wake_due.max(Some(why));
             return cx.notify();
         }
@@ -2230,6 +2237,7 @@ impl Session {
         self.drop_replies(cx);
         drop(self.spec.exit_guard.take());
         self.wake_pending = false;
+        self.wake_due = None;
         if let Some(o) = self.open.take()
             && self.turn.is_some()
         {

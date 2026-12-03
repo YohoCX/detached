@@ -319,3 +319,73 @@ fn a_worker_keeps_its_report_and_tells_the_conductor_while_storage_is_unavailabl
     });
     assert!(store.load().unwrap().dispatches.is_empty());
 }
+
+#[gpui::test]
+fn startup_wakes_a_conductor_without_a_tab(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (s, _) = conductor(&f, cx);
+    turn(
+        &s,
+        "fake: say ready\nfake-wake: query { inbox { text } }",
+        cx,
+    );
+    let id = s.read_with(cx, |s, _| s.id.clone().unwrap());
+    s.update(cx, |s, cx| s.end(cx));
+    drop(s);
+    let saved = cx.update(|cx| inbox::report(cx, "worker", &id, "ready for review".into()));
+    cx.foreground_executor().block_test(saved).unwrap();
+    let on = cx.update(|cx| inbox::action(cx, &id, inbox::MessageAction::Wake(true)));
+    cx.foreground_executor().block_test(on).unwrap();
+    cx.update(inbox::init);
+    wait_until(cx, |cx| {
+        inbox::Messages::get(cx).inbox(&id).iter().any(|m| m.read)
+    });
+    cx.read(|cx| {
+        let chat = chat::locals(cx)
+            .find(|c| c.read(cx).shows(&id, cx))
+            .unwrap()
+            .read(cx);
+        let session = chat.current().unwrap().read(cx);
+        assert!(!chat.visible() && session.items.contains(&Item::Woken));
+        assert_eq!(session.spec.mode, Mode::Ask.as_str());
+    });
+}
+
+#[gpui::test]
+fn reports_reopen_failed_and_crashed_chats_and_leave_lost_trust_ended(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    send(&chat, "say ready", cx);
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
+    let id = current(&chat, cx).read_with(cx, |s, _| s.id.clone().unwrap());
+    let on = cx.update(|cx| inbox::action(cx, &id, inbox::MessageAction::Wake(true)));
+    cx.foreground_executor().block_test(on).unwrap();
+    for (i, end) in [
+        End::Failed("start".into()),
+        End::Crashed("exit".into()),
+        End::Trust,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let s = current(&chat, cx);
+        s.update(cx, |s, cx| s.close(end.clone(), cx));
+        let saved =
+            cx.update(|cx| inbox::report(cx, &format!("worker{i}"), &id, "finished".into()));
+        cx.foreground_executor().block_test(saved).unwrap();
+        if end == End::Trust {
+            cx.run_until_parked();
+            assert_eq!(current(&chat, cx), s);
+            assert!(!s.read_with(cx, |s, _| s.wake_requested()));
+        } else {
+            wait_until(cx, |cx| {
+                let c = chat.read(cx);
+                c.current().is_some_and(|run| {
+                    run != &s
+                        && run.read(cx).items.contains(&Item::Woken)
+                        && run.read(cx).state == State::Idle
+                })
+            });
+        }
+    }
+}
