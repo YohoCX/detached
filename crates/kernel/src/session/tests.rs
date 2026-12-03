@@ -3012,3 +3012,38 @@ fn a_mission_keeps_its_tasks_and_names_itself_once(cx: &mut TestAppContext) {
     let again = json!({"action": "name", "args": {"name": "Other"}});
     assert!(turn(&conductor, &format!("act {again}"), cx).contains("keep its name"));
 }
+
+#[cfg(unix)]
+#[gpui::test]
+fn archiving_a_session_ends_its_chats(cx: &mut TestAppContext) {
+    use crate::calls::{EditSession, OpenChat};
+    use crate::chat;
+
+    let f = boot_fake(cx, Fake::Claude);
+    let ((workspace, workset), _) = plan_room(&f, "true", cx);
+    let folder = sessions::chat_root(&f.core, &workspace, &workset)
+        .unwrap()
+        .join("chat")
+        .display()
+        .to_string();
+    let scope = Scope::local(workspace.clone());
+    let executor = cx.foreground_executor().clone();
+    let open = OpenChat::New {
+        workset: workset.clone(),
+        repo: Some(folder),
+        prompt: None,
+    };
+    executor
+        .block_test(cx.read(|cx| scope.open_chat(cx, open)))
+        .unwrap();
+    let mine = |cx: &App| {
+        chat::all(scope.id(), cx)
+            .filter(|c| c.read(cx).owned_by(&workspace, &workset))
+            .count()
+    };
+    assert_eq!(cx.read(mine), 1);
+    executor
+        .block_test(cx.read(|cx| scope.edit_session(cx, EditSession::Archive(workset.clone()))))
+        .unwrap();
+    assert_eq!(cx.read(mine), 0);
+}

@@ -16,6 +16,7 @@ use super::{Call, Reply, Scope, ScopeId, invalid};
 use crate::activity::Activity;
 use crate::workset::{self, Change};
 use crate::workspace::Workspace;
+use crate::{chat, session};
 
 type Inspection<T> = std::result::Result<T, String>;
 pub type InspectWorktrees = Vec<(Member, Inspection<Cleanup>)>;
@@ -339,6 +340,10 @@ pub(super) fn edit(edit: EditSession, scope: &ScopeId, cx: &mut App) -> Task<Res
                 .map(|set| Reply::Workset(WorksetReply::Saved(Some(set))))
         });
     }
+    let archived = match &edit {
+        EditSession::Archive(id) => Some(id.clone()),
+        _ => None,
+    };
     let ws = scope.workspace.clone();
     let core = crate::core(cx).clone();
     let done = crate::blocking::run(cx, move || {
@@ -360,7 +365,20 @@ pub(super) fn edit(edit: EditSession, scope: &ScopeId, cx: &mut App) -> Task<Res
     let scope = scope.clone();
     cx.spawn(async move |cx| {
         let set = done.await?;
-        cx.update(|cx| workset::publish(&scope, set.as_ref(), cx));
+        cx.update(|cx| {
+            workset::publish(&scope, set.as_ref(), cx);
+            if let Some(id) = archived {
+                // Its chats end, so their conversations move to the past ones.
+                let chats: Vec<_> = chat::all(&scope, cx)
+                    .filter(|c| c.read(cx).owned_by(&scope.workspace, &id))
+                    .cloned()
+                    .collect();
+                for c in &chats {
+                    chat::close(c, cx);
+                }
+                session::history_changed(cx);
+            }
+        });
         Ok(Reply::Workset(WorksetReply::Saved(set)))
     })
 }
