@@ -843,13 +843,18 @@ impl Chat {
         self._work.push(cx.spawn(f));
     }
 
-    /// Shows `p`'s past conversation `id` in place of this one; the next message goes on with it.
+    /// Shows `p`'s past conversation `id` in place of this one, with its last settings; the next
+    /// message goes on with it.
     pub fn open_past(&mut self, p: &'static Provider, id: String, cx: &mut Context<Self>) {
         if self.is_mirror() {
             return;
         }
         self.end(cx);
         self.apply(p, Choices::default());
+        let saved = index(cx).and_then(|all| all.get(&id)?.home.clone());
+        if let Some(h) = saved.filter(|h| h.provider.as_deref() == Some(p.id)) {
+            (self.mode, self.model, self.effort) = (h.mode, h.model, h.effort);
+        }
         self.resumed = true;
         let s = Session::past(Spec::new(p, &self.repo, Kind::Chat), id, cx);
         self.track(s, cx);

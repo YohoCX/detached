@@ -706,7 +706,7 @@ fn a_restored_chat_tab_goes_on_with_its_conversation_and_settings(cx: &mut TestA
             [("c1.jsonl", text)],
         );
         let home = json!({"workspace": workspace, "session": "main", "provider": "claude",
-            "tab": 0, "title": "fix it", "mode": "plan", "model": "opus"});
+            "tab": 0, "title": "fix it", "mode": "plan", "model": "opus", "effort": "high"});
         let index = json!({"c1": {"owner": "claude", "cwd": main, "home": home}});
         write(&sb.state.data_dir, [("sessions.json", index.to_string())]);
         let panel = |doc| PanelState {
@@ -742,6 +742,14 @@ fn a_restored_chat_tab_goes_on_with_its_conversation_and_settings(cx: &mut TestA
                 c.shows("c1", cx) && c.topic(cx) == Some("fix it")
             })
         })
+    });
+    cx.update(|_, cx| {
+        let c = chat::find(&main, 0, cx).unwrap();
+        let c = c.read(cx);
+        assert_eq!(
+            (c.mode(), c.model.as_deref(), c.effort.as_deref()),
+            ("plan", Some("opus"), Some("high"))
+        );
     });
     assert_eq!(cx.find("doc.chat").unwrap().label(), Some("fix it"));
 }
