@@ -44,8 +44,8 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
    the owner's Auto or Full while the agent runs in it, else asks (`wake_mode`); the backend must
    acknowledge that mode before the session records `Item::Woken` and sends `WAKE`.
 3. While a wake is pending or running, the session suspends always-rules and holds settings.
-   A refusal aborts the wake. If the acknowledgement is missing after 10 seconds, the session
-   closes and returns queued prompts. A later mode change away from the wake's mode cancels
+   A refusal aborts the wake. After 10 seconds without acknowledgement, the session retries once.
+   A second timeout leaves the message unread, returns queued prompts and leaves the session idle. A later mode change away from the wake's mode cancels
    the woken turn. Once idle with no wake due, `unwake` restores the owner's mode and applies held settings.
 4. `stop` holds all wakes, including report wakes. During startup it returns queued prompts and
    uses the selected backend's capabilities to decide whether to close the chat. A user's prompt in
@@ -81,7 +81,7 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
 - Codex and Antigravity tests cover confirmed wakes asking from Edits, in Auto from Auto, and
   previous mode restoration.
   The direct Codex test covers a refused switch. The adapter test covers a missing acknowledgement
-  and the returned queued prompt. A hibernation test checks that an ordinary wake survives the reopen.
+  on both attempts, the returned prompt, and a successful retry. A hibernation test checks that an ordinary wake survives the reopen.
 - `crates/app/tests/chat.rs` checks the message menu after reopening a chat and the inbox after a
   delayed wake acknowledgement. Its loopback chat creates a group and changes its wake preference
   from the host mirror.

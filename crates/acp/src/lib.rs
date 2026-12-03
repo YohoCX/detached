@@ -454,7 +454,7 @@ impl Live {
                 }) => {
                     let live = Arc::downgrade(self);
                     let session = id.to_string();
-                    let setting = Arc::new(());
+                    let setting = Arc::new(ack.is_some());
                     let pending = Arc::downgrade(&setting);
                     let confirmed = ack.is_some();
                     let sent = self.adapter.set(id, key, value, move |event| {
@@ -526,7 +526,7 @@ struct SessionConfig {
     options: Vec<Config>,
     wire_ids: HashMap<String, String>,
     full_by_flag: bool,
-    setting: Option<Arc<()>>,
+    setting: Option<Arc<bool>>,
     queue: VecDeque<Request>,
 }
 
@@ -922,6 +922,18 @@ impl backend::Session for Open {
             ack,
         });
         self.live.dispatch(&self.id, &mut demux)
+    }
+
+    fn abandon_setting_ack(&self) {
+        let mut demux = self.live.demux.lock().unwrap();
+        if let Some(state) = demux.configs.get_mut(&self.id) {
+            state
+                .queue
+                .retain(|request| !matches!(request, Request::Set { ack: Some(_), .. }));
+            if state.setting.as_deref() == Some(&true) {
+                state.setting = None;
+            }
+        }
     }
 
     fn stop_task(&self, _: &str) {}

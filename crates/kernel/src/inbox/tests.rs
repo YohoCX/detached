@@ -863,7 +863,9 @@ fn a_codex_receiver_in_auto_is_woken_in_auto(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_missing_wake_ack_closes_the_session_and_returns_its_queued_prompt(cx: &mut TestAppContext) {
+fn a_missing_wake_ack_retries_once_then_leaves_the_message_pending_and_the_session_usable(
+    cx: &mut TestAppContext,
+) {
     use detached_core::adapters::{BLOCK, CODEX, Config};
     let f = boot(cx);
     let fake = detached_acp::testutil::fake();
@@ -879,8 +881,9 @@ fn a_missing_wake_ack_closes_the_session_and_returns_its_queued_prompt(cx: &mut 
     spec.mode = Mode::Auto.as_str().into();
     let b = cx.update(|cx| Session::open(spec, None, cx));
     wait_for(cx, Duration::from_secs(60), |cx| {
-        b.read(cx).state == State::Idle
+        b.read(cx).state != State::Starting
     });
+    assert_eq!(b.read_with(cx, |s, _| s.state.clone()), State::Idle);
     let y = b.read_with(cx, |s, _| s.id.clone().unwrap());
     group(&["sender", &y], &[&y], cx);
     let hold = Path::new(&f.repo).join("hold-config");
@@ -890,16 +893,37 @@ fn a_missing_wake_ack_closes_the_session_and_returns_its_queued_prompt(cx: &mut 
     wait_until(cx, |_| !hold.exists());
     b.update(cx, |s, cx| s.prompt("my next prompt".into(), cx));
     assert_eq!(cx.read(|cx| woken(&b, cx)), 0);
+    std::fs::write(&hold, "").unwrap();
     cx.executor().advance_clock(Duration::from_secs(11));
-    wait_until(cx, |cx| {
-        matches!(
-            b.read(cx).state,
-            State::Ended(crate::session::End::Failed(_))
-        )
-    });
+    wait_until(cx, |_| !hold.exists());
+    assert_eq!(cx.read(|cx| woken(&b, cx)), 0);
+    cx.executor().advance_clock(Duration::from_secs(11));
+    wait_until(cx, |cx| b.read(cx).state == State::Idle);
     assert_eq!(cx.read(|cx| woken(&b, cx)), 0);
     assert!(b.read_with(cx, |s, _| s.returned.as_deref() == Some("my next prompt")));
-    assert!(inbox_of(&y, cx).iter().any(|m| m.text == "the result"));
+    assert!(
+        inbox_of(&y, cx)
+            .iter()
+            .any(|m| !m.read && m.text == "the result")
+    );
+    assert!(b.read_with(cx, |s, _| {
+        s.items
+            .iter()
+            .any(|i| matches!(i, Item::Note(t) if t.contains("two attempts")))
+    }));
+    assert_eq!(
+        turn(&b, "acp: say still here\nacp-wake: say awake", cx),
+        "still here"
+    );
+
+    std::fs::write(&hold, "").unwrap();
+    let kept = cx.update(|cx| report_as(cx, "sender", &y, "next report".into(), "done".into()));
+    finish(cx, kept).unwrap();
+    wait_until(cx, |_| !hold.exists());
+    cx.executor().advance_clock(Duration::from_secs(11));
+    wait_until(cx, |cx| {
+        woken(&b, cx) == 1 && b.read(cx).state == State::Idle
+    });
 }
 
 #[gpui::test]

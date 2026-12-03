@@ -1683,22 +1683,29 @@ impl Session {
             return;
         }
         let why = self.wake_due.take().map_or(why, |due| due.max(why));
-        let (Some(id), Some(o)) = (self.id.clone(), self.open.as_ref()) else {
+        let Some(id) = self.id.as_ref().filter(|_| self.open.is_some()) else {
             return;
         };
         let why = match why {
-            Wake::Retry if inbox::pending_report(cx, &id) => Wake::Message,
+            Wake::Retry if inbox::pending_report(cx, id) => Wake::Message,
             Wake::Retry => {
                 self.unwake();
                 return cx.notify();
             }
             why => why,
         };
-        if !inbox::spend(cx, &id, why) {
+        if !inbox::spend(cx, id, why) {
             self.note(inbox::HELD.into());
             self.unwake();
             return cx.notify();
         }
+        (self.state, self.woken, self.cancelled) = (State::Running, true, false);
+        self.hibernation = None;
+        self.confirm_wake(true, cx);
+    }
+
+    fn confirm_wake(&mut self, can_retry: bool, cx: &mut Context<Self>) {
+        let Some(o) = &self.open else { return };
         let (ack, answer) = oneshot::channel();
         let tx = cx.global::<Sessions>().tx.clone();
         let confirmed: backend::SettingAck = Box::new(move |result| {
@@ -1710,19 +1717,17 @@ impl Session {
             Some(confirmed),
         ) {
             self.fail(format!("The wake could not set its mode: {e}"));
-            self.unwake();
-            return cx.notify();
+            return self.wake_cancelled(cx);
         }
-        (self.state, self.woken, self.wake_pending, self.cancelled) =
-            (State::Running, true, true, false);
-        self.hibernation = None;
+        self.wake_pending = true;
         let timeout = cx.background_executor().timer(WAKE_MODE_TIMEOUT);
         self.task(cx, async move |this, cx| {
             let result = match select(answer, timeout).await {
                 Either::Left((Ok(result), _)) => Some(result),
                 _ => None,
             };
-            this.update(cx, |s, cx| s.wake_confirmed(result, cx)).ok();
+            this.update(cx, |s, cx| s.wake_confirmed(result, can_retry, cx))
+                .ok();
         });
         cx.notify();
     }
@@ -1730,6 +1735,7 @@ impl Session {
     fn wake_confirmed(
         &mut self,
         result: Option<std::result::Result<(), String>>,
+        can_retry: bool,
         cx: &mut Context<Self>,
     ) {
         if !std::mem::take(&mut self.wake_pending) {
@@ -1740,9 +1746,16 @@ impl Session {
         }
         match result {
             None => {
-                let why = "The agent did not confirm the wake's mode, so the session ended.";
-                self.fail(why.into());
-                self.close(End::Failed(why.into()), cx);
+                if let Some(o) = &self.open {
+                    o.abandon_setting_ack();
+                }
+                if can_retry && !self.cancelled {
+                    return self.confirm_wake(false, cx);
+                }
+                if !self.cancelled {
+                    self.note("The agent did not confirm the wake mode after two attempts. The message is still in the inbox.".into());
+                }
+                self.wake_cancelled(cx);
             }
             Some(Ok(()))
                 if !self.cancelled && self.option("mode") == Some(self.wake_mode().as_str()) =>

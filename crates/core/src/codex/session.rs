@@ -275,7 +275,9 @@ impl Live {
             .filter_map(|(id, (at, _))| (*at <= now).then_some(*id))
             .collect();
         for id in expired {
-            if let Some((_, request)) = self.pending.remove(&id) {
+            if let Some((_, request)) = self.pending.remove(&id)
+                && !matches!(request, Request::Set(_, Some(_)))
+            {
                 self.answered(request, Err("Codex did not answer in time.".into()))?;
             }
         }
