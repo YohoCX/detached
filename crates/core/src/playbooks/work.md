@@ -5,7 +5,7 @@ Ask the owner for the goal, limits, what done looks like, and how to check it. R
 decisions before dispatch.
 
 Use the session's worktrees. If the needed repositories are missing, propose their assembly
-through `detached_act` and wait for the owner to confirm. Brief the worker on the checkout,
+through `detached_act` and, unless you are in Auto or Full mode, wait for the owner to confirm. Brief the worker on the checkout,
 allowed changes, expected result, and check. Propose the dispatch, then call `work` with the
 trusted worktree's absolute path as `repo`, the instructions as `brief`, and the agreed `scope`.
 If the owner declines and corrects the proposal, submit it with the revised scope. The action

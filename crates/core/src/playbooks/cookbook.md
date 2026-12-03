@@ -135,7 +135,9 @@ session id, or `detached` for a `watch`; `report: true` is a worker's final repo
 ## Councils
 
 A Council is several agents on one subject. The owner's setting decides: it may ask the owner
-first (the call waits for the answer), start freely, or refuse. The answer is the run's id.
+first (the call waits for the answer) unless you are in Auto or Full mode, start freely, or
+refuse. One blocked on unaccepted agent settings waits for the owner in every mode. The answer is
+the run's id.
 
 ### Get a review of my branch
 ```json
@@ -166,7 +168,8 @@ that many tokens.
 ```json
 {"action": "assemble", "args": {"branch": "<session branch>", "repos": [{"repo": "<main checkout path>", "base": "origin/main"}]}}
 ```
-The owner confirms first. Answers each worktree's path, branch and state; read them at once.
+The owner confirms first unless you are in Auto or Full mode. Answers each worktree's path, branch
+and state; read them at once.
 
 ### Hand a self-contained task to a worker
 ```graphql

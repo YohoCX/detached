@@ -590,19 +590,21 @@ fn tools(role: Role) -> Value {
          at the end of the work, which every turn of a council ends with; `proc` starts, stops or \
          restarts a defined process where its definition lets agents; `define` creates a repo's \
          defined process that agents may start, or changes one that already lets them; one its \
-         owner keeps from agents is refused; `gate` runs a trusted checkout's agent-enabled `check` process and waits for its exit result and failure summary. \
-         Use the returned `logQuery` in `detached_read` for its log. `send` messages a session of \
+         owner keeps from agents is refused; `gate` runs a trusted checkout's agent-enabled \
+         `check` process and waits for its exit result and failure summary. Use the returned \
+         `logQuery` in `detached_read` for its log. `send` messages a session of \
          this one's group; `watch` puts one message into this session's inbox when a process is \
          ready or a pipeline ends; `council` starts a Council, several agents that review a branch, \
          MR, issue or document or argue a question, as the person's setting allows: it may ask them \
          first, and the answer is the run's id, whose results `councils` in `detached_read` gives. \
          A Council's own participants cannot. `assemble` adds repositories in managed worktrees \
-         to this chat's named session after the user confirms. Call it with `repos: []` to list \
+         to this chat's named session after the user confirms, unless this chat is in Auto or Full \
+         mode. Call it with `repos: []` to list \
          its workspace's repositories. Include the proposed work's `scope` when assembling for a mission. \
          The user confirms `council`, `assemble` and a new `define` first unless this chat is in \
          Auto or Full mode; in those modes they run at once, so use them on your own whenever they \
-         serve the task. Changing a defined process, giving one a `profile` or defining `check` \
-         waits for the user in every mode.",
+         serve the task. Changing a defined process, giving one a `profile` or defining `check`, \
+         and a Council blocked on unaccepted agent settings wait for the user in every mode.",
     );
     let mut read_description = String::from(
         "Reads Detached's data: its repos, their status, merge requests, skills, docs and defined \
