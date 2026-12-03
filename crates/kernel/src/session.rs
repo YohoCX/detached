@@ -1406,7 +1406,9 @@ impl Session {
             let _ = self.set(setting);
         }
         let resume = take(&mut self.resume);
-        if let Some(p) = self.queue.pop_front() {
+        if let Some(at) = self.resume_at {
+            self.wait_for_reset(at, self.wake_due == Some(Wake::Retry), cx);
+        } else if let Some(p) = self.queue.pop_front() {
             self.submit(p, cx);
         } else if resume {
             self.go_on(cx);
@@ -1416,7 +1418,7 @@ impl Session {
             .as_deref()
             .is_some_and(|id| inbox::pending_report(cx, id))
         {
-            self.wake_due = Some(Wake::Report);
+            self.wake_due.get_or_insert(Wake::Report);
         }
         if let Some(why) = self.wake_due.take() {
             self.wake(why, cx);
@@ -1502,27 +1504,18 @@ impl Session {
         if self.is_mirror() {
             return;
         }
-        let (why, restarts, queue, resume) = previous.update(cx, |s, cx| {
-            let why = s.wakeable_end().then(|| s.wake_due.take()).flatten();
-            let restart = s.restart_at.take().is_some();
-            let queue = if restart {
-                take(&mut s.queue)
-            } else {
-                VecDeque::new()
-            };
+        previous.update(cx, |s, cx| {
+            if s.wakeable_end() {
+                self.wake_due = s.wake_due.take();
+            }
+            self.restarts = take(&mut s.restarts);
+            if s.restart_at.take().is_some() {
+                self.queue.append(&mut s.queue);
+                self.resume = take(&mut s.resume);
+                self.resume_at = s.resume_at.take();
+            }
             cx.notify();
-            (
-                why,
-                take(&mut s.restarts),
-                queue,
-                restart && take(&mut s.resume),
-            )
         });
-        (self.restarts, self.resume) = (restarts, resume);
-        self.queue.extend(queue);
-        if let Some(why) = why {
-            self.wake(why, cx);
-        }
     }
 
     /// Waits for the limit's reset at `at` on the wall clock, which goes on while the host
@@ -1574,7 +1567,7 @@ impl Session {
     /// After a crash in Auto or Full, a chat or worker gets a new session on its conversation
     /// after a backoff, up to `RESTARTS` times in `RESTART_WINDOW`.
     fn restart_later(&mut self, cut: bool, cx: &mut Context<Self>) {
-        if !self.unattended() || self.id.is_none() {
+        if !self.unattended() || self.id.is_none() || self.cancelled || self.ending.is_some() {
             return;
         }
         let now = cx.background_executor().now();
@@ -1990,6 +1983,7 @@ impl Session {
             return;
         }
         (self.wake_due, self.restart_at, self.resume_at) = (None, None, None);
+        self.resume = false;
         self.return_queue();
         cx.notify();
         let (Some(o), State::Running) = (&self.open, &self.state) else {
@@ -2243,6 +2237,9 @@ impl Session {
     fn close(&mut self, end: End, cx: &mut Context<Self>) {
         if matches!(self.state, State::Ended(_)) {
             if self.restart_at.take().is_some() {
+                self.resume = false;
+                self.resume_at = None;
+                self.wake_due = None;
                 self.return_queue();
                 cx.notify();
             }
@@ -2266,7 +2263,11 @@ impl Session {
         self.drop_replies(cx);
         drop(self.spec.exit_guard.take());
         self.wake_pending = false;
-        self.wake_due = None;
+        if self.restart_at.is_none() {
+            self.wake_due = None;
+            self.resume_at = None;
+            self.resume = false;
+        }
         if let Some(o) = self.open.take()
             && self.turn.is_some()
         {
@@ -2299,7 +2300,6 @@ impl Session {
         self.ending = None;
         self.tasks.clear();
         self.hibernation = None;
-        self.resume_at = None;
         self.state = State::Ended(end);
         cx.notify();
     }

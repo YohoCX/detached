@@ -418,3 +418,50 @@ fn auto_and_full_send_the_queue_after_token_or_request_limits(cx: &mut TestAppCo
         });
     }
 }
+
+#[gpui::test]
+fn a_restart_preserves_a_quota_wait_and_group_stop_cancels_a_worker_backoff(
+    cx: &mut TestAppContext,
+) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Auto, cx);
+    let at = (council_record::now() / 1000 + 600) as u64;
+    send(&chat, &format!("limited-until {at}"), cx);
+    let s = current(&chat, cx);
+    wait_until(cx, |cx| s.read(cx).resume_at.is_some());
+    send(&chat, "say queued", cx);
+    s.update(cx, |s, cx| {
+        s.on(
+            Event::Exited(Exit {
+                code: Some(3),
+                stderr: String::new(),
+            }),
+            cx,
+        )
+    });
+    let s = restarted(&chat, 5, cx);
+    wait_until(cx, |cx| s.read(cx).state == State::Idle);
+    assert_eq!(s.read_with(cx, |s, _| s.resume_at), Some(at * 1000));
+    assert_eq!(
+        chat.read_with(cx, |c, cx| c.queued(cx).join("")),
+        "say queued"
+    );
+    chat.update(cx, |c, cx| c.stop(cx));
+
+    let (conductor, checkout) = conductor(&f, cx);
+    let brief = "fake: first crashed die\nfake-resume: say Should not restart.";
+    let result: Value =
+        serde_json::from_str(&turn(&conductor, &work(&checkout, brief), cx)).unwrap();
+    let id = result["worker"].as_str().unwrap();
+    wait_until(cx, |cx| {
+        all(cx).any(|s| s.read(cx).id.as_deref() == Some(id) && s.read(cx).restart_at.is_some())
+    });
+    cx.update(|cx| inbox::stop(cx, &conductor));
+    cx.executor().advance_clock(Duration::from_secs(20));
+    wait_until(cx, |cx| report(&conductor, cx).is_some());
+    assert!(
+        !cx.read(|cx| report(&conductor, cx))
+            .unwrap()
+            .contains("Should not restart")
+    );
+}

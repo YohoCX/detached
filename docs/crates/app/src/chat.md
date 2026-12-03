@@ -35,7 +35,7 @@ Main checkouts. The empty mission's breadcrumb follows the chat title and shows 
    queue. A cut turn continues on restart. After the last attempt the chat stays Failed.
    On a quota failure with a known reset, Auto and Full wait until that time, continue the turn,
    then send queued prompts. Stop cancels the wait. Auto and Full also send the next queued prompt
-   when a turn reaches its token or request limit. A refusal returns the queue to the composer.
+   when a turn reaches its token or request limit. A crash during a quota wait preserves its deadline. A refusal returns the queue to the composer.
 2. An idle chat off screen for 30 minutes closes its agent. A queued turn, an unanswered ask
    or a running background task keeps it open. Showing the tab or an enabled inbox wake starts
    the agent on the same conversation.

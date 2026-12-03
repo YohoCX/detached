@@ -812,7 +812,12 @@ pub fn stop(cx: &mut App, s: &Entity<Session>) {
             m.woken.entry(key).or_default().stopped = true;
             m.local.group(&id).map_or(vec![], |g| g.members.clone())
         });
-        all.extend(mates.iter().filter_map(|x| live(cx, x)).filter(|x| x != s));
+        all.extend(session::all(cx).filter(|mate| {
+            let run = mate.read(cx);
+            mate != s
+                && run.id.as_ref().is_some_and(|id| mates.contains(id))
+                && (!matches!(run.state, State::Ended(_)) || run.busy())
+        }));
         let mut stopped = mates;
         stopped.push(id);
         for worker in session::plan_loop::stop(cx, &stopped) {
