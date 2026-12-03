@@ -77,14 +77,22 @@ impl TokenStore for SystemStore {
 
 #[cfg(target_os = "macos")]
 mod native {
+    use security_framework::item::{ItemClass, ItemSearchOptions, Limit};
     use security_framework::passwords::{
         PasswordOptions, delete_generic_password, generic_password, set_generic_password,
     };
+
+    use std::collections::HashMap;
+    use std::sync::Mutex;
 
     use super::SERVICE;
     use crate::error::{Error, Result};
 
     const ITEM_NOT_FOUND: i32 = -25300;
+    /// One item holds every secret, so the Keychain asks once instead of once per item. The older
+    /// per-id items are copied into it at the first read and kept, which keeps a downgrade working.
+    const ALL: &str = "all";
+    static ITEMS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 
     fn keychain<T>(
         r: std::result::Result<T, security_framework::base::Error>,
@@ -96,17 +104,85 @@ mod native {
         }
     }
 
-    pub fn get(id: &str) -> Result<Option<String>> {
-        let item = generic_password(PasswordOptions::new_generic_password(SERVICE, id));
+    fn read(account: &str) -> Result<Option<String>> {
+        let item = generic_password(PasswordOptions::new_generic_password(SERVICE, account));
         Ok(keychain(item)?.map(|b| String::from_utf8_lossy(&b).into_owned()))
     }
 
+    /// The accounts of the older per-id items; listing them does not ask for the password.
+    fn accounts() -> Result<Vec<String>> {
+        let found = ItemSearchOptions::new()
+            .class(ItemClass::generic_password())
+            .service(SERVICE)
+            .load_attributes(true)
+            .limit(Limit::All)
+            .search();
+        Ok(keychain(found)?
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|r| r.simplify_dict()?.remove("acct"))
+            .filter(|a| a != ALL)
+            .collect())
+    }
+
+    /// Runs `f` on every secret, read once per process; a failed read is retried next time and
+    /// never overwritten.
+    fn with<T>(f: impl FnOnce(&mut HashMap<String, String>) -> Result<T>) -> Result<T> {
+        let mut items = ITEMS.lock().unwrap();
+        if items.is_none() {
+            *items = Some(match read(ALL)? {
+                Some(json) => serde_json::from_str(&json)
+                    .map_err(|e| Error::Other(format!("Keychain: {e}")))?,
+                None => {
+                    let mut all = HashMap::new();
+                    for account in accounts().unwrap_or_default() {
+                        if let Some(token) = read(&account)? {
+                            all.insert(account, token);
+                        }
+                    }
+                    if !all.is_empty() {
+                        save(&all)?;
+                    }
+                    all
+                }
+            });
+        }
+        f(items.as_mut().unwrap())
+    }
+
+    fn save(items: &HashMap<String, String>) -> Result<()> {
+        let json = serde_json::to_string(items).map_err(|e| Error::Other(e.to_string()))?;
+        keychain(set_generic_password(SERVICE, ALL, json.as_bytes())).map(drop)
+    }
+
+    pub fn get(id: &str) -> Result<Option<String>> {
+        with(|items| {
+            if let Some(token) = items.get(id) {
+                return Ok(Some(token.clone()));
+            }
+            let Some(token) = read(id)? else {
+                return Ok(None);
+            };
+            items.insert(id.into(), token.clone());
+            save(items)?;
+            Ok(Some(token))
+        })
+    }
+
     pub fn set(id: &str, token: &str) -> Result<()> {
-        keychain(set_generic_password(SERVICE, id, token.as_bytes())).map(drop)
+        with(|items| {
+            items.insert(id.into(), token.into());
+            save(items)
+        })
     }
 
     pub fn delete(id: &str) -> Result<()> {
-        keychain(delete_generic_password(SERVICE, id)).map(drop)
+        with(|items| {
+            if items.remove(id).is_some() {
+                save(items)?;
+            }
+            keychain(delete_generic_password(SERVICE, id)).map(drop)
+        })
     }
 }
 
