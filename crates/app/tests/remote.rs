@@ -38,24 +38,6 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
     let mut host = cx.new_app();
     let (mut home, forge, mut seed) = open_forge(&mut host);
     let repo = home.sb.forge_dir().join("gitlab");
-    write(
-        &repo,
-        [
-            (
-                "docs/INDEX.md",
-                "- docs/src.md — src — read when changing the source.\n",
-            ),
-            ("docs/src.md", "---\ncovers:\n  - src\n---\n# Source\n"),
-        ],
-    );
-    home.sb.git(&repo, &["add", "docs"]);
-    home.sb.git(&repo, &["commit", "-qm", "document source"]);
-    home.sb.commit(
-        &repo,
-        "src/store.rs",
-        "// host source\n",
-        "change covered files",
-    );
     seed.projects[0].pipelines = vec![Pipeline {
         id: 4812,
         r#ref: "feature".into(),
@@ -145,9 +127,7 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
 
     for app in [&mut home, &mut client] {
         app.click("rail.overview");
-        wait_until(app, |cx| {
-            event(cx, "CI failed").is_some() && event(cx, "Stale doc").is_some()
-        });
+        wait_until(app, |cx| event(cx, "CI failed").is_some());
         let ci = event(app, "CI failed").unwrap();
         app.click(("right.event", ci));
         wait_until(app, |cx| {
@@ -160,21 +140,8 @@ fn pair_browse_edit_settings_and_reconnect_to_the_home_workspace(cx: &mut TestAp
             app.opened_url(),
             Some(format!("{}/group/app/-/jobs/4813", forge.gitlab()))
         );
-        let doc = event(app, "Stale doc").unwrap();
-        app.click(("right.event", doc));
-        assert!(
-            label(app, "event.popover.docDetails")
-                .is_some_and(|s| s.contains("change covered files"))
-        );
-        assert!(app.find("event.popover.update").is_some());
         app.press("escape");
     }
-
-    let doc = event(&mut client, "Stale doc").unwrap();
-    client.click(("right.event", doc));
-    client.click("event.popover.ignore");
-    wait_until(&mut client, |cx| event(cx, "Stale doc").is_none());
-    assert!(event(&mut home, "Stale doc").is_some());
 
     client.update(|_, cx| settings::open(cx, "files"));
     client.click("files.hidden.input");

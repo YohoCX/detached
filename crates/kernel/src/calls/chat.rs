@@ -54,11 +54,6 @@ pub enum OpenChat {
     Worker {
         entry: String,
     },
-    UpdateDoc {
-        workset: String,
-        repo: String,
-        path: String,
-    },
     New {
         workset: String,
         repo: Option<String>,
@@ -351,44 +346,6 @@ pub(super) fn query(core: &AppState, workspace: &str, query: ChatQuery) -> Resul
 pub(super) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> Task<Result<Reply>> {
     let scope = scope.clone();
     let core = crate::core(cx).clone();
-    let open = match open {
-        OpenChat::UpdateDoc {
-            workset,
-            repo,
-            path,
-        } => {
-            let waiting = Waiting::get(cx);
-            let doc = waiting
-                .places(&repo)
-                .iter()
-                .any(|(ws, id)| ws == &scope.workspace && id == &workset)
-                .then(|| waiting.docs(&repo, cx))
-                .flatten()
-                .and_then(|docs| {
-                    docs.all
-                        .iter()
-                        .find(|d| d.path == path && !d.newer.is_empty())
-                });
-            let Some(doc) = doc else {
-                return Task::ready(Err(error(
-                    "The document is no longer waiting for an update",
-                )));
-            };
-            let need = detached_core::docs::Need {
-                doc: doc.path.clone(),
-                section: "all sections".into(),
-                files: doc.covers.clone(),
-            };
-            let repo_name = Workspace::get(cx).name_of_in(&scope, &repo);
-            let prompt = crate::docs::prompt(repo_name, &[need]);
-            OpenChat::New {
-                workset,
-                repo: Some(repo),
-                prompt: Some((random(), prompt.into())),
-            }
-        }
-        open => open,
-    };
     if let OpenChat::Worker { entry } = &open {
         let Some(run) = session::all(cx).find(|s| {
             let s = s.read(cx);
@@ -473,9 +430,7 @@ pub(super) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> Task<Result
                                 .map_or(workset, |(_, id)| id.to_owned());
                             Ok((workset, repo, Some((provider, id)), None))
                         }
-                        OpenChat::Mission
-                        | OpenChat::Worker { .. }
-                        | OpenChat::UpdateDoc { .. } => unreachable!(),
+                        OpenChat::Mission | OpenChat::Worker { .. } => unreachable!(),
                     }
                 })
             })

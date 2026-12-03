@@ -26,7 +26,7 @@ use kernel::calls::ScopeId;
 use kernel::council::{self as kernel_council, Rounds, fixes, live};
 use kernel::doc::Doc;
 use kernel::resource::Interest;
-use kernel::waiting::{Entry, Kind, Waiting};
+use kernel::waiting::Waiting;
 use kernel::workspace::{Event, Workspace};
 use kernel::{forge as kernel_forge, invalidate, proc, session, ui_state};
 
@@ -412,30 +412,6 @@ pub(crate) fn close_overlay(window: &mut Window, cx: &mut App) {
     }
 }
 
-fn waiting_entries<'a>(window: &Window, cx: &'a App) -> impl Iterator<Item = &'a Entry> + use<'a> {
-    let ignored = shell(window, cx).map(|s| &s.read(cx).overview_state.read(cx).ignored_docs);
-    visible_waiting(ignored, cx)
-}
-
-fn desktop_waiting(cx: &App) -> impl Iterator<Item = &Entry> {
-    let ignored = main_window(cx)
-        .and_then(|w| w.downcast::<Root>())
-        .and_then(|w| w.read(cx).ok())
-        .and_then(|root| root.view().clone().downcast::<Shell>().ok())
-        .map(|shell| &shell.read(cx).overview_state.read(cx).ignored_docs);
-    visible_waiting(ignored, cx)
-}
-
-fn visible_waiting<'a>(
-    ignored: Option<&'a HashMap<String, HashSet<String>>>,
-    cx: &'a App,
-) -> impl Iterator<Item = &'a Entry> {
-    Waiting::get(cx).entries().filter(move |entry| {
-        !matches!(&entry.kind, Kind::Doc { path, .. }
-            if ignored.and_then(|docs| docs.get(&crate::waiting::repo_key(entry))).is_some_and(|paths| paths.contains(path)))
-    })
-}
-
 pub(crate) fn mission_peek_snapshot(
     session_id: &str,
     window: &Window,
@@ -480,17 +456,6 @@ pub(crate) fn set_anchored_event(id: Option<String>, window: &Window, cx: &mut A
             st.anchored_event = id;
             cx.notify();
         });
-    }
-}
-
-pub(crate) fn ignore_stale_doc(repo: String, path: String, window: &Window, cx: &mut App) {
-    if let Some(shell) = shell(window, cx) {
-        let state = shell.read(cx).overview_state.clone();
-        state.update(cx, |st, cx| {
-            st.ignored_docs.entry(repo).or_default().insert(path);
-            cx.notify();
-        });
-        cx.defer(popups::waiting_hud::refresh);
     }
 }
 
@@ -1287,10 +1252,7 @@ impl Render for Shell {
         let [list, files, right_col] = self.columns(window, cx, dock::minimum_width(cx));
         let [list_size, files_size, right_size] = &self.side_sizes;
         let t = theme(cx);
-        let ignored = &self.overview_state.read(cx).ignored_docs;
-        let waiting = visible_waiting(Some(ignored), cx)
-            .cloned()
-            .collect::<Vec<_>>();
+        let waiting = Waiting::get(cx).entries().cloned().collect::<Vec<_>>();
         let waiting_count = waiting.len();
         let (ready_cards, working_cards) = if self.view == ShellView::Overview || list.is_some() {
             data::mission_cards(cx)
@@ -1427,7 +1389,7 @@ impl Render for Shell {
 
         let right_zone = (!chat_only && !blocked).then(|| {
             let events = if right_col.is_some() {
-                data::right_rail_events(cx, &waiting)
+                data::right_rail_events(cx)
             } else {
                 vec![]
             };

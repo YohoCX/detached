@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use detached_core::docs::Docs;
 use detached_core::sessions::{MAIN, Workset};
 use detached_core::types::RepoInfo;
 use gpui::{App, AppContext, Context, Entity, EntityId, Global, Subscription, WeakEntity};
@@ -36,18 +35,6 @@ pub enum Kind {
         title: String,
         review: FixReview,
     },
-    Doc {
-        path: String,
-        title: String,
-        details: DocDetails,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct DocDetails {
-    pub covers: Vec<String>,
-    pub newer: usize,
-    pub latest: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -63,9 +50,8 @@ pub(crate) type Checkouts = Vec<(RepoInfo, Place)>;
 struct Checkout {
     info: RepoInfo,
     places: Vec<Place>,
-    docs: Interest<Docs>,
     rounds: Interest<Rounds>,
-    _updates: [Subscription; 2],
+    _update: Subscription,
     entries: Vec<Entry>,
 }
 
@@ -126,11 +112,6 @@ impl Waiting {
         self.repos.get(repo).map_or(&[], |r| r.places.as_slice())
     }
 
-    pub fn docs<'a>(&self, repo: &str, cx: &'a App) -> Option<&'a Docs> {
-        let loaded = self.repos.get(repo)?.docs.loaded(cx)?;
-        loaded.value.as_ref().filter(|_| loaded.error.is_none())
-    }
-
     pub fn rounds<'a>(&self, repo: &str, cx: &'a App) -> Option<&'a Rounds> {
         let loaded = self.repos.get(repo)?.rounds.loaded(cx)?;
         loaded.value.as_ref().filter(|_| loaded.error.is_none())
@@ -177,30 +158,6 @@ impl Waiting {
                     })
                 },
             ));
-        }
-        if let Some(docs) = checkout
-            .docs
-            .loaded(cx)
-            .filter(|r| r.error.is_none())
-            .and_then(|r| r.value.as_ref())
-        {
-            let mut seen = HashSet::new();
-            entries.extend(
-                docs.all
-                    .iter()
-                    .filter(|&d| !d.newer.is_empty() && seen.insert(d.path.as_str()))
-                    .map(|d| {
-                        entry(Kind::Doc {
-                            path: d.path.clone(),
-                            title: d.title.clone(),
-                            details: DocDetails {
-                                covers: d.covers.clone(),
-                                newer: d.newer.len(),
-                                latest: d.newer[0].subject.clone(),
-                            },
-                        })
-                    }),
-            );
         }
         if entries != checkout.entries {
             checkout.entries = entries;
@@ -298,35 +255,23 @@ pub(crate) fn set_checkouts(cx: &mut App, all: Checkouts) {
                 (checkout.info, checkout.places) = (info, places);
                 continue;
             }
-            let docs = crate::docs::get(cx, &repo);
             let scope = crate::calls::Scope::local(places[0].0.clone());
             let rounds = council::rounds_in(cx, scope, &repo, false);
-            let updates = [
-                cx.observe(&docs, {
-                    let repo = repo.clone();
-                    move |index, _, cx| {
-                        index.rebuild(&repo, cx);
-                        cx.notify();
-                    }
-                }),
-                cx.observe(&rounds, {
-                    let repo = repo.clone();
-                    move |index, _, cx| {
-                        index.rebuild(&repo, cx);
-                        cx.notify();
-                    }
-                }),
-            ];
-            let docs = Interest::new(docs, cx);
+            let update = cx.observe(&rounds, {
+                let repo = repo.clone();
+                move |index, _, cx| {
+                    index.rebuild(&repo, cx);
+                    cx.notify();
+                }
+            });
             let rounds = Interest::new(rounds, cx);
             index.repos.insert(
                 repo.clone(),
                 Checkout {
                     info,
                     places,
-                    docs,
                     rounds,
-                    _updates: updates,
+                    _update: update,
                     entries: vec![],
                 },
             );
@@ -384,11 +329,9 @@ enum RowKind {
         title: String,
         review: FixReview,
     },
-    Doc {
-        path: String,
-        title: String,
-        details: DocDetails,
-    },
+    // An older host still sends its stale docs; they stay on the Docs page.
+    #[serde(skip_serializing)]
+    Doc(serde::de::IgnoredAny),
 }
 
 pub(crate) fn capture(scope: &ScopeId, cx: &App) -> Snapshot {
@@ -459,18 +402,6 @@ pub(crate) fn capture(scope: &ScopeId, cx: &App) -> Snapshot {
                         finding: finding.clone(),
                         title: title.clone(),
                         review: review.clone(),
-                    },
-                ),
-                Kind::Doc {
-                    path,
-                    title,
-                    details,
-                } => (
-                    serde_json::json!(["doc", repo, path]).to_string(),
-                    RowKind::Doc {
-                        path: path.clone(),
-                        title: title.clone(),
-                        details: details.clone(),
                     },
                 ),
                 Kind::Ask { .. } => continue,
@@ -553,15 +484,7 @@ pub(crate) fn project(scope: &ScopeId, snapshot: Snapshot, cx: &mut App) {
                     title,
                     review,
                 },
-                RowKind::Doc {
-                    path,
-                    title,
-                    details,
-                } => Kind::Doc {
-                    path,
-                    title,
-                    details,
-                },
+                RowKind::Doc(_) => return None,
             };
             Some((
                 id,
@@ -582,4 +505,16 @@ pub(crate) fn project(scope: &ScopeId, snapshot: Snapshot, cx: &mut App) {
         waiting.mirror_sessions.insert(scope.clone(), standalone);
         cx.notify();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn an_older_hosts_stale_doc_row_still_decodes() {
+        let row = r#"{"Doc":{"path":"docs/a.md","title":"a","details":{"covers":[],"newer":1,"latest":"x"}}}"#;
+        assert!(matches!(
+            serde_json::from_str(row),
+            Ok(super::RowKind::Doc(_))
+        ));
+    }
 }

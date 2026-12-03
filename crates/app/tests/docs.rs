@@ -62,6 +62,10 @@ fn the_docs_app_shows_the_index_sections_their_cites_staleness_and_decisions_by_
         label(cx, "docs.doc.docs/src.md"),
         "docs/src.md · read when the watcher misses events · possibly stale: 1 newer commits"
     );
+    assert!(
+        cx.update(|_, cx| kernel::waiting::Waiting::get(cx).entries().next().is_none()),
+        "a stale doc stays off Needs you"
+    );
     assert_eq!(label(cx, "docs.doc.PLAN-A.md"), "PLAN-A.md");
     let decisions = cx.update(|w, cx| {
         w.render_frame(cx);
@@ -99,80 +103,6 @@ fn the_docs_app_shows_the_index_sections_their_cites_staleness_and_decisions_by_
         at("docs/KEYMAP.md", None),
         "no sections: it opens"
     );
-}
-
-#[gpui_kit::test]
-fn needs_you_opens_a_stale_doc_from_another_workspace_and_clears_after_an_update(
-    cx: &mut gpui_kit::TestAppContext,
-) {
-    let mut workspace = String::new();
-    let app = &mut open_app_with(cx, |sb| {
-        repo(sb, "main");
-        claude(sb, &detached_core::testutil::claude::fake());
-        let r = sb.path("other");
-        std::fs::create_dir(&r).unwrap();
-        sb.git(&r, &["init", "-q"]);
-        write(
-            &r,
-            [
-                (
-                    "docs/INDEX.md",
-                    "- docs/src.md — src — read when changing source.\n",
-                ),
-                ("docs/src.md", "# Source\n"),
-                ("src/code", "before\n"),
-            ],
-        );
-        sb.git(&r, &["add", "."]);
-        sb.git(&r, &["commit", "-qm", "docs and source"]);
-        sb.commit(&r, "src/code", "after\n", "source changed");
-        workspace = sb.state.save_workspace("Other".into(), None).unwrap();
-        sb.state
-            .add_folder(Some(workspace.clone()), r.display().to_string())
-            .unwrap();
-    });
-    let original = app.workspace(|w, _| w.id().unwrap().to_owned());
-    assert_ne!(original, workspace);
-    wait_until(app, |app| {
-        app.update(|_, cx| {
-            use kernel::waiting::{Kind, Waiting};
-            Waiting::get(cx)
-                .entries()
-                .any(|entry| matches!(&entry.kind, Kind::Doc { path, .. } if path == "docs/src.md"))
-        })
-    });
-    app.press("secondary-j");
-    wait_until(app, |cx| cx.find("ask.sheet.open").is_some());
-    app.click("ask.sheet.open");
-    let path = app.sb.path("other");
-    let repo = path.display().to_string();
-    wait_until(app, |cx| {
-        cx.workspace(|w, _| {
-            w.id() == Some(&workspace)
-                && matches!(w.shown(), Some(Doc::File(loc)) if loc.repo == repo && loc.path == "docs/src.md")
-        })
-    });
-    app.workspace(|w, cx| w.switch(original.clone(), cx));
-    wait_until(app, |app| {
-        app.workspace(|w, _| w.id() == Some(original.as_str()))
-    });
-    app.press("secondary-j");
-    app.click("ask.sheet.allow");
-    wait_until(app, |app| {
-        app.workspace(|w, _| {
-            w.id() == Some(workspace.as_str())
-                && matches!(w.shown(), Some(Doc::Chat { repo: path, .. }) if path == &repo)
-        })
-    });
-
-    app.sb
-        .commit(&path, "docs/src.md", "# Updated source\n", "update docs");
-    app.update(|_, cx| kernel::invalidate::status(cx, &repo).detach());
-    wait_until(app, |app| {
-        app.update(|_, cx| kernel::waiting::Waiting::get(cx).entries().next().is_none())
-    });
-    app.press("secondary-j");
-    assert!(app.find("ask.sheet").is_none());
 }
 
 #[gpui_kit::test]

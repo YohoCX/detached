@@ -7,7 +7,6 @@ use detached_core::backend::{Question, Tool};
 use detached_core::council::Finding;
 use detached_core::council::record::{End, Gate};
 use detached_core::council::track::Fate;
-use detached_core::docs::Need;
 use detached_core::run_record::Metrics;
 use detached_core::sessions::{MAIN, MemberState, Workset};
 use detached_core::types::{Pipeline, PipelineStatus};
@@ -20,7 +19,7 @@ use kernel::repo::Repo;
 use kernel::session::resources::Usage;
 use kernel::session::{self, Answer, Item, Session, State as RunState};
 use kernel::settings::Settings;
-use kernel::waiting::{DocDetails, Entry, Kind, Waiting};
+use kernel::waiting::{Entry, Kind, Waiting};
 use kernel::workspace::Workspace;
 
 use crate::ui::Signal;
@@ -228,53 +227,6 @@ pub(crate) fn act_on_fix(entry: &Entry, merge: bool, cx: &mut App) {
         cx.update(|cx| report_result(result, merge.then_some("Council fix merged"), cx));
     })
     .detach();
-}
-
-pub(crate) fn stale_detail(doc: &DocDetails) -> String {
-    let n = doc.newer;
-    let plural = if n == 1 { "" } else { "s" };
-    format!(
-        "{n} newer commit{plural} in covered files (latest: {}).",
-        doc.latest
-    )
-}
-
-pub(crate) fn update_stale_doc(entry: &Entry, cx: &mut App) {
-    if let (Some(scope), Kind::Doc { path, .. }) = (&entry.scope, &entry.kind) {
-        let Some(scope) = chat::route(scope, cx) else {
-            return;
-        };
-        let Some((_, workset)) = waiting::owner(entry, cx) else {
-            return;
-        };
-        chat::open_chat(
-            scope,
-            kernel::calls::OpenChat::UpdateDoc {
-                workset,
-                repo: entry.repo.clone(),
-                path: path.clone(),
-            },
-            cx,
-        );
-        return;
-    }
-    let Kind::Doc { path, .. } = &entry.kind else {
-        return;
-    };
-    let Some(doc) = Waiting::get(cx).docs(&entry.repo, cx).and_then(|docs| {
-        docs.all
-            .iter()
-            .find(|d| d.path == *path && !d.newer.is_empty())
-    }) else {
-        return;
-    };
-    let need = Need {
-        doc: doc.path.clone(),
-        section: "all sections".into(),
-        files: doc.covers.clone(),
-    };
-    let prompt = kernel::docs::prompt(&chat::label(&entry.repo, cx), &[need]);
-    chat::ask_owned(entry.repo.clone(), prompt, waiting::owner(entry, cx), cx);
 }
 
 pub(crate) fn workspace_label(id: Option<&str>, cx: &App) -> String {
@@ -1130,7 +1082,6 @@ pub struct CouncilFindingEvent {
 pub enum RailEventKind {
     CiFailure(CiFailureEvent),
     CouncilFinding(CouncilFindingEvent),
-    StaleDoc(Entry),
     Log(Logged),
 }
 
@@ -1187,7 +1138,7 @@ fn rounds<'a>(cx: &'a App, repo: &str) -> Option<&'a kernel::council::Rounds> {
     }
 }
 
-pub(crate) fn right_rail_events(cx: &App, waiting_entries: &[Entry]) -> Vec<RailEvent> {
+pub(crate) fn right_rail_events(cx: &App) -> Vec<RailEvent> {
     let repos = workspace_repos(cx);
     let now = util::now();
     let mut structured = Vec::new();
@@ -1280,30 +1231,6 @@ pub(crate) fn right_rail_events(cx: &App, waiting_entries: &[Entry]) -> Vec<Rail
                 }
             }
         }
-    }
-
-    let scope = Workspace::get(cx).scope().id();
-    for entry in waiting_entries {
-        let Kind::Doc { path, details, .. } = &entry.kind else {
-            continue;
-        };
-        if !entry
-            .scope
-            .as_ref()
-            .map_or_else(|| scope.is_local(), |id| id == scope)
-            || !repos.iter().any(|(repo, ..)| repo == &entry.repo)
-        {
-            continue;
-        }
-        let (_, detail, signal) = waiting::label(entry, cx);
-        structured.push(RailEvent {
-            id: waiting::key(entry),
-            at: now,
-            signal,
-            label: format!("Stale doc — {path}"),
-            detail: format!("{detail} · {} newer", details.newer),
-            kind: RailEventKind::StaleDoc(entry.clone()),
-        });
     }
 
     let activity = Activity::global(cx).read(cx);

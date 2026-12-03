@@ -28,7 +28,7 @@ in Settings › Updates. Update a Debian install with the new package.
 
 - **Overview** shows what needs your attention, which missions are ready to review and which are
   still running. Open the **Needs you** sheet with Cmd+J to answer permission requests or find
-  ready fixes and stale docs. **Working now**, **Events** and **Processes** sit on the right.
+  ready fixes. **Working now**, **Events** and **Processes** sit on the right.
   Stillness is the default theme.
 - **Main checkouts** shows repositories on their current branches. Create a session to work in
   separate worktrees, or adopt existing ones. Each session keeps its panes, chats and terminals

@@ -9,7 +9,7 @@ use kernel::remote::Remote;
 use kernel::{ui_state, waiting::Waiting};
 
 use super::ask_sheet::{self, AskSheet};
-use crate::shell::{desktop_waiting, main_window};
+use crate::shell::main_window;
 use crate::ui::{overlay::size as popup, space};
 use crate::{owner, waiting};
 
@@ -58,7 +58,7 @@ pub(crate) fn notification_response(tag: &str, cx: &mut App) -> bool {
     if tag != NOTIFICATION {
         return false;
     }
-    if desktop_waiting(cx).next().is_some() {
+    if Waiting::get(cx).entries().next().is_some() {
         open_sheet(None, cx);
     }
     true
@@ -81,7 +81,8 @@ pub(crate) fn refresh(cx: &mut App) {
     if !cx.has_global::<Desktop>() {
         return;
     }
-    let entries: Vec<_> = desktop_waiting(cx)
+    let entries: Vec<_> = Waiting::get(cx)
+        .entries()
         .map(|entry| (waiting::key(entry), entry.clone()))
         .collect();
     let keys: HashSet<_> = entries.iter().map(|(key, _)| key.clone()).collect();
@@ -225,10 +226,10 @@ pub(super) fn open_sheet(key: Option<String>, cx: &mut App) {
                 Ok(()) => {
                     if let Some(main) = main_window(cx) {
                         main.update(cx, |_, w, cx| {
-                            if crate::shell::waiting_entries(w, cx).next().is_some() {
+                            let all = Waiting::get(cx);
+                            if all.entries().next().is_some() {
                                 let key = key.filter(|key| {
-                                    crate::shell::waiting_entries(w, cx)
-                                        .any(|entry| waiting::key(entry) == *key)
+                                    all.entries().any(|entry| waiting::key(entry) == *key)
                                 });
                                 ask_sheet::open(key, w, cx);
                             }

@@ -1019,7 +1019,6 @@ fn collect_work(scope: &ScopeId, cx: &App) -> Vec<LastWork> {
                 },
             ),
             WaitKind::Fix { title, .. } => (title.clone(), "fix ready".into()),
-            WaitKind::Doc { .. } => continue,
         };
         out.push(LastWork { title, detail });
     }

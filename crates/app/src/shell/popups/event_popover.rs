@@ -1,5 +1,5 @@
 //! Event popover anchored to a right-rail event row (no scrim): compressed CI failures with
-//! Full log toggle, Council finding with Fix/Defer, stale doc with Update/Ignore, or log details.
+//! Full log toggle, Council finding with Fix/Defer, or log details.
 
 use detached_core::council::record::Disposition;
 use detached_core::council::track;
@@ -13,7 +13,6 @@ use gpui_kit::{
 use kernel::activity::Activity;
 use kernel::calls::{CouncilAction, CouncilRef};
 use kernel::doc::Doc;
-use kernel::waiting::{Entry, Kind as WaitingKind};
 use kernel::workspace::Workspace;
 
 use crate::shell::data::{self, CiFailureEvent, CouncilFindingEvent, RailEvent, RailEventKind};
@@ -127,7 +126,6 @@ impl EventPopover {
                     c.finding.id, c.finding.file, c.finding.line
                 )
             }
-            RailEventKind::StaleDoc(_) => self.event.label.clone(),
             RailEventKind::Log(_) => "Event".into(),
         }
     }
@@ -457,66 +455,6 @@ impl EventPopover {
         (body, foot)
     }
 
-    fn render_stale_doc(&self, entry: &Entry, cx: &App) -> (AnyElement, AnyElement) {
-        let t = theme(cx);
-        let WaitingKind::Doc { path, details, .. } = &entry.kind else {
-            return (
-                ui::placeholder("This document is up to date.", cx).into_any_element(),
-                div().into_any_element(),
-            );
-        };
-        let body = ui::card(div(), cx)
-            .id("event.popover.docDetails")
-            .test_support()
-            .aria_label(data::stale_detail(details))
-            .flex()
-            .flex_col()
-            .gap(space::SM)
-            .p(space::LG)
-            .child(data::stale_detail(details))
-            .when(!details.covers.is_empty(), |card| {
-                card.child(
-                    ui::card_inset(div(), cx)
-                        .px(space::MD)
-                        .py(space::SM)
-                        .font_family(mono(cx))
-                        .text_size(text::label())
-                        .text_color(t.muted)
-                        .child(details.covers.join(" · ")),
-                )
-            })
-            .into_any_element();
-        let (repo, path) = (crate::waiting::repo_key(entry), path.clone());
-        let update = entry.clone();
-        let foot = div()
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap(space::SM)
-            .child(
-                ui::quiet_button("event.popover.ignore", "Ignore", cx)
-                    .test_support()
-                    .h(segment::height())
-                    .on_hint_click(move |_, w, cx| {
-                        crate::shell::ignore_stale_doc(repo.clone(), path.clone(), w, cx);
-                        crate::shell::close_overlay(w, cx);
-                    }),
-            )
-            .child(
-                ui::primary_button("event.popover.update", "Update doc", cx)
-                    .test_support()
-                    .h(segment::height())
-                    .px(space::LG)
-                    .on_hint_click(move |_, w, cx| {
-                        crate::shell::close_overlay(w, cx);
-                        data::update_stale_doc(&update, cx);
-                    }),
-            )
-            .into_any_element();
-
-        (body, foot)
-    }
-
     fn render_log(&self, logged: &kernel::activity::Logged, cx: &App) -> (AnyElement, AnyElement) {
         let t = theme(cx);
         let age = util::age(util::now() - logged.at);
@@ -580,7 +518,6 @@ impl Render for EventPopover {
         let (body, foot) = match &self.event.kind {
             RailEventKind::CiFailure(ci) => self.render_ci(ci, cx),
             RailEventKind::CouncilFinding(c) => self.render_council(c, cx),
-            RailEventKind::StaleDoc(d) => self.render_stale_doc(d, cx),
             RailEventKind::Log(l) => self.render_log(l, cx),
         };
         div()

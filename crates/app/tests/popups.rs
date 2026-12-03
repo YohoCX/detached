@@ -177,33 +177,13 @@ fn mission_peek_opens_from_card_and_space_steps_cards_and_opens_room(cx: &mut Te
 }
 
 #[gpui_kit::test]
-fn ask_sheet_shows_full_command_workspace_checkout_always_scope_and_slides_next(
-    cx: &mut TestAppContext,
-) {
+fn ask_sheet_shows_full_command_workspace_checkout_and_always_scope(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| {
-        let r = repo(sb, "api");
-        write(
-            &r,
-            [
-                (
-                    "docs/INDEX.md",
-                    "- docs/src.md — src — read when changing core.\n",
-                ),
-                (
-                    "docs/src.md",
-                    "---\ncovers:\n  - src\n---\n# src\n\n## Purpose\nCore.\n",
-                ),
-                ("src/w.rs", "1\n"),
-            ],
-        );
-        sb.git(&r, &["add", "."]);
-        sb.git(&r, &["commit", "-qm", "docs"]);
-        sb.commit(&r, "src/w.rs", "1\n2\n", "touch src");
+        repo(sb, "api");
         claude(sb, &detached_core::testutil::claude::fake());
     });
     app.simulate_resize(size(px(1400.), px(900.)));
 
-    wait_until(app, |cx| cx.find("overview.needs").is_some());
     let repo_path = app.workspace(|w, _| w.repos()[0].path.clone());
     let command = format!("echo {}", "whole command ".repeat(30).trim_end());
     let input = serde_json::json!({"command": command, "description": "A full permission payload"});
@@ -227,7 +207,7 @@ fn ask_sheet_shows_full_command_workspace_checkout_always_scope_and_slides_next(
     assert!(app.find("ask.sheet").is_some_and(|e| e.visible()));
     assert_eq!(
         label(app, "ask.sheet.kicker").as_deref(),
-        Some("Needs you · 1 of 2")
+        Some("Needs you · 1 of 1")
     );
     assert_eq!(
         label(app, "ask.sheet.command"),
@@ -240,13 +220,7 @@ fn ask_sheet_shows_full_command_workspace_checkout_always_scope_and_slides_next(
         Some("Always allows this exact command in this session.")
     );
 
-    // A allows once and slides the next waiting item (stale doc) into the sheet.
     app.press("a");
-    wait_until(app, |cx| {
-        label(cx, "ask.sheet.kicker").as_deref() == Some("Needs you · 1 of 1")
-    });
-    // D ignores the stale doc and clears the queue.
-    app.press("d");
     wait_until(app, |cx| cx.find("ask.sheet").is_none());
     assert_eq!(label(app, "title.needs").as_deref(), Some("Needs you"));
 }
@@ -484,34 +458,17 @@ fn quick_look_previews_code_markdown_image_diff_and_commit_and_opens_tab(cx: &mu
 }
 
 #[gpui_kit::test]
-fn event_popover_anchors_to_ci_failure_council_finding_and_stale_doc(cx: &mut TestAppContext) {
+fn event_popover_anchors_to_ci_failure_and_council_finding(cx: &mut TestAppContext) {
     let (mut app, forge, mut seed) = open_forge(cx);
     app.simulate_resize(size(px(1400.), px(900.)));
 
     let gl_repo = app.sb.forge_dir().join("gitlab");
-    // Seed a stale doc and a verified Council finding on the gitlab repo.
     write(
         &gl_repo,
-        [
-            (
-                "docs/INDEX.md",
-                "- docs/src.md — src — read when changing the source.\n",
-            ),
-            (
-                "docs/src.md",
-                "---\ncovers:\n  - src\n---\n# src\n\n## Purpose\nCore.\n",
-            ),
-            ("src/store.rs", "let p = self.root.join(id);\n"),
-        ],
+        [("src/store.rs", "let p = self.root.join(id);\n")],
     );
     app.sb.git(&gl_repo, &["add", "."]);
-    app.sb.git(&gl_repo, &["commit", "-qm", "docs"]);
-    app.sb.commit(
-        &gl_repo,
-        "src/store.rs",
-        "let p = self.root.join(id);\n// touched\n",
-        "touch",
-    );
+    app.sb.git(&gl_repo, &["commit", "-qm", "store"]);
     let head_sha = app.sb.git(&gl_repo, &["rev-parse", "origin/feature"]);
     seed_council_finding(&app.sb, &gl_repo);
 
@@ -551,14 +508,12 @@ fn event_popover_anchors_to_ci_failure_council_finding_and_stale_doc(cx: &mut Te
     settle(&app);
     app.click("rail.overview");
 
-    // Wait for CI failure, Council finding, and Stale doc events in the right rail.
     wait_until(&mut app, |cx| {
         let labels: Vec<String> = (0..6usize)
             .filter_map(|i| label(cx, ("right.event", i)))
             .collect();
         labels.iter().any(|l| l.contains("CI failed"))
             && labels.iter().any(|l| l.contains("Council finding"))
-            && labels.iter().any(|l| l.contains("Stale doc"))
     });
 
     let find_event = |cx: &mut VisualTestContext, needle: &str| {
@@ -587,18 +542,10 @@ fn event_popover_anchors_to_ci_failure_council_finding_and_stale_doc(cx: &mut Te
             .is_some_and(|e| e.visible())
     );
 
-    // 2. Clicking another event replaces the popover cleanly (no Back stack).
-    let stale_ix = find_event(&mut app, "Stale doc");
-    app.click(("right.event", stale_ix));
-    assert!(app.find("overlay.back").is_none());
-    assert!(app.find("event.popover.update").is_some());
-    assert!(app.find("event.popover.ignore").is_some());
-    app.click("event.popover.ignore");
-    assert!(app.find("event.popover").is_none());
-
-    // 3. Council finding popover: Fix + Defer.
+    // 2. Clicking another event replaces the popover cleanly (no Back stack): Fix + Defer.
     let council_ix = find_event(&mut app, "Council finding");
     app.click(("right.event", council_ix));
+    assert!(app.find("overlay.back").is_none());
     assert!(app.find("event.popover.fix").is_some());
     assert!(app.find("event.popover.defer").is_some());
     app.click("event.popover.defer");

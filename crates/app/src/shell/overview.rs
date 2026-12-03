@@ -1,8 +1,8 @@
-//! The Overview page in the center zone: Needs you (asks, ready Council fixes, stale docs with
-//! inline actions), 3-line mission cards grouped "Ready to accept" and "Working", and the
+//! The Overview page in the center zone: Needs you (asks and ready Council fixes with inline
+//! actions), 3-line mission cards grouped "Ready to accept" and "Working", and the
 //! floating ⌘K dispatch bar triggering the existing switcher.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use detached_core::backend::Question;
 use gpui_kit::base::TestSupportExt;
@@ -24,8 +24,6 @@ use crate::{actions, chat, keymap, sessions, util, waiting};
 #[derive(Default)]
 pub(super) struct OverviewState {
     picked: HashMap<String, String>,
-    expanded_docs: HashSet<String>,
-    pub ignored_docs: HashMap<String, HashSet<String>>,
     pub machine_filter: Option<Machine>,
     pub focused_card: Option<String>,
     pub anchored_event: Option<String>,
@@ -151,50 +149,15 @@ pub(super) fn render(
                 )
                 .into_any_element()
         } else {
-            let expanded_docs = &state.read(cx).expanded_docs;
-            let groups = waiting::groups(filtered);
-            let mut cards = 0;
             div()
                 .flex()
                 .flex_col()
                 .gap(space::SM)
                 .children(
-                    groups
+                    filtered
                         .iter()
-                        .flat_map(|group| waiting::rows(group, expanded_docs))
-                        .map(|row| match row {
-                            waiting::Row::Card(entry) => {
-                                let card = waiting_card(cards, entry, show_machine, state, cx);
-                                cards += 1;
-                                card
-                            }
-                            waiting::Row::More {
-                                lead,
-                                extra,
-                                expanded,
-                            } => {
-                                let repo = waiting::repo_key(lead);
-                                let state = state.clone();
-                                waiting::doc_toggle(
-                                    SharedString::from(row.key()),
-                                    extra,
-                                    expanded,
-                                    false,
-                                    cx,
-                                )
-                                .test_support()
-                                .tab_index(0)
-                                .on_hint_click(move |_, _, cx| {
-                                    state.update(cx, |s, cx| {
-                                        if !s.expanded_docs.remove(&repo) {
-                                            s.expanded_docs.insert(repo.clone());
-                                        }
-                                        cx.notify();
-                                    });
-                                })
-                                .into_any_element()
-                            }
-                        }),
+                        .enumerate()
+                        .map(|(i, entry)| waiting_card(i, entry, show_machine, state, cx)),
                 )
                 .into_any_element()
         };
@@ -544,7 +507,6 @@ fn waiting_card(
             .filter(|_| choice.is_none())
             .map(|q| q.question.clone()),
         Kind::Fix { review, .. } => Some(review.branch.clone()),
-        Kind::Doc { details, .. } => Some(data::stale_detail(details)),
     };
     let open = entry.clone();
     ui::card_button(SharedString::from(key.clone()), cx)
@@ -678,29 +640,6 @@ fn waiting_card(
                             );
                         }
                         buttons
-                    }
-                    Kind::Doc { path, .. } => {
-                        let (repo, path) = (waiting::repo_key(entry), path.clone());
-                        let update = entry.clone();
-                        vec![
-                            ui::quiet_button(("needs.ignoreDoc", i), "Ignore", cx)
-                                .test_support()
-                                .h(segment::height())
-                                .on_hint_click(move |_, w, cx| {
-                                    cx.stop_propagation();
-                                    super::ignore_stale_doc(repo.clone(), path.clone(), w, cx);
-                                })
-                                .into_any_element(),
-                            open_button(("needs.openDoc", i), "Open", open, cx),
-                            ui::primary_button(("needs.updateDoc", i), "Update doc", cx)
-                                .test_support()
-                                .h(segment::height())
-                                .on_hint_click(move |_, _, cx| {
-                                    cx.stop_propagation();
-                                    data::update_stale_doc(&update, cx);
-                                })
-                                .into_any_element(),
-                        ]
                     }
                 }),
         )

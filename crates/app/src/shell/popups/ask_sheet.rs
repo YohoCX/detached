@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
 use detached_core::backend::Question;
@@ -6,10 +6,9 @@ use gpui_kit::base::{SelectableText, TestSupportExt};
 use gpui_kit::component::input::{Enter, InputEvent, InputState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, ElementId, Entity, Focusable, FontWeight,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
-    prelude::FluentBuilder,
+    AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
+    IntoElement, KeyDownEvent, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
 };
 use kernel::activity::Activity;
 use kernel::session::Answer;
@@ -33,19 +32,11 @@ struct Response {
     other: Option<(Entity<InputState>, Subscription)>,
 }
 
-struct SheetRow<'a> {
-    group: usize,
-    slot: usize,
-    row: waiting::Row<'a>,
-}
-
 pub(super) struct AskSheet {
     native: bool,
     key: Option<String>,
     index: usize,
     slide_gen: usize,
-    expanded_docs: HashSet<String>,
-    scroll: ScrollHandle,
     picked: HashMap<String, BTreeMap<usize, Response>>,
     auto_close: Option<Task<()>>,
     _subs: Vec<Subscription>,
@@ -62,51 +53,25 @@ impl AskSheet {
             key,
             index: 0,
             slide_gen: 0,
-            expanded_docs: HashSet::new(),
-            scroll: ScrollHandle::new(),
             picked: HashMap::new(),
             auto_close: None,
             _subs,
         }
     }
 
-    fn groups<'a>(&self, window: &Window, cx: &'a App) -> Vec<Vec<&'a Entry>> {
-        if self.native {
-            shell::desktop_waiting(cx)
-                .map(|entry| vec![entry])
-                .collect()
-        } else {
-            waiting::groups(shell::waiting_entries(window, cx))
-        }
-    }
-
-    fn rows<'a>(&self, groups: &[Vec<&'a Entry>]) -> Vec<SheetRow<'a>> {
-        groups
-            .iter()
-            .enumerate()
-            .flat_map(|(group, entries)| {
-                waiting::rows(entries, &self.expanded_docs)
-                    .enumerate()
-                    .map(move |(slot, row)| SheetRow { group, slot, row })
-            })
-            .collect()
-    }
-
-    fn current(&self, rows: &[SheetRow<'_>]) -> Option<usize> {
+    fn current(&self, entries: &[&Entry]) -> Option<usize> {
         self.key
             .as_ref()
-            .and_then(|key| rows.iter().position(|item| item.row.key() == *key))
-            .or_else(|| (!rows.is_empty()).then(|| self.index.min(rows.len() - 1)))
+            .and_then(|key| entries.iter().position(|e| waiting::key(e) == *key))
+            .or_else(|| (!entries.is_empty()).then(|| self.index.min(entries.len() - 1)))
     }
 
-    fn selected(&self, window: &Window, cx: &App) -> Option<Entry> {
+    fn selected(&self, cx: &App) -> Option<Entry> {
         let key = self.key.as_ref()?;
-        if self.native {
-            shell::desktop_waiting(cx).find(|entry| waiting::key(entry) == *key)
-        } else {
-            shell::waiting_entries(window, cx).find(|entry| waiting::key(entry) == *key)
-        }
-        .cloned()
+        Waiting::get(cx)
+            .entries()
+            .find(|entry| waiting::key(entry) == *key)
+            .cloned()
     }
 
     fn answers(
@@ -229,7 +194,7 @@ impl AskSheet {
                                 .test_support()
                                 .capture_action(cx.listener(|this, _: &Enter, w, cx| {
                                     cx.stop_propagation();
-                                    if let Some(entry) = this.selected(w, cx) {
+                                    if let Some(entry) = this.selected(cx) {
                                         this.act_allow(&entry, w, cx);
                                     }
                                 }))
@@ -242,14 +207,14 @@ impl AskSheet {
 
     fn advance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.slide_gen += 1;
-        if !self.native && shell::waiting_entries(window, cx).next().is_none() {
+        if !self.native && Waiting::get(cx).entries().next().is_none() {
             self.auto_close = Some(cx.spawn_in(window, async move |_, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(450))
                     .await;
                 cx.update(|w, cx| {
                     if shell::overlay_active(w, cx).as_deref() == Some(ID)
-                        && shell::waiting_entries(w, cx).next().is_none()
+                        && Waiting::get(cx).entries().next().is_none()
                     {
                         shell::close_overlay(w, cx);
                     }
@@ -260,28 +225,14 @@ impl AskSheet {
         cx.notify();
     }
 
-    fn step(&mut self, delta: isize, window: &Window, cx: &mut Context<Self>) {
-        let rows = self.rows(&self.groups(window, cx));
-        if let Some(i) = self.current(&rows).filter(|_| rows.len() > 1) {
-            self.index = (i as isize + delta).rem_euclid(rows.len() as isize) as usize;
-            let next = &rows[self.index];
-            self.key = Some(next.row.key());
-            if next.group != rows[i].group {
-                self.slide_gen += 1;
-                self.scroll = ScrollHandle::new();
-            }
-            self.scroll.scroll_to_item(next.slot);
+    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let entries: Vec<_> = Waiting::get(cx).entries().collect();
+        if let Some(i) = self.current(&entries).filter(|_| entries.len() > 1) {
+            self.index = (i as isize + delta).rem_euclid(entries.len() as isize) as usize;
+            self.key = Some(waiting::key(entries[self.index]));
+            self.slide_gen += 1;
             cx.notify();
         }
-    }
-
-    fn toggle_docs(&mut self, repo: &str, key: String, cx: &mut Context<Self>) {
-        if !self.expanded_docs.remove(repo) {
-            self.expanded_docs.insert(repo.into());
-        }
-        self.key = Some(key);
-        self.scroll.scroll_to_item(1);
-        cx.notify();
     }
 
     fn act_allow(&mut self, entry: &Entry, window: &mut Window, cx: &mut Context<Self>) {
@@ -310,22 +261,6 @@ impl AskSheet {
                 }
             }
             WaitingKind::Fix { .. } => data::act_on_fix(entry, true, cx),
-            WaitingKind::Doc { .. } => {
-                if self.native {
-                    let entry = entry.clone();
-                    cx.defer(move |cx| {
-                        waiting_hud::dismiss(cx);
-                        if let Some(main) = shell::main_window(cx) {
-                            main.update(cx, |_, w, _| w.activate_window()).ok();
-                            cx.activate(true);
-                        }
-                        data::update_stale_doc(&entry, cx);
-                    });
-                } else {
-                    shell::close_overlay(window, cx);
-                    data::update_stale_doc(entry, cx);
-                }
-            }
         }
     }
 
@@ -351,18 +286,6 @@ impl AskSheet {
                 }
             }
             WaitingKind::Fix { .. } => data::act_on_fix(entry, false, cx),
-            WaitingKind::Doc { path, .. } => {
-                let (repo, path) = (waiting::repo_key(entry), path.clone());
-                if self.native {
-                    if let Some(main) = shell::main_window(cx) {
-                        main.update(cx, |_, w, cx| shell::ignore_stale_doc(repo, path, w, cx))
-                            .ok();
-                    }
-                } else {
-                    shell::ignore_stale_doc(repo, path, window, cx);
-                }
-                self.advance(window, cx);
-            }
         }
     }
 
@@ -390,62 +313,46 @@ impl AskSheet {
         }
         match e.keystroke.key.as_str() {
             "a" => {
-                if let Some(entry) = self.selected(window, cx) {
+                if let Some(entry) = self.selected(cx) {
                     self.act_allow(&entry, window, cx);
                 }
                 true
             }
             "w" => {
-                if let Some(entry) = self.selected(window, cx) {
+                if let Some(entry) = self.selected(cx) {
                     self.act_always(&entry, window, cx);
                 }
                 true
             }
             "d" => {
-                if let Some(entry) = self.selected(window, cx) {
+                if let Some(entry) = self.selected(cx) {
                     self.act_deny(&entry, window, cx);
                 }
                 true
             }
             "left" => {
-                self.step(-1, window, cx);
+                self.step(-1, cx);
                 true
             }
             "right" => {
-                self.step(1, window, cx);
+                self.step(1, cx);
                 true
-            }
-            "enter" => {
-                let rows = self.rows(&self.groups(window, cx));
-                if let Some(i) = self.current(&rows)
-                    && let row @ waiting::Row::More { lead, .. } = rows[i].row
-                {
-                    self.toggle_docs(&waiting::repo_key(lead), row.key(), cx);
-                    return true;
-                }
-                false
             }
             _ => false,
         }
     }
 
-    fn render_header(&self, me: Entity<Self>, window: &Window, cx: &App) -> AnyElement {
+    fn render_header(&self, me: Entity<Self>, cx: &App) -> AnyElement {
         let t = theme(cx);
-        let groups = self.groups(window, cx);
-        let rows = self.rows(&groups);
-        let count: usize = groups.iter().map(Vec::len).sum();
-        let (dot, kicker, tag) = match self.current(&rows) {
+        let entries: Vec<_> = Waiting::get(cx).entries().collect();
+        let count = entries.len();
+        let (dot, kicker, tag) = match self.current(&entries) {
             Some(idx) => {
-                let selected = &rows[idx];
-                let entry = selected.row.entry();
-                let (label, _, signal) = waiting::label(entry, cx);
+                let (label, _, signal) = waiting::label(entries[idx], cx);
                 let kicker = if self.native {
                     format!("Needs you · {count}")
                 } else {
-                    let before: usize = groups[..selected.group].iter().map(Vec::len).sum();
-                    // The disclosure row takes a navigation slot without counting as an item.
-                    let ordinal = before + selected.slot.saturating_sub(1) + 1;
-                    format!("Needs you · {ordinal} of {count}")
+                    format!("Needs you · {} of {count}", idx + 1)
                 };
                 (signal, kicker, label)
             }
@@ -487,7 +394,7 @@ impl AskSheet {
                         )
                     }),
             )
-            .when(rows.len() > 1, |h| {
+            .when(count > 1, |h| {
                 h.child(
                     div()
                         .flex()
@@ -498,16 +405,16 @@ impl AskSheet {
                             ui::quiet_button("ask.sheet.prev", "←", cx)
                                 .test_support()
                                 .h(segment::height())
-                                .on_hint_click(move |_, w, cx| {
-                                    prev_me.update(cx, |v, cx| v.step(-1, w, cx));
+                                .on_hint_click(move |_, _, cx| {
+                                    prev_me.update(cx, |v, cx| v.step(-1, cx));
                                 }),
                         )
                         .child(
                             ui::quiet_button("ask.sheet.next", "→", cx)
                                 .test_support()
                                 .h(segment::height())
-                                .on_hint_click(move |_, w, cx| {
-                                    next_me.update(cx, |v, cx| v.step(1, w, cx));
+                                .on_hint_click(move |_, _, cx| {
+                                    next_me.update(cx, |v, cx| v.step(1, cx));
                                 }),
                         ),
                 )
@@ -518,12 +425,9 @@ impl AskSheet {
     fn render_card(
         &self,
         entry: &Entry,
-        slot: usize,
-        grouped: bool,
-        selected: bool,
         padding: Pixels,
         cx: &Context<Self>,
-    ) -> (AnyElement, Option<AnyElement>, Option<String>) {
+    ) -> (AnyElement, AnyElement, Option<String>) {
         let t = theme(cx);
         let (title, _, _) = waiting::label(entry, cx);
         let meta = waiting::detail(entry, cx);
@@ -590,14 +494,6 @@ impl AskSheet {
                 secondary = "Dismiss fix";
                 detail = detail.child(format!("Fix branch · {}", review.branch));
             }
-            WaitingKind::Doc { details, .. } => {
-                primary = "Update doc";
-                secondary = "Ignore";
-                detail = detail.child(data::stale_detail(details));
-                if !details.covers.is_empty() {
-                    detail = detail.child(details.covers.join(" · "));
-                }
-            }
         }
         let online = entry
             .scope
@@ -607,22 +503,10 @@ impl AskSheet {
         always &= online;
         let merge_available =
             !matches!(&entry.kind, WaitingKind::Fix { review, .. } if !review.mergeable);
-        let card_id = |id: &'static str| -> ElementId {
-            if selected {
-                id.into()
-            } else {
-                (id, slot).into()
-            }
-        };
         let main_block = ui::card(div(), cx)
-            .id(("ask.sheet.card", slot))
+            .id("ask.sheet.card")
             .test_support()
             .aria_label(format!("{title} · {meta}"))
-            .aria_selected(selected)
-            .when(grouped, |card| card.flex_none())
-            .when(grouped && selected, |card| {
-                card.bg(t.active_bg).shadow(vec![ui::marker(cx)])
-            })
             .flex()
             .flex_col()
             .gap(space::SM)
@@ -636,11 +520,7 @@ impl AskSheet {
                     .gap(space::SM)
                     .child(title)
                     .when(waiting::has_remote(cx), |d| {
-                        d.child(waiting::machine_pill(
-                            card_id("ask.sheet.machine"),
-                            entry,
-                            cx,
-                        ))
+                        d.child(waiting::machine_pill("ask.sheet.machine", entry, cx))
                     }),
             )
             .child(
@@ -664,7 +544,7 @@ impl AskSheet {
                     "Open"
                 };
                 d.child(
-                    ui::quiet_button(card_id("ask.sheet.open"), label, cx)
+                    ui::quiet_button("ask.sheet.open", label, cx)
                         .test_support()
                         .h(segment::height())
                         .on_hint_click(move |_, w, cx| {
@@ -674,24 +554,21 @@ impl AskSheet {
                 )
             })
             .child(
-                ui::quiet_button(card_id("ask.sheet.deny"), secondary, cx)
+                ui::quiet_button("ask.sheet.deny", secondary, cx)
                     .test_support()
                     .aria_label(secondary)
                     .h(segment::height())
                     .gap(space::XS)
-                    .when(
-                        online || matches!(entry.kind, WaitingKind::Doc { .. }),
-                        |b| {
-                            b.on_hint_click(
-                                cx.listener(move |this, _, w, cx| this.act_deny(&deny, w, cx)),
-                            )
-                        },
-                    )
-                    .when(!self.native && selected, |b| b.child(ui::kbd("D", cx))),
+                    .when(online, |b| {
+                        b.on_hint_click(
+                            cx.listener(move |this, _, w, cx| this.act_deny(&deny, w, cx)),
+                        )
+                    })
+                    .when(!self.native, |b| b.child(ui::kbd("D", cx))),
             )
             .when(always, |d| {
                 d.child(
-                    ui::quiet_button(card_id("ask.sheet.always"), "Always allow", cx)
+                    ui::quiet_button("ask.sheet.always", "Always allow", cx)
                         .test_support()
                         .aria_label("Always allow")
                         .h(segment::height())
@@ -704,7 +581,7 @@ impl AskSheet {
             })
             .when(merge_available, |d| {
                 d.child(
-                    ui::primary_button(card_id("ask.sheet.allow"), primary, cx)
+                    ui::primary_button("ask.sheet.allow", primary, cx)
                         .test_support()
                         .aria_label(primary)
                         .h(segment::height())
@@ -716,37 +593,23 @@ impl AskSheet {
                             )
                         })
                         .when(!can_submit, |b| b.opacity(0.5).cursor_default())
-                        .when(!self.native && selected, |b| {
-                            b.child(kbd_on_primary("A", cx))
-                        }),
+                        .when(!self.native, |b| b.child(kbd_on_primary("A", cx))),
                 )
             });
-
-        if grouped {
-            (
-                main_block
-                    .child(foot_right.justify_end())
-                    .into_any_element(),
-                None,
-                scope,
-            )
-        } else {
-            (
-                main_block.into_any_element(),
-                Some(foot_right.into_any_element()),
-                scope,
-            )
-        }
+        (
+            main_block.into_any_element(),
+            foot_right.into_any_element(),
+            scope,
+        )
     }
 }
 
 impl Render for AskSheet {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        let groups = self.groups(window, cx);
-        let rows = self.rows(&groups);
+        let entries: Vec<_> = Waiting::get(cx).entries().collect();
         let padding = if self.native { space::MD } else { space::XL };
-        let Some(index) = self.current(&rows) else {
+        let Some(index) = self.current(&entries) else {
             self.key = None;
             return div()
                 .id("ask.sheet")
@@ -807,46 +670,11 @@ impl Render for AskSheet {
                 .into_any_element();
         };
 
-        let active = &rows[index];
-        let key = active.row.key();
-        if self.key.as_ref() != Some(&key) {
-            self.scroll.scroll_to_item(active.slot);
-        }
+        let entry = entries[index];
         self.index = index;
-        self.key = Some(key);
+        self.key = Some(waiting::key(entry));
         self.auto_close = None;
-        let entry = active.row.entry();
-        let grouped = groups[active.group].len() > 1;
-        let mut foot_right = None;
-        let mut scope = None;
-        let cards = rows
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| item.group == active.group)
-            .map(|(i, item)| match item.row {
-                waiting::Row::Card(entry) => {
-                    let (card, actions, always) =
-                        self.render_card(entry, item.slot, grouped, i == index, padding, cx);
-                    foot_right = actions;
-                    scope = always;
-                    card
-                }
-                waiting::Row::More {
-                    lead,
-                    extra,
-                    expanded,
-                } => {
-                    let repo = waiting::repo_key(lead);
-                    let key = item.row.key();
-                    waiting::doc_toggle("ask.sheet.moreDocs", extra, expanded, i == index, cx)
-                        .test_support()
-                        .on_hint_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_docs(&repo, key.clone(), cx);
-                        }))
-                        .into_any_element()
-                }
-            })
-            .collect::<Vec<_>>();
+        let (card, foot_right, scope) = self.render_card(entry, padding, cx);
 
         let owner = waiting::owner(entry, cx);
         let workspace = data::workspace_label_in(
@@ -930,10 +758,9 @@ impl Render for AskSheet {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .when(grouped, |body| body.track_scroll(&self.scroll))
                 .p(padding)
                 .gap(space::MD)
-                .children(cards)
+                .child(card)
                 .child(meta_grid)
                 .children(always_card),
             4.,
@@ -964,7 +791,7 @@ impl Render for AskSheet {
                         .child("close"),
                 )
             })
-            .children(foot_right);
+            .child(foot_right);
 
         div()
             .id("ask.sheet")
@@ -991,7 +818,7 @@ impl Render for AskSheet {
                             .items_center()
                             .gap(space::SM)
                             .p(space::MD)
-                            .child(self.render_header(cx.entity(), window, cx))
+                            .child(self.render_header(cx.entity(), cx))
                             .child(
                                 ui::quiet_button("waiting.hud.open", "Open Detached", cx)
                                     .test_support()
@@ -1014,28 +841,12 @@ impl Render for AskSheet {
 }
 
 pub(crate) fn open(key: Option<String>, window: &mut Window, cx: &mut App) {
-    let expanded = if let Some(key) = &key {
-        let groups = waiting::groups(shell::waiting_entries(window, cx));
-        let Some((entry, index)) = groups.into_iter().find_map(|group| {
-            group
-                .into_iter()
-                .enumerate()
-                .find_map(|(i, entry)| (waiting::key(entry) == *key).then_some((entry, i)))
-        }) else {
-            return;
-        };
-        (index > 0).then(|| (waiting::repo_key(entry), index + 1))
-    } else {
-        None
-    };
-    let view = cx.new(|cx| {
-        let mut sheet = AskSheet::new(key, false, cx);
-        if let Some((repo, slot)) = expanded {
-            sheet.expanded_docs.insert(repo);
-            sheet.scroll.scroll_to_item(slot);
-        }
-        sheet
-    });
+    if let Some(key) = &key
+        && !Waiting::get(cx).entries().any(|e| waiting::key(e) == *key)
+    {
+        return;
+    }
+    let view = cx.new(|cx| AskSheet::new(key, false, cx));
     let header_view = view.clone();
     let body_view = view.clone();
     let key_view = view.clone();
@@ -1043,11 +854,7 @@ pub(crate) fn open(key: Option<String>, window: &mut Window, cx: &mut App) {
         body_view.clone().into_any_element()
     })
     .watch(&view)
-    .header(move |w, cx| {
-        header_view
-            .read(cx)
-            .render_header(header_view.clone(), w, cx)
-    })
+    .header(move |_, cx| header_view.read(cx).render_header(header_view.clone(), cx))
     .on_key(move |e, w, cx| key_view.update(cx, |v, cx| v.handle_key(e, w, cx)));
     crate::shell::open_overlay(layer, window, cx);
 }
@@ -1057,7 +864,7 @@ pub(crate) fn toggle(window: &mut Window, cx: &mut App) {
         crate::shell::close_overlay(window, cx);
         return;
     }
-    if shell::waiting_entries(window, cx).next().is_none() {
+    if Waiting::get(cx).entries().next().is_none() {
         Activity::global(cx).update(cx, |a, cx| a.say("Nothing waiting for you", false, cx));
         return;
     }

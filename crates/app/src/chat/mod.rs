@@ -637,49 +637,6 @@ pub fn ask(repo: String, prompt: String, cx: &mut App) {
     Workspace::global(cx).update(cx, |w, cx| w.show(Doc::Chat { repo, n }, cx));
 }
 
-pub(crate) fn ask_owned(
-    repo: String,
-    prompt: String,
-    owner: Option<(String, String)>,
-    cx: &mut App,
-) {
-    let w = Workspace::get(cx);
-    let other = !w.scope().id().is_local();
-    let Some((ws, sid)) =
-        owner.filter(|(ws, sid)| other || w.id() != Some(ws) || w.session_id() != sid)
-    else {
-        if !other {
-            ask(repo, prompt, cx);
-        }
-        return;
-    };
-    if !crate::sessions::provision::dismiss_new(cx) || !model::can_start(cx) {
-        return;
-    }
-    let checkouts = kernel::waiting::Waiting::get(cx)
-        .checkouts(&ws, &sid)
-        .cloned()
-        .collect();
-    let n = tabs(cx)
-        .into_iter()
-        .filter(|t| t.repo == repo)
-        .map(|t| t.n)
-        .chain(
-            registered(cx)
-                .filter(|(path, ..)| **path == repo)
-                .map(|(_, n, _)| n),
-        )
-        .max()
-        .map_or(0, |n| n + 1);
-    let chat = model::local(ws, sid, repo, n, checkouts, cx);
-    session::track(&chat, cx);
-    chat.update(cx, |s, cx| {
-        s.refresh_defaults(cx);
-        s.send(prompt, cx);
-    });
-    show_chat(&chat, cx);
-}
-
 pub(crate) fn route(id: &ScopeId, cx: &App) -> Option<Scope> {
     if id.is_local() {
         Some(Scope::local(id.workspace.clone()))
