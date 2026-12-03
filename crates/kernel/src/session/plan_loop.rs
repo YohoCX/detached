@@ -1477,6 +1477,11 @@ mod tests {
         let _client = crate::boot(cx);
         let mut host = cx.new_app();
         let f = boot_fake(&mut host, Fake::Claude);
+        // Manual mode, so the loop's card waits for the remote answer.
+        detached_core::chat_settings::Preset::save(&f.core, |p| {
+            p.choices(detached_core::adapters::CLAUDE.id).mode = Some("ask".into())
+        })
+        .unwrap();
         let ((workspace, workset), checkout) =
             plan_room(&f, "echo checked >> ../gate-runs", &mut host);
         let folder = sessions::chat_root(&f.core, &workspace, &workset)

@@ -18,10 +18,9 @@ The session's host tools and `detached-cli q` use this execution path. `core::ho
 - `Subject { repo, mr }` — a review's repo path and its MR number, if any.
 - `Identity::owner()` — the local backing workspace, no action.
 - `Identity::subject(repo, mr)` — that repo alone, that MR alone, no sessions; may
-  `report_finding`, `report_verdict`, `done`.
-- `Identity::of(kind, repo)` — the default chat actions include `proc`, `define`, `gate`,
-  `send`, `watch` and `council`; every chat of a named session adds `assemble`, `work`, `loop`
-  and `resume_loop`. `Verifier` and `Untrusted` get the repo's subject identity.
+  `report_finding`, `report_verdict`, `done`. `Verifier` and `Untrusted` chats get it.
+- `Identity::of(kind, repo)` — chat actions `proc`, `define`, `gate`, `send`, `watch`, `council`;
+  a named session's chats add `assemble`, `work`, `loop`, `resume_loop`; its own chat `track`, `name`.
 - `Identity::may(&Act)` — `Err("This session cannot <name>.")` unless the act's name is in `can`.
 - `query(cx, who, query) -> Task<Result<Value>>` — the GraphQL answer `{data, errors?}`; `Err`
   when the query is refused (parse, subset, limits) (`crates/kernel/src/host.rs:121`).
@@ -35,15 +34,9 @@ The session's host tools and `detached-cli q` use this execution path. `core::ho
   repo names and main checkout paths. The approval card shows the proposed scope when supplied.
 - `gate` takes a checkout path in the chat's scope and returns `passed`, `exitCode`, `summary`,
   `logPath` and `logQuery` once the check exits (`crates/kernel/src/session.rs:335`).
-- `work` dispatches a worker from any chat of a named session. See [worker dispatch](session/work.md).
-- `loop` starts an approved plan. Its worker reports through `report_step` and the launching
-  chat can retry a paused step with `resume_loop`. [Plan loop](session/plan_loop.md)
-- `define` creates or changes a defined process of a repo in the chat's scope
-  ([kernel::proc](proc.md)).
-- `Session::ask_action` shows an action's card; in the chat's Auto or Full mode it answers it
-  `Answer::Auto` at once and keeps the card as the record. `ask_user` always waits: a blocked
-  Council and a plan's trust checkpoint use it
-  ([decision](../../../decisions/2026-12-03-agents-in-auto-mode.md)).
+- `work`, `loop`/`resume_loop`, `define`: [workers](session/work.md), [plan loop](session/plan_loop.md),
+  [processes](proc.md). `Session::ask_action` allows a card at once in Auto or Full mode
+  (`Answer::Auto`); `ask_user` always waits ([decision](../../../decisions/2026-12-03-agents-in-auto-mode.md)).
 
 ## Flow
 1. `query` builds a `Snap` on the main thread with an empty `Held`: repos, current repo,
