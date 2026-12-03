@@ -33,7 +33,8 @@ readings for turn records and plan retries and shares them with the rail and com
    old. The tooltip includes the age of a dimmed reading and the reset, when supplied.
 4. A turn reads its starting quota from the store. A newer pre-turn reading and the
    post-turn reading go through the same store. The loop also reads it when a quota failure
-   omits a reset.
+   omits a reset. Auto and Full chats and their workers prefer the reported reset, then check
+   their account’s saved full windows. They wait until the latest known reset on the wall clock.
 
 ## Gotchas
 

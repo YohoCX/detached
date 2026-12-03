@@ -786,6 +786,7 @@ pub struct Failure {
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Cause {
+    UsageLimitExceeded,
     OutOfExtraUsage,
     /// The rejected window's reset in milliseconds since the epoch.
     RateLimited {

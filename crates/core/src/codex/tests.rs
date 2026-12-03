@@ -348,6 +348,20 @@ fn frames(home: &std::path::Path) -> Vec<Value> {
 }
 
 #[test]
+fn a_turn_failed_on_a_usage_limit_carries_the_window_s_reset() {
+    let (sb, _, spec) = setup();
+    let (session, rx, _) = open(&sb, &spec, None);
+    session.prompt(&"limit".into()).unwrap();
+    let failed = until(&rx, |e| match e {
+        Event::Ended(r, _) => Some(r.unwrap_err()),
+        _ => None,
+    });
+    let resets = 1_800_000_000_000;
+    assert_eq!(failed.cause, Some(seam::Cause::RateLimited { resets }));
+    close(session, &rx);
+}
+
+#[test]
 fn a_session_chat_passes_writable_roots_when_starting_resuming_and_prompting() {
     let (sb, home, mut spec) = setup();
     spec.session_chat = true;

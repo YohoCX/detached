@@ -327,6 +327,8 @@ pub struct Session {
     restart_at: Option<Instant>,
     /// A crash cut its turn: the session that goes on continues it.
     resume: bool,
+    /// When the limit that failed its turn resets, in ms since the epoch: the turn goes on then.
+    resume_at: Option<u64>,
     /// Asks for a trust recheck, from the watcher or the agent's own report.
     changed: mpsc::UnboundedSender<()>,
     /// Taken by the recheck loop once the session started.
@@ -1159,6 +1161,7 @@ impl Session {
             restarts: vec![],
             restart_at: None,
             resume: false,
+            resume_at: None,
             changed,
             changes: Some(changes),
             _watch: vec![],
@@ -1431,7 +1434,7 @@ impl Session {
     }
 
     fn recovering(&self) -> bool {
-        self.restart_at.is_some() || self.resume
+        self.restart_at.is_some() || self.resume || self.resume_at.is_some()
     }
 
     /// The crashed agent's backoff is over: its chat or worker reopens the conversation.
@@ -1440,9 +1443,13 @@ impl Session {
             .is_some_and(|at| cx.background_executor().now() >= at)
     }
 
-    /// The owner left it to run by itself: it restarts after a crash.
+    /// A chat or `work` worker the owner left to run by itself in Auto or Full: it goes on after
+    /// a crash or a limit. A plan step's retries are the loop's.
     fn unattended(&self) -> bool {
         matches!(Mode::parse(&self.spec.mode), Some(Mode::Auto | Mode::Full))
+            && self.seat.is_none()
+            && self.spec.kind == backend::Kind::Chat
+            && !matches!(self.worker, Some(Worker::Step(_)))
     }
 
     pub fn is_working(&self) -> bool {
@@ -1511,6 +1518,38 @@ impl Session {
         }
     }
 
+    /// Waits for the limit's reset at `at` on the wall clock, which goes on while the host
+    /// sleeps, then goes on with the turn.
+    fn wait_for_reset(&mut self, at: u64, cx: &mut Context<Self>) {
+        self.resume_at = Some(at);
+        self.note(format!(
+            "The turn will continue when the limit resets at {}.",
+            detached_core::limits::reset_time(at)
+        ));
+        self.task(cx, async move |this, cx| {
+            loop {
+                let left = at.saturating_sub(council_record::now().max(0) as u64);
+                if left == 0 {
+                    break;
+                }
+                let wait = Duration::from_millis(left).min(Duration::from_secs(60));
+                cx.background_executor().timer(wait).await;
+                if this
+                    .read_with(cx, |s, _| s.resume_at != Some(at))
+                    .unwrap_or(true)
+                {
+                    return;
+                }
+            }
+            this.update(cx, |s, cx| {
+                if s.resume_at == Some(at) && s.state == State::Idle {
+                    s.go_on(cx);
+                }
+            })
+            .ok();
+        });
+    }
+
     /// Starts a turn by itself to go on after a crash or a limit's reset.
     fn go_on(&mut self, cx: &mut Context<Self>) {
         self.items.push(Item::User(CONTINUE.into()));
@@ -1520,12 +1559,7 @@ impl Session {
     /// After a crash in Auto or Full, a chat or worker gets a new session on its conversation
     /// after a backoff, up to `RESTARTS` times in `RESTART_WINDOW`.
     fn restart_later(&mut self, cut: bool, cx: &mut Context<Self>) {
-        if !self.unattended()
-            || self.id.is_none()
-            || self.seat.is_some()
-            || self.spec.kind != backend::Kind::Chat
-            || matches!(self.worker, Some(Worker::Step(_)))
-        {
+        if !self.unattended() || self.id.is_none() {
             return;
         }
         let now = cx.background_executor().now();
@@ -1585,7 +1619,7 @@ impl Session {
         if let Some(id) = &submission.receipt {
             self.prompt_states.insert(id.clone(), PromptState::Queued);
         }
-        if matches!(self.state, State::Starting | State::Running) {
+        if matches!(self.state, State::Starting | State::Running) || self.resume_at.is_some() {
             self.queue.push_back(submission);
             return cx.notify();
         }
@@ -1627,7 +1661,7 @@ impl Session {
             self.wake_due = self.wake_due.max(Some(why));
             return cx.notify();
         }
-        if self.state != State::Idle || !self.queue.is_empty() {
+        if self.state != State::Idle || !self.queue.is_empty() || self.resume_at.is_some() {
             if !matches!(self.state, State::Ended(_)) {
                 self.wake_due = self.wake_due.max(Some(why));
             }
@@ -1722,6 +1756,7 @@ impl Session {
 
     fn begin(&mut self, prompt: Submission, cx: &mut Context<Self>) {
         (self.state, self.cancelled, self.done) = (State::Running, false, false);
+        self.resume_at = None;
         self.hibernation = None;
         let core = crate::core(cx).clone();
         let (spec, was) = (self.spec.clone(), self.access.clone());
@@ -1918,7 +1953,7 @@ impl Session {
         if self.is_mirror() {
             return;
         }
-        (self.wake_due, self.restart_at) = (None, None);
+        (self.wake_due, self.restart_at, self.resume_at) = (None, None, None);
         self.return_queue();
         cx.notify();
         let (Some(o), State::Running) = (&self.open, &self.state) else {
@@ -2227,6 +2262,7 @@ impl Session {
         self.ending = None;
         self.tasks.clear();
         self.hibernation = None;
+        self.resume_at = None;
         self.state = State::Ended(end);
         cx.notify();
     }
@@ -2462,6 +2498,13 @@ impl Session {
     ) {
         self.drop_replies(cx);
         self.failure = r.as_ref().err().cloned();
+        let reset = match &r {
+            Err(f) if self.unattended() && limits::limited(f) => {
+                let account = self.account.clone();
+                Some(limits::reset_after(f, self.spec.provider.id, account, cx))
+            }
+            _ => None,
+        };
         let tokens = r.as_ref().ok().and_then(|t| t.tokens);
         let normal = matches!(&r, Ok(t) if t.stop == StopReason::EndTurn);
         let stop = match r {
@@ -2528,6 +2571,10 @@ impl Session {
         });
         self.task(cx, async move |this, cx| {
             let (all, trust_moved) = found.await;
+            let reset = match reset {
+                Some(reset) => reset.await,
+                None => None,
+            };
             this.update(cx, |s, cx| {
                 for (changes, repo) in all {
                     crate::invalidate::status_in(cx, &s.workspace, &repo).detach();
@@ -2566,18 +2613,20 @@ impl Session {
                     None if trust_moved => s.close(End::Trust, cx),
                     None if s.state == State::Running => {
                         s.state = State::Idle;
-                        if !normal {
+                        if let Some(at) = reset.filter(|_| !s.cancelled) {
+                            s.wait_for_reset(at, cx);
+                        } else if !normal {
                             s.return_queue();
                         }
-                        match s.queue.pop_front() {
-                            Some(p) => {
-                                s.unwake();
-                                s.submit(p, cx);
-                            }
-                            None => match s.wake_due.take() {
-                                Some(why) => s.wake(why, cx),
-                                None => s.unwake(),
-                            },
+                        if s.resume_at.is_some() {
+                            s.unwake();
+                        } else if let Some(p) = s.queue.pop_front() {
+                            s.unwake();
+                            s.submit(p, cx);
+                        } else if let Some(why) = s.wake_due.take() {
+                            s.wake(why, cx);
+                        } else {
+                            s.unwake();
                         }
                     }
                     None => {}

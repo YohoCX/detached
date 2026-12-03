@@ -202,3 +202,78 @@ fn an_auto_worker_restarts_after_a_crash_and_reports(cx: &mut TestAppContext) {
         "Worker done."
     );
 }
+
+#[gpui::test]
+fn an_auto_chat_waits_for_a_saved_limit_reset_then_goes_on(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    std::fs::write(
+        f.dir.path().join("claude-config/fake.json"),
+        r#"{"lacks":["get_usage"]}"#,
+    )
+    .unwrap();
+    let chat = chat_in(&f, Mode::Auto, cx);
+    send(&chat, "say hi", cx);
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Done);
+    let s = current(&chat, cx);
+    let now = council_record::now() as u64;
+    let window = |resets| Limit {
+        name: "5h".into(),
+        used: 100.,
+        resets: Some(resets),
+        read_at: now,
+    };
+    let account = s.read_with(cx, |s, _| s.account.clone());
+    quota::record(
+        &f.core,
+        f.provider.id,
+        account.as_ref(),
+        &[window(now + 5000)],
+    )
+    .unwrap();
+    send(&chat, "fail rate limit exceeded", cx);
+    wait_until(cx, |cx| s.read(cx).resume_at.is_some());
+    assert_eq!(chat_state(&chat, cx), ChatState::Working);
+    let said = s.read_with(cx, |s, _| lines(&s.items));
+    assert!(
+        said.iter()
+            .any(|l| l.contains(&quota::reset_time(now + 5000))),
+        "{said:?}"
+    );
+    send(&chat, "say after reset", cx);
+    wait_until(cx, |_| council_record::now() as u64 >= now + 5000);
+    cx.executor().advance_clock(Duration::from_secs(5));
+    wait_until(cx, |cx| {
+        s.read(cx)
+            .items
+            .contains(&Item::User("say after reset".into()))
+            && s.read(cx).items.contains(&Item::User(CONTINUE.into()))
+            && chat.read(cx).state(cx) == ChatState::Done
+    });
+
+    quota::record(
+        &f.core,
+        f.provider.id,
+        account.as_ref(),
+        &[window(now + 600_000)],
+    )
+    .unwrap();
+    send(&chat, "fail rate limit exceeded", cx);
+    wait_until(cx, |cx| s.read(cx).resume_at.is_some());
+    chat.update(cx, |c, cx| c.stop(cx));
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Failed);
+    assert!(s.read_with(cx, |s, _| s.resume_at.is_none()));
+}
+
+#[gpui::test]
+fn a_manual_chat_s_limited_turn_fails_without_waiting(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let chat = chat_in(&f, Mode::Ask, cx);
+    let resets = council_record::now() / 1000 + 600;
+    send(
+        &chat,
+        &format!("limited-until {resets}; fail rate limit exceeded"),
+        cx,
+    );
+    wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Failed);
+    assert!(current(&chat, cx).read_with(cx, |s, _| s.resume_at.is_none()));
+}

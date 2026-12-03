@@ -32,7 +32,9 @@ Main checkouts. The empty mission's breadcrumb follows the chat title and shows 
 1. Restart opens a new agent with the chat's folder, settings and existing conversation ID.
    The feed retains the earlier turns. In Auto or Full a chat or `work` worker whose agent
    exits restarts by itself after 5, 10 and 20 s, at most 3 times in 10 minutes, keeping its
-   queue; a cut turn goes on with `CONTINUE`. Then it stays Failed. Manual chats wait for Restart.
+   queue. A cut turn continues on restart. After the last attempt the chat stays Failed.
+   On a quota failure with a known reset, Auto and Full wait until that time, continue the turn,
+   then send queued prompts. Stop cancels the wait. Manual chats wait for the user.
 2. An idle chat off screen for 30 minutes closes its agent. A queued turn, an unanswered ask
    or a running background task keeps it open. Showing the tab or an enabled inbox wake starts
    the agent on the same conversation.

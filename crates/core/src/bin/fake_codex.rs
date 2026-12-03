@@ -71,9 +71,13 @@ impl Fake {
             Some("initialized") => return,
             Some("config/read") => self.config(p),
             Some("account/read") => json!({"account": {"type": "chatgpt", "planType": "pro"}}),
-            Some("account/rateLimits/read") => json!({"rateLimits": {
-                "limitId": "codex", "primary": {"usedPercent": 12 + self.turns.len(), "windowDurationMins": 300, "resetsAt": 1800000000}
-            }}),
+            Some("account/rateLimits/read") => {
+                let limited = self.turns.last().is_some_and(|t| t["status"] == "failed");
+                let used = if limited { 100 } else { 12 + self.turns.len() };
+                json!({"rateLimits": {
+                    "limitId": "codex", "primary": {"usedPercent": used, "windowDurationMins": 300, "resetsAt": 1800000000}
+                }})
+            }
             Some("model/list") => {
                 if p["cursor"] == "more" {
                     json!({"data":[model("gpt-5.5", "GPT-5.5", false, &["low", "high", "xhigh"])]})
@@ -286,6 +290,14 @@ impl Fake {
             "host" => {
                 self.host();
                 self.end("completed", "called host");
+            }
+            "limit" => {
+                let error =
+                    json!({"message": "Limit reached.", "codexErrorInfo": "usageLimitExceeded"});
+                let turn =
+                    json!({"id": self.turn, "status": "failed", "items": [], "error": error});
+                self.turns.push(turn.clone());
+                self.notify("turn/completed", json!({"turn": turn}));
             }
             "crash" => {
                 self.clean();

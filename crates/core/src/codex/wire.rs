@@ -337,7 +337,11 @@ pub(super) fn turn(v: &Value, tokens: Option<(u64, u64)>) -> std::result::Result
                     .as_str()
                     .unwrap_or("Codex did not finish the turn.")
                     .into(),
-                cause: None,
+                cause: matches!(
+                    v["error"]["codexErrorInfo"].as_str(),
+                    Some("usageLimitExceeded" | "rateLimitExceeded")
+                )
+                .then_some(crate::backend::Cause::UsageLimitExceeded),
             });
         }
     };
