@@ -105,8 +105,8 @@ pub fn created_in(core: &AppState, id: &str, provider: &str, cwd: Option<&str>) 
 }
 
 /// Records chat `id`'s home on `cwd`; another chat on the same tab there loses the tab.
-pub fn place(core: &AppState, id: &str, cwd: &str, home: Home) -> Result<()> {
-    edit(core, |all| place_in(all, id, cwd, home)).map(drop)
+pub fn place(core: &AppState, id: &str, cwd: &str, home: Home) -> Result<BTreeMap<String, Entry>> {
+    edit(core, |all| place_in(all, id, cwd, home))
 }
 
 pub fn place_in(all: &mut BTreeMap<String, Entry>, id: &str, cwd: &str, home: Home) {

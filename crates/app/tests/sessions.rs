@@ -918,6 +918,7 @@ fn code_open(cx: &mut VisualTestContext) -> bool {
 #[gpui_kit::test]
 fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &mut TestAppContext) {
     let mut app = open_app_with(cx, |sb| {
+        claude(sb, &detached_core::testutil::claude::fake());
         let api = repo(sb, "api");
         sb.commit_files(&api, "notes", [("notes.txt", "A note\n")]);
         repo(sb, "web");
@@ -984,8 +985,21 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
     );
     let api = &set.members[0].path;
     assert!(PathBuf::from(api).join("notes.txt").exists());
-    app.update(|_, cx| detached_app::chat::new_chat(api.clone(), cx));
-    wait_until(&mut app, |app| app.find("doc.chat").is_some());
+    app.update(|_, cx| detached_app::chat::ask(api.clone(), "say Archived reply".into(), cx));
+    wait_until(&mut app, |app| {
+        app.update(|_, cx| {
+            detached_app::chat::find(api, 0, cx)
+                .is_some_and(|c| c.read(cx).state(cx) == kernel::chat::State::Done)
+        })
+    });
+    let id = app.update(|_, cx| {
+        detached_app::chat::find(api, 0, cx)
+            .unwrap()
+            .read(cx)
+            .conversation(cx)
+            .unwrap()
+            .to_owned()
+    });
     let loc = Location {
         repo: api.clone(),
         path: "notes.txt".into(),
@@ -1019,7 +1033,17 @@ fn provisions_repositories_archives_and_resumes_the_session_with_its_file(cx: &m
     });
     app.press("enter");
     wait_until(&mut app, |cx| in_list(cx, &set.id) && code_open(cx));
-    assert!(app.find("doc.chat").is_none());
+    app.click("doc.chat");
+    let restored = app.update(|_, cx| detached_app::chat::find(api, 0, cx).unwrap());
+    wait_until(&mut app, |app| {
+        app.update(|_, cx| {
+            restored.read(cx).feed(cx).any(
+                |(_, item)| matches!(item, kernel::session::Item::Text(t) if t == "Archived reply"),
+            )
+        })
+    });
+    assert!(app.update(|_, cx| restored.read(cx).shows(&id, cx)));
+    app.click("doc.file.notes.txt");
     assert_eq!(
         app.find("sessions.archive").unwrap().selected(),
         Some(false)

@@ -37,11 +37,29 @@ struct CreatingMission;
 
 impl Global for CreatingMission {}
 
+/// The local chat on `repo` numbered `n`, made for its owner by `owner_of` when there is none.
 pub fn session(repo: &str, n: u32, cx: &mut App) -> Entity<Chat> {
+    let owner = owner_of(repo, cx);
+    session_in(owner, repo, n, cx)
+}
+
+/// Who owns a chat begun on `repo`: the session whose scratch folder or worktree holds it, else
+/// the current one.
+fn owner_of(repo: &str, cx: &App) -> (String, String) {
+    if let Some((ws, id)) = sessions::chat_owner(kernel::core(cx), repo) {
+        return (ws.into(), id.into());
+    }
     let w = Workspace::get(cx);
-    let owner = sessions::chat_owner(kernel::core(cx), repo)
-        .unwrap_or((&w.local_id().workspace, w.session_id()));
-    let (ws, workset) = (owner.0.to_owned(), owner.1.to_owned());
+    let member = w
+        .sessions()
+        .iter()
+        .find(|s| s.visible() && (s.members.iter()).any(|m| Path::new(repo).starts_with(&m.path)));
+    let session = member.map_or(w.session_id(), |s| s.id.as_str());
+    (w.local_id().workspace.clone(), session.into())
+}
+
+fn session_in((ws, workset): (String, String), repo: &str, n: u32, cx: &mut App) -> Entity<Chat> {
+    let w = Workspace::get(cx);
     let checkouts = if w.id() == Some(&ws) && w.session_id() == workset {
         w.session_repos().to_vec()
     } else {
@@ -56,12 +74,22 @@ pub fn session(repo: &str, n: u32, cx: &mut App) -> Entity<Chat> {
     chat
 }
 
+/// The chat a tab of the current session shows; a restored one goes on with its conversation.
 pub(crate) fn tab_session(repo: &str, n: u32, cx: &mut App) -> Option<Entity<Chat>> {
-    if Workspace::get(cx).scope().id().is_local() {
-        Some(session(repo, n, cx))
-    } else {
-        find_here(repo, n, cx)
+    let w = Workspace::get(cx);
+    if let Some(chat) = find_here(repo, n, cx) {
+        return Some(chat);
     }
+    if !w.scope().id().is_local() {
+        return None;
+    }
+    let owner = match sessions::chat_owner(kernel::core(cx), repo) {
+        Some((ws, id)) => (ws.into(), id.into()),
+        None => (w.local_id().workspace.clone(), w.session_id().into()),
+    };
+    let chat = session_in(owner, repo, n, cx);
+    model::restore(&chat, cx);
+    Some(chat)
 }
 
 pub fn find(repo: &str, n: u32, cx: &App) -> Option<Entity<Chat>> {
@@ -148,8 +176,15 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
     };
     dock::register_app(cx, chats);
     dock::register_doc(cx, "chat", ChatDocs);
-    cx.observe_global::<Chats>(|cx| dock::close_docs_where(view::ended, cx))
-        .detach();
+    // A chat that ended closes its tab, but in an archived session, whose tabs reopen on Resume.
+    cx.observe_global::<Chats>(|cx| {
+        dock::unmount_where(
+            |v, cx| view::ended(v, cx).is_some_and(|c| archived(&c, cx)),
+            cx,
+        );
+        dock::close_docs_where(|v, cx| view::ended(v, cx).is_some(), cx);
+    })
+    .detach();
     cx.on_system_notification_response(|r, cx| {
         if crate::shell::popups::waiting_hud::notification_response(&r.tag, cx) {
             return;
@@ -244,6 +279,14 @@ pub fn show(repo: String, cx: &mut App) {
     }
 }
 
+fn archived(chat: &Entity<Chat>, cx: &App) -> bool {
+    let chat = chat.read(cx);
+    chat.owner().is_some_and(|(_, id)| {
+        let sets = Workspace::get(cx).sessions_in(chat.scope());
+        sets.iter().any(|s| s.id == id && s.archived.is_some())
+    })
+}
+
 fn owned_here(chat: &Chat, cx: &App) -> bool {
     let w = Workspace::get(cx);
     chat.owner
@@ -335,15 +378,17 @@ pub(crate) fn foreground_worker(worker: Entity<kernel::session::Session>, cx: &m
     show_chat(&chat, cx);
 }
 
+/// Whether a chat on `repo` can begin from here: in the current session, or in the session
+/// whose scratch folder or worktree holds it.
 fn can_open_here(repo: &str, cx: &mut App) -> bool {
     let w = Workspace::get(cx);
     if !w.scope().id().is_local() {
         return false;
     }
-    if let Some((ws, id)) = sessions::chat_owner(kernel::core(cx), repo) {
-        return w.id() == Some(ws) && w.session_id() == id;
-    }
-    if w.session_id() == MAIN || w.session_repos().iter().any(|r| r.path == repo) {
+    if w.session_id() == MAIN
+        || w.session_repos().iter().any(|r| r.path == repo)
+        || owner_of(repo, cx).1 != w.session_id()
+    {
         return true;
     }
     Activity::global(cx).update(cx, |a, cx| {
@@ -619,8 +664,22 @@ pub fn new_chat(repo: String, cx: &mut App) {
         return;
     }
     let n = fresh(&repo, cx);
-    session(&repo, n, cx).update(cx, |s, cx| s.refresh_defaults(cx));
-    Workspace::global(cx).update(cx, |w, cx| w.show(Doc::Chat { repo, n }, cx));
+    let chat = session(&repo, n, cx);
+    chat.update(cx, |s, cx| s.refresh_defaults(cx));
+    reveal(&chat, cx);
+}
+
+/// Shows a chat just begun: here, or in its owner's session when that is another.
+fn reveal(chat: &Entity<Chat>, cx: &mut App) {
+    if owned_here(chat.read(cx), cx) {
+        let doc = Doc::Chat {
+            repo: chat.read(cx).repo.clone(),
+            n: chat.read(cx).number,
+        };
+        Workspace::global(cx).update(cx, |w, cx| w.show(doc, cx));
+    } else {
+        show_chat(chat, cx);
+    }
 }
 
 /// Sends `prompt` in a chat on `repo` with nothing in it, and shows it.
@@ -632,11 +691,12 @@ pub fn ask(repo: String, prompt: String, cx: &mut App) {
         return;
     }
     let n = fresh(&repo, cx);
-    session(&repo, n, cx).update(cx, |s, cx| {
+    let chat = session(&repo, n, cx);
+    chat.update(cx, |s, cx| {
         s.refresh_defaults(cx);
         s.send(prompt, cx);
     });
-    Workspace::global(cx).update(cx, |w, cx| w.show(Doc::Chat { repo, n }, cx));
+    reveal(&chat, cx);
 }
 
 pub(crate) fn route(id: &ScopeId, cx: &App) -> Option<Scope> {
@@ -715,21 +775,19 @@ pub fn resume(cwd: String, p: &'static Provider, id: String, cx: &mut App) {
         );
         return;
     }
-    let (repo, n) = match open(cx)
+    if let Some((.., chat)) = open(cx)
         .into_iter()
         .find(|(.., s)| s.read(cx).shows(&id, cx))
     {
-        Some((repo, n, _)) => return foreground(repo, n, cx),
-        None => {
-            if !can_open_here(&cwd, cx) || !provider_config(cx).shows(p) {
-                return;
-            }
-            let n = fresh(&cwd, cx);
-            session(&cwd, n, cx).update(cx, |s, cx| s.open_past(p, id, cx));
-            (cwd, n)
-        }
-    };
-    Workspace::global(cx).update(cx, |w, cx| w.show(Doc::Chat { repo, n }, cx));
+        return show_chat(&chat, cx);
+    }
+    if !can_open_here(&cwd, cx) || !provider_config(cx).shows(p) {
+        return;
+    }
+    let n = fresh(&cwd, cx);
+    let chat = session(&cwd, n, cx);
+    chat.update(cx, |s, cx| s.open_past(p, id, cx));
+    reveal(&chat, cx);
 }
 
 fn fresh(repo: &str, cx: &mut App) -> u32 {

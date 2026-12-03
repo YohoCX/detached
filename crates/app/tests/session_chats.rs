@@ -678,3 +678,70 @@ fn restored_background_chat_tabs_appear_before_their_views_are_built(cx: &mut Te
     assert_eq!(cx.find(topic_row).unwrap().selected(), Some(true));
     assert_eq!(cx.workspace(|w, _| w.session_id().to_string()), session);
 }
+
+#[gpui_kit::test]
+fn a_restored_chat_tab_goes_on_with_its_conversation_and_settings(cx: &mut TestAppContext) {
+    let mut main = String::new();
+    let cx = &mut open_app_with(cx, |sb| {
+        layout(sb);
+        claude(sb, &detached_core::testutil::claude::fake());
+        main = sb.solo().display().to_string();
+        let workspace = sb.state.get_settings().workspaces[0].id.clone();
+        let cwd = std::fs::canonicalize(sb.solo())
+            .unwrap()
+            .display()
+            .to_string();
+        let project: String = (cwd.chars())
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let lines = [
+            json!({"type": "user", "uuid": "u1", "parentUuid": null, "sessionId": "c1",
+                "message": {"role": "user", "content": "fix it"}}),
+            json!({"type": "assistant", "uuid": "u2", "parentUuid": "u1", "sessionId": "c1",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": "fixed"}]}}),
+        ];
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        write(
+            &sb.path("claude/projects").join(project),
+            [("c1.jsonl", text)],
+        );
+        let home = json!({"workspace": workspace, "session": "main", "provider": "claude",
+            "tab": 0, "title": "fix it", "mode": "plan", "model": "opus"});
+        let index = json!({"c1": {"owner": "claude", "cwd": main, "home": home}});
+        write(&sb.state.data_dir, [("sessions.json", index.to_string())]);
+        let panel = |doc| PanelState {
+            info: PanelInfo::panel(
+                json!({"doc": doc, "keep": true, "workspace": workspace, "session": "main"}),
+            ),
+            ..PanelState::new("doc")
+        };
+        let dock = DockAreaState {
+            version: Some(2),
+            center: PanelState {
+                info: PanelInfo::tabs(1),
+                children: vec![
+                    panel(Doc::SessionOverview),
+                    panel(Doc::Chat {
+                        repo: main.clone(),
+                        n: 0,
+                    }),
+                ],
+                ..PanelState::new("TabPanel")
+            },
+            ..DockAreaState::default()
+        };
+        let layout =
+            json!({format!("session.{workspace}.main.layout"): {"dock": dock, "focus": 0}});
+        write(&sb.state.config_dir, [("ui.json", layout.to_string())]);
+    });
+    cx.click("sessions.row.main");
+    wait_until(cx, |cx| {
+        cx.update(|_, cx| {
+            chat::find(&main, 0, cx).is_some_and(|c| {
+                let c = c.read(cx);
+                c.shows("c1", cx) && c.topic(cx) == Some("fix it")
+            })
+        })
+    });
+    assert_eq!(cx.find("doc.chat").unwrap().label(), Some("fix it"));
+}
