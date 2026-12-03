@@ -150,11 +150,11 @@ fn a_worker_report_survives_a_failed_write_and_wakes_off_the_cap(cx: &mut TestAp
         crate::session::tests::said_from(&s, 0, cx).contains("busy")
     });
     cx.update(|cx| {
-        assert!(spend(cx, &y, Wake::Report));
+        assert!(spend(cx, &y, Wake::Report, Mode::Ask));
         for _ in 0..CAP {
-            assert!(spend(cx, &y, Wake::Message));
+            assert!(spend(cx, &y, Wake::Message, Mode::Auto));
         }
-        assert!(!spend(cx, &y, Wake::Message));
+        assert!(!spend(cx, &y, Wake::Message, Mode::Auto));
     });
 
     let file = f.core.data_dir.join("messages.json");
@@ -210,9 +210,12 @@ fn a_worker_report_survives_a_failed_write_and_wakes_off_the_cap(cx: &mut TestAp
     assert_eq!(inbox_of(&y, cx).len(), 1);
     assert_eq!(cx.read(|cx| woken(&s, cx)), 1);
     cx.update(|cx| {
-        assert!(!spend(cx, &y, Wake::Message));
+        assert!(!spend(cx, &y, Wake::Message, Mode::Auto));
+        assert!(!spend(cx, &y, Wake::Watch, Mode::Ask));
+        assert!(spend(cx, &y, Wake::Watch, Mode::Full));
         stop(cx, &s);
-        assert!(!spend(cx, &y, Wake::Report));
+        assert!(!spend(cx, &y, Wake::Report, Mode::Ask));
+        assert!(!spend(cx, &y, Wake::Watch, Mode::Full));
     });
 }
 
@@ -625,6 +628,7 @@ fn a_process_becoming_ready_puts_one_message_into_the_watcher_s_inbox(cx: &mut T
     use detached_core::processes::{self, Agents, Definition};
     let f = boot(cx);
     f.list(cx);
+    let (chat, watcher) = open(&f, "auto", "fake: say ready\nfake-wake: say awake", cx);
     let def = Definition {
         name: "dev".into(),
         command: "while [ ! -f go ]; do sleep 0.05; done; echo listening; echo listening; sleep 30"
@@ -639,27 +643,36 @@ fn a_process_becoming_ready_puts_one_message_into_the_watcher_s_inbox(cx: &mut T
         process: process.map(String::from),
         pipeline: None,
     };
-    let refused = cx.update(|cx| watch(cx, "w", &Identity::owner(), &w(Some("dev"))));
+    let refused = cx.update(|cx| watch(cx, &watcher, &Identity::owner(), &w(Some("dev"))));
     assert!(refused.unwrap_err().to_string().contains("does not run"));
     let started = cx.update(|cx| proc::start(cx, &f.repo, "dev", false));
     cx.foreground_executor().block_test(started).unwrap();
-    cx.update(|cx| watch(cx, "w", &Identity::owner(), &w(Some("dev"))))
+    cx.update(|cx| watch(cx, &watcher, &Identity::owner(), &w(Some("dev"))))
         .unwrap();
     cx.run_until_parked();
-    assert!(inbox_of("w", cx).is_empty());
+    assert!(inbox_of(&watcher, cx).is_empty());
     cx.read(|cx| {
         let active: Vec<_> = Messages::get(cx).watches().collect();
         assert_eq!(active.len(), 1);
-        assert_eq!(active[0].watcher, "w");
+        assert_eq!(active[0].watcher, watcher);
         assert_eq!(active[0].target, "process: dev");
     });
+    cx.update(|cx| {
+        for _ in 0..CAP {
+            assert!(spend(cx, &watcher, Wake::Message, Mode::Auto));
+        }
+    });
     std::fs::write(Path::new(&f.repo).join("go"), "").unwrap();
-    wait_until(cx, |cx| !Messages::get(cx).inbox("w").is_empty());
-    wait_until(cx, |cx| Messages::get(cx).watches().next().is_none());
+    wait_until(cx, |cx| !Messages::get(cx).inbox(&watcher).is_empty());
+    wait_until(cx, |cx| {
+        woken(&chat, cx) == 1 && chat.read(cx).state == State::Idle
+    });
+    assert!(cx.read(|cx| Messages::get(cx).watches().next().is_none()));
+    assert!(cx.read(|cx| Messages::get(cx).saved.wake.contains(&watcher)));
     let stopped = cx.update(|cx| proc::stop(cx, &f.repo, "dev", false));
     cx.foreground_executor().block_test(stopped).unwrap();
     cx.run_until_parked();
-    let got = inbox_of("w", cx);
+    let got = inbox_of(&watcher, cx);
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].from, DETACHED);
     assert!(got[0].text.ends_with("is ready."), "{}", got[0].text);
@@ -727,17 +740,62 @@ fn a_pipeline_ending_after_the_watch_puts_one_message_into_the_watcher_s_inbox(
     ]));
     tick(cx);
     assert!(inbox_of("w", cx).is_empty(), "the new one runs");
+    let exact = WatchAct {
+        pipeline: Some("7".into()),
+        ..w.clone()
+    };
+    cx.update(|cx| watch(cx, "exact", &Identity::owner(), &exact))
+        .unwrap();
+    wait_until(cx, |cx| {
+        Messages::get(cx).saved.wake.contains("exact") && !held.read(cx).loading()
+    });
+    let outage = || {
+        forge.reset(Seed {
+            user: "tester".into(),
+            projects: vec![],
+        })
+    };
+    outage();
+    tick(cx);
+    assert!(cx.read(|cx| held.read(cx).error.is_some()));
+    assert!(inbox_of("exact", cx).is_empty());
     forge.reset(seed(vec![
-        pipeline(7, Status::Success),
-        pipeline(6, Status::Success),
+        pipeline(8, Status::Success),
+        pipeline(7, Status::Running),
     ]));
-    for _ in 0..3 {
-        tick(cx);
-    }
-    wait_until(cx, |cx| Messages::get(cx).watches().next().is_none());
-    let got = inbox_of("w", cx);
+    tick(cx);
+    wait_until(cx, |cx| !Messages::get(cx).inbox("w").is_empty());
+    assert_eq!(
+        inbox_of("w", cx)[0].text,
+        "Pipeline 8 on main in a: success."
+    );
+    assert!(inbox_of("exact", cx).is_empty());
+    forge.reset(seed(vec![
+        pipeline(8, Status::Success),
+        pipeline(7, Status::Success),
+    ]));
+    tick(cx);
+    wait_until(cx, |cx| !Messages::get(cx).inbox("exact").is_empty());
+    let got = inbox_of("exact", cx);
     assert_eq!(got.len(), 1, "{got:?}");
     assert_eq!(got[0].text, "Pipeline 7 on main in a: success.");
+
+    outage();
+    cx.update(|cx| watch(cx, "failed", &Identity::owner(), &exact))
+        .unwrap();
+    wait_until(cx, |cx| {
+        held.read(cx).error.is_some() && !held.read(cx).loading()
+    });
+    tick(cx);
+    assert!(inbox_of("failed", cx).is_empty());
+    tick(cx);
+    wait_until(cx, |cx| !Messages::get(cx).inbox("failed").is_empty());
+    assert!(
+        inbox_of("failed", cx)[0]
+            .text
+            .contains("pipelines did not load")
+    );
+    assert!(cx.read(|cx| Messages::get(cx).watches().next().is_none()));
 }
 
 #[gpui::test]
@@ -771,6 +829,22 @@ fn a_woken_turn_that_reports_another_mode_than_asking_is_stopped(cx: &mut TestAp
         });
         assert_eq!(last, Some(Some(StopReason::Cancelled)));
     });
+}
+
+#[gpui::test]
+fn a_claude_receiver_in_full_is_woken_in_full(cx: &mut TestAppContext) {
+    let f = boot(cx);
+    detached_core::council::marks::mark_repo(&f.core, &f.repo).unwrap();
+    let (a, x) = open(&f, "default", "say here", cx);
+    let (b, y) = open(&f, "full", "fake: say ready\nfake-wake: bash touch y", cx);
+    let mode = |cx: &App| b.read(cx).option("mode").map(String::from);
+    assert_eq!(cx.read(mode).as_deref(), Some("full"));
+    group(&[&x, &y], &[&y], cx);
+    turn(&a, &send(&y, "go"), cx);
+    wait_until(cx, |cx| woken(&b, cx) == 1);
+    settled(&[&a, &b], cx);
+    assert!(said_since_woken(&b, cx).starts_with("ran touch y"));
+    assert_eq!(cx.read(mode).as_deref(), Some("full"));
 }
 
 /// A Codex chat in `mode`, on the fake app server, after its first turn; with its id.
@@ -881,6 +955,8 @@ fn a_missing_wake_ack_closes_the_session_and_returns_its_queued_prompt(cx: &mut 
     wait_for(cx, Duration::from_secs(60), |cx| {
         b.read(cx).state == State::Idle
     });
+    // The agent runs in Auto while the owner's pick is Ask, so the wake has to switch.
+    b.update(cx, |s, _| s.spec.mode = Mode::Ask.as_str().into());
     let y = b.read_with(cx, |s, _| s.id.clone().unwrap());
     group(&["sender", &y], &[&y], cx);
     let hold = Path::new(&f.repo).join("hold-config");

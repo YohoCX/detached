@@ -676,6 +676,11 @@ fn trusted_codex_loads_only_the_hosts_tools() {
         .as_object()
         .unwrap();
     assert_eq!(servers.len(), 3);
+    let (_, host) = servers
+        .iter()
+        .find(|(name, _)| name.starts_with("detached-host-"))
+        .unwrap();
+    assert_eq!(host["tool_timeout_sec"], 3600);
     for name in ["user", "repo"] {
         assert_eq!(servers[name], json!({"enabled":false}));
     }

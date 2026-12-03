@@ -40,7 +40,8 @@ between Codex and the session events used by Detached.
 - A session chat starts in its scratch directory. Trusted session checkouts are additional
   writable roots in workspace-write mode and are passed again with turn and mode settings.
 - Configured MCP servers are disabled for the thread. The host tools' loopback URL travels in
-  thread configuration over stdin. The route is revoked when the connection closes.
+  thread configuration over stdin. Its tool calls have a one-hour timeout for gates and owner
+  approvals. The route is revoked when the connection closes.
 - After a missed setting reply, prompts use the last confirmed settings. A failed interrupt or cleanup
   deadline ends the connection so that its process can be reaped.
 - The direct backend's capability probe returns models, efforts and account information. Codex's

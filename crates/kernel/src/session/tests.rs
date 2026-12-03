@@ -1280,6 +1280,41 @@ fn answer_plan(chat: &Entity<Session>, answer: Answer, cx: &mut TestAppContext) 
 
 #[cfg(unix)]
 #[gpui::test]
+fn a_plan_launch_fails_if_its_first_checkpoint_cannot_be_saved(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, checkout) = plan_chat(&f, "true", cx);
+    let plan = json!({"action": "loop", "args": {
+        "repo": checkout, "branch": "loop-tree",
+        "steps": [{"item": "fake: wait pending", "check": "true"}]
+    }});
+    chat.update(cx, |s, cx| s.prompt(format!("act {plan}"), cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    let store = run_record::Store::open(&f.core, Path::new(&checkout)).unwrap();
+    std::fs::write(store.plan_store().unwrap(), "").unwrap();
+    answer_plan(&chat, Answer::Once, cx);
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    let response = cx.read(|cx| said_from(&chat, 0, cx));
+    assert!(response.contains("error: "), "{response}");
+    cx.read(|cx| {
+        assert!(!plan_loop::busy(cx, &checkout));
+        assert!(
+            !chat
+                .read(cx)
+                .items
+                .iter()
+                .any(|i| matches!(i, Item::Act(Act::Loop(_))))
+        );
+        let (ws, owner) = chat.read(cx).who.workset.as_ref().unwrap();
+        assert!(
+            sessions::tasks::list(&f.core, ws, owner)
+                .unwrap()
+                .is_empty()
+        );
+    });
+}
+
+#[cfg(unix)]
+#[gpui::test]
 fn a_plan_retries_a_failed_gate_in_place_then_dispatches_a_fresh_worker(cx: &mut TestAppContext) {
     use detached_core::run_record::GateResult;
 
@@ -1488,6 +1523,53 @@ fn a_plan_checkpoints_when_a_running_steps_trust_is_revoked(cx: &mut TestAppCont
 
 #[cfg(unix)]
 #[gpui::test]
+fn a_confirmed_resume_accepts_a_branch_moved_outside_the_plan(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, checkout) = plan_chat(&f, "true", cx);
+    let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    let git = |args: &[&str]| {
+        use detached_core::git::runner::{Kind, out};
+        out(&f.core.env(), Path::new(&f.repo), args, Kind::Write).unwrap();
+    };
+    git(&["branch", "kept"]);
+    let plan = json!({"action": "loop", "args": {
+        "repo": checkout, "branch": "loop-tree", "steps": [{
+            "item": "fake: wait moved; write result.txt done; commit result; report-step Done",
+            "check": "Check the result"
+        }]
+    }});
+    let prompt = format!("act {}", plan.to_string().replace(';', r"\u003b"));
+    chat.update(cx, |s, cx| s.prompt(prompt, cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    answer_plan(&chat, Answer::Once, cx);
+    wait_until(cx, |cx| all(cx).any(|s| s.read(cx).is_worker()));
+    git(&["tag", "fetched"]);
+    git(&["update-ref", "refs/remotes/origin/fetched", "HEAD"]);
+    git(&["branch", "-D", "kept"]);
+    std::fs::write(f.dir.path().join("claude-config/moved"), "").unwrap();
+    let reported = |cx: &App, text: &str| {
+        inbox::Messages::get(cx)
+            .inbox(&conductor)
+            .iter()
+            .any(|m| m.report && m.text.contains(text))
+    };
+    wait_until(cx, |cx| {
+        reported(cx, "Branch kept moved") && chat.read(cx).state == State::Idle
+    });
+    let store = run_record::Store::open(&f.core, Path::new(&checkout)).unwrap();
+    let (id, _) = store.active_plans::<Value>().unwrap().remove(0).unwrap();
+    let resume = format!(
+        "act {}",
+        json!({"action": "resume_loop", "args": {"plan": id}})
+    );
+    chat.update(cx, |s, cx| s.prompt(resume, cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    answer_plan(&chat, Answer::Once, cx);
+    wait_until(cx, |cx| reported(cx, "passed step 1 of 1"));
+}
+
+#[cfg(unix)]
+#[gpui::test]
 fn a_stalled_plan_requires_approval_and_hard_stops_at_five_attempts(cx: &mut TestAppContext) {
     let f = boot_fake(cx, Fake::Claude);
     let (chat, checkout) = plan_chat(&f, "echo 'error: still broken'; exit 7", cx);
@@ -1610,6 +1692,78 @@ fn a_plan_waits_for_its_quota_reset_then_yields_to_chat(cx: &mut TestAppContext)
     let passed = store.steps().unwrap()[0].step.clone().unwrap();
     assert_eq!(passed.attempts, 3);
     assert_eq!(passed.worker, first.worker);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn a_plan_does_not_wait_for_a_chat_that_waits_for_the_owner(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, checkout) = plan_chat(&f, "true", cx);
+    let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    let other = open(&f, Kind::Chat, cx);
+    other.update(cx, |s, cx| s.prompt("fake: bash touch asked".into(), cx));
+    wait_until(cx, |cx| !other.read(cx).replies.is_empty());
+    let plan = json!({"action": "loop", "args": {
+        "repo": checkout, "branch": "loop-tree", "steps": [{
+            "item": "fake: write result.txt done; commit result; report-step Done",
+            "check": "Check the result"
+        }]
+    }});
+    let prompt = format!("act {}", plan.to_string().replace(';', r"\u003b"));
+    chat.update(cx, |s, cx| s.prompt(prompt, cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    answer_plan(&chat, Answer::Once, cx);
+    wait_until(cx, |cx| {
+        inbox::Messages::get(cx)
+            .inbox(&conductor)
+            .iter()
+            .any(|m| m.report && m.text.contains("passed step 1 of 1"))
+    });
+    assert!(other.read_with(cx, |s, _| s.busy() && !s.replies.is_empty()));
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn usage_limits_do_not_count_toward_the_hard_limit_of_attempts(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, checkout) = plan_chat(&f, "test -f result.txt", cx);
+    let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+    let limited = (2..=5)
+        .map(|n| format!("first q{n} fail rate limit exceeded; "))
+        .collect::<String>();
+    let plan = json!({"action": "loop", "args": {
+        "repo": checkout, "branch": "loop-tree", "steps": [{
+            "item": format!("fake: fail rate limit exceeded\n\
+                fake-resume: {limited}write result.txt done; commit result; report-step Added result"),
+            "check": "result.txt exists"
+        }]
+    }});
+    let prompt = format!("act {}", plan.to_string().replace(';', r"\u003b"));
+    chat.update(cx, |s, cx| s.prompt(prompt, cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    answer_plan(&chat, Answer::Once, cx);
+    let reports = |cx: &App, text: &str| {
+        inbox::Messages::get(cx)
+            .inbox(&conductor)
+            .iter()
+            .filter(|m| m.report && m.text.contains(text))
+            .count()
+    };
+    let store = run_record::Store::open(&f.core, Path::new(&checkout)).unwrap();
+    wait_until(cx, |cx| reports(cx, "rate limit exceeded") == 1);
+    let plan = store.steps().unwrap()[0].step.clone().unwrap().plan;
+    let resume = format!(
+        "act {}",
+        json!({"action": "resume_loop", "args": {"plan": plan}})
+    );
+    for count in 1..=5 {
+        wait_until(cx, |cx| {
+            reports(cx, "rate limit exceeded") == count && chat.read(cx).state == State::Idle
+        });
+        assert!(turn(&chat, &resume, cx).contains(r#""resuming":true"#));
+    }
+    wait_until(cx, |cx| reports(cx, "passed step 1 of 1") == 1);
+    assert_eq!(store.steps().unwrap()[0].step.as_ref().unwrap().attempts, 6);
 }
 
 #[cfg(unix)]

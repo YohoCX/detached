@@ -288,6 +288,17 @@ fn a_mode_claude_does_not_offer_is_refused() {
     };
     assert!(config.iter().any(|c| c.id == "mode" && c.value == "ask"));
     assert_eq!(turn(&s, "model").0, "default default");
+
+    let mut trusted = chat(&run);
+    trusted.trusted = true;
+    let s = open(&run, &trusted).unwrap();
+    s.0.set(Setting::Mode("full".into())).unwrap();
+    let (_, events) = until(&s.1, |_, e| matches!(e, Event::Update(Update::Config(_))));
+    let Some(Event::Update(Update::Config(config))) = events.last() else {
+        unreachable!()
+    };
+    assert!(config.iter().any(|c| c.id == "mode" && c.value == "full"));
+    assert_eq!(turn(&s, "model").0, "default bypassPermissions");
 }
 
 #[test]

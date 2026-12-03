@@ -147,7 +147,7 @@ pub(crate) fn recover(cx: &mut App) {
                     spec.model.clone_from(&launch.model);
                     spec.effort.clone_from(&launch.effort);
                     spec.validate_choices = true;
-                    launch_run(cx, id, launch, spec, store, progress);
+                    drop(launch_run(cx, id, launch, spec, store, progress));
                 } else {
                     notice(
                         cx,
@@ -250,10 +250,10 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
             Ok(Answer::Reject) => return Err("Declined by the user.".into()),
             _ => return Err("The turn ended before the plan started.".into()),
         }
-        cx.update(|cx| {
+        let act = Act::Loop(plan.clone());
+        let (result, saved) = cx.update(|cx| {
             allowed(cx, &me, &plan.repo)?;
             let id = backend::random();
-            me.update(cx, |s, cx| s.acted(Act::Loop(plan.clone()), cx));
             let result = json!({"plan": id, "steps": plan.steps.len(), "repo": plan.repo});
             let launch = Launch {
                 plan,
@@ -265,10 +265,12 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
                 start: base,
             };
             let mut progress = Progress::first(&id, &launch);
-            progress.guard = Some(guard);
-            launch_run(cx, id, launch, spec, store, progress);
-            Ok(result)
-        })
+            progress.baseline = Some(guard);
+            Ok::<_, String>((result, launch_run(cx, id, launch, spec, store, progress)))
+        })?;
+        saved.await.map_err(|_| STOPPED)??;
+        cx.update(|cx| me.update(cx, |s, cx| s.acted(act, cx)));
+        Ok(result)
     })
 }
 
@@ -279,7 +281,7 @@ fn launch_run(
     mut spec: Spec,
     store: Arc<Store>,
     progress: Progress,
-) {
+) -> oneshot::Receiver<Result<(), String>> {
     spec.mode = Mode::Full.as_str().into();
     spec.local_git = true;
     let (stop, cancelled) = oneshot::channel();
@@ -300,8 +302,14 @@ fn launch_run(
         store,
         cancelled: cancelled.shared(),
     };
+    let (started, saved) = oneshot::channel();
     let task = cx.spawn(async move |cx| {
-        let result = run.execute(progress, cx).await;
+        let result = run.save(cx, &progress).await;
+        _ = started.send(result.as_ref().map(|_| ()).map_err(ToString::to_string));
+        let result = match result {
+            Ok(()) => run.execute(progress, cx).await,
+            Err(e) => Err(e),
+        };
         cx.update(|cx| {
             cx.global_mut::<Sessions>().loops.remove(&run.id);
             inbox::changed(cx);
@@ -324,6 +332,7 @@ fn launch_run(
         },
     );
     inbox::changed(cx);
+    saved
 }
 
 pub(super) fn resume(
@@ -455,12 +464,15 @@ struct Progress {
     recovery_head: Option<String>,
     phase: Phase,
     #[serde(default)]
-    guard: Option<Guard>,
+    baseline: Option<Guard>,
     #[serde(default)]
     checkpoint: Option<String>,
     /// The ids of the steps' tasks, once written.
     #[serde(default)]
     tasks: Option<Vec<u32>>,
+    /// The step's attempts that hit a usage limit, which the hard limit does not count.
+    #[serde(default)]
+    quota_attempts: usize,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -535,9 +547,10 @@ impl Progress {
                 hint: None,
                 reset: None,
             },
-            guard: None,
+            baseline: None,
             checkpoint: None,
             tasks: None,
+            quota_attempts: 0,
         }
     }
 
@@ -618,6 +631,8 @@ impl Run {
                         && s.spec.kind == backend::Kind::Chat
                         && s.seat.is_none()
                         && !s.is_worker()
+                        && s.id.as_ref() != Some(&self.launch.conductor)
+                        && s.replies.is_empty()
                         && s.busy()
                 });
                 Ok::<_, String>(chat.map(|chat| {
@@ -653,8 +668,8 @@ impl Run {
             let owner = self.launch.owner.clone();
             let started = cx.update(|cx| tasks::plan_started(cx, owner, &self.id, steps));
             p.tasks = Some(started.await);
+            self.save(cx, &p).await?;
         }
-        self.save(cx, &p).await?;
         let mut state = self.save_progress(cx, None).await?;
         loop {
             let running = cx.update(|cx| self.running(cx)).is_ok();
@@ -664,7 +679,7 @@ impl Run {
             if !running && !matches!(p.phase, Phase::Settled { .. }) {
                 break;
             }
-            let guard = p.guard.clone();
+            let guard = p.baseline.clone();
             match p.phase.clone() {
                 Phase::Ready { reset, .. } => {
                     if let Some(at) = reset
@@ -842,6 +857,7 @@ impl Run {
                         p.metrics = Metrics::default();
                         p.patience = Patience::default();
                         p.recovery_head = None;
+                        p.quota_attempts = 0;
                     }
                     p.phase = Phase::Ready { hint, reset };
                     self.save(cx, &p).await?;
@@ -866,7 +882,7 @@ impl Run {
     }
 
     async fn guard_issue(&self, cx: &mut AsyncApp, p: &Progress) -> Option<String> {
-        match (p.guard.as_ref(), self.guard(cx).await) {
+        match (p.baseline.as_ref(), self.guard(cx).await) {
             (_, Err(e)) => Some(e.to_string()),
             (Some(guard), Ok(current)) => guard.check(&current).err().map(|e| e.to_string()),
             (None, Ok(_)) => Some("This saved plan needs a trust and ref checkpoint.".into()),
@@ -940,12 +956,8 @@ impl Run {
                 return Ok(false);
             };
             match self.guard(cx).await {
-                Ok(current)
-                    if p.guard
-                        .as_ref()
-                        .is_none_or(|guard| guard.refs == current.refs) =>
-                {
-                    p.guard = Some(current);
+                Ok(current) => {
+                    p.baseline = Some(current);
                     p.checkpoint = None;
                     if let Phase::Ready { hint: previous, .. } = &mut p.phase
                         && hint.is_some()
@@ -953,13 +965,6 @@ impl Run {
                         *previous = hint;
                     }
                     self.save(cx, p).await?;
-                }
-                Ok(current) => {
-                    p.checkpoint = p
-                        .guard
-                        .as_ref()
-                        .and_then(|guard| guard.check(&current).err())
-                        .map(|e| e.to_string());
                 }
                 Err(e) => p.checkpoint = Some(e.to_string()),
             }
@@ -977,7 +982,11 @@ impl Run {
         p.spent = p.spent.saturating_add(attempt.metrics.total_tokens());
         p.metrics.add_turn(&attempt.metrics);
         let stopped = cx.update(|cx| self.running(cx)).is_err();
-        let hard_stop = result.is_err() && p.step.attempts >= MAX_ATTEMPTS;
+        if result.is_err() && attempt.quota {
+            p.quota_attempts += 1;
+        }
+        let hard_stop =
+            result.is_err() && p.step.attempts.saturating_sub(p.quota_attempts) >= MAX_ATTEMPTS;
         let finished = result.is_ok() && p.step.index == self.launch.plan.steps.len();
         let budget_reason = if !stopped
             && !hard_stop
@@ -1117,7 +1126,10 @@ impl Run {
             unreachable!("dispatch starts from a ready step");
         };
         let step = &mut p.step;
-        let guard = p.guard.clone().expect("a dispatch has a trust checkpoint");
+        let guard = p
+            .baseline
+            .clone()
+            .expect("a dispatch has a trust checkpoint");
         let trust = guard.trust.clone();
         let past = step.worker.clone();
         let retry = step.failure.take();
@@ -1795,7 +1807,7 @@ mod tests {
         };
         let store = Store::open(&f.core, Path::new(&repo)).unwrap();
         let mut p = Progress::first("plan", &launch);
-        p.guard = Some(launch.plan.guard(&f.core, &launch.owner, &CLAUDE).unwrap());
+        p.baseline = Some(launch.plan.guard(&f.core, &launch.owner, &CLAUDE).unwrap());
         p.step.attempts = 1;
         p.phase = Phase::Dispatched {
             id: "dispatch".into(),
@@ -1803,6 +1815,15 @@ mod tests {
             attempt: Attempt::default(),
         };
         store.save_plan("plan", &(&launch, p)).unwrap();
+        let started = cx.update(|cx| {
+            tasks::plan_started(
+                cx,
+                launch.owner.clone(),
+                "plan",
+                vec![launch.plan.steps[0].item.clone()],
+            )
+        });
+        let original_tasks = cx.foreground_executor().block_test(started);
         let checked = if dirty {
             fs::write(Path::new(&repo).join("abandoned.txt"), "unfinished").unwrap();
             None
@@ -1823,6 +1844,10 @@ mod tests {
 
         cx.update(recover);
         crate::wait_until(cx, |cx| !busy(cx, &repo));
+        let (ws, owner) = &launch.owner;
+        let tasks = detached_core::sessions::tasks::list(&f.core, ws, owner).unwrap();
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].id, original_tasks[0]);
         let records = store.steps().unwrap();
         assert_eq!(records.len(), 1);
         let record = &records[0];
