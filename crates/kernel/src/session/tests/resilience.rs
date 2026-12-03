@@ -389,3 +389,32 @@ fn reports_reopen_failed_and_crashed_chats_and_leave_lost_trust_ended(cx: &mut T
         }
     }
 }
+
+#[gpui::test]
+fn auto_and_full_send_the_queue_after_token_or_request_limits(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    for (mode, verb, stop, keep) in [
+        (Mode::Auto, "max-tokens", StopReason::MaxTokens, true),
+        (Mode::Full, "max-turns", StopReason::MaxTurnRequests, true),
+        (Mode::Ask, "max-tokens", StopReason::MaxTokens, false),
+        (Mode::Auto, "refusal", StopReason::Refusal, false),
+    ] {
+        let mut spec = f.spec(Kind::Chat);
+        spec.mode = mode.as_str().into();
+        let s = open_spec(spec, None, cx);
+        s.update(cx, |s, cx| {
+            s.prompt(verb.into(), cx);
+            s.prompt("say next".into(), cx);
+        });
+        wait_until(cx, |cx| s.read(cx).state == State::Idle);
+        s.read_with(cx, |s, _| {
+            assert!(
+                s.items
+                    .iter()
+                    .any(|i| matches!(i, Item::End{stop: Some(why), ..} if *why == stop))
+            );
+            assert_eq!(s.items.contains(&Item::User("say next".into())), keep);
+            assert_eq!(s.returned.as_deref(), (!keep).then_some("say next"));
+        });
+    }
+}

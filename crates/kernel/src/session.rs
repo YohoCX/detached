@@ -2543,7 +2543,6 @@ impl Session {
             _ => None,
         };
         let tokens = r.as_ref().ok().and_then(|t| t.tokens);
-        let normal = matches!(&r, Ok(t) if t.stop == StopReason::EndTurn);
         let stop = match r {
             Ok(t) => Some(t.stop),
             Err(f) if f.cause == Some(Cause::OutOfExtraUsage) => {
@@ -2662,7 +2661,13 @@ impl Session {
                         if let Some(at) = reset.filter(|_| !s.cancelled) {
                             s.wait_for_reset(at, retry_wake, cx);
                         } else {
-                            if !normal {
+                            let keep_queue = stop == Some(StopReason::EndTurn)
+                                || s.unattended()
+                                    && matches!(
+                                        stop,
+                                        Some(StopReason::MaxTokens | StopReason::MaxTurnRequests)
+                                    );
+                            if !keep_queue {
                                 s.return_queue();
                             }
                             s.next_turn(cx);

@@ -1268,7 +1268,7 @@ impl Client {
                 stop: StopReason::Cancelled,
                 tokens,
             })
-        } else if v["is_error"] == true {
+        } else if v["is_error"] == true && v["subtype"] != "error_max_turns" {
             let errors = v["errors"].as_array().into_iter().flatten();
             let text = v["result"].as_str().map(String::from);
             let text = text.unwrap_or_else(|| errors.filter_map(Value::as_str).collect());
