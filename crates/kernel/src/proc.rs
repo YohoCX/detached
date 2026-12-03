@@ -6,8 +6,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use detached_core::backend::{Answer, Reply, Tool};
 use detached_core::error::{Error, Result};
-use detached_core::host::{Op, ProcAct};
+use detached_core::host::{Act, DefineAct, Op, ProcAct};
 use detached_core::processes::{self, Agents, Definition, Entry, Output, Run};
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
@@ -19,7 +20,11 @@ use crate::blocking::{self, FRAME};
 use crate::calls::{Scope, ScopeId};
 use crate::host::Identity;
 use crate::resource::{self, On, Policy, Resource};
+use crate::session::Session;
 use crate::workspace::Workspace;
+
+/// The `kind` of the ask that an agent's `define` shows.
+pub const DEFINE: &str = "define";
 
 /// The lines of a run's log kept.
 pub const LOG: usize = 2000;
@@ -632,6 +637,73 @@ pub fn act(cx: &mut App, who: &Identity, act: &ProcAct) -> Task<Result<String>> 
         let event = said.clone();
         cx.update(|cx| Activity::global(cx).update(cx, |a, cx| a.record(Level::Warn, event, cx)));
         Ok(said)
+    })
+}
+
+/// An agent's `define`: a new definition lets agents start it, a changed one keeps its owner's access.
+pub(crate) fn define(
+    cx: &mut App,
+    who: &Identity,
+    me: Entity<Session>,
+    act: DefineAct,
+) -> Task<std::result::Result<String, String>> {
+    let Some(shown) = (who.repos(cx).iter())
+        .find(|r| r.path == act.repo)
+        .map(|r| r.name.clone())
+    else {
+        return Task::ready(Err(format!("This session has no repo {}.", act.repo)));
+    };
+    let mut def = Definition {
+        name: act.name.clone(),
+        command: act.command.clone(),
+        folder: act.folder.clone().unwrap_or_default(),
+        profile: act.profile.clone(),
+        ready: act.ready.clone(),
+        agents: Agents::Start,
+    };
+    if let Err(e) = processes::check(&def) {
+        return Task::ready(Err(e.to_string()));
+    }
+    let tool = Tool {
+        id: DEFINE.into(),
+        kind: Some(DEFINE.into()),
+        title: Some(format!("Define the process {} in {shown}", def.name)),
+        input: Some(serde_json::json!(act)),
+        ..Default::default()
+    };
+    let (said, answer) = oneshot::channel();
+    let reply = Reply::new(move |a| _ = said.send(a));
+    me.update(cx, |s, cx| s.ask_action(tool, None, reply, cx));
+    cx.spawn(async move |cx| {
+        match answer.await {
+            Ok(Answer::Allow) => {}
+            Ok(Answer::Reject) => return Err("Declined by the user.".into()),
+            _ => return Err("The turn ended before the user answered.".into()),
+        }
+        let (core, repo) = (cx.update(|cx| crate::core(cx).clone()), act.repo.clone());
+        let saved = cx.update(|cx| {
+            blocking::run(cx, move || {
+                let listed = processes::list(&core, Path::new(&repo))?;
+                if let Some(e) = listed.into_iter().find(|e| e.name == def.name) {
+                    def.agents = e.def.map_err(Error::Other)?.agents;
+                }
+                processes::save(&core, Path::new(&repo), &def)?;
+                Ok::<_, Error>(def.agents)
+            })
+        });
+        let agents = saved.await.map_err(|e| e.to_string())?;
+        cx.update(|cx| {
+            let scope = me.read(cx).workspace().clone();
+            crate::invalidate::process_definitions_changed(cx, &scope, &act.repo);
+            let name = act.name.clone();
+            me.update(cx, |s, cx| s.acted(Act::Define(act), cx));
+            Ok(match agents {
+                Agents::Start => format!("Saved the process {name} in {shown}; proc starts it."),
+                _ => format!(
+                    "Saved the process {name} in {shown}; its owner does not let agents start it."
+                ),
+            })
+        })
     })
 }
 

@@ -2862,3 +2862,101 @@ fn switching_antigravity_to_full_mid_session_is_refused_with_a_note(cx: &mut Tes
         );
     });
 }
+
+fn auto_card(s: &Session, kind: &str) -> bool {
+    s.items.iter().any(|i| {
+        matches!(i, Item::Ask { tool, answer: Answer::Auto, .. } if tool.kind.as_deref() == Some(kind))
+    })
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn auto_mode_starts_a_worker_from_any_session_chat_and_ask_mode_waits(cx: &mut TestAppContext) {
+    use detached_core::adapters::CouncilStart;
+
+    let f = boot_fake(cx, Fake::Claude);
+    let (owner, checkout) = plan_room(&f, "true", cx);
+    let set = cx.update(|cx| crate::agents::set_council(cx, CouncilStart::Ask));
+    assert!(cx.foreground_executor().block_test(set));
+    let mut spec = Spec::new(f.provider, &checkout, Kind::Chat);
+    spec.mode = Mode::Auto.as_str().into();
+    let chat = cx.update(|cx| Session::open_in_workset(spec, None, vec![], owner, cx));
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    assert!(!chat.read_with(cx, |s, _| s.spec.session_chat));
+    let work = json!({"action": "work", "args": {"repo": checkout, "brief": "fake: say Worker finished."}});
+    let prompt = format!("act {work}");
+
+    let result: Value = serde_json::from_str(&turn(&chat, &prompt, cx)).unwrap();
+    let id = result["worker"].as_str().unwrap();
+    chat.read_with(cx, |s, _| {
+        assert!(auto_card(s, work::KIND) && s.replies.is_empty())
+    });
+    let worker = cx.update(|cx| all(cx).find(|s| s.read(cx).id.as_deref() == Some(id)));
+    assert_eq!(
+        worker.unwrap().read_with(cx, |s, _| s.spec.mode.clone()),
+        "auto"
+    );
+
+    chat.update(cx, |s, _| s.set(Setting::Mode(Mode::Ask.as_str().into())))
+        .unwrap();
+    wait_until(cx, |cx| chat.read(cx).option("mode") == Some("ask"));
+    let from = chat.read_with(cx, |s, _| s.items.len());
+    chat.update(cx, |s, cx| s.prompt(prompt, cx));
+    wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+    chat.update(cx, |s, cx| {
+        let ask = s.replies.keys().next().unwrap().clone();
+        s.answer(&ask, Answer::Rejected, cx).unwrap();
+    });
+    wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    assert!(said(&chat, from, cx).contains("Declined by the user."));
+}
+
+#[gpui::test]
+fn define_makes_a_startable_process_and_keeps_an_owner_s_lower_access(cx: &mut TestAppContext) {
+    use detached_core::processes::{self, Agents, Definition};
+
+    let f = boot_fake(cx, Fake::Claude);
+    f.list(cx);
+    let repo = Path::new(&f.repo);
+    let mut spec = f.spec(Kind::Chat);
+    spec.mode = Mode::Auto.as_str().into();
+    let chat = open_spec(spec, None, cx);
+    let define = |name: &str, ready: &str| {
+        let act = json!({"action": "define", "args": {"repo": f.repo, "name": name,
+            "command": "echo up", "ready": ready}});
+        format!("act {act}")
+    };
+
+    assert!(turn(&chat, &define("dev", "up"), cx).contains("proc starts it"));
+    let dev = processes::get(&f.core, repo, "dev").unwrap();
+    assert_eq!(
+        (dev.agents, dev.ready.as_deref()),
+        (Agents::Start, Some("up"))
+    );
+    chat.read_with(cx, |s, _| assert!(auto_card(s, crate::proc::DEFINE)));
+
+    let db = Definition {
+        name: "db".into(),
+        command: "echo old".into(),
+        ..Default::default()
+    };
+    processes::save(&f.core, repo, &db).unwrap();
+    assert!(turn(&chat, &define("db", "up"), cx).contains("does not let agents start it"));
+    let db = processes::get(&f.core, repo, "db").unwrap();
+    assert_eq!((db.command.as_str(), db.agents), ("echo up", Agents::Off));
+    assert!(turn(&chat, &define("bad", "("), cx).contains("readiness pattern"));
+    assert!(processes::get(&f.core, repo, "bad").is_err());
+
+    let asking = open(&f, Kind::Chat, cx);
+    asking.update(cx, |s, cx| s.prompt(define("web", "up"), cx));
+    wait_until(cx, |cx| !asking.read(cx).replies.is_empty());
+    asking.update(cx, |s, cx| {
+        let ask = s.replies.keys().next().unwrap().clone();
+        s.answer(&ask, Answer::Once, cx).unwrap();
+    });
+    wait_until(cx, |cx| asking.read(cx).state == State::Idle);
+    assert_eq!(
+        processes::get(&f.core, repo, "web").unwrap().agents,
+        Agents::Start
+    );
+}

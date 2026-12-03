@@ -102,7 +102,7 @@ impl Identity {
     pub fn of(kind: Kind, repo: &str) -> Identity {
         match kind {
             Kind::Chat => Identity {
-                can: &["proc", "gate", "send", "watch", "council"],
+                can: &["proc", "define", "gate", "send", "watch", "council"],
                 ..Identity::owner()
             },
             Kind::Verifier | Kind::Untrusted => Identity::subject(repo, None),

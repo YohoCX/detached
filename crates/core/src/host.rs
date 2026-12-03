@@ -34,6 +34,7 @@ pub enum Act {
     ReportRank(Rank),
     Done(Done),
     Proc(ProcAct),
+    Define(DefineAct),
     Gate(GateAct),
     Send(SendAct),
     Watch(WatchAct),
@@ -57,6 +58,7 @@ impl Act {
             Act::ReportRank(_) => "report_rank",
             Act::Done(_) => "done",
             Act::Proc(_) => "proc",
+            Act::Define(_) => "define",
             Act::Gate(_) => "gate",
             Act::Send(_) => "send",
             Act::Watch(_) => "watch",
@@ -244,6 +246,18 @@ pub struct ProcAct {
     pub name: String,
 }
 
+/// Creates or changes a defined process of a repo of the session.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DefineAct {
+    pub repo: String,
+    pub name: String,
+    pub command: String,
+    pub folder: Option<String>,
+    pub ready: Option<String>,
+    pub profile: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GateAct {
@@ -332,36 +346,35 @@ pub struct AssembleRepo {
     pub base: Option<String>,
 }
 
+/// Whom the tools serve, which decides the actions they advertise.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Role {
+    Chat,
+    /// A chat of a named session: it also starts workers and plan loops.
+    Session,
+    /// The session's own chat, which conducts its mission.
+    Mission,
+    /// A plan step's worker: `proc` and `report_step` alone.
+    Step,
+}
+
 /// The server: `answer` takes each tool call, and its error goes back to the agent as the call's.
 pub fn server(answer: impl Fn(Call) -> Result<Value, String> + Send + Sync + 'static) -> Tools {
-    server_with_mission(false, answer)
+    server_as(Role::Chat, answer)
 }
 
-pub fn server_with_mission(
-    mission: bool,
+pub fn server_as(
+    role: Role,
     answer: impl Fn(Call) -> Result<Value, String> + Send + Sync + 'static,
 ) -> Tools {
-    serve(mission, false, answer)
-}
-
-pub fn step_server(
-    answer: impl Fn(Call) -> Result<Value, String> + Send + Sync + 'static,
-) -> Tools {
-    serve(false, true, answer)
-}
-
-fn serve(
-    mission: bool,
-    step: bool,
-    answer: impl Fn(Call) -> Result<Value, String> + Send + Sync + 'static,
-) -> Tools {
+    let step = role == Role::Step;
     Arc::new(move |m: Value| {
         let p = &m["params"];
         let result = match m["method"].as_str().unwrap_or_default() {
             "initialize" => json!({"protocolVersion": p["protocolVersion"],
                 "capabilities": {"tools": {}},
                 "serverInfo": {"name": "detached-host", "version": env!("CARGO_PKG_VERSION")}}),
-            "tools/list" => tools(mission, step),
+            "tools/list" => tools(role),
             "tools/call" => {
                 let (name, args) = (p["name"].as_str().unwrap_or_default(), &p["arguments"]);
                 let call = match name {
@@ -398,7 +411,7 @@ fn serve(
     })
 }
 
-fn tools(mission: bool, step: bool) -> Value {
+fn tools(role: Role) -> Value {
     let s = |d: &str| json!({"type": "string", "description": d});
     let one_of = |v: &[&str]| json!({"type": "string", "enum": v});
     let object = |props: Value, required: &[&str]| json!({"type": "object", "properties": props, "required": required});
@@ -466,7 +479,7 @@ fn tools(mission: bool, step: bool) -> Value {
             "name": s("The process's name")}),
         &["op", "repo", "name"],
     );
-    if step {
+    if role == Role::Step {
         let report = object(
             json!({"sha": s("The full stage commit SHA"), "summary": s("What changed and what you checked")}),
             &["sha", "summary"],
@@ -527,6 +540,15 @@ fn tools(mission: bool, step: bool) -> Value {
         json!({"repo": s("The scoped checkout's absolute path")}),
         &["repo"],
     );
+    let define = object(
+        json!({"repo": s("The repo's path"),
+            "name": s("The process's name: letters, digits, '.', '_' or '-'"),
+            "command": s("The shell command that runs it"),
+            "folder": s("Where it runs, relative to the repo; the repo when left out"),
+            "ready": s("A regex: the first line of output it matches makes the process ready"),
+            "profile": s("The env profile it runs with")}),
+        &["repo", "name", "command"],
+    );
     let mut actions = vec![
         "report_finding",
         "report_verdict",
@@ -537,6 +559,7 @@ fn tools(mission: bool, step: bool) -> Value {
         "report_rank",
         "done",
         "proc",
+        "define",
         "gate",
         "send",
         "watch",
@@ -544,14 +567,16 @@ fn tools(mission: bool, step: bool) -> Value {
         "assemble",
     ];
     let mut args = vec![
-        finding, verdict, group, outcome, synthesis, idea, rank, done, proc, gate, send, watch,
-        council, assemble,
+        finding, verdict, group, outcome, synthesis, idea, rank, done, proc, define, gate, send,
+        watch, council, assemble,
     ];
     let mut act_description = String::from(
         "Reports to Detached: a finding, a verdict on a finding, a group of duplicate findings \
          or ideas, a triage's outcome, a dialectic's synthesis, an idea, an idea's rank, or `done` \
          at the end of the work, which every turn of a council ends with; `proc` starts, stops or \
-         restarts a defined process where its definition lets agents; `gate` runs a trusted \
+         restarts a defined process where its definition lets agents; `define` creates or changes \
+         a repo's defined process: one it creates lets agents start it, a changed one keeps the \
+         access its owner set; `gate` runs a trusted \
          checkout's agent-enabled `check` process and waits for its exit result and failure summary. \
          Use the returned `logQuery` in `detached_read` for its log. `send` messages a session of \
          this one's group; `watch` puts one message into this session's inbox when a process is \
@@ -560,7 +585,10 @@ fn tools(mission: bool, step: bool) -> Value {
          first, and the answer is the run's id, whose results `councils` in `detached_read` gives. \
          A Council's own participants cannot. `assemble` adds repositories in managed worktrees \
          to this chat's named session after the user confirms. Call it with `repos: []` to list \
-         its workspace's repositories. Include the proposed work's `scope` when assembling for a mission.",
+         its workspace's repositories. Include the proposed work's `scope` when assembling for a mission. \
+         The user confirms `council`, `assemble` and `define` first unless this chat is in Auto or \
+         Full mode; in those modes they run at once, so use them on your own whenever they serve \
+         the task.",
     );
     let mut read_description = String::from(
         "Reads Detached's data: its repos, their status, merge requests, skills, docs and defined \
@@ -570,7 +598,7 @@ fn tools(mission: bool, step: bool) -> Value {
          Queries only, without fragments, variables, directives or introspection; at most 8 deep \
          and 256 KB of result.",
     );
-    if mission {
+    if role != Role::Chat {
         actions.extend(["work", "loop", "resume_loop"]);
         let step = object(
             json!({"item": s("The change to make"), "check": s("The step's acceptance check"),
@@ -598,15 +626,18 @@ fn tools(mission: bool, step: bool) -> Value {
         ]);
         act_description.push_str(
             " `work` launches a worker in a trusted worktree of this session under the Council \
-             launch policy. Include the brief's `scope` to show Detached's estimate from comparable \
-             runs. Use the scope the owner agreed to. The action returns the worker's conversation \
-             id and any estimate on dispatch. Read its final report through `detached_read`'s `inbox`.",
+             launch policy (Settings › Agents). Include the brief's `scope` to show Detached's \
+             estimate from comparable runs. The action returns the worker's conversation id and \
+             any estimate on dispatch. Read its final report through `detached_read`'s `inbox`. \
+             `loop` starts a sequential plan in a stage worktree and returns its plan id. Its \
+             progress and any pause arrive as inbox reports. Use `resume_loop` to retry a paused \
+             step with the same worker conversation. The user confirms `work`, `loop` and \
+             `resume_loop` unless this chat is in Auto or Full mode; resuming after a trust \
+             checkpoint always waits for the user.",
         );
-        act_description.push_str(
-            " `loop` asks the user to confirm a sequential plan and returns its plan id. Its progress \
-             and any pause arrive as inbox reports. Use `resume_loop` to retry a paused step with \
-             the same worker conversation. Resuming after a trust checkpoint or a patience or token budget pause requires approval.",
-        );
+    }
+    if role == Role::Mission {
+        act_description.push_str(" As the mission conductor, use the scope the owner agreed to.");
         read_description.push_str(
             " As the mission conductor, ask the owner for the goal, limits, what done looks like, \
              and how to check it. Before proposing a way of working, read its playbook, \
@@ -641,20 +672,20 @@ mod tests {
 
     #[test]
     fn a_mission_s_read_tool_advertises_the_playbooks() {
-        let description = |mission| {
-            let tools = server_with_mission(mission, |_| Ok(Value::Null));
+        let description = |role| {
+            let tools = server_as(role, |_| Ok(Value::Null));
             tools(json!({"id": 1, "method": "tools/list"}))["result"]["tools"][0]["description"]
                 .as_str()
                 .unwrap()
                 .to_owned()
         };
-        assert!(description(true).contains(r#"{ playbook(name: "work") }"#));
-        assert!(!description(false).contains("mission conductor"));
+        assert!(description(Role::Mission).contains(r#"{ playbook(name: "work") }"#));
+        assert!(!description(Role::Session).contains("mission conductor"));
     }
 
     #[test]
     fn the_cookbook_s_actions_exist_with_their_required_args() {
-        let listed = tools(true, false);
+        let listed = tools(Role::Mission);
         let act = &listed["tools"][1]["inputSchema"]["properties"];
         let names = act["action"]["enum"].as_array().unwrap();
         let schemas = act["args"]["anyOf"].as_array().unwrap();
@@ -717,20 +748,32 @@ mod tests {
     }
 
     #[test]
-    fn work_is_advertised_to_conductors_and_requires_a_checkout_and_brief() {
-        let server = |mission| {
-            server_with_mission(mission, |call| match call {
+    fn work_is_advertised_to_session_chats_and_requires_a_checkout_and_brief() {
+        let server = |role| {
+            server_as(role, |call| match call {
                 Call::Act(act @ Act::Work(_)) => Ok(json!(act)),
                 _ => Err("Expected work".into()),
             })
         };
-        for mission in [false, true] {
-            let listed = server(mission)(json!({"id": 1, "method": "tools/list"}));
-            let properties = &listed["result"]["tools"][1]["inputSchema"]["properties"];
-            let actions = properties["action"]["enum"].as_array().unwrap();
-            assert_eq!(actions.contains(&json!("work")), mission);
+        for (role, work) in [
+            (Role::Chat, false),
+            (Role::Session, true),
+            (Role::Mission, true),
+        ] {
+            let listed = server(role)(json!({"id": 1, "method": "tools/list"}));
+            let tool = &listed["result"]["tools"][1];
+            let actions = tool["inputSchema"]["properties"]["action"]["enum"]
+                .as_array()
+                .unwrap();
+            assert_eq!(actions.contains(&json!("work")), work);
+            assert_eq!(actions.contains(&json!("resume_loop")), work);
+            let description = tool["description"].as_str().unwrap();
+            assert_eq!(
+                description.contains("mission conductor"),
+                role == Role::Mission
+            );
         }
-        let tools = server(true);
+        let tools = server(Role::Session);
         let args = json!({"action": "work", "args": {"repo": "/checkout", "brief": "Change it\nCheck it"}});
         let answer = call(&tools, ACT, args.clone());
         assert_eq!(answer["isError"], false);
@@ -755,8 +798,31 @@ mod tests {
     }
 
     #[test]
+    fn define_lists_its_schema_and_refuses_unknown_fields() {
+        let tools = server(|call| match call {
+            Call::Act(Act::Define(d)) => Ok(json!([d.name, d.folder, d.ready])),
+            _ => Err("Expected define".into()),
+        });
+        let listed = tools(json!({"id": 1, "method": "tools/list"}));
+        let act = &listed["result"]["tools"][1]["inputSchema"]["properties"];
+        let names = act["action"]["enum"].as_array().unwrap();
+        let i = names.iter().position(|n| n == "define").unwrap();
+        assert_eq!(
+            act["args"]["anyOf"][i]["required"],
+            json!(["repo", "name", "command"])
+        );
+        let args = json!({"action": "define", "args": {"repo": "/api", "name": "dev",
+            "command": "npm run dev", "ready": "listening"}});
+        let answer = call(&tools, ACT, args);
+        assert_eq!(answer["content"][0]["text"], r#"["dev",null,"listening"]"#);
+        let extra = json!({"action": "define", "args": {"repo": "/api", "name": "dev",
+            "command": "npm run dev", "agents": "start"}});
+        assert_eq!(call(&tools, ACT, extra)["isError"], true);
+    }
+
+    #[test]
     fn only_the_step_worker_lists_the_typed_step_report() {
-        let worker = step_server(|call| match call {
+        let worker = server_as(Role::Step, |call| match call {
             Call::Act(Act::ReportStep(report)) => {
                 report.check()?;
                 Ok(json!(report))
@@ -773,7 +839,7 @@ mod tests {
             tools[0]["inputSchema"]["properties"]["action"]["enum"],
             json!(["proc", "report_step"]),
         );
-        let mission = server_with_mission(true, |_| Ok(Value::Null));
+        let mission = server_as(Role::Mission, |_| Ok(Value::Null));
         let schema = mission(list);
         let actions = schema["result"]["tools"][1]["inputSchema"]["properties"]["action"]["enum"]
             .as_array()

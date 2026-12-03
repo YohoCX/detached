@@ -142,7 +142,7 @@ fn find(state: &AppState, store: &RepoStore, name: &str) -> Result<Option<Item>>
     Ok(items.filter(|i| !i.overridden).find(|i| i.name == file))
 }
 
-fn check(def: &Definition) -> Result<()> {
+pub fn check(def: &Definition) -> Result<()> {
     let bad = |e: String| Err(Error::Other(e));
     let named = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
     if def.name.is_empty() || def.name.starts_with('.') || !def.name.chars().all(named) {

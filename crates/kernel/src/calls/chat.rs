@@ -749,7 +749,7 @@ pub(super) fn answer(
                     return Err(error("The ask is no longer waiting."));
                 };
                 let save_council = tool.kind.as_deref() == Some(crate::council::launch::KIND);
-                if matches!(answer, Answer::Waiting | Answer::Gone)
+                if matches!(answer, Answer::Waiting | Answer::Gone | Answer::Auto)
                     || (answer == Answer::Always && always.is_none() && !save_council)
                     || (answer != Answer::Rejected
                         && tool.input.as_ref().is_some_and(|i| i["blocked"] == true)

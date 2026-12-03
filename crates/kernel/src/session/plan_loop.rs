@@ -76,6 +76,8 @@ pub fn plans<'a>(scope: &'a ScopeId, cx: &'a App) -> impl Iterator<Item = &'a St
 struct Pause {
     reply: oneshot::Sender<Option<String>>,
     approval: Option<String>,
+    /// A trust checkpoint, which the user answers in any mode.
+    trust: bool,
 }
 
 pub(super) fn busy(cx: &App, repo: &str) -> bool {
@@ -188,7 +190,9 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
     let (Some(at), Some(conductor), Some(owner)) =
         (s.turn_at(), s.id.clone(), s.who.workset.clone())
     else {
-        return Task::ready(Err("Launch the plan from an active mission turn.".into()));
+        return Task::ready(Err(
+            "Launch the plan from an active turn of a session chat.".into(),
+        ));
     };
     let allowed = move |cx: &App, me: &Entity<Session>, repo: &str| {
         if !me.read(cx).same_turn(Some(at)) {
@@ -329,7 +333,7 @@ pub(super) fn resume(
     let at = me.read(cx).turn_at();
     let allowed = move |cx: &App, me: &Entity<Session>| {
         if at.is_none() || !me.read(cx).same_turn(at) {
-            return Err("Resume the plan from an active mission turn.".into());
+            return Err("Resume the plan from an active turn of its chat.".into());
         }
         work::policy(cx)?;
         Ok(())
@@ -345,13 +349,12 @@ pub(super) fn resume(
         .filter(|c| id == Some(&c.view.conductor) && c.stop.is_some())
         .and_then(|c| c.resume.as_ref());
     let Some(pause) = pause else {
-        return Task::ready(Err(
-            "This mission chat has no paused step for that plan.".into()
-        ));
+        return Task::ready(Err("This chat has no paused step for that plan.".into()));
     };
     let Some(reason) = &pause.approval else {
         return Task::ready(unpause(cx, act));
     };
+    let trust = pause.trust;
     let (said, answer) = oneshot::channel();
     let tool = Tool {
         id: KIND.into(),
@@ -361,7 +364,10 @@ pub(super) fn resume(
         ..Default::default()
     };
     let reply = Reply::new(move |a| _ = said.send(a));
-    me.update(cx, |s, cx| s.ask_action(tool, None, reply, cx));
+    me.update(cx, |s, cx| match trust {
+        true => s.ask_user(tool, None, reply, cx),
+        false => s.ask_action(tool, None, reply, cx),
+    });
     cx.spawn(async move |cx| match answer.await {
         Ok(Answer::Allow) => cx.update(|cx| {
             allowed(cx, &me)?;
@@ -378,7 +384,7 @@ fn unpause(cx: &mut App, act: ResumeLoop) -> Result<Value, String> {
         .loops
         .get_mut(&act.plan)
         .and_then(|c| c.resume.take())
-        .ok_or("This mission chat has no paused step for that plan.")?;
+        .ok_or("This chat has no paused step for that plan.")?;
     pause.reply.send(act.hint).map_err(|_| STOPPED)?;
     Ok(json!({"plan": act.plan, "resuming": true}))
 }
@@ -718,6 +724,7 @@ impl Run {
                                 control.resume = Some(Pause {
                                     reply,
                                     approval: None,
+                                    trust: false,
                                 });
                                 inbox::changed(cx);
                                 notice(
@@ -778,6 +785,7 @@ impl Run {
                             self.control(cx).resume = Some(Pause {
                                 reply,
                                 approval: approval.clone(),
+                                trust: false,
                             });
                             Some(resume)
                         })
@@ -882,6 +890,7 @@ impl Run {
                 self.control(cx).resume = Some(Pause {
                     reply,
                     approval: Some(reason.clone()),
+                    trust: true,
                 });
                 Some(resume)
             });
@@ -1356,6 +1365,91 @@ fn notice(cx: &mut App, text: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn auto_mode_resumes_a_budget_pause_and_a_trust_checkpoint_still_waits(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use detached_core::backend::Setting;
+
+        use super::super::Answer as SessionAnswer;
+        use super::super::tests::{Fake, boot_fake, plan_chat, turn};
+        use crate::wait_until;
+
+        let f = boot_fake(cx, Fake::Claude);
+        let (chat, checkout) = plan_chat(&f, "true", cx);
+        chat.update(cx, |s, _| s.set(Setting::Mode(Mode::Auto.as_str().into())))
+            .unwrap();
+        wait_until(cx, |cx| chat.read(cx).option("mode") == Some("auto"));
+        let conductor = chat.read_with(cx, |s, _| s.id.clone().unwrap());
+        let pause = |cx: &mut gpui::TestAppContext, plan: &str, trust: bool| {
+            let (reply, resumed) = oneshot::channel();
+            let (stop, _) = oneshot::channel();
+            let step = PlanStep {
+                plan: plan.into(),
+                index: 1,
+                item: String::new(),
+                branch: String::new(),
+                base_sha: String::new(),
+                worker: None,
+                attempts: 1,
+                report: None,
+                failure: None,
+                log_id: None,
+            };
+            let control = Control {
+                workspace: String::new(),
+                view: StepView {
+                    repo: checkout.clone(),
+                    workset: String::new(),
+                    conductor: conductor.clone(),
+                    total: 1,
+                    step,
+                    state: StepState::Paused("Paused.".into()),
+                },
+                stop: Some(stop),
+                resume: Some(Pause {
+                    reply,
+                    approval: Some("Paused.".into()),
+                    trust,
+                }),
+                worker: None,
+                gate: None,
+                workers: HashSet::new(),
+                _run: Task::ready(()),
+            };
+            cx.update(|cx| {
+                cx.global_mut::<Sessions>()
+                    .loops
+                    .insert(plan.into(), control)
+            });
+            resumed
+        };
+        let resume = |plan: &str| {
+            let act = json!({"action": "resume_loop", "args": {"plan": plan}});
+            format!("act {act}")
+        };
+
+        let mut budget = pause(cx, "budget", false);
+        assert!(turn(&chat, &resume("budget"), cx).contains(r#""resuming":true"#));
+        assert_eq!(budget.try_recv(), Ok(Some(None)));
+        chat.read_with(cx, |s, _| {
+            assert!(s.items.iter().any(|i| matches!(i,
+                Item::Ask { answer: SessionAnswer::Auto, tool, .. } if tool.id == KIND)));
+        });
+
+        let mut trust = pause(cx, "trust", true);
+        chat.update(cx, |s, cx| s.prompt(resume("trust"), cx));
+        wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+        assert_eq!(trust.try_recv(), Ok(None));
+        chat.update(cx, |s, cx| {
+            let ask = s.replies.keys().next().unwrap().clone();
+            s.answer(&ask, SessionAnswer::Once, cx).unwrap();
+        });
+        wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+        assert_eq!(trust.try_recv(), Ok(Some(None)));
+    }
 
     #[cfg(unix)]
     #[gpui::test]

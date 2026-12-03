@@ -2062,6 +2062,7 @@ impl ChatView {
             Item::Act(act) => {
                 let text = match act {
                     Act::Proc(p) => format!("{:?} the process {} in {}", p.op, p.name, p.repo),
+                    Act::Define(d) => format!("Defined the process {} in {}", d.name, d.repo),
                     Act::Gate(g) => format!("Checked {}", g.repo),
                     Act::Work(work) => format!("Started a worker in {}", work.repo),
                     Act::Loop(plan) => format!("Started a plan loop on {}", plan.branch),
@@ -2195,11 +2196,13 @@ impl ChatView {
             Answer::Always => "always allowed",
             Answer::Rejected => "denied",
             Answer::Gone => "no answer",
+            Answer::Auto => "allowed automatically",
         };
         let council = tool.kind.as_deref() == Some(launch::KIND);
         let assembly = tool.kind.as_deref() == Some(kernel::workset::assembly::KIND);
         let work = tool.kind.as_deref() == Some(kernel::session::work::KIND);
         let plan = tool.kind.as_deref() == Some(kernel::session::plan_loop::KIND);
+        let define = tool.kind.as_deref() == Some(kernel::proc::DEFINE);
         let resume_plan = plan
             && tool
                 .input
@@ -2220,6 +2223,7 @@ impl ChatView {
             (true, _, _) => format!("{name} asks to start a Council"),
             (_, true, _) => format!("{name} asks to assemble this session"),
             _ if work => format!("{name} asks to start a worker"),
+            _ if define => format!("{name} asks to define a process"),
             _ if resume_plan => format!("{name} asks to continue the plan loop"),
             _ if plan => format!("{name} asks to start a plan loop"),
             (_, _, true) => format!("{name} asks to use {}", kind(tool)),

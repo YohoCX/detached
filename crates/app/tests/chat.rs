@@ -4330,9 +4330,20 @@ fn councils_per(council: CouncilStart) -> impl FnOnce(&Sandbox) {
     }
 }
 
+/// New chats in Manual mode, where an agent's action cards wait for an answer.
+fn manual(sb: &Sandbox) {
+    Preset::save(&sb.state, |p| {
+        p.choices(CLAUDE.id).mode = Some("ask".into())
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn assembly_shows_the_worktree_plan_and_requires_confirmation_each_time(cx: &mut TestAppContext) {
-    let cx = &mut open_seeded(cx, councils_per(CouncilStart::Free));
+    let cx = &mut open_seeded(cx, |sb| {
+        councils_per(CouncilStart::Free)(sb);
+        manual(sb);
+    });
     cx.press("secondary-n");
     wait_until(cx, |cx| {
         cx.workspace(|w, _| w.session_tab_only()) && cx.find("chat.composer").is_some()
@@ -4419,7 +4430,8 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
     let cx = &mut open_seeded(cx, |sb| {
         councils_per(CouncilStart::Ask)(sb);
         Preset::save(&sb.state, |p| {
-            p.choices(CLAUDE.id).model = Some("sonnet".into())
+            p.choices(CLAUDE.id).model = Some("sonnet".into());
+            p.choices(CLAUDE.id).mode = Some("ask".into());
         })
         .unwrap();
         marks::mark_repo(&sb.state, sb.repo("app").to_str().unwrap()).unwrap();
@@ -4564,6 +4576,7 @@ fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
 
     let cx = &mut open_seeded(cx, |sb| {
         councils_per(CouncilStart::Free)(sb);
+        manual(sb);
         let repo = sb.repo("app");
         marks::mark_repo(&sb.state, repo.to_str().unwrap()).unwrap();
         processes::save(
@@ -4715,7 +4728,7 @@ fn a_chat_shows_its_completed_check_and_failure_summary(cx: &mut TestAppContext)
 
 #[gpui_kit::test]
 fn an_agent_s_council_asks_first_and_starts_declines_or_stops_asking(cx: &mut TestAppContext) {
-    let cx = &mut open(cx);
+    let cx = &mut open_seeded(cx, manual);
     let asks = format!("{} asks to start a Council", CLAUDE.name);
     say(cx, &format!("act {COUNCIL}"));
     let i = index_of(cx, &asks);
@@ -4763,6 +4776,17 @@ fn an_agent_s_council_starts_at_once_without_asking_and_never_where_it_is_off(
 }
 
 #[gpui_kit::test]
+fn an_auto_mode_chat_starts_a_council_at_once_and_keeps_its_card(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    say(cx, &format!("act {COUNCIL}"));
+    wait_until(cx, council_shown);
+    back_to_the_chat(cx);
+    wait_for_item(cx, r#""run":"dialectic-"#);
+    let i = index_of(cx, "asks to start a Council");
+    assert!(items(cx)[i].ends_with("allowed automatically"));
+}
+
+#[gpui_kit::test]
 fn an_agent_s_council_is_refused_where_the_setting_is_never(cx: &mut TestAppContext) {
     let cx = &mut open_seeded(cx, councils_per(CouncilStart::Never));
     say(cx, &format!("act {COUNCIL}"));
@@ -4774,7 +4798,7 @@ fn an_agent_s_council_is_refused_where_the_setting_is_never(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 fn a_council_ask_shows_the_repo_the_whole_subject_and_the_budget(cx: &mut TestAppContext) {
-    let cx = &mut open(cx);
+    let cx = &mut open_seeded(cx, manual);
     let q = "Why does the cache grow without bound when entries expire early?";
     let act = json!({"action": "council", "args": {"mode": "dialectic", "budget": 5000,
         "over": {"question": q}}});

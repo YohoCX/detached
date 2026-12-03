@@ -3,6 +3,7 @@
 Recipes for Detached's host tools. A `graphql` block is a `detached_read` query; a `json` block is
 `detached_act`'s arguments. Replace `<...>` with values from an earlier answer. Repo paths are
 absolute; take them from the first recipe. An action your session lacks is refused by name.
+In Auto or Full mode the actions the owner would confirm run at once: use them on your own.
 
 ## Look around
 
@@ -79,6 +80,14 @@ for the repo's accepted override.
 ```
 Only a process whose `agents` is START can be started, stopped or restarted (`op`: `start`,
 `stop`, `restart`). `watch` puts one message in your inbox once it is ready, exits or fails.
+
+### Define a process to run
+```json
+{"action": "define", "args": {"repo": "<repo path>", "name": "dev", "command": "npm run dev", "ready": "listening on"}}
+```
+Creates or replaces the definition `name`; `folder` (relative to the repo) and `profile` (an env
+profile) are optional. A new one has agents START, so `proc` starts it next; a changed one keeps
+the `agents` its owner set. The owner confirms first unless you are in Auto or Full mode.
 
 ### Read a process's log
 ```graphql
@@ -157,30 +166,32 @@ that many tokens.
 ```
 The owner confirms first. Answers each worktree's path, branch and state; read them at once.
 
-### Hand a self-contained task to a worker (mission conductor)
+### Hand a self-contained task to a worker
 ```graphql
 { playbook(name: "work") }
 ```
 ```json
 {"action": "work", "args": {"repo": "<session worktree path>", "brief": "Goal, allowed changes, expected result, check", "scope": {"items": 1, "files": 3, "repos": 1, "owner_decisions": 0, "fits_context": true}}}
 ```
-Under the Council launch setting, so the owner may confirm first. Returns the worker's id; its
-final report arrives in `inbox` with `report: true`.
+Under the Council launch setting, so the owner may confirm first unless you are in Auto or Full
+mode. Returns the worker's id; its final report arrives in `inbox` with `report: true`.
 
-### Run a multi-step plan (mission conductor)
+### Run a multi-step plan
 ```graphql
 { playbook(name: "loop") }
 ```
 ```json
 {"action": "loop", "args": {"repo": "<stage worktree path>", "branch": "<stage branch>", "steps": [{"item": "Add the parser", "check": "Its tests pass", "paths": ["src/parse.rs"]}], "budget": 2000000}}
 ```
-The owner confirms the plan. Returns its id; progress and pauses arrive as inbox reports.
+The owner confirms the plan unless you are in Auto or Full mode. Returns its id; progress and
+pauses arrive as inbox reports.
 
-### Retry a paused step (mission conductor)
+### Retry a paused step
 ```json
 {"action": "resume_loop", "args": {"plan": "<plan id>", "hint": "The fixture path moved to tests/data"}}
 ```
-After a trust checkpoint, a patience pause or a spent budget, the owner confirms.
+After a trust checkpoint the owner confirms; after a patience pause or a spent budget too, unless
+you are in Auto or Full mode.
 
 ## Limits
 
@@ -190,8 +201,8 @@ After a trust checkpoint, a patience pause or a spent budget, the owner confirms
 - A field still loading after 10 s is null with an error naming it; ask again later.
 - Scope: you see your session's repos alone; a Council participant sees its subject alone and
   cannot start a Council.
-- Actions by session: a chat has `proc`, `gate`, `send`, `watch`, `council`; a named session's
-  chat adds `assemble`; a mission conductor adds `work`, `loop`, `resume_loop`; a worker has no
+- Actions by session: a chat has `proc`, `define`, `gate`, `send`, `watch`, `council`; a named
+  session's chat adds `assemble`, `work`, `loop`, `resume_loop`; a worker has no `define` or
   `council`; a plan step has `proc` and `report_step` alone, and no reads.
 - No action commits, pushes, moves a ref or edits a file: do those with your own tools, within the
   owner's permission mode and your brief.

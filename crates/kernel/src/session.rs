@@ -104,6 +104,8 @@ pub enum Answer {
     Rejected,
     /// The turn ended or was cancelled first.
     Gone,
+    /// By the chat's Auto or Full mode, without asking.
+    Auto,
 }
 
 /// Where going back to before a turn stands.
@@ -389,8 +391,16 @@ fn host_tools(
     tx: mpsc::UnboundedSender<Job>,
     room: Option<Arc<AppState>>,
 ) -> backend::Tools {
-    let mission = room.is_some();
     let step = who.can.contains(&"report_step");
+    let role = if step {
+        tools::Role::Step
+    } else if room.is_some() {
+        tools::Role::Mission
+    } else if who.can.contains(&"work") {
+        tools::Role::Session
+    } else {
+        tools::Role::Chat
+    };
     let answer = move |call| {
         let (said, answer) = std::sync::mpsc::channel();
         let (mut who, me) = (who.clone(), me.clone());
@@ -440,6 +450,18 @@ fn host_tools(
                         );
                     })
                     .detach();
+                })
+            }
+            Call::Act(Act::Define(d)) => {
+                who.may(&Act::Define(d.clone()))?;
+                Box::new(move |cx| {
+                    let Some(me) = me.upgrade() else {
+                        _ = said.send(Err("The session is gone.".into()));
+                        return;
+                    };
+                    let done = crate::proc::define(cx, &who, me, d);
+                    cx.spawn(async move |_| _ = said.send(done.await.map(Into::into)))
+                        .detach();
                 })
             }
             Call::Act(Act::Gate(check)) => {
@@ -603,11 +625,7 @@ fn host_tools(
         tx.unbounded_send(job).map_err(|_| gone())?;
         answer.recv().map_err(|_| gone())?
     };
-    if step {
-        tools::step_server(answer)
-    } else {
-        tools::server_with_mission(mission, answer)
-    }
+    tools::server_as(role, answer)
 }
 
 /// A session's stream, as jobs for its entity; `id` is a resume's until `Opened` says it.
@@ -918,21 +936,18 @@ impl Session {
                     who.can = &["proc", "report_step"];
                 }
             } else if workset.is_some() {
-                who.can = if spec.session_chat {
-                    &[
-                        "proc",
-                        "gate",
-                        "send",
-                        "watch",
-                        "council",
-                        "assemble",
-                        "work",
-                        "loop",
-                        "resume_loop",
-                    ]
-                } else {
-                    &["proc", "gate", "send", "watch", "council", "assemble"]
-                };
+                who.can = &[
+                    "proc",
+                    "define",
+                    "gate",
+                    "send",
+                    "watch",
+                    "council",
+                    "assemble",
+                    "work",
+                    "loop",
+                    "resume_loop",
+                ];
             }
             let core = spec.session_chat.then(|| crate::core(cx).clone());
             let repos = if core.is_some() {
@@ -1756,8 +1771,8 @@ impl Session {
     /// Answers the permission request `id`; `Always` also allows its key from now on,
     /// without the agent hearing more than an allow.
     pub fn answer(&mut self, id: &str, answer: Answer, cx: &mut Context<Self>) -> Result<()> {
-        if answer == Answer::Waiting {
-            return Err(Error::Other("An ask cannot be answered as waiting.".into()));
+        if matches!(answer, Answer::Waiting | Answer::Auto) {
+            return Err(Error::Other("An ask cannot be answered that way.".into()));
         }
         if !self.replies.contains_key(id) {
             return Err(Error::Other("The ask is no longer waiting.".into()));
@@ -1785,7 +1800,7 @@ impl Session {
         reply.send(match answer {
             Answer::Once | Answer::Always => backend::Answer::Allow,
             Answer::Rejected => backend::Answer::Reject,
-            Answer::Waiting | Answer::Gone => backend::Answer::Cancel,
+            Answer::Waiting | Answer::Gone | Answer::Auto => backend::Answer::Cancel,
         });
         waiting::asks_removed(cx, [id]);
         cx.notify();
@@ -1822,7 +1837,37 @@ impl Session {
         self.ending.is_none() && !self.cancelled && self.turn.is_some()
     }
 
+    /// Whether the chat's mode lets its agent start workers, loops and Councils without asking.
+    pub(crate) fn free(&self) -> bool {
+        matches!(
+            self.option("mode").and_then(Mode::parse),
+            Some(Mode::Auto | Mode::Full)
+        )
+    }
+
+    /// Asks the user to allow an action, or in a free mode allows it at once and keeps its card.
     pub(crate) fn ask_action(
+        &mut self,
+        tool: Tool,
+        always: Option<String>,
+        reply: backend::Reply,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.free() || self.cancelled {
+            return self.ask_user(tool, always, reply, cx);
+        }
+        self.items.push(Item::Ask {
+            id: backend::random(),
+            tool,
+            answer: Answer::Auto,
+            always: None,
+            questions: vec![],
+        });
+        reply.send(backend::Answer::Allow);
+        cx.notify();
+    }
+
+    pub(crate) fn ask_user(
         &mut self,
         tool: Tool,
         always: Option<String>,
@@ -2517,7 +2562,7 @@ impl Session {
         })
     }
 
-    fn acted(&mut self, act: Act, cx: &mut Context<Self>) {
+    pub(crate) fn acted(&mut self, act: Act, cx: &mut Context<Self>) {
         self.done |= matches!(act, Act::Done(_));
         self.items.push(Item::Act(act));
         cx.notify();

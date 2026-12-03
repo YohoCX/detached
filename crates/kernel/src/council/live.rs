@@ -1002,6 +1002,7 @@ impl Council {
                 cx,
             ),
             Act::Proc(_)
+            | Act::Define(_)
             | Act::Gate(_)
             | Act::Send(_)
             | Act::Watch(_)

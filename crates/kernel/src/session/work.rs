@@ -34,6 +34,9 @@ pub(super) fn policy(cx: &App) -> Result<CouncilStart, String> {
 pub(super) fn spec(s: &Session, repo: &str) -> Spec {
     let mut spec = Spec::new(s.spec.provider, repo, Kind::Chat);
     spec.model = s.option("model").map(String::from);
+    if let Some(mode) = s.option("mode").filter(|_| s.free()) {
+        spec.mode = mode.into();
+    }
     spec.effort = s.option("effort").map(String::from);
     if let Some(mode) = s.option("mode") {
         spec.mode = mode.into();
