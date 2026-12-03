@@ -3126,7 +3126,8 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     idle(cx);
     cx.click("sessions.row.main");
     cx.update(|_, cx| {
-        let chat = chat::find(&cwd, n, cx).unwrap();
+        let scope = kernel::calls::ScopeId::local(owner.0.into());
+        let chat = kernel::chat::find(&scope, owner.1, &cwd, n, cx).unwrap();
         chat.update(cx, |chat, cx| {
             chat.send("query { workspace { repos { path } } }", cx)
         });

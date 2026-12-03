@@ -77,7 +77,7 @@ fn session_in((ws, workset): (String, String), repo: &str, n: u32, cx: &mut App)
 /// The chat a tab of the current session shows; a restored one goes on with its conversation.
 pub(crate) fn tab_session(repo: &str, n: u32, cx: &mut App) -> Option<Entity<Chat>> {
     let w = Workspace::get(cx);
-    if let Some(chat) = find_here(repo, n, cx) {
+    if let Some(chat) = find(repo, n, cx) {
         return Some(chat);
     }
     if !w.scope().id().is_local() {
@@ -92,21 +92,8 @@ pub(crate) fn tab_session(repo: &str, n: u32, cx: &mut App) -> Option<Entity<Cha
     Some(chat)
 }
 
+/// The current session's chat on `repo` numbered `n`.
 pub fn find(repo: &str, n: u32, cx: &App) -> Option<Entity<Chat>> {
-    find_here(repo, n, cx).or_else(|| {
-        if !Workspace::get(cx).scope().id().is_local() {
-            return None;
-        }
-        model::locals(cx)
-            .find(|chat| {
-                let chat = chat.read(cx);
-                chat.repo == repo && chat.number == n
-            })
-            .cloned()
-    })
-}
-
-fn find_here(repo: &str, n: u32, cx: &App) -> Option<Entity<Chat>> {
     let w = Workspace::get(cx);
     model::find(w.scope().id(), w.session_id(), repo, n, cx)
 }
@@ -294,29 +281,21 @@ fn owned_here(chat: &Chat, cx: &App) -> bool {
         .is_none_or(|(ws, session)| w.id() == Some(ws) && w.session_id() == session)
 }
 
+/// Shows the chat on `repo` numbered `n`: the current session's, else its owner's by
+/// `owner_of`, else its tab's. A caller holding the chat calls `show_chat`.
 pub(crate) fn foreground(repo: String, n: u32, cx: &mut App) {
     if let Some(chat) = find(&repo, n, cx) {
-        return show_chat(&chat, cx);
-    }
-    let w = Workspace::get(cx);
-    let chat = model::all(w.scope().id(), cx)
-        .find(|c| c.read(cx).repo == repo && c.read(cx).number == n)
-        .cloned();
-    if let Some(chat) = chat {
         return show_chat(&chat, cx);
     }
     if !Workspace::get(cx).scope().id().is_local() {
         return;
     }
-    let owner = match sessions::chat_owner(kernel::core(cx), &repo) {
-        Some((ws, id)) => Some((ws.into(), id.into())),
-        None => {
-            let Some(tab) = tabs(cx).into_iter().find(|t| t.repo == repo && t.n == n) else {
-                return;
-            };
-            tab.owner
-        }
-    };
+    let (ws, id) = owner_of(&repo, cx);
+    if let Some(chat) = model::find(&ScopeId::local(ws.clone()), &id, &repo, n, cx) {
+        return show_chat(&chat, cx);
+    }
+    let tab = tabs(cx).into_iter().find(|t| t.repo == repo && t.n == n);
+    let owner = tab.map_or(Some((ws, id)), |t| t.owner);
     show_owned(owner, Doc::Chat { repo, n }, cx);
 }
 
@@ -929,7 +908,7 @@ pub(crate) fn with_untabbed(
 pub(crate) fn session_primary(cx: &App) -> Option<(String, u32, Entity<Chat>)> {
     let w = Workspace::get(cx);
     if let Some(Doc::Chat { repo, n }) = w.shown()
-        && let Some(c) = find_here(repo, *n, cx)
+        && let Some(c) = find(repo, *n, cx)
     {
         return Some((repo.clone(), *n, c));
     }
@@ -1160,7 +1139,7 @@ pub(crate) fn state_icon(state: State, cx: &App) -> AnyElement {
 }
 
 pub(crate) fn tab_title(repo: &str, n: u32, cx: &App) -> SharedString {
-    let chat = find_here(repo, n, cx);
+    let chat = find(repo, n, cx);
     let topic = chat.as_ref().and_then(|s| s.read(cx).topic(cx));
     let mission = (Workspace::get(cx).scope().id().is_local())
         .then(|| sessions::chat_owner(kernel::core(cx), repo))
@@ -1211,7 +1190,7 @@ impl DocKind for ChatDocs {
         let Doc::Chat { repo, n } = doc else {
             return None;
         };
-        let chat = find_here(repo, *n, cx);
+        let chat = find(repo, *n, cx);
         let name = chat
             .as_ref()
             .map_or(CLAUDE.name, |s| s.read(cx).provider.name);
@@ -1240,7 +1219,7 @@ impl DocKind for ChatDocs {
         let Doc::Chat { repo, n } = doc else {
             unreachable!()
         };
-        let state = find_here(repo, *n, cx)?.read(cx).state(cx);
+        let state = find(repo, *n, cx)?.read(cx).state(cx);
         matches!(state, State::Working | State::Waiting).then(|| {
             div()
                 .id(SharedString::from(format!("{}.state", self.id(doc))))
@@ -1283,7 +1262,7 @@ impl DocKind for ChatDocs {
         let Doc::Chat { repo, n } = new else {
             return false;
         };
-        let Some(chat) = find_here(repo, *n, cx) else {
+        let Some(chat) = find(repo, *n, cx) else {
             return false;
         };
         let Ok(view) = view.clone().downcast::<view::ChatView>() else {

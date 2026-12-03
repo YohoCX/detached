@@ -10,6 +10,7 @@ use detached_core::backend::{
 use detached_core::chat_index::{self, Entry, Home};
 use detached_core::chat_settings::{Choices, Preset};
 use detached_core::error::{Error, Result};
+use detached_core::sessions::MAIN;
 use detached_core::trust::{self, Project};
 use detached_core::types::RepoInfo;
 use futures::channel::oneshot;
@@ -994,13 +995,14 @@ pub fn by_host_id(host: &str, id: &str, cx: &App) -> Option<Entity<Chat>> {
         .cloned()
 }
 
+/// Session `workset`'s chat on `repo` numbered `n`; a chat without an owner is Main's.
 pub fn find(scope: &ScopeId, workset: &str, repo: &str, n: u32, cx: &App) -> Option<Entity<Chat>> {
     all(scope, cx)
         .find(|chat| {
             let chat = chat.read(cx);
             chat.repo == repo
                 && chat.number == n
-                && chat.owner().is_none_or(|(_, id)| id == workset)
+                && chat.owner().map_or(MAIN, |(_, id)| id) == workset
         })
         .cloned()
 }

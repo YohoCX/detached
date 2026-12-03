@@ -434,8 +434,10 @@ fn session_rows_show_open_chats_and_their_highest_priority_state(cx: &mut TestAp
     cx.click(SharedString::from(format!("sessions.row.{session}")));
     cx.press("secondary-2");
     let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
+    let scope = cx.workspace(|w, _| w.scope().id().clone());
     let row = |n| SharedString::from(format!("sessions.chat.{repo}.{n}"));
     let badge = SharedString::from(format!("sessions.row.{session}.state"));
+    let find = |n, cx: &gpui_kit::App| kernel::chat::find(&scope, &session, &repo, n, cx);
     let new_chat = |cx: &mut VisualTestContext| {
         cx.update(|_, cx| chat::new_chat(repo.clone(), cx));
     };
@@ -449,14 +451,14 @@ fn session_rows_show_open_chats_and_their_highest_priority_state(cx: &mut TestAp
     let send = |cx: &mut VisualTestContext, n, prompt: &str| {
         cx.update(|w, cx| {
             w.dispatch_keystroke(key.clone(), cx);
-            chat::find(&repo, n, cx)
+            find(n, cx)
                 .unwrap()
                 .update(cx, |chat, cx| chat.send(prompt, cx));
         });
     };
     let wait_state = |cx: &mut VisualTestContext, n, state| {
         wait_until(cx, |cx| {
-            cx.update(|_, cx| chat::find(&repo, n, cx).unwrap().read(cx).state(cx) == state)
+            cx.update(|_, cx| find(n, cx).unwrap().read(cx).state(cx) == state)
         });
     };
     let status = |cx: &mut VisualTestContext, want| {
