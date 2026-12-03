@@ -1544,6 +1544,32 @@ fn question_chips_enable_send_answer_and_the_card_reports_answered(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn several_questions_show_one_at_a_time_and_a_pick_turns_to_the_next(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    say(cx, "question two");
+    let i = index_of(cx, &format!("{} asks", CLAUDE.name));
+    let id = |q: usize, o: usize| SharedString::from(format!("chat.option.{i}.{q}.{o}"));
+    let page = |q: usize| SharedString::from(format!("chat.page.{i}.{q}"));
+    assert_eq!(label(cx, page(1)).as_deref(), Some("Then"));
+    assert!(cx.find(id(1, 0)).is_none(), "only the first question shows");
+    assert_eq!(label(cx, ("chat.next", i)).as_deref(), Some("Next"));
+
+    cx.click(id(0, 1));
+    assert!(cx.find(id(0, 1)).is_none() && cx.find(id(1, 0)).is_some());
+    assert_eq!(cx.find(page(1)).unwrap().checked(), Some(true));
+    cx.click(page(0));
+    assert_eq!(
+        cx.find(id(0, 1)).unwrap().selected(),
+        Some(true),
+        "the pick stays"
+    );
+    cx.click(page(1));
+    cx.click(id(1, 1));
+    cx.click(("chat.allow", i));
+    wait_for_item(cx, r#"answered {"And then?":"Down","Which one?":"Right"}"#);
+}
+
+#[gpui_kit::test]
 fn an_own_answer_replaces_a_single_pick_and_joins_multiple_picks(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     for (prompt, answer) in [

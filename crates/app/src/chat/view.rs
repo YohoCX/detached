@@ -213,6 +213,8 @@ pub struct ChatView {
     /// Each whole text laid out, with the text it was laid out from.
     texts: HashMap<(EntityId, usize), (String, Entity<Markdown>)>,
     picked: HashMap<String, Vec<Choice>>,
+    /// The question an ask card of several shows, by ask id.
+    pages: HashMap<String, usize>,
     changed_files: HashSet<At>,
     /// The past conversations of the provider it names.
     past: Option<(&'static str, Interest<Vec<Past>>)>,
@@ -357,6 +359,7 @@ impl ChatView {
             expanded_asks: HashSet::new(),
             texts: HashMap::new(),
             picked: HashMap::new(),
+            pages: HashMap::new(),
             changed_files: HashSet::new(),
             past,
             quota,
@@ -2331,100 +2334,157 @@ impl ChatView {
         };
         let interactive = open && super::connected(self.session.read(cx), cx);
         let complete = interactive && self.answers(id, questions, cx).is_some();
-        let rows = questions.iter().enumerate().map(|(q, question)| {
-            let choice = choices.and_then(|choices| choices.get(q));
-            let input = choice
-                .and_then(|c| c.other.as_ref())
-                .map(|(input, _)| input);
-            let options = question.options.iter().enumerate().map(|(o, c)| {
-                let on = choice.is_some_and(|c| c.options.contains(&o));
-                let (me, multi, ask_id) = (self.me.clone(), question.multi, id.to_string());
-                ui::option_chip(
-                    SharedString::from(format!("chat.option.{i}.{q}.{o}")),
-                    c,
-                    on,
-                    multi,
-                    cx,
-                )
-                .test_support()
-                .when(interactive, |b| {
-                    b.on_hint_click(move |_, _, cx| {
-                        me.update(cx, |v, cx| v.pick(&ask_id, q, o, multi, cx)).ok();
-                    })
-                })
-            });
+        let last = questions.len().saturating_sub(1);
+        let paged = open && last > 0;
+        let page = self.pages.get(id).copied().unwrap_or(0).min(last);
+        let answered = |q: usize| {
+            choices.and_then(|c| c.get(q)).is_some_and(|c| {
+                let typed = c.other.as_ref().map(|(input, _)| input.read(cx).value());
+                !c.options.is_empty() || typed.is_some_and(|t| !t.trim().is_empty())
+            })
+        };
+        let turn = |q: usize| {
             let (me, ask_id) = (self.me.clone(), id.to_string());
-            let listed = question.options.iter().any(|o| !o.description.is_empty());
-            let other = interactive.then(|| {
-                let multi = question.multi;
-                let button = Button::new(SharedString::from(format!("chat.other.{i}.{q}")))
-                    .accessibility_label("Other…")
-                    .aria_expanded(input.is_some())
-                    .justify_start()
-                    .px(space::MD)
-                    .map(|b| match listed {
-                        true => b.w_full().py(space::SM).rounded(radius::ITEM),
-                        false => b.py(space::XS).rounded(radius::PILL),
-                    })
-                    .text_size(text::small())
-                    .bg(t.card_inset)
-                    .when(input.is_some(), |d| {
-                        d.bg(t.active_bg).shadow(vec![ui::marker(cx)])
-                    })
-                    .hover(|s| s.bg(t.hover))
-                    .child("Other…");
-                ui::key_hints::hint_button(button, "Other…", true, move |_, window, cx| {
-                    me.update(cx, |this, cx| {
-                        this.edit_other(&ask_id, q, multi, window, cx)
-                    })
-                    .ok();
+            move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+                me.update(cx, |v, cx| {
+                    v.pages.insert(ask_id.clone(), q);
+                    cx.notify();
                 })
-            });
-            let field = input.filter(|_| open).map(|input| {
-                let (me, input_state, ask_id) = (self.me.clone(), input.clone(), id.to_string());
-                div()
-                    .id(SharedString::from(format!("chat.other.input.{i}.{q}")))
-                    .test_support()
-                    .capture_action(move |_: &Enter, window, cx| {
-                        cx.stop_propagation();
-                        if !input_state.read(cx).value().trim().is_empty() {
-                            me.update(cx, |this, cx| this.submit_questions(&ask_id, window, cx))
-                                .ok();
-                        }
-                    })
-                    .child(ui::input(input, cx).aria_label("Your answer"))
-            });
-            let answered = input
-                .filter(|_| answer == Answer::Once)
-                .map(|input| input.read(cx).value())
-                .filter(|value| !value.trim().is_empty())
-                .map(|value| {
-                    div()
-                        .text_color(t.muted)
-                        .child(format!("Other: {}", value.trim()))
-                });
+                .ok();
+            }
+        };
+        let tabs = paged.then(|| {
             div()
                 .flex()
-                .flex_col()
-                .gap(space::SM)
-                .child(
-                    div()
-                        .text_size(text::small())
-                        .text_color(t.muted)
-                        .child(question.header.clone()),
-                )
-                .child(div().child(question.question.clone()))
-                .child(
-                    div()
+                .flex_wrap()
+                .gap(space::XS)
+                .children(questions.iter().enumerate().map(|(q, question)| {
+                    let label = match question.header.is_empty() {
+                        true => format!("{}", q + 1),
+                        false => question.header.clone(),
+                    };
+                    let id = SharedString::from(format!("chat.page.{i}.{q}"));
+                    ui::quiet_button(id, label.clone(), cx)
+                        .role(Role::Tab)
+                        .aria_label(SharedString::from(label))
+                        .aria_toggled((q == page).into())
+                        .test_support()
                         .flex()
-                        .flex_wrap()
-                        .gap(space::SM)
-                        .children(options)
-                        .children(other),
-                )
-                .children(field)
-                .children(answered)
+                        .items_center()
+                        .gap(space::XS)
+                        .when(q == page, |b| b.bg(t.active_bg).text_color(t.fg))
+                        .when(answered(q), |b| b.child(Icon::Check.size(px(12.))))
+                        .on_hint_click(turn(q))
+                }))
         });
+        let rows = questions.iter().enumerate();
+        let rows = rows
+            .filter(|&(q, _)| !paged || q == page)
+            .map(|(q, question)| {
+                let choice = choices.and_then(|choices| choices.get(q));
+                let input = choice
+                    .and_then(|c| c.other.as_ref())
+                    .map(|(input, _)| input);
+                let options = question.options.iter().enumerate().map(|(o, c)| {
+                    let on = choice.is_some_and(|c| c.options.contains(&o));
+                    let (me, multi, ask_id) = (self.me.clone(), question.multi, id.to_string());
+                    ui::option_chip(
+                        SharedString::from(format!("chat.option.{i}.{q}.{o}")),
+                        c,
+                        on,
+                        multi,
+                        cx,
+                    )
+                    .test_support()
+                    .when(interactive, |b| {
+                        b.on_hint_click(move |_, _, cx| {
+                            me.update(cx, |v, cx| {
+                                v.pick(&ask_id, q, o, multi, cx);
+                                if !multi {
+                                    v.pages.insert(ask_id.clone(), (q + 1).min(last));
+                                }
+                            })
+                            .ok();
+                        })
+                    })
+                });
+                let (me, ask_id) = (self.me.clone(), id.to_string());
+                let listed = question.options.iter().any(|o| !o.description.is_empty());
+                let other = interactive.then(|| {
+                    let multi = question.multi;
+                    let button = Button::new(SharedString::from(format!("chat.other.{i}.{q}")))
+                        .accessibility_label("Other…")
+                        .aria_expanded(input.is_some())
+                        .justify_start()
+                        .px(space::MD)
+                        .map(|b| match listed {
+                            true => b.w_full().py(space::SM).rounded(radius::ITEM),
+                            false => b.py(space::XS).rounded(radius::PILL),
+                        })
+                        .text_size(text::small())
+                        .bg(t.card_inset)
+                        .when(input.is_some(), |d| {
+                            d.bg(t.active_bg).shadow(vec![ui::marker(cx)])
+                        })
+                        .hover(|s| s.bg(t.hover))
+                        .child("Other…");
+                    ui::key_hints::hint_button(button, "Other…", true, move |_, window, cx| {
+                        me.update(cx, |this, cx| {
+                            this.edit_other(&ask_id, q, multi, window, cx)
+                        })
+                        .ok();
+                    })
+                });
+                let field = input.filter(|_| open).map(|input| {
+                    let (me, input_state, ask_id) =
+                        (self.me.clone(), input.clone(), id.to_string());
+                    div()
+                        .id(SharedString::from(format!("chat.other.input.{i}.{q}")))
+                        .test_support()
+                        .capture_action(move |_: &Enter, window, cx| {
+                            cx.stop_propagation();
+                            if !input_state.read(cx).value().trim().is_empty() {
+                                me.update(cx, |this, cx| {
+                                    this.submit_questions(&ask_id, window, cx)
+                                })
+                                .ok();
+                            }
+                        })
+                        .child(ui::input(input, cx).aria_label("Your answer"))
+                });
+                let answered = input
+                    .filter(|_| answer == Answer::Once)
+                    .map(|input| input.read(cx).value())
+                    .filter(|value| !value.trim().is_empty())
+                    .map(|value| {
+                        div()
+                            .text_color(t.muted)
+                            .child(format!("Other: {}", value.trim()))
+                    });
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::SM)
+                    .when(!paged, |d| {
+                        d.child(
+                            div()
+                                .text_size(text::small())
+                                .text_color(t.muted)
+                                .child(question.header.clone()),
+                        )
+                    })
+                    .child(div().child(question.question.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(space::SM)
+                            .children(options)
+                            .children(other),
+                    )
+                    .children(field)
+                    .children(answered)
+            });
         let rows: Vec<_> = rows.collect();
         let buttons = interactive.then(|| {
             let b = div().flex().flex_row_reverse().gap(space::MD);
@@ -2499,6 +2559,15 @@ impl ChatView {
                         b.child(button("chat.always", "Always allow", false, Answer::Always))
                     })
                     .child(button("chat.deny", "Deny", false, Answer::Rejected)),
+                false if paged && !complete && page < last => b
+                    .child(
+                        ui::primary_button(("chat.next", i), "Next", cx)
+                            .role(Role::Button)
+                            .aria_label("Next")
+                            .test_support()
+                            .on_hint_click(turn(page + 1)),
+                    )
+                    .child(button("chat.deny", "Skip", false, Answer::Rejected)),
                 false => {
                     let (me, ask_id) = (self.me.clone(), id.to_string());
                     let submit = ui::primary_button(("chat.allow", i), "Send answer", cx)
@@ -2543,6 +2612,7 @@ impl ChatView {
             .children(header_detail)
             .children(input_block)
             .children(lines)
+            .children(tabs)
             .when(!rows.is_empty(), |d| {
                 d.child(div().flex().flex_col().gap(space::LG).children(rows))
             })

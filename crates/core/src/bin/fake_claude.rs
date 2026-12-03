@@ -776,9 +776,14 @@ impl Turn<'_> {
                     {"label": "Right", "description": "r"}]);
                 let q = json!({"question": "Which one?", "header": "Pick",
                     "multiSelect": rest == "multi", "options": options});
+                let mut questions = vec![q];
+                if rest == "two" {
+                    questions.push(json!({"question": "And then?", "header": "Then",
+                        "multiSelect": false, "options": [{"label": "Up"}, {"label": "Down"}]}));
+                }
                 let r = self.ask(
                     json!({"subtype": "can_use_tool", "tool_name": "AskUserQuestion",
-                    "input": {"questions": [q]}, "tool_use_id": "t-question"}),
+                    "input": {"questions": questions}, "tool_use_id": "t-question"}),
                 )?;
                 let answers = &r["response"]["updatedInput"]["answers"];
                 self.say(&format!("answered {answers}"));
