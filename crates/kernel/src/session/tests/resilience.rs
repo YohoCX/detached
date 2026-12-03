@@ -322,6 +322,15 @@ fn a_worker_keeps_its_report_and_tells_the_conductor_while_storage_is_unavailabl
 
 #[gpui::test]
 fn startup_wakes_a_conductor_without_a_tab(cx: &mut TestAppContext) {
+    startup_wake(false, cx);
+}
+
+#[gpui::test]
+fn startup_wakes_the_saved_conversation_in_its_main_tab(cx: &mut TestAppContext) {
+    startup_wake(true, cx);
+}
+
+fn startup_wake(saved_home: bool, cx: &mut TestAppContext) {
     let f = boot_fake(cx, Fake::Claude);
     let (s, _) = conductor(&f, cx);
     turn(
@@ -332,6 +341,18 @@ fn startup_wakes_a_conductor_without_a_tab(cx: &mut TestAppContext) {
     let id = s.read_with(cx, |s, _| s.id.clone().unwrap());
     s.update(cx, |s, cx| s.end(cx));
     drop(s);
+    let ws = cx.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+    if saved_home {
+        let home = detached_core::chat_index::Home {
+            workspace: ws.clone(),
+            session: sessions::MAIN.into(),
+            provider: Some(f.provider.id.into()),
+            tab: Some(7),
+            mode: Some(Mode::Auto.as_str().into()),
+            ..Default::default()
+        };
+        detached_core::chat_index::place(&f.core, &id, &f.repo, home).unwrap();
+    }
     let on = cx.update(|cx| inbox::action(cx, &id, inbox::MessageAction::Wake(true)));
     cx.foreground_executor().block_test(on).unwrap();
     let saved = cx.update(|cx| inbox::report(cx, "worker", &id, "ready for review".into()));
@@ -348,7 +369,13 @@ fn startup_wakes_a_conductor_without_a_tab(cx: &mut TestAppContext) {
             .read(cx);
         let session = chat.current().unwrap().read(cx);
         assert!(!chat.visible() && session.items.contains(&Item::Woken));
-        assert_eq!(session.spec.mode, Mode::Ask.as_str());
+        if saved_home {
+            assert!(chat.owned_by(&ws, sessions::MAIN));
+            assert_eq!(chat.number, 7);
+            assert_eq!(session.spec.mode, Mode::Auto.as_str());
+        } else {
+            assert_eq!(session.spec.mode, Mode::Ask.as_str());
+        }
     });
 }
 

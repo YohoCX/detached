@@ -39,7 +39,8 @@ mod settings;
 mod worksets;
 
 pub use chat::{
-    AskAnswer, Attachment, ChatAction, ChatQuery, ChatRef, HistoryEdit, IMAGE_MAX, OpenChat,
+    ArchiveHistory, AskAnswer, Attachment, ChatAction, ChatQuery, ChatRef, HistoryEdit, IMAGE_MAX,
+    OpenChat,
 };
 pub use council::{CouncilAction, CouncilRef};
 pub use detached_core::git::diff::TextWrite;
@@ -1190,7 +1191,7 @@ pub(crate) enum Reply {
     FixPreview(Box<(detached_core::council::run::Preview, String)>),
     ChatOpened(ChatRef),
     ChatHistory(Vec<detached_core::backend::Past>),
-    ChatArchive(detached_core::backend::History),
+    ChatArchive(ArchiveHistory),
     ChatTranscript(Vec<detached_core::backend::Update>),
     ChatAttachments(Vec<std::result::Result<Attachment, String>>),
     CouncilHistory(Box<crate::council::Rounds>),

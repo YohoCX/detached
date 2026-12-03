@@ -69,13 +69,14 @@ fn worktree(sb: &Sandbox, name: &str, branch: &str) -> PathBuf {
 }
 
 #[gpui_kit::test]
-fn overview_lists_working_and_done_chats_only_in_the_active_workspace(cx: &mut TestAppContext) {
+fn overview_and_working_now_follow_the_active_workspace(cx: &mut TestAppContext) {
     let mut other = String::new();
     let app = &mut open_app_with(cx, |sb| {
         repo(sb, "api");
         claude(sb, &detached_core::testutil::claude::fake());
         other = sb.state.save_workspace("Other".into(), None).unwrap();
     });
+    app.simulate_resize(size(px(1400.), px(900.)));
     let (original, repo) =
         app.workspace(|w, _| (w.id().unwrap().to_owned(), w.repos()[0].path.clone()));
     app.update(|_, cx| {
@@ -85,24 +86,26 @@ fn overview_lists_working_and_done_chats_only_in_the_active_workspace(cx: &mut T
             cx,
         )
     });
-    wait_until(app, |app| {
-        app.update(|_, cx| {
-            chat::find(&repo, 0, cx)
-                .is_some_and(|chat| chat.read(cx).state(cx) == chat::State::Working)
-        })
-    });
     app.click("rail.overview");
     wait_until(app, |app| {
         app.find(("overview.workingChats", 0usize)).is_some()
+            && app.find(("right.turn", 0usize)).is_some()
     });
+    assert_eq!(
+        label(app, ("overview.workingChats", 0usize))
+            .unwrap()
+            .split(" · ")
+            .nth(1),
+        Some("Main checkouts")
+    );
     let working = app.update(|_, cx| chat::find(&repo, 0, cx).unwrap());
     app.workspace(|w, cx| w.switch(other.clone(), cx));
     wait_until(app, |app| {
-        app.workspace(|w, _| w.id() == Some(other.as_str()))
+        label(app, "overview.heading").as_deref() == Some("Overview · Other")
     });
-    app.click("rail.overview");
     assert!(app.find("overview.page").is_some());
     assert!(app.find(("overview.workingChats", 0usize)).is_none());
+    assert!(app.find(("right.turn", 0usize)).is_none());
 
     std::fs::write(app.sb.path("claude/overview-gate"), "").unwrap();
     wait_until(app, |app| {
@@ -112,10 +115,7 @@ fn overview_lists_working_and_done_chats_only_in_the_active_workspace(cx: &mut T
     app.workspace(|w, cx| w.switch(original.clone(), cx));
     wait_until(app, |app| {
         app.workspace(|w, _| w.id() == Some(original.as_str()))
-    });
-    app.click("rail.overview");
-    wait_until(app, |app| {
-        app.find(("overview.doneChats", 0usize)).is_some()
+            && app.find(("overview.doneChats", 0usize)).is_some()
     });
     assert!(app.find(("overview.workingChats", 0usize)).is_none());
     assert_eq!(
@@ -126,6 +126,34 @@ fn overview_lists_working_and_done_chats_only_in_the_active_workspace(cx: &mut T
     wait_until(app, |app| {
         app.workspace(|w, _| {
             w.id() == Some(original.as_str())
+                && matches!(w.shown(), Some(Doc::Chat { repo: shown, n: 0 }) if shown == &repo)
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn a_done_row_opens_its_chat_when_main_has_the_same_tab_number(cx: &mut TestAppContext) {
+    let mut mission = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        repo(sb, "api");
+        claude(sb, &detached_core::testutil::claude::fake());
+        let ws = &sb.state.get_settings().workspaces[0].id;
+        mission = sessions::new_mission(&sb.state, Some(ws)).unwrap().1.id;
+    });
+    let (ws, repo) = app.workspace(|w, _| (w.id().unwrap().to_owned(), w.repos()[0].path.clone()));
+    app.update(|_, cx| {
+        chat::session(&repo, 0, cx);
+        let chat = kernel::chat::local(ws, mission.clone(), repo.clone(), 0, vec![], cx);
+        assert!(chat.update(cx, |c, cx| c.send("say mission complete", cx)));
+    });
+    wait_until(app, |app| {
+        label(app, ("overview.doneChats", 0usize))
+            .is_some_and(|s| s.starts_with("say mission complete · "))
+    });
+    app.click(("overview.doneChats", 0usize));
+    wait_until(app, |app| {
+        app.workspace(|w, _| {
+            w.session_id() == mission
                 && matches!(w.shown(), Some(Doc::Chat { repo: shown, n: 0 }) if shown == &repo)
         })
     });
@@ -246,7 +274,15 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
     assert!(app.find("sessions.provision").is_none());
     assert!(app.find("sessions").is_some_and(|e| e.visible()));
     assert!(app.find("session.explorer").is_none());
-    assert_eq!(app.find("rail.chats").unwrap().selected(), Some(true));
+    let row = SharedString::from(format!("sessions.row.{id}"));
+    assert_eq!(app.find("rail.chats").unwrap().selected(), Some(false));
+    assert_eq!(app.find(row.clone()).unwrap().selected(), Some(true));
+    assert_eq!(label(app, row.clone()).as_deref(), Some("New mission"));
+    let Some(Doc::Chat { repo, n }) = &doc else {
+        unreachable!()
+    };
+    let child = SharedString::from(format!("sessions.chat.{repo}.{n}"));
+    assert!(app.find(child).is_some_and(|e| e.visible()));
     app.click("title.chatOnly");
     assert!(app.find("chat.only").is_some());
     app.click("title.chatTab");
@@ -254,10 +290,12 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
     assert!(app.find("doc.session-overview").is_none());
 
     app.click("rail.overview");
-    let row = SharedString::from(format!("sessions.row.{id}"));
-    assert!(app.find(row).is_none());
+    assert!(app.find(row.clone()).is_some());
     assert!(app.find("overview.ready").is_none());
-    assert!(app.find("overview.working").is_none());
+    assert!(app.find("overview.working").is_some());
+    app.click("sessions.row.main");
+    app.update(|w, cx| actions::dispatch(w, cx, "session.next"));
+    assert!(app.workspace(|w, _| w.session_id() == id));
     app.click("sessions.row.main");
     assert!(app.workspace(|w, _| w.session_id() == sessions::MAIN));
     app.press(if cfg!(target_os = "macos") {
@@ -267,13 +305,14 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
     });
     wait_until(app, |app| {
         app.find(("palette.row", 0usize))
-            .is_some_and(|r| r.label() == Some("New mission") && r.description() == Some("Chat"))
+            .is_some_and(|r| r.label() == Some("New mission") && r.description() == r.label())
     });
     assert_eq!(
         (0usize..)
             .map_while(|i| app.find(("palette.row", i)))
             .filter(|r| {
-                r.label() == Some("New mission") && matches!(r.description(), Some("Chat" | "Tab"))
+                r.label() == Some("New mission")
+                    && matches!(r.description(), Some("New mission" | "Tab"))
             })
             .count(),
         1
@@ -292,7 +331,7 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
     assert!(app.workspace(|w, _| w.session_id() == id && w.shown() == doc.as_ref()));
 
     app.click("rail.overview");
-    app.click("overview.newMission");
+    app.click("title.newMission");
     wait_until(app, |app| {
         app.workspace(|w, _| w.session_tab_only() && w.session_id() != id)
             && app.find("chat.composer").is_some()
@@ -355,7 +394,7 @@ fn the_new_session_page_has_one_rail_selection_and_its_own_breadcrumb(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn rails_collapse_when_entering_a_session_and_at_narrow_width(cx: &mut TestAppContext) {
+fn the_rail_form_is_the_owners_choice_and_collapses_at_narrow_width(cx: &mut TestAppContext) {
     let mut id = String::new();
     let app = &mut open_app_with(cx, |sb| {
         let ws = sb.state.get_settings().workspaces[0].id.clone();
@@ -375,31 +414,31 @@ fn rails_collapse_when_entering_a_session_and_at_narrow_width(cx: &mut TestAppCo
     app.press("enter");
     assert!(app.find("overview.page").is_none());
     assert!(app.find("session.overview").is_some_and(|e| e.visible()));
+    assert!(app.find("sessions").is_some());
+    assert!(app.find("shell.rail").is_none());
+    assert!(app.find("shell.right").is_none());
+    assert!(label(app, "title.session").is_some_and(|l| l.starts_with("Renewal 1 repo · base ")));
+
+    app.press("secondary-2");
     assert!(app.find("sessions").is_none());
     assert_eq!(
         app.find("shell.rail").unwrap().bounds().size.width,
         rail::WIDTH
     );
-    assert!(app.find("session.explorer").is_some_and(|e| e.visible()));
-    assert!(app.find("shell.right").is_none());
-    assert!(label(app, "title.session").is_some_and(|l| l.starts_with("Renewal 1 repo · base ")));
     let slim = app.find(SharedString::from(format!("rail.session.{id}")));
     assert_eq!(slim.and_then(|e| e.selected()), Some(true));
-
-    app.press("secondary-2");
-    assert!(app.find("sessions").is_some());
-    assert!(app.find("shell.rail").is_none());
-    app.press("secondary-2");
-    assert!(app.find("sessions").is_none());
-    assert!(app.find("shell.rail").is_some());
-
-    app.press("secondary-1");
-    assert!(app.find("session.explorer").is_none());
-    app.press("secondary-1");
-    assert!(app.find("session.explorer").is_some());
+    app.click("rail.session.main");
+    assert!(app.workspace(|w, _| w.session_id() == sessions::MAIN));
+    assert_eq!(
+        app.find("rail.session.main").unwrap().selected(),
+        Some(true)
+    );
 
     app.click("rail.overview");
     assert!(app.find("overview.page").is_some_and(|e| e.visible()));
+    assert!(app.find("sessions").is_none());
+    assert!(app.find("shell.rail").is_some());
+    app.press("secondary-2");
     assert!(app.find("sessions").is_some());
     assert!(app.find("shell.right").is_some());
     assert!(app.find("session.explorer").is_none());

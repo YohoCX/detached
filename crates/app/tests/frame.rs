@@ -32,12 +32,7 @@ fn archive_uses_the_live_center_and_keeps_the_shell(cx: &mut TestAppContext) {
         assert!(center.find("sessions.archive.page").visible());
         assert!(center.find("archive.tab").checked() == Some(true));
         assert!(w.find("sessions.archive").selected() == Some(true));
-        for id in [
-            "shell.rail",
-            "session.explorer",
-            "sync.pull",
-            "rail.settings",
-        ] {
+        for id in ["sessions", "session.explorer", "sync.pull", "rail.settings"] {
             assert!(w.find(id).visible(), "{id}");
         }
         for id in [
@@ -261,6 +256,7 @@ fn the_explorer_fold_tooltip_shows_the_configured_chord(cx: &mut TestAppContext)
         std::fs::write(sb.state.config_dir.join("keymap.json"), keymap).unwrap();
     });
     cx.click("sessions.row.main");
+    cx.press("secondary-2");
     assert_fold_tip(cx, "explorer.fold", "Hide files", "panel.project");
     cx.click("explorer.fold");
     assert_fold_tip(cx, "explorer.fold", "Show files", "panel.project");

@@ -56,11 +56,12 @@ The Needs you sheet and HUD, Overview, the session switcher, and the macOS Dock 
    waiting items without a chat also use the non-activating HUD where available. On Wayland,
    items without a chat post a system notification that opens the sheet. Settings › Appearance
    controls background Needs you alerts.
-7. The macOS Dock badge totals waiting items and unseen chat completions and failures. A chat
-   fails when its agent exits, cannot start or loses trust, or its turn fails; a Stop is not a
-   failure. A finished or failed chat is seen when its tab is visible in the active main window. Overview lists working and done chats across
-   workspaces, with their last message and a link back to the tab. An amber dot in Working now marks
-   a turn waiting for an answer.
+7. The macOS Dock badge totals waiting items and unseen chat completions and failures. Agent
+   exits, failed starts, lost trust and failed turns mark a chat as failed. Stop is neutral.
+   A visible chat tab in the active main window marks its completion or failure as seen.
+   Overview shows the active workspace’s working and completed chats with their last message,
+   session and a link to the tab. Working now lists that workspace’s chats, workers, Councils
+   and fixes. An amber dot marks a turn waiting for an answer.
 8. Each host subscription projects waiting rows by workspace and entry ID. An ask uses its
    mirrored chat's session when available. A standalone ask projects the passive session needed
    to draw its card. The opening snapshot on each connection fills the queue and sets the
@@ -85,7 +86,7 @@ The Needs you sheet and HUD, Overview, the session switcher, and the macOS Dock 
   `crates/app/tests/docs.rs` checks a stale doc stays off the queue. `crates/app/tests/popups.rs` covers the full permission input, stable selection,
   multi-choice and custom answers, and HUD dismissal after the queue clears.
   `crates/app/tests/council.rs` covers removal on merge. `crates/app/tests/shell_overview.rs`
-  covers working and done chats from another workspace.
+  covers working and done chats scoped to the active workspace.
   `crates/app/tests/settings.rs` covers saving the background-alert preference.
   `crates/app/tests/remote.rs` checks machine filtering, notification clicks from
   another workspace, and a silent reconnect followed by a live alert.

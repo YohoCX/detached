@@ -94,7 +94,7 @@ impl DocKind for OverviewDoc {
 
     fn title(&self, _: &Doc, _: Option<&AnyView>, cx: &App) -> SharedString {
         if Workspace::get(cx).session_id() == MAIN {
-            "Overview".into()
+            "Checkouts".into()
         } else {
             "Session room".into()
         }
@@ -307,9 +307,9 @@ impl Overview {
         named
             .prompt
             .update(cx, |input, cx| input.set_value("", window, cx));
-        if let Some((repo, n, chat_entity)) = chat::ensure_session_chat(cx) {
+        if let Some((.., chat_entity)) = chat::ensure_session_chat(cx) {
             chat_entity.update(cx, |c, cx| c.send(text, cx));
-            chat::foreground(repo, n, cx);
+            chat::show_chat(&chat_entity, cx);
         }
     }
 
@@ -418,7 +418,8 @@ impl Overview {
         let named = self.named.as_ref().expect("named overview");
         let overlaps = named.overlaps.as_ref().and_then(|i| i.loaded(cx));
         let turns_count = turns.len();
-        let chats_count = chat::session_chats(cx).len();
+        let chats = chat::chats_of(w.scope().id(), w.session_id(), cx);
+        let chats_count = chats.len();
         let left_meta = format!(
             "{turns_count} {} · {chats_count} {}",
             if turns_count == 1 { "turn" } else { "turns" },
@@ -516,6 +517,7 @@ impl Overview {
                 )
             })
             .child(chats::block(
+                chats,
                 &turns,
                 &named.expanded_turns,
                 &named.expanded_chats,

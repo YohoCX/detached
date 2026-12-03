@@ -25,14 +25,14 @@ waiting entries, sessions and tabs.
 2. Tab selection and pane focus record a visit in the dock
    (`crates/app/src/dock/panes.rs:93`).
 3. With an empty session query, the palette lists the global waiting queue, then visited chat and terminal
-   tabs across live sessions in the current workspace. The first six waiting or recent rows have
-   numbered shortcuts that apply while the query is empty.
+   tabs across live sessions in the current workspace, each with its session's name. The first six
+   waiting or recent rows have numbered shortcuts that apply while the query is empty.
 4. With a query like `!123` or `#123`, the selected kernel reads the MR once per member repository and
    matches its source project and branch to the checkout's Git push or upstream branch
    (`crates/core/src/forge/mod.rs:219`). A match can open a live session or resume an archived one.
 5. An unmatched session query offers to open New Session with the query in its name field.
-6. An empty mission is reachable through its chat tab. A visited tab appears once in the
-   empty-query list and remains searchable by its title.
+6. Sessions include missions without repos, which are also reachable through their chat tab. A
+   visited tab appears once in the empty-query list and remains searchable by its title.
 
 ## Gotchas
 

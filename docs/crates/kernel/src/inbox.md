@@ -33,7 +33,8 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
 1. `deliver` queues an inbox append. The writer saves to `messages.json` in the data directory before
    publishing the updated inbox, posting a report notice, or waking the receiver. A hibernated, crashed or failed chat resumes on a new wake. A pending crash backoff still applies.
    After host startup, an enabled unread report reopens its conductor even without a tab. Recovery
-   uses the indexed provider and a visible mission’s scratch folder or uniquely owned checkout.
+   uses the indexed provider, session, tab and settings. For an older conversation it looks up
+   the visible mission by scratch folder or uniquely owned checkout.
    A cold open uses Ask when the previous mode is unavailable. A failed save leaves the live state
    intact. The read tool also saves read status before returning the messages.
 2. `Session::wake` defers wakes while a session starts or runs a turn. A queued report takes

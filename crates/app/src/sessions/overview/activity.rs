@@ -121,9 +121,9 @@ impl OverviewActivity {
         let mut seen = HashSet::new();
         let mut needs = waiting_rows(false, cx);
         let (mut running, mut statuses) = (vec![], vec![]);
-        for (repo, n, chat) in chats {
-            self.watch(&chat, &mut seen, cx);
-            let chat = chat.read(cx);
+        for (repo, n, entity) in chats {
+            self.watch(&entity, &mut seen, cx);
+            let chat = entity.read(cx);
             let Some(s) = chat.current() else {
                 continue;
             };
@@ -144,7 +144,7 @@ impl OverviewActivity {
                 detail,
                 Signal::Pulse,
                 s.read(cx).resources(cx),
-                move |_, cx| chat::foreground(repo.clone(), n, cx),
+                move |_, cx| chat::show_chat(&entity, cx),
                 cx,
             ));
         }

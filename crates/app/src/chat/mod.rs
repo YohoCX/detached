@@ -282,24 +282,6 @@ fn owned_here(chat: &Chat, cx: &App) -> bool {
         .is_none_or(|(ws, session)| w.id() == Some(ws) && w.session_id() == session)
 }
 
-/// Shows the chat on `repo` numbered `n`: the current session's, else its owner's by
-/// `owner_of`, else its tab's. A caller holding the chat calls `show_chat`.
-pub(crate) fn foreground(repo: String, n: u32, cx: &mut App) {
-    if let Some(chat) = find(&repo, n, cx) {
-        return show_chat(&chat, cx);
-    }
-    if !Workspace::get(cx).scope().id().is_local() {
-        return;
-    }
-    let (ws, id) = owner_of(&repo, cx);
-    if let Some(chat) = model::find(&ScopeId::local(ws.clone()), &id, &repo, n, cx) {
-        return show_chat(&chat, cx);
-    }
-    let tab = tabs(cx).into_iter().find(|t| t.repo == repo && t.n == n);
-    let owner = tab.map_or(Some((ws, id)), |t| t.owner);
-    show_owned(owner, Doc::Chat { repo, n }, cx);
-}
-
 pub(crate) fn show_chat(chat: &Entity<Chat>, cx: &mut App) {
     let chat = chat.read(cx);
     show_scoped(
@@ -567,8 +549,8 @@ pub(crate) fn new_session_chat(cx: &mut App) {
     if open_in_host(None, None, cx) {
         return;
     }
-    if let Some((repo, n, _)) = fresh_session_chat(cx) {
-        foreground(repo, n, cx);
+    if let Some((.., chat)) = fresh_session_chat(cx) {
+        show_chat(&chat, cx);
     }
 }
 
@@ -873,13 +855,6 @@ pub(crate) fn tabs(cx: &App) -> Vec<Tab> {
 
 pub(crate) fn session_tabs(cx: &App) -> Vec<Tab> {
     tabs_in(Some(Workspace::get(cx).session_id()), cx)
-}
-
-/// The current session's tabs, then its registered chats without one, as a paired client's.
-pub(crate) fn session_chats(cx: &App) -> Vec<Tab> {
-    let w = Workspace::get(cx);
-    let (ws, id) = (w.id().unwrap_or_default(), w.session_id());
-    with_untabbed(session_tabs(cx), |c| c.owned_by(ws, id), cx)
 }
 
 /// `tabs` and the registered chats `keep` takes that have none.
@@ -1282,8 +1257,14 @@ pub(crate) fn state_icon(state: State, cx: &App) -> AnyElement {
 }
 
 pub(crate) fn tab_title(repo: &str, n: u32, cx: &App) -> SharedString {
-    let chat = find(repo, n, cx);
-    let topic = chat.as_ref().and_then(|s| s.read(cx).topic(cx));
+    title_with_topic(
+        repo,
+        find(repo, n, cx).and_then(|s| s.read(cx).topic(cx)),
+        cx,
+    )
+}
+
+pub(crate) fn title_with_topic(repo: &str, topic: Option<&str>, cx: &App) -> SharedString {
     let mission = (Workspace::get(cx).scope().id().is_local())
         .then(|| sessions::chat_owner(kernel::core(cx), repo))
         .flatten()

@@ -229,10 +229,6 @@ pub(crate) fn act_on_fix(entry: &Entry, merge: bool, cx: &mut App) {
     .detach();
 }
 
-pub(crate) fn workspace_label(id: Option<&str>, cx: &App) -> String {
-    workspace_label_in(None, id, cx)
-}
-
 pub(crate) fn workspace_label_in(
     scope: Option<&kernel::calls::ScopeId>,
     id: Option<&str>,
@@ -394,6 +390,13 @@ pub struct LiveTurn {
     pub target: TurnTarget,
 }
 
+/// The name of the session a chat belongs to, else its place.
+pub(crate) fn chat_session(c: &chat::Chat, cx: &App) -> String {
+    c.owner()
+        .and_then(|(_, id)| session_name(Workspace::get(cx), id))
+        .unwrap_or_else(|| chat::label(&c.repo, cx))
+}
+
 pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
     let w = Workspace::get(cx);
     let mut out = Vec::new();
@@ -412,9 +415,7 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
         let title = c.topic(cx).map_or_else(|| "Chat".into(), util::first_line);
         let detail = active_detail(s).unwrap_or_else(|| chat::label(&repo, cx));
         let elapsed = turn_elapsed(s, cx);
-        let session_label = c
-            .owner()
-            .map_or_else(|| chat::label(&repo, cx), |(_, sid)| session_name(w, sid));
+        let session_label = chat_session(c, cx);
         let model = turn_model(s);
         out.push(LiveTurn {
             title,
@@ -429,13 +430,12 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
 
     for worker in kernel::inbox::workers(w.scope().id(), cx) {
         let s = worker.read(cx);
-        if !s.is_working() || chats.contains(s.entry_id()) {
+        if !s.is_working() || chats.contains(s.entry_id()) || s.workspace() != w.scope().id() {
             continue;
         }
-        let session_label = s.who.workset.as_ref().map_or_else(
-            || chat::label(&s.spec.repo, cx),
-            |(_, sid)| session_name(w, sid),
-        );
+        let session_label = (s.who.workset.as_ref())
+            .and_then(|(_, sid)| session_name(w, sid))
+            .unwrap_or_else(|| chat::label(&s.spec.repo, cx));
         out.push(LiveTurn {
             title: format!("{} worker", s.spec.provider.name),
             detail: active_detail(s).unwrap_or_else(|| chat::label(&s.spec.repo, cx)),
@@ -500,7 +500,7 @@ pub(crate) fn live_turns(cx: &App) -> Vec<LiveTurn> {
             continue;
         };
         let s = sess_entity.read(cx);
-        if s.state != RunState::Running {
+        if s.state != RunState::Running || s.workspace() != w.scope().id() {
             continue;
         }
         let (_, session_label) = repo_session(w, &f.repo);
@@ -620,7 +620,7 @@ pub(crate) fn mission_cards(cx: &App) -> (Vec<MissionCard>, Vec<MissionCard>) {
     let mut ready = Vec::new();
     let mut working = Vec::new();
 
-    for set in w.sessions().iter().filter(|s| s.listed()) {
+    for set in w.sessions().iter().filter(|s| s.visible()) {
         let asks = session_asks(ws, &set.id, cx).count();
         let running = chat::open(cx)
             .into_iter()
@@ -817,14 +817,14 @@ pub(crate) fn session_asks<'a>(
     })
 }
 
-fn session_name(w: &Workspace, id: &str) -> String {
+fn session_name(w: &Workspace, id: &str) -> Option<String> {
     if id == MAIN {
-        return "Main checkouts".into();
+        return Some("Main checkouts".into());
     }
     w.sessions()
         .iter()
         .find(|s| s.id == id)
-        .map_or_else(|| id.to_string(), |s| s.name.clone())
+        .map(|s| s.name.clone())
 }
 
 fn repo_session(w: &Workspace, repo: &str) -> (String, String) {

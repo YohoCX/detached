@@ -6,7 +6,6 @@ use gpui_kit::{
     Role, SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
 use kernel::session::Item;
-use kernel::workspace::Workspace;
 
 use super::Overview;
 use super::room::{self, SessionTurn};
@@ -16,13 +15,13 @@ use crate::ui::{self, space, text, theme, tree};
 use crate::{chat, dock, util};
 
 pub(super) fn block(
+    chats: Vec<chat::SessionChat>,
     turns: &[SessionTurn],
     open_turns: &HashSet<(EntityId, (usize, usize))>,
     open_chats: &HashSet<EntityId>,
     cx: &Context<Overview>,
 ) -> impl IntoElement + use<> {
-    let w = Workspace::get(cx);
-    let rows = chat::chats_of(w.scope().id(), w.session_id(), cx)
+    let rows = chats
         .into_iter()
         .enumerate()
         .map(|(i, tab)| row(i, tab, turns, open_turns, open_chats, cx))
@@ -71,19 +70,13 @@ fn row(
 ) -> AnyElement {
     let t = theme(cx);
     let (title, state) = (item.title(cx), item.state(cx));
-    let chat::Tab {
-        repo,
-        n,
-        place,
-        chat,
-        ..
-    } = &item.tab;
+    let chat::Tab { place, chat, .. } = &item.tab;
     let key = chat.as_ref().map(|chat| chat.entity_id());
     let expanded = key.is_some_and(|k| open_chats.contains(&k));
     let mine: Vec<_> = turns
         .iter()
         .enumerate()
-        .filter(|(_, turn)| key.is_some() && turn.chat_repo == *repo && turn.chat_n == *n)
+        .filter(|(_, turn)| Some(turn.chat.entity_id()) == key)
         .collect();
     let chat = chat.as_ref().map(|chat| chat.read(cx));
     let preview = chat.and_then(|chat| {

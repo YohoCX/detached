@@ -48,18 +48,20 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
     let saved = new.as_ref().and_then(|(_, id)| id.as_deref());
     let browsing = d.view == ShellView::Session && new.is_none();
     let in_overview = d.view == ShellView::Overview;
-    let in_chats = browsing && chats_selected(cx);
+    let in_chats = browsing && dock::is_shown("chats", cx);
     let archived = browsing && w.shown() == Some(&Doc::SessionArchive);
     let selected_session = if browsing && !in_chats && !archived {
         Some(w.session_id())
     } else {
         saved
     };
-    let selected_chat = browsing.then(|| w.shown()).flatten();
+    let selected_chat = (browsing && !w.session_tab_only())
+        .then(|| w.shown())
+        .flatten();
     let provisional = new.as_ref().filter(|_| {
         !w.sessions()
             .iter()
-            .any(|s| s.listed() && saved == Some(s.id.as_str()))
+            .any(|s| s.visible() && saved == Some(s.id.as_str()))
     });
 
     let fold = ui::titled_action(
@@ -177,7 +179,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                     .child(name.clone()),
             )
         })
-        .children(w.sessions().iter().filter(|s| s.listed()).map(|set| {
+        .children(w.sessions().iter().filter(|s| s.visible()).map(|set| {
             session_row(
                 Some(set),
                 chats_by_session.remove(&set.id).unwrap_or_default(),
@@ -403,12 +405,6 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn chats_selected(cx: &App) -> bool {
-    let w = Workspace::get(cx);
-    dock::is_shown("chats", cx)
-        || w.session_tab_only() && matches!(w.shown(), Some(Doc::Chat { .. }))
-}
-
 pub(super) fn slim_left(
     view: ShellView,
     waiting_count: usize,
@@ -423,7 +419,7 @@ pub(super) fn slim_left(
         .then(|| sessions::provision::new_page(cx))
         .flatten();
     let browsing = view == ShellView::Session && new.is_none();
-    let in_chats = browsing && chats_selected(cx);
+    let in_chats = browsing && dock::is_shown("chats", cx);
     let archived = browsing && w.shown() == Some(&Doc::SessionArchive);
     let selected_session = if browsing && !in_chats && !archived {
         Some(w.session_id())
@@ -478,22 +474,25 @@ pub(super) fn slim_left(
     });
 
     let explorer = explorer_folded.then(|| explorer_fold_button("explorer.fold", cx));
-    let session_buttons = (w.sessions().iter().filter(|s| s.listed())).map(|set| {
-        let active = selected_session == Some(set.id.as_str());
-        let signal =
-            Some(data::session_signal(cx, Some(set)).signal).filter(|s| *s != Signal::Neutral);
-        let letter: String = set.name.chars().take(1).collect();
-        let id = set.id.clone();
+    let sets = w.sessions().iter().filter(|s| s.visible());
+    let session_buttons = std::iter::once(None).chain(sets.map(Some)).map(|set| {
+        let (id, name) = set.map_or((MAIN, "Main checkouts"), |s| (&s.id, &s.name));
+        let active = selected_session == Some(id);
+        let signal = set
+            .map(|set| data::session_signal(cx, Some(set)).signal)
+            .filter(|s| *s != Signal::Neutral);
+        let face = match set {
+            Some(set) => div()
+                .text_size(text::small())
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(set.name.chars().take(1).collect::<String>())
+                .into_any_element(),
+            None => Icon::Home.size(rail::ICON).into_any_element(),
+        };
+        let id = id.to_string();
         ui::titled(
-            ui::icon_button(
-                SharedString::from(format!("rail.session.{id}")),
-                div()
-                    .text_size(text::small())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(letter),
-                cx,
-            ),
-            set.name.clone(),
+            ui::icon_button(SharedString::from(format!("rail.session.{id}")), face, cx),
+            name.to_string(),
         )
         .relative()
         .size(rail::SLIM_ICON)

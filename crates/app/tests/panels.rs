@@ -94,7 +94,6 @@ fn the_live_center_card_has_a_gap_on_all_sides(cx: &mut TestAppContext) {
 fn the_sidebar_grips_resize_independently_and_restore_their_widths(cx: &mut TestAppContext) {
     let mut app = open_wide(cx);
     app.click("sessions.row.main");
-    app.click("sessions.fold");
     drag(&mut app, "grip.session.list", 60.);
     assert_eq!(width(&mut app, "sessions"), px(280.));
     assert_eq!(width(&mut app, "session.explorer"), px(288.));
@@ -140,6 +139,7 @@ fn the_sidebar_grips_resize_independently_and_restore_their_widths(cx: &mut Test
 fn the_activity_rail_keeps_its_position_as_the_columns_fold(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
     app.click("sessions.row.main");
+    app.click("sessions.fold");
     let bounds = |app: &mut VisualTestContext, id: &'static str| app.find(id).unwrap().bounds();
 
     let rail_b = bounds(app, "shell.rail");
@@ -199,7 +199,6 @@ fn the_activity_rail_keeps_its_position_as_the_columns_fold(cx: &mut TestAppCont
 fn a_wider_explorer_folds_to_make_room_for_existing_splits(cx: &mut TestAppContext) {
     let app = &mut open_wide(cx);
     app.click("sessions.row.main");
-    app.click("sessions.fold");
     app.simulate_resize(size(px(1184.), px(900.)));
     split_right(app);
     assert_eq!(pane_count(app), 2);
@@ -261,6 +260,7 @@ fn an_explorer_drag_can_continue_after_it_joins_the_rail(cx: &mut TestAppContext
     let app = &mut open_wide(cx);
     app.click("sessions.row.main");
     app.simulate_resize(size(px(1100.), px(900.)));
+    app.click("sessions.fold");
     split_right(app);
     assert_eq!(pane_count(app), 2);
 
@@ -335,6 +335,7 @@ fn a_new_split_can_use_the_explorer_width_when_sessions_is_folded(cx: &mut TestA
 fn the_explorer_header_fits_one_row_at_its_default_width(cx: &mut TestAppContext) {
     let app = &mut open_app(cx);
     app.click("sessions.row.main");
+    app.click("sessions.fold");
     let row = |app: &mut VisualTestContext, id| app.find(id).unwrap().bounds().center().y;
     let modes = row(app, "tree.files");
     for id in ["tree.changes", "tree.chats", "tree.find", "explorer.fold"] {

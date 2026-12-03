@@ -47,12 +47,12 @@ fn the_palette_opens_chats_without_an_agent_provider(cx: &mut TestAppContext) {
     cx.press("enter");
     assert!(cx.find("chats").unwrap().visible());
     assert!(cx.find("sessions.provisional").is_none());
-    assert!(cx.find("sessions.row.main").is_none());
-    cx.press("secondary-2");
     assert!(cx.find("sessions.row.main").unwrap().visible());
+    cx.press("secondary-2");
+    assert!(cx.find("sessions.row.main").is_none());
     assert!(cx.find("chats").unwrap().visible());
     cx.press("secondary-2");
-    assert!(cx.find("sessions.row.main").is_none());
+    assert!(cx.find("sessions.row.main").unwrap().visible());
     cx.click("doc.session-overview");
     toggle_chats(cx);
     assert!(cx.find("chats").unwrap().visible());
@@ -112,7 +112,6 @@ fn explorer_lists_and_opens_only_the_current_sessions_chats(cx: &mut TestAppCont
         );
     });
     cx.click("sessions.row.main");
-    cx.press("secondary-2");
     let count = |cx: &mut VisualTestContext| {
         cx.find("tree.chats")
             .unwrap()
@@ -201,11 +200,8 @@ fn explorer_remembers_chats_and_keeps_the_existing_shortcuts(cx: &mut TestAppCon
     assert_eq!(app.find("tree.changes").unwrap().checked(), Some(true));
     app.click("tree.chats");
     app.click("explorer.fold");
-    assert_eq!(
-        app.find("explorer.fold").unwrap().label(),
-        Some("Show chats")
-    );
-    app.click("explorer.fold");
+    assert_eq!(app.find("rail.files").unwrap().label(), Some("Show chats"));
+    app.click("rail.files");
     assert_eq!(app.find("tree.chats").unwrap().checked(), Some(true));
 
     let (saved, problem) = ui_state::load(&app.sb.state.config_dir);
@@ -236,7 +232,6 @@ fn overview_shows_the_latest_chat_message_and_opens_the_chat(cx: &mut TestAppCon
         .unwrap();
     });
     cx.click(SharedString::from(format!("sessions.row.{session}")));
-    cx.press("secondary-2");
     let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
     cx.update(|_, cx| chat::new_chat(repo.clone(), cx));
     wait_until(cx, |cx| cx.find("chat.composer").is_some());
@@ -302,7 +297,6 @@ fn overview_shows_empty_chats_and_all_chats_opens_twice(cx: &mut TestAppContext)
     let cx = &mut open_app_with(cx, |sb| session = adopted(sb).id);
     let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
     cx.update(|_, cx| chat::new_chat(repo, cx));
-    cx.press("secondary-2");
     cx.click(SharedString::from(format!("sessions.row.{session}")));
     let empty = cx.find("overview.chats.empty").unwrap();
     assert!(empty.visible());
@@ -377,7 +371,6 @@ fn overview_and_chats_limit_long_multibyte_snippets(cx: &mut TestAppContext) {
         .unwrap();
     });
     cx.click(SharedString::from(format!("sessions.row.{session}")));
-    cx.press("secondary-2");
     let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
     let head = format!("{}界", "a".repeat(255));
     let prompt = format!("{head}{} last-token\nfake: hi", "界".repeat(4096));
@@ -407,7 +400,6 @@ fn resumed_chats_skip_replay_and_show_the_queued_prompt(cx: &mut TestAppContext)
         std::fs::write(sb.path("claude/fake.json"), r#"{"init_wait":"hold"}"#).unwrap();
     });
     cx.click(SharedString::from(format!("sessions.row.{session}")));
-    cx.press("secondary-2");
     let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
     cx.update(|_, cx| {
         chat::new_chat(repo.clone(), cx);
@@ -467,7 +459,6 @@ fn session_rows_show_open_chats_and_their_highest_priority_state(cx: &mut TestAp
         session = adopted(sb).id;
     });
     cx.click(SharedString::from(format!("sessions.row.{session}")));
-    cx.press("secondary-2");
     let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
     let scope = cx.workspace(|w, _| w.scope().id().clone());
     let row = |n| SharedString::from(format!("sessions.chat.{repo}.{n}"));
@@ -607,7 +598,6 @@ fn chats_dismiss_the_finished_new_session_page(cx: &mut TestAppContext) {
     let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
     let row = SharedString::from(format!("sessions.chat.{repo}.0"));
     cx.update(|_, cx| chat::new_chat(repo, cx));
-    cx.press("secondary-2");
     for name in ["From Chats action", "From sidebar"] {
         new_session_form(cx);
         cx.input(name);
@@ -676,7 +666,6 @@ fn restored_background_chat_tabs_appear_before_their_views_are_built(cx: &mut Te
     let main_row = SharedString::from(format!("sessions.chat.{main}.0"));
     let topic_row = SharedString::from(format!("sessions.chat.{checkout}.0"));
     cx.click("sessions.row.main");
-    cx.press("secondary-2");
     assert!(cx.find("session.overview").unwrap().visible());
     assert_eq!(cx.find("doc.chat").unwrap().checked(), Some(false));
     for row in [main_row.clone(), topic_row.clone()] {

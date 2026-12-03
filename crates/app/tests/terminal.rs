@@ -101,7 +101,7 @@ fn cmd_t_opens_a_terminal_below_and_refocuses_it(cx: &mut TestAppContext) {
     cx.press("secondary-2");
     assert_eq!(
         cx.find("sessions.fold").unwrap().label(),
-        Some("Hide sessions")
+        Some("Show sessions")
     );
     cx.input("draft");
     cx.update(|w, cx| {
@@ -131,7 +131,7 @@ fn cmd_t_opens_a_terminal_below_and_refocuses_it(cx: &mut TestAppContext) {
     cx.press("secondary-2");
     assert_eq!(
         cx.find("sessions.fold").unwrap().label(),
-        Some("Show sessions")
+        Some("Hide sessions")
     );
     assert!(focused(cx));
     cx.press("secondary-t");
@@ -139,15 +139,13 @@ fn cmd_t_opens_a_terminal_below_and_refocuses_it(cx: &mut TestAppContext) {
     assert_eq!(sessions(cx), 1);
 
     cx.click("doc.chat");
+    let chat = cx.find("doc.chat").unwrap().label().map(String::from);
     cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "session.switch"));
-    assert_eq!(
-        cx.find(("palette.row", 0usize)).unwrap().description(),
-        Some("Chat")
-    );
-    assert_eq!(
-        cx.find(("palette.row", 1usize)).unwrap().description(),
-        Some("Terminal")
-    );
+    let row = |cx: &mut VisualTestContext, i: usize| cx.find(("palette.row", i)).unwrap();
+    assert_eq!(row(cx, 0).label().map(String::from), chat);
+    assert_eq!(row(cx, 0).description(), Some("Main checkouts"));
+    assert_ne!(row(cx, 1).label().map(String::from), chat);
+    assert_eq!(row(cx, 1).description(), Some("Main checkouts"));
     cx.press("secondary-2");
     assert!(focused(cx));
     assert!(cx.find("palette").is_none());

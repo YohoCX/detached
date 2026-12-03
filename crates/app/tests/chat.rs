@@ -3072,7 +3072,6 @@ fn a_session_chat_reads_its_checkout_s_playbook(cx: &mut TestAppContext) {
             .write(&sb.state, Kind::Playbooks, "work.md", &files)
             .unwrap();
     });
-    cx.press("secondary-2");
     cx.click(SharedString::from(format!("sessions.row.{session}")));
     new_chat(cx);
     let q = format!(r#"query {{ playbook(name: "work", repo: {repo:?}) }}"#);
@@ -3096,7 +3095,6 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
             .id;
     });
     let row = SharedString::from(format!("sessions.row.{session}"));
-    cx.press("secondary-2");
     cx.click(row.clone());
     new_chat(cx);
     let repo = detached_core::os::canonical(&cx.sb.root().join("adopted"))
@@ -3511,6 +3509,14 @@ fn an_open_chat_shows_whether_it_waits_for_you_or_is_done(cx: &mut TestAppContex
     say(cx, ASK);
     wait_for_item(cx, "waiting");
     show_chats(cx);
+    assert_eq!(state(cx).as_deref(), Some("Waiting · solo"));
+    cx.update(|w, cx| w.right_click(("chats.open", 0usize), cx));
+    cx.update(|w, cx| assert!(!menu::pick("Archive", w, cx)));
+    cx.press("escape");
+    cx.click("chats.list");
+    cx.press("down");
+    cx.press("down");
+    cx.press("e");
     assert_eq!(state(cx).as_deref(), Some("Waiting · solo"));
     back_to_chat(cx);
     let i = index_of(cx, "waiting");

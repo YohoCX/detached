@@ -49,8 +49,6 @@ pub(super) struct TurnSnapshot {
 pub(super) struct SessionTurn {
     pub number: usize,
     pub chat: Entity<chat::Chat>,
-    pub chat_repo: String,
-    pub chat_n: u32,
     pub model: String,
     pub duration: Option<String>,
     pub running: bool,
@@ -67,7 +65,7 @@ pub(super) fn session_turns(cx: &App) -> Vec<SessionTurn> {
     let sid = w.session_id();
     let mut turns = Vec::new();
 
-    for (repo, n, chat_entity) in chat::open(cx) {
+    for (.., chat_entity) in chat::open(cx) {
         let c = chat_entity.read(cx);
         if !c.owned_by(ws, sid) {
             continue;
@@ -104,8 +102,6 @@ pub(super) fn session_turns(cx: &App) -> Vec<SessionTurn> {
                     cur = Some(SessionTurn {
                         number: seq,
                         chat: chat_entity.clone(),
-                        chat_repo: repo.clone(),
-                        chat_n: n,
                         model: default_model.clone(),
                         duration: None,
                         running: false,
@@ -122,8 +118,6 @@ pub(super) fn session_turns(cx: &App) -> Vec<SessionTurn> {
                     cur = Some(SessionTurn {
                         number: seq,
                         chat: chat_entity.clone(),
-                        chat_repo: repo.clone(),
-                        chat_n: n,
                         model: default_model.clone(),
                         duration: None,
                         running: false,
@@ -483,8 +477,7 @@ pub(super) fn turn_card(
         Some(dur) => format!("{} · {dur}", turn.model),
         None => turn.model.clone(),
     };
-    let open_repo = turn.chat_repo.clone();
-    let open_n = turn.chat_n;
+    let chat = turn.chat.clone();
     ui::card(div(), cx)
         .id(("room.turn", ix))
         .test_support()
@@ -507,9 +500,7 @@ pub(super) fn turn_card(
                         .text_size(text::small())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(t.fg)
-                        .on_hint_click(move |_, _, cx| {
-                            chat::foreground(open_repo.clone(), open_n, cx)
-                        })
+                        .on_hint_click(move |_, _, cx| chat::show_chat(&chat, cx))
                         .child(ui::signal_dot(signal, cx))
                         .child(
                             div()

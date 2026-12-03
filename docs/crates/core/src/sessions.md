@@ -17,7 +17,7 @@ manifests through the kernel and calls core to adopt, provision, archive, and re
 - `Listing` holds the discovered sessions and any manifest problems.
 - `Workset` is the session manifest. `visible()` checks whether the session is live.
   `tab_only()` identifies a new mission waiting for its first repository.
-  `listed()` checks whether the live session appears in session lists.
+  `listed()` checks whether the live session has repos: Review and MR lookup take only those.
   `default_branch()` returns the shared branch name or the first member's branch.
 - `Member` describes one repository's checkout and its provisioning record. `base_ref()`
   returns its saved `ComparisonBase` or the legacy fallback.

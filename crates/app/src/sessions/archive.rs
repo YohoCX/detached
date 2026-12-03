@@ -1,20 +1,21 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use detached_core::adapters::{PROVIDERS, Provider};
-use detached_core::backend::{History, Kind, Past, Spec, Update};
-use detached_core::sessions::{MemberState, Stage, Workset};
+use detached_core::backend::{Kind, Past, Spec, Update};
+use detached_core::sessions::{MAIN, MemberState, Stage, Workset};
 use gpui_kit::base::TestSupportExt;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    AnyView, App, AppContext, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder,
+    AnyView, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window,
+    div, prelude::FluentBuilder,
 };
 
 use crate::dock::{self, DocKind};
 use crate::ui::key_hints::HintClick;
 use crate::ui::{self, GAP, segmented, text, theme};
 use kernel::activity::Activity;
-use kernel::calls::{InspectWorktrees, Scope};
+use kernel::calls::{ArchiveHistory, InspectWorktrees, Scope};
 use kernel::doc::Doc;
 use kernel::resource::Interest;
 use kernel::session::Item;
@@ -24,7 +25,7 @@ use kernel::workspace::Workspace;
 pub(super) struct ArchiveDocs;
 
 impl DocKind for ArchiveDocs {
-    fn view(&self, doc: &mut Doc, _: bool, _: &mut Window, cx: &mut App) -> AnyView {
+    fn view(&self, doc: &mut Doc, _: bool, window: &mut Window, cx: &mut App) -> AnyView {
         if let Doc::PastChat {
             repo,
             provider,
@@ -37,7 +38,7 @@ impl DocKind for ArchiveDocs {
             cx.new(|cx| Transcript::new(repo, provider, id, title, cx))
                 .into()
         } else {
-            cx.new(Archive::new).into()
+            cx.new(|cx| Archive::new(window, cx)).into()
         }
     }
 
@@ -66,8 +67,11 @@ impl DocKind for ArchiveDocs {
 struct Archive {
     scope: Scope,
     folders: Vec<String>,
-    past: Vec<(&'static str, Interest<History>)>,
+    past: Vec<(&'static str, Interest<ArchiveHistory>)>,
     archived: Vec<Workset>,
+    expanded: BTreeSet<String>,
+    filter: Entity<InputState>,
+    _filter: Subscription,
     summaries: HashMap<String, String>,
     _inspect: Option<gpui_kit::Task<()>>,
     category: Option<&'static str>,
@@ -78,12 +82,26 @@ struct Archive {
 }
 
 impl Archive {
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let filter = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Filter archive")
+                .clean_on_escape()
+        });
         let mut view = Self {
             scope: Workspace::get(cx).scope().clone(),
             folders: vec![],
             past: vec![],
             archived: vec![],
+            expanded: BTreeSet::new(),
+            _filter: cx.subscribe(&filter, |s, _, event, cx| {
+                if matches!(event, InputEvent::Change) {
+                    s.confirm_clear = false;
+                    s.expanded.clear();
+                    cx.notify();
+                }
+            }),
+            filter,
             summaries: HashMap::new(),
             _inspect: None,
             category: None,
@@ -101,14 +119,18 @@ impl Archive {
         if self.scope.id() != w.scope().id() {
             return;
         }
-        let archived: Vec<_> = w
+        let mut archived: Vec<_> = w
             .sessions()
             .iter()
             .filter(|s| s.archived.is_some())
             .cloned()
             .collect();
-        if self.archived != archived {
+        archived.sort_by_key(|s| (std::cmp::Reverse(s.archived), s.name.clone()));
+        let changed = self.archived != archived;
+        if changed {
             self.archived.clone_from(&archived);
+            self.expanded
+                .retain(|id| archived.iter().any(|s| &s.id == id));
             self.summaries
                 .retain(|id, _| archived.iter().any(|s| &s.id == id));
             let scope = self.scope.clone();
@@ -138,33 +160,45 @@ impl Archive {
                 .iter()
                 .map(|r| &r.path)
                 .chain(folders)
+                .chain(
+                    w.sessions()
+                        .iter()
+                        .flat_map(|s| s.members.iter().map(|m| &m.path)),
+                )
                 .cloned()
                 .collect();
             let folders: Vec<_> = places.into_iter().collect();
-            if self.folders != folders || self.past.is_empty() {
+            if changed || self.folders != folders || self.past.is_empty() {
+                let archived: BTreeMap<_, Vec<_>> = self
+                    .archived
+                    .iter()
+                    .map(|s| {
+                        (
+                            s.id.clone(),
+                            s.members.iter().map(|m| m.path.clone()).collect(),
+                        )
+                    })
+                    .collect();
                 self.past = PROVIDERS
                     .iter()
                     .map(|provider| {
-                        let past = if self.scope.id().is_local() {
-                            kernel::session::archive_past(
-                                provider,
-                                self.scope.id().workspace.clone(),
-                                folders.clone(),
-                                cx,
-                            )
-                        } else {
-                            let folders = folders.clone();
-                            kernel::resource::named_for_view(
-                                cx,
-                                self.scope.clone(),
-                                format!("chat.archive:{}:{folders:?}", provider.id),
-                                kernel::session::history_policy(),
-                                vec![kernel::resource::On::ChatHistory],
-                                move |scope, cx| {
-                                    scope.chat_archive(cx, provider.id.into(), folders.clone())
-                                },
-                            )
-                        };
+                        let folders = folders.clone();
+                        let archived = archived.clone();
+                        let past = kernel::resource::named_for_view(
+                            cx,
+                            self.scope.clone(),
+                            format!("chat.archive:{}:{folders:?}:{archived:?}", provider.id),
+                            kernel::session::history_policy(),
+                            vec![kernel::resource::On::ChatHistory],
+                            move |scope, cx| {
+                                scope.chat_archive(
+                                    cx,
+                                    provider.id.into(),
+                                    folders.clone(),
+                                    archived.clone(),
+                                )
+                            },
+                        );
                         (provider.id, Interest::view(past, cx))
                     })
                     .collect();
@@ -266,9 +300,102 @@ fn summary(set: &Workset, rows: &InspectWorktrees) -> String {
     }
 }
 
+fn chat_rows(chats: &[&Past], index: &mut usize, cx: &App) -> impl IntoElement {
+    let mut rows = div().flex().flex_col();
+    for past in chats {
+        let Some(repo) = &past.cwd else { continue };
+        let provider = crate::chat::provider(&past.provider);
+        let doc = Doc::PastChat {
+            repo: repo.clone(),
+            provider: past.provider.clone(),
+            id: past.id.clone(),
+            title: past.title.clone(),
+        };
+        rows = rows.child(
+            ui::row(("archive.pastChat", *index), false, cx)
+                .test_support()
+                .aria_label(past.title.clone())
+                .gap(GAP)
+                .p(GAP)
+                .on_hint_click(move |_, window, cx| dock::show(doc.clone(), window, cx))
+                .child(div().flex_1().truncate().child(past.title.clone()))
+                .child(
+                    div()
+                        .text_size(text::small())
+                        .text_color(theme(cx).muted)
+                        .child(format!(
+                            "{} · {}",
+                            crate::chat::label(repo, cx),
+                            provider.name
+                        )),
+                ),
+        );
+        *index += 1;
+    }
+    rows
+}
+
 impl Render for Archive {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
+        let query = self.filter.read(cx).value().trim().to_lowercase();
+        let matches = |s: &str| s.to_lowercase().contains(&query);
+        let sets = Workspace::get(cx).sessions_in(self.scope.id());
+        let members: HashMap<_, _> = sets
+            .iter()
+            .flat_map(|s| s.members.iter().map(|m| (m.path.as_str(), s.id.as_str())))
+            .collect();
+        let matching_sets: BTreeSet<_> = sets
+            .iter()
+            .filter(|s| matches(&s.name))
+            .map(|s| s.id.as_str())
+            .chain(matches("Main checkouts").then_some(MAIN))
+            .collect();
+        let mut errors = BTreeSet::new();
+        let mut groups: BTreeMap<Option<&str>, Vec<&Past>> = BTreeMap::new();
+        let mut seen = BTreeSet::new();
+        for (provider, history) in &self.past {
+            let history = history.read(cx);
+            let name = crate::chat::provider(provider).name;
+            for error in history.error.iter().map(String::as_str).chain(
+                history
+                    .value
+                    .iter()
+                    .flat_map(|h| h.history.errors.iter().map(String::as_str)),
+            ) {
+                errors.insert(format!("{name}: {error}"));
+            }
+            let Some(result) = &history.value else {
+                continue;
+            };
+            for p in &result.history.chats {
+                let Some(repo) = p.cwd.as_deref() else {
+                    continue;
+                };
+                let owner = result
+                    .homes
+                    .get(&p.id)
+                    .or_else(|| result.scratch.get(repo))
+                    .map(String::as_str)
+                    .or_else(|| members.get(repo).copied());
+                if owner.is_none() && !self.folders.iter().any(|f| f == repo) {
+                    continue;
+                }
+                if (query.is_empty()
+                    || owner.is_some_and(|id| matching_sets.contains(id))
+                    || matches(&p.title)
+                    || matches(name)
+                    || matches(repo))
+                    && seen.insert((*provider, &p.id))
+                {
+                    groups.entry(owner).or_default().push(p);
+                }
+            }
+        }
+        for chats in groups.values_mut() {
+            chats.sort_by_key(|p| (std::cmp::Reverse(p.modified), &p.title, &p.provider, &p.id));
+        }
+        let mut index = 0;
         let mut page = div()
             .id("sessions.archive.page")
             .test_support()
@@ -284,15 +411,29 @@ impl Render for Archive {
                     .text_size(text::title())
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Workspace archive"),
-            );
-        if !self.archived.is_empty() {
-            page = page.child(
+            )
+            .child(
                 div()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Archived sessions"),
+                    .id("archive.search")
+                    .test_support()
+                    .child(ui::input(&self.filter, cx)),
             );
-        }
+        let mut showed_session = false;
         for (i, set) in self.archived.iter().enumerate() {
+            let chats = groups.remove(&Some(set.id.as_str())).unwrap_or_default();
+            if !matching_sets.contains(set.id.as_str()) && chats.is_empty() {
+                continue;
+            }
+            if !showed_session {
+                page = page.child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Archived sessions"),
+                );
+                showed_session = true;
+            }
+            let expanded = self.expanded.contains(&set.id) == query.is_empty();
+            let id = set.id.clone();
             let resume = set.clone();
             let cleanup = set.clone();
             let needs_recreate = set
@@ -321,14 +462,26 @@ impl Render for Archive {
                     .border_b_1()
                     .border_color(t.line)
                     .child(
-                        div()
-                            .flex()
+                        ui::row(("sessions.archive.expand", i), false, cx)
+                            .test_support()
+                            .aria_label(set.name.clone())
+                            .aria_expanded(expanded)
+                            .on_hint_click(cx.listener(move |s, _, _, cx| {
+                                if !s.expanded.remove(&id) {
+                                    s.expanded.insert(id.clone());
+                                }
+                                cx.notify();
+                            }))
                             .flex_col()
                             .flex_1()
                             .gap(GAP / 3.)
                             .child(
                                 div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(GAP)
                                     .font_weight(FontWeight::SEMIBOLD)
+                                    .child(ui::tree::chevron(expanded))
                                     .child(set.name.clone()),
                             )
                             .child(
@@ -371,32 +524,53 @@ impl Render for Archive {
                             }),
                     ),
             );
+            if expanded {
+                page = page.child(chat_rows(&chats, &mut index, cx));
+                if chats.is_empty() && !self.past.iter().any(|(_, r)| r.read(cx).loading()) {
+                    page = page.child(
+                        div()
+                            .text_color(t.muted)
+                            .child("No archived conversations."),
+                    );
+                }
+            }
         }
-        let tabs = dock::archived_tabs(cx);
-        let named_paths: BTreeSet<_> = Workspace::get(cx)
-            .sessions()
+        let active = sets
             .iter()
-            .flat_map(|s| s.members.iter().map(|m| m.path.as_str()))
-            .collect();
-        let clearable: Vec<_> = self
-            .past
-            .iter()
-            .flat_map(|(provider, history)| {
-                let provider = crate::chat::provider(provider);
-                history
-                    .read(cx)
-                    .value
-                    .iter()
-                    .flat_map(|h| &h.chats)
-                    .filter_map(|p| {
-                        let repo = p.cwd.as_deref()?;
-                        (p.owned && !named_paths.contains(repo))
-                            .then(|| (provider, repo.to_owned(), p.id.clone()))
-                    })
-                    .collect::<Vec<_>>()
+            .filter(|s| s.archived.is_none())
+            .map(|s| (s.id.as_str(), s.name.as_str()));
+        for (id, name) in std::iter::once((MAIN, "Main checkouts")).chain(active) {
+            let chats = groups.remove(&Some(id)).unwrap_or_default();
+            if !chats.is_empty() {
+                page = page
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(name.to_owned()),
+                    )
+                    .child(chat_rows(&chats, &mut index, cx));
+            }
+        }
+        let tabs: Vec<_> = dock::archived_tabs(cx)
+            .into_iter()
+            .filter(|doc| {
+                dock::doc_kind(doc.kind(), cx)
+                    .is_some_and(|kind| matches(&kind.title(doc, None, cx)))
             })
             .collect();
-        if !tabs.is_empty() || !self.past.is_empty() {
+        let legacy = groups.remove(&None).unwrap_or_default();
+        let clearable: Vec<_> = legacy
+            .iter()
+            .filter(|p| p.owned && p.archived())
+            .filter_map(|p| {
+                Some((
+                    crate::chat::provider(&p.provider),
+                    p.cwd.clone()?,
+                    p.id.clone(),
+                ))
+            })
+            .collect();
+        if !tabs.is_empty() || !legacy.is_empty() {
             page = page.child(
                 div()
                     .flex()
@@ -424,10 +598,10 @@ impl Render for Archive {
                     ),
             );
         }
-        if self.confirm_clear {
+        if self.confirm_clear && !clearable.is_empty() {
             page = page.child(div().flex().flex_col().gap(GAP).p(GAP).bg(t.popover_bg)
                 .rounded(ui::radius::WIDGET)
-                .child("Delete the archived chats started by Detached? These conversations cannot be recovered.")
+                .child("Delete the listed Before sessions chats started by Detached? These conversations cannot be recovered.")
                 .child(div().flex().gap(GAP)
                     .child(ui::quiet_button("sessions.archive.clear.cancel", "Cancel", cx).test_support()
                         .on_hint_click(cx.listener(|s, _, _, cx| { s.confirm_clear = false; cx.notify(); })))
@@ -480,64 +654,7 @@ impl Render for Archive {
                 );
             }
         }
-        let mut chats = BTreeSet::new();
-        let mut errors = BTreeSet::new();
-        let mut index = 0usize;
-        let mut groups: BTreeMap<(&str, &str), Vec<&Past>> = BTreeMap::new();
-        for (provider, history) in &self.past {
-            let history = history.read(cx);
-            let name = crate::chat::provider(provider).name;
-            if let Some(error) = &history.error {
-                errors.insert(format!("{name}: {error}"));
-            }
-            if let Some(history) = &history.value {
-                errors.extend(
-                    history
-                        .errors
-                        .iter()
-                        .map(|error| format!("{name}: {error}")),
-                );
-                for past in &history.chats {
-                    if let Some(repo) = past.cwd.as_deref()
-                        && chats.insert((*provider, &past.id))
-                    {
-                        groups.entry((repo, provider)).or_default().push(past);
-                    }
-                }
-            }
-        }
-        for ((repo, provider), list) in groups {
-            let provider = crate::chat::provider(provider);
-            page = page.child(
-                div()
-                    .pt(GAP)
-                    .text_size(text::small())
-                    .text_color(t.muted)
-                    .child(format!(
-                        "{} · {}",
-                        crate::chat::label(repo, cx),
-                        provider.name
-                    )),
-            );
-            for past in list {
-                let title = past.title.clone();
-                let doc = Doc::PastChat {
-                    repo: repo.into(),
-                    provider: provider.id.into(),
-                    id: past.id.clone(),
-                    title: title.clone(),
-                };
-                page = page.child(
-                    ui::row(("archive.pastChat", index), false, cx)
-                        .test_support()
-                        .aria_label(title.clone())
-                        .p(GAP)
-                        .on_hint_click(move |_, window, cx| dock::show(doc.clone(), window, cx))
-                        .child(div().truncate().child(title)),
-                );
-                index += 1;
-            }
-        }
+        page = page.child(chat_rows(&legacy, &mut index, cx));
         let failed = !errors.is_empty();
         page = page.children(errors.into_iter().enumerate().map(|(i, error)| {
             div()
@@ -557,8 +674,12 @@ impl Render for Archive {
                     .text_color(t.muted)
                     .child("Loading past conversations…"),
             );
-        } else if !failed && chats.is_empty() && no_tabs && self.archived.is_empty() {
-            page = page.child(div().text_color(t.muted).child("Nothing is archived."));
+        } else if !failed && index == 0 && no_tabs && !showed_session {
+            page = page.child(div().text_color(t.muted).child(if query.is_empty() {
+                "Nothing is archived."
+            } else {
+                "No matches."
+            }));
         }
         page
     }

@@ -214,6 +214,7 @@ impl Chat {
         &mut self,
         provider: &'static Provider,
         id: String,
+        home: Option<Home>,
         cx: &mut Context<Self>,
     ) {
         if self.terminal || self.live(cx).is_some() {
@@ -223,6 +224,11 @@ impl Chat {
             self.provider = provider;
             self.resumed = true;
             self.mode = Some(detached_core::backend::Mode::Ask.as_str().into());
+            if let Some(home) = home {
+                self.mode = home.mode.or(self.mode.take());
+                self.model = home.model;
+                self.effort = home.effort;
+            }
             self.open(Some(id), cx);
         }
     }

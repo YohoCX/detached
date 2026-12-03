@@ -661,7 +661,8 @@ fn open_conductor(cx: &App, id: String) {
     let core = crate::core(cx).clone();
     let lookup = id.clone();
     let found = blocking::run(cx, move || {
-        let entry = chat_index::index(&core).remove(&lookup)?;
+        let mut index = chat_index::index(&core);
+        let entry = index.remove(&lookup)?;
         let cwd = entry.cwd?;
         let settings = core.get_settings();
         let config: adapters::Config = settings.block(adapters::BLOCK).unwrap_or_default();
@@ -671,10 +672,12 @@ fn open_conductor(cx: &App, id: String) {
         if entry.archived {
             return None;
         }
-        let (ws, set) = if let Some((ws, set)) = sessions::chat_owner(&core, &cwd) {
-            if !sessions::get(&core, ws, set).ok()?.visible() {
-                return None;
-            }
+        let home = entry
+            .home
+            .filter(|h| h.provider.as_deref().is_none_or(|p| p == provider.id));
+        let (ws, set) = if let Some(home) = &home {
+            (home.workspace.clone(), home.session.clone())
+        } else if let Some((ws, set)) = sessions::chat_owner(&core, &cwd) {
             (ws.to_owned(), set.to_owned())
         } else {
             let mut owners = settings.workspaces.iter().flat_map(|ws| {
@@ -692,11 +695,31 @@ fn open_conductor(cx: &App, id: String) {
             }
             owner
         };
-        let repos = sessions::chat_repos(&core, &ws, &set).ok()?;
-        Some((ws, set, cwd, provider, repos))
+        let repos = if set == sessions::MAIN {
+            if !settings.workspaces.iter().any(|w| w.id == ws) {
+                return None;
+            }
+            core.list_repos(&ws)
+                .into_iter()
+                .filter(|r| r.worktree_of.is_none())
+                .collect()
+        } else {
+            if !sessions::get(&core, &ws, &set).ok()?.visible() {
+                return None;
+            }
+            sessions::chat_repos(&core, &ws, &set).ok()?
+        };
+        let reserved = index
+            .values()
+            .filter(|e| e.cwd.as_ref() == Some(&cwd))
+            .filter_map(|e| e.home.as_ref())
+            .filter(|h| h.workspace == ws && h.session == set)
+            .filter_map(|h| h.tab)
+            .max();
+        Some((ws, set, cwd, provider, repos, home, reserved))
     });
     cx.spawn(async move |cx| {
-        let Some((ws, set, cwd, provider, repos)) = found.await else {
+        let Some((ws, set, cwd, provider, repos, home, reserved)) = found.await else {
             return;
         };
         cx.update(|cx| {
@@ -708,10 +731,16 @@ fn open_conductor(cx: &App, id: String) {
                 .find(|c| c.read(cx).shows(&id, cx))
                 .cloned();
             let chat = existing.unwrap_or_else(|| {
-                let n = chat::next_number(&scope, &cwd, cx);
+                let tab = home.as_ref().and_then(|h| h.tab).filter(|&n| {
+                    chat::find(&scope, &set, &cwd, n, cx).is_none_or(|c| c.read(cx).untouched(cx))
+                });
+                let n = tab.unwrap_or_else(|| {
+                    chat::next_number(&scope, &cwd, cx)
+                        .max(reserved.map_or(0, |n| n.saturating_add(1)))
+                });
                 chat::local(ws, set, cwd, n, repos, cx)
             });
-            chat.update(cx, |c, cx| c.wake_past(provider, id, cx));
+            chat.update(cx, |c, cx| c.wake_past(provider, id, home, cx));
         });
     })
     .detach();

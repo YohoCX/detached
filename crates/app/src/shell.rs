@@ -278,18 +278,12 @@ impl Side {
             .h_full()
     }
 
-    fn key_for(self, width: Pixels, view: ShellView, creating: bool) -> &'static str {
+    fn key_for(self, width: Pixels, view: ShellView) -> &'static str {
         let narrow = width < rail::NARROW;
-        let overview = match self {
-            Self::Sessions => matches!(view, ShellView::Overview | ShellView::Review) || creating,
-            Self::Right => view == ShellView::Overview,
-            Self::Explorer => false,
-        };
+        let overview = self == Self::Right && view == ShellView::Overview;
         match (self, view, overview, narrow) {
-            (Self::Sessions, _, true, false) => "shell.left.overview",
-            (Self::Sessions, _, true, true) => "shell.left.overview.narrow",
-            (Self::Sessions, _, false, false) => "session.list.open",
-            (Self::Sessions, _, false, true) => "session.list.open.narrow",
+            (Self::Sessions, _, _, false) => "shell.left",
+            (Self::Sessions, _, _, true) => "shell.left.narrow",
             (Self::Explorer, ShellView::ChatOnly, _, false) => "shell.chatOnly.explorer",
             (Self::Explorer, ShellView::ChatOnly, _, true) => "shell.chatOnly.explorer.narrow",
             (Self::Explorer, _, _, false) => "session.explorer.open",
@@ -508,18 +502,8 @@ pub(crate) fn side_open(side: Side, window: &Window, cx: &App) -> bool {
 }
 
 pub(crate) fn set_side(side: Side, open: bool, window: &mut Window, cx: &mut App) {
-    let (view, creating) = shell(window, cx).map_or((ShellView::Session, false), |s| {
-        let empty = Workspace::get(cx).session_tab_only();
-        (
-            s.read(cx).view,
-            sessions::provision::page(cx).is_some() || empty,
-        )
-    });
-    ui_state::set(
-        side.key_for(window.viewport_size().width, view, creating),
-        open,
-        cx,
-    );
+    let view = shell(window, cx).map_or(ShellView::Session, |s| s.read(cx).view);
+    ui_state::set(side.key_for(window.viewport_size().width, view), open, cx);
     if let Some(shell) = shell(window, cx) {
         let size = shell.read(cx).side_sizes[side as usize].clone();
         size.update(cx, |size, _| size.fit_to_room = open);
@@ -663,6 +647,10 @@ impl Shell {
                     window.defer(cx, dock::restore);
                 } else if matches!(e, Event::Switched) {
                     this.chat_only = None;
+                    this.overview_state.update(cx, |s, _| {
+                        s.focused_card = None;
+                        s.anchored_event = None;
+                    });
                     window.defer(cx, dock::restore);
                 }
             }),
@@ -894,18 +882,16 @@ impl Shell {
         let wide = width >= rail::NARROW;
 
         let prefers_left = !chat_only
-            && ui_state::get(Side::Sessions.key_for(width, self.view, creating), cx)
-                .unwrap_or((overview || review || creating) && wide);
+            && ui_state::get(Side::Sessions.key_for(width, self.view), cx).unwrap_or(wide);
         let prefers_explorer = !overview
             && !review
             && !creating
-            && ui_state::get(Side::Explorer.key_for(width, self.view, creating), cx)
+            && ui_state::get(Side::Explorer.key_for(width, self.view), cx)
                 .unwrap_or(!chat_only && wide);
         let prefers_right = (!creating || empty)
             && !chat_only
             && !review
-            && ui_state::get(Side::Right.key_for(width, self.view, creating), cx)
-                .unwrap_or(overview && wide);
+            && ui_state::get(Side::Right.key_for(width, self.view), cx).unwrap_or(overview && wide);
 
         // Reserve outer padding, left gap and the center panel's 1px left+right border.
         let left_room = width - minimum - space::MD * 3. - px(2.);

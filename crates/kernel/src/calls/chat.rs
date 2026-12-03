@@ -29,6 +29,8 @@ pub enum ChatQuery {
     Archive {
         provider: String,
         folders: Vec<String>,
+        #[serde(default)]
+        archived: BTreeMap<String, Vec<String>>,
     },
     Transcript {
         provider: String,
@@ -39,6 +41,16 @@ pub enum ChatQuery {
         paths: Vec<PathBuf>,
         repos: Vec<String>,
     },
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ArchiveHistory {
+    #[serde(flatten)]
+    pub history: History,
+    #[serde(default)]
+    pub scratch: BTreeMap<String, String>,
+    #[serde(default)]
+    pub homes: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -240,10 +252,15 @@ impl Scope {
         cx: &App,
         provider: String,
         folders: Vec<String>,
-    ) -> Task<Result<History>> {
+        archived: BTreeMap<String, Vec<String>>,
+    ) -> Task<Result<ArchiveHistory>> {
         self.query(
             cx,
-            Call::ChatQuery(ChatQuery::Archive { provider, folders }),
+            Call::ChatQuery(ChatQuery::Archive {
+                provider,
+                folders,
+                archived,
+            }),
             |r| match r {
                 Reply::ChatArchive(history) => Ok(history),
                 _ => Err(invalid()),
@@ -321,13 +338,60 @@ pub(super) fn query(core: &AppState, workspace: &str, query: ChatQuery) -> Resul
         ChatQuery::Archive {
             provider: p,
             mut folders,
+            archived,
         } => {
-            folders.extend(session::chat_folders(core, workspace, None));
+            let provider = provider(&p)?;
+            let index = detached_core::chat_index::index(core);
+            let mut homes = BTreeMap::new();
+            for (id, entry) in &index {
+                let Some(cwd) = &entry.cwd else { continue };
+                if let Some(home) = &entry.home
+                    && home
+                        .provider
+                        .as_ref()
+                        .or(entry.owner.as_ref())
+                        .is_some_and(|p| p == provider.id)
+                {
+                    if home.workspace == workspace {
+                        folders.push(cwd.clone());
+                    }
+                    homes.insert(id.as_str(), home);
+                } else if entry.owner.as_deref() == Some(provider.id)
+                    && sessions::chat_owner(core, cwd).is_some_and(|(ws, _)| ws == workspace)
+                {
+                    folders.push(cwd.clone());
+                }
+            }
             folders.sort();
             folders.dedup();
-            let mut history = session::history(core, provider(&p)?, &folders);
-            history.chats.retain(|p| !p.owned || p.archived());
-            Ok(Reply::ChatArchive(history))
+            let mut history = session::history(core, provider, &folders);
+            let members: std::collections::HashSet<_> = archived.values().flatten().collect();
+            let mut scratch = BTreeMap::new();
+            let mut owners = BTreeMap::new();
+            history.chats.retain(|p| {
+                let Some(cwd) = &p.cwd else { return false };
+                if let Some(home) = homes.get(p.id.as_str()) {
+                    if home.workspace != workspace {
+                        return false;
+                    }
+                    owners.insert(p.id.clone(), home.session.clone());
+                    return archived.contains_key(&home.session) || !p.owned || p.archived();
+                }
+                let owner = sessions::chat_owner(core, cwd);
+                if let Some((ws, id)) = owner {
+                    if ws != workspace {
+                        return false;
+                    }
+                    scratch.insert(cwd.clone(), id.to_owned());
+                    return archived.contains_key(id) || !p.owned || p.archived();
+                }
+                members.contains(cwd) || !p.owned || p.archived()
+            });
+            Ok(Reply::ChatArchive(ArchiveHistory {
+                history,
+                scratch,
+                homes: owners,
+            }))
         }
         ChatQuery::Transcript {
             provider: p,

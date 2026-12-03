@@ -165,20 +165,20 @@ impl WorkingChanges {
             return;
         };
         let target = match destination {
-            Destination::Session => chat::ensure_session_chat(cx),
+            Destination::Session => chat::ensure_session_chat(cx).map(|(.., chat)| chat),
             Destination::Existing(repo, n) => chat::session_tabs(cx)
                 .into_iter()
                 .find(|tab| tab.repo == repo && tab.n == n)
-                .and_then(|_| chat::tab_session(&repo, n, cx).map(|chat| (repo, n, chat))),
-            Destination::New => chat::fresh_session_chat(cx),
+                .and_then(|_| chat::tab_session(&repo, n, cx)),
+            Destination::New => chat::fresh_session_chat(cx).map(|(.., chat)| chat),
         };
-        let Some((repo, n, chat)) = target else {
+        let Some(chat) = target else {
             return;
         };
         if chat.read(cx).owned_by(workspace, &self.session)
             && chat.update(cx, |chat, cx| chat.send(prompt, cx))
         {
-            chat::foreground(repo, n, cx);
+            chat::show_chat(&chat, cx);
         } else {
             Activity::global(cx).update(cx, |a, cx| {
                 a.say("This chat could not take the Diff Notes", true, cx)

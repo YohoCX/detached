@@ -117,6 +117,12 @@ fn main() {
     // Before `run`: macOS delivers the files Finder opens us with once the app has launched.
     let (urls, opened) = futures::channel::mpsc::unbounded();
     app.on_open_urls(move |u| _ = urls.unbounded_send(u));
+    #[cfg(target_os = "macos")]
+    app.on_reopen(|cx| {
+        if cx.windows().is_empty() {
+            owner::show(owner::current_display(), cx).detach();
+        }
+    });
     app.run(move |cx: &mut App| {
         gpui_kit::init(cx);
         cx.set_app_identity("com.w-devs.detached", "Detached");

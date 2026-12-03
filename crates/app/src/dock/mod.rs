@@ -689,28 +689,64 @@ fn confirm_and_discard(
     );
 }
 
-/// The window is closing: asks about unsaved tabs; false when it asked, and closes after the answer.
-pub fn confirm_window_close(window: &mut Window, cx: &mut App) -> bool {
-    let tabs = unsaved_tabs(cx);
-    let ask = !tabs.is_empty();
-    if ask {
-        confirm_and_discard(tabs, |w, _| w.remove_window(), window, cx);
-    }
-    !ask
+pub(crate) fn running(cx: &App) -> Vec<String> {
+    let mut live = crate::chat::live(cx);
+    live.extend(kernel::workset::running_work(cx));
+    live
 }
 
-/// Quits once live chats are confirmed and unsaved tabs are saved or discarded.
+pub fn confirm_window_close(window: &mut Window, cx: &mut App) -> bool {
+    let tabs = unsaved_tabs(cx);
+    let other_shell = cx
+        .windows()
+        .into_iter()
+        .any(|w| w != window.window_handle() && w.downcast::<gpui_kit::base::Root>().is_some());
+    if !other_shell && crate::owner::quits_on_close(cx) {
+        let work = running(cx);
+        if !work.is_empty() {
+            panes::confirm_live(
+                work,
+                "Close the last window with work in progress?",
+                &["Keep running in the background", "Stop and quit", "Cancel"],
+                move |choice, w, cx| {
+                    confirm_and_discard(
+                        tabs,
+                        move |w, cx| {
+                            if choice == 0 {
+                                crate::owner::stay_on_close(cx);
+                            }
+                            w.remove_window();
+                        },
+                        w,
+                        cx,
+                    )
+                },
+                window,
+                cx,
+            );
+            return false;
+        }
+    }
+    if tabs.is_empty() {
+        return true;
+    }
+    confirm_and_discard(tabs, |w, _| w.remove_window(), window, cx);
+    false
+}
+
 pub fn quit(cx: &mut App) {
     let tabs = unsaved_tabs(cx);
-    let live = crate::chat::live(cx);
+    let live = running(cx);
     let window = crate::shell::main_window(cx);
     match window.filter(|_| !tabs.is_empty() || !live.is_empty()) {
         Some(window) => cx.defer(move |cx| {
             window
                 .update(cx, |_, w, cx| {
-                    panes::confirm_live_quit(
+                    panes::confirm_live(
                         live,
-                        move |w, cx| confirm_and_discard(tabs, |_, cx| cx.quit(), w, cx),
+                        "Quit Detached and stop live work?",
+                        &["Quit", "Cancel"],
+                        move |_, w, cx| confirm_and_discard(tabs, |_, cx| cx.quit(), w, cx),
                         w,
                         cx,
                     )
@@ -721,7 +757,6 @@ pub fn quit(cx: &mut App) {
     }
 }
 
-/// Asks about unsaved tabs before running `run`; quits once `run` resolves to true.
 pub fn confirm_restart(
     run: impl FnOnce(&mut Window, &mut App) -> Task<bool> + 'static,
     window: &mut Window,
