@@ -25,8 +25,7 @@ composer and supports handing a local Claude or Codex conversation to a terminal
 
 New mission on the title bar, Overview, or Cmd+N saves a new empty session and opens its first
 chat tab. The kernel chat keeps its scratch path and workset when the window switches away.
-The session appears in the Sessions rail and Overview when it has a repository. Until then,
-Cmd+K can return to its open chat tab after a session switch. Closing its last tab returns to
+The Sessions rail, Overview and Cmd+K list the mission immediately. Closing its last tab returns to
 Main checkouts. The empty mission's breadcrumb follows the chat title and shows “No repos attached.”
 
 1. Restart opens a new agent with the chat's folder, settings and existing conversation ID.
@@ -57,7 +56,9 @@ Main checkouts. The empty mission's breadcrumb follows the chat title and shows 
    Closing the mirrored tab leaves the host chat running. A local chat closed elsewhere, as
    archiving its session does, closes its tab. File links and `@` suggestions resolve
    on the chat's machine. Chats and Archive read history and transcripts through scoped resources
-   and calls.
+   and calls. Archive groups transcripts by session and opens them read-only. Expanding an archived
+   session preserves its archived state. Clear deletes only the listed Detached-created archived
+   chats in Before sessions. The Chats menu disables Archive while the conversation is busy.
 8. The host accepts prompts with images, inline text files and host file references. An offline
    composer keeps its draft and pauses sending. It clears the submitted draft when the mirror
    reports that prompt as sent. A returned prompt stays in the draft. If the reply drops, a
@@ -98,7 +99,8 @@ Main checkouts. The empty mission's breadcrumb follows the chat title and shows 
 `crates/kernel/src/session/tests.rs` exercises the timer and the handoff's close and resume
 ordering. `crates/app/tests/chat.rs` covers Restart, reopening a hibernated tab, and bringing
 terminal transcript additions back into chat. `crates/app/tests/session_room.rs` covers the room's
-first prompt creating a session chat.
+first prompt creating a session chat. `crates/app/tests/sessions.rs` checks archive filtering, read-only
+transcripts and preservation of session chats during Clear.
 `crates/app/tests/shell_overview.rs` checks empty mission navigation and breadcrumb updates.
 `crates/app/tests/session_chats.rs` checks returning from Chat only to the room with a chat tab
 already selected. The assembly test in `crates/app/tests/chat.rs` checks that adding the first repository

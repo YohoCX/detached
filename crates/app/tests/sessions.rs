@@ -675,6 +675,20 @@ fn the_base_picker_keeps_the_remote_ref_when_a_tag_has_the_same_name(cx: &mut Te
     assert_eq!(member.base_sha, release);
 }
 
+fn rollout(sb: &Sandbox, n: u64, path: &std::path::Path, title: &str) -> String {
+    let id = format!("00000000-0000-0000-0000-{n:012}");
+    let dir = sb.path("codex/archived_sessions");
+    let file = format!("rollout-2026-11-23T12-00-00-{id}.jsonl");
+    let meta = json!({"type": "session_meta", "payload": {"cwd": path}});
+    let turn = json!({"type": "event_msg", "payload": {"type": "user_message", "message": title}});
+    write(&dir, [(file.clone(), format!("{meta}\n{turn}\n"))]);
+    std::fs::File::open(dir.join(file))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(n))
+        .unwrap();
+    id
+}
+
 #[gpui_kit::test]
 fn archive_shows_both_repos_despite_a_bad_rollout_and_hides_deleted_chats(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| {
@@ -689,28 +703,104 @@ fn archive_shows_both_repos_despite_a_bad_rollout_and_hides_deleted_chats(cx: &m
         let web = repo(sb, "web");
         let archived = home.join("archived_sessions");
         let id = |n| format!("00000000-0000-0000-0000-{n:012}");
-        let rollout = |n| format!("rollout-2026-11-23T12-00-00-{}.jsonl", id(n));
-        for (n, path, message) in [
-            (1, &api, "API history"),
-            (2, &web, "Web history"),
-            (3, &web, "Deleted"),
-        ] {
-            let meta = json!({"type": "session_meta", "payload": {"cwd": path}});
-            let turn = json!({"type": "event_msg", "payload": {"type": "user_message", "message": message}});
-            write(&archived, [(rollout(n), format!("{meta}\n{turn}\n"))]);
-        }
-        write(&archived, [(format!("{}.zst", rollout(4)), "broken frame")]);
+        rollout(sb, 1, &api, "API history");
+        rollout(sb, 2, &web, "Web history");
+        rollout(sb, 3, &web, "Deleted");
+        write(
+            &archived,
+            [(
+                format!("rollout-2026-11-23T12-00-00-{}.jsonl.zst", id(4)),
+                "broken frame",
+            )],
+        );
         detached_core::chat_index::created(&sb.state, &id(3), "codex").unwrap();
         detached_core::chat_index::deleted(&sb.state, &id(3), "codex").unwrap();
     });
     cx.click("sessions.archive");
     wait_until(cx, |cx| {
-        label(cx, ("archive.pastChat", 0usize)).as_deref() == Some("API history")
-            && label(cx, ("archive.pastChat", 1usize)).as_deref() == Some("Web history")
+        label(cx, ("archive.pastChat", 0usize)).as_deref() == Some("Web history")
+            && label(cx, ("archive.pastChat", 1usize)).as_deref() == Some("API history")
             && label(cx, ("archive.error", 0usize)).is_some_and(|s| s.contains("000000000004"))
     });
     assert!(cx.find(("archive.pastChat", 2usize)).is_none());
     assert!(cx.find(("archive.error", 1usize)).is_none());
+}
+
+#[gpui_kit::test]
+fn archive_reads_session_history_and_clears_only_legacy_chats(cx: &mut TestAppContext) {
+    use detached_core::chat_index;
+    let mut saved = String::new();
+    let mut ids = vec![];
+    let app = &mut open_app_with(cx, |sb| {
+        sb.state
+            .env
+            .write()
+            .unwrap()
+            .vars
+            .push(("CODEX_HOME".into(), sb.path("codex").display().to_string()));
+        let member = checkout(sb, "api");
+        let ws = workspace(sb);
+        let set =
+            sessions::adopt(&sb.state, &ws, "Release", &[member.display().to_string()]).unwrap();
+        saved = set.id.clone();
+        let (_, active) = sessions::new_mission(&sb.state, Some(&ws)).unwrap();
+        let scratch = |id| {
+            sessions::chat_root(&sb.state, &ws, id)
+                .unwrap()
+                .join("first")
+        };
+        let old = scratch(&saved);
+        let live = scratch(&active.id);
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&live).unwrap();
+        for (i, (path, title, archive)) in [
+            (member, "Member history", false),
+            (old, "Scratch history", false),
+            (live, "Active mission history", true),
+            (sb.path("repos/api"), "Legacy history", true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let id = rollout(sb, i as u64 + 1, &path, title);
+            chat_index::created_in(&sb.state, &id, "codex", path.to_str()).unwrap();
+            chat_index::archive(&sb.state, &id, archive).unwrap();
+            ids.push(id);
+        }
+        sessions::archive(&sb.state, &ws, &saved).unwrap();
+    });
+    app.click("sessions.archive");
+    let row = |cx: &mut VisualTestContext, i: usize| label(cx, ("archive.pastChat", i));
+    wait_until(app, |cx| {
+        row(cx, 0).as_deref() == Some("Active mission history")
+    });
+    app.click(("sessions.archive.expand", 0usize));
+    assert_eq!(row(app, 0).as_deref(), Some("Scratch history"));
+    assert_eq!(row(app, 1).as_deref(), Some("Member history"));
+    app.click("sessions.archive.clear");
+    app.click("sessions.archive.clear.confirm");
+    wait_until(app, |cx| {
+        cx.find("sessions.archive.clear").is_none() && row(cx, 3).is_none()
+    });
+    let index = chat_index::index(&app.sb.state);
+    assert!(ids[..3].iter().all(|id| index[id].owner.is_some()));
+    assert!(index[&ids[3]].owner.is_none());
+    app.update(|w, cx| w.within("archive.search").click("input-state", cx));
+    app.input("ScRaTcH");
+    wait_until(app, |cx| {
+        row(cx, 0).as_deref() == Some("Scratch history") && row(cx, 1).is_none()
+    });
+    app.click(("archive.pastChat", 0usize));
+    wait_until(app, |cx| {
+        label(cx, ("archive.message", 0usize)).as_deref() == Some("Scratch history")
+    });
+    assert!(app.find("chat.send").is_none());
+    assert!(
+        sessions::get(&app.sb.state, &workspace(&app.sb), &saved)
+            .unwrap()
+            .archived
+            .is_some()
+    );
 }
 
 #[gpui_kit::test]
@@ -1911,6 +2001,19 @@ fn a_remote_workset_is_created_selected_renamed_and_archived_on_the_host(cx: &mu
         &[keeper.display().to_string()],
     )
     .unwrap();
+    sb.state
+        .env
+        .write()
+        .unwrap()
+        .vars
+        .push(("CODEX_HOME".into(), sb.path("codex").display().to_string()));
+    let folder = sessions::chat_root(&sb.state, &home, &keeper.id)
+        .unwrap()
+        .join("first");
+    std::fs::create_dir_all(&folder).unwrap();
+    let past = rollout(&sb, 1, &folder, "Host scratch chat");
+    detached_core::chat_index::created_in(&sb.state, &past, "codex", folder.to_str()).unwrap();
+    detached_core::chat_index::archive(&sb.state, &past, true).unwrap();
     let Sandbox { dir: _host, state } = sb;
     let core = Arc::new(state);
     host.update(|cx| kernel::init(core.clone(), cx));
@@ -1973,6 +2076,11 @@ fn a_remote_workset_is_created_selected_renamed_and_archived_on_the_host(cx: &mu
     });
     assert!(sessions::get(&core, &home, &id).unwrap().archived.is_some());
     assert!(tree.is_dir());
+
+    wait_until(app, |cx| {
+        label(cx, ("archive.pastChat", 0usize)).as_deref() == Some("Host scratch chat")
+    });
+    assert!(app.find("sessions.archive.clear").is_none());
 
     app.click(("sessions.archive.remove", 0usize));
     wait_until(app, |app| {

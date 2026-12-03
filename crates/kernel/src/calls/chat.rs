@@ -29,6 +29,8 @@ pub enum ChatQuery {
     Archive {
         provider: String,
         folders: Vec<String>,
+        #[serde(default)]
+        archived: BTreeMap<String, Vec<String>>,
     },
     Transcript {
         provider: String,
@@ -39,6 +41,14 @@ pub enum ChatQuery {
         paths: Vec<PathBuf>,
         repos: Vec<String>,
     },
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ArchiveHistory {
+    #[serde(flatten)]
+    pub history: History,
+    #[serde(default)]
+    pub scratch: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -240,10 +250,15 @@ impl Scope {
         cx: &App,
         provider: String,
         folders: Vec<String>,
-    ) -> Task<Result<History>> {
+        archived: BTreeMap<String, Vec<String>>,
+    ) -> Task<Result<ArchiveHistory>> {
         self.query(
             cx,
-            Call::ChatQuery(ChatQuery::Archive { provider, folders }),
+            Call::ChatQuery(ChatQuery::Archive {
+                provider,
+                folders,
+                archived,
+            }),
             |r| match r {
                 Reply::ChatArchive(history) => Ok(history),
                 _ => Err(invalid()),
@@ -321,13 +336,27 @@ pub(super) fn query(core: &AppState, workspace: &str, query: ChatQuery) -> Resul
         ChatQuery::Archive {
             provider: p,
             mut folders,
+            archived,
         } => {
             folders.extend(session::chat_folders(core, workspace, None));
             folders.sort();
             folders.dedup();
             let mut history = session::history(core, provider(&p)?, &folders);
-            history.chats.retain(|p| !p.owned || p.archived());
-            Ok(Reply::ChatArchive(history))
+            let members: std::collections::HashSet<_> = archived.values().flatten().collect();
+            let mut scratch = BTreeMap::new();
+            history.chats.retain(|p| {
+                let Some(cwd) = &p.cwd else { return false };
+                let owner = sessions::chat_owner(core, cwd);
+                if let Some((ws, id)) = owner {
+                    if ws != workspace {
+                        return false;
+                    }
+                    scratch.insert(cwd.clone(), id.to_owned());
+                    return archived.contains_key(id) || !p.owned || p.archived();
+                }
+                members.contains(cwd) || !p.owned || p.archived()
+            });
+            Ok(Reply::ChatArchive(ArchiveHistory { history, scratch }))
         }
         ChatQuery::Transcript {
             provider: p,

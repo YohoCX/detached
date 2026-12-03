@@ -50,7 +50,7 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 - `Scope::sessions_for_mr(cx, number)` — matches the serving workspace's sessions by MR number.
 - `Scope::open_chat`, `chat_action` and `answer_ask` open a host conversation and apply commands
   using chat, session-entry and ask IDs. `Scope::chat_history`, `chat_archive`,
-  `chat_transcript` and `edit_chat_history` read and change its history.
+  `chat_transcript` and `edit_chat_history` read and change its history. Archive replies identify scratch-folder owners on the host.
 - `Scope::stop_agent` stops a live agent by its session-entry ID in the serving workspace.
 - `ChatAction::Messages` changes group membership or wake preference for the current entry.
   The host resolves the conversation and confirms the write after saving it.
@@ -127,7 +127,7 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 - An early cancellation skips the Git call and returns `Error::Cancelled`. A dropped pipe or
   expired subscription cancels a query and releases the receiver. A status read inside Git can finish.
 - `Remote::connect` and `Remote::loopback` provide the subscription and readiness gate for workspace calls.
-- Session archive and removal check for live chats, background tasks, plan loops in any phase,
+- Session archive and removal check for live chats, background tasks, Councils, plan loops in any phase,
   processes, terminals and operations on the serving kernel. A removal checks the inspected member against the current manifest.
 - Env write requests carry supplied values. Replies, settings snapshots and credential store
   refusals keep them out of view data and diagnostics.
