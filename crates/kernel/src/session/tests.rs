@@ -1021,6 +1021,18 @@ fn a_named_chat_keeps_its_workspace_and_stop_clears_its_assembly_ask(cx: &mut Te
 }
 
 #[gpui::test]
+fn a_worker_takes_the_conductor_s_permission_mode(cx: &mut TestAppContext) {
+    let f = boot_fake(cx, Fake::Claude);
+    let mut spec = f.spec(Kind::Chat);
+    spec.mode = Mode::Auto.as_str().into();
+    let s = open_spec(spec, None, cx);
+    wait_until(cx, |cx| s.read(cx).state == State::Idle);
+    s.read_with(cx, |s, _| {
+        assert_eq!(super::work::spec(s, &f.repo).mode, Mode::Auto.as_str());
+    });
+}
+
+#[gpui::test]
 fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut TestAppContext) {
     use detached_core::adapters::CouncilStart;
     use detached_core::council::marks;
@@ -1106,6 +1118,7 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
     let saved = store.load().unwrap();
     assert_eq!(saved.groups[0].name, "Team");
     assert_eq!(saved.groups[0].members, [conductor.as_str(), id]);
+    assert!(saved.wake.contains(&conductor));
     assert!(!checkout.join("result.txt").exists());
     cx.update(|cx| inbox::join(cx, &conductor, Some("Review".into())));
     wait_until(cx, |cx| {
@@ -1124,6 +1137,10 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0].from, id);
     assert!(reports[0].report && reports[0].text.ends_with("Worker finished."));
+    wait_until(cx, |cx| {
+        let c = chat.read(cx);
+        c.items.contains(&Item::Woken) && c.state == State::Idle && c.wake_due.is_none()
+    });
     assert_eq!(
         std::fs::read_to_string(checkout.join("result.txt")).unwrap(),
         "updated"

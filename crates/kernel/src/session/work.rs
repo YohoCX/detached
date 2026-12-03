@@ -35,6 +35,9 @@ pub(super) fn spec(s: &Session, repo: &str) -> Spec {
     let mut spec = Spec::new(s.spec.provider, repo, Kind::Chat);
     spec.model = s.option("model").map(String::from);
     spec.effort = s.option("effort").map(String::from);
+    if let Some(mode) = s.option("mode") {
+        spec.mode = mode.into();
+    }
     spec.validate_choices = true;
     spec
 }

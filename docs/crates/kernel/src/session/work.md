@@ -24,12 +24,12 @@ and deliver the worker's report to that conductor.
    setting controls dispatch. In Ask, the conductor's chat shows the checkout, full brief,
    supplied scope and comparable history. Without asking proceeds after validation. Never
    refuses the call.
-2. The worker opens with the conductor's provider and model choices in asking mode.
+2. The worker opens with the conductor's provider, model, effort and permission mode.
    The host saves group membership before sending the brief. A new group is created when
    the conductor has none.
 3. The brief's turn saves the agreed scope with its run record. After the turn, the host saves the
-   report to the conductor's inbox before the notice and closes the worker. Report wake follows
-   the conductor's existing preference.
+   report to the conductor's inbox before the notice and closes the worker. Dispatch turns on
+   the conductor's wake, so the report wakes it.
 4. The host keeps the worker running across link drops. It publishes group membership,
    worker activity and saved reports to the conductor's scoped message view.
 

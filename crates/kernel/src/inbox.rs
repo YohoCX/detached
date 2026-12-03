@@ -417,6 +417,8 @@ pub(super) fn join_worker(cx: &App, conductor: String, worker: String) -> Task<R
         cx,
         move |saved| {
             leave(saved, &worker);
+            // The conductor waits for the report, so the report wakes it.
+            saved.wake.insert(conductor.clone());
             if let Some(g) = saved
                 .groups
                 .iter_mut()
