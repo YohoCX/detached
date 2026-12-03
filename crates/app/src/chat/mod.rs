@@ -1085,14 +1085,15 @@ pub fn name_of(id: &str, cx: &App) -> String {
     }
 }
 
-/// How a chat stands: working, waiting for you, done, stopped, or not started.
+/// How a chat stands: working, waiting for you, done, stopped, failed, or not started.
 pub(crate) fn state_icon(state: State, cx: &App) -> AnyElement {
     let t = theme(cx);
     let (icon, color) = match state {
         State::Working => return ui::spinner(t.accent).into_any_element(),
         State::Waiting => (Icon::Question, t.warning),
         State::Done => (Icon::Check, t.success),
-        State::Stopped => (Icon::Close, t.error),
+        State::Stopped => (Icon::Stop, t.muted),
+        State::Failed => (Icon::Error, t.error),
         State::Idle => (Icon::Chat, t.muted),
     };
     div()
@@ -1277,7 +1278,7 @@ fn notify_chat(kind: &str, chat: &Chat, title: String, body: String, cx: &App) -
     tag
 }
 
-fn alert_completion(chat: &Entity<Chat>, cx: &mut App) {
+fn alert_completion(chat: &Entity<Chat>, failed: bool, cx: &mut App) {
     let chat = chat.read(cx);
     let name = chat.provider.name;
     let body = format!(
@@ -1285,7 +1286,8 @@ fn alert_completion(chat: &Entity<Chat>, cx: &mut App) {
         chat_place(chat, cx),
         chat.topic(cx).unwrap_or("New chat")
     );
-    notify_chat("chat", chat, format!("{name} is done"), body, cx);
+    let title = if failed { "failed" } else { "is done" };
+    notify_chat("chat", chat, format!("{name} {title}"), body, cx);
     if let Some(w) = crate::shell::main_window(cx) {
         w.update(cx, |_, w, _| w.request_attention()).ok();
     }

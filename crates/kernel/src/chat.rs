@@ -35,7 +35,10 @@ pub enum State {
     Waiting,
     Working,
     Done,
+    /// By the user.
     Stopped,
+    /// The agent exited, could not start or lost its trust, or the last turn failed.
+    Failed,
     /// No turn yet.
     Idle,
 }
@@ -796,13 +799,19 @@ impl Chat {
         if s.busy() || !s.tasks.is_empty() {
             return State::Working;
         }
+        match &s.state {
+            Run::Ended(End::Crashed(_) | End::Failed(_)) => return State::Failed,
+            Run::Ended(End::Trust) if !s.spec.session_chat => return State::Failed,
+            _ => {}
+        }
         let mut all = (self.sessions.iter().rev()).flat_map(|s| s.read(cx).items.iter().rev());
         match all.find_map(|i| match i {
-            Item::End { stop, .. } => Some(done(*stop)),
+            Item::End { stop, .. } => Some(*stop),
             _ => None,
         }) {
-            Some(true) => State::Done,
-            Some(false) => State::Stopped,
+            Some(Some(StopReason::Cancelled)) => State::Stopped,
+            Some(Some(_)) => State::Done,
+            Some(None) => State::Failed,
             None => State::Idle,
         }
     }
