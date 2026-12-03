@@ -8,7 +8,7 @@
 - A client still decodes and drops the stale-doc rows an older host sends.
 
 Why: noise. Most commits touch some covered file, so stale docs crowded out the asks and fixes
-that really need the owner ("заебало").
+that really need the owner.
 
 Rejected: a setting to toggle stale docs in Needs you; nobody asked for it, and the Docs page
 already shows staleness where docs are read.
