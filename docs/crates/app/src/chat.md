@@ -73,6 +73,8 @@ Main checkouts. The empty mission's breadcrumb follows the chat title and shows 
    windows and reset times. The Overview rail uses the same widget and quota store.
 13. Question cards show choices as chips with inline descriptions. Send answer is enabled once
     every question has a response. A submitted question is marked “answered” in the feed.
+    Several questions show one per page; until all are answered, Next, a single pick and Enter
+    in “Other…” go to the next unanswered one, wrapping, and Skip reads “Skip all”.
 
 ## Gotchas
 

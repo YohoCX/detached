@@ -1570,6 +1570,40 @@ fn several_questions_show_one_at_a_time_and_a_pick_turns_to_the_next(cx: &mut Te
 }
 
 #[gpui_kit::test]
+fn next_and_enter_go_to_the_next_unanswered_question_and_a_complete_card_stays(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open(cx);
+    say(cx, "question two");
+    let i = index_of(cx, &format!("{} asks", CLAUDE.name));
+    let id = |q: usize, o: usize| SharedString::from(format!("chat.option.{i}.{q}.{o}"));
+    let page = |q: usize| SharedString::from(format!("chat.page.{i}.{q}"));
+    let on =
+        |cx: &mut VisualTestContext, q: usize| cx.find(page(q)).unwrap().checked() == Some(true);
+    assert_eq!(label(cx, ("chat.deny", i)).as_deref(), Some("Skip all"));
+
+    cx.click(page(1));
+    assert!(cx.find(("chat.allow", i)).is_none());
+    cx.click(("chat.next", i));
+    assert!(on(cx, 0), "Next wraps to the unanswered first question");
+    cx.click(page(1));
+    cx.click(SharedString::from(format!("chat.other.{i}.1")));
+    cx.input("Sideways");
+    cx.press("enter");
+    assert!(on(cx, 0) && items(cx)[i].ends_with("waiting"));
+
+    cx.click(id(0, 1));
+    assert!(on(cx, 0), "the last answer completes the card in place");
+    cx.click(id(0, 0));
+    assert!(on(cx, 0));
+    cx.click(("chat.allow", i));
+    wait_for_item(
+        cx,
+        r#"answered {"And then?":"Sideways","Which one?":"Left"}"#,
+    );
+}
+
+#[gpui_kit::test]
 fn an_own_answer_replaces_a_single_pick_and_joins_multiple_picks(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     for (prompt, answer) in [

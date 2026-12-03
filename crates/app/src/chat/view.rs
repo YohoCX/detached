@@ -2349,6 +2349,8 @@ impl ChatView {
                 !c.options.is_empty() || typed.is_some_and(|t| !t.trim().is_empty())
             })
         };
+        let next = (page + 1..=last).chain(0..page).find(|&q| !answered(q));
+        let skip = if paged { "Skip all" } else { "Skip" };
         let turn = |q: usize| {
             let (me, ask_id) = (self.me.clone(), id.to_string());
             move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
@@ -2406,8 +2408,8 @@ impl ChatView {
                         b.on_hint_click(move |_, _, cx| {
                             me.update(cx, |v, cx| {
                                 v.pick(&ask_id, q, o, multi, cx);
-                                if !multi {
-                                    v.pages.insert(ask_id.clone(), (q + 1).min(last));
+                                if let Some(next) = next.filter(|_| !multi) {
+                                    v.pages.insert(ask_id.clone(), next);
                                 }
                             })
                             .ok();
@@ -2450,8 +2452,12 @@ impl ChatView {
                         .capture_action(move |_: &Enter, window, cx| {
                             cx.stop_propagation();
                             if !input_state.read(cx).value().trim().is_empty() {
-                                me.update(cx, |this, cx| {
-                                    this.submit_questions(&ask_id, window, cx)
+                                me.update(cx, |this, cx| match next {
+                                    Some(q) => {
+                                        this.pages.insert(ask_id.clone(), q);
+                                        cx.notify();
+                                    }
+                                    None => this.submit_questions(&ask_id, window, cx),
                                 })
                                 .ok();
                             }
@@ -2565,15 +2571,15 @@ impl ChatView {
                         b.child(button("chat.always", "Always allow", false, Answer::Always))
                     })
                     .child(button("chat.deny", "Deny", false, Answer::Rejected)),
-                false if paged && !complete && page < last => b
+                false if paged && !complete => b
                     .child(
                         ui::primary_button(("chat.next", i), "Next", cx)
                             .role(Role::Button)
                             .aria_label("Next")
                             .test_support()
-                            .on_hint_click(turn(page + 1)),
+                            .on_hint_click(turn(next.unwrap_or(page))),
                     )
-                    .child(button("chat.deny", "Skip", false, Answer::Rejected)),
+                    .child(button("chat.deny", skip, false, Answer::Rejected)),
                 false => {
                     let (me, ask_id) = (self.me.clone(), id.to_string());
                     let submit = ui::primary_button(("chat.allow", i), "Send answer", cx)
@@ -2589,7 +2595,7 @@ impl ChatView {
                         })
                         .when(!complete, |b| b.opacity(0.5).cursor_default());
                     b.child(ui::disabled(submit, !complete).test_support())
-                        .child(button("chat.deny", "Skip", false, Answer::Rejected))
+                        .child(button("chat.deny", skip, false, Answer::Rejected))
                 }
             }
         });
