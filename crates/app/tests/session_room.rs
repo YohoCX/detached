@@ -421,10 +421,10 @@ fn session_room_shows_slim_rail_turns_snapshots_restore_group_and_commits(cx: &m
         .find(|id| app.find(*id).is_some())
         .unwrap();
     app.click(card);
-    assert!(
-        label(app, ("mission.peek.turn", 0usize))
+    wait_until(app, |cx| {
+        label(cx, ("mission.peek.turn", 0usize))
             .is_some_and(|s| s.contains("claude-opus-routed") && s.contains("110 tokens"))
-    );
+    });
     app.click("mission.peek.rework");
     wait_until(app, |cx| {
         cx.find("room.lens.changes").and_then(|e| e.checked()) == Some(true)
