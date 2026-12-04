@@ -1,0 +1,2 @@
+command = "make check"
+agents = "start"
