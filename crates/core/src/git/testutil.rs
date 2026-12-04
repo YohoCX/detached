@@ -38,6 +38,8 @@ impl Sandbox {
             ("USERPROFILE".into(), s(&home)),
             ("GIT_CONFIG_GLOBAL".into(), s(&global)),
             ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+            // The tests reach only local fakes: temp repos, the forge fake, a stub ssh.
+            ("GIT_ALLOW_PROTOCOL".into(), "file:http:ssh".into()),
         ];
         for (key, folder) in [
             ("DETACHED_CONFIG_DIR", "config"),
