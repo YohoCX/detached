@@ -389,6 +389,7 @@ fn updates(l: &Value, names: &mut HashMap<String, String>, out: &mut Vec<Update>
         }
         return;
     }
+    let mut label = None;
     for b in content.as_array().into_iter().flatten() {
         let text = |k: &str| b[k].as_str().map(String::from);
         match (b["type"].as_str(), user) {
@@ -396,8 +397,12 @@ fn updates(l: &Value, names: &mut HashMap<String, String>, out: &mut Vec<Update>
                 let Some(t) = text("text").filter(|t| !noise(t)) else {
                     continue;
                 };
+                if let Some(name) = Chip::label_of(&t) {
+                    label = Some(name);
+                    continue;
+                }
                 out.push(match Part::chip_of_text(&t) {
-                    Some(chip) => Update::Attached(vec![chip]),
+                    Some(chip) => Update::Attached(vec![chip.named(label.take())]),
                     None if matches!(out.last(), Some(Update::User(_))) => {
                         Update::User(format!("\n{t}"))
                     }
@@ -406,7 +411,9 @@ fn updates(l: &Value, names: &mut HashMap<String, String>, out: &mut Vec<Update>
             }
             (Some("image"), true) => {
                 let mime = b["source"]["media_type"].as_str().unwrap_or_default();
-                out.push(Update::Attached(vec![Chip::image(mime)]));
+                out.push(Update::Attached(vec![
+                    Chip::image(mime).named(label.take()),
+                ]));
             }
             (Some("text"), false) => out.extend(text("text").map(Update::Text)),
             (Some("thinking"), false) => out.extend(text("thinking").map(Update::Thought)),

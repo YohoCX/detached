@@ -1,6 +1,7 @@
 //! Quick Look: floating in-window peek (no scrim) on Space for files, commits and diff rows.
 //! Renders syntax-highlighted code, Markdown, images, or commit details; ←/→ siblings, ↵ opens tab.
 
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -20,7 +21,9 @@ use kernel::workspace::Workspace;
 
 use super::mission_peek::kbd_on_primary;
 use crate::dock;
-use crate::files::{DiffOptions, DiffView, Links, Markdown, data_image, is_markdown, language_for};
+use crate::files::{
+    DiffOptions, DiffView, Links, Markdown, data_image, image_format, is_markdown, language_for,
+};
 use crate::shell::rails::section_label;
 use crate::ui::key_hints::HintClick;
 use crate::ui::overlay::{Kind, Layer};
@@ -50,6 +53,8 @@ pub(crate) enum QuickLookItem {
         sha: String,
         subject: String,
     },
+    /// A file outside the repos, under `name`.
+    Loose { name: String, path: String },
 }
 
 impl QuickLookItem {
@@ -65,13 +70,14 @@ impl QuickLookItem {
                 subject,
                 ..
             } => format!("{repo_name} · {} — {subject}", short_sha(sha)),
+            Self::Loose { name, .. } => name.clone(),
         }
     }
 
     fn status(&self) -> Option<Status> {
         match self {
             Self::File { status, .. } | Self::Diff { status, .. } => *status,
-            Self::Commit { .. } => None,
+            Self::Commit { .. } | Self::Loose { .. } => None,
         }
     }
 
@@ -88,6 +94,7 @@ impl QuickLookItem {
             }),
             Self::Diff { doc, .. } => Doc::Diff(doc.clone()),
             Self::Commit { repo, .. } => Doc::Log { repo: repo.clone() },
+            Self::Loose { path, .. } => Doc::Loose(path.clone()),
         }
     }
 }
@@ -229,14 +236,22 @@ impl QuickLook {
             }
             QuickLookItem::File {
                 repo, rev, path, ..
-            } => load_file(&self.scope, cx, repo, rev, path),
+            } => load_file(&self.scope, cx, FileSource::Repo { repo, rev, path }),
+            QuickLookItem::Loose { path, .. } => {
+                load_file(&self.scope, cx, FileSource::Loose(path))
+            }
             QuickLookItem::Diff { doc, .. } => {
                 let rev = match &doc.right {
                     Side::Worktree | Side::Index => None,
                     Side::Head => Some("HEAD".into()),
                     Side::Rev { rev } => Some(rev.clone()),
                 };
-                let read = load_file(&self.scope, cx, doc.repo.clone(), rev, doc.path.clone());
+                let source = FileSource::Repo {
+                    repo: doc.repo.clone(),
+                    rev,
+                    path: doc.path.clone(),
+                };
+                let read = load_file(&self.scope, cx, source);
                 let scope = self.scope.clone();
                 cx.spawn(async move |_, cx| {
                     let loaded = read.await;
@@ -752,15 +767,21 @@ pub(crate) fn open(
     crate::shell::open_overlay(layer, window, cx);
 }
 
-fn load_file(
-    scope: &Scope,
-    cx: &App,
-    repo: String,
-    rev: Option<String>,
-    path: String,
-) -> Task<RawLoaded> {
-    let image =
-        image_ext(&path).map(|_| scope.inline_image(cx, repo.clone(), rev.clone(), path.clone()));
+fn load_file(scope: &Scope, cx: &App, source: FileSource) -> Task<RawLoaded> {
+    let (path, links, image) = match &source {
+        FileSource::Repo { repo, rev, path } => (
+            path.clone(),
+            Links::Repo {
+                repo: repo.clone(),
+                rev: rev.clone(),
+                path: path.clone(),
+            },
+            image_ext(path)
+                .map(|_| scope.inline_image(cx, repo.clone(), rev.clone(), path.clone())),
+        ),
+        FileSource::Loose(path) => (path.clone(), Links::Loose { path: path.into() }, None),
+    };
+    let loose_image = image.is_none() && image_ext(&path).is_some();
     let scope = scope.clone();
     cx.spawn(async move |cx| {
         if let Some(image) = image
@@ -774,18 +795,16 @@ fn load_file(
                 };
             }
         }
-        let source = FileSource::Repo {
-            repo: repo.clone(),
-            rev: rev.clone(),
-            path: path.clone(),
-        };
-        let read = cx.update(|cx| scope.read_file(cx, source, false));
+        let read = cx.update(|cx| scope.read_file(cx, source, loose_image));
         match read.await.map(|file| file.data) {
-            Ok(FileData::Content(Content::Text { text })) if is_markdown(&path) => {
-                RawLoaded::Markdown {
-                    links: Links::Repo { repo, rev, path },
-                    text,
+            Ok(FileData::Image(bytes)) if let Some(format) = image_format(Path::new(&path)) => {
+                RawLoaded::Image {
+                    ext: image_ext(&path).unwrap_or_default().into(),
+                    image: Arc::new(Image::from_bytes(format, bytes)),
                 }
+            }
+            Ok(FileData::Content(Content::Text { text })) if is_markdown(&path) => {
+                RawLoaded::Markdown { links, text }
             }
             Ok(FileData::Content(Content::Text { text } | Content::Conflicted { text })) => {
                 RawLoaded::Code {

@@ -843,6 +843,7 @@ fn a_prompt_with_parts_is_a_block_list_and_one_without_is_a_string() {
     let prompt = Prompt {
         text: "look".into(),
         parts: vec![image, file(Some("x")), file(None)],
+        ..Default::default()
     };
     let blocks = content(&prompt);
     assert_eq!(blocks[0], json!({"type": "text", "text": "look"}));
@@ -853,6 +854,7 @@ fn a_prompt_with_parts_is_a_block_list_and_one_without_is_a_string() {
     let bare = Prompt {
         text: String::new(),
         parts: vec![file(None)],
+        ..Default::default()
     };
     assert_eq!(content(&bare).as_array().unwrap().len(), 1);
 }
@@ -872,6 +874,7 @@ fn the_cli_gets_a_prompt_s_parts_as_content_blocks() {
     let prompt = Prompt {
         text: "parts".into(),
         parts: vec![image, file],
+        ..Default::default()
     };
     s.0.prompt(&prompt).unwrap();
     let (said, _) = until(&s.1, |_, e| matches!(e, Event::Ended(..)));

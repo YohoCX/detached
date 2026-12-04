@@ -645,6 +645,7 @@ fn a_prompt_s_attachments_show_as_chips_after_it_and_a_resume_keeps_them(cx: &mu
     let prompt = Prompt {
         text: "parts".into(),
         parts: vec![image],
+        ..Default::default()
     };
     s.update(cx, |s, cx| s.prompt_parts(prompt, cx));
     wait_until(cx, |cx| s.read(cx).state != State::Running);
@@ -720,6 +721,7 @@ fn cancel_returns_every_queued_prompt_joined(cx: &mut TestAppContext) {
             Prompt {
                 text: "four".into(),
                 parts,
+                ..Default::default()
             },
             cx,
         );
@@ -785,6 +787,7 @@ fn a_prompt_of_attachments_alone_shows_no_empty_message(cx: &mut TestAppContext)
     let prompt = Prompt {
         text: String::new(),
         parts: vec![image],
+        ..Default::default()
     };
     s.update(cx, |s, cx| s.prompt_parts(prompt, cx));
     wait_until(cx, |cx| s.read(cx).state != State::Running);

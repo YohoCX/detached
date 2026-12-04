@@ -1304,7 +1304,8 @@ impl Adapter {
         let text = |t: &str| ContentBlock::Text(TextContent::new(t));
         let mut blocks = vec![text(&prompt.text)];
         blocks.retain(|_| !prompt.text.is_empty() || prompt.parts.is_empty());
-        for part in &prompt.parts {
+        for (i, part) in prompt.parts.iter().enumerate() {
+            blocks.extend(prompt.label(i).map(|l| text(&l)));
             blocks.push(match part {
                 Part::Image { .. } if !caps.image => {
                     return Err(Error::Other("This agent takes no images.".into()));
@@ -1560,6 +1561,7 @@ fn text(c: ContentChunk) -> Option<String> {
 fn update(provider: &Provider, u: SessionUpdate) -> Option<Update> {
     Some(match u {
         SessionUpdate::UserMessageChunk(c) => match c.content {
+            ContentBlock::Text(t) if Chip::label_of(&t.text).is_some() => return None,
             ContentBlock::Text(t) => match Part::chip_of_text(&t.text) {
                 Some(chip) => Update::Attached(vec![chip]),
                 None => Update::User(t.text),
@@ -1571,12 +1573,17 @@ fn update(provider: &Provider, u: SessionUpdate) -> Option<Update> {
                     _ => return None,
                 };
                 let name = uri_name(&uri);
-                Update::Attached(vec![Chip { name, kind }])
+                Update::Attached(vec![Chip {
+                    name,
+                    kind,
+                    saved: None,
+                }])
             }
             ContentBlock::Image(i) => Update::Attached(vec![Chip::image(&i.mime_type)]),
             ContentBlock::ResourceLink(l) => Update::Attached(vec![Chip {
                 name: l.name,
                 kind: ChipKind::Link,
+                saved: None,
             }]),
             _ => return None,
         },

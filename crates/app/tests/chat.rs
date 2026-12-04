@@ -4342,7 +4342,7 @@ fn a_pasted_image_becomes_a_chip_and_goes_with_the_message(cx: &mut TestAppConte
     let cx = &mut open(cx);
     let image = Image::from_bytes(ImageFormat::Png, vec![1, 2, 3]);
     paste_item(cx, ClipboardEntry::Image(image));
-    assert_eq!(label(cx, "chat.attached.0").as_deref(), Some("image.png"));
+    assert_eq!(label(cx, "chat.attached.0").as_deref(), Some("Image 1"));
     assert_eq!(
         cx.find("chat.send").unwrap().disabled(),
         None,
@@ -4351,11 +4351,94 @@ fn a_pasted_image_becomes_a_chip_and_goes_with_the_message(cx: &mut TestAppConte
     cx.input("fake: parts");
     cx.press("enter");
     wait_for_item(cx, "image:image/png");
-    assert!(items(cx).iter().any(|i| i == "Attached: image.png"));
+    assert!(items(cx).iter().any(|i| i == "Attached: Image 1"));
     assert!(
         cx.find("chat.attached.0").is_none(),
         "Send empties the chips"
     );
+}
+
+#[gpui_kit::test]
+fn attachments_are_numbered_across_the_chat_and_the_agent_gets_their_names(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open(cx);
+    let image = Image::from_bytes(ImageFormat::Png, vec![1, 2, 3]);
+    paste_item(cx, ClipboardEntry::Image(image.clone()));
+    paste_item(cx, ClipboardEntry::Image(image));
+    assert_eq!(label(cx, "chat.attached.0").as_deref(), Some("Image 1"));
+    assert_eq!(label(cx, "chat.attached.1").as_deref(), Some("Image 2"));
+    say(cx, "labels");
+    wait_for_item(cx, "[Image 1],[Image 2]");
+    assert!(items(cx).iter().any(|i| i == "Attached: Image 1, Image 2"));
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("notes.txt");
+    std::fs::write(&file, "hi").unwrap();
+    paste_files(cx, &[&file]);
+    wait_until(cx, |cx| {
+        label(cx, "chat.attached.0").as_deref() == Some("File 3 · notes.txt · 2 B")
+    });
+    say(cx, "labels");
+    wait_for_item(cx, "[File 3 · notes.txt]");
+    assert!(
+        items(cx)
+            .iter()
+            .any(|i| i == "Attached: File 3 · notes.txt")
+    );
+}
+
+#[gpui_kit::test]
+fn a_click_on_an_attachment_shows_its_saved_copy_in_quick_look(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("notes.txt");
+    std::fs::write(&file, "kept").unwrap();
+    let image = Image::from_bytes(ImageFormat::Png, vec![1, 2, 3]);
+    paste_item(cx, ClipboardEntry::Image(image));
+    paste_files(cx, &[&file]);
+    wait_until(cx, |cx| {
+        label(cx, "chat.attached.1").is_some_and(|l| !l.contains("reading"))
+    });
+    say(cx, "parts");
+    wait_for_item(cx, "Attached: Image 1, File 2 · notes.txt");
+    let saved = cx.update(|_, cx| {
+        kernel::session::all(cx)
+            .find_map(|s| {
+                s.read(cx).items.iter().find_map(|i| match i {
+                    kernel::session::Item::Attached(c) => c[1].saved.clone(),
+                    _ => None,
+                })
+            })
+            .unwrap()
+    });
+    wait_until(cx, |_| saved.exists());
+    std::fs::remove_file(&file).unwrap();
+    cx.click("chat.attachment.File 2 · notes.txt");
+    wait_until(cx, |cx| cx.find("ql.code").is_some());
+    assert_eq!(label(cx, "ql.path").as_deref(), Some("File 2 · notes.txt"));
+    cx.press("right");
+    wait_until(cx, |cx| {
+        label(cx, "ql.path").as_deref() == Some("Image 1") && cx.find("ql.image").is_some()
+    });
+}
+
+#[gpui_kit::test]
+fn an_old_chip_without_a_saved_copy_stays_text(cx: &mut TestAppContext) {
+    let cx = &mut open(cx);
+    let old: detached_core::backend::Chip =
+        serde_json::from_str(r#"{"name":"image.png","kind":"Image"}"#).unwrap();
+    assert_eq!(old.saved, None);
+    say(cx, "hi");
+    wait_for_item(cx, "said hi");
+    cx.update(|_, cx| {
+        let s = kernel::session::all(cx).next().unwrap();
+        s.update(cx, |s, cx| {
+            s.items.push(kernel::session::Item::Attached(vec![old]));
+            cx.notify();
+        });
+    });
+    wait_for_item(cx, "Attached: image.png");
+    assert!(cx.find("chat.attachment.image.png").is_none());
 }
 
 #[gpui_kit::test]
@@ -4367,8 +4450,8 @@ fn a_file_goes_with_its_text_and_a_big_one_as_a_link(cx: &mut TestAppContext) {
     std::fs::write(&big, vec![0u8; 150_000]).unwrap();
     paste_files(cx, &[&small, &big]);
     wait_until(cx, |cx| {
-        label(cx, "chat.attached.0").as_deref() == Some("small.txt · 5 B")
-            && label(cx, "chat.attached.1").as_deref() == Some("big.bin · 146 KB")
+        label(cx, "chat.attached.0").as_deref() == Some("File 1 · small.txt · 5 B")
+            && label(cx, "chat.attached.1").as_deref() == Some("File 2 · big.bin · 146 KB")
     });
     cx.input("fake: parts");
     cx.press("enter");
@@ -4376,7 +4459,7 @@ fn a_file_goes_with_its_text_and_a_big_one_as_a_link(cx: &mut TestAppContext) {
     assert!(
         items(cx)
             .iter()
-            .any(|i| i == "Attached: small.txt, big.bin")
+            .any(|i| i == "Attached: File 1 · small.txt, File 2 · big.bin")
     );
 }
 
@@ -4388,10 +4471,10 @@ fn a_file_with_nul_bytes_goes_as_a_link(cx: &mut TestAppContext) {
     std::fs::write(&file, b"ab\0cd").unwrap();
     paste_files(cx, &[&file]);
     wait_until(cx, |cx| {
-        label(cx, "chat.attached.0").as_deref() == Some("nul.dat · 5 B")
+        label(cx, "chat.attached.0").as_deref() == Some("File 1 · nul.dat · 5 B")
     });
     say(cx, "parts");
-    wait_for_item(cx, "Attached: nul.dat");
+    wait_for_item(cx, "Attached: File 1 · nul.dat");
     cx.update(|_, cx| {
         let link = kernel::session::all(cx).any(|s| {
             s.read(cx).items.iter().any(|i| {
@@ -4452,7 +4535,7 @@ fn a_queued_prompt_of_attachments_is_named_by_its_first_chip(cx: &mut TestAppCon
     paste_item(cx, ClipboardEntry::Image(image));
     cx.press("enter");
     wait_until(cx, |cx| cx.find("chat.queue.0").is_some());
-    assert_eq!(label(cx, "chat.queue.0").as_deref(), Some("image.png +1"));
+    assert_eq!(label(cx, "chat.queue.0").as_deref(), Some("Image 1 +1"));
 }
 
 #[gpui_kit::test]

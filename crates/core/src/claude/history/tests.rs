@@ -293,6 +293,22 @@ fn a_user_image_comes_back_as_a_chip_before_the_text_it_came_with() {
 }
 
 #[test]
+fn a_labelled_part_comes_back_under_its_label() {
+    let image = json!({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AA=="}});
+    let label = json!({"type": "text", "text": "[Image 2]"});
+    let l = json!({"type": "user", "message": {"content": [label, image]}});
+    let mut out = vec![];
+    updates(&l, &mut HashMap::new(), &mut out, false);
+    let chip = crate::backend::Chip::image("image/png").named(Some("Image 2".into()));
+    assert_eq!(out, [Update::Attached(vec![chip])]);
+    assert_eq!(
+        crate::backend::Chip::label_of("[File 3 · a.txt]").as_deref(),
+        Some("File 3 · a.txt")
+    );
+    assert_eq!(crate::backend::Chip::label_of("[Image x]"), None);
+}
+
+#[test]
 fn a_user_file_comes_back_as_a_chip_and_texts_stay_apart() {
     let file = |p: Part| json!({"type": "text", "text": p.as_text().unwrap()});
     let whole = Part::File {
@@ -318,6 +334,7 @@ fn a_user_file_comes_back_as_a_chip_and_texts_stay_apart() {
         Update::Attached(vec![Chip {
             name: name.into(),
             kind,
+            saved: None,
         }])
     };
     assert_eq!(

@@ -229,6 +229,9 @@ pub type SettingAck = Box<dyn FnOnce(std::result::Result<(), String>) + Send>;
 pub struct Prompt {
     pub text: String,
     pub parts: Vec<Part>,
+    /// The parts' chips as the chat numbered them; the agent gets each name before its part.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chips: Vec<Chip>,
 }
 
 impl From<&str> for Prompt {
@@ -241,14 +244,22 @@ impl From<String> for Prompt {
     fn from(text: String) -> Self {
         Prompt {
             text,
-            parts: vec![],
+            ..Prompt::default()
         }
     }
 }
 
 impl Prompt {
     pub fn chips(&self) -> Vec<Chip> {
-        self.parts.iter().map(Part::chip).collect()
+        match self.chips.is_empty() {
+            true => self.parts.iter().map(Part::chip).collect(),
+            false => self.chips.clone(),
+        }
+    }
+
+    /// The name the agent gets before part `i`, as a text of its own.
+    pub fn label(&self, i: usize) -> Option<String> {
+        self.chips.get(i).map(|c| format!("[{}]", c.name))
     }
 }
 
@@ -285,6 +296,7 @@ mod image_bytes {
                 mime: "image/png".into(),
                 data: vec![0, 127, 255],
             }],
+            ..Default::default()
         };
         let wire = serde_json::to_string(&prompt).unwrap();
         assert!(wire.contains(r#""data":"AH//""#));
@@ -300,6 +312,9 @@ mod image_bytes {
 pub struct Chip {
     pub name: String,
     pub kind: ChipKind,
+    /// The copy kept in the chat's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -320,7 +335,34 @@ impl Chip {
         Chip {
             name: format!("image.{}", mime.rsplit('/').next().unwrap_or_default()),
             kind: ChipKind::Image,
+            saved: None,
         }
+    }
+
+    /// The chat's name for its `n`th attachment: `Image n` or `File n · name`.
+    pub fn numbered(&self, n: usize) -> String {
+        match self.kind {
+            ChipKind::Image => format!("Image {n}"),
+            _ => format!("File {n} · {}", self.name),
+        }
+    }
+
+    /// The chip under the name a `Prompt::label` gave it, when there was one.
+    pub fn named(self, label: Option<String>) -> Chip {
+        match label {
+            Some(name) => Chip { name, ..self },
+            None => self,
+        }
+    }
+
+    /// The name inside a `Prompt::label`'s text.
+    pub fn label_of(text: &str) -> Option<String> {
+        let name = text.strip_prefix('[')?.strip_suffix(']')?;
+        let n = name.strip_prefix("Image ").or_else(|| {
+            let (n, _) = name.strip_prefix("File ")?.split_once(" · ")?;
+            Some(n)
+        })?;
+        n.parse::<usize>().ok().map(|_| name.into())
     }
 }
 
@@ -343,6 +385,7 @@ impl Part {
                 } else {
                     ChipKind::Link
                 },
+                saved: None,
             },
         }
     }
@@ -351,7 +394,11 @@ impl Part {
     pub fn chip_of_text(text: &str) -> Option<Chip> {
         let chip = |path: &str, kind| {
             let name = file_name(Path::new(path));
-            Some(Chip { name, kind })
+            Some(Chip {
+                name,
+                kind,
+                saved: None,
+            })
         };
         if let Some(path) = text
             .strip_prefix("The file ")

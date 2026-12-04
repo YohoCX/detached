@@ -75,10 +75,10 @@ the chat title and “No repos attached.”
    and calls. Archive groups transcripts by session and opens them read-only. Expanding an archived
    session preserves its archived state. Clear deletes only the listed Detached-created archived
    chats in Before sessions. The Chats menu disables Archive while the conversation is busy.
-8. The host accepts prompts with images, inline text files and host file references. An offline
-   composer keeps its draft and pauses sending. It clears the submitted draft when the mirror
-   reports that prompt as sent. A returned prompt stays in the draft. If the reply drops, a
-   fresh snapshot can still confirm the send.
+8. The host takes images, inline text files and host file references. An offline composer keeps
+   its draft, pauses sending, clears it once the mirror reports it sent and keeps a returned one.
+   `Chat::submit` numbers attachments (`Image N`, `File N · name`), sends each as `[name]` before
+   its part, copies it to `<data>/chats/<chat id>/` (`Chip::saved`); a click opens it in Quick Look.
 9. Restore previews belong to a turn's change entry and have their own IDs. A confirmation for
    an older preview is refused. If the checkout changed since preview, the host shows a fresh plan
    for approval. Both the transcript and the session room use the same command.

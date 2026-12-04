@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use detached_core::adapters::{self, CLAUDE, Config, PROVIDERS, Provider};
 use detached_core::backend::{
-    Kind, Model, Prompt, Setting, SlashCommand, Spec, StopReason, Update, random,
+    Chip, Kind, Model, Part, Prompt, Setting, SlashCommand, Spec, StopReason, Update, random,
 };
 use detached_core::chat_index::{self, Entry, Home};
 use detached_core::chat_settings::{Choices, Preset};
@@ -327,7 +327,7 @@ impl Chat {
         self.submit(prompt.into().into(), cx)
     }
 
-    pub(crate) fn submit(&mut self, submission: Submission, cx: &mut Context<Self>) -> bool {
+    pub(crate) fn submit(&mut self, mut submission: Submission, cx: &mut Context<Self>) -> bool {
         if self.is_mirror()
             || self.terminal
             || self.live(cx).is_some_and(|s| s.read(cx).is_worker())
@@ -364,9 +364,56 @@ impl Chat {
                     .map_or_else(String::new, |c| c.name.clone()),
                 false => prompt.text.clone(),
             });
+        self.keep_attachments(&mut submission.prompt, cx);
         s.update(cx, |s, cx| s.submit(submission, cx));
         cx.notify();
         true
+    }
+
+    /// How many attachments the chat's messages and queue carry, which numbers the next ones.
+    pub fn attachments(&self, cx: &App) -> usize {
+        let queued = self.current().map(|s| s.read(cx).queued());
+        let queued = queued.iter().flatten().map(|(_, chips)| chips.len());
+        let sent = self.feed(cx).map(|(_, it)| match it {
+            Item::Attached(chips) => chips.len(),
+            _ => 0,
+        });
+        sent.chain(queued).sum()
+    }
+
+    /// Numbers the prompt's parts and copies each into the chat's folder.
+    fn keep_attachments(&self, prompt: &mut Prompt, cx: &App) {
+        if prompt.parts.is_empty() || !prompt.chips.is_empty() {
+            return;
+        }
+        let dir = crate::core(cx).data_dir.join("chats").join(&self.id);
+        let first = self.attachments(cx);
+        prompt.chips = (prompt.parts.iter().enumerate())
+            .map(|(i, part)| {
+                let chip = part.chip();
+                let n = first + i + 1;
+                Chip {
+                    name: chip.numbered(n),
+                    saved: Some(dir.join(format!("{n}-{}", chip.name))),
+                    ..chip
+                }
+            })
+            .collect();
+        let copies: Vec<_> = (prompt.parts.iter().cloned())
+            .zip(prompt.chips.iter().filter_map(|c| c.saved.clone()))
+            .collect();
+        blocking::run(cx, move || {
+            std::fs::create_dir_all(&dir)?;
+            for (part, to) in copies {
+                match part {
+                    Part::Image { data, .. } => std::fs::write(to, data)?,
+                    Part::File { text: Some(t), .. } => std::fs::write(to, t)?,
+                    Part::File { path, .. } => std::fs::copy(path, to).map(drop)?,
+                }
+            }
+            std::io::Result::Ok(())
+        })
+        .detach();
     }
 
     fn changed(&mut self, s: Entity<Session>, cx: &mut Context<Self>) {
@@ -413,6 +460,7 @@ impl Chat {
                 cx.emit(Returned(Prompt {
                     text,
                     parts: std::mem::take(&mut back),
+                    ..Prompt::default()
                 }));
                 if self.first_user(cx).is_none() {
                     self.topic = None;
@@ -437,7 +485,14 @@ impl Chat {
             }
             if let Some(text) = unsent {
                 let queued = s.update(cx, |s, _| std::mem::take(&mut s.queue));
-                self.send(Prompt { text, parts: back }, cx);
+                self.send(
+                    Prompt {
+                        text,
+                        parts: back,
+                        ..Prompt::default()
+                    },
+                    cx,
+                );
                 for p in queued {
                     self.submit(p, cx);
                 }

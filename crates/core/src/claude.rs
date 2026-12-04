@@ -785,7 +785,8 @@ fn content(prompt: &Prompt) -> Value {
     let text = |t: &str| json!({"type": "text", "text": t});
     let mut blocks = vec![text(&prompt.text)];
     blocks.retain(|_| !prompt.text.is_empty());
-    for part in &prompt.parts {
+    for (i, part) in prompt.parts.iter().enumerate() {
+        blocks.extend(prompt.label(i).map(|l| text(&l)));
         blocks.push(match part {
             Part::Image { mime, data } => json!({"type": "image", "source": {
                 "type": "base64", "media_type": mime, "data": backend::base64(data)}}),

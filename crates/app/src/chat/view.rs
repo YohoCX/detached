@@ -30,6 +30,7 @@ use detached_core::types::Side;
 
 use super::Chat;
 use crate::files::{DragFile, Links, Markdown};
+use crate::shell::popups::{QuickLookItem, open_quick_look};
 use crate::ui::key_hints::HintClick;
 use crate::ui::theme::chat as size;
 use crate::ui::{self, DrawnMenu, Icon, radius, space, text, theme};
@@ -299,7 +300,7 @@ impl ChatView {
             cx.observe_in(&session, window, |this, session, window, cx| {
                 this.transcript = None;
                 this.reconcile_prompt(window, cx);
-                if let Some(Prompt { text, parts }) = super::session::returned(&session, cx) {
+                if let Some(Prompt { text, parts, .. }) = super::session::returned(&session, cx) {
                     this.attached
                         .extend(parts.into_iter().map(Attached::restored));
                     this.input.update(cx, |s, cx| {
@@ -476,7 +477,11 @@ impl ChatView {
             Activity::global(cx).update(cx, |a, cx| a.say(note, false, cx));
             return;
         }
-        let prompt = Prompt { text, parts };
+        let prompt = Prompt {
+            text,
+            parts,
+            ..Prompt::default()
+        };
         let chat = self.session.read(cx);
         if !chat.is_mirror() {
             if self.session.update(cx, |s, cx| s.send(prompt, cx)) {
@@ -695,9 +700,10 @@ impl ChatView {
         });
         let chips = chips.collect::<Vec<_>>();
         let no_images = self.takes_no_images(cx);
+        let first = self.session.read(cx).attachments(cx) + 1;
         let files = self.attached.iter().enumerate().map(|(i, a)| {
             let remove = self.me.clone();
-            let name = a.part.chip().name;
+            let name = a.part.chip().numbered(first + i);
             let (label, tip, bad) = match &a.part {
                 _ if a.reading => (format!("{name} · reading…"), "Reading".to_string(), false),
                 _ if a.note.is_some() => (name, a.note.clone().unwrap_or_default(), true),
@@ -2064,11 +2070,46 @@ impl ChatView {
                 .into_any_element(),
             Item::Attached(chips) => {
                 let names: Vec<_> = chips.iter().map(|c| c.name.as_str()).collect();
-                let text = format!("Attached: {}", names.join(", "));
-                self.row(i, text.clone())
+                let looks: Rc<Vec<_>> = Rc::new(
+                    (chips.iter())
+                        .filter_map(|c| {
+                            Some(QuickLookItem::Loose {
+                                name: c.name.clone(),
+                                path: c.saved.as_ref()?.display().to_string(),
+                            })
+                        })
+                        .collect(),
+                );
+                let mut at = 0;
+                let links = chips.iter().enumerate().flat_map(|(j, c)| {
+                    let sep = (j > 0).then(|| ", ".into_any_element());
+                    let name = div().child(c.name.clone());
+                    let name = match c.saved {
+                        None => name.into_any_element(),
+                        Some(_) => {
+                            let (k, looks) = (at, looks.clone());
+                            at += 1;
+                            name.id(SharedString::from(format!("chat.attachment.{}", c.name)))
+                                .test_support()
+                                .aria_label(c.name.clone())
+                                .cursor_pointer()
+                                .text_color(t.accent)
+                                .hover(|s| s.underline())
+                                .on_click(move |_, window, cx| {
+                                    open_quick_look(looks.to_vec(), k, None, window, cx)
+                                })
+                                .into_any_element()
+                        }
+                    };
+                    sep.into_iter().chain([name])
+                });
+                self.row(i, format!("Attached: {}", names.join(", ")))
+                    .flex()
+                    .flex_wrap()
                     .text_size(text::small())
                     .text_color(t.muted)
-                    .child(text)
+                    .child("Attached: ")
+                    .children(links.collect::<Vec<_>>())
                     .into_any_element()
             }
             Item::Woken => self

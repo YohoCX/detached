@@ -24,6 +24,7 @@ use crate::dock::{self, AppSpec};
 use changes::Changes;
 pub(crate) use changes::{Compared, compared};
 pub(crate) use code::language_for;
+pub(crate) use content::format as image_format;
 use loose::LooseDocs;
 pub(crate) use markdown::{data_image, is_markdown};
 use tree::Tree;

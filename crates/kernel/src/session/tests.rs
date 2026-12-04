@@ -765,6 +765,7 @@ fn remote_chat_commands_race_by_ask_id_and_reject_an_old_restore(cx: &mut TestAp
             path: "brief.txt".into(),
             text: Some("Keep this on the host.".into()),
         }],
+        ..Default::default()
     };
     let send = || ChatAction::Prompt {
         receipt: "prompt-id".into(),
@@ -853,10 +854,9 @@ fn remote_chat_commands_race_by_ask_id_and_reject_an_old_restore(cx: &mut TestAp
                 .count(),
             1
         );
-        assert!(
-            chat.feed(cx)
-                .any(|(_, i)| matches!(i, Item::Attached(chips) if chips[0].name == "brief.txt"))
-        );
+        assert!(chat.feed(cx).any(
+            |(_, i)| matches!(i, Item::Attached(chips) if chips[0].name == "File 1 · brief.txt")
+        ));
         chat.feed(cx)
             .find_map(|((k, _), item)| match item {
                 Item::Changes { id, .. } => {
@@ -2243,6 +2243,7 @@ fn a_queued_prompt_comes_back_with_its_attachments(cx: &mut TestAppContext) {
             let prompt = Prompt {
                 text: "look".into(),
                 parts: vec![file.clone()],
+                ..Default::default()
             };
             s.prompt_parts(prompt, cx);
             s.cancel(cx);

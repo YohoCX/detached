@@ -1396,6 +1396,7 @@ fn a_prompt_s_parts_go_as_the_blocks_the_agent_takes_and_as_text_or_a_refusal_ot
     let prompt = Prompt {
         text: "parts".into(),
         parts: vec![image, doc.clone(), link.clone()],
+        ..Default::default()
     };
     adapter.prompt(&id, &prompt, TurnConfig::default()).unwrap();
     let kinds = "text,image:image/png,resource:file:///w/my%20file.rs,link:file:///w/big.bin";
@@ -1406,6 +1407,7 @@ fn a_prompt_s_parts_go_as_the_blocks_the_agent_takes_and_as_text_or_a_refusal_ot
     let files = Prompt {
         text: "parts".into(),
         parts: vec![doc, link],
+        ..Default::default()
     };
     adapter.prompt(&id, &files, TurnConfig::default()).unwrap();
     assert_eq!(text(&rx).0, "text,text,link:file:///w/big.bin");
@@ -1426,6 +1428,7 @@ fn a_user_message_chunk_of_an_image_or_a_link_is_a_chip() {
     let chip = Chip {
         name: "a.bin".into(),
         kind: ChipKind::Link,
+        saved: None,
     };
     assert_eq!(chunk(link), Some(Update::Attached(vec![chip])));
 }
@@ -1448,6 +1451,7 @@ fn a_replayed_resource_or_file_text_is_a_chip_and_a_file_uri_encodes_every_reser
         Some(Update::Attached(vec![Chip {
             name: "a b#c?d%e.rs".into(),
             kind,
+            saved: None,
         }]))
     };
     assert_eq!(chunk(resource), chip(ChipKind::Text));

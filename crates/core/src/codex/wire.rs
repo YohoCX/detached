@@ -75,7 +75,8 @@ pub(super) fn prompt(p: &Prompt) -> Value {
     if !p.text.is_empty() {
         input.push(json!({"type": "text", "text": p.text}));
     }
-    for part in &p.parts {
+    for (i, part) in p.parts.iter().enumerate() {
+        input.extend(p.label(i).map(|l| json!({"type": "text", "text": l})));
         let v = match part {
             Part::Image { mime, data } => {
                 let url = format!("data:{mime};base64,{}", backend::base64(data));
@@ -289,13 +290,15 @@ pub(super) fn past_turn(turn: &Value) -> Vec<Update> {
         match item["type"].as_str() {
             Some("userMessage") => {
                 let mut words = vec![];
-                let mut chips = vec![];
+                let (mut chips, mut label) = (vec![], None);
                 for input in array(&item["content"]) {
                     match input["type"].as_str() {
                         Some("text") => {
                             let t = text(&input["text"]);
-                            if let Some(chip) = Part::chip_of_text(t) {
-                                chips.push(chip);
+                            if let Some(name) = backend::Chip::label_of(t) {
+                                label = Some(name);
+                            } else if let Some(chip) = Part::chip_of_text(t) {
+                                chips.push(chip.named(label.take()));
                             } else {
                                 words.push(t);
                             }
@@ -305,7 +308,7 @@ pub(super) fn past_turn(turn: &Value) -> Vec<Update> {
                                 .strip_prefix("data:")
                                 .and_then(|v| v.split(';').next())
                                 .unwrap_or("image/png");
-                            chips.push(backend::Chip::image(mime));
+                            chips.push(backend::Chip::image(mime).named(label.take()));
                         }
                         _ => {}
                     }

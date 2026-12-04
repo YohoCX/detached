@@ -16,7 +16,7 @@
 //!   `initialize` lists the skills it loads among the commands, as the CLI does, and `fake.json`'s
 //!   `commands` by name;
 //! - `parts` says the kinds of the prompt's content blocks: `text`, `image:<mime>`, comma separated,
-//!   empty for a plain string;
+//!   empty for a plain string; `labels` the bracketed text blocks that name the parts;
 //! - `api` calls `$ANTHROPIC_BASE_URL/v1/messages` and says the status line;
 //! - `config <path> <text>` writes the file and reports it as `ConfigChange` where the CLI does;
 //! - `wait <name>` waits for `$CLAUDE_CONFIG_DIR/<name>`;
@@ -971,6 +971,12 @@ impl Turn<'_> {
                 self.say(&format!("project settings {on}"));
             }
             "parts" => self.say(&self.kinds),
+            "labels" => {
+                let texts = self.content.as_array().into_iter().flatten();
+                let texts = texts.filter_map(|b| b["text"].as_str());
+                let labels: Vec<_> = texts.filter(|t| t.starts_with('[')).collect();
+                self.say(&labels.join(","));
+            }
             "effort" => {
                 let effort = self.shared.lock().unwrap().effort.clone();
                 self.say(&format!("effort {effort}"));

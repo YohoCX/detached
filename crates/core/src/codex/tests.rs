@@ -627,6 +627,7 @@ fn a_prompt_keeps_its_files_and_images_in_the_resumed_turn() {
                 data: vec![0, 1, 2],
             },
         ],
+        ..Default::default()
     };
     session.prompt(&prompt).unwrap();
     assert_eq!(turn(&rx).0, "attached");

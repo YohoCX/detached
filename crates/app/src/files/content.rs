@@ -136,7 +136,7 @@ pub(super) fn tab_value(resource: &Resource<TabContent>, scope: &Scope) -> Optio
     resource.value.clone()
 }
 
-fn format(path: &Path) -> Option<ImageFormat> {
+pub(crate) fn format(path: &Path) -> Option<ImageFormat> {
     Some(
         match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
             "png" => ImageFormat::Png,
