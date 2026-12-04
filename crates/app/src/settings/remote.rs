@@ -76,7 +76,7 @@ struct RemotePage {
     restarting: RestartPhase,
     was_online: bool,
     relay_changed: bool,
-    start_at_login: bool,
+    start_at_login: Option<bool>,
     feedback: Option<(String, bool)>,
     _info_task: Option<Task<()>>,
     _update_task: Option<Task<()>>,
@@ -119,7 +119,7 @@ impl RemotePage {
             restarting: RestartPhase::Idle,
             was_online: false,
             relay_changed: false,
-            start_at_login: false,
+            start_at_login: (!cfg!(target_os = "macos") || cx.is_test()).then_some(false),
             feedback: None,
             _info_task: None,
             _update_task: None,
@@ -128,6 +128,21 @@ impl RemotePage {
             _scope_subs: Vec::new(),
             _global_subs: global_subs,
         };
+        #[cfg(target_os = "macos")]
+        if page.start_at_login.is_none() {
+            let login = blocking::run(cx, crate::owner::launchd::starts_at_login);
+            cx.spawn(async move |this, cx| {
+                let result = login.await;
+                _ = this.update(cx, |this, cx| {
+                    match result {
+                        Ok(enabled) => this.start_at_login = Some(enabled),
+                        Err(e) => this.feedback = Some((e.to_string(), true)),
+                    }
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         let data_dir = core(cx).data_dir.clone();
         let load_key = blocking::run(cx, move || host_key_id(&data_dir));
         cx.spawn(async move |this, cx| {
@@ -384,7 +399,10 @@ impl RemotePage {
         if self.busy {
             return;
         }
-        let next = !self.start_at_login;
+        let Some(current) = self.start_at_login else {
+            return;
+        };
+        let next = !current;
         self.busy = true;
         self.feedback = None;
         let task = set_start_at_login(next, cx);
@@ -394,9 +412,9 @@ impl RemotePage {
                 this.busy = false;
                 match result {
                     Ok(()) => {
-                        this.start_at_login = next;
+                        this.start_at_login = Some(next);
                         let msg = if next {
-                            "Start at login enabled (detached.service + linger)"
+                            "Start at login enabled"
                         } else {
                             "Start at login disabled"
                         };
@@ -709,10 +727,12 @@ impl Render for RemotePage {
             .child(remote_switch)
             .into_any_element(),
         ];
-        if !is_remote {
+        if self.scope.id().is_local()
+            && let Some(enabled) = self.start_at_login
+        {
             let login_switch = ui::page::toggle(
                 "settings.remote.startAtLogin",
-                self.start_at_login,
+                enabled,
                 "Start at login",
                 window,
                 cx,
@@ -722,8 +742,11 @@ impl Render for RemotePage {
                 item(
                     "Start at login",
                     Some(
-                        "Also enables linger (`loginctl enable-linger`) so Detached runs after reboot without a graphical login."
-                            .into(),
+                        if cfg!(target_os = "macos") {
+                            "Launch a windowless host at your next Mac login. To start it now, quit Detached and run detached-cli host start."
+                        } else {
+                            "Also enables linger (`loginctl enable-linger`) so Detached runs after reboot without a graphical login."
+                        }.into(),
                     ),
                     cx,
                 )

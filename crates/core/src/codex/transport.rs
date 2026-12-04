@@ -65,12 +65,6 @@ impl Transport {
             }
             let _ = read.send(Input::Eof);
         });
-        let child = proc.clone();
-        thread::spawn(move || {
-            while child.wait(Duration::from_secs(3600)).is_none() {}
-            // A descendant can inherit the pipes and keep them open after Codex exits.
-            child.kill();
-        });
         Ok(Self {
             send,
             recv,

@@ -317,6 +317,23 @@ fn chat_rows(chats: &[&Past], index: &mut usize, cx: &App) -> impl IntoElement {
                 .aria_label(past.title.clone())
                 .gap(GAP)
                 .p(GAP)
+                .when(past.owned, |row| {
+                    let edit = kernel::calls::HistoryEdit {
+                        provider: past.provider.clone(),
+                        repo: repo.clone(),
+                        id: past.id.clone(),
+                        archived: Some(!past.archived()),
+                    };
+                    row.on_aux_click(move |event, window, cx| {
+                        if event.is_secondary() {
+                            crate::chat::history_menu(edit.clone(), None, true, cx).show(
+                                event.position(),
+                                window,
+                                cx,
+                            );
+                        }
+                    })
+                })
                 .on_hint_click(move |_, window, cx| dock::show(doc.clone(), window, cx))
                 .child(div().flex_1().truncate().child(past.title.clone()))
                 .child(

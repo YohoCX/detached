@@ -133,6 +133,7 @@ impl Review {
             .iter()
             .filter(|r| match action {
                 Action::Merge => r.can_merge(),
+                Action::Rebase => r.can_rebase(),
                 Action::Publish { .. } => r.can_publish(),
                 Action::Check => false,
             })
@@ -286,6 +287,7 @@ impl Review {
                 .child(ui::placeholder(message, cx));
         };
         let merge = rows.iter().filter(|r| r.can_merge()).count();
+        let rebase = rows.iter().filter(|r| r.can_rebase()).count();
         let publish = rows.iter().filter(|r| r.can_publish()).count();
         let actions = match &self.confirm {
             Some((action, rows)) => confirmation(action, rows, online, cx).into_any_element(),
@@ -334,6 +336,19 @@ impl Review {
                                 this.request(Action::Publish { title }, cx);
                             },
                         )),
+                    )
+                })
+                .when(online && !running && rebase > 0, |d| {
+                    d.child(
+                        ui::button(
+                            "review.rebase",
+                            format!("Rebase & accept ({})…", repos(rebase)),
+                            cx,
+                        )
+                        .test_support()
+                        .on_hint_click(
+                            cx.listener(|this, _, _, cx| this.request(Action::Rebase, cx)),
+                        ),
                     )
                 })
                 .when(online && !running && merge > 0, |d| {
@@ -446,6 +461,14 @@ impl Review {
                     Signal::Neutral
                 },
             ),
+            Ok(Merge::Rebase { head, .. }) => (
+                format!(
+                    "Rebase onto {} · {}",
+                    row.target.as_deref().unwrap_or_default(),
+                    short(head)
+                ),
+                Signal::Wait,
+            ),
             Err(_) if no_base => ("Needs a base".into(), Signal::Neutral),
             Err(e) if row.commit.is_ok() => (e.clone(), Signal::Fail),
             Err(_) => ("Unavailable".into(), Signal::Neutral),
@@ -457,12 +480,20 @@ impl Review {
         let results = run.results.iter().filter(|(saved, _, outcome)| {
             saved.checkout == row.checkout
                 && (matches!(outcome, Outcome::Failed(_))
-                    || row.commit.as_ref().is_ok_and(|c| c.sha == saved.commit.sha))
+                    || row.commit.as_ref().is_ok_and(|c| {
+                        c.sha == saved.commit.sha
+                            || matches!(outcome, Outcome::Rebased { sha } if *sha == c.sha)
+                    }))
         });
         let results: Vec<_> = results
             .filter_map(|(_, _, outcome)| {
                 let (message, signal) = match outcome {
                     Outcome::Merged => return None,
+                    Outcome::Rebased { .. } if matches!(row.gate, Ok(Status::Needed)) => (
+                        "Run the check on the rebased commit before accepting.".into(),
+                        Signal::Wait,
+                    ),
+                    Outcome::Rebased { .. } => return None,
                     Outcome::Checked { passed, summary } => {
                         if !matches!(row.gate, Ok(Status::Needed)) {
                             return None;
@@ -709,10 +740,11 @@ fn confirmation(
     online: bool,
     cx: &Context<Review>,
 ) -> impl IntoElement + use<> {
-    let verb = if *action == Action::Merge {
-        "Merge"
-    } else {
-        "Push and open MRs for"
+    let verb = match action {
+        Action::Rebase => "Rebase and accept",
+        Action::Merge => "Merge",
+        Action::Publish { .. } => "Push and open MRs for",
+        Action::Check => "Check",
     };
     let names = rows
         .iter()
@@ -732,6 +764,9 @@ fn confirmation(
         .flex_wrap()
         .gap(space::SM)
         .child(format!("{verb} {names}?"))
+        .when(*action == Action::Rebase, |d| {
+            d.child("A configured check must pass again on the rebased commit.")
+        })
         .child(div().flex_1())
         .child(
             ui::quiet_button("review.cancel", "Cancel", cx)
@@ -752,7 +787,6 @@ fn confirmation(
         )
 }
 
-/// A ghost button that shows its action's chord.
 fn hinted(
     id: &'static str,
     label: &'static str,
@@ -898,7 +932,6 @@ fn short(sha: &str) -> &str {
     sha.get(..7).unwrap_or(sha)
 }
 
-/// A table cell: an optional signal dot, then the value.
 fn cell(
     id: (&'static str, usize),
     value: String,

@@ -6,6 +6,7 @@ use std::any::Any;
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use detached_core::backend;
 use detached_core::error::{Error, Result};
@@ -333,7 +334,7 @@ pub(crate) fn changed(cx: &mut App) {
     Messages::global(cx).update(cx, |_, cx| cx.notify());
 }
 
-pub(crate) fn capture(scope: &ScopeId, cx: &App) -> View {
+pub(crate) fn capture(scope: &ScopeId, transcripts: &mut session::Transcripts, cx: &App) -> View {
     let local = Messages::get(cx);
     let mut ids: HashSet<_> = crate::chat::all(scope, cx)
         .flat_map(|chat| &chat.read(cx).sessions)
@@ -373,24 +374,25 @@ pub(crate) fn capture(scope: &ScopeId, cx: &App) -> View {
             .filter_map(|s| {
                 let s = s.read(cx);
                 (s.workspace() == scope && s.is_worker() && s.is_working())
-                    .then(|| (s.entry_id().into(), session::Snapshot::capture(s, cx)))
+                    .then(|| (s.entry_id().into(), transcripts.capture("worker", s, cx)))
             })
             .collect(),
     }
 }
 
-pub(crate) fn project(scope: &ScopeId, mut view: View, cx: &mut App) {
+pub(crate) fn project(scope: &ScopeId, mut view: View, cx: &mut App) -> Result<()> {
     Messages::global(cx).update(cx, |m, cx| {
         let workers = m.mirrored_workers.entry(scope.clone()).or_default();
         let working = std::mem::take(&mut view.working);
         workers.retain(|id, _| working.contains_key(id));
         for (id, snapshot) in working {
-            let worker = snapshot.project(scope, workers.get(&id), cx);
+            let worker = snapshot.project(scope, workers.get(&id), cx)?;
             workers.insert(id, worker);
         }
         m.mirrors.insert(scope.clone(), view);
         cx.notify();
-    });
+        Ok(())
+    })
 }
 
 fn fresh_name(saved: &Saved) -> String {
@@ -532,6 +534,7 @@ pub fn send(cx: &App, from: &str, m: &SendAct) -> Task<Result<String>> {
             text: m.text.clone(),
             reply_to: m.reply_to.clone(),
             read: false,
+            read_bytes: 0,
             report: false,
         },
     );
@@ -590,6 +593,7 @@ pub(crate) fn report_as(
             text,
             reply_to: None,
             read: false,
+            read_bytes: 0,
             report: true,
         },
     )
@@ -617,7 +621,7 @@ fn deliver(cx: &App, to: String, why: Wake, message: Message) -> Task<Result<()>
             {
                 saved.dispatches.remove(from);
             }
-            let inbox = &mut saved.inboxes.entry(to).or_default().messages;
+            let inbox = &mut Arc::make_mut(saved.inboxes.entry(to).or_default()).messages;
             if message.report
                 && let Some(kept) = inbox.iter().find(|m| m.id == message.id)
             {
@@ -789,16 +793,20 @@ pub(crate) fn user_turn(cx: &mut App, id: &str) {
     });
 }
 
-/// Marks the messages a read returned to `id` as read.
-pub(crate) fn mark_read(cx: &App, id: String, read: Vec<String>) -> Task<Result<()>> {
+pub(crate) fn mark_read(cx: &App, id: String, read: HashMap<String, usize>) -> Task<Result<()>> {
     write(
         cx,
         move |saved| {
             let mut changed = false;
             if let Some(inbox) = saved.inboxes.get_mut(&id) {
-                for m in &mut inbox.messages {
-                    if !m.read && read.contains(&m.id) {
-                        (m.read, changed) = (true, true);
+                for m in &mut Arc::make_mut(inbox).messages {
+                    if let Some(&end) = read.get(&m.id)
+                        && !m.read
+                        && (end > m.read_bytes || end == m.text.len())
+                    {
+                        m.read_bytes = end;
+                        m.read = end == m.text.len();
+                        changed = true;
                     }
                 }
             }
@@ -1012,6 +1020,7 @@ fn on_change<T: 'static>(
                 text,
                 reply_to: None,
                 read: false,
+                read_bytes: 0,
                 report: false,
             },
         );

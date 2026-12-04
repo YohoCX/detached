@@ -45,6 +45,13 @@ fn main() -> ExitCode {
             Err(Error::Cancelled) => return ExitCode::from(2),
             result => result.map(|()| ExitCode::SUCCESS),
         },
+        #[cfg(target_os = "macos")]
+        ["host", action @ ("start" | "stop" | "status")] => {
+            detached_app::owner::launchd::host(action).map(|message| {
+                println!("{message}");
+                ExitCode::SUCCESS
+            })
+        }
         ["q", query @ ..] if !query.is_empty() => ask(Ask::Q(query.join(" "))).map(|v| {
             println!("{v:#}");
             ExitCode::SUCCESS
@@ -64,6 +71,8 @@ fn main() -> ExitCode {
         }),
         _ => {
             eprintln!("{USAGE}");
+            #[cfg(target_os = "macos")]
+            eprintln!("       detached-cli host start|stop|status");
             #[cfg(unix)]
             eprintln!("{RECOVERY_USAGE}");
             return ExitCode::from(2);

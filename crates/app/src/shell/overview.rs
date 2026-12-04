@@ -1,7 +1,3 @@
-//! The Overview page in the center zone: Needs you (asks and ready Council fixes with inline
-//! actions), 3-line mission cards grouped "Ready to accept" and "Working", and the
-//! floating ⌘K dispatch bar triggering the existing switcher.
-
 use std::collections::HashMap;
 
 use detached_core::backend::Question;
@@ -32,8 +28,8 @@ pub(super) struct OverviewState {
 
 pub(super) fn render(
     waiting: &[Entry],
-    ready: &[MissionCard],
-    working: &[MissionCard],
+    attention: &[sessions::attention::MissionAttention],
+    (ready, working): (&[MissionCard], &[MissionCard]),
     live_turns_count: usize,
     two_col: bool,
     state: &Entity<OverviewState>,
@@ -46,7 +42,7 @@ pub(super) fn render(
         .map_or_else(|| "Overview".into(), |name| format!("Overview · {name}"));
     let summary = format!(
         "{} waiting for you · {} ready to accept · {} {} running",
-        waiting.len(),
+        waiting.len() + attention.len(),
         ready.len(),
         live_turns_count,
         if live_turns_count == 1 {
@@ -106,7 +102,12 @@ pub(super) fn render(
         .filter(|e| waiting::matches_machine(e, filter.as_ref()))
         .collect();
 
-    let needs_section = (!waiting.is_empty()).then(|| {
+    let extra: Vec<_> = attention
+        .iter()
+        .filter(|r| filter.as_ref().is_none_or(|m| m == &r.scope.machine))
+        .collect();
+    let count = filtered.len() + extra.len();
+    let needs_section = (!waiting.is_empty() || !attention.is_empty()).then(|| {
         let hint = if jump_chord.is_empty() {
             String::new()
         } else {
@@ -116,12 +117,12 @@ pub(super) fn render(
             Some(machine) => format!(
                 "Needs you · {} · {}",
                 waiting::machine_label(machine, cx),
-                filtered.len()
+                count
             ),
-            None if show_machine => format!("Needs you · All machines · {}", filtered.len()),
-            None => format!("Needs you · {}", filtered.len()),
+            None if show_machine => format!("Needs you · All machines · {count}"),
+            None => format!("Needs you · {count}"),
         };
-        let list = if filtered.is_empty()
+        let list = if count == 0
             && let Some(machine) = &filter
         {
             let state = state.clone();
@@ -156,16 +157,55 @@ pub(super) fn render(
                 )
                 .into_any_element()
         } else {
+            let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
+            for (i, entry) in filtered.into_iter().enumerate() {
+                let owner = waiting::owner(entry, cx).map(|(ws, id)| {
+                    (
+                        entry
+                            .scope
+                            .clone()
+                            .unwrap_or_else(|| kernel::calls::ScopeId::local(ws)),
+                        id,
+                    )
+                });
+                let name = owner.map_or_else(
+                    || ("Workspace".into(), String::new()),
+                    |(scope, id)| {
+                        (
+                            sessions::attention::mission_name(&scope, &id, cx),
+                            scope.ui_key("", &[&id]),
+                        )
+                    },
+                );
+                groups.entry(name).or_default().push(waiting_card(
+                    i,
+                    entry,
+                    show_machine,
+                    state,
+                    cx,
+                ));
+            }
+            for row in extra {
+                groups
+                    .entry((
+                        sessions::attention::mission_name(&row.scope, &row.session, cx),
+                        row.scope.ui_key("", &[&row.session]),
+                    ))
+                    .or_default()
+                    .push(row.row(cx));
+            }
             div()
                 .flex()
                 .flex_col()
                 .gap(space::SM)
-                .children(
-                    filtered
-                        .iter()
-                        .enumerate()
-                        .map(|(i, entry)| waiting_card(i, entry, show_machine, state, cx)),
-                )
+                .children(groups.into_iter().map(|((name, _), rows)| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(space::XS)
+                        .child(section_label(name, cx))
+                        .children(rows)
+                }))
                 .into_any_element()
         };
         div()
@@ -244,76 +284,63 @@ pub(super) fn render(
             ))
     });
 
-    let chats = chat::open(cx);
-    let working_chats = chat_rows(
-        "Working chats",
-        "overview.workingChats",
-        chat::State::Working,
-        &chats,
-        cx,
-    );
-    let done_chats = chat_rows(
-        "Done chats",
-        "overview.doneChats",
-        chat::State::Done,
-        &chats,
-        cx,
-    );
+    let completed = completed_missions(cx);
     let empty_missions = (waiting.is_empty()
+        && attention.is_empty()
         && ready.is_empty()
         && working.is_empty()
-        && working_chats.is_none()
-        && done_chats.is_none())
-    .then(|| {
-        ui::card(div(), cx)
-            .id("overview.empty")
-            .test_support()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(space::LG)
-            .px(space::XL)
-            .py(space::LG)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::XXS)
-                    .child(
-                        div()
-                            .text_size(text::body())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.fg)
-                            .child("All quiet"),
-                    )
-                    .child(
-                        div()
-                            .text_size(text::small())
-                            .text_color(t.muted)
-                            .child("Start a new mission or open Main checkouts from the rail."),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::SM)
-                    .child(
-                        ui::quiet_button("overview.main", "Main checkouts", cx)
-                            .test_support()
-                            .h(segment::height())
-                            .on_hint_click(|_, w, cx| {
-                                sessions::select(detached_core::sessions::MAIN, w, cx)
-                            }),
-                    )
-                    .child(
-                        ui::primary_button("overview.newMission", "New mission", cx)
-                            .test_support()
-                            .h(segment::height())
-                            .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "mission.new")),
-                    ),
-            )
-    });
+        && completed.is_none()
+        && live_turns_count == 0)
+        .then(|| {
+            ui::card(div(), cx)
+                .id("overview.empty")
+                .test_support()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(space::LG)
+                .px(space::XL)
+                .py(space::LG)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(space::XXS)
+                        .child(
+                            div()
+                                .text_size(text::body())
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.fg)
+                                .child("All quiet"),
+                        )
+                        .child(
+                            div()
+                                .text_size(text::small())
+                                .text_color(t.muted)
+                                .child("Start a new mission or open Main checkouts from the rail."),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::SM)
+                        .child(
+                            ui::quiet_button("overview.main", "Main checkouts", cx)
+                                .test_support()
+                                .h(segment::height())
+                                .on_hint_click(|_, w, cx| {
+                                    sessions::select(detached_core::sessions::MAIN, w, cx)
+                                }),
+                        )
+                        .child(
+                            ui::primary_button("overview.newMission", "New mission", cx)
+                                .test_support()
+                                .h(segment::height())
+                                .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "mission.new")),
+                        ),
+                )
+        });
 
     let switch_chord = keymap::chord_for("session.switch", cx);
     let everywhere_chord = keymap::chord_for("search.everywhere", cx);
@@ -350,7 +377,7 @@ pub(super) fn render(
                         .truncate()
                         .text_size(text::body())
                         .text_color(t.muted)
-                        .child("Jump to session, file, !123, or type a new mission…"),
+                        .child("Find a session, chat, tab, or !123…"),
                 )
                 .when(!switch_chord.is_empty(), |b| {
                     b.child(ui::kbd(switch_chord, cx))
@@ -383,72 +410,110 @@ pub(super) fn render(
                 .gap(space::XL)
                 .child(head)
                 .children(needs_section)
+                .children(completed)
                 .children(ready_section)
                 .children(working_section)
-                .children(working_chats)
-                .children(done_chats)
                 .children(empty_missions),
         )
         .child(dispatch)
         .into_any_element()
 }
 
-fn chat_rows(
-    title: &'static str,
-    id: &'static str,
-    state: chat::State,
-    chats: &[(String, u32, Entity<chat::Chat>)],
-    cx: &App,
-) -> Option<AnyElement> {
-    let t = theme(cx);
-    let rows = chats
-        .iter()
-        .filter(|(.., chat)| chat.read(cx).state(cx) == state)
-        .enumerate()
-        .map(|(i, (repo, _, chat_entity))| {
-            let chat = chat_entity.read(cx);
-            let title = chat::title_with_topic(repo, chat.topic(cx), cx);
-            let (session, place) = (data::chat_session(chat, cx), chat::chat_place(chat, cx));
-            let at = if session == place {
-                session
-            } else {
-                format!("{session} · {place}")
-            };
-            let last = chat.feed(cx).rev().find_map(|(_, item)| match item {
-                Item::User(text) | Item::Text(text) => Some(util::clip(text, 240)),
-                _ => None,
-            });
-            let chat_entity = chat_entity.clone();
-            ui::card_button((id, i), cx)
-                .test_support()
-                .aria_label(format!("{title} · {at}"))
-                .flex_col()
-                .items_start()
-                .gap(space::XS)
-                .p(space::LG)
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                .children(last.map(|message| {
-                    div()
-                        .id("overview.chatMessage")
-                        .test_support()
-                        .aria_label(message.clone())
-                        .child(message)
-                }))
-                .child(div().text_size(text::label()).text_color(t.muted).child(at))
-                .on_hint_click(move |_, _, cx| chat::show_chat(&chat_entity, cx))
-        })
-        .collect::<Vec<_>>();
-    (!rows.is_empty()).then(|| {
+fn completed_missions(cx: &App) -> Option<AnyElement> {
+    let w = Workspace::get(cx);
+    let mut latest = std::collections::BTreeMap::new();
+    for (_, _, entity) in chat::open(cx) {
+        let chat = entity.read(cx);
+        let Some((_, id)) = chat.owner() else {
+            continue;
+        };
+        if chat.state(cx) != chat::State::Done {
+            continue;
+        }
+        let Some(run) = chat.current().and_then(|s| s.read(cx).last_run()) else {
+            continue;
+        };
+        let at = run.finished_at_ms;
+        let key = w.scope().id().ui_key("sidebar.reviewed", &[id]);
+        if kernel::ui_state::get::<i64>(&key, cx).is_some_and(|seen| seen >= at) {
+            continue;
+        }
+        let row = latest
+            .entry(id.to_owned())
+            .or_insert((at, key, entity.clone()));
+        if at > row.0 {
+            row.0 = at;
+            row.2 = entity;
+        }
+    }
+    if latest.is_empty() {
+        return None;
+    }
+    let mut latest: Vec<_> = latest.into_iter().collect();
+    latest.sort_by_key(|(_, (at, ..))| std::cmp::Reverse(*at));
+    Some(
         div()
-            .id(id)
+            .id("overview.completed")
             .test_support()
             .flex()
             .flex_col()
             .gap(space::SM)
-            .child(section_label(format!("{title} · {}", rows.len()), cx))
-            .children(rows)
-            .into_any_element()
-    })
+            .child(section_label("While you were away", cx))
+            .children(
+                latest
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (id, (at, key, entity)))| {
+                        let c = entity.read(cx);
+                        let title = data::chat_session(c, cx);
+                        let detail = c
+                            .feed(cx)
+                            .rev()
+                            .find_map(|(_, item)| match item {
+                                Item::Text(text) => Some(util::clip(text, 240)),
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| {
+                                c.topic(cx)
+                                    .map_or_else(|| "Turn finished".into(), util::first_line)
+                            });
+                        let dismiss = key.clone();
+                        ui::card(div(), cx)
+                            .flex()
+                            .items_center()
+                            .gap(space::SM)
+                            .p(space::MD)
+                            .child(
+                                ui::pressable(("overview.completed.open", i))
+                                    .test_support()
+                                    .aria_label(title.clone())
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex_col()
+                                    .items_start()
+                                    .child(title)
+                                    .child(div().truncate().text_size(text::small()).child(detail))
+                                    .on_hint_click(move |_, _, cx| {
+                                        kernel::ui_state::set(&key, at, cx);
+                                        chat::show_chat(&entity, cx);
+                                    }),
+                            )
+                            .child(
+                                ui::quiet_button(
+                                    SharedString::from(format!("overview.completed.dismiss.{id}")),
+                                    "Dismiss",
+                                    cx,
+                                )
+                                .test_support()
+                                .on_hint_click(move |_, w, cx| {
+                                    kernel::ui_state::set(&dismiss, at, cx);
+                                    w.refresh();
+                                }),
+                            )
+                    }),
+            )
+            .into_any_element(),
+    )
 }
 
 fn waiting_card(

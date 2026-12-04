@@ -15,6 +15,8 @@ use kernel::ui_state;
 mod session_cli;
 
 fn main() {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    detached_core::proc::run_agent_leash();
     #[cfg(target_os = "linux")]
     if std::env::var_os("APPIMAGE").is_some()
         && std::env::var_os("ARGV0")
@@ -46,7 +48,7 @@ fn main() {
     }
     let smoke = args.iter().any(|a| a == "--smoke");
     let session = cfg!(debug_assertions) && args.iter().any(|a| a == "--session");
-    let service = cfg!(target_os = "linux")
+    let service = cfg!(any(target_os = "linux", target_os = "macos"))
         && !smoke
         && !session
         && args.iter().any(|a| a == "--host-service");
@@ -82,7 +84,7 @@ fn main() {
     {
         _ = detached_core::crash::install(&dir);
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     let signals = service.then(|| {
         async_signal::Signals::new([async_signal::Signal::Term]).unwrap_or_else(|e| fail(e))
     });
@@ -137,7 +139,7 @@ fn main() {
         kernel::invalidate::watch(cx);
         detached_app::register(cx);
         if !smoke {
-            detached_app::remote::install(cx);
+            detached_app::remote::install(service, cx);
             shell::start_waiting_alerts(cx);
         }
         #[cfg(target_os = "macos")]
@@ -153,9 +155,17 @@ fn main() {
             }
         }
         owner::sync_display(cx);
-        #[cfg(target_os = "linux")]
-        if let Some(signals) = signals {
-            owner::service::start(signals, cx);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(mut signals) = signals {
+            use futures::StreamExt;
+            cx.spawn(async move |cx| {
+                if signals.next().await.is_some() {
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
+            #[cfg(target_os = "linux")]
+            owner::service::start(cx);
         }
         if !headless {
             if let Err(e) = shell::open(cx) {

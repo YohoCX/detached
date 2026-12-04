@@ -80,8 +80,13 @@ fn gone(pid: u32) {
     }
 }
 
-fn pid_in(text: &str) -> u32 {
-    text.split_whitespace().last().unwrap().parse().unwrap()
+fn spawn_child(adapter: &Adapter, rx: &Receiver<Event>, id: &str) -> [u32; 2] {
+    adapter
+        .prompt(id, &"spawn".into(), TurnConfig::default())
+        .unwrap();
+    let said = text(rx).0;
+    let (agent, child) = said.split_once(' ').unwrap();
+    [agent.parse().unwrap(), child.parse().unwrap()]
 }
 
 #[test]
@@ -163,12 +168,14 @@ fn malformed_updates_leave_the_session_running() {
 fn a_crash_reports_its_code_and_stderr() {
     let dir = tempfile::tempdir().unwrap();
     let (adapter, rx, id) = start(dir.path());
+    let [_, child] = spawn_child(&adapter, &rx, &id);
     adapter
         .prompt(&id, &"die".into(), TurnConfig::default())
         .unwrap();
     let (x, asked) = exit(&rx);
     assert_eq!((x.code, asked), (Some(3), false));
     assert!(x.stderr.contains("died mid-turn"), "{}", x.stderr);
+    assert!(!alive(child));
     assert!(adapter.new_session(&Options::default()).is_err());
 }
 
@@ -176,10 +183,7 @@ fn a_crash_reports_its_code_and_stderr() {
 fn closing_stdin_ends_the_adapter_quietly_and_its_own_group_child() {
     let dir = tempfile::tempdir().unwrap();
     let (adapter, rx, id) = start(dir.path());
-    adapter
-        .prompt(&id, &"spawn".into(), TurnConfig::default())
-        .unwrap();
-    let child = pid_in(&text(&rx).0);
+    let [_, child] = spawn_child(&adapter, &rx, &id);
     let pid = adapter.pid;
     assert!(alive(child));
     drop(adapter);
@@ -190,17 +194,24 @@ fn closing_stdin_ends_the_adapter_quietly_and_its_own_group_child() {
     gone(child);
 }
 
-/// The host for `a_killed_host_leaves_no_process`: starts the agent's child, says the pids, waits.
+#[cfg(unix)]
+#[test]
+fn host_exit_ends_the_adapter_and_its_background_command() {
+    detached_core::testutil::check_agent_host_exit(|| {
+        let (adapter, rx, id) = start(&std::env::temp_dir());
+        let pids = spawn_child(&adapter, &rx, &id);
+        (adapter, pids.to_vec())
+    });
+}
+
+#[cfg(windows)]
 #[test]
 fn host() {
     let Some(file) = std::env::var_os("FAKE_ACP_HOST") else {
         return;
     };
     let (adapter, rx, id) = start(&std::env::temp_dir());
-    adapter
-        .prompt(&id, &"spawn".into(), TurnConfig::default())
-        .unwrap();
-    let child = pid_in(&text(&rx).0);
+    let [_, child] = spawn_child(&adapter, &rx, &id);
     let tmp = PathBuf::from(&file).with_extension("tmp");
     std::fs::write(&tmp, format!("{} {child}", adapter.pid)).unwrap();
     std::fs::rename(tmp, file).unwrap();
@@ -209,6 +220,7 @@ fn host() {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn a_killed_host_leaves_no_process() {
     let dir = tempfile::tempdir().unwrap();

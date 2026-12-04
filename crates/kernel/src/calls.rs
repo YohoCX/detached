@@ -33,6 +33,7 @@ mod files;
 mod forge;
 mod git;
 mod history;
+pub(crate) mod pages;
 mod repos;
 mod review;
 mod settings;
@@ -843,6 +844,7 @@ impl Scope {
             let run = async {
                 let mut pipe = within(cx, OPEN_TIMEOUT, scope.open()).await?;
                 let cancelled = matches!(cancel.try_recv(), Ok(Some(())));
+                let transcript = matches!(call, Call::ChatQuery(ChatQuery::Transcript { .. }));
                 let request = scope.request(id, call, cancelled, connection.as_ref());
                 within(cx, OPEN_TIMEOUT, pipe.send(&request)).await?;
                 let Pipe { mut tx, rx } = pipe;
@@ -852,7 +854,16 @@ impl Scope {
                     }
                     pending().await
                 };
-                let replies = rx.map(|frame| response(id, decode(&frame)?));
+                let cx = &*cx;
+                let replies = stream::unfold(rx, |mut rx| async move {
+                    let frame = rx.next().await?;
+                    let reply = if transcript {
+                        pages::read(frame, &mut rx, cx).await
+                    } else {
+                        decode(&frame)
+                    };
+                    Some((reply.and_then(|r| response(id, r)), rx))
+                });
                 let read = receive(cx, replies, chunk, on_batch);
                 pin_mut!(read, control);
                 select(read, control).await.factor_first().0
@@ -1247,12 +1258,16 @@ pub(crate) fn encode(value: &impl Serialize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+fn payload(bytes: &[u8]) -> Result<&[u8]> {
     let (len, body) = bytes.split_first_chunk::<4>().ok_or_else(invalid)?;
     if body.len() != u32::from_be_bytes(*len) as usize || body.len() > MAX_FRAME {
         return Err(invalid());
     }
-    serde_json::from_slice(body).map_err(|_| invalid())
+    Ok(body)
+}
+
+pub(crate) fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T> {
+    serde_json::from_slice(payload(bytes)?).map_err(|_| invalid())
 }
 
 /// The endpoint comes from the authenticated transport.
@@ -1418,6 +1433,10 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
     let send = async {
         pin_mut!(replies);
         while let Some(reply) = replies.next().await {
+            if matches!(reply, Reply::ChatTranscript(_)) {
+                pages::send(&mut tx, &Response { id, reply }, cx).await?;
+                continue;
+            }
             let frame = match encode(&Response { id, reply }) {
                 Ok(frame) => frame,
                 Err(error) => {

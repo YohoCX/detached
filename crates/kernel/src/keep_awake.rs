@@ -76,13 +76,15 @@ pub(crate) fn session_active(cx: &mut App, id: EntityId, active: bool) {
     }
 }
 
-fn refresh(cx: &App) {
+pub(super) fn refresh(cx: &App) {
     let state = cx.global::<Awake>();
     if state.quitting || !Settings::ready(cx) {
         return;
     }
     let want = match KeepAwake::read(Settings::get(cx)) {
-        KeepAwake::Auto => !state.active.is_empty(),
+        KeepAwake::Auto => {
+            !state.active.is_empty() || crate::session::plan_loop::local_plans(cx).next().is_some()
+        }
         KeepAwake::On => true,
         KeepAwake::Off => false,
     };

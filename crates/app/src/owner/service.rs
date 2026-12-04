@@ -31,11 +31,10 @@ fn set_enabled(enabled: bool, run: impl Fn(&str, &[&str]) -> Result<()>) -> Resu
 }
 
 #[cfg(target_os = "linux")]
-pub fn start(signals: async_signal::Signals, cx: &mut gpui_kit::App) {
+pub fn start(cx: &mut gpui_kit::App) {
     use std::time::Duration;
 
     use detached_core::{accounts::store::keyring_status, secrets::prepare_host_key};
-    use futures::StreamExt;
     use kernel::activity::Activity;
     use kernel::{blocking, core};
 
@@ -54,14 +53,6 @@ pub fn start(signals: async_signal::Signals, cx: &mut gpui_kit::App) {
     if let Err(e) = notify(READY) {
         eprintln!("detached: systemd notification: {e}");
     }
-    cx.spawn(async move |cx| {
-        let mut signals = signals;
-        if signals.next().await.is_some() {
-            cx.update(|cx| cx.quit());
-        }
-    })
-    .detach();
-
     let core = core(cx).clone();
     cx.spawn(async move |cx| {
         let mut previous = None;

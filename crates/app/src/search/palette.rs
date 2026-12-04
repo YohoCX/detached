@@ -42,7 +42,7 @@ enum Item {
     Archived(String, String),
     Tab(String, gpui_kit::base::dock::PanelId),
     Recent(RecentTab),
-    Chat(String, String, Doc),
+    Chat(String, String, std::rc::Rc<crate::chat::SessionChat>),
     Waiting(String, Entry),
     NewSession {
         title: String,
@@ -132,6 +132,8 @@ impl Palette {
         let input = cx.new(|cx| InputState::new(window, cx));
         let subscriptions = vec![
             cx.observe_global_in::<Search>(window, Self::opened),
+            crate::chat::observe_open(cx),
+            cx.observe(&kernel::inbox::Messages::global(cx), |_, _, cx| cx.notify()),
             cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
             cx.observe_in(&Workspace::global(cx), window, |this, _, window, cx| {
                 this.sync(window, cx)
@@ -231,6 +233,9 @@ impl Palette {
         let w = Workspace::get(cx);
         if w.scope().id() != &self.scope {
             self.scope = w.scope().id().clone();
+            if cx.global::<Search>().chat_session.is_some() {
+                cx.global_mut::<Search>().chat_session = None;
+            }
             self.asked = None;
             self.seq += 1;
             self.files.clear();
@@ -242,7 +247,7 @@ impl Palette {
             self.sel = 0;
         }
         if matches!(self.mode, Some(Mode::File | Mode::Recent)) {
-            let repo = w.session_current().map(String::from);
+            let repo = Workspace::get(cx).session_current().map(String::from);
             let restrict = !all && self.mode == Some(Mode::File);
             let recent = nav::recent(cx);
             self.recent_load = Some(cx.spawn(async move |this, cx| {
@@ -263,7 +268,17 @@ impl Palette {
             (Some(Mode::File), false, Some(repo)) => format!("Files in {}", w.name_of(repo)),
             (Some(Mode::File), _, _) => format!("File name in {}", w.session_name()),
             (Some(Mode::Everywhere), _, _) => format!("Search in {}", w.session_name()),
-            (Some(Mode::Session), _, _) => "Search sessions, tabs, or !123".into(),
+            (Some(Mode::Session), _, _)
+                if let Some((_, id)) = &cx.global::<Search>().chat_session =>
+            {
+                let name = w
+                    .sessions()
+                    .iter()
+                    .find(|s| s.id == *id)
+                    .map_or("Main checkouts", |s| s.name.as_str());
+                format!("Search chats in {name}")
+            }
+            (Some(Mode::Session), _, _) => "Search sessions, chats, tabs, or !123".into(),
             (Some(Mode::Tabs), _, _) => "Switch to a tab in this pane".into(),
             (Some(Mode::Checkout(_)), _, _) => "Search checkouts".into(),
             _ => "Type to search".into(),
@@ -471,6 +486,14 @@ impl Palette {
             }
             Some(Mode::Session) => {
                 let w = Workspace::get(cx);
+                let filter = cx
+                    .global::<Search>()
+                    .chat_session
+                    .as_ref()
+                    .filter(|(scope, _)| scope == w.scope().id());
+                if let Some((_, id)) = filter {
+                    return session_hits(&chat_items(id, cx), query.trim(), cx);
+                }
                 if let Some(mr) = &self.mr {
                     let Some(ids) = &mr.matches else {
                         return vec![];
@@ -490,6 +513,16 @@ impl Palette {
                 let waiting = Waiting::get(cx);
                 let entries = waiting
                     .entries()
+                    .filter(|entry| {
+                        entry.scope.as_ref().map_or_else(
+                            || {
+                                w.scope().id().is_local()
+                                    && crate::waiting::owner(entry, cx)
+                                        .is_some_and(|(ws, _)| ws == w.scope().id().workspace)
+                            },
+                            |scope| scope == w.scope().id(),
+                        )
+                    })
                     .map(|entry| {
                         let (label, detail, _) = crate::waiting::label(entry, cx);
                         Item::Waiting(format!("{label} · {detail}"), entry.clone())
@@ -534,32 +567,26 @@ impl Palette {
                         .into_iter()
                         .map(|(id, title)| Item::Tab(title, id)),
                 );
-                if let Some(ws) = w.id() {
-                    for set in w
-                        .sessions()
+                for id in std::iter::once(detached_core::sessions::MAIN).chain(
+                    w.sessions()
                         .iter()
-                        .filter(|s| s.visible() && s.tab_only() && s.id != w.session_id())
-                    {
-                        for (repo, n) in crate::dock::session_chats(ws, &set.id, cx) {
-                            if query.is_empty()
-                                && (has_ask(&set.id, &repo, n) || recent.iter().any(|tab| {
-                                    tab.session == set.id
-                                        && matches!(&tab.doc, Doc::Chat { repo: path, n: handle }
-                                                if path == &repo && *handle == n)
+                        .filter(|s| s.visible())
+                        .map(|s| s.id.as_str()),
+                ) {
+                    items.extend(chat_items(id, cx).into_iter().filter(|item| {
+                        let Item::Chat(_, _, c) = item else {
+                            return false;
+                        };
+                        !query.is_empty()
+                            || c.past_only
+                            || (c.worker.is_some() && c.tab.chat.is_none())
+                            || !(has_ask(id, &c.tab.repo, c.tab.n)
+                                || recent.iter().any(|tab| {
+                                    tab.session == id
+                                        && matches!(&tab.doc, Doc::Chat { repo, n }
+                                    if repo == &c.tab.repo && *n == c.tab.n)
                                 }))
-                            {
-                                continue;
-                            }
-                            let topic = kernel::chat::find(w.scope().id(), &set.id, &repo, n, cx)
-                                .and_then(|chat| chat.read(cx).topic(cx));
-                            let title = crate::chat::title_with_topic(&repo, topic, cx);
-                            items.push(Item::Chat(
-                                title.to_string(),
-                                set.id.clone(),
-                                Doc::Chat { repo, n },
-                            ));
-                        }
-                    }
+                    }));
                 }
                 items.extend(
                     w.sessions()
@@ -587,7 +614,7 @@ impl Palette {
                     })
                     .collect::<Vec<_>>(),
                 );
-                rows.extend(hits(&items, query));
+                rows.extend(session_hits(&items, query, cx));
                 if rows.is_empty() {
                     new_session(query, cx)
                 } else {
@@ -659,7 +686,7 @@ impl Palette {
             }
             Item::File(loc) => files::open(cx, loc),
             Item::Action(a, _) => actions::dispatch(window, cx, a.id),
-            Item::Session(id, _) => crate::sessions::select(&id, window, cx),
+            Item::Session(id, _) => crate::sessions::open_room(&id, window, cx),
             Item::Archived(id, _) => {
                 if let Some(set) = Workspace::get(cx)
                     .sessions()
@@ -672,12 +699,15 @@ impl Palette {
             }
             Item::Tab(_, id) => dock::select_tab(id, window, cx),
             Item::Recent(tab) => {
+                if matches!(tab.doc, Doc::Chat { .. }) {
+                    reveal_session(&tab.session, cx);
+                }
+                crate::shell::enter_session(window, cx);
                 let w = Workspace::get(cx);
                 if w.session_id() == tab.session {
                     dock::select_tab(tab.panel, window, cx);
                 } else if w.id().is_some() {
                     let scope = w.scope().id().clone();
-                    crate::shell::enter_session(window, cx);
                     Workspace::global(cx).update(cx, |w, cx| {
                         w.show_in_scope(scope, tab.session, tab.doc, true, cx)
                     });
@@ -686,10 +716,19 @@ impl Palette {
             Item::NewSession { name, .. } => {
                 crate::sessions::provision::new_named(&name, window, cx)
             }
-            Item::Chat(_, session, doc) => {
-                crate::chat::show_scoped(Workspace::get(cx).scope().id().clone(), session, doc, cx)
+            Item::Chat(_, _, chat) => {
+                if let Some((_, id)) = &chat.tab.owner {
+                    reveal_session(id, cx);
+                }
+                crate::shell::enter_session(window, cx);
+                chat.open(cx);
             }
-            Item::Waiting(_, entry) => crate::waiting::open(&entry, cx),
+            Item::Waiting(_, entry) => {
+                if let Some((_, id)) = crate::waiting::owner(&entry, cx) {
+                    reveal_session(&id, cx);
+                }
+                crate::waiting::open(&entry, cx);
+            }
             Item::Branch { target, .. } => {
                 if let Some(repo) = Workspace::get(cx).session_current().map(String::from) {
                     repos::checkout(cx, &repo, target).detach();
@@ -700,7 +739,11 @@ impl Palette {
 
     fn row(&self, i: usize, row: &Row, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
-        let label = row.item.text().to_string();
+        let label = if matches!(row.item, Item::Chat(..)) {
+            crate::util::clip(row.item.text().lines().next().unwrap_or_default(), 256)
+        } else {
+            row.item.text().to_owned()
+        };
         let (detail, off) = match &row.item {
             Item::File(l) => {
                 let name = Workspace::get(cx).name_of(&l.repo);
@@ -711,7 +754,8 @@ impl Palette {
             Item::Checkout { path, .. } => (path.clone(), false),
             Item::Session(..) => ("Session".to_string(), false),
             Item::Archived(..) => ("Archived · Resume".to_string(), false),
-            Item::Tab(..) | Item::Chat(..) => ("Tab".to_string(), false),
+            Item::Tab(..) => ("Tab".to_string(), false),
+            Item::Chat(_, owner, _) => (owner.clone(), false),
             Item::Recent(tab) => {
                 let w = Workspace::get(cx);
                 let set = w.sessions().iter().find(|s| s.id == tab.session);
@@ -777,6 +821,18 @@ impl Palette {
             .on_hint_click(cx.listener(move |this, _, window, cx| {
                 this.choose_item(item.clone(), window, cx);
             }));
+        let base = match &row.item {
+            Item::Chat(_, _, chat) => {
+                let chat = chat.clone();
+                base.on_aux_click(move |event, window, cx| {
+                    if event.is_secondary() {
+                        close(cx);
+                        chat.menu(cx).show(event.position(), window, cx);
+                    }
+                })
+            }
+            _ => base,
+        };
         let row = match &row.item {
             Item::File(_) => {
                 let [(file, file_hits), (dir, dir_hits)] = split(&label, &row.indices);
@@ -846,6 +902,87 @@ impl Palette {
         };
         ui::disabled(row, off).test_support()
     }
+}
+
+fn session_hits(items: &[Item], query: &str, cx: &App) -> Vec<Row> {
+    let mut rows = hits(items, query);
+    if query.is_empty() {
+        return rows;
+    }
+    let found: std::collections::HashSet<_> = rows
+        .iter()
+        .filter_map(|r| match &r.item {
+            Item::Chat(_, _, c) => Some(std::rc::Rc::as_ptr(c)),
+            _ => None,
+        })
+        .collect();
+    let query = query.to_lowercase();
+    let contains = |s: &str| s.to_lowercase().contains(&query);
+    for item in items {
+        let Item::Chat(_, owner, chat) = item else {
+            continue;
+        };
+        if found.contains(&std::rc::Rc::as_ptr(chat)) {
+            continue;
+        }
+        let matches = contains(owner)
+            || contains(&chat.tab.place)
+            || chat.tab.chat.as_ref().is_some_and(|entity| {
+                let c = entity.read(cx);
+                c.queued(cx).iter().any(|text| contains(text))
+                    || c.feed(cx).any(|(_, item)| match item {
+                        kernel::session::Item::User(text) | kernel::session::Item::Text(text) => {
+                            contains(text)
+                        }
+                        _ => false,
+                    })
+            });
+        if matches {
+            rows.push(Row {
+                item: item.clone(),
+                indices: vec![],
+            });
+        }
+    }
+    rows
+}
+
+fn reveal_session(id: &str, cx: &mut App) {
+    let key = Workspace::get(cx)
+        .scope()
+        .id()
+        .ui_key("sidebar.expanded", &[id]);
+    kernel::ui_state::set(&key, true, cx);
+}
+
+fn chat_items(id: &str, cx: &App) -> Vec<Item> {
+    let w = Workspace::get(cx);
+    let owner = w
+        .sessions()
+        .iter()
+        .find(|s| s.id == id)
+        .map_or("Main checkouts", |s| &s.name);
+    crate::chat::chats_of(w.scope().id(), id, cx)
+        .into_iter()
+        .map(|c| {
+            let role = if c.worker.is_some() {
+                "Worker"
+            } else if c.conductor {
+                "Conductor"
+            } else if c.past_only {
+                "Earlier chat"
+            } else {
+                "Chat"
+            };
+            let title = c.topic(cx);
+            let title = if title == "New chat" {
+                c.tab.place.clone()
+            } else {
+                title.into()
+            };
+            Item::Chat(title, format!("{owner} · {role}"), std::rc::Rc::new(c))
+        })
+        .collect()
 }
 
 fn mr_number(query: &str) -> Option<u64> {

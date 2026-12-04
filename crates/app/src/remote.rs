@@ -982,17 +982,28 @@ pub fn set_start_at_login(enabled: bool, cx: &App) -> Task<Result<()>> {
     {
         return Task::ready(runner(enabled));
     }
+    #[cfg(target_os = "macos")]
+    {
+        if cx.is_test() {
+            return Task::ready(Err(Error::Other(
+                "Missing launch agent test runner.".into(),
+            )));
+        }
+        blocking::run(cx, move || {
+            crate::owner::launchd::set_start_at_login(enabled)
+        })
+    }
     #[cfg(target_os = "linux")]
     {
         blocking::run(cx, move || {
             crate::owner::service::set_start_at_login(enabled)
         })
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (enabled, cx);
         Task::ready(Err(Error::Other(
-            "Start at login service is available on Linux hosts.".into(),
+            "Start at login service is available on macOS and Linux hosts.".into(),
         )))
     }
 }
@@ -1076,11 +1087,11 @@ struct Transport {
 
 impl Global for Transport {}
 
-pub fn install(cx: &mut App) {
+pub fn install(service: bool, cx: &mut App) {
     cx.set_global(Transport::default());
     restore_hosts(cx);
     kernel::remote::serve_info(
-        |cx| {
+        move |cx| {
             let (endpoint_id, network) = cx
                 .try_global::<Transport>()
                 .and_then(|t| {
@@ -1097,7 +1108,7 @@ pub fn install(cx: &mut App) {
             HostInfo {
                 endpoint_id,
                 version: Version::current().build,
-                service_active: kernel::update::serving_host(cx),
+                service_active: service,
                 network,
             }
         },

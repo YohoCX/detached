@@ -78,16 +78,16 @@ and operations, including agent adapter progress. The host authorizes connection
     against the host process's effective UID. `pair` prints a desktop Connect invitation with the
     host fingerprint and waits for its knock. It exits after printing a re-pair or refusal. For a
     pending knock it asks the owner to compare the endpoint and approve or deny the exact knock ID.
-12. The Linux desktop .deb installs `packaging/detached.service` under `/usr/lib/systemd/user`.
-    `detached --host-service` claims the data directory before boot and reports readiness when its
-    owner socket begins serving. **Start at login** in Settings › Remote enables the unit and linger.
-    Quit a standalone instance before running `systemctl --user start detached.service`.
-    For manual setup, run `loginctl enable-linger` and `systemctl --user enable --now detached.service`.
-    The unit restarts on failure and reports a competing owner as exit status 73.
+12. `detached --host-service` claims the data directory before boot. The Linux .deb installs
+    `detached.service` under `/usr/lib/systemd/user`. Start at login enables the unit and linger
+    (manually, `loginctl enable-linger` and `systemctl --user enable --now detached.service`).
+    It reports readiness on socket startup and suppresses restart on ownership conflicts (exit 73).
+    On macOS, quit the standalone GUI and use `detached-cli host start|stop|status` for the current
+    graphical login. Settings › Remote › Start at login installs or removes the per-user launch agent.
 13. A graphical launch sends its display environment to the owner, which opens or activates a
     window and passes the display to new children. Closing the last window detaches the display
     while the kernel and socket keep running. Restart saves drafts through GPUI before reclaiming the data directory.
-14. The service checks Secret Service every 30 seconds without requesting an unlock. A locked or
+14. The Linux service checks Secret Service every 30 seconds without requesting an unlock. A locked or
     unavailable keyring appears in service status and Activity while the owner socket stays up.
 15. Settings › Remote and Settings › Updates show host controls in host workspaces and the service's
     local window. Confirmation explains that active turns and host terminal sessions end. The host
@@ -106,7 +106,7 @@ and operations, including agent adapter progress. The host authorizes connection
   ordered rows and final results.
 - Chat snapshots carry display data, including full permission requests and queued attachment
   names and prompt receipts. Client sessions are passive and hold no backend handles, timers, watchers or replies.
-  Chat snapshots and updates share the call layer's 32 MiB frame limit.
+  Snapshots and updates can span pages up to a total of 128 MiB of encoded JSON per message.
 - Host op IDs belong to a workspace and a boot. Cancellation checks the ticket and the host's
   current operation list. The status bar displays the selected host workspace's progress and sends
   cancellation with the scope and boot ID captured from the row.
@@ -138,6 +138,7 @@ and operations, including agent adapter progress. The host authorizes connection
 - `crates/core/src/owner.rs` checks UID authorization and tab scoping. `crates/app/tests/cli.rs`
   covers pairing, re-pairing, refusal and revocation at a local PTY. App owner and service tests cover
   window handoff, display propagation, competing owners, stale sockets, linger and keyring status.
+  The macOS launchd fixture exercises its commands and login plist in a temporary directory.
 - Kernel `update.rs` covers version changes, cancellation, failures and restart. Core `update/deb.rs`
   checks package signatures and the installed version. App `tests/settings.rs` checks confirmations.
 - App `tests/remote_pair.rs` and `src/remote/pair.rs` cover encoding, QR rendering, pairing,

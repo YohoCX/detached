@@ -1,4 +1,5 @@
 mod archive;
+pub(crate) mod attention;
 mod overview;
 pub(crate) mod provision;
 mod sheet;
@@ -85,6 +86,27 @@ pub(crate) fn select(id: &str, window: &mut Window, cx: &mut App) {
         dock::show(Doc::SessionOverview, window, cx);
     } else {
         Workspace::global(cx).update(cx, |w, cx| w.switch_session(id, cx));
+    }
+}
+
+pub(crate) fn open_room(id: &str, window: &mut Window, cx: &mut App) {
+    select(id, window, cx);
+    let w = Workspace::get(cx);
+    if w.session_id() != id {
+        return;
+    }
+    if !w.session_tab_only() {
+        let scope = w.scope().id().clone();
+        Workspace::global(cx).update(cx, |w, cx| {
+            w.show_in_scope(scope, id.into(), Doc::SessionOverview, true, cx)
+        });
+    } else if let Some(chat) = crate::chat::chats_of(w.scope().id(), id, cx)
+        .into_iter()
+        .find(|c| c.conductor)
+    {
+        chat.open(cx);
+    } else {
+        crate::chat::new_session_chat(cx);
     }
 }
 

@@ -227,6 +227,7 @@ pub(crate) fn start(
     let label = match action {
         Action::Check => "Run check",
         Action::Merge => "Accept session",
+        Action::Rebase => "Rebase & accept",
         Action::Publish { .. } => "Push & open MR set",
     };
     let checkout = rows[0].checkout.clone();
@@ -261,7 +262,7 @@ pub(crate) fn start(
         cx.update(|cx| {
             for (row, action, outcome) in &results {
                 invalidate::status_in(cx, &scope, &row.checkout).detach();
-                if *action == Action::Merge {
+                if matches!(action, Action::Merge | Action::Rebase) {
                     invalidate::status_in(cx, &scope, &row.repo).detach();
                     if let Some(target) = row.target_checkout().filter(|p| *p != row.repo.as_str())
                     {

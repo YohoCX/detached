@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use common::*;
 use detached_app::{actions, chat, dock};
-use detached_core::{adapters, sessions};
+use detached_core::sessions;
 use gpui_kit::base::dock::{DockAreaState, PanelInfo, PanelState};
 use gpui_kit::base::test_support::texts;
 use gpui_kit::test::TestWindowExt;
@@ -14,51 +14,9 @@ use kernel::session::Item;
 use kernel::ui_state;
 use serde_json::json;
 
-fn toggle_chats(cx: &mut VisualTestContext) {
-    cx.update(|w, cx| actions::dispatch(w, cx, "panel.chats"));
+fn switcher(cx: &mut VisualTestContext) {
+    cx.update(|w, cx| actions::dispatch(w, cx, "session.switch"));
     settle(cx);
-}
-
-#[gpui_kit::test]
-fn the_palette_opens_chats_without_an_agent_provider(cx: &mut TestAppContext) {
-    let cx = &mut open_app_with(cx, |sb| {
-        repo(sb, "shell");
-        sb.state
-            .set_block(
-                adapters::BLOCK,
-                adapters::Config {
-                    claude: false,
-                    codex: false,
-                    ..adapters::Config::default()
-                },
-            )
-            .unwrap();
-    });
-    assert!(cx.update(|_, cx| chat::providers(cx).is_empty()));
-    new_session_form(cx);
-    assert!(cx.find("sessions.provisional").unwrap().visible());
-    assert!(cx.find("tab.chats").is_none());
-    cx.press("secondary-shift-a");
-    cx.input("chats");
-    wait_until(cx, |cx| {
-        cx.find(("palette.row", 0usize))
-            .is_some_and(|row| row.label() == Some("Chats"))
-    });
-    cx.press("enter");
-    assert!(cx.find("chats").unwrap().visible());
-    assert!(cx.find("sessions.provisional").is_none());
-    assert!(cx.find("sessions.row.main").unwrap().visible());
-    cx.press("secondary-2");
-    assert!(cx.find("sessions.row.main").is_none());
-    assert!(cx.find("chats").unwrap().visible());
-    cx.press("secondary-2");
-    assert!(cx.find("sessions.row.main").unwrap().visible());
-    cx.click("doc.session-overview");
-    toggle_chats(cx);
-    assert!(cx.find("chats").unwrap().visible());
-    toggle_chats(cx);
-    assert!(cx.find("tab.chats").is_none());
-    assert!(cx.find("session.overview").unwrap().visible());
 }
 
 fn adopted(sb: &Sandbox) -> sessions::Workset {
@@ -82,7 +40,6 @@ fn explorer_modes_keep_their_labels_and_show_their_shortcuts_on_hover(cx: &mut T
     for (id, label, tooltip) in [
         ("tree.files", "Files", files),
         ("tree.changes", "Changes", changes),
-        ("tree.chats", "Chats", "Chats"),
     ] {
         let button = app.find(id).unwrap();
         assert_eq!(button.label(), Some(label));
@@ -102,122 +59,67 @@ fn explorer_modes_keep_their_labels_and_show_their_shortcuts_on_hover(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn explorer_lists_and_opens_only_the_current_sessions_chats(cx: &mut TestAppContext) {
+fn the_tree_keeps_its_expansion_and_search_reopens_a_closed_chat_in_its_owner(
+    cx: &mut TestAppContext,
+) {
     let mut session = String::new();
-    let cx = &mut open_app_with(cx, |sb| {
-        session = adopted(sb).id;
-        write(
-            &sb.state.config_dir,
-            [("ui.json", r#"{"size.session.explorer":248}"#)],
-        );
+    let app = &mut open_app_with(cx, |sb| session = adopted(sb).id);
+    let parent = SharedString::from(format!("sessions.row.{session}"));
+    let toggle = SharedString::from(format!("sessions.expand.{session}"));
+    app.click(parent.clone());
+    let (scope, repo) = app.workspace(|w, _| {
+        (
+            w.scope().id().clone(),
+            w.session_current().unwrap().to_owned(),
+        )
     });
-    cx.click("sessions.row.main");
-    let count = |cx: &mut VisualTestContext| {
-        cx.find("tree.chats")
-            .unwrap()
-            .description()
-            .unwrap()
-            .to_string()
-    };
-    let row = ("tree.chats.row", 0usize);
-    assert_eq!(count(cx), "0");
-    let explorer = cx.find("session.explorer").unwrap().bounds();
-    for id in ["tree.chats", "tree.find", "tree.browse", "explorer.fold"] {
-        assert!(
-            cx.find(id).unwrap().bounds().right() <= explorer.right(),
-            "{id}"
-        );
-    }
-    cx.click("tree.chats");
-    cx.click("tree.chats.new");
-    cx.input("solo");
-    wait_until(cx, |cx| {
-        cx.find(("palette.row", 0usize))
-            .is_some_and(|row| row.label() == Some("solo"))
+    let row = SharedString::from(format!("sessions.chat.{session}.{repo}.0"));
+    app.update(|_, cx| chat::ask(repo.clone(), "say needle in closed chat".into(), cx));
+    wait_until(app, |app| {
+        app.find(row.clone())
+            .is_some_and(|r| r.description() == Some("Done · solo"))
     });
-    cx.press("enter");
-    assert!(cx.find("chat.composer").unwrap().visible());
-    assert_eq!(count(cx), "1");
-    assert_eq!(cx.find(row).unwrap().description(), Some("Idle · solo"));
-
-    cx.click(SharedString::from(format!("sessions.row.{session}")));
-    assert_eq!(count(cx), "0");
-    assert!(cx.find(row).is_none());
-    assert!(cx.find("tree.rows").is_none());
-    cx.click("tree.chats.new");
-    let doc = cx.workspace(|w, _| w.shown().cloned()).unwrap();
-    let Doc::Chat { repo, n: 0 } = &doc else {
-        panic!("Expected a session chat");
-    };
-    assert_eq!(sessions::chat_owner(&cx.sb.state, repo).unwrap().1, session);
-    assert_eq!(cx.find(row).unwrap().label(), Some("New chat"));
-    cx.input("wait finish-explorer; hi");
-    cx.press("enter");
-    cx.click("doc.session-overview");
-    assert_eq!(
-        cx.find(row).unwrap().label(),
-        Some("wait finish-explorer; hi")
-    );
-    assert_eq!(cx.find(row).unwrap().description(), Some("Working · Topic"));
-    std::fs::write(cx.sb.path("claude/finish-explorer"), "").unwrap();
-    wait_until(cx, |cx| {
-        cx.find(row)
-            .is_some_and(|row| row.description() == Some("Done · Topic"))
+    app.update(|w, cx| dock::close_docs(|d| matches!(d, Doc::Chat { .. }), w, cx));
+    assert!(app.find(row.clone()).is_some());
+    app.click(toggle.clone());
+    app.click("sessions.row.main");
+    assert!(app.find(row.clone()).is_none());
+    let (saved, problem) = ui_state::load(&app.sb.state.config_dir);
+    assert!(problem.is_none());
+    app.update(|_, cx| ui_state::install(saved, cx));
+    app.click(parent);
+    assert!(app.find(row.clone()).is_none());
+    app.click("sessions.row.main");
+    switcher(app);
+    app.input("needle in closed");
+    wait_until(app, |app| {
+        app.find(("palette.row", 0usize))
+            .is_some_and(|r| r.description() == Some("Topic · Chat"))
     });
-    cx.click(row);
-    assert_eq!(cx.workspace(|w, _| w.shown().cloned()), Some(doc.clone()));
-    assert_eq!(cx.find(row).unwrap().selected(), Some(true));
-    cx.update(|w, cx| dock::close_docs(|d| d == &doc, w, cx));
-    assert_eq!(
-        count(cx),
-        "1",
-        "closing the tab leaves the chat in the session"
-    );
-    assert_eq!(cx.find(row).unwrap().description(), Some("Done · Topic"));
-    cx.click(row);
-    assert_eq!(cx.workspace(|w, _| w.shown().cloned()), Some(doc.clone()));
-    assert_eq!(
-        cx.find("doc.chat").unwrap().label(),
-        Some("wait finish-explorer; hi")
-    );
-
-    cx.click("sessions.row.main");
-    assert_eq!(count(cx), "1");
-    assert_eq!(cx.find(row).unwrap().label(), Some("New chat"));
-    cx.click("tree.chats.all");
-    assert!(cx.find("chats").unwrap().visible());
+    app.press("enter");
+    wait_until(app, |app| {
+        app.find(row.clone())
+            .is_some_and(|r| r.selected() == Some(true))
+    });
+    assert!(app.workspace(|w, _| w.scope().id() == &scope && w.session_id() == session));
+    assert!(app.find("rail.chats").is_none());
+    assert!(app.find("tree.chats").is_none());
 }
 
 #[gpui_kit::test]
-fn explorer_remembers_chats_and_keeps_the_existing_shortcuts(cx: &mut TestAppContext) {
+fn legacy_explorer_mode_keeps_files_and_changes_reachable(cx: &mut TestAppContext) {
     let app = &mut open_app_with(cx, |sb| {
         write(
             &sb.state.config_dir,
-            [("ui.json", r#"{"tree.changes":true}"#)],
+            [("ui.json", r#"{"tree.mode":"Chats"}"#)],
         );
     });
     app.click("sessions.row.main");
+    assert_eq!(app.find("tree.files").unwrap().checked(), Some(true));
+    app.press("secondary-3");
     assert_eq!(app.find("tree.changes").unwrap().checked(), Some(true));
-    app.click("tree.chats");
-    app.click("explorer.fold");
-    assert_eq!(app.find("rail.files").unwrap().label(), Some("Show chats"));
-    app.click("rail.files");
-    assert_eq!(app.find("tree.chats").unwrap().checked(), Some(true));
-
-    let (saved, problem) = ui_state::load(&app.sb.state.config_dir);
-    assert!(problem.is_none());
-    let window = app.update(|_, cx| {
-        ui_state::install(saved, cx);
-        detached_app::shell::open(cx).unwrap()
-    });
-    let reopened = &mut VisualTestContext::from_window(window, cx);
-    reopened.click("sessions.row.main");
-    assert_eq!(reopened.find("tree.chats").unwrap().checked(), Some(true));
-    toggle_chats(reopened);
-    reopened.press("secondary-1");
-    assert_eq!(reopened.find("tree.files").unwrap().checked(), Some(true));
-    reopened.press("secondary-3");
-    assert_eq!(reopened.find("tree.changes").unwrap().checked(), Some(true));
+    app.press("secondary-1");
+    assert_eq!(app.find("tree.files").unwrap().checked(), Some(true));
 }
 
 #[gpui_kit::test]
@@ -336,14 +238,12 @@ fn overview_shows_empty_chats_and_all_chats_opens_twice(cx: &mut TestAppContext)
     cx.update(|_, cx| kernel::chat::close(&untabbed, cx));
     wait_until(cx, |cx| cx.find(other).is_none());
     assert!(cx.find("tab.chats").is_none());
-    cx.click("overview.allChats");
-    assert!(cx.find("chats").unwrap().visible());
+    cx.click(SharedString::from(format!("sessions.earlier.{session}")));
     wait_until(cx, |cx| {
-        cx.find(("chats.past", 0usize))
+        cx.find(("palette.row", 0usize))
             .is_some_and(|row| row.label() == Some("saved chat"))
     });
-    cx.click("doc.session-overview");
-    cx.click(row);
+    cx.press("enter");
     wait_until(cx, |cx| {
         cx.update(|_, cx| {
             let Some(Doc::Chat { repo: path, n }) = kernel::workspace::Workspace::get(cx).shown()
@@ -355,8 +255,7 @@ fn overview_shows_empty_chats_and_all_chats_opens_twice(cx: &mut TestAppContext)
     });
     cx.click("doc.session-overview");
     cx.click("overview.allChats");
-    assert!(cx.find("tab.chats").unwrap().visible());
-    assert!(cx.find("chats").unwrap().visible());
+    assert!(cx.find(("palette.row", 0usize)).unwrap().visible());
 }
 
 #[gpui_kit::test]
@@ -383,12 +282,11 @@ fn overview_and_chats_limit_long_multibyte_snippets(cx: &mut TestAppContext) {
     );
     cx.click("overview.allChats");
     assert_eq!(
-        cx.find(("chats.open", 0usize)).unwrap().label(),
+        cx.find(("palette.row", 0usize)).unwrap().label(),
         Some(want.as_str())
     );
-    cx.click("chats.search");
     cx.input("last-token");
-    assert!(cx.find(("chats.open", 0usize)).unwrap().visible());
+    assert!(cx.find(("palette.row", 0usize)).unwrap().visible());
     std::fs::write(cx.sb.path("claude/long-preview"), "").unwrap();
 }
 
@@ -440,15 +338,14 @@ fn resumed_chats_skip_replay_and_show_the_queued_prompt(cx: &mut TestAppContext)
         Some("queued-search")
     );
     cx.click("overview.allChats");
-    cx.click("chats.search");
     cx.input("queued-search");
     assert_eq!(
-        cx.find(("chats.open", 0usize)).unwrap().label(),
+        cx.find(("palette.row", 0usize)).unwrap().label(),
         Some("first prompt")
     );
-    cx.press("escape");
+    cx.press("secondary-a");
     cx.input("replay-only");
-    assert!(cx.find(("chats.open", 0usize)).is_none());
+    assert!(cx.find(("palette.row", 0usize)).is_none());
     std::fs::write(cx.sb.path("claude/hold"), "").unwrap();
 }
 
@@ -461,7 +358,7 @@ fn session_rows_show_open_chats_and_their_highest_priority_state(cx: &mut TestAp
     cx.click(SharedString::from(format!("sessions.row.{session}")));
     let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
     let scope = cx.workspace(|w, _| w.scope().id().clone());
-    let row = |n| SharedString::from(format!("sessions.chat.{repo}.{n}"));
+    let row = |n| SharedString::from(format!("sessions.chat.{session}.{repo}.{n}"));
     let badge = SharedString::from(format!("sessions.row.{session}.state"));
     let find = |n, cx: &gpui_kit::App| kernel::chat::find(&scope, &session, &repo, n, cx);
     let new_chat = |cx: &mut VisualTestContext| {
@@ -506,7 +403,7 @@ fn session_rows_show_open_chats_and_their_highest_priority_state(cx: &mut TestAp
     cx.workspace(|w, cx| w.show(Doc::NewTab, cx));
     settle(cx);
     status(cx, "Working");
-    assert_eq!(cx.find(row(0)).unwrap().description(), Some("Done · solo"));
+    assert!(cx.find(row(0)).is_none());
     std::fs::write(cx.sb.path("claude/allow"), "").unwrap();
     wait_state(cx, 1, chat::State::Waiting);
     status(cx, "Waiting");
@@ -526,14 +423,6 @@ fn session_rows_show_open_chats_and_their_highest_priority_state(cx: &mut TestAp
         cx.find(row(1)).unwrap().description(),
         Some("Waiting · solo")
     );
-    toggle_chats(cx);
-    assert_eq!(
-        cx.find(("chats.group", 0usize)).unwrap().label(),
-        Some("solo")
-    );
-    toggle_chats(cx);
-    assert!(cx.find("tab.chats").is_none());
-
     cx.click(row(1));
     assert_eq!(cx.find(row(1)).unwrap().selected(), Some(true));
     assert_eq!(
@@ -596,7 +485,7 @@ fn chats_dismiss_the_finished_new_session_page(cx: &mut TestAppContext) {
         claude(sb, &detached_core::testutil::claude::fake());
     });
     let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
-    let row = SharedString::from(format!("sessions.chat.{repo}.0"));
+    let row = SharedString::from(format!("sessions.chat.main.{repo}.0"));
     cx.update(|_, cx| chat::new_chat(repo, cx));
     for name in ["From Chats action", "From sidebar"] {
         new_session_form(cx);
@@ -612,8 +501,10 @@ fn chats_dismiss_the_finished_new_session_page(cx: &mut TestAppContext) {
                 .is_some_and(|open| open.disabled().is_none())
         });
         if name == "From Chats action" {
-            toggle_chats(cx);
-            assert!(cx.find("tab.chats").unwrap().visible());
+            switcher(cx);
+            cx.input("api");
+            cx.press("enter");
+            wait_until(cx, |cx| cx.find("chat.composer").is_some());
         } else {
             cx.click(row.clone());
             assert!(cx.find("chat.composer").unwrap().visible());
@@ -663,11 +554,13 @@ fn restored_background_chat_tabs_appear_before_their_views_are_built(cx: &mut Te
         }).to_string())]);
     });
     let main = cx.sb.solo().display().to_string();
-    let main_row = SharedString::from(format!("sessions.chat.{main}.0"));
-    let topic_row = SharedString::from(format!("sessions.chat.{checkout}.0"));
+    let main_row = SharedString::from(format!("sessions.chat.main.{main}.0"));
+    let topic_row = SharedString::from(format!("sessions.chat.{session}.{checkout}.0"));
     cx.click("sessions.row.main");
     assert!(cx.find("session.overview").unwrap().visible());
     assert_eq!(cx.find("doc.chat").unwrap().checked(), Some(false));
+    assert!(cx.find(topic_row.clone()).is_none());
+    cx.click(SharedString::from(format!("sessions.expand.{session}")));
     for row in [main_row.clone(), topic_row.clone()] {
         let row = cx.find(row).unwrap();
         assert_eq!(row.label(), Some("New chat"));
@@ -684,23 +577,11 @@ fn restored_background_chat_tabs_appear_before_their_views_are_built(cx: &mut Te
         Some(Doc::Chat { repo: main, n: 0 })
     );
 
-    toggle_chats(cx);
-    let topic = usize::from(cx.sb.solo().display().to_string() < checkout);
-    assert_eq!(
-        cx.find(("chats.open", topic)).unwrap().description(),
-        Some("Idle · solo")
-    );
-    assert!(cx.find(("chats.open", 2usize)).is_some());
     assert!(cx.update(|_, cx| chat::find(&checkout, 0, cx).is_none()));
-    cx.update(|w, cx| w.hover(("chats.open", topic + 1), cx));
-    cx.click(("chats.open.end", topic + 1));
-    assert!(cx.find(("chats.open", 2usize)).is_none());
-    assert_eq!(cx.workspace(|w, _| w.session_id().to_string()), "main");
-    cx.click(("chats.open", topic));
+    cx.click(topic_row.clone());
     wait_until(cx, |cx| {
         cx.find("chat.composer").is_some_and(|e| e.visible())
     });
-    assert!(cx.find("doc.chat.1").is_none());
     assert_eq!(cx.find(topic_row).unwrap().selected(), Some(true));
     assert_eq!(cx.workspace(|w, _| w.session_id().to_string()), session);
 }
@@ -761,13 +642,12 @@ fn a_restored_chat_tab_goes_on_with_its_conversation_and_settings(cx: &mut TestA
         write(&sb.state.config_dir, [("ui.json", layout.to_string())]);
     });
     cx.click("sessions.row.main");
-    cx.press("secondary-2");
-    cx.click("tree.chats");
-    let row = ("tree.chats.row", 0usize);
+    let row = SharedString::from(format!("sessions.chat.main.{main}.0"));
     wait_until(cx, |cx| {
-        cx.find(row).is_some_and(|r| r.label() == Some("fix it"))
+        cx.find(row.clone())
+            .is_some_and(|r| r.label() == Some("fix it"))
     });
-    assert!(cx.find(("tree.chats.row", 1usize)).is_none());
+    assert!(cx.find("sessions.earlier.main").is_none());
     cx.click(row);
     wait_until(cx, |cx| {
         cx.update(|_, cx| {
@@ -786,4 +666,65 @@ fn a_restored_chat_tab_goes_on_with_its_conversation_and_settings(cx: &mut TestA
         );
     });
     assert_eq!(cx.find("doc.chat").unwrap().label(), Some("fix it"));
+}
+
+#[gpui_kit::test]
+fn switcher_reopens_host_history_in_the_host_workset(cx: &mut TestAppContext) {
+    use detached_app::remote;
+    use kernel::remote::{LinkState, Remote};
+
+    let mut server = cx.new_app();
+    let mut mission = String::new();
+    let mut checkout = String::new();
+    let mut home = open_app_with(&mut server, |sb| {
+        let set = adopted(sb);
+        mission = set.id;
+        checkout = set.members[0].path.clone();
+        let workspace = sb.state.get_settings().workspaces[0].id.clone();
+        let project: String = checkout
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        let line = json!({"type":"user","uuid":"u1","sessionId":"host-past","parentUuid":null,
+            "message":{"role":"user","content":"host history needle"}});
+        let title = json!({"type":"custom-title","customTitle":"host history needle","sessionId":"host-past"});
+        write(
+            &sb.path("claude/projects").join(project),
+            [("host-past.jsonl", format!("{line}\n{title}\n"))],
+        );
+        let index = json!({"host-past":{"owner":"claude","cwd":checkout,"home":{"workspace":workspace,
+            "session":mission,"provider":"claude","title":"host history needle"}}});
+        write(&sb.state.data_dir, [("sessions.json", index.to_string())]);
+    });
+    let workspace = home.workspace(|w, _| w.local_id().workspace.clone());
+    let mut client = open_app(cx);
+    let host = server.read(|server| {
+        client.update(|_, cx| {
+            let r = Remote::loopback("home".into(), workspace, server, cx);
+            remote::register_host("Home".into(), r.clone(), cx);
+            r
+        })
+    });
+    wait_until(&mut client, |app| {
+        app.update(|_, cx| host.read(cx).state() == &LinkState::Online)
+    });
+    client.update(|_, cx| remote::switch_to_host(host.clone(), cx));
+    wait_until(&mut client, |app| {
+        app.find(SharedString::from(format!("sessions.row.{mission}")))
+            .is_some()
+    });
+    switcher(&mut client);
+    client.input("history needle");
+    wait_until(&mut client, |app| {
+        app.find(("palette.row", 0usize))
+            .is_some_and(|r| r.label() == Some("host history needle"))
+    });
+    client.press("enter");
+    wait_until(&mut client, |app| {
+        app.update(|_, cx| {
+        let w = kernel::workspace::Workspace::get(cx);
+        w.scope().id() == host.read(cx).scope().id() && w.session_id() == mission &&
+            matches!(w.shown(), Some(Doc::Chat { repo, n }) if repo == &checkout && chat::find(repo,*n,cx).is_some_and(|c| c.read(cx).shows("host-past",cx)))
+    })
+    });
 }

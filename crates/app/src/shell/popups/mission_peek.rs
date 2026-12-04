@@ -6,15 +6,14 @@ use gpui_kit::{
     KeyDownEvent, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div, prelude::FluentBuilder,
 };
-use kernel::doc::Doc;
 
+use crate::sessions;
 use crate::shell::data::{self, MissionCard, MissionPeekData};
 use crate::shell::rails::section_label;
 use crate::ui::key_hints::HintClick;
 use crate::ui::overlay::{Kind, Layer, size};
 use crate::ui::theme::{mono, segment};
 use crate::ui::{self, radius, space, text, theme};
-use crate::{dock, sessions};
 
 pub(crate) const ID: &str = "popup.missionPeek";
 
@@ -63,8 +62,7 @@ impl MissionPeek {
     fn open_room(&self, window: &mut Window, cx: &mut App) {
         let sid = self.session_id.clone();
         crate::shell::close_overlay(window, cx);
-        sessions::select(&sid, window, cx);
-        dock::open_doc(Doc::SessionOverview, true, window, cx);
+        sessions::open_room(&sid, window, cx);
     }
 
     fn rework(&self, window: &mut Window, cx: &mut App) {

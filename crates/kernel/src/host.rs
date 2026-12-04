@@ -334,7 +334,10 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
             .filter(|c| sees(c) && visible_repos.iter().any(|r| r.path == *c))
             .map(String::from),
         sessions: sessions.collect(),
-        inbox: me.map_or(vec![], |id| m.inbox(id).to_vec()),
+        inbox: me
+            .and_then(|id| m.saved.inboxes.get(id))
+            .cloned()
+            .unwrap_or_default(),
         group: group.map_or(vec![], |(id, g)| {
             g.members.iter().filter(|x| *x != id).cloned().collect()
         }),

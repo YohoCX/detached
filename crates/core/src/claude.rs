@@ -58,12 +58,6 @@ const SERVER: &str = "detached-host";
 const CONNECTORS: &str = "ENABLE_CLAUDEAI_MCP_SERVERS";
 /// The per-session plugin's name; its skills are `detached:<name>`.
 const PLUGIN: &str = "detached";
-/// The CLI on the leash's own stdin, SIGTERM once the host is gone: its parent gone, or a hang-up,
-/// which is how WSL tells of a killed `wsl.exe`. A background job's stdin is /dev/null unless
-/// redirected, hence fd 3.
-const LEASH: &str = "trap gone=1 HUP; exec 3<&0; \"$@\" <&3 3<&- & exec 3<&-; \
-    while kill -0 $! 2>/dev/null; do [ -z \"$gone\" ] && kill -0 $PPID 2>/dev/null \
-    || { kill -TERM $!; sleep 5; kill -KILL $! 2>/dev/null; }; sleep 1; done; wait $!";
 // setsid keeps WSL's hang-up from killing the CLI before the leash can see its children.
 const WSL_LEASH: &str = r#"trap gone=1 HUP
 exec 3<&0; setsid "$@" <&3 3<&- & exec 3<&-
@@ -292,28 +286,22 @@ fn distro_cli(distro: &str, env: &[(String, OsString)]) -> Result<(OsString, ada
     Ok((cli.into(), v))
 }
 
-/// The program and arguments that run `cli` with `flags` in the spec's place: under the leash, but on
-/// Windows, where the session's job holds it.
 fn command(spec: &Spec, cli: OsString, flags: Vec<String>) -> (PathBuf, Vec<OsString>) {
     let flags = flags.into_iter().map(OsString::from);
-    let leashed = |script| {
-        ["-c", script, "leash"]
-            .map(OsString::from)
-            .into_iter()
-            .chain([cli.clone()])
-            .chain(flags.clone())
-    };
-    match &spec.wsl {
-        Some(d) => {
-            let front = ["-d", d, "--cd", &spec.repo, "-e", "sh"].map(OsString::from);
-            (
-                "wsl.exe".into(),
-                front.into_iter().chain(leashed(WSL_LEASH)).collect(),
-            )
-        }
-        None if cfg!(unix) => ("/bin/sh".into(), leashed(LEASH).collect()),
-        None => (cli.into(), flags.collect()),
+    if let Some(distro) = &spec.wsl {
+        let args = [
+            "-d", distro, "--cd", &spec.repo, "-e", "sh", "-c", WSL_LEASH, "leash",
+        ];
+        return (
+            "wsl.exe".into(),
+            args.map(OsString::from)
+                .into_iter()
+                .chain([cli])
+                .chain(flags)
+                .collect(),
+        );
     }
+    (cli.into(), flags.collect())
 }
 
 /// Checks the CLI, spawns it on `spec`'s flags and initializes it.
@@ -1064,8 +1052,6 @@ impl Client {
         self.update(Update::Config(config));
     }
 
-    /// `interrupt`, `stop_task` for each task, stdin closed, SIGTERM to what is left of
-    /// the group after 2 s and SIGKILL 5 s later, never first.
     fn close(&self) {
         let st = self.state.lock().unwrap();
         let (busy, tasks) = (st.busy, st.tasks.clone());
@@ -1075,13 +1061,12 @@ impl Client {
         }
         tasks.iter().for_each(|t| self.stop(t));
         self.out.lock().unwrap().take();
-        self.proc.wait(Duration::from_secs(2));
-        self.proc.term();
-        let until = Instant::now() + GRACE;
-        while self.proc.running() && Instant::now() < until {
-            thread::sleep(Duration::from_millis(50));
+        if self.proc.wait(Duration::from_secs(2)).is_none() {
+            self.proc.term();
+            if self.proc.wait(GRACE).is_none() {
+                self.proc.kill();
+            }
         }
-        self.proc.kill();
     }
 
     fn read(self: Arc<Self>, stdout: std::process::ChildStdout) {

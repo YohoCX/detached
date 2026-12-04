@@ -898,9 +898,12 @@ fn archive_keeps_legacy_tabs_and_opens_the_transcript_read_only(cx: &mut TestApp
         sb.state.set_block("future", json!({"option": 7})).unwrap();
     });
     assert!(cx.find("doc.file.README.md").is_none());
-    cx.update(|w, cx| detached_app::dock::open("chats", w, cx));
-    wait_until(cx, |cx| cx.find("chats.list").is_some());
-    assert!(cx.find(("chats.past", 0usize)).is_none());
+    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "panel.chats"));
+    cx.input("Release history");
+    assert!(
+        !(0..8usize).any(|i| label(cx, ("palette.row", i)).as_deref() == Some("Release history"))
+    );
+    cx.press("escape");
     cx.click("sessions.archive");
     wait_until(cx, |cx| cx.find("sessions.archive.page").is_some());
     assert_eq!(
@@ -1529,6 +1532,7 @@ fn a_live_layout_keeps_an_unavailable_document_as_a_closable_tab(cx: &mut TestAp
         );
     });
     app.click("sessions.row.main");
+    app.click("tab.missing.0");
     wait_until(app, |cx| {
         label(cx, "dock.missing").is_some_and(|label| label.contains("memento.txt"))
     });
@@ -2001,7 +2005,10 @@ fn a_waiting_chat_appears_in_its_overview_and_the_global_queue(cx: &mut TestAppC
     wait_until(app, |app| {
         app.workspace(|w, _| w.session_id() == api.id)
             && app
-                .find(SharedString::from(format!("sessions.chat.{repo}.0")))
+                .find(SharedString::from(format!(
+                    "sessions.chat.{}.{repo}.0",
+                    api.id
+                )))
                 .is_some_and(|e| e.selected() == Some(true))
     });
     assert!(!in_list(app, &api.id));

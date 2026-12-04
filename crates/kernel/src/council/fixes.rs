@@ -129,7 +129,11 @@ pub(crate) struct View {
 
 pub(crate) type Snapshot = Vec<View>;
 
-pub(crate) fn capture(scope: &ScopeId, cx: &App) -> Snapshot {
+pub(crate) fn capture(
+    scope: &ScopeId,
+    transcripts: &mut session::Transcripts,
+    cx: &App,
+) -> Snapshot {
     cx.try_global::<Fixes>()
         .into_iter()
         .flat_map(|fixes| &fixes.runs)
@@ -141,12 +145,12 @@ pub(crate) fn capture(scope: &ScopeId, cx: &App) -> Snapshot {
             session: f
                 .session
                 .as_ref()
-                .map(|s| session::Snapshot::capture(s.read(cx), cx)),
+                .map(|s| transcripts.capture("fix", s.read(cx), cx)),
         })
         .collect()
 }
 
-pub(crate) fn project(scope: &ScopeId, snapshot: Snapshot, cx: &mut App) {
+pub(crate) fn project(scope: &ScopeId, snapshot: Snapshot, cx: &mut App) -> Result<()> {
     let old = cx
         .try_global::<Fixes>()
         .into_iter()
@@ -158,7 +162,9 @@ pub(crate) fn project(scope: &ScopeId, snapshot: Snapshot, cx: &mut App) {
     for View { id, phase, session } in snapshot {
         let existing = old.iter().find(|f| f.read(cx).matches(&id));
         let prior = existing.and_then(|f| f.read(cx).session.clone());
-        let session = session.map(|s| s.project(scope, prior.as_ref(), cx));
+        let session = session
+            .map(|s| s.project(scope, prior.as_ref(), cx))
+            .transpose()?;
         let f = existing
             .cloned()
             .unwrap_or_else(|| cx.new(|_| Fix::new(scope.clone(), id, phase.clone())));
@@ -174,6 +180,7 @@ pub(crate) fn project(scope: &ScopeId, snapshot: Snapshot, cx: &mut App) {
     let fixes = cx.default_global::<Fixes>();
     fixes.runs.retain(|f| !old.contains(f));
     fixes.runs.extend(runs);
+    Ok(())
 }
 
 fn load(core: &AppState, id: &FindingRef) -> Result<State> {

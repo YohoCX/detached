@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-02
+checked: 2026-12-04
 ---
 # crates/core/src/os/sleep.rs
 
@@ -18,7 +18,8 @@ when the host is windowless. Settings › Agents controls the policy.
 ## Flow
 
 1. Auto holds one inhibitor across all live sessions with a running or queued turn or a pending
-   ask. On holds it for the lifetime of the host. Off releases it.
+   ask. An active local plan loop also holds it between turns, through its gate, and while waiting
+   for a quota reset. On holds it for the lifetime of the host. Off releases it.
 2. Session notifications and release callbacks update the host's active set. The kernel reconciles
    the set with its settings snapshot on the blocking pool. Remote clients display the saved mode
    from the host settings projection.
@@ -35,6 +36,7 @@ when the host is windowless. Settings › Agents controls the policy.
 ## Tests
 
 Core tests cover defaulting and persistence. The windowless kernel test covers concurrent turns,
-waiting asks, mode changes, session release and quit. The loopback test changes the host policy and
+waiting asks, mode changes, session release and quit. Plan-loop tests hold a gate open and wait
+for a quota reset with every agent idle. The loopback test changes the host policy and
 checks the mirrored settings. The Settings UI test exercises the three
 choices. These tests use the policy without changing the test machine's power state.

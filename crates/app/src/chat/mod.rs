@@ -6,7 +6,7 @@ mod session;
 mod settings;
 mod view;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use gpui_kit::base::TestSupportExt;
@@ -24,11 +24,14 @@ use crate::actions::{self, Registration};
 use crate::dock::{self, AppSpec, DocKind};
 use crate::ui::{self, Icon, theme};
 use crate::util::first_line;
-use detached_core::adapters::{CLAUDE, Provider};
+use detached_core::adapters::{CLAUDE, PROVIDERS, Provider};
 use detached_core::error::{Error, Result};
 use detached_core::sessions::{self, MAIN, Workset};
 use kernel::activity::Activity;
-use kernel::calls::{AskAnswer, ChatAction, Machine, OpenChat, Scope, ScopeId, WriteOutcome};
+use kernel::calls::{
+    ArchiveHistory, AskAnswer, ChatAction, HistoryEdit, Machine, OpenChat, Scope, ScopeId,
+    WriteOutcome,
+};
 use kernel::chat::{self as model, Chats};
 use kernel::doc::Doc;
 use kernel::session::{PromptState, Session};
@@ -154,6 +157,7 @@ pub fn label(path: &str, cx: &App) -> String {
 
 pub fn register(cx: &mut App) -> Vec<Registration> {
     crate::settings::register_page_after(cx, "agents", "chat", "Chat", settings::page);
+    // Saved layouts still resolve the Chats tool by name.
     let chats = AppSpec {
         name: "chats",
         id: "tab.chats",
@@ -226,11 +230,15 @@ pub fn register(cx: &mut App) -> Vec<Registration> {
                 }
             },
         ),
-        actions::register(cx, "panel.chats", "Chats", actions::Group::View, |w, cx| {
-            if crate::sessions::provision::dismiss_new(cx) {
-                dock::toggle_tool("chats", w, cx);
-            }
-        }),
+        actions::register(
+            cx,
+            "panel.chats",
+            "Find chats",
+            actions::Group::View,
+            |w, cx| {
+                actions::dispatch(w, cx, "session.switch");
+            },
+        ),
     ]
 }
 
@@ -318,26 +326,37 @@ pub(crate) fn show_scoped(scope: ScopeId, workset: String, doc: Doc, cx: &mut Ap
 
 pub(crate) fn foreground_worker(worker: Entity<kernel::session::Session>, cx: &mut App) {
     let run = worker.read(cx);
-    if run.is_mirror() {
-        let scope = Workspace::get(cx).scope_in(run.workspace()).cloned();
-        let entry = run.entry_id().into();
-        if let Some(scope) = scope {
-            open_chat(scope, OpenChat::Worker { entry }, cx);
+    if run.workspace().is_local()
+        && let Some(owner) = &run.who.workset
+    {
+        let existing = model::all(run.workspace(), cx)
+            .find(|c| c.read(cx).sessions.contains(&worker))
+            .cloned();
+        if let Some(chat) = existing {
+            return show_chat(&chat, cx);
         }
-        return;
+        let n = next_owned_number(run.workspace(), &owner.1, &run.spec.repo, cx);
+        let chat = model::local(
+            owner.0.clone(),
+            owner.1.clone(),
+            run.spec.repo.clone(),
+            n,
+            run.who.repos(cx).to_vec(),
+            cx,
+        );
+        session::track(&chat, cx);
+        chat.update(cx, |c, cx| c.attach_worker(worker, cx));
+        return show_chat(&chat, cx);
     }
-    let repo = run.spec.repo.clone();
-    let owner = run.who.workset.clone();
-    let checkouts = run.who.repos(cx).to_vec();
-    let (ws, workset) = owner.unwrap_or_else(|| {
-        let w = Workspace::get(cx);
-        (w.local_id().workspace.clone(), w.session_id().to_owned())
-    });
-    let n = fresh(&repo, cx);
-    let chat = model::local(ws, workset, repo, n, checkouts, cx);
-    session::track(&chat, cx);
-    chat.update(cx, |chat, cx| chat.attach_worker(worker, cx));
-    show_chat(&chat, cx);
+    if let Some(scope) = route(run.workspace(), cx) {
+        open_chat(
+            scope,
+            OpenChat::Worker {
+                entry: run.entry_id().into(),
+            },
+            cx,
+        );
+    }
 }
 
 /// Whether a chat on `repo` can begin from here: in the current session, or in the session
@@ -841,6 +860,7 @@ pub(crate) fn observe_open<V: 'static>(cx: &mut Context<V>) -> Subscription {
     cx.observe_global::<Chats>(|_, cx| cx.notify())
 }
 
+#[derive(Clone)]
 pub(crate) struct Tab {
     pub owner: Option<(String, String)>,
     pub repo: String,
@@ -879,19 +899,21 @@ pub(crate) fn with_untabbed(
     tabs
 }
 
-/// A chat of a session: a tab, a registered chat without one, or a past conversation the index
-/// places there.
+#[derive(Clone)]
 pub(crate) struct SessionChat {
     pub tab: Tab,
     pub past_only: bool,
-    /// The saved conversation as (provider, id, title), when no live chat shows it.
     pub past: Option<(&'static Provider, String, Option<String>)>,
+    pub worker: Option<Entity<Session>>,
+    pub conductor: bool,
 }
 
 impl SessionChat {
-    /// Its conversation's id, else its live chat's, else its tab's place; a chat keeps its key
-    /// when it ends and becomes a past one.
     pub fn key(&self, cx: &App) -> String {
+        if let Some(worker) = &self.worker {
+            let s = worker.read(cx);
+            return s.id.as_deref().unwrap_or(s.entry_id()).into();
+        }
         if let Some((_, id, _)) = &self.past {
             return id.clone();
         }
@@ -905,25 +927,111 @@ impl SessionChat {
     }
 
     pub fn title(&self, cx: &App) -> String {
-        if let Some((.., title)) = &self.past {
-            return title.as_deref().map_or("Earlier chat".into(), first_line);
-        }
-        let topic = self.tab.chat.as_ref().and_then(|c| c.read(cx).topic(cx));
-        topic.map_or_else(|| "New chat".into(), first_line)
+        first_line(self.topic(cx))
     }
 
-    pub fn state(&self, cx: &App) -> State {
+    pub fn topic<'a>(&'a self, cx: &'a App) -> &'a str {
+        if let Some(s) = &self.worker {
+            let s = s.read(cx);
+            if let Some(id) = &s.id {
+                let scope = s.workspace();
+                if let Some(dispatch) = kernel::inbox::Messages::in_scope(scope, cx)
+                    .and_then(|m| m.saved.dispatches.get(id))
+                {
+                    return &dispatch.brief;
+                }
+                if let Some(plan) = kernel::session::plan_loop::plans(scope, cx)
+                    .find(|p| p.step.worker.as_ref() == Some(id))
+                {
+                    return &plan.step.item;
+                }
+            }
+            return s
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    kernel::session::Item::User(text) => Some(text.as_str()),
+                    _ => None,
+                })
+                .unwrap_or(&self.tab.place);
+        }
+        if let Some((.., title)) = &self.past {
+            return title.as_deref().unwrap_or("Earlier chat");
+        }
         self.tab
             .chat
             .as_ref()
-            .map_or(State::Idle, |c| c.read(cx).state(cx))
+            .and_then(|c| c.read(cx).topic(cx))
+            .unwrap_or("New chat")
     }
 
-    /// Opens the existing tab or resumes a past conversation.
+    pub fn state(&self, cx: &App) -> State {
+        if let Some(chat) = &self.tab.chat {
+            return chat.read(cx).state(cx);
+        }
+        if let Some(worker) = &self.worker {
+            let run = worker.read(cx);
+            if run.is_waiting() {
+                return State::Waiting;
+            }
+            if run.busy() {
+                return State::Working;
+            }
+            return match run.state {
+                kernel::session::State::Ended(
+                    kernel::session::End::Crashed(_) | kernel::session::End::Failed(_),
+                ) => State::Failed,
+                _ => State::Idle,
+            };
+        }
+        State::Idle
+    }
+
+    pub fn menu(&self, cx: &App) -> ui::Menu {
+        let scope = Workspace::get(cx).scope().clone();
+        let live = self.tab.chat.as_ref().map(|c| c.read(cx));
+        let conversation = self
+            .past
+            .as_ref()
+            .map(|(p, id, _)| (p.id, id.as_str()))
+            .or_else(|| live.and_then(|c| Some((c.provider.id, c.conversation(cx)?))));
+        let mut menu = ui::Menu::default();
+        if let Some((provider, id)) = conversation {
+            let edit = HistoryEdit {
+                provider: provider.into(),
+                repo: self.tab.repo.clone(),
+                id: id.into(),
+                archived: Some(true),
+            };
+            let available =
+                self.worker.is_none() && live.is_none_or(|c| !c.busy(cx) && !c.terminal);
+            let tab = (!self.past_only && scope.id().is_local()).then(|| self.tab.clone());
+            menu = history_menu(edit, tab, available, cx);
+        }
+        if !self.past_only && self.worker.is_none() {
+            let tab = self.tab.clone();
+            menu = menu.item("End chat", move |window, cx| {
+                if let Some(chat) = tab.chat.as_ref().filter(|c| c.read(cx).is_mirror()) {
+                    command(chat, ChatAction::End, cx);
+                } else {
+                    end(&tab.repo, tab.n, tab.owner.as_ref(), window, cx);
+                }
+            });
+        }
+        let chat = self.clone();
+        menu.item("Open conversation", move |window, cx| {
+            crate::shell::enter_session(window, cx);
+            chat.open(cx);
+        })
+    }
+
     pub fn open(&self, cx: &mut App) {
         let Tab { owner, repo, n, .. } = &self.tab;
         if let Some(chat) = &self.tab.chat {
             return show_chat(chat, cx);
+        }
+        if let Some(worker) = &self.worker {
+            return foreground_worker(worker.clone(), cx);
         }
         let (Some((p, id, _)), Some(owner)) =
             (self.past.as_ref().filter(|_| self.past_only), owner)
@@ -937,18 +1045,182 @@ impl SessionChat {
                 cx,
             );
         };
+        let scope = Workspace::get(cx).scope().clone();
+        if !scope.id().is_local() {
+            return open_chat(
+                scope,
+                OpenChat::Resume {
+                    workset: owner.1.clone(),
+                    repo: repo.clone(),
+                    provider: p.id.into(),
+                    id: id.clone(),
+                },
+                cx,
+            );
+        }
         if !provider_config(cx).shows(p) {
             return say(format!("{} is disabled in Settings › Agents", p.name), cx);
         }
-        let n = fresh(repo, cx);
+        let n = next_owned_number(scope.id(), &owner.1, repo, cx);
         let chat = session_in(owner.clone(), repo, n, cx);
         chat.update(cx, |c, cx| c.open_past(p, id.clone(), cx));
         show_chat(&chat, cx);
     }
 }
 
-/// Session `session`'s chats in `scope`: its tabs and its registered chats without one, by
-/// place, then the past conversations the index places there, newest first.
+pub(crate) fn history_menu(
+    edit: HistoryEdit,
+    tab: Option<Tab>,
+    enabled: bool,
+    cx: &App,
+) -> ui::Menu {
+    let scope = Workspace::get(cx).scope().clone();
+    let enabled = enabled && scope.is_connected();
+    let label = if edit.archived == Some(true) {
+        "Archive conversation"
+    } else {
+        "Unarchive conversation"
+    };
+    let change = move |edit, window: &mut Window, cx: &mut App| {
+        edit_history(scope.clone(), edit, tab.clone(), window, cx);
+    };
+    let archive = change.clone();
+    let deletion = HistoryEdit {
+        archived: None,
+        ..edit.clone()
+    };
+    ui::Menu::default()
+        .item_if(enabled, label, move |w, cx| archive(edit.clone(), w, cx))
+        .item_if(enabled, "Delete conversation…", move |window, cx| {
+            let change = change.clone();
+            let edit = deletion.clone();
+            let p = provider(&edit.provider);
+            let detail = (p.delete == detached_core::adapters::DeletePolicy::KeepExternal)
+                .then(|| format!("{} keeps its copy.", p.name));
+            let prompt = window.prompt(
+                gpui_kit::PromptLevel::Warning,
+                "Delete this conversation?",
+                detail.as_deref(),
+                &["Delete", "Cancel"],
+                cx,
+            );
+            window
+                .spawn(cx, async move |cx| {
+                    if matches!(prompt.await, Ok(0)) {
+                        _ = cx.update(|window, cx| change(edit, window, cx));
+                    }
+                })
+                .detach();
+        })
+}
+
+fn edit_history(
+    scope: Scope,
+    edit: HistoryEdit,
+    tab: Option<Tab>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let done = scope.edit_chat_history(cx, edit.clone());
+    window
+        .spawn(cx, async move |cx| {
+            let result = done.await;
+            _ = cx.update(|window, cx| {
+                if let Err(error) = result {
+                    return say(error, cx);
+                }
+                if let Some(Tab {
+                    owner: Some((ws, session)),
+                    repo,
+                    n,
+                    ..
+                }) = tab
+                    && model::find(scope.id(), &session, &repo, n, cx).is_none()
+                {
+                    dock::close_chat(&ws, &session, &Doc::Chat { repo, n }, window, cx);
+                }
+                if edit.archived.is_none() {
+                    for tab in dock::tabs_in(scope.id(), cx) {
+                        if matches!(&tab.read(cx).doc, Doc::PastChat { provider, id, .. }
+                        if provider == &edit.provider && id == &edit.id)
+                        {
+                            dock::remove_doc(tab, window, cx);
+                        }
+                    }
+                }
+            });
+        })
+        .detach();
+}
+
+fn next_owned_number(scope: &ScopeId, session: &str, repo: &str, cx: &App) -> u32 {
+    dock::session_chats(&scope.workspace, session, cx)
+        .into_iter()
+        .filter(|(path, _)| path == repo)
+        .map(|(_, n)| n)
+        .chain(
+            model::all(scope, cx)
+                .map(|c| c.read(cx))
+                .filter(|c| c.repo == repo && c.owned_by(&scope.workspace, session))
+                .map(|c| c.number),
+        )
+        .chain(
+            model::placed(&scope.workspace, session, cx)
+                .into_iter()
+                .filter(|(_, _, cwd, _)| *cwd == repo)
+                .filter_map(|(.., home)| home.tab),
+        )
+        .max()
+        .map_or(0, |n| n.saturating_add(1))
+}
+
+pub(crate) fn history_places(scope: &ScopeId, cx: &App) -> BTreeMap<String, Vec<String>> {
+    let w = Workspace::get(cx);
+    let mut places = BTreeMap::new();
+    for set in w.sessions_in(scope).iter().filter(|s| s.visible()) {
+        places.insert(
+            set.id.clone(),
+            set.members.iter().map(|m| m.path.clone()).collect(),
+        );
+    }
+    let main: &mut Vec<_> = places.entry(MAIN.into()).or_default();
+    main.extend(
+        w.repos_in(scope)
+            .iter()
+            .filter(|r| r.worktree_of.is_none())
+            .map(|r| r.path.clone()),
+    );
+    if let Some(ws) = kernel::settings::Settings::in_scope(cx, scope)
+        .and_then(|s| s.workspaces.iter().find(|w| w.id == scope.workspace))
+    {
+        main.extend_from_slice(&ws.folders);
+    }
+    places
+}
+
+pub(crate) fn session_history(
+    scope: Scope,
+    cx: &mut App,
+) -> Vec<Entity<kernel::resource::Resource<ArchiveHistory>>> {
+    PROVIDERS
+        .into_iter()
+        .map(|p| {
+            kernel::resource::named_for_view(
+                cx,
+                scope.clone(),
+                format!("sidebar.history.{}", p.id),
+                kernel::session::history_policy(),
+                vec![kernel::resource::On::ChatHistory],
+                move |scope, cx| {
+                    let places = history_places(scope.id(), cx);
+                    let folders = places.values().flatten().cloned().collect();
+                    scope.chat_archive(cx, p.id.into(), folders, places)
+                },
+            )
+        })
+        .collect()
+}
+
 pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionChat> {
     let ws = scope.workspace.as_str();
     let owner = Some((ws.to_string(), session.to_string()));
@@ -981,11 +1253,14 @@ pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionC
         }
     }
     tabs.sort_by(|a, b| (&a.place, a.n, &a.repo).cmp(&(&b.place, b.n, &b.repo)));
-    let mut all: Vec<_> = (tabs.into_iter())
+    let mut all: Vec<_> = tabs
+        .into_iter()
         .map(|tab| SessionChat {
             tab,
             past: None,
             past_only: false,
+            conductor: false,
+            worker: None,
         })
         .collect();
     if scope.is_local() {
@@ -1016,11 +1291,142 @@ pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionC
                         chat: None,
                     },
                     past_only: true,
+                    worker: None,
+                    conductor: false,
                     past,
                 });
             }
         }
     }
+    let mut seen: HashSet<_> = all.iter().map(|row| row.key(cx)).collect();
+    for p in PROVIDERS {
+        let key = format!("sidebar.history.{}", p.id);
+        let Some(resource) = kernel::resource::find_named::<ArchiveHistory>(cx, scope, &key) else {
+            continue;
+        };
+        let Some(history) = &resource.read(cx).value else {
+            continue;
+        };
+        for past in &history.history.chats {
+            let Some(cwd) = &past.cwd else { continue };
+            if !past.owned || past.archived() {
+                continue;
+            }
+            let owner_id = history
+                .homes
+                .get(&past.id)
+                .or_else(|| history.scratch.get(cwd))
+                .map(String::as_str)
+                .unwrap_or_else(|| {
+                    Workspace::get(cx)
+                        .sessions_in(scope)
+                        .iter()
+                        .find(|s| s.members.iter().any(|m| &m.path == cwd))
+                        .map_or(MAIN, |s| s.id.as_str())
+                });
+            if owner_id != session || !seen.insert(past.id.clone()) {
+                continue;
+            }
+            all.push(SessionChat {
+                tab: Tab {
+                    owner: owner.clone(),
+                    repo: cwd.clone(),
+                    n: 0,
+                    place: place_in(cwd, set, cx),
+                    chat: None,
+                },
+                worker: None,
+                conductor: false,
+                past_only: true,
+                past: Some((p, past.id.clone(), Some(past.title.clone()))),
+            });
+        }
+    }
+    let messages = kernel::inbox::Messages::in_scope(scope, cx);
+    let plans: Vec<_> = kernel::session::plan_loop::plans(scope, cx)
+        .filter(|p| p.workset == session)
+        .collect();
+    for worker in kernel::inbox::workers(scope, cx) {
+        let run = worker.read(cx);
+        if run.workspace() != scope || run.who.workset != owner {
+            continue;
+        }
+        if let Some(row) = all.iter_mut().find(|r| {
+            r.tab
+                .chat
+                .as_ref()
+                .is_some_and(|c| c.read(cx).sessions.contains(&worker))
+                || run.id.as_ref().is_some_and(|id| r.key(cx) == *id)
+        }) {
+            row.worker = Some(worker);
+        } else {
+            all.push(SessionChat {
+                tab: Tab {
+                    owner: owner.clone(),
+                    repo: run.spec.repo.clone(),
+                    n: 0,
+                    place: place_in(&run.spec.repo, set, cx),
+                    chat: None,
+                },
+                worker: Some(worker),
+                past_only: false,
+                past: None,
+                conductor: false,
+            });
+        }
+    }
+    for row in &mut all {
+        if row.worker.is_none() {
+            row.worker = row
+                .tab
+                .chat
+                .as_ref()
+                .and_then(|c| c.read(cx).current())
+                .filter(|s| s.read(cx).is_worker())
+                .cloned();
+        }
+        let key = row.key(cx);
+        row.conductor = row.worker.is_none()
+            && (plans.iter().any(|p| p.conductor == key)
+                || messages
+                    .is_some_and(|m| m.saved.dispatches.values().any(|d| d.conductor == key))
+                || session != MAIN
+                    && (sessions::chat_owner(kernel::core(cx), &row.tab.repo)
+                        == Some((ws, session))
+                        || row.tab.chat.as_ref().is_some_and(|c| {
+                            let c = c.read(cx);
+                            c.is_mirror() && !c.checkouts.iter().any(|r| r.path == c.repo)
+                        })));
+    }
+    let conductors: Vec<_> = all
+        .iter()
+        .filter(|r| r.conductor)
+        .map(|r| r.key(cx))
+        .collect();
+    all.sort_by_cached_key(|r| {
+        let key = r.key(cx);
+        if r.conductor {
+            return (0, conductors.iter().position(|c| *c == key), String::new());
+        }
+        if let Some(worker) = &r.worker {
+            let owner = messages
+                .and_then(|m| m.saved.dispatches.get(&key))
+                .map(|d| &d.conductor)
+                .or_else(|| {
+                    plans
+                        .iter()
+                        .find(|p| p.step.worker.as_ref() == Some(&key))
+                        .map(|p| &p.conductor)
+                });
+            let parent = conductors.iter().position(|c| owner == Some(c));
+            return (
+                usize::from(parent.is_none()),
+                parent,
+                worker.read(cx).entry_id().to_owned(),
+            );
+        }
+        (if r.past_only { 3 } else { 2 }, None, String::new())
+    });
     all
 }
 

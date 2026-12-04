@@ -224,7 +224,7 @@ impl SetupSheet {
             step: SetupStep::Enable,
             host_name: default_host_name(),
             host_id: None,
-            start_at_login: true,
+            start_at_login: !cfg!(target_os = "macos"),
             login_note: None,
             relays,
             latencies: BTreeMap::new(),
@@ -788,7 +788,10 @@ impl Render for SetupSheet {
                             .text_color(t.fg)
                             .child("This computer becomes reachable from your other devices; agents and secrets stay here. No port forwarding or network setup needed."),
                     )
-                    .child(
+                    .when(cfg!(target_os = "macos"), |body| body.child(
+                        "To run a windowless host at login, turn on Start at login in Settings › Remote."
+                    ))
+                    .when(!cfg!(target_os = "macos"), |body| body.child(
                         ui::card(div(), cx)
                             .p(space::LG)
                             .flex()
@@ -842,7 +845,7 @@ impl Render for SetupSheet {
                                     )
                                     .child(toggle),
                             ),
-                    )
+                    ))
                     .child(
                         ui::card(div(), cx)
                             .p(space::LG)
@@ -1696,6 +1699,7 @@ impl Render for SetupSheet {
                 let login_summary = match (&self.login_note, self.start_at_login) {
                     (Some(_), true) => "Manual start (systemd --user unavailable here)".into(),
                     (None, true) => "On (detached.service + linger)".into(),
+                    (_, false) if cfg!(target_os = "macos") => "Manage in Settings › Remote".into(),
                     (_, false) => "Off (manual start)".into(),
                 };
                 let devices_summary = self
@@ -1728,7 +1732,7 @@ impl Render for SetupSheet {
                                             .font_family(mono(cx))
                                             .text_size(text::label())
                                             .text_color(t.muted)
-                                            .child("systemd --user"),
+                                            .child(if cfg!(target_os = "macos") { "launchd" } else { "systemd --user" }),
                                     ),
                             )
                             .child(

@@ -158,7 +158,6 @@ fn new_tab_tools_choose_a_checkout_by_keyboard_and_open_in_the_triggering_pane(
             "Log",
             "Processes",
             "Find in session",
-            "Chats",
             "Council",
             "Merge requests",
             "Pipelines",
@@ -220,7 +219,6 @@ fn former_zone_apps_open_as_center_tabs_from_new_tab_and_the_palette(cx: &mut Te
     let app = &mut open_app_with(cx, |sb| drop(repo(sb, "only")));
     app.simulate_resize(gpui_kit::size(px(2200.), px(900.)));
     let tools = [
-        ("Chats", "Chats", "tab.chats", "tool"),
         ("Council", "Council", "tab.council", "tool"),
         ("Compare changes", "Compare Changes", "tool.Changes", "tool"),
         ("Project", "Project", "tool.Project", "tool"),
@@ -271,6 +269,13 @@ fn former_zone_apps_open_as_center_tabs_from_new_tab_and_the_palette(cx: &mut Te
         app.click(row);
         assert_center(app, title, id, kind);
     }
+    run(app, "action.find");
+    app.input("Find chats");
+    app.press("enter");
+    assert_eq!(
+        app.find("palette").unwrap().label(),
+        Some("Switch Session or Tab")
+    );
 }
 
 #[gpui_kit::test]
@@ -428,7 +433,7 @@ fn open_documents_come_back_after_a_restart_and_close_on_their_button(cx: &mut T
     );
     choose_chat_checkout(cx, &solo);
     let again = reopen(cx);
-    in_window(cx, again, |w, cx| w.click("sessions.row.main", cx));
+    in_window(cx, again, |w, cx| actions::dispatch(w, cx, "session.next"));
     settle(cx);
     in_window(cx, again, |w, _| {
         assert_eq!(

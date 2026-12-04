@@ -57,7 +57,6 @@ impl Render for DragFile {
 pub(crate) enum ExplorerMode {
     Files,
     Changes,
-    Chats,
 }
 
 pub(crate) fn explorer_mode(cx: &App) -> ExplorerMode {
@@ -708,13 +707,8 @@ impl Tree {
             .is_some_and(|(r, p)| r == repo && p == path)
     }
 
-    fn header(
-        &self,
-        current: ExplorerMode,
-        chats: usize,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        use ExplorerMode::{Changes, Chats, Files};
+    fn header(&self, current: ExplorerMode, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        use ExplorerMode::{Changes, Files};
         let t = theme(cx);
         let at = self.key.as_ref().is_some_and(|k| k.1.is_some());
         let nest = ui_state::get("tree.nesting", cx).unwrap_or(true);
@@ -817,17 +811,7 @@ impl Tree {
                         Changes,
                         changes,
                         Some("panel.changes"),
-                    ))
-                    .when(self.live, |d| {
-                        d.child(mode(
-                            "tree.chats",
-                            "Chats",
-                            Icon::Chat,
-                            Chats,
-                            Some(chats),
-                            None,
-                        ))
-                    }),
+                    )),
             )
             .child(tools);
         let back = ui::icon_button("tree.back", Icon::Close.size(px(12.)), cx)
@@ -1179,16 +1163,7 @@ impl Tree {
 
 impl Render for Tree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mode = match explorer_mode(cx) {
-            ExplorerMode::Chats if !self.live => ExplorerMode::Files,
-            mode => mode,
-        };
-        let tabs = if self.live {
-            let w = Workspace::get(cx);
-            chat::chats_of(w.scope().id(), w.session_id(), cx)
-        } else {
-            vec![]
-        };
+        let mode = explorer_mode(cx);
         let panel = div()
             .id("tree")
             .test_support()
@@ -1196,10 +1171,7 @@ impl Render for Tree {
             .flex_col()
             .size_full()
             .pb(ui::GAP / 2.)
-            .child(self.header(mode, tabs.len(), cx));
-        if mode == ExplorerMode::Chats {
-            return panel.child(super::chats::list(tabs, cx));
-        }
+            .child(self.header(mode, cx));
         let rows = Rc::new(self.rows(cx));
         for (repo, listing) in &mut self.roots {
             let visible = rows.iter().filter_map(|entry| match &entry.kind {

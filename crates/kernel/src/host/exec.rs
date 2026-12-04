@@ -1,6 +1,7 @@
 //! The read tool's executor: a query of the subset, checked against the SDL and run over a snapshot.
 
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
 use detached_core::council::tree;
@@ -11,6 +12,7 @@ use detached_core::processes::{Agents, gate};
 use detached_core::skills::{Skill, Source};
 use detached_core::state::AppState;
 use detached_core::types::{FileChange, MergeRequest, MrState, RepoInfo, RepoStatus};
+use graphql_parser::Pos;
 use graphql_parser::query::{
     Definition, Document, OperationDefinition, Selection, SelectionSet, Value as Gql, parse_query,
 };
@@ -18,7 +20,7 @@ use graphql_parser::schema::{self, ObjectType, Type, TypeDefinition, parse_schem
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use crate::inbox::Message;
+use crate::inbox::{Inbox, Message};
 
 const SDL: &str = include_str!("schema.graphql");
 const DEPTH: usize = 8;
@@ -39,7 +41,7 @@ pub struct Snap {
     pub core: Option<Arc<AppState>>,
     pub gate_logs: bool,
     /// The asking session's messages, and the ids of the others in its group.
-    pub inbox: Vec<Message>,
+    pub inbox: Arc<Inbox>,
     pub group: Vec<String>,
 }
 
@@ -107,22 +109,24 @@ pub enum Need {
     Processes(String),
 }
 
-/// The query's answer, `{data, errors?}`, what it found not loaded, and the messages it returned;
-/// a query outside the subset or the limits is refused by name.
-pub fn run(snap: &Snap, query: &str) -> Result<(Value, Vec<Need>, Vec<String>), String> {
+type ReadOffsets = HashMap<String, usize>;
+
+pub fn run(snap: &Snap, query: &str) -> Result<(Value, Vec<Need>, ReadOffsets), String> {
     let doc = parse_query::<&str>(query).map_err(|e| format!("The query does not parse: {e}"))?;
-    let set = check(&doc)?;
+    let mut shadowed = HashSet::new();
+    let set = check(&doc, &mut shadowed)?;
     let c = Ctx {
         snap,
+        shadowed,
         needs: RefCell::default(),
         errors: RefCell::default(),
         read: RefCell::default(),
-        size: Cell::default(),
+        size: Cell::new(r#"{"data":}"#.len()),
     };
     let mut out = json!({"data": object(&c, "Query", Node::Query, set, &mut vec![])});
     if c.over() {
         return Err(
-            "The result is larger than 256 KB: select fewer fields or pass a limit.".into(),
+            "The result is larger than 256 KB: select fewer fields, pass a limit, or read messages with inboxPage.".into(),
         );
     }
     let errors = c.errors.into_inner();
@@ -136,8 +140,8 @@ struct Ctx<'a> {
     snap: &'a Snap,
     needs: RefCell<Vec<Need>>,
     errors: RefCell<Vec<Value>>,
-    /// The messages' ids returned.
-    read: RefCell<Vec<String>>,
+    read: RefCell<ReadOffsets>,
+    shadowed: HashSet<Pos>,
     /// The serialized result's bytes so far; the build stops once past SIZE.
     size: Cell<usize>,
 }
@@ -160,7 +164,7 @@ enum Node<'a> {
     /// A value with fields of its own: a commit, a match.
     Row(&'a Value),
     Proc(&'a ProcSnap),
-    Message(&'a Message),
+    Message(&'a Message, usize, usize),
 }
 
 enum Out<'a> {
@@ -215,11 +219,14 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     }),
     ("Query", "inbox", |c, _, a| {
         let all = boolean(a, "all") == Some(true);
-        let shown: Vec<&Message> = (c.snap.inbox.iter()).filter(|m| all || !m.read).collect();
-        let ids = shown.iter().map(|m| m.id.clone());
-        c.read.borrow_mut().extend(ids);
-        Ok(Out::List(shown.into_iter().map(Node::Message).collect()))
+        let mut shown = Vec::new();
+        for m in c.snap.inbox.messages.iter().filter(|m| all || !m.read) {
+            c.delivered(m, m.text.len());
+            shown.push(Node::Message(m, 0, m.text.len()));
+        }
+        Ok(Out::List(shown))
     }),
+    ("Query", "inboxPage", |c, _, a| c.inbox_page(a)),
     ("Query", "group", |c, _, _| {
         let of = |s: &&SessionSnap| c.snap.group.contains(&s.id);
         Ok(Out::List(
@@ -234,7 +241,25 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     ("Message", "id", |_, n, _| val(&n.message().id)),
     ("Message", "from", |_, n, _| val(&n.message().from)),
     ("Message", "replyTo", |_, n, _| val(&n.message().reply_to)),
-    ("Message", "text", |_, n, _| val(&n.message().text)),
+    ("Message", "text", |c, n, _| {
+        let Node::Message(m, start, end) = n else {
+            unreachable!()
+        };
+        c.delivered(m, end);
+        val(&m.text[start..end])
+    }),
+    ("Message", "cursor", |_, n, _| {
+        let Node::Message(m, _, end) = n else {
+            unreachable!()
+        };
+        val(format!("{end}:{}", m.id))
+    }),
+    ("Message", "complete", |_, n, _| {
+        let Node::Message(m, _, end) = n else {
+            unreachable!()
+        };
+        val(end == m.text.len())
+    }),
     ("Message", "read", |_, n, _| val(n.message().read)),
     ("Message", "report", |_, n, _| val(n.message().report)),
     ("Query", "councils", |c, _, _| {
@@ -508,7 +533,7 @@ impl<'a> Node<'a> {
         f
     }
     fn message(self) -> &'a Message {
-        let Node::Message(m) = self else {
+        let Node::Message(m, ..) = self else {
             unreachable!()
         };
         m
@@ -520,6 +545,63 @@ impl<'a> Node<'a> {
 }
 
 impl<'a> Ctx<'a> {
+    fn delivered(&self, m: &Message, end: usize) {
+        if !m.read && (end > m.read_bytes || end == m.text.len()) {
+            let mut read = self.read.borrow_mut();
+            let bytes = read.entry(m.id.clone()).or_default();
+            *bytes = (*bytes).max(end);
+        }
+    }
+
+    fn inbox_page(&self, args: &Args<'_>) -> Result<Out<'a>, String> {
+        // A JSON-escaped control byte can take six bytes in the result.
+        const BYTES: usize = 32 * 1024;
+        let limit = int(args, "limit").unwrap_or(50);
+        if !(1..=100).contains(&limit) {
+            return Err("The inbox page limit must be between 1 and 100.".into());
+        }
+        let messages = &self.snap.inbox.messages;
+        let (mut index, mut start) = (0, 0);
+        if let Some(cursor) = text(args, "after") {
+            let invalid = "Invalid cursor for this inbox.";
+            let (offset, id) = cursor.split_once(':').ok_or(invalid)?;
+            index = messages.iter().position(|m| m.id == id).ok_or(invalid)?;
+            let m = &messages[index];
+            start = offset.parse().map_err(|_| invalid)?;
+            if !m.text.is_char_boundary(start) {
+                return Err(invalid.into());
+            }
+            if start == m.text.len() {
+                index += 1;
+                start = 0;
+            } else if !m.read && start > m.read_bytes {
+                return Err("Read the preceding inbox text before continuing.".into());
+            }
+        }
+        let all = boolean(args, "all") == Some(true);
+        let mut page = Vec::new();
+        let mut left = BYTES;
+        for m in &messages[index..] {
+            if m.read && !all && start == 0 {
+                continue;
+            }
+            if !page.is_empty() && m.text.len() > left {
+                break;
+            }
+            let mut end = start + (m.text.len() - start).min(left);
+            while !m.text.is_char_boundary(end) {
+                end -= 1;
+            }
+            page.push(Node::Message(m, start, end));
+            if end < m.text.len() || page.len() == limit as usize {
+                break;
+            }
+            left -= end - start;
+            start = 0;
+        }
+        Ok(Out::List(page))
+    }
+
     fn env(&self) -> Result<&'a Env, String> {
         self.snap
             .env
@@ -623,8 +705,12 @@ impl<'a> Ctx<'a> {
 
     fn error(&self, message: String, path: &[Value]) {
         let e = json!({"message": message, "path": path});
-        self.charge(e.to_string().len() + 1);
-        self.errors.borrow_mut().push(e);
+        let mut errors = self.errors.borrow_mut();
+        if errors.is_empty() {
+            self.charge(r#","errors":[]"#.len());
+        }
+        self.charge(e.to_string().len() + "null,".len());
+        errors.push(e);
     }
 
     fn charge(&self, bytes: usize) {
@@ -703,6 +789,9 @@ fn object<'a, 'q>(
     }) {
         if c.over() {
             break;
+        }
+        if c.shadowed.contains(&f.position) {
+            continue;
         }
         let key = f.alias.unwrap_or(f.name);
         c.charge(key.len() + 4);
@@ -798,7 +887,10 @@ fn named<'t>(t: &Type<'t, &'t str>) -> &'t str {
 }
 
 /// The query's selection, once it is in the subset and fits the SDL.
-fn check<'d>(doc: &'d Document<'d, &'d str>) -> Result<&'d SelectionSet<'d, &'d str>, String> {
+fn check<'d>(
+    doc: &'d Document<'d, &'d str>,
+    shadowed: &mut HashSet<Pos>,
+) -> Result<&'d SelectionSet<'d, &'d str>, String> {
     let no = |what: &str| Err(format!("{what} are not supported: queries only."));
     let set = match &doc.definitions[..] {
         _ if doc
@@ -823,7 +915,7 @@ fn check<'d>(doc: &'d Document<'d, &'d str>) -> Result<&'d SelectionSet<'d, &'d 
     if depth(set) > DEPTH {
         return Err(format!("The query is deeper than {DEPTH}."));
     }
-    check_set(set, "Query")?;
+    check_set(set, "Query", shadowed)?;
     Ok(set)
 }
 
@@ -836,13 +928,22 @@ fn depth<'q>(set: &SelectionSet<'q, &'q str>) -> usize {
     inner.max().map_or(0, |d| d + 1)
 }
 
-fn check_set<'q>(set: &SelectionSet<'q, &'q str>, ty: &str) -> Result<(), String> {
+fn check_set<'q>(
+    set: &SelectionSet<'q, &'q str>,
+    ty: &str,
+    shadowed: &mut HashSet<Pos>,
+) -> Result<(), String> {
     let no = |what: &str| Err(format!("{what} are not supported: queries only."));
+    let mut keys = HashMap::new();
     for s in &set.items {
         let f = match s {
             Selection::Field(f) => f,
             _ => return no("Fragments"),
         };
+        // An overwritten field must not acknowledge text missing from the response.
+        if let Some(previous) = keys.insert(f.alias.unwrap_or(f.name), f.position) {
+            shadowed.insert(previous);
+        }
         if !f.directives.is_empty() {
             return no("Directives");
         }
@@ -877,7 +978,7 @@ fn check_set<'q>(set: &SelectionSet<'q, &'q str>, ty: &str) -> Result<(), String
                     f.name
                 ));
             }
-            (true, false) => check_set(&f.selection_set, inner)?,
+            (true, false) => check_set(&f.selection_set, inner, shadowed)?,
             (false, false) => {
                 return Err(format!("`{}` is a {inner}: it takes no selection.", f.name));
             }
@@ -958,6 +1059,38 @@ mod tests {
         assert!(blocks.len() > 15);
         for q in blocks {
             run(&Snap::default(), q).unwrap_or_else(|e| panic!("{q}{e}"));
+        }
+    }
+
+    #[test]
+    fn a_queue_over_256_kib_fits_in_inbox_pages() {
+        let mut snap = Snap::default();
+        for i in 0..20 {
+            Arc::make_mut(&mut snap.inbox).messages.push(Message {
+                id: i.to_string(),
+                from: "sender".into(),
+                text: "\0".repeat(16 * 1024),
+                reply_to: None,
+                read: false,
+                read_bytes: 0,
+                report: false,
+            });
+        }
+        assert!(run(&snap, "{ inbox { text } }").is_err());
+        let mut after = Value::Null;
+        for i in (0..20).step_by(2) {
+            let (out, _, read) = run(
+                &snap,
+                &format!("{{ inboxPage(after: {after}) {{ id text cursor }} }}"),
+            )
+            .unwrap();
+            assert!(out.to_string().len() < SIZE);
+            let rows = out["data"]["inboxPage"].as_array().unwrap();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0]["id"], i.to_string());
+            assert_eq!(rows[1]["id"], (i + 1).to_string());
+            assert_eq!(read.len(), 2);
+            after = rows[1]["cursor"].clone();
         }
     }
 
@@ -1068,14 +1201,17 @@ mod tests {
         let query = format!("{{ workspace {{ repos {{ {aliases} }} }} }}");
         assert!(run(&snap, &query).unwrap_err().contains("256 KB"));
         let doc = parse_query::<&str>(&query).unwrap();
+        let mut shadowed = HashSet::new();
+        let set = check(&doc, &mut shadowed).unwrap();
         let c = Ctx {
             snap: &snap,
+            shadowed,
             needs: RefCell::default(),
             errors: RefCell::default(),
             read: RefCell::default(),
             size: Cell::default(),
         };
-        object(&c, "Query", Node::Query, check(&doc).unwrap(), &mut vec![]);
+        object(&c, "Query", Node::Query, set, &mut vec![]);
         assert!(c.needs.borrow().len() < 5000);
     }
 }

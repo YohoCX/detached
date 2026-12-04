@@ -795,3 +795,103 @@ fn the_room_keeps_a_task_list_and_the_row_shows_its_progress(cx: &mut TestAppCon
     wait_until(app, |app| app.find("tasks.row.2").is_none());
     assert_eq!(tasks::list(&app.sb.state, &ws, &id).unwrap().len(), 1);
 }
+
+#[gpui_kit::test]
+fn the_worker_tree_and_paused_plan_open_their_own_conversations(cx: &mut TestAppContext) {
+    use detached_core::adapters::{self, CouncilStart};
+    use detached_core::chat_settings::Preset;
+    use kernel::session::plan_loop::{self, StepState};
+
+    let mut session = String::new();
+    let mut checkout = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        checkout = worktree(sb, "api", "topic").display().to_string();
+        let repo = detached_core::os::canonical(&sb.path("repos/api")).unwrap();
+        let ws = &sb.state.get_settings().workspaces[0].id;
+        session = sessions::adopt(
+            &sb.state,
+            ws,
+            "Plan mission",
+            std::slice::from_ref(&checkout),
+        )
+        .unwrap()
+        .id;
+        claude(sb, &detached_core::testutil::claude::fake());
+        sb.state
+            .change_block(adapters::BLOCK, |cfg: &mut adapters::Config| {
+                cfg.council = CouncilStart::Free
+            })
+            .unwrap();
+        Preset::save(&sb.state, |p| p.choices("claude").mode = Some("ask".into())).unwrap();
+        detached_core::council::marks::mark_repo(&sb.state, repo.to_str().unwrap()).unwrap();
+        processes::save(
+            &sb.state,
+            &repo,
+            &Definition {
+                name: processes::gate::NAME.into(),
+                command: "echo checked".into(),
+                agents: processes::Agents::Start,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    let room = SharedString::from(format!("sessions.row.{session}"));
+    app.click(room.clone());
+    let plan = serde_json::json!({"action":"loop","args":{"repo":checkout,"branch":"topic","budget":50,
+        "steps":[{"item":"fake: wait tree-worker; fail fixture","check":"check result"}]}});
+    app.click("room.prompt.input");
+    app.input(&format!("act {}", plan.to_string().replace(';', r"\u003b")));
+    app.click("room.prompt.send");
+    let conductor = app.workspace(|w, _| w.shown().cloned());
+    let approve = |app: &mut VisualTestContext| {
+        (0..12usize).find(|i| app.find(("chat.loop.start", *i)).is_some())
+    };
+    wait_until(app, |app| approve(app).is_some());
+    let i = approve(app).unwrap();
+    app.click(("chat.loop.start", i));
+    let scope = app.workspace(|w, _| w.scope().id().clone());
+    let step = |app: &mut VisualTestContext| {
+        app.update(|_, cx| plan_loop::plans(&scope, cx).next().cloned())
+    };
+    wait_until(app, |app| {
+        step(app).is_some_and(|p| p.step.worker.is_some())
+    });
+    let p = step(app).unwrap();
+    let worker = SharedString::from(format!(
+        "sessions.chat.{session}.{}",
+        p.step.worker.unwrap()
+    ));
+    wait_until(app, |app| app.find(worker.clone()).is_some());
+    app.click(worker.clone());
+    wait_until(app, |app| {
+        app.workspace(|w, _| w.shown().cloned()) != conductor
+    });
+    let worker_doc = app.workspace(|w, _| w.shown().cloned());
+    app.click(worker);
+    assert_eq!(app.workspace(|w, _| w.shown().cloned()), worker_doc);
+    app.click(room);
+    let row = scope.ui_key("room.plan", &[&p.step.plan]);
+    std::fs::write(app.sb.path("claude/tree-worker"), "").unwrap();
+    wait_until(app, |app| {
+        step(app).is_some_and(|p| matches!(p.state, StepState::Paused(_)))
+    });
+    assert!(
+        label(app, SharedString::from(row.clone()))
+            .unwrap()
+            .contains("budget")
+    );
+    app.click("rail.overview");
+    assert!(app.find("overview.needs").is_some());
+    app.press("secondary-j");
+    assert!(app.find("ask.sheet").is_some());
+    app.update(|w, cx| {
+        w.within("ask.sheet")
+            .click(SharedString::from(format!("{row}.open")), cx)
+    });
+    wait_until(app, |app| {
+        app.workspace(|w, _| w.shown().cloned()) == conductor
+    });
+    app.click("chat.stop");
+}

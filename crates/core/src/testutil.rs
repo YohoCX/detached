@@ -144,6 +144,71 @@ pub fn alive(pid: u32) -> bool {
     !stat.trim().is_empty() && !stat.trim().starts_with('Z')
 }
 
+/// Runs the current test as a host, once exiting normally and once killed with its agent open.
+#[cfg(unix)]
+pub fn check_agent_host_exit<G>(start: impl FnOnce() -> (G, Vec<u32>)) {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::Instant;
+
+    const FILE: &str = "DETACHED_TEST_AGENT_PIDS";
+    if let Some(path) = std::env::var_os(FILE) {
+        let (_session, pids) = start();
+        let tmp = PathBuf::from(&path).with_extension("tmp");
+        fs::write(&tmp, serde_json::to_vec(&pids).unwrap()).unwrap();
+        fs::rename(tmp, path).unwrap();
+        let _ = std::io::stdin().read(&mut [0]);
+        std::process::exit(0);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for crash in [false, true] {
+        let file = dir.path().join(crash.to_string());
+        let mut host = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env(FILE, &file)
+            .env("TMPDIR", dir.path())
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + scaled(Duration::from_secs(60));
+        let pids: Vec<u32> = loop {
+            if let Ok(bytes) = fs::read(&file) {
+                break serde_json::from_slice(&bytes).unwrap();
+            }
+            assert!(
+                host.try_wait().unwrap().is_none(),
+                "fixture host exited early"
+            );
+            assert!(
+                Instant::now() < deadline,
+                "fixture host did not publish its PIDs"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert!(!pids.is_empty() && pids.iter().all(|&p| alive(p)));
+        let mut unrelated = Command::new("/bin/sleep").arg("300").spawn().unwrap();
+        if crash {
+            host.kill().unwrap();
+        } else {
+            drop(host.stdin.take());
+        }
+        assert_eq!(host.wait().unwrap().success(), !crash);
+        let deadline = Instant::now() + scaled(Duration::from_secs(15));
+        for pid in pids {
+            while alive(pid) {
+                assert!(
+                    Instant::now() < deadline,
+                    "PID {pid} survived host exit (crash={crash})"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        assert!(unrelated.try_wait().unwrap().is_none());
+        unrelated.kill().unwrap();
+        unrelated.wait().unwrap();
+    }
+}
+
 /// `limit` stretched by how many times over the machine's cores are busy, for tests' waits.
 pub fn scaled(limit: Duration) -> Duration {
     #[cfg(unix)]

@@ -233,6 +233,7 @@ fn an_auto_chat_waits_for_a_saved_limit_reset_then_goes_on(cx: &mut TestAppConte
     send(&chat, "fail rate limit exceeded", cx);
     wait_until(cx, |cx| s.read(cx).resume_at.is_some());
     assert_eq!(chat_state(&chat, cx), ChatState::Working);
+    assert!(cx.read(crate::keep_awake::requested));
     let said = s.read_with(cx, |s, _| lines(&s.items));
     assert!(
         said.iter()
@@ -262,6 +263,7 @@ fn an_auto_chat_waits_for_a_saved_limit_reset_then_goes_on(cx: &mut TestAppConte
     chat.update(cx, |c, cx| c.stop(cx));
     wait_until(cx, |cx| chat.read(cx).state(cx) == ChatState::Failed);
     assert!(s.read_with(cx, |s, _| s.resume_at.is_none()));
+    assert!(!cx.read(crate::keep_awake::requested));
 }
 
 #[gpui::test]

@@ -180,7 +180,6 @@ fn first_setup_enables_remote_covers_relay_choices_pairs_own_server_and_invites(
         Some("Off")
     );
 
-    // Step 1: Turn remote on + Start at login.
     app.click("settings.remote.setup");
     assert!(app.find("remote.setup.sheet").is_some());
     app.click("remote.setup.next");
@@ -188,7 +187,11 @@ fn first_setup_enables_remote_covers_relay_choices_pairs_own_server_and_invites(
         cx.find("remote.setup.relay.public").is_some()
     });
     assert!(app.update(|_, cx| devices::snapshot(cx).is_some_and(|d| d.enabled)));
-    assert_eq!(*login_calls.lock().unwrap(), [true]);
+    if cfg!(target_os = "macos") {
+        assert!(login_calls.lock().unwrap().is_empty());
+    } else {
+        assert_eq!(*login_calls.lock().unwrap(), [true]);
+    }
     assert!(
         label(&mut app, "remote.setup.relay.public")
             .unwrap_or_default()
@@ -289,6 +292,17 @@ fn first_setup_enables_remote_covers_relay_choices_pairs_own_server_and_invites(
     );
     app.click("remote.setup.done");
     assert!(app.find("remote.setup.sheet").is_none());
+    #[cfg(target_os = "macos")]
+    {
+        app.click("settings.remote.startAtLogin");
+        wait_until(&mut app, |_| {
+            login_calls.lock().unwrap().as_slice() == [true]
+        });
+        app.click("settings.remote.startAtLogin");
+        wait_until(&mut app, |_| {
+            login_calls.lock().unwrap().as_slice() == [true, false]
+        });
+    }
 }
 
 #[gpui_kit::test]

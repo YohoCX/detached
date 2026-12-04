@@ -2,7 +2,6 @@
 
 mod api;
 mod changes;
-mod chats;
 mod code;
 mod content;
 mod diff;

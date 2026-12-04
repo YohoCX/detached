@@ -74,7 +74,8 @@ pub struct Markdown {
     /// A long text's pieces still to show, last first, and the length shown so far.
     rest: Vec<String>,
     fed: usize,
-    _prepare: Task<()>,
+    preparing: Option<Task<()>>,
+    pending: Option<SharedString>,
     _images: Task<()>,
     inline: Vec<InlineImage>,
 }
@@ -121,7 +122,8 @@ impl Markdown {
             pad: doc::PAD_X,
             rest: vec![],
             fed: 0,
-            _prepare: Task::ready(()),
+            preparing: None,
+            pending: None,
             _images: images,
             inline: vec![],
         };
@@ -129,44 +131,58 @@ impl Markdown {
         md
     }
 
-    /// The chat's look: its body metrics, so a finished text wraps as it did while streaming.
     pub fn chat(mut self) -> Self {
         self.chat = true;
         self
     }
 
-    /// Shows new text in place; a long one is prepared off the UI thread.
-    pub(super) fn set_text(&mut self, text: SharedString, cx: &mut Context<Self>) {
+    pub(crate) fn set_text(&mut self, text: SharedString, cx: &mut Context<Self>) {
+        if self.chat && self.preparing.is_some() && text.len() >= PIECE {
+            self.pending = Some(text);
+            return;
+        }
+        self.pending = None;
         let (links, breaks) = (self.links.clone(), self.breaks);
         if text.len() < PIECE {
-            self._prepare = Task::ready(());
+            self.preparing = None;
             let (text, wide) = prepare(&text, &links, breaks);
             return self.show(vec![text], wide, cx);
         }
+        let first = self.fed == 0;
         let job = blocking::run(cx, move || {
             let (text, wide) = prepare(&text, &links, breaks);
-            (pieces(text), wide)
+            (if first { pieces(text) } else { vec![text] }, wide)
         });
-        self._prepare = cx.spawn(async move |this, cx| {
+        self.preparing = Some(cx.spawn(async move |this, cx| {
             let (pieces, wide) = job.await;
-            this.update(cx, |m, cx| m.show(pieces, wide, cx)).ok();
-        });
+            this.update(cx, |m, cx| {
+                m.preparing = None;
+                m.show(pieces, wide, cx);
+                if let Some(text) = m.pending.take() {
+                    m.set_text(text, cx);
+                }
+            })
+            .ok();
+        }));
     }
 
-    /// A first text goes in a piece a frame, as the kit lays out a whole text in one
-    /// (https://github.com/longbridge/gpui-kit/issues/3695); a new one replaces it at once.
+    // Bound initial layout work (https://github.com/longbridge/gpui-kit/issues/3695).
     fn show(&mut self, mut pieces: Vec<String>, wide: bool, cx: &mut Context<Self>) {
-        let text = match self.fed {
-            0 => pieces.remove(0),
-            _ => pieces.drain(..).collect(),
-        };
+        let text = pieces.remove(0);
+        // A new reference definition can change blocks before the kit's incremental parse.
+        let reparse = self.chat && self.fed != 0 && text.contains("]:");
         pieces.reverse();
         (self.rest, self.fed) = (pieces, text.len());
         self.wide = wide;
-        self.state.update(cx, |s, cx| s.set_text(&text, cx));
+        self.state.update(cx, |s, cx| {
+            if reparse {
+                s.set_text("", cx);
+            }
+            s.set_text(&text, cx);
+        });
+        cx.notify();
     }
 
-    /// The next piece, once the last one is parsed.
     fn feed(&mut self, cx: &mut Context<Self>) {
         let shown = self.state.read(cx).rendered_text().source().len();
         if shown != self.fed {
@@ -1848,6 +1864,45 @@ mod tests {
         for def in ["[a]: https://x/a", "[^1]: note"] {
             assert_eq!(pieces(format!("{body}{def}\n")).len(), 1, "{def}");
         }
+    }
+
+    #[gpui_kit::test]
+    fn streaming_a_split_fence_and_long_reply_matches_the_finished_markdown(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        cx.executor().allow_parking();
+        let md = cx.new(|cx| {
+            Markdown::new_in(Scope::local(String::new()), "``", agent(), true, cx).chat()
+        });
+        let state = md.read_with(cx, |md, _| md.state.clone());
+        let fence = "```ts\n**literal**\n``";
+        md.update(cx, |md, cx| md.set_text(fence.into(), cx));
+        cx.run_until_parked();
+        assert!(state.read_with(cx, |s, _| {
+            s.rendered_text().as_str().contains("**literal**")
+        }));
+
+        let body = format!(
+            "{fence}`\n\n[Read][guide]\n\n{}",
+            "a **paragraph**\n\n".repeat(500)
+        );
+        let reply = format!("{body}**last words**\n\n[guide]: README.md");
+        let prepared = prepare(&reply, &agent(), true);
+        let expected = rendered(&prepared, cx);
+        let mut updates = cx.notifications(&state);
+        md.update(cx, |md, cx| {
+            md.set_text(body.clone().into(), cx);
+            md.set_text(format!("{body}**last").into(), cx);
+            md.set_text(reply.into(), cx);
+        });
+        while state.read_with(cx, |s, _| s.rendered_text().source() != prepared.as_str()) {
+            cx.foreground_executor().block_test(updates.next()).unwrap();
+        }
+        assert_eq!(
+            state.read_with(cx, |s, _| s.rendered_text().as_str().to_owned()),
+            expected
+        );
     }
 
     #[gpui_kit::test]

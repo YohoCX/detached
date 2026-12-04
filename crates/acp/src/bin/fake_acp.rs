@@ -10,7 +10,7 @@
 //!   as Codex does, and says the option it got; `host-ask` the same for a call of the session's
 //!   first MCP server's tool;
 //! - `malformed` sends updates whose arguments do not parse, then goes on;
-//! - `spawn` starts a child in its own process group on this stdin, which exits on its EOF;
+//! - `spawn` starts a child in its own process group;
 //! - `env` says the names in its env; `params` all of its `session/new` or `session/load`; `model`
 //!   its model and mode, `effort` its effort; `home` the names in its `CODEX_HOME`; `sessions` the
 //!   count of its open sessions;
@@ -78,21 +78,15 @@ fn main() {
     let mut antigravity = false;
     let mut skip_permissions = false;
     match args.next().as_deref() {
-        // A command that runs until killed.
+        Some("--child") => return std::thread::sleep(std::time::Duration::from_secs(300)),
         Some("--sleep") => loop {
             std::thread::park();
         },
-        // As a CLI for the host's version check.
         Some("--version") => {
             println!("2.1.400 (Claude Code)");
             return;
         }
         Some("login") if args.next().as_deref() == Some("status") => return,
-        // A background child: lives until its stdin, the agent's, closes.
-        Some("--child") => {
-            let _ = std::io::stdin().read_to_end(&mut vec![]);
-            return;
-        }
         Some("acp") => {
             antigravity = true;
             skip_permissions = args.any(|a| a == "--dangerously-skip-permissions");
@@ -784,11 +778,11 @@ impl Turn<'_> {
             }
             "spawn" => {
                 let mut cmd = me();
-                cmd.arg("--child").stdin(Stdio::inherit());
+                cmd.arg("--child").stdin(Stdio::null());
                 #[cfg(unix)]
                 std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
                 let child = cmd.spawn().map_err(err)?;
-                self.say(&format!("child {}", child.id()));
+                self.say(&format!("{} {}", std::process::id(), child.id()));
             }
             "env" => {
                 let mut names: Vec<String> = std::env::vars_os()

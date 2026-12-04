@@ -120,8 +120,8 @@ queries share handlers on `blocking::run` workers. Activity cancellation runs on
 
 ## Gotchas
 
-- Frames use a four-byte big-endian payload length and JSON, with a 32 MiB payload limit shared
-  with the [iroh transport](../../remote/src.md) through `calls::MAX_FRAME`.
+- Frames have a four-byte big-endian length prefix and a 32 MiB payload limit shared with the [iroh transport](../../remote/src.md).
+  Subscription messages and transcript replies allow up to 128 MiB of JSON across 256 KiB pages on send and receive.
 - The byte pipe is ordered and carries one request. The serving kernel requires matching
   cancellation IDs and the client requires matching reply IDs.
 - An early cancellation skips the Git call and returns `Error::Cancelled`. A dropped pipe or

@@ -315,6 +315,7 @@ fn launch_run(
         };
         cx.update(|cx| {
             cx.global_mut::<Sessions>().loops.remove(&run.id);
+            crate::keep_awake::refresh(cx);
             inbox::changed(cx);
             if let Err(e) = result {
                 notice(cx, format!("Plan {} could not continue. {e}", run.id));
@@ -334,6 +335,7 @@ fn launch_run(
             _run: task,
         },
     );
+    crate::keep_awake::refresh(cx);
     inbox::changed(cx);
     saved
 }

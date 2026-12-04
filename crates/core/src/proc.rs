@@ -1,8 +1,9 @@
-//! Agent processes: spawned with pipes and an env built from nothing, in their own process group,
-//! and on Windows in a job that ends whatever they left once they have exited; `pty` runs a command
-//! on a terminal of its own.
-
 pub mod pty;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod leash;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use leash::run_agent_leash;
 
 use std::ffi::OsString;
 use std::io::{self, Read};
@@ -99,6 +100,8 @@ pub type ExitGuard = Arc<dyn Send + Sync>;
 pub struct Proc {
     pid: u32,
     tree: Option<ProcessTree>,
+    #[cfg(unix)]
+    control: Option<io::PipeWriter>,
     pub stdin: Option<ChildStdin>,
     pub stdout: Option<ChildStdout>,
     #[cfg(windows)]
@@ -110,14 +113,33 @@ pub struct Proc {
 
 impl Proc {
     pub fn spawn(spec: &Spec) -> Result<Proc> {
-        Self::spawn_guarded(spec, None)
+        Self::start(spec, Self::command(spec), None, None)
     }
 
-    pub fn spawn_guarded(spec: &Spec, exit_guard: Option<ExitGuard>) -> Result<Proc> {
+    fn command(spec: &Spec) -> Command {
         let mut cmd = Command::new(&spec.program);
-        crate::os::group(&mut cmd)
-            .args(&spec.args)
-            .current_dir(&spec.cwd)
+        crate::os::group(&mut cmd).args(&spec.args);
+        cmd
+    }
+
+    /// The guard and temporary directory outlive the agent and its commands.
+    pub fn spawn_guarded(spec: &Spec, exit_guard: Option<ExitGuard>) -> Result<Proc> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let (cmd, control) = leash::command(spec)?;
+            Self::start(spec, cmd, Some(control), exit_guard)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        Self::start(spec, Self::command(spec), None, exit_guard)
+    }
+
+    fn start(
+        spec: &Spec,
+        mut cmd: Command,
+        _control: Option<io::PipeWriter>,
+        exit_guard: Option<ExitGuard>,
+    ) -> Result<Proc> {
+        cmd.current_dir(&spec.cwd)
             .env_clear()
             .envs(spec.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::piped())
@@ -173,6 +195,8 @@ impl Proc {
         Ok(Proc {
             pid,
             tree,
+            #[cfg(unix)]
+            control: _control,
             stdin,
             stdout,
             #[cfg(windows)]
@@ -204,8 +228,12 @@ impl Proc {
     /// Whether anything of its group runs; on Windows the job ends the rest once it has exited.
     pub fn running(&self) -> bool {
         #[cfg(unix)]
-        // SAFETY: signal 0 only checks that the group has a process.
-        return unsafe { libc::killpg(self.pid as i32, 0) == 0 };
+        {
+            if self.control.is_some() {
+                return self.exit.0.lock().unwrap().is_none();
+            }
+            unsafe { libc::killpg(self.pid as i32, 0) == 0 }
+        }
         #[cfg(windows)]
         return self.exit.0.lock().unwrap().is_none();
     }
@@ -220,10 +248,12 @@ impl Proc {
         self.signal(true);
     }
 
-    // A group with a process keeps its id from reuse, so only a gone one is left alone.
     fn signal(&self, term: bool) {
         #[cfg(unix)]
-        if self.running() {
+        if let Some(mut control) = self.control.as_ref() {
+            use std::io::Write;
+            let _ = control.write_all(if term { b"T" } else { b"K" });
+        } else if self.running() {
             crate::os::kill(self.pid, term);
         }
         #[cfg(windows)]

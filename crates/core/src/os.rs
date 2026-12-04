@@ -345,7 +345,7 @@ impl Session {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-fn session_pids(sid: libc::pid_t) -> Vec<libc::pid_t> {
+pub(crate) fn session_pids(sid: libc::pid_t) -> Vec<libc::pid_t> {
     #[cfg(target_os = "macos")]
     let pids = {
         let n = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };

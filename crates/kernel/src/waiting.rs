@@ -1,3 +1,4 @@
+use detached_core::error::Result;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use detached_core::sessions::{MAIN, Workset};
@@ -334,7 +335,11 @@ enum RowKind {
     Doc(serde::de::IgnoredAny),
 }
 
-pub(crate) fn capture(scope: &ScopeId, cx: &App) -> Snapshot {
+pub(crate) fn capture(
+    scope: &ScopeId,
+    transcripts: &mut session::Transcripts,
+    cx: &App,
+) -> Snapshot {
     let projected: HashSet<_> = chat::all(scope, cx)
         .flat_map(|chat| &chat.read(cx).sessions)
         .chain(fixes::sessions(scope, cx))
@@ -361,7 +366,7 @@ pub(crate) fn capture(scope: &ScopeId, cx: &App) -> Snapshot {
         if !projected.contains(&s.entity_id()) {
             sessions
                 .entry(run.entry_id().to_owned())
-                .or_insert_with(|| session::Snapshot::capture(run, cx));
+                .or_insert_with(|| transcripts.capture("waiting", run, cx));
         }
         entries.insert(
             id.clone(),
@@ -428,7 +433,7 @@ pub(crate) fn clear_scope(scope: &ScopeId, cx: &mut App) {
     });
 }
 
-pub(crate) fn project(scope: &ScopeId, snapshot: Snapshot, cx: &mut App) {
+pub(crate) fn project(scope: &ScopeId, snapshot: Snapshot, cx: &mut App) -> Result<()> {
     let old: BTreeMap<_, _> = Waiting::get(cx)
         .mirrors
         .get(scope)
@@ -451,11 +456,11 @@ pub(crate) fn project(scope: &ScopeId, snapshot: Snapshot, cx: &mut App) {
         .sessions
         .into_iter()
         .map(|(id, session)| {
-            let s = session.project(scope, old.get(&id), cx);
+            let s = session.project(scope, old.get(&id), cx)?;
             sessions.insert(id, s.clone());
-            s
+            Ok(s)
         })
-        .collect();
+        .collect::<Result<_>>()?;
     let entries: BTreeMap<_, _> = snapshot
         .entries
         .into_iter()
@@ -501,10 +506,10 @@ pub(crate) fn project(scope: &ScopeId, snapshot: Snapshot, cx: &mut App) {
         if waiting.mirrors.get(scope) != Some(&entries) {
             waiting.mirrors.insert(scope.clone(), entries);
         }
-        // Keep standalone ask sessions alive and refresh full cards even when their row is stable.
         waiting.mirror_sessions.insert(scope.clone(), standalone);
         cx.notify();
     });
+    Ok(())
 }
 
 #[cfg(test)]

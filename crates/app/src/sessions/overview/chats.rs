@@ -12,7 +12,7 @@ use super::room::{self, SessionTurn};
 use crate::ui::key_hints::HintClick;
 use crate::ui::theme::segment;
 use crate::ui::{self, space, text, theme, tree};
-use crate::{chat, dock, util};
+use crate::{chat, util};
 
 pub(super) fn block(
     chats: Vec<chat::SessionChat>,
@@ -42,7 +42,12 @@ pub(super) fn block(
                     ui::quiet_button("overview.allChats", "All chats…", cx)
                         .test_support()
                         .h(segment::height())
-                        .on_hint_click(|_, w, cx| dock::open("chats", w, cx)),
+                        .on_hint_click(|_, _, cx| {
+                            let id = kernel::workspace::Workspace::get(cx)
+                                .session_id()
+                                .to_owned();
+                            crate::search::session_chats(&id, cx);
+                        }),
                 ),
         )
         .when(rows.is_empty(), |d| {
@@ -95,6 +100,7 @@ fn row(
                 })
             })
     });
+    let context = item.clone();
     let card = ui::card_button(("overview.chats.row", i), cx)
         .test_support()
         .role(Role::Button)
@@ -129,6 +135,11 @@ fn row(
                         .child(preview)
                 })),
         )
+        .on_aux_click(move |e, window, cx| {
+            if e.is_secondary() {
+                context.menu(cx).show(e.position(), window, cx);
+            }
+        })
         .on_hint_click(move |_, _, cx| item.open(cx));
     let toggle = key.filter(|_| !mine.is_empty()).map(|key| {
         let count = match mine.len() {

@@ -129,8 +129,16 @@ One inbox message when the branch's next pipeline ends; pass `"pipeline": "<id>"
 ```graphql
 { inbox { id from replyTo text report } }
 ```
-Unread messages, marked read once returned; `inbox(all: true)` shows read ones too. `from` is a
-session id, or `detached` for a `watch`; `report: true` is a worker's final report.
+This returns unread messages and marks the returned rows read. `inbox(all: true)` includes read
+messages. `from` is a session ID or `detached` for a watch. `report: true` identifies a worker report.
+
+For a large inbox or report, read a page and pass its last `cursor` as `after` on the next call.
+```graphql
+{ inboxPage(limit: 10) { id from text report complete cursor } }
+```
+Stop at an empty page. Append successive `text` parts with the same ID until `complete` is true.
+Selecting `text` advances the saved read position. A metadata-only page leaves the messages unread.
+Use `all: true` from the first page to include history and replay completed rows from the same cursor.
 
 ## Councils
 

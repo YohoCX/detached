@@ -251,6 +251,24 @@ fn recovery_peer(uid: Option<libc::uid_t>) -> Result<()> {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub fn listener_pid(path: &Path) -> io::Result<Option<u32>> {
+    match sys::connect(path) {
+        Ok(conn) => sys::peer(&conn)
+            .map(Some)
+            .ok_or_else(|| io::Error::other("Missing owner socket PID.")),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Sends `ask` to the app listening at `path`.
 pub fn ask(path: &Path, ask: &Ask) -> Result<Value> {
     let conn =
@@ -401,7 +419,7 @@ mod sys {
     }
 
     #[cfg(target_os = "macos")]
-    fn peer(conn: &UnixStream) -> Option<u32> {
+    pub(super) fn peer(conn: &UnixStream) -> Option<u32> {
         let mut pid: libc::pid_t = 0;
         let mut len = size_of_val(&pid) as libc::socklen_t;
         let r = unsafe {

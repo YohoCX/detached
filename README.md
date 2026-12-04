@@ -67,9 +67,16 @@ require per-repo trust.
 
 ## Remote development
 
-Run Detached on a Linux host and connect from a Mac or Linux desktop on the same release.
+Run Detached on a Mac or Linux host and connect from a desktop on the same release.
 
-1. On the host, open **Settings › Remote › Set up remote…** and enable access. **Start at login**
+On macOS, quit any standalone Detached and run `detached-cli host start` to start a windowless
+host for the current login. Open Detached normally to show its window. Closing the window leaves
+the host running. Use `detached-cli host status` to inspect the job and `detached-cli host stop`
+to stop it. The CLI is also in `Detached.app/Contents/MacOS/`. To start the host automatically
+at future graphical logins, enable **Settings › Remote › Start at login**. The launch agent uses
+the app’s installed location and the config, data and cache directories selected when enabled.
+
+1. On the host, open **Settings › Remote › Set up remote…** and enable access. On Linux, **Start at login**
    enables the Debian package's user service and linger so it can run after logout and at boot.
    If a standalone window is already running, quit it and start the service with
    `systemctl --user start detached.service`. A desktop launch opens the host's window on request.

@@ -153,16 +153,10 @@ fn main() {
             println!("{}", json!({"loggedIn": !logged_out}));
             std::process::exit(i32::from(logged_out));
         }
-        Some("--sleep" | "--child" | "--deaf") => {
-            #[cfg(unix)]
-            if args[0] == "--deaf" {
-                // SAFETY: ignoring a signal touches no memory.
-                unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
-            }
-            loop {
-                std::thread::park();
-            }
-        }
+        Some("--child" | "--deaf") => return std::thread::sleep(Duration::from_secs(300)),
+        Some("--sleep") => loop {
+            std::thread::park();
+        },
         _ => {}
     }
     let mut s = Shared {
@@ -815,15 +809,26 @@ impl Turn<'_> {
                 let child = cmd.spawn().map_err(err)?;
                 #[cfg(unix)]
                 term::CHILD.store(child.id() as i32, std::sync::atomic::Ordering::SeqCst);
-                self.say(&format!("child {} ", child.id()));
+                self.say(&format!("{} {} ", std::process::id(), child.id()));
             }
             "deaf" => {
-                let child = (me().arg("--deaf").stdin(Stdio::null()))
+                let mut cmd = me();
+                cmd.arg("--deaf")
+                    .stdin(Stdio::null())
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .map_err(err)?;
-                self.say(&format!("child {} ", child.id()));
+                    .stderr(Stdio::null());
+                #[cfg(unix)]
+                unsafe {
+                    std::os::unix::process::CommandExt::pre_exec(&mut cmd, || {
+                        if libc::setsid() < 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        libc::signal(libc::SIGTERM, libc::SIG_IGN);
+                        Ok(())
+                    });
+                }
+                let child = cmd.spawn().map_err(err)?;
+                self.say(&format!("{} {} ", std::process::id(), child.id()));
             }
             "env" => {
                 let has = |v: &std::ffi::OsStr| v.to_string_lossy().contains(rest);

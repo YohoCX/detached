@@ -319,7 +319,7 @@ fn paired_host_reconnects_after_restart_and_remove_survives_it(cx: &mut TestAppC
         direct(sb);
         repo(sb, "host-app");
     });
-    host.update(remote::install);
+    host.update(|cx| remote::install(false, cx));
     manage(&host, Command::SetEnabled(true));
     let link = host
         .foreground_executor()
@@ -329,7 +329,7 @@ fn paired_host_reconnects_after_restart_and_remove_survives_it(cx: &mut TestAppC
 
     let mut first = cx.new_app();
     let TestApp { cx: mut app, sb } = open_app_with(&mut first, direct);
-    app.update(|_, cx| remote::install(cx));
+    app.update(|_, cx| remote::install(false, cx));
     wait_until(&mut app, |_| link.addr().ip_addrs().next().is_some());
     let mut invite = Invitation::decode(&make_invite(&host, &host_id, &workspace)).unwrap();
     invite.relays.clear();
@@ -362,7 +362,7 @@ fn paired_host_reconnects_after_restart_and_remove_survives_it(cx: &mut TestAppC
 
     let mut second = cx.new_app();
     let mut app = boot_app(&mut second, &sb);
-    app.update(|_, cx| remote::install(cx));
+    app.update(|_, cx| remote::install(false, cx));
     app.press("secondary-shift-h");
     wait_until(&mut app, |cx| {
         label(cx, ("workspaces.host", 0usize)).as_deref() == Some("Home · linux")
@@ -387,7 +387,7 @@ fn paired_host_reconnects_after_restart_and_remove_survives_it(cx: &mut TestAppC
 
     let mut third = cx.new_app();
     let mut app = boot_app(&mut third, &sb);
-    app.update(|_, cx| remote::install(cx));
+    app.update(|_, cx| remote::install(false, cx));
     settle(&third);
     app.press("secondary-shift-h");
     assert!(app.find("workspaces.remoteHeader").is_some());

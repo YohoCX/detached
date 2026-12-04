@@ -8,7 +8,7 @@ use std::rc::Rc;
 use detached_core::backend::{
     Model, Part, Past, Piece, Prompt, Question, Setting, Tool, TurnConfig, effort_label, tool_label,
 };
-use gpui_kit::base::{Button, TestSupportExt, TestTextExt};
+use gpui_kit::base::{Button, ObservedElement, TestSupportExt, TestTextExt};
 use gpui_kit::component::input::{
     Enter, Escape, IndentInline, InputEvent, InputState, MoveDown, MoveUp, Textarea, TextareaState,
 };
@@ -17,8 +17,8 @@ use gpui_kit::{
     Anchor, AnyElement, App, AppContext, ClipboardEntry, ClipboardItem, Context, Div, Entity,
     EntityId, ExternalPaths, FocusHandle, FontWeight, Global, ImageFormat, InteractiveElement,
     IntoElement, KeyDownEvent, ListAlignment, ListState, MouseButton, ParentElement, Render, Role,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity, Window,
-    canvas, div, list, prelude::FluentBuilder, px, relative,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Subscription, Task, WeakEntity,
+    Window, canvas, div, list, prelude::FluentBuilder, px, relative,
 };
 
 use detached_core::docs::Need;
@@ -210,8 +210,8 @@ pub struct ChatView {
     outputs: HashSet<String>,
     /// Ask cards whose folded input is expanded, by ask id.
     expanded_asks: HashSet<String>,
-    /// Each whole text laid out, with the text it was laid out from.
-    texts: HashMap<(EntityId, usize), (String, Entity<Markdown>)>,
+    transcript: Option<Rc<Transcript>>,
+    texts: HashMap<(EntityId, usize), (SharedString, Entity<Markdown>)>,
     picked: HashMap<String, Vec<Choice>>,
     /// The question an ask card of several shows, by ask id.
     pages: HashMap<String, usize>,
@@ -234,12 +234,17 @@ pub struct ChatView {
 /// A row of the transcript, by its first item's index in the feed.
 #[derive(Clone, Copy)]
 enum Row {
-    Divider,
+    Divider(usize),
     Item(usize),
     Group(usize, usize),
     Docs(usize),
     /// A turn's changes and docs, with its end.
     Changes(usize),
+}
+
+struct Transcript {
+    items: Vec<At>,
+    rows: Vec<Row>,
 }
 
 impl ChatView {
@@ -292,6 +297,7 @@ impl ChatView {
         let subscriptions = vec![
             cx.observe(&Workspace::global(cx), |_, _, cx| cx.notify()),
             cx.observe_in(&session, window, |this, session, window, cx| {
+                this.transcript = None;
                 this.reconcile_prompt(window, cx);
                 if let Some(Prompt { text, parts }) = super::session::returned(&session, cx) {
                     this.attached
@@ -341,8 +347,7 @@ impl ChatView {
         let past = Self::history(&session, cx).map(|past| (p.id, Interest::view(past, cx)));
         let quota = super::route(session.read(cx).scope(), cx)
             .map(|scope| Interest::shared_view(kernel::session::limits::get(cx, scope), cx));
-        let seen = session.read(cx).feed(cx).count();
-        ChatView {
+        let mut view = ChatView {
             session,
             input,
             pasted: draft.pasted,
@@ -357,6 +362,7 @@ impl ChatView {
             toggled: HashSet::new(),
             outputs: HashSet::new(),
             expanded_asks: HashSet::new(),
+            transcript: None,
             texts: HashMap::new(),
             picked: HashMap::new(),
             pages: HashMap::new(),
@@ -366,11 +372,13 @@ impl ChatView {
             named: p.id,
             me: cx.weak_entity(),
             unlisted: false,
-            seen,
+            seen: 0,
             earlier: None,
             _files: None,
             _subscriptions: subscriptions,
-        }
+        };
+        view.seen = view.transcript(cx).items.len();
+        view
     }
 
     /// Follows a change of the chat's provider: the box's placeholder and the past conversations.
@@ -1565,44 +1573,42 @@ impl ChatView {
         .checked(wake)
     }
 
-    /// Lays out each whole text once, and drops what is gone.
-    fn lay_out(&mut self, cx: &mut Context<Self>) {
+    fn markdown(&mut self, at: At, cx: &mut Context<Self>) {
         let chat = self.session.read(cx);
-        let Some(scope) = Workspace::get(cx).scope_in(chat.scope()).cloned() else {
+        let Some(session) = chat.sessions.get(at.0) else {
             return;
         };
-        let links = Links::Agent {
-            folder: chat.repo.clone().into(),
-            rev: None,
+        let Some(Item::Text(text)) = session.read(cx).items.get(at.1) else {
+            return;
         };
-        let mut whole = vec![];
-        for s in &chat.sessions {
-            let (id, s) = (s.entity_id(), s.read(cx));
-            let last = s.items.len().saturating_sub(1);
-            for (i, it) in s.items.iter().enumerate() {
-                if let Item::Text(t) = it
-                    && (i < last || !s.busy())
-                {
-                    whole.push(((id, i), t.clone()));
-                }
+        let key = (session.entity_id(), at.1);
+        if let Some((source, md)) = self.texts.get_mut(&key) {
+            if source.as_str() != text {
+                *source = text.clone().into();
+                md.update(cx, |md, cx| md.set_text(source.clone(), cx));
             }
-        }
-        let mut texts = std::mem::take(&mut self.texts);
-        for (key, text) in whole {
-            let md = match texts.remove(&key) {
-                Some((was, md)) if was == text => md,
-                _ => cx.new(|cx| {
-                    Markdown::new_in(scope.clone(), text.clone(), links.clone(), true, cx).chat()
-                }),
+        } else if let Some(scope) = Workspace::get(cx).scope_in(chat.scope()).cloned() {
+            let links = Links::Agent {
+                folder: chat.repo.clone().into(),
+                rev: None,
             };
-            self.texts.insert(key, (text, md));
+            let source = SharedString::from(text.clone());
+            let md = cx.new(|cx| Markdown::new_in(scope, source.clone(), links, true, cx).chat());
+            self.texts.insert(key, (source, md));
         }
     }
 
-    /// The items, with each run of tool calls folded into one group.
-    /// The transcript's rows: a list item each.
-    fn rows(&self, cx: &App) -> Vec<Row> {
+    fn transcript(&mut self, cx: &App) -> Rc<Transcript> {
+        if let Some(transcript) = &self.transcript {
+            return transcript.clone();
+        }
         let chat = self.session.read(cx);
+        self.texts.retain(|(id, i), _| {
+            chat.sessions
+                .iter()
+                .find(|s| s.entity_id() == *id)
+                .is_some_and(|s| matches!(s.read(cx).items.get(*i), Some(Item::Text(_))))
+        });
         let feed: Vec<_> = chat.feed(cx).collect();
         let tool = |it: &Item| matches!(it, Item::Tool(t) if t.status.as_deref() != Some("denied"));
         let cut = chat.cleared(&feed, cx);
@@ -1611,7 +1617,7 @@ impl ChatView {
         let mut out = vec![];
         let mut push = |i: usize, row: Row| {
             if Some(i) == cut && std::mem::take(&mut divider) {
-                out.push(Row::Divider);
+                out.push(Row::Divider(i));
             }
             out.push(row);
         };
@@ -1644,18 +1650,27 @@ impl ChatView {
                 }
             }
         }
-        out
+        let transcript = Rc::new(Transcript {
+            items: feed.into_iter().map(|(at, _)| at).collect(),
+            rows: out,
+        });
+        self.transcript = Some(transcript.clone());
+        transcript
     }
 
-    fn transcript_row(&self, row: Row, cx: &App) -> AnyElement {
+    fn transcript_row(&mut self, row: Row, feed: &[At], cx: &mut Context<Self>) -> AnyElement {
+        if let Row::Item(i) = row {
+            self.markdown(feed[i], cx);
+        }
         let chat = self.session.read(cx);
-        let feed: Vec<_> = chat.feed(cx).collect();
+        let item = |i: usize| {
+            let &at = feed.get(i)?;
+            Some((at, chat.sessions.get(at.0)?.read(cx).items.get(at.1)?))
+        };
         let muted = theme(cx).muted;
-        // Widest before a turn (None past the end is the queued message), tight between actions
-        // and above a turn's end.
         let gap = |i: usize| match (
-            i.checked_sub(1).map(|p| feed[p].1),
-            feed.get(i).map(|f| f.1),
+            i.checked_sub(1).and_then(item).map(|f| f.1),
+            item(i).map(|f| f.1),
         ) {
             (None, _) => 0.,
             (_, Some(Item::User(_)) | None) => 24.,
@@ -1664,21 +1679,23 @@ impl ChatView {
             _ => 16.,
         };
         let (i, el) = match row {
-            Row::Divider => {
-                let cut = chat.cleared(&feed, cx);
-                return self.divider(self.earlier == cut, cut, cx);
+            Row::Divider(cut) => return self.divider(cut, cx),
+            Row::Item(i) => {
+                let Some(entry) = item(i) else {
+                    return div().into_any_element();
+                };
+                (i, self.item(i, entry, cx))
             }
-            Row::Item(i) => (i, self.item(i, feed[i], cx)),
-            Row::Group(i, n) => (i, self.group(i, &feed[i..i + n], cx)),
-            Row::Docs(i) => match feed[i].1 {
-                Item::Docs { repo, needs } => (i, self.docs(i, repo, needs, cx)),
+            Row::Group(i, n) => (i, self.group(i..i + n, item, cx)),
+            Row::Docs(i) => match item(i) {
+                Some((_, Item::Docs { repo, needs })) => (i, self.docs(i, repo, needs, cx)),
                 _ => return div().into_any_element(),
             },
             Row::Changes(from) => {
-                let session = feed[from].0.0;
+                let session = feed[from].0;
                 let mut i = from;
                 let mut changes = Vec::new();
-                while let Some(&(at, item)) = feed.get(i).filter(|(at, _)| at.0 == session) {
+                while let Some((at, item)) = item(i).filter(|(at, _)| at.0 == session) {
                     match item {
                         Item::Changes { .. } => changes.push(self.changes(i, at, item, cx)),
                         Item::Docs { .. } => {}
@@ -1688,8 +1705,8 @@ impl ChatView {
                 }
                 let mut row = div().flex().flex_wrap().items_center().gap(size::GAP);
                 let mut separator = false;
-                if let Some(&(at, item @ Item::End { .. })) =
-                    feed.get(i).filter(|(at, _)| at.0 == session)
+                if let Some((at, item @ Item::End { .. })) =
+                    item(i).filter(|(at, _)| at.0 == session)
                 {
                     row = row.child(self.item(i, (at, item), cx));
                     separator = true;
@@ -1721,7 +1738,8 @@ impl ChatView {
     }
 
     /// "Context cleared" over the last `/clear`, folding what came before it.
-    fn divider(&self, open: bool, cut: Option<usize>, cx: &App) -> AnyElement {
+    fn divider(&self, cut: usize, cx: &App) -> AnyElement {
+        let open = self.earlier == Some(cut);
         let t = theme(cx);
         let me = self.me.clone();
         let action = if open { "Hide earlier" } else { "Show earlier" };
@@ -1741,7 +1759,8 @@ impl ChatView {
             .hover(|s| s.text_color(t.fg))
             .on_hint_click(move |_, _, cx| {
                 _ = me.update(cx, |v, cx| {
-                    v.earlier = if open { None } else { cut };
+                    v.earlier = (!open).then_some(cut);
+                    v.transcript = None;
                     cx.notify();
                 })
             })
@@ -1752,15 +1771,22 @@ impl ChatView {
     }
 
     /// Tool calls in a row: one line saying what ran, open while one runs or when one failed.
-    fn group(&self, first: usize, items: &[(At, &Item)], cx: &App) -> AnyElement {
+    fn group<'a>(
+        &self,
+        range: std::ops::Range<usize>,
+        item: impl Fn(usize) -> Option<(At, &'a Item)>,
+        cx: &App,
+    ) -> AnyElement {
+        let first = range.start;
+        let n = range.len();
         let t = theme(cx);
-        let Some((_, Item::Tool(tool))) = items.first() else {
+        let Some((_, Item::Tool(tool))) = item(first) else {
             return div().into_any_element();
         };
         let key = tool.id.clone();
         let mut status = ToolState::Done;
         let mut counts: Vec<(String, usize)> = vec![];
-        for &(at, item) in items {
+        for (at, item) in range.clone().filter_map(&item) {
             let Item::Tool(tool) = item else { continue };
             status = status.max(self.tool_state(at, tool, cx));
             let name = kind(tool);
@@ -1778,7 +1804,7 @@ impl ChatView {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        let summary = format!("{} actions · {names}", items.len());
+        let summary = format!("{n} actions · {names}");
         let header = div()
             .id(("chat.group", first))
             .test_support()
@@ -1821,12 +1847,7 @@ impl ChatView {
                 .pl(space::MD)
                 .border_l_1()
                 .border_color(t.line)
-                .children(
-                    items
-                        .iter()
-                        .enumerate()
-                        .map(|(k, it)| self.item(first + k, *it, cx)),
-                )
+                .children(range.filter_map(|i| Some(self.item(i, item(i)?, cx))))
         });
         div()
             .flex()
@@ -1847,15 +1868,11 @@ impl ChatView {
         }
     }
 
-    fn row(
-        &self,
-        i: usize,
-        label: String,
-    ) -> impl gpui_kit::Element + StatefulInteractiveElement + Styled + ParentElement + use<> {
+    fn row(&self, i: usize, label: impl Into<SharedString>) -> ObservedElement<Stateful<Div>> {
         div()
             .id(("chat.item", i))
             .test_support()
-            .aria_label(SharedString::from(label))
+            .aria_label(label)
             .w_full()
             .min_w_0()
     }
@@ -1917,14 +1934,15 @@ impl ChatView {
         match item {
             Item::User(text) => self.user(i, text.clone(), cx),
             Item::Text(text) => {
-                let body = match self.texts.get(&(session, at.1)) {
-                    Some((_, md)) => md.clone().into_any_element(),
-                    None => div()
-                        .max_w(size::PROSE)
-                        .child(text.clone())
-                        .into_any_element(),
+                let (label, body) = match self.texts.get(&(session, at.1)) {
+                    Some((source, md)) => (source.clone(), md.clone().into_any_element()),
+                    None => {
+                        let source = SharedString::from(text.clone());
+                        let body = div().max_w(size::PROSE).child(source.clone());
+                        (source, body.into_any_element())
+                    }
                 };
-                self.row(i, text.clone())
+                self.row(i, label)
                     .text_size(theme::doc::body())
                     .line_height(relative(theme::doc::LINE_HEIGHT))
                     .text_color(t.fg)
@@ -2054,7 +2072,7 @@ impl ChatView {
                     .into_any_element()
             }
             Item::Woken => self
-                .row(i, "Woken by new messages".into())
+                .row(i, "Woken by new messages")
                 .text_size(text::small())
                 .text_color(t.muted)
                 .child("Woken by new messages")
@@ -3642,9 +3660,8 @@ impl Render for ChatView {
         let t = theme(cx);
         self.reconcile_prompt(window, cx);
         self.follow(window, cx);
-        self.lay_out(cx);
-        let rows = self.rows(cx);
-        // Rows on screen are laid out every frame; the rest keep their last height until shown.
+        let transcript = self.transcript(cx);
+        let rows = &transcript.rows;
         let had = self.list.item_count();
         match rows.len().cmp(&had) {
             std::cmp::Ordering::Greater => self.list.splice(had..had, rows.len() - had),
@@ -3654,10 +3671,10 @@ impl Render for ChatView {
         let empty = rows.is_empty().then(|| self.empty(cx));
         let me = self.me.clone();
         let rows = list(self.list.clone(), move |ix, _, cx| {
-            let row = rows.get(ix).copied();
-            let el = row
-                .zip(me.upgrade())
-                .map(|(row, me)| me.read(cx).transcript_row(row, cx));
+            let row = transcript.rows.get(ix).copied();
+            let el = row.zip(me.upgrade()).map(|(row, me)| {
+                me.update(cx, |v, cx| v.transcript_row(row, &transcript.items, cx))
+            });
             div()
                 .w_full()
                 .flex()

@@ -24,6 +24,8 @@ use crate::ui::theme::{mono, segment};
 use crate::ui::{self, Icon, Signal, space, text, theme};
 use crate::{chat, waiting};
 
+use crate::sessions::attention;
+
 pub(crate) const ID: &str = "popup.ask";
 
 #[derive(Default)]
@@ -45,6 +47,8 @@ pub(super) struct AskSheet {
 impl AskSheet {
     pub(super) fn new(key: Option<String>, native: bool, cx: &mut Context<Self>) -> Self {
         let _subs = vec![
+            crate::chat::observe_open(cx),
+            cx.observe(&kernel::inbox::Messages::global(cx), |_, _, cx| cx.notify()),
             cx.observe(&Waiting::global(cx), |_, _, cx| cx.notify()),
             cx.observe(&Workspace::global(cx), |_, _, cx| cx.notify()),
         ];
@@ -207,7 +211,10 @@ impl AskSheet {
 
     fn advance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.slide_gen += 1;
-        if !self.native && Waiting::get(cx).entries().next().is_none() {
+        if !self.native
+            && Waiting::get(cx).entries().next().is_none()
+            && attention::pending(cx).is_empty()
+        {
             self.auto_close = Some(cx.spawn_in(window, async move |_, cx| {
                 cx.background_executor()
                     .timer(Duration::from_millis(450))
@@ -215,6 +222,7 @@ impl AskSheet {
                 cx.update(|w, cx| {
                     if shell::overlay_active(w, cx).as_deref() == Some(ID)
                         && Waiting::get(cx).entries().next().is_none()
+                        && attention::pending(cx).is_empty()
                     {
                         shell::close_overlay(w, cx);
                     }
@@ -355,6 +363,9 @@ impl AskSheet {
                     format!("Needs you · {} of {count}", idx + 1)
                 };
                 (signal, kicker, label)
+            }
+            None if !self.native && !attention::pending(cx).is_empty() => {
+                (Signal::Wait, "Needs you".into(), "Mission attention")
             }
             None => (Signal::Ready, "Needs you · 0 remaining".into(), "Caught up"),
         };
@@ -609,8 +620,38 @@ impl Render for AskSheet {
         let t = theme(cx);
         let entries: Vec<_> = Waiting::get(cx).entries().collect();
         let padding = if self.native { space::MD } else { space::XL };
+        let extra = if self.native {
+            vec![]
+        } else {
+            attention::pending(cx)
+        };
+        let mission_rows = div()
+            .flex()
+            .flex_col()
+            .gap(space::SM)
+            .children(extra.iter().map(|r| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::XS)
+                    .child(section_label(
+                        attention::mission_name(&r.scope, &r.session, cx),
+                        cx,
+                    ))
+                    .child(r.row(cx))
+            }));
         let Some(index) = self.current(&entries) else {
             self.key = None;
+            if !extra.is_empty() {
+                return div()
+                    .id("ask.sheet")
+                    .test_support()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .p(padding)
+                    .child(mission_rows)
+                    .into_any_element();
+            }
             return div()
                 .id("ask.sheet")
                 .test_support()
@@ -762,7 +803,8 @@ impl Render for AskSheet {
                 .gap(space::MD)
                 .child(card)
                 .child(meta_grid)
-                .children(always_card),
+                .children(always_card)
+                .when(!extra.is_empty(), |d| d.child(mission_rows)),
             4.,
             ui::motion::FAST,
         );
@@ -864,7 +906,7 @@ pub(crate) fn toggle(window: &mut Window, cx: &mut App) {
         crate::shell::close_overlay(window, cx);
         return;
     }
-    if Waiting::get(cx).entries().next().is_none() {
+    if Waiting::get(cx).entries().next().is_none() && attention::pending(cx).is_empty() {
         Activity::global(cx).update(cx, |a, cx| a.say("Nothing waiting for you", false, cx));
         return;
     }

@@ -110,7 +110,7 @@ fn reloading_messages_keeps_groups_wake_and_ordered_inboxes(cx: &mut TestAppCont
     finish(cx, one).unwrap();
     finish(cx, two).unwrap();
     let first = inbox_of("receiver", cx)[0].id.clone();
-    let read = cx.update(|cx| mark_read(cx, "receiver".into(), vec![first]));
+    let read = cx.update(|cx| mark_read(cx, "receiver".into(), [(first, 3)].into()));
     finish(cx, read).unwrap();
     let original = inbox_of("receiver", cx);
     assert_eq!(

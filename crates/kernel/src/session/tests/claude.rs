@@ -833,3 +833,124 @@ fn a_council_call_is_refused_to_a_participant_and_where_the_setting_is_never(
     assert_eq!(refused["isError"], true);
     assert!(text(refused).contains("does not let agents start a Council"));
 }
+
+#[gpui::test]
+fn remote_transcript_larger_than_one_frame_survives_attach_and_reconnect(cx: &mut TestAppContext) {
+    use crate::chat;
+    use crate::remote::{LinkState, Remote};
+
+    const SIZE: usize = crate::calls::MAX_FRAME + 1;
+    let _client = crate::boot(cx);
+    let mut host = cx.new_app();
+    let f = boot(&mut host, &[]);
+    f.list(&mut host);
+    let project = f.dir.path().join("claude-config/projects/older");
+    std::fs::create_dir_all(&project).unwrap();
+    let mut file = std::fs::File::create(project.join("past.jsonl")).unwrap();
+    serde_json::to_writer(&mut file, &json!({
+        "type":"assistant", "uuid":"old", "message":{"content":[{"type":"text","text":"x".repeat(SIZE)}]}
+    })).unwrap();
+    drop(file);
+    let ws = host.read(|cx| Workspace::get(cx).local_id().workspace.clone());
+    let (chat, run) = host.update(|cx| {
+        let chat = chat::local(
+            ws.clone(),
+            sessions::MAIN.into(),
+            f.repo.clone(),
+            0,
+            vec![],
+            cx,
+        );
+        chat.update(cx, |c, cx| {
+            c.open_past(&CLAUDE, "past".into(), cx);
+            c.topic = Some("t".repeat(1 << 20));
+        });
+        (
+            chat.read(cx).id().to_owned(),
+            chat.read(cx).current().unwrap().clone(),
+        )
+    });
+    wait_until(&mut host, |cx| run.read(cx).history == 1);
+    let received = std::rc::Rc::new(std::cell::Cell::new(0));
+    let connect = |cx: &mut TestAppContext, host: &TestAppContext| {
+        let link = host.read(|cx| Scope::loopback("host".into(), ws.clone(), cx));
+        let remote = cx.update(|cx| {
+            let app = cx.to_async();
+            let received = received.clone();
+            Remote::connect(
+                "host".into(),
+                ws.clone(),
+                move || {
+                    let (link, app, received) = (link.clone(), app.clone(), received.clone());
+                    async move {
+                        use futures::SinkExt;
+                        let crate::calls::Pipe { tx, mut rx } = link.open().await?;
+                        let (mut forward, incoming) = mpsc::channel(1);
+                        app.spawn(async move |_| {
+                            while let Some(frame) = rx.next().await {
+                                received.set(received.get() + frame.len());
+                                if forward.send(frame).await.is_err() {
+                                    break;
+                                }
+                            }
+                        })
+                        .detach();
+                        Ok(crate::calls::Pipe { tx, rx: incoming })
+                    }
+                },
+                cx,
+            )
+        });
+        wait_until(cx, |cx| remote.read(cx).state() == &LinkState::Online);
+        remote
+    };
+    let remote = connect(cx, &host);
+    let scope = cx.read(|cx| remote.read(cx).scope().clone());
+    let mirror = cx.read(|cx| {
+        chat::by_id(scope.id(), &chat, cx)
+            .unwrap()
+            .read(cx)
+            .current()
+            .unwrap()
+            .clone()
+    });
+    let intact = |s: &Session| {
+        s.history == 1
+            && matches!(s.items.first(), Some(Item::Text(t)) if t.len() == SIZE && t.bytes().all(|b| b == b'x'))
+    };
+    assert!(mirror.read_with(cx, |s, _| intact(s)));
+    let past =
+        cx.read(|cx| scope.chat_transcript(cx, CLAUDE.id.into(), f.repo.clone(), "past".into()));
+    let updates = cx.foreground_executor().block_test(past).unwrap();
+    assert!(
+        matches!(&updates[..], [Update::Text(t), Update::Break] if t.len() == SIZE && t.bytes().all(|b| b == b'x'))
+    );
+    drop(updates);
+    received.set(0);
+    run.update(&mut host, |s, cx| {
+        s.append_transcript(vec![Update::Text("online append".into())], cx)
+    });
+    wait_until(cx, |cx| mirror.read(cx).items.len() == 2);
+    assert!(
+        received.get() < 16 * 1024,
+        "{} bytes for one new row",
+        received.get()
+    );
+    drop(remote);
+    wait_until(&mut host, |cx| crate::remote::subscribed(cx).is_empty());
+    run.update(&mut host, |s, cx| {
+        s.append_transcript(vec![Update::Text("offline append".into())], cx)
+    });
+    let _remote = connect(cx, &host);
+    cx.read(|cx| {
+        assert_eq!(
+            chat::by_id(scope.id(), &chat, cx)
+                .unwrap()
+                .read(cx)
+                .current(),
+            Some(&mirror)
+        );
+        assert!(intact(mirror.read(cx)));
+        assert!(matches!(&mirror.read(cx).items[1..], [Item::Text(a), Item::Text(b)] if a == "online append" && b == "offline append"));
+    });
+}

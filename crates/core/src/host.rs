@@ -609,6 +609,7 @@ fn tools(role: Role) -> Value {
     let mut read_description = String::from(
         "Reads Detached's data: its repos, their status, merge requests, skills, docs and defined \
          processes with their logs, the agent sessions, and this session's `inbox` and `group`. \
+         Use `inboxPage` for large queues and reports. \
          A repo's `docs(query)` routes module docs by their index and searches plans and decisions \
          by text. `{ schema }` returns the schema. Recipes: `{ playbook(name: \"cookbook\") }`. \
          Queries only, without fragments, variables, directives or introspection; at most 8 deep \

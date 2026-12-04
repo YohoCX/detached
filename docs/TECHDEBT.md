@@ -4,6 +4,8 @@ Bugs and shortcuts found after milestone 1, newest first. Features go to [BACKLO
 
 | Issue | Where | Notes |
 | --- | --- | --- |
+| A detached agent command can survive cleanup on macOS | `core::proc::leash` | The supervisor tracks its session and samples descendants once a second and before forwarding stdin EOF. If a command starts a new session and its parent exits before a sample sees it, launchd adopts it and the supervisor can miss it during cleanup. |
+| A Mac host cannot send Needs you notifications to a phone | Mac host, mobile app | Revisit notification delivery when Detached has a mobile app. |
 | The composer shows only the weekly quota | `crates/app/src/chat` composer meter, `shell` quota strip | The Stillness canvas shows the 5-hour window too. Show it wherever the provider reports one, beside the weekly meter, with the same amber at 10% or less. |
 | iroh can announce part of a prediction window | `remote::link::prediction`, iroh 1.5 `remote_state.rs` `trigger_holepunching` | It reads the newest address set (`Watcher::get`) while noq still holds the previous one, so ports in the unpublished tail get no host probe. Fix upstream (read the applied snapshot); issue not filed yet. [Decision](decisions/2026-12-01-rm37-sample-before-dial.md) |
 | A host's working NAT mapping is remembered in memory only | `remote::link::prediction` `remembered` | After an app restart prediction starts from a fresh sample; it worked on the office route, saving it would make the first window exact. |

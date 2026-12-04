@@ -3,6 +3,9 @@
 #[cfg(any(target_os = "linux", test))]
 pub mod service;
 
+#[cfg(target_os = "macos")]
+pub mod launchd;
+
 use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::path::PathBuf;

@@ -8,14 +8,17 @@ covers:
 
 ## Purpose
 Messages between agent sessions (PLAN-AGENT-HOST §9), including worker reports and watch results.
-Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixed prompt `WAKE`.
+Receivers read messages through `detached_read`'s `inbox` or `inboxPage`. A wake sends the fixed prompt `WAKE`.
 
 ## Public API
 - `Messages::get(cx)` reads the local view. `Messages::in_scope(scope, cx)` reads the view for
   a captured workspace. The view exposes `saved`, `group(id)`, `inbox(id)`, `watches()` and
   `fresh_name()`.
 - `Watch { id, watcher, repo, target }`: what a live process or pipeline watch is about.
-- `Message { id, from, text, reply_to, read, report }` identifies its sender by conversation ID or `DETACHED`.
+- `Message.from` identifies the sender by conversation ID or `DETACHED`.
+- `inboxPage(after, limit, all)` returns up to 32 KiB of UTF-8 text and at most `limit` rows
+  (default 50, range 1–100). Each row's `cursor` resumes after its text, even within one report.
+  Append parts with the same ID until `complete` is true. An empty page ends the scan.
 - `join(cx, id, Some(name) | None)` — into a group, made if new, or out; an empty group goes.
 - `new_group(cx, id)` creates a group with the first available name and puts `id` in it.
 - `set_wake(cx, id, on)`.
@@ -36,7 +39,9 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
    uses the indexed provider, session, tab and settings. For an older conversation it looks up
    the visible mission by scratch folder or uniquely owned checkout.
    A cold open uses Ask when the previous mode is unavailable. A failed save leaves the live state
-   intact. The read tool also saves read status before returning the messages.
+   intact. The read tool saves progress before returning. A paged read advances only for selected
+   text and marks a message read when its last byte is delivered. The original `inbox` read marks
+   every returned row. Both queries use only the caller’s scoped inbox.
 2. `Session::wake` defers wakes while a session starts or runs a turn. A queued report takes
    priority over a watch, then a message. Once idle, ordinary wakes count against the group's
    cap. Fresh reports are exempt in every mode, and watch results are exempt in Auto and Full.
@@ -62,6 +67,9 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
    observe `Messages::global(cx)` and read the view for their own scope.
 
 ## Gotchas
+- A cursor follows a message ID in delivery order as messages arrive or become read. Pass
+  `all: true` to replay previously completed rows. Retries preserve the furthest delivered byte.
+  A partial cursor requires the preceding text to have been read and can replay the final part after completion.
 - Inboxes, groups and wake preferences follow conversation IDs across tab closes and app restarts.
   Deleting a conversation clears its own inbox and membership. Wake counts and watches live in memory.
 - Groups can span workspaces on the same host. A subscription includes the host's group roster
@@ -72,6 +80,8 @@ Receivers read messages through `detached_read`'s `inbox`. A wake sends the fixe
   the woken turn's action cards are allowed at once (`Session::free` reads the live mode).
 
 ## Tests
+- `crates/kernel/src/host/tests.rs` covers partial retries across reload, arrivals, scoped cursors,
+  metadata-only reads and refused responses. The executor tests page a queue over 256 KiB.
 - `crates/kernel/src/inbox/tests.rs` on `fake_claude` (`fake-wake:`, `reply`, `bash`): a message is
   a tool result and never prompt text; wake only with wake on, and after a busy turn; the sixth
   woken turn held until a user turn; always-rules suspended; `edits` asked in and back after; `auto` woken in

@@ -49,7 +49,10 @@ use crate::workspace::Workspace;
 pub mod limits;
 pub mod plan_loop;
 pub mod resources;
+mod transcript;
 pub mod work;
+use transcript::Transcript;
+pub(crate) use transcript::{ChatDeltas, Transcripts};
 
 /// The mode that `set` takes back after a model without it.
 pub const AUTO: &str = Mode::Auto.as_str();
@@ -236,6 +239,7 @@ struct PreparedTurn {
 
 pub struct Session {
     entry_id: String,
+    mirrored_revision: u64,
     mirrored_queue: Vec<(String, Vec<Chip>)>,
     mirrored_worker: bool,
     mirrored_metrics: Option<Metrics>,
@@ -887,6 +891,16 @@ impl Session {
         })
     }
 
+    pub(crate) fn project_items(
+        &mut self,
+        items: Transcript,
+        cx: &mut Context<Self>,
+    ) -> Result<()> {
+        items.apply(&mut self.items, &mut self.mirrored_revision)?;
+        cx.notify();
+        Ok(())
+    }
+
     pub fn entry_id(&self) -> &str {
         &self.entry_id
     }
@@ -1102,6 +1116,7 @@ impl Session {
         let (changed, changes) = mpsc::unbounded();
         Self {
             entry_id: backend::random(),
+            mirrored_revision: 0,
             mirrored_queue: vec![],
             mirrored_worker: false,
             mirrored_metrics: None,
@@ -2912,7 +2927,8 @@ pub(crate) struct Snapshot {
     tokens: u64,
     failure: Option<Failure>,
     state: State,
-    items: Vec<Item>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    items: Option<Transcript>,
     id: Option<String>,
     config: Vec<Config>,
     usage: Option<(u64, u64)>,
@@ -2937,7 +2953,7 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
-    pub(crate) fn capture(s: &Session, cx: &App) -> Self {
+    fn capture(s: &Session, items: Option<Transcript>, cx: &App) -> Self {
         Self {
             entry_id: s.entry_id.clone(),
             provider: s.spec.provider.id.into(),
@@ -2956,7 +2972,7 @@ impl Snapshot {
             tokens: s.tokens,
             failure: s.failure.clone(),
             state: s.state.clone(),
-            items: s.items.clone(),
+            items,
             id: s.id.clone(),
             config: s.config.clone(),
             usage: s.usage,
@@ -2983,25 +2999,33 @@ impl Snapshot {
         scope: &ScopeId,
         existing: Option<&Entity<Session>>,
         cx: &mut App,
-    ) -> Entity<Session> {
-        if let Some(session) = existing {
-            session.update(cx, |s, cx| {
-                self.apply(s);
-                cx.notify();
+    ) -> Result<Entity<Session>> {
+        let session = existing
+            .filter(|s| s.read(cx).entry_id == self.entry_id)
+            .cloned()
+            .unwrap_or_else(|| {
+                cx.new(|_| {
+                    let spec =
+                        Spec::new(crate::chat::provider(&self.provider), &self.repo, self.kind);
+                    let backend = backend(adapters::Config::default().backend(spec.provider));
+                    let mut s =
+                        Session::new(spec, None, Identity::owner(), None, scope.clone(), backend);
+                    s.entry_id.clone_from(&self.entry_id);
+                    s
+                })
             });
-            return session.clone();
-        }
-        cx.new(|_| {
-            let spec = Spec::new(crate::chat::provider(&self.provider), &self.repo, self.kind);
-            let backend = backend(adapters::Config::default().backend(spec.provider));
-            let mut s = Session::new(spec, None, Identity::owner(), None, scope.clone(), backend);
-            s.entry_id.clone_from(&self.entry_id);
-            self.apply(&mut s);
-            s
-        })
+        session.update(cx, |s, cx| {
+            self.apply(s)?;
+            cx.notify();
+            Ok::<_, Error>(())
+        })?;
+        Ok(session)
     }
 
-    fn apply(self, s: &mut Session) {
+    fn apply(self, s: &mut Session) -> Result<()> {
+        if let Some(items) = self.items {
+            items.apply(&mut s.items, &mut s.mirrored_revision)?;
+        }
         s.spec.provider = crate::chat::provider(&self.provider);
         s.spec.repo = self.repo;
         s.spec.kind = self.kind;
@@ -3018,7 +3042,6 @@ impl Snapshot {
         s.tokens = self.tokens;
         s.failure = self.failure;
         s.state = self.state;
-        s.items = self.items;
         s.id = self.id;
         s.config = self.config;
         s.usage = self.usage;
@@ -3038,6 +3061,7 @@ impl Snapshot {
         s.mirrored_limits_support = self.limits_support;
         s.mirrored_recovering = self.recovering;
         s.who.session.clone_from(&s.id);
+        Ok(())
     }
 }
 

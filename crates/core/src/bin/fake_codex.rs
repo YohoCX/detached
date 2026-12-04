@@ -251,6 +251,20 @@ impl Fake {
                 self.items.push(tool);
                 self.end("completed", "ok");
             }
+            #[cfg(unix)]
+            "orphan" => {
+                use std::os::unix::process::CommandExt;
+                let mut child = Command::new("/bin/sleep")
+                    .arg("60")
+                    .process_group(0)
+                    .spawn()
+                    .unwrap();
+                self.end(
+                    "completed",
+                    &format!("{} {}", std::process::id(), child.id()),
+                );
+                std::thread::spawn(move || child.wait());
+            }
             "bg" | "task" => {
                 self.clean();
                 let child = Command::new(std::env::current_exe().unwrap())

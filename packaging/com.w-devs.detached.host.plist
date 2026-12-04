@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>com.w-devs.detached.host</string>
+    <key>AssociatedBundleIdentifiers</key><string>com.w-devs.detached</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Applications/Detached.app/Contents/MacOS/detached</string>
+        <string>--host-service</string>
+    </array>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><dict><key>Crashed</key><true/></dict>
+</dict>
+</plist>

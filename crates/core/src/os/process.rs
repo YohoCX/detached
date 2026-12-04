@@ -3,7 +3,7 @@ use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ProcessTree {
-    pid: u32,
+    pub(crate) pid: u32,
     started: u64,
 }
 
@@ -23,6 +23,22 @@ impl ProcessTree {
         {
             let _ = pid;
             None
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn descendants(self) -> impl Iterator<Item = Self> {
+        #[cfg(target_os = "linux")]
+        let tree = linux::Snapshot::read().tree(self);
+        #[cfg(target_os = "macos")]
+        let tree = mac::tree(self);
+        tree.into_iter().skip(1).map(|p| p.id)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn signal(self, signal: libc::c_int) {
+        if Self::new(self.pid) == Some(self) {
+            unsafe { libc::kill(self.pid as i32, signal) };
         }
     }
 }

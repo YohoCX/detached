@@ -18,7 +18,7 @@ open their merge requests.
 - `review(core, set)` returns one `Row` for each member, including unavailable members.
 - `Row::selection()` captures the reviewed `Commit`, base and local `Merge` preview.
 - `apply(core, job, selection, action)` revalidates a selection and returns its `Outcome`.
-  `Action` selects a check, local merge or publish.
+  `Action` selects a check, fast-forward, rebase and accept, or publish.
 - Kernel `preview` loads scoped rows through `Scope::preview_acceptance` and refreshes on status
   updates and while Review is open. `Scope::accept_session` runs a cancellable batch.
   Kernel `run` exposes its state and results by workspace and session.
@@ -38,6 +38,10 @@ open their merge requests.
 3. Accept & merge uses the eligible rows. One repo merges immediately, and several require
    confirmation. Core verifies the approved source, base and target and fast-forwards each
    local target, with hooks off. A target that already contains the source is shown as merged.
+   **Rebase & accept** asks for confirmation when the branches diverge. It replays the session
+   commits in a temporary worktree, revalidates the reviewed heads and updates the session branch.
+   With a configured check, run it on the rewritten commit and use **Accept & merge** to finish.
+   Without a check, the same operation fast-forwards the target.
 4. Push & MR set confirms the selected branches and destinations. It pushes the approved SHAs
    with explicit refspecs and opens one MR per successful push through `api::create_mr`.
    An existing open MR for the same branch and target is reused.
@@ -52,7 +56,9 @@ open their merge requests.
 
 ## Gotchas
 
-- Merges require a clean source and target. Diverged targets are refused.
+- Local acceptance requires a clean session checkout and a clean target checkout when one exists.
+  Rebase requires both heads to descend from the saved base.
+  A conflict during replay discards the temporary worktree and reports the conflicting paths.
 - A saved base without a branch name can still identify a comparison SHA. Merge and publish
   require a named target.
 - Publishing uses the branch's forge push source when available. A new local branch uses the
@@ -66,10 +72,10 @@ open their merge requests.
 
 ## Tests
 
-Core tests next to the module cover stale commits, dirty and diverged targets, pinned bases and
-checks tied to a clean commit and definition. The kernel loopback test covers concurrent
-acceptance and a partial merge after a target changes. `crates/app/tests/review.rs` covers
-readiness before and after a commit, confirmation, a host merge and a real push with MRs on the
+Core tests cover two sessions accepting in sequence, conflicts, staged changes during replay,
+cancellation, stale selections and checks tied to the rewritten commit. The kernel loopback test
+covers concurrent acceptance and a partial merge after a target changes. `crates/app/tests/review.rs` covers
+readiness before and after a commit, confirmation, a host fast-forward and rebase, and MRs on the
 forge fake, including an unchanged member and a repeat publish.
 
 Draft tests cover the staged patch, independent HEAD and tree changes, the untouched index and

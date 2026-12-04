@@ -17,7 +17,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::activity::{Activity, Op};
 use crate::agents::{self, Agents};
-use crate::calls::{Machine, Pipe, Request, Scope, ScopeId, WriteOutcome, closed, decode, encode};
+use crate::calls::{
+    Machine, Pipe, Request, Scope, ScopeId, WriteOutcome, closed, decode, encode, pages,
+};
 use crate::chat::{self, Chats};
 use crate::council::fixes;
 use crate::council::live::{self as council, Councils};
@@ -25,7 +27,7 @@ use crate::inbox::{self, Messages};
 use crate::invalidate::{self, Interests, WatchSet};
 use crate::proc::{self, RunView};
 use crate::resource::{self, Input, On};
-use crate::session::{HistoryRevision, resources::Resources};
+use crate::session::{ChatDeltas, HistoryRevision, Transcripts, resources::Resources};
 use crate::settings::Settings;
 use crate::waiting::{self, Waiting};
 use crate::workset::acceptance;
@@ -48,7 +50,7 @@ pub struct Version {
 impl Version {
     pub fn current() -> Self {
         Self {
-            protocol: 14,
+            protocol: 15,
             build: env!("CARGO_PKG_VERSION").into(),
         }
     }
@@ -341,11 +343,11 @@ impl Remote {
             Agents::clear(id, cx);
             Activity::global(cx).update(cx, |activity, cx| activity.clear_host_ops(id, cx));
             proc::project(id, Vec::new(), cx);
-            chat::project(id, BTreeMap::new(), true, cx);
+            let _ = chat::project(id, BTreeMap::new(), true, cx);
             council::Patch::default().apply(id, true, cx);
-            fixes::project(id, Vec::new(), cx);
+            let _ = fixes::project(id, Vec::new(), cx);
             acceptance::project(id, BTreeMap::new(), cx);
-            inbox::project(id, inbox::View::default(), cx);
+            let _ = inbox::project(id, inbox::View::default(), cx);
             waiting::clear_scope(id, cx);
             resource::input(cx, Input::Revoked(id));
         }
@@ -467,7 +469,9 @@ async fn follow(
             .await?;
             let welcome: Welcome = pipe.recv().await?;
             let snapshot = match &welcome {
-                Welcome::Version(host) if *host == client => Some(pipe.recv::<Frame>().await?),
+                Welcome::Version(host) if *host == client => {
+                    Some(pipe.rx.next().await.ok_or_else(closed)?)
+                }
                 _ => None,
             };
             Ok((pipe, welcome, snapshot))
@@ -475,6 +479,13 @@ async fn follow(
         .await;
         let Ok((mut pipe, welcome, snapshot)) = welcome else {
             continue;
+        };
+        let snapshot = match snapshot {
+            Some(first) => match pages::read::<Frame>(first, &mut pipe.rx, cx).await {
+                Ok(frame) => Some(frame),
+                Err(_) => continue,
+            },
+            None => None,
         };
         let (ticket, snapshot) = match (welcome, snapshot) {
             (
@@ -578,37 +589,39 @@ async fn receive(
             }
             return Err(error);
         }
-        let frame = within(cx, SILENCE, async {
-            loop {
-                let want = cx.update(|cx| invalidate::held_watches(scope.id(), cx));
-                if want != watches {
-                    pipe.send(&Control::Watch {
-                        watches: want.clone(),
-                    })
-                    .await?;
-                    watches = want;
+        let frame = loop {
+            let first = within(cx, SILENCE, async {
+                loop {
+                    let want = cx.update(|cx| invalidate::held_watches(scope.id(), cx));
+                    if want != watches {
+                        pipe.send(&Control::Watch {
+                            watches: want.clone(),
+                        })
+                        .await?;
+                        watches = want;
+                    }
+                    if let Either::Left((frame, _)) = select(pipe.rx.next(), interests.next()).await
+                    {
+                        return frame.ok_or_else(closed);
+                    }
                 }
-                let received = select(Box::pin(pipe.recv()), interests.next()).await;
-                let Either::Left((frame, _)) = received else {
-                    continue;
-                };
-                let frame: Frame = frame?;
-                if frame.ticket != *ticket {
-                    continue;
-                }
-                if matches!(frame.body, Body::Refused(_)) {
-                    return Ok(frame);
-                }
-                if frame.seq <= seq {
-                    continue;
-                }
-                if frame.seq != seq + 1 {
-                    return Err(protocol());
-                }
-                return Ok(frame);
+            })
+            .await?;
+            let frame: Frame = pages::read(first, &mut pipe.rx, cx).await?;
+            if frame.ticket != *ticket {
+                continue;
             }
-        })
-        .await?;
+            if matches!(frame.body, Body::Refused(_)) {
+                break frame;
+            }
+            if frame.seq <= seq {
+                continue;
+            }
+            if frame.seq != seq + 1 {
+                return Err(protocol());
+            }
+            break frame;
+        };
         let Frame {
             body,
             invalidations,
@@ -747,6 +760,7 @@ struct Snapshot {
     processes: Vec<RunView>,
     devices: Option<Devices>,
     chats: BTreeMap<String, chat::Snapshot>,
+    transcripts: ChatDeltas,
     councils: council::Projection,
     waiting: waiting::Snapshot,
     acceptance: acceptance::Snapshot,
@@ -765,6 +779,7 @@ struct Patch {
     processes: Option<Vec<RunView>>,
     devices: Option<Devices>,
     chats: BTreeMap<String, Option<chat::Snapshot>>,
+    transcripts: ChatDeltas,
     councils: council::Patch,
     waiting: Option<waiting::Snapshot>,
     acceptance: Option<acceptance::Snapshot>,
@@ -783,6 +798,7 @@ impl Patch {
             && self.processes.is_none()
             && self.devices.is_none()
             && self.chats.is_empty()
+            && self.transcripts.is_empty()
             && self.councils.is_empty()
             && self.waiting.is_none()
             && self.acceptance.is_none()
@@ -793,10 +809,10 @@ impl Patch {
 }
 
 impl Snapshot {
-    fn capture(scope: &ScopeId, cx: &App) -> Option<Self> {
+    fn capture(scope: &ScopeId, transcripts: &mut Transcripts, cx: &App) -> Option<Self> {
         let (listing, statuses) = Workspace::get(cx).projection(scope, cx)?;
         let settings = Settings::global(cx).read(cx);
-        Some(Self {
+        let snapshot = Self {
             listing,
             statuses,
             settings: (settings.revision()?, (**settings).clone()),
@@ -808,14 +824,17 @@ impl Snapshot {
                 .collect(),
             processes: proc::capture(scope, cx),
             devices: devices::snapshot(cx),
-            chats: chat::capture(scope, cx),
+            chats: chat::capture(scope, transcripts, cx),
+            transcripts: std::mem::take(&mut transcripts.chats),
             councils: council::Projection::capture(scope, cx),
-            waiting: waiting::capture(scope, cx),
+            waiting: waiting::capture(scope, transcripts, cx),
             acceptance: acceptance::capture(scope, cx),
-            fixes: fixes::capture(scope, cx),
-            messages: inbox::capture(scope, cx),
+            fixes: fixes::capture(scope, transcripts, cx),
+            messages: inbox::capture(scope, transcripts, cx),
             history: cx.try_global::<HistoryRevision>().map_or(0, |h| h.0),
-        })
+        };
+        transcripts.retain_seen();
+        Some(snapshot)
     }
 
     fn patch(&self, before: &Self) -> Patch {
@@ -846,6 +865,7 @@ impl Snapshot {
                 .map(|id| (id.clone(), None)),
         );
         Patch {
+            transcripts: self.transcripts.clone(),
             chats,
             councils: self.councils.patch(&before.councils),
             acceptance: (before.acceptance != self.acceptance).then(|| self.acceptance.clone()),
@@ -896,6 +916,7 @@ fn apply(
                 messages: Some(snapshot.messages),
                 councils: snapshot.councils.full(),
                 history_changed: false,
+                transcripts: snapshot.transcripts,
                 chats: snapshot
                     .chats
                     .into_iter()
@@ -945,18 +966,19 @@ fn apply(
             }
         });
     }
-    chat::project(id, patch.chats, fresh, cx);
+    chat::project(id, patch.chats, fresh, cx)?;
+    chat::project_items(id, patch.transcripts, cx)?;
     if let Some(messages) = patch.messages {
-        inbox::project(id, messages, cx);
+        inbox::project(id, messages, cx)?;
     }
     if let Some(acceptance) = patch.acceptance {
         acceptance::project(id, acceptance, cx);
     }
     if let Some(fixes) = patch.fixes {
-        fixes::project(id, fixes, cx);
+        fixes::project(id, fixes, cx)?;
     }
     if let Some(waiting) = patch.waiting {
-        waiting::project(id, waiting, cx);
+        waiting::project(id, waiting, cx)?;
     }
     if patch.history_changed {
         resource::input(cx, Input::Scoped(id, &BTreeSet::from([On::ChatHistory])));
@@ -1251,10 +1273,7 @@ pub(crate) async fn subscribe(
             ),
         )
     });
-    let capture = || {
-        cx.update(|cx| Snapshot::capture(&scope, cx))
-            .ok_or_else(protocol)
-    };
+
     let watch = |watches: WatchSet| {
         pending
             .borrow_mut()
@@ -1270,7 +1289,7 @@ pub(crate) async fn subscribe(
     let run = async {
         within(cx, DIAL, pipe.send(&welcome)).await?;
         within(cx, DIAL, async {
-            while capture().is_err() {
+            while !cx.update(|cx| Workspace::get(cx).loaded_in(&scope) && Settings::ready(cx)) {
                 dirty.next().await.ok_or_else(closed)?;
             }
             Ok(())
@@ -1289,6 +1308,11 @@ pub(crate) async fn subscribe(
             }
             invalidate::watch(cx);
         });
+        let mut transcripts = Transcripts::default();
+        let capture = || {
+            cx.update(|cx| Snapshot::capture(&scope, &mut transcripts, cx))
+                .ok_or_else(protocol)
+        };
         feed(&mut pipe, &sub, &mut dirty, &pending, capture, watch, cx).await
     };
     let result = match select(lost, Box::pin(run)).await {
@@ -1328,7 +1352,7 @@ async fn feed(
     sub: &Subscription,
     dirty: &mut mpsc::Receiver<()>,
     pending: &RefCell<BTreeSet<On>>,
-    capture: impl Fn() -> Result<Snapshot>,
+    mut capture: impl FnMut() -> Result<Snapshot>,
     watch: impl Fn(WatchSet),
     cx: &AsyncApp,
 ) -> Result<()> {
@@ -1349,7 +1373,9 @@ async fn feed(
             invalidations: std::mem::take(&mut *pending.borrow_mut()),
             device_changes,
         };
-        within(cx, SILENCE, pipe.send(&frame)).await?;
+        last.transcripts.clear();
+        pages::send(&mut pipe.tx, &frame, cx).await?;
+        drop(frame);
         within(cx, SILENCE, async {
             loop {
                 match pipe.recv().await? {
@@ -1382,7 +1408,7 @@ async fn feed(
                     continue;
                 }
                 last = current;
-                return Ok(if lagged {
+                return Ok(if lagged && patch.transcripts.is_empty() {
                     Body::Snapshot(last.clone())
                 } else {
                     Body::Update(patch)
@@ -1482,6 +1508,7 @@ mod tests {
             processes: Vec::new(),
             devices: None,
             chats: BTreeMap::new(),
+            transcripts: BTreeMap::new(),
             councils: council::Projection::default(),
             waiting: waiting::Snapshot::default(),
             acceptance: acceptance::Snapshot::default(),

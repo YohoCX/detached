@@ -338,7 +338,7 @@ fn the_explorer_header_fits_one_row_at_its_default_width(cx: &mut TestAppContext
     app.click("sessions.fold");
     let row = |app: &mut VisualTestContext, id| app.find(id).unwrap().bounds().center().y;
     let modes = row(app, "tree.files");
-    for id in ["tree.changes", "tree.chats", "tree.find", "explorer.fold"] {
+    for id in ["tree.changes", "tree.find", "explorer.fold"] {
         assert_eq!(row(app, id), modes, "{id}");
     }
     for id in ["sync.fetch", "sync.pull"] {

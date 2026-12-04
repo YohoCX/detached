@@ -47,6 +47,7 @@ struct Search {
     find: bool,
     tab_step: Cell<isize>,
     checkout: Option<CheckoutAction>,
+    chat_session: Option<(kernel::calls::ScopeId, String)>,
 }
 
 impl Default for Search {
@@ -57,6 +58,7 @@ impl Default for Search {
             find: false,
             tab_step: Cell::new(0),
             checkout: None,
+            chat_session: None,
         }
     }
 }
@@ -67,6 +69,7 @@ impl Global for Search {}
 fn open(mode: Mode, cx: &mut App) {
     let s = cx.global_mut::<Search>();
     s.checkout = None;
+    s.chat_session = None;
     if s.mode == Some(mode) && mode == Mode::File {
         s.all = !s.all;
     } else if s.mode == Some(mode) && mode == Mode::Session {
@@ -74,6 +77,14 @@ fn open(mode: Mode, cx: &mut App) {
     } else {
         s.mode = Some(mode);
     }
+}
+
+pub(crate) fn session_chats(id: &str, cx: &mut App) {
+    let scope = Workspace::get(cx).scope().id().clone();
+    let s = cx.global_mut::<Search>();
+    s.mode = Some(Mode::Session);
+    s.chat_session = Some((scope, id.into()));
+    s.checkout = None;
 }
 
 pub(crate) fn choose_checkout(

@@ -1273,7 +1273,6 @@ pub(super) fn new_menu(node: NodeId, w: &mut Window, cx: &mut App) -> impl IntoE
         })
         .separator();
     for (label, name) in [
-        ("Chats", "chats"),
         ("Council", "council"),
         ("Merge requests", "mrs"),
         ("Pipelines", "pipelines"),

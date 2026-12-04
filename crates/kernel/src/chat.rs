@@ -1262,7 +1262,11 @@ pub(crate) struct Snapshot {
     terminal: bool,
 }
 
-pub(crate) fn capture(scope: &ScopeId, cx: &App) -> BTreeMap<String, Snapshot> {
+pub(crate) fn capture(
+    scope: &ScopeId,
+    transcripts: &mut session::Transcripts,
+    cx: &App,
+) -> BTreeMap<String, Snapshot> {
     all(scope, cx)
         .map(|chat| {
             let chat = chat.read(cx);
@@ -1275,7 +1279,7 @@ pub(crate) fn capture(scope: &ScopeId, cx: &App) -> BTreeMap<String, Snapshot> {
                 sessions: chat
                     .sessions
                     .iter()
-                    .map(|s| session::Snapshot::capture(s.read(cx), cx))
+                    .map(|s| transcripts.chat(&chat.id, s.read(cx), cx))
                     .collect(),
                 topic: chat.topic.clone(),
                 mode: chat.mode.clone(),
@@ -1291,12 +1295,35 @@ pub(crate) fn capture(scope: &ScopeId, cx: &App) -> BTreeMap<String, Snapshot> {
         .collect()
 }
 
+pub(crate) fn project_items(
+    scope: &ScopeId,
+    updates: session::ChatDeltas,
+    cx: &mut App,
+) -> Result<()> {
+    for (id, mut entries) in updates {
+        let chat = by_id(scope, &id, cx).ok_or_else(crate::calls::invalid)?;
+        chat.update(cx, |chat, cx| {
+            for session in &chat.sessions {
+                if let Some(items) = entries.remove(session.read(cx).entry_id()) {
+                    session.update(cx, |s, cx| s.project_items(items, cx))?;
+                }
+            }
+            if !entries.is_empty() {
+                return Err(crate::calls::invalid());
+            }
+            cx.notify();
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
 pub(crate) fn project(
     scope: &ScopeId,
     mut patch: BTreeMap<String, Option<Snapshot>>,
     fresh: bool,
     cx: &mut App,
-) {
+) -> Result<()> {
     if fresh {
         for chat in all(scope, cx) {
             patch.entry(chat.read(cx).id.clone()).or_insert(None);
@@ -1333,19 +1360,19 @@ pub(crate) fn project(
             chat
         });
         chat.update(cx, |chat, cx| {
-            let mut previous: HashMap<_, _> = chat
+            let previous: HashMap<_, _> = chat
                 .sessions
-                .drain(..)
+                .iter()
                 .map(|s| (s.read(cx).entry_id().to_owned(), s))
                 .collect();
             chat.sessions = snapshot
                 .sessions
                 .into_iter()
                 .map(|s| {
-                    let existing = previous.remove(&s.entry_id);
-                    s.project(scope, existing.as_ref(), cx)
+                    let existing = previous.get(&s.entry_id).copied();
+                    s.project(scope, existing, cx)
                 })
-                .collect();
+                .collect::<Result<_>>()?;
             chat.owner = snapshot.owner;
             chat.checkouts = snapshot.checkouts;
             chat.provider = provider(&snapshot.provider);
@@ -1358,8 +1385,10 @@ pub(crate) fn project(
             chat.resumed = snapshot.resumed;
             chat.terminal = snapshot.terminal;
             cx.notify();
-        });
+            Ok::<_, Error>(())
+        })?;
     }
+    Ok(())
 }
 
 fn has_messages(items: &[Item]) -> bool {

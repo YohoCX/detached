@@ -75,7 +75,7 @@ Streamable HTTP on 127.0.0.1 with a secret path per session.
    `id` gets JSON-RPC error `-32601`.
 
 ## Gotchas
-- `detached_read`'s description points every agent to the recipes in `{ playbook(name: "cookbook") }`.
+- `detached_read` advertises `inboxPage` for large queues and reports. Agents can find the cursor recipe in `{ playbook(name: "cookbook") }`.
 - `detached_act`'s description tells the agent that in Auto or Full mode the actions the user
   would confirm run at once, so it should use them on its own
   ([decision](../../../decisions/2026-12-03-agents-in-auto-mode.md)).

@@ -316,7 +316,7 @@ impl Render for Page {
             .unwrap_or_default();
         let awake = item(
             "Keep awake",
-            Some("Auto keeps the host awake while an agent turn runs or waits.".into()),
+            Some("Auto keeps the host awake during agent turns and plan loops, including checks and quota waits.".into()),
             cx,
         )
         .child(ui::segmented(

@@ -124,6 +124,9 @@ impl OverviewActivity {
         for (repo, n, entity) in chats {
             self.watch(&entity, &mut seen, cx);
             let chat = entity.read(cx);
+            if chat.state(cx) == chat::State::Failed {
+                needs.push(super::super::attention::failed_row(&entity, cx));
+            }
             let Some(s) = chat.current() else {
                 continue;
             };

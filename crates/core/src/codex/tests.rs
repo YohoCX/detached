@@ -576,6 +576,22 @@ fn a_refused_setting_keeps_the_confirmed_mode() {
     close(session, &rx);
 }
 
+#[cfg(unix)]
+#[test]
+fn host_exit_ends_codex_and_its_background_command() {
+    crate::testutil::check_agent_host_exit(|| {
+        let (sb, _, spec) = setup();
+        let (session, rx, _) = open(&sb, &spec, None);
+        session.prompt(&"orphan".into()).unwrap();
+        let pids = turn(&rx)
+            .0
+            .split_whitespace()
+            .map(|p| p.parse().unwrap())
+            .collect();
+        ((session, sb), pids)
+    });
+}
+
 #[test]
 fn the_cli_holds_its_exit_guard_until_shutdown() {
     struct OnExit(mpsc::Sender<()>);

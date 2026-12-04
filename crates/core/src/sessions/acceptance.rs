@@ -8,7 +8,7 @@ use crate::error::{Error, Result};
 use crate::git::runner::{Kind, Opts, out, run};
 use crate::git::{self, diff, remotes, status, worktree};
 use crate::processes::gate;
-use crate::state::AppState;
+use crate::state::{AppState, Cancel};
 use crate::types::{CreateMr, MergeRequest, RepoStatus};
 use crate::{api, forge};
 
@@ -39,6 +39,7 @@ pub enum Merge {
     NoCommits,
     AlreadyMerged,
     FastForward { head: String, tree: Option<PathBuf> },
+    Rebase { head: String, tree: Option<PathBuf> },
 }
 
 impl Row {
@@ -59,6 +60,10 @@ impl Row {
 
     pub fn can_merge(&self) -> bool {
         self.gated() && matches!(self.merge, Ok(Merge::FastForward { .. }))
+    }
+
+    pub fn can_rebase(&self) -> bool {
+        self.gated() && matches!(self.merge, Ok(Merge::Rebase { .. }))
     }
 
     pub fn can_check(&self) -> bool {
@@ -242,7 +247,9 @@ fn merge_preview(
     if ancestor(env, repo, &commit.sha, &head)? {
         return Ok(Merge::AlreadyMerged);
     }
-    if !ancestor(env, repo, base_sha(base)?, &head)? || !ancestor(env, repo, &head, &commit.sha)? {
+    let base = base_sha(base)?;
+    let ff = ancestor(env, repo, &head, &commit.sha)?;
+    if !ancestor(env, repo, base, &head)? || (!ff && !ancestor(env, repo, base, &commit.sha)?) {
         return Err(Error::Other(format!(
             "{target} cannot fast-forward to this commit."
         )));
@@ -254,7 +261,11 @@ fn merge_preview(
     if let Some(tree) = &tree {
         require_clean_target(env, tree, target, &head)?;
     }
-    Ok(Merge::FastForward { head, tree })
+    Ok(if ff {
+        Merge::FastForward { head, tree }
+    } else {
+        Merge::Rebase { head, tree }
+    })
 }
 
 fn require_clean_target(env: &Env, tree: &Path, branch: &str, head: &str) -> Result<()> {
@@ -280,9 +291,14 @@ pub struct Selection {
 impl Selection {
     pub fn target_checkout(&self) -> Option<&str> {
         match &self.merge {
-            Some(Merge::FastForward {
-                tree: Some(tree), ..
-            }) => tree.to_str(),
+            Some(
+                Merge::FastForward {
+                    tree: Some(tree), ..
+                }
+                | Merge::Rebase {
+                    tree: Some(tree), ..
+                },
+            ) => tree.to_str(),
             _ => None,
         }
     }
@@ -292,6 +308,7 @@ impl Selection {
 pub enum Action {
     Check,
     Merge,
+    Rebase,
     Publish { title: String },
 }
 
@@ -299,6 +316,7 @@ pub enum Action {
 pub enum Outcome {
     Checked { passed: bool, summary: String },
     Merged,
+    Rebased { sha: String },
     Published(std::result::Result<Box<MergeRequest>, String>),
     Failed(String),
 }
@@ -362,58 +380,14 @@ fn apply_row(
                         summary: report.summary,
                     })
                 }
-                Action::Merge if row.gated() => {
-                    row.merge.map_err(Error::Other)?;
-                    if current.merge != expected.merge {
+                Action::Merge | Action::Rebase if row.gated() => {
+                    let merge = row.merge.map_err(Error::Other)?;
+                    if Some(&merge) != expected.merge.as_ref() {
                         return Err(Error::Other(
                             "The merge target changed. Review it again.".into(),
                         ));
                     }
-                    let (Some(target), Some(Merge::FastForward { head, tree })) =
-                        (current.target, current.merge)
-                    else {
-                        return Err(Error::Other("No fast-forward target.".into()));
-                    };
-                    let env = core.env();
-                    let sha = &current.commit.sha;
-                    if let Some(tree) = tree {
-                        let merge = || {
-                            require_clean_target(&env, &tree, &target, &head)?;
-                            worktree::cancelled(job.cancel)?;
-                            worktree::hookless(
-                                &env,
-                                &tree,
-                                &[
-                                    "-c",
-                                    "merge.autostash=false",
-                                    "merge",
-                                    "--ff-only",
-                                    "--no-overwrite-ignore",
-                                    "-q",
-                                    sha,
-                                ],
-                            )
-                        };
-                        if tree.as_path() == repo || tree.as_path() == checkout {
-                            merge()?;
-                        } else {
-                            git::locked(core, &tree, merge)?;
-                        }
-                    } else {
-                        worktree::hookless(
-                            &env,
-                            repo,
-                            &[
-                                "update-ref",
-                                "-m",
-                                "detached: accept session",
-                                &format!("refs/heads/{target}"),
-                                sha,
-                                &head,
-                            ],
-                        )?;
-                    }
-                    Ok(Outcome::Merged)
+                    accept(core, member, expected, action, merge, &job)
                 }
                 Action::Publish { title } if row.can_publish() => {
                     drop(sessions);
@@ -429,6 +403,190 @@ fn apply_row(
             }
         })
     })
+}
+
+fn accept(
+    core: &AppState,
+    member: &Member,
+    expected: &Selection,
+    action: &Action,
+    merge: Merge,
+    job: &super::Job<'_>,
+) -> Result<Outcome> {
+    let env = core.env();
+    let repo = Path::new(&member.repo);
+    let checkout = Path::new(&member.path);
+    let target = expected
+        .target
+        .as_deref()
+        .ok_or_else(|| Error::Other("No merge target.".into()))?;
+    let source = &expected.commit;
+    let (head, tree, sha) = match (action, merge) {
+        (Action::Merge, Merge::FastForward { head, tree }) => (head, tree, source.sha.clone()),
+        (Action::Rebase, Merge::Rebase { head, tree }) => {
+            (job.progress)("Rebasing session commits");
+            let sha = prepare_rebase(&env, repo, &source.sha, &head, job.cancel)?;
+            (job.progress)("Rebase prepared");
+            (head, tree, sha)
+        }
+        _ => {
+            return Err(Error::Other(
+                "The target is ineligible for this action.".into(),
+            ));
+        }
+    };
+    let apply = || {
+        worktree::cancelled(job.cancel)?;
+        if *action == Action::Rebase {
+            let reviewed = row(core, member);
+            if !reviewed.can_rebase() || reviewed.selection().as_ref() != Some(expected) {
+                return Err(Error::Other(
+                    "The reviewed checkout or target changed. Review it again.".into(),
+                ));
+            }
+            worktree::cancelled(job.cancel)?;
+            worktree::hookless(
+                &env,
+                checkout,
+                &[
+                    "checkout",
+                    "--no-overwrite-ignore",
+                    "-B",
+                    &source.branch,
+                    &sha,
+                ],
+            )?;
+            let rebased = row(core, member);
+            if !rebased
+                .commit
+                .as_ref()
+                .is_ok_and(|c| c.clean && c.sha == sha)
+                || rebased.target.as_deref() != Ok(target)
+            {
+                return Err(Error::Other(
+                    "The rebased checkout changed. Review it again.".into(),
+                ));
+            }
+            match &rebased.merge {
+                Ok(Merge::AlreadyMerged) if sha == head => return Ok(Outcome::Merged),
+                Ok(Merge::FastForward {
+                    head: current,
+                    tree: path,
+                }) if *current == head && *path == tree => {}
+                Err(e) => return Err(Error::Other(e.clone())),
+                _ => {
+                    return Err(Error::Other(
+                        "The merge target changed. Review it again.".into(),
+                    ));
+                }
+            }
+            if !rebased.gated() {
+                return Ok(Outcome::Rebased { sha });
+            }
+        } else {
+            if let Some(tree) = &tree {
+                require_clean_target(&env, tree, target, &head)?;
+            }
+            worktree::cancelled(job.cancel)?;
+        }
+        // Once the session branch moves, finish the fast-forward even if cancelled.
+        if let Some(tree) = &tree {
+            worktree::hookless(
+                &env,
+                tree,
+                &[
+                    "-c",
+                    "merge.autostash=false",
+                    "merge",
+                    "--ff-only",
+                    "--no-overwrite-ignore",
+                    "-q",
+                    &sha,
+                ],
+            )?;
+        } else {
+            worktree::hookless(
+                &env,
+                repo,
+                &[
+                    "update-ref",
+                    "-m",
+                    "detached: accept session",
+                    &format!("refs/heads/{target}"),
+                    &sha,
+                    &head,
+                ],
+            )?;
+        }
+        Ok(Outcome::Merged)
+    };
+    match tree.as_deref() {
+        Some(path) if path != repo && path != checkout => git::locked(core, path, apply),
+        _ => apply(),
+    }
+}
+
+fn prepare_rebase(
+    env: &Env,
+    repo: &Path,
+    source: &str,
+    head: &str,
+    cancel: &Cancel,
+) -> Result<String> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp
+        .path()
+        .to_str()
+        .ok_or_else(|| Error::Other("Invalid temporary worktree path.".into()))?;
+    worktree::hookless(
+        env,
+        repo,
+        &["worktree", "add", "--detach", "-q", "--", path, source],
+    )?;
+    let result = (|| {
+        worktree::cancelled(cancel)?;
+        if let Err(error) = worktree::hookless(
+            env,
+            tmp.path(),
+            &[
+                "-c",
+                "rerere.enabled=false",
+                "-c",
+                "notes.rewrite.rebase=false",
+                "rebase",
+                "--no-update-refs",
+                "--no-autosquash",
+                "--no-autostash",
+                "--no-gpg-sign",
+                "--rebase-merges",
+                "--no-fork-point",
+                head,
+            ],
+        ) {
+            let conflicts = out(
+                env,
+                tmp.path(),
+                &["diff", "--name-only", "--diff-filter=U"],
+                Kind::Read,
+            )?;
+            if conflicts.is_empty() {
+                return Err(error);
+            }
+            return Err(Error::Other(format!(
+                "Rebase conflict in {}. Resolve it on the session branch and review again.",
+                conflicts.lines().collect::<Vec<_>>().join(", ")
+            )));
+        }
+        let sha = worktree::sha(env, tmp.path(), "HEAD")?;
+        if !ancestor(env, repo, head, &sha)? {
+            return Err(Error::Other(
+                "Rebased commits do not extend the reviewed target.".into(),
+            ));
+        }
+        Ok(sha)
+    })();
+    worktree::hookless(env, repo, &["worktree", "remove", "--force", "--", path])?;
+    result
 }
 
 fn publish(
@@ -536,7 +694,6 @@ mod tests {
     use crate::processes::{self, Definition};
     use crate::sessions;
     use crate::sessions::Job;
-    use crate::state::Cancel;
 
     fn fixture() -> (Sandbox, String, Workset, PathBuf, PathBuf) {
         let sb = Sandbox::new();
@@ -624,7 +781,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dirty_or_diverged_target_stays_untouched() {
+    fn ordinary_accept_refuses_dirty_and_diverged_targets() {
         let (sb, ws, set, repo, tree) = fixture();
         sb.commit(&tree, "topic", "topic", "topic");
         let preview = review(&sb.state, &set).pop().unwrap().selection().unwrap();
@@ -637,8 +794,196 @@ mod tests {
         fs::remove_file(repo.join("draft")).unwrap();
         let diverged = sb.commit(&repo, "main", "main", "main advanced");
         let preview = review(&sb.state, &set).pop().unwrap();
-        assert!(preview.merge.unwrap_err().contains("cannot fast-forward"));
+        assert!(!preview.can_merge() && preview.can_rebase());
+        assert!(matches!(
+            perform(
+                &sb,
+                &ws,
+                &set.id,
+                &preview.selection().unwrap(),
+                Action::Merge
+            ),
+            Outcome::Failed(_)
+        ));
         assert_eq!(sb.git(&repo, &["rev-parse", "HEAD"]), diverged);
+    }
+
+    fn parallel(path: &str) -> (Sandbox, String, Workset, PathBuf, PathBuf, String) {
+        let (sb, ws, first, repo, first_tree) = fixture();
+        let tree = sb.path("second");
+        sb.git(
+            &repo,
+            &["worktree", "add", "-qb", "second", tree.to_str().unwrap()],
+        );
+        let second =
+            sessions::adopt(&sb.state, &ws, "Second", &[tree.display().to_string()]).unwrap();
+        let head = sb.commit(&first_tree, "f", "first session", "first");
+        sb.commit(&tree, path, "second session", "second");
+        let preview = review(&sb.state, &first)[0].selection().unwrap();
+        assert_eq!(
+            perform(&sb, &ws, &first.id, &preview, Action::Merge),
+            Outcome::Merged
+        );
+        (sb, ws, second, repo, tree, head)
+    }
+
+    #[test]
+    fn rebase_accepts_a_second_session_on_the_reviewed_target() {
+        let (sb, ws, set, repo, tree, head) = parallel("extra");
+        let row = review(&sb.state, &set).pop().unwrap();
+        assert!(row.can_rebase() && !row.can_merge());
+        sb.git(&repo, &["branch", "keep", "second"]);
+        sb.git(&repo, &["config", "rebase.updateRefs", "true"]);
+        let selected = row.selection().unwrap();
+        assert_eq!(
+            perform(&sb, &ws, &set.id, &selected, Action::Rebase),
+            Outcome::Merged
+        );
+        assert_eq!(sb.git(&repo, &["rev-parse", "HEAD^"]), head);
+        assert_eq!(sb.git(&repo, &["rev-parse", "keep"]), selected.commit.sha);
+        assert_eq!(
+            sb.git(&repo, &["rev-parse", "HEAD"]),
+            sb.git(&tree, &["rev-parse", "HEAD"])
+        );
+        assert_eq!(review(&sb.state, &set)[0].merge, Ok(Merge::AlreadyMerged));
+        for checkout in [&tree, &repo] {
+            assert_eq!(
+                fs::read_to_string(checkout.join("f")).unwrap(),
+                "first session"
+            );
+            assert_eq!(
+                fs::read_to_string(checkout.join("extra")).unwrap(),
+                "second session"
+            );
+            assert!(sb.git(checkout, &["status", "--porcelain"]).is_empty());
+        }
+    }
+
+    #[test]
+    fn rebase_updates_an_unchecked_target_without_switching_the_main_checkout() {
+        let (sb, ws, set, repo, tree, head) = parallel("extra");
+        sb.git(&repo, &["checkout", "--detach", "-q"]);
+        fs::write(repo.join("draft"), "keep").unwrap();
+        let selected = review(&sb.state, &set)[0].selection().unwrap();
+        assert_eq!(
+            perform(&sb, &ws, &set.id, &selected, Action::Rebase),
+            Outcome::Merged
+        );
+        assert_eq!(sb.git(&repo, &["rev-parse", "HEAD"]), head);
+        assert_eq!(
+            sb.git(&repo, &["rev-parse", "main"]),
+            sb.git(&tree, &["rev-parse", "HEAD"])
+        );
+        assert_eq!(fs::read_to_string(repo.join("draft")).unwrap(), "keep");
+    }
+
+    #[test]
+    fn a_conflicting_second_session_leaves_both_checkouts_clean() {
+        let (sb, ws, set, repo, tree, head) = parallel("f");
+        let selected = review(&sb.state, &set)[0].selection().unwrap();
+        let trees = sb.git(&repo, &["worktree", "list", "--porcelain"]);
+        assert!(
+            matches!(perform(&sb, &ws, &set.id, &selected, Action::Rebase), Outcome::Failed(e) if e.contains("Rebase conflict in f."))
+        );
+        assert_eq!(sb.git(&repo, &["worktree", "list", "--porcelain"]), trees);
+        assert_eq!(sb.git(&repo, &["rev-parse", "HEAD"]), head);
+        assert_eq!(sb.git(&tree, &["rev-parse", "HEAD"]), selected.commit.sha);
+        assert!(review(&sb.state, &set)[0].can_rebase());
+        assert_eq!(fs::read_to_string(repo.join("f")).unwrap(), "first session");
+        assert_eq!(
+            fs::read_to_string(tree.join("f")).unwrap(),
+            "second session"
+        );
+    }
+
+    #[test]
+    fn cancel_and_edits_during_preparation_discard_the_rebase() {
+        let (sb, ws, set, repo, tree, head) = parallel("extra");
+        let selected = review(&sb.state, &set)[0].selection().unwrap();
+        let trees = sb.git(&repo, &["worktree", "list", "--porcelain"]);
+        for edit in [None, Some(&tree), Some(&repo)] {
+            let cancel = Cancel::default();
+            let progress = |message: &str| {
+                if message == "Rebase prepared" {
+                    if let Some(path) = edit {
+                        fs::write(path.join("draft"), "keep").unwrap();
+                        sb.git(path, &["add", "draft"]);
+                    } else {
+                        cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+            };
+            let job = Job {
+                ws: &ws,
+                id: &set.id,
+                repo: &selected.repo,
+                cancel: &cancel,
+                progress: &progress,
+            };
+            assert!(matches!(
+                apply(&sb.state, job, &selected, &Action::Rebase),
+                Outcome::Failed(_)
+            ));
+            assert_eq!(sb.git(&repo, &["worktree", "list", "--porcelain"]), trees);
+            assert_eq!(sb.git(&tree, &["rev-parse", "HEAD"]), selected.commit.sha);
+            assert_eq!(sb.git(&repo, &["rev-parse", "HEAD"]), head);
+            if let Some(path) = edit {
+                assert!(!review(&sb.state, &set)[0].can_rebase());
+                assert_eq!(fs::read_to_string(path.join("draft")).unwrap(), "keep");
+                assert_eq!(sb.git(path, &["show", ":draft"]), "keep");
+                sb.git(path, &["rm", "-f", "--", "draft"]);
+            }
+        }
+        sb.commit(&repo, "new", "later", "advanced");
+        assert!(
+            matches!(perform(&sb, &ws, &set.id, &selected, Action::Rebase), Outcome::Failed(e) if e.contains("target changed"))
+        );
+        assert_eq!(sb.git(&tree, &["rev-parse", "HEAD"]), selected.commit.sha);
+    }
+
+    #[test]
+    fn a_rebased_commit_needs_its_own_gate_and_acceptance() {
+        let (sb, ws, set, repo, tree, head) = parallel("extra");
+        crate::council::marks::mark_repo(&sb.state, repo.to_str().unwrap()).unwrap();
+        processes::save(
+            &sb.state,
+            &tree,
+            &Definition {
+                name: gate::NAME.into(),
+                command: "exit 0".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let row = review(&sb.state, &set).pop().unwrap();
+        assert!(!row.can_rebase());
+        let selected = row.selection().unwrap();
+        assert!(matches!(
+            perform(&sb, &ws, &set.id, &selected, Action::Rebase),
+            Outcome::Failed(_)
+        ));
+        assert!(matches!(
+            perform(&sb, &ws, &set.id, &selected, Action::Check),
+            Outcome::Checked { passed: true, .. }
+        ));
+        assert!(matches!(
+            perform(&sb, &ws, &set.id, &selected, Action::Rebase),
+            Outcome::Rebased { .. }
+        ));
+        assert_eq!(sb.git(&repo, &["rev-parse", "HEAD"]), head);
+        let row = review(&sb.state, &set).pop().unwrap();
+        assert_eq!(row.gate, Ok(gate::Status::Needed));
+        let rebased = row.selection().unwrap();
+        assert_ne!(selected.commit.sha, rebased.commit.sha);
+        assert!(matches!(
+            perform(&sb, &ws, &set.id, &rebased, Action::Check),
+            Outcome::Checked { passed: true, .. }
+        ));
+        assert_eq!(
+            perform(&sb, &ws, &set.id, &rebased, Action::Merge),
+            Outcome::Merged
+        );
+        assert_eq!(sb.git(&repo, &["rev-parse", "HEAD"]), rebased.commit.sha);
     }
 
     #[test]

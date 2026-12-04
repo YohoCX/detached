@@ -534,6 +534,8 @@ pub struct Shell {
     plugins: (kernel::calls::ScopeId, Interest<Vec<Plugin>>),
     quota: Interest<Snapshot>,
     tasks: Interest<kernel::workset::tasks::Tasks>,
+    history_places: std::collections::BTreeMap<String, Vec<String>>,
+    chat_history: Vec<Interest<kernel::calls::ArchiveHistory>>,
     plugin_tabs: Vec<Registration>,
     plugin_keys: Vec<(String, String)>,
     observed: HashMap<EntityId, Subscription>,
@@ -712,6 +714,8 @@ impl Shell {
             plugins: (plugin_scope, plugins_interest),
             quota,
             tasks,
+            history_places: Default::default(),
+            chat_history: vec![],
             plugin_tabs: vec![],
             plugin_keys: vec![],
             observed: HashMap::new(),
@@ -725,6 +729,18 @@ impl Shell {
 
     fn sync_watchers(&mut self, cx: &mut Context<Self>) {
         let scope = Workspace::get(cx).scope().clone();
+        let places = chat::history_places(scope.id(), cx);
+        if self.chat_history.is_empty() || &self.plugins.0 != scope.id() {
+            self.chat_history = chat::session_history(scope.clone(), cx)
+                .into_iter()
+                .map(|r| Interest::shared_view(r, cx))
+                .collect();
+        } else if self.history_places != places {
+            for history in &self.chat_history {
+                history.refresh(cx);
+            }
+        }
+        self.history_places = places;
         if &self.plugins.0 != scope.id() {
             self.quota = Interest::shared_view(session::limits::get(cx, scope.clone()), cx);
             self.tasks = Interest::shared_view(kernel::workset::tasks::get(cx, scope.clone()), cx);
@@ -1239,7 +1255,8 @@ impl Render for Shell {
         let [list_size, files_size, right_size] = &self.side_sizes;
         let t = theme(cx);
         let waiting = Waiting::get(cx).entries().cloned().collect::<Vec<_>>();
-        let waiting_count = waiting.len();
+        let attention = sessions::attention::pending(cx);
+        let waiting_count = waiting.len() + attention.len();
         let (ready_cards, working_cards) = if self.view == ShellView::Overview || list.is_some() {
             data::mission_cards(cx)
         } else {
@@ -1284,15 +1301,14 @@ impl Render for Shell {
                         .loaded(cx)
                         .and_then(|r| r.value.as_deref())
                         .unwrap_or_default();
-                    let chats_count = chat::tabs(cx).len();
                     pane.mr(space::MD).child(rails::full_left(
                         rails::LeftData {
                             view: self.view,
                             waiting_count,
                             waiting: &waiting,
+                            attention: &attention,
                             overview: &self.overview_state,
                             ready_count,
-                            chats_count,
                             plugins,
                             quota: self.quota.read(cx).value.as_ref(),
                         },
@@ -1340,8 +1356,8 @@ impl Render for Shell {
                         - right_col.unwrap_or_default();
                     overview::render(
                         &waiting,
-                        &ready_cards,
-                        &working_cards,
+                        &attention,
+                        (&ready_cards, &working_cards),
                         turns.len(),
                         center_w >= rail::TWO_COL,
                         &self.overview_state,

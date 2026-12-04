@@ -262,7 +262,9 @@ fn explicit_publish_pushes_ahead_members_and_reuses_their_merge_requests(cx: &mu
 }
 
 #[gpui_kit::test]
-fn review_merges_the_host_checkout(cx: &mut TestAppContext) {
+fn host_review_fast_forwards_then_rebases_the_second_session_with_confirmation(
+    cx: &mut TestAppContext,
+) {
     use std::sync::Arc;
 
     use kernel::remote::{LinkState, Remote};
@@ -275,6 +277,13 @@ fn review_merges_the_host_checkout(cx: &mut TestAppContext) {
         .add_folder(None, repo.display().to_string())
         .unwrap();
     adopt(&sb, &[&tree]);
+    let second = sb.path("second");
+    sb.git(
+        &repo,
+        &["worktree", "add", "-qb", "second", second.to_str().unwrap()],
+    );
+    sb.commit(&second, "extra", "second session", "second");
+    adopt_as(&sb, "Second", &[&second]);
     let home = sb.state.get_settings().workspaces[0].id.clone();
     let Sandbox { dir: _host, state } = sb;
     host.update(|cx| kernel::init(Arc::new(state), cx));
@@ -292,6 +301,19 @@ fn review_merges_the_host_checkout(cx: &mut TestAppContext) {
     app.workspace(|w, cx| w.switch_scope(&scope, cx));
     app.simulate_resize(size(px(1400.), px(900.)));
     app.click("rail.review");
+    let select = |app: &mut VisualTestContext, name: &str| {
+        let index = (0..2usize)
+            .find(|&i| {
+                app.find(("review.session", i))
+                    .is_some_and(|row| row.label() == Some(name))
+            })
+            .unwrap();
+        app.click(("review.session", index));
+    };
+    wait_until(&mut app, |app| {
+        app.find(("review.session", 1usize)).is_some()
+    });
+    select(&mut app, "Topic");
     wait_until(&mut app, |app| app.find("review.merge").is_some());
     app.click("review.merge");
     wait_until(&mut app, |app| {
@@ -299,6 +321,26 @@ fn review_merges_the_host_checkout(cx: &mut TestAppContext) {
             .is_some_and(|row| row.label() == Some("Already merged"))
     });
     assert_eq!(app.sb.git(&repo, &["rev-parse", "HEAD"]), reviewed);
+
+    select(&mut app, "Second");
+    wait_until(&mut app, |app| app.find("review.rebase").is_some());
+    assert!(app.find("review.merge").is_none());
+    app.press("a");
+    assert!(app.find("review.confirmation").is_none());
+    app.click("review.rebase");
+    app.click("review.cancel");
+    assert_eq!(app.sb.git(&repo, &["rev-parse", "HEAD"]), reviewed);
+    app.click("review.rebase");
+    app.click("review.confirm");
+    wait_until(&mut app, |app| {
+        app.find(("review.result", 0usize))
+            .is_some_and(|row| row.label() == Some("Already merged"))
+    });
+    assert_eq!(app.sb.git(&repo, &["rev-parse", "HEAD^"]), reviewed);
+    assert_eq!(
+        app.sb.git(&repo, &["rev-parse", "HEAD"]),
+        app.sb.git(&second, &["rev-parse", "HEAD"])
+    );
     assert_eq!(
         app.sb
             .git(&app.sb.path("repos/api"), &["rev-list", "--count", "HEAD"]),

@@ -614,21 +614,56 @@ pub struct MissionCard {
     pub foot_right: String,
 }
 
+fn session_work(id: &str, cx: &App) -> Option<(Signal, String)> {
+    let w = Workspace::get(cx);
+    let scope = w.scope().id();
+    let asks = session_asks(w.id(), id, cx).count();
+    if asks > 0 {
+        return Some((
+            Signal::Wait,
+            format!("{asks} ask{}", if asks == 1 { "" } else { "s" }),
+        ));
+    }
+    let plans = kernel::session::plan_loop::plans(scope, cx).filter(|p| p.workset == id);
+    let mut working = false;
+    for plan in plans {
+        use kernel::session::plan_loop::StepState;
+        match plan.state {
+            StepState::Paused(_) => return Some((Signal::Wait, "Plan paused".into())),
+            StepState::Sleeping(_) => return Some((Signal::Wait, "Waiting for quota".into())),
+            _ => working = true,
+        }
+    }
+    for c in kernel::chat::all(scope, cx)
+        .map(|c| c.read(cx))
+        .filter(|c| c.owned_by(&scope.workspace, id))
+    {
+        match c.state(cx) {
+            chat::State::Failed => return Some((Signal::Fail, "Chat failed".into())),
+            chat::State::Working => working = true,
+            _ => {}
+        }
+    }
+    (working
+        || kernel::inbox::workers(scope, cx).any(|s| {
+            let s = s.read(cx);
+            s.workspace() == scope
+                && s.who
+                    .workset
+                    .as_ref()
+                    .is_some_and(|(_, session)| session == id)
+                && s.busy()
+        }))
+    .then(|| (Signal::Pulse, "Working".into()))
+}
+
 pub(crate) fn mission_cards(cx: &App) -> (Vec<MissionCard>, Vec<MissionCard>) {
     let w = Workspace::get(cx);
-    let ws = w.id();
     let mut ready = Vec::new();
     let mut working = Vec::new();
 
     for set in w.sessions().iter().filter(|s| s.visible()) {
-        let asks = session_asks(ws, &set.id, cx).count();
-        let running = chat::open(cx)
-            .into_iter()
-            .filter(|(_, _, c)| {
-                let c = c.read(cx);
-                ws.is_some_and(|ws| c.owned_by(ws, &set.id)) && c.state(cx) == chat::State::Working
-            })
-            .count();
+        let work = session_work(&set.id, cx);
         let usable = set.members.iter().filter(|m| m.state.usable()).count();
         let problems = set.members.iter().any(|m| {
             m.state != MemberState::Ready
@@ -668,14 +703,11 @@ pub(crate) fn mission_cards(cx: &App) -> (Vec<MissionCard>, Vec<MissionCard>) {
         };
         let foot_right = run_summary(cx, &set.id).unwrap_or_default();
 
-        if running > 0 || asks > 0 || problems || changed > 0 || !has_commits_ahead(set, cx) {
+        if work.is_some() || problems || changed > 0 || !has_commits_ahead(set, cx) {
             let (signal, pill_signal, pill_label) = if problems {
                 (Signal::Fail, Signal::Fail, "Needs attention".into())
-            } else if asks > 0 {
-                let s = if asks == 1 { "" } else { "s" };
-                (Signal::Wait, Signal::Wait, format!("{asks} ask{s}"))
-            } else if running > 0 {
-                (Signal::Pulse, Signal::Neutral, "Working".into())
+            } else if let Some((signal, label)) = work {
+                (signal, signal, label)
             } else if changed > 0 {
                 (
                     Signal::Neutral,
@@ -722,7 +754,7 @@ pub struct SessionRowMeta {
 
 pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta {
     let w = Workspace::get(cx);
-    let ws = w.id();
+    let work = session_work(set.map_or(MAIN, |s| &s.id), cx);
     let Some(set) = set else {
         let count = w.repos().iter().filter(|r| r.worktree_of.is_none()).count();
         let changed: usize = w
@@ -743,19 +775,14 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
             "clean".into()
         };
         return SessionRowMeta {
-            signal: Signal::Neutral,
+            signal: work.as_ref().map_or(Signal::Neutral, |(s, _)| *s),
             sub_left,
-            sub_right,
-            sub_right_signal: None,
+            sub_right_signal: work.as_ref().map(|(s, _)| *s),
+            sub_right: work.map_or(sub_right, |(_, label)| label),
             changed,
         };
     };
 
-    let asks = session_asks(ws, &set.id, cx).count();
-    let working = chat::open(cx).into_iter().any(|(_, _, c)| {
-        let c = c.read(cx);
-        ws.is_some_and(|ws| c.owned_by(ws, &set.id)) && c.state(cx) == chat::State::Working
-    });
     let problems = set.members.iter().any(|m| {
         m.state != MemberState::Ready
             || Repo::get(cx, &m.path)
@@ -780,16 +807,8 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
     };
     let (signal, sub_right, sub_right_signal) = if problems {
         (Signal::Fail, "problem".into(), Some(Signal::Fail))
-    } else if asks > 0 {
-        let s = if asks == 1 { "" } else { "s" };
-        (Signal::Wait, format!("{asks} ask{s}"), Some(Signal::Wait))
-    } else if working {
-        let right = if changed > 0 {
-            format!("●{changed}")
-        } else {
-            "working".into()
-        };
-        (Signal::Pulse, right, None)
+    } else if let Some((signal, label)) = work {
+        (signal, label, Some(signal))
     } else if changed > 0 {
         (Signal::Neutral, format!("●{changed}"), None)
     } else if has_commits_ahead(set, cx) {

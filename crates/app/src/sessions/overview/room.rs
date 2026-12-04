@@ -22,7 +22,7 @@ use kernel::inbox::{DETACHED, Messages, Watch};
 use kernel::proc::{self as procs, State as ProcState};
 use kernel::repo::Repo;
 use kernel::resource::{self, Interest, On, Policy};
-use kernel::session::plan_loop::{self, StepState, StepView};
+use kernel::session::plan_loop::{self, StepView};
 use kernel::session::{Back, Item, RestoreAction, State as RunState};
 use kernel::workspace::Workspace;
 
@@ -827,27 +827,11 @@ pub(super) fn group_section(group: &SessionGroup, cx: &App) -> AnyElement {
                     }),
             )
         })
-        .children(group.plans.iter().enumerate().map(|(i, plan)| {
-            let state = match &plan.state {
-                StepState::Ready => "Queued",
-                StepState::Working => "Working",
-                StepState::Checking => "Checking",
-                StepState::Paused(_) => "Paused",
-                StepState::Sleeping(_) => "Waiting for quota reset",
-                StepState::Settled(_) => "Recorded",
-                StepState::Stopping => "Stopping",
-            };
-            ui::card(div(), cx)
-                .id(("room.plan", i))
-                .test_support()
-                .px(space::MD)
-                .py(space::SM)
-                .text_size(text::small())
-                .child(format!(
-                    "Step {} of {} · {state}",
-                    plan.step.index, plan.total
-                ))
-        }))
+        .children(
+            group.plans.iter().map(|p| {
+                crate::sessions::attention::plan_row(Workspace::get(cx).scope().id(), p, cx)
+            }),
+        )
         .children(group.messages.iter().enumerate().map(|(i, msg)| {
             ui::card(div(), cx)
                 .id(("room.group.msg", i))

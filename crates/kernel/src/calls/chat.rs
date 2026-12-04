@@ -120,7 +120,7 @@ pub enum AskAnswer {
     Questions(BTreeMap<String, String>),
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct HistoryEdit {
     pub provider: String,
     pub repo: String,

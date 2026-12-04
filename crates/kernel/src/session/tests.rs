@@ -1323,7 +1323,8 @@ fn a_plan_retries_a_failed_gate_in_place_then_dispatches_a_fresh_worker(cx: &mut
     let repo = Path::new(&f.repo);
     let (chat, checkout) = plan_chat(
         &f,
-        r#"test "$(cat result.txt)" = good || { echo 'error: result is not good'; exit 7; }"#,
+        r#"if [ ! -p ../release-gate ]; then mkfifo ../release-gate && read -r go < ../release-gate; fi
+test "$(cat result.txt)" = good || { echo 'error: result is not good'; exit 7; }"#,
         cx,
     );
     let checkout = checkout.as_str();
@@ -1343,6 +1344,12 @@ fn a_plan_retries_a_failed_gate_in_place_then_dispatches_a_fresh_worker(cx: &mut
     assert!(!Path::new(checkout).join("result.txt").exists());
     assert!(!repo.join(".git/detached/loop").exists());
     answer_plan(&chat, Answer::Once, cx);
+    let gate = f.dir.path().join("release-gate");
+    wait_until(cx, |cx| {
+        gate.exists() && !all(cx).any(|s| s.read(cx).busy())
+    });
+    assert!(cx.read(crate::keep_awake::requested));
+    std::fs::write(gate, "go\n").unwrap();
     wait_until(cx, |cx| {
         chat.read(cx).state == State::Idle
             && inbox::Messages::get(cx)
@@ -1660,7 +1667,19 @@ fn a_plan_waits_for_its_quota_reset_then_yields_to_chat(cx: &mut TestAppContext)
             .iter()
             .any(|m| m.report && m.text.contains(text))
     };
-    wait_until(cx, |cx| reported(cx, "Waiting for the reset"));
+    wait_until(cx, |cx| {
+        reported(cx, "Waiting for the reset") && !all(cx).any(|s| s.read(cx).busy())
+    });
+    assert!(cx.read(crate::keep_awake::requested));
+    for mode in [KeepAwake::Off, KeepAwake::Auto] {
+        let edit = cx.read(|cx| {
+            Scope::local(String::new()).edit_agents(cx, crate::agents::Edit::KeepAwake(mode))
+        });
+        cx.foreground_executor().block_test(edit).unwrap();
+        wait_until(cx, |cx| {
+            crate::keep_awake::requested(cx) == (mode == KeepAwake::Auto)
+        });
+    }
     let store = run_record::Store::open(&f.core, Path::new(&checkout)).unwrap();
     let first = store.steps().unwrap()[0].step.clone().unwrap();
     cx.run_until_parked();
@@ -1693,6 +1712,7 @@ fn a_plan_waits_for_its_quota_reset_then_yields_to_chat(cx: &mut TestAppContext)
     let passed = store.steps().unwrap()[0].step.clone().unwrap();
     assert_eq!(passed.attempts, 3);
     assert_eq!(passed.worker, first.worker);
+    wait_until(cx, |cx| !crate::keep_awake::requested(cx));
 }
 
 #[cfg(unix)]

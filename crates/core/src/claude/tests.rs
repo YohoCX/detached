@@ -375,10 +375,9 @@ fn left(id: &str, child: u32) -> bool {
     crate::testutil::alive(child) || pgrep.is_ok_and(|o| !o.stdout.is_empty())
 }
 
-/// A session whose turn runs a child by `step` and then ignores `interrupt` and EOF: the session,
-/// its id and the child's pid.
+/// The fake ignores interrupt and EOF while its command runs.
 #[cfg(unix)]
-fn busy(run: &Run, step: &str) -> (Open, String, u32) {
+fn busy(run: &Run, step: &str) -> (Open, String, [u32; 2]) {
     let s = open(run, &chat(run)).unwrap();
     let Ok(Event::Opened(o)) = s.1.recv() else {
         panic!("not opened");
@@ -386,15 +385,15 @@ fn busy(run: &Run, step: &str) -> (Open, String, u32) {
     s.0.prompt(&format!("{step};hang").into()).unwrap();
     let two = |said: &str, _: &Event| said.split_whitespace().count() == 2 && said.ends_with(' ');
     let (said, _) = until(&s.1, two);
-    let pid = said.trim().strip_prefix("child ").unwrap().parse().unwrap();
-    (s, o.id, pid)
+    let (cli, child) = said.trim().split_once(' ').unwrap();
+    (s, o.id, [cli.parse().unwrap(), child.parse().unwrap()])
 }
 
 #[cfg(unix)]
 #[test]
 fn a_close_with_a_command_in_front_leaves_nothing_and_signals_term_before_kill() {
     let run = boot();
-    let ((s, rx), id, child) = busy(&run, "spawn");
+    let ((s, rx), id, [_, child]) = busy(&run, "spawn");
     let began = Instant::now();
     drop(s);
     let (_, events) = until(&rx, |_, e| matches!(e, Event::Closed | Event::Exited(_)));
@@ -412,51 +411,37 @@ fn a_close_with_a_command_in_front_leaves_nothing_and_signals_term_before_kill()
 #[test]
 fn a_close_kills_a_command_deaf_to_term_once_the_grace_is_over() {
     let run = boot();
-    let ((s, rx), id, child) = busy(&run, "deaf");
+    let ((s, rx), id, [_, child]) = busy(&run, "deaf");
     let began = Instant::now();
     drop(s);
     let (_, events) = until(&rx, |_, e| matches!(e, Event::Closed | Event::Exited(_)));
     assert!(matches!(events.last(), Some(Event::Closed)));
-    // The CLI ended on SIGTERM, not on a SIGKILL, which would have taken its command too.
-    assert!(crate::testutil::alive(child) && began.elapsed() < Duration::from_secs(2) + GRACE);
-    eventually("the command is killed", || !left(&id, child));
+    assert!(!left(&id, child));
     let took = began.elapsed();
     assert!(took >= Duration::from_secs(2) + GRACE, "{took:?}");
 }
 
 #[cfg(unix)]
 #[test]
-fn a_killed_host_leaves_nothing() {
-    const HOST: &str = "DETACHED_TEST_HOST";
-    if std::env::var_os(HOST).is_some() {
+fn closing_stdin_cleans_up_a_new_child_in_its_own_session() {
+    let run = boot();
+    let open = open(&run, &chat(&run)).unwrap();
+    let (said, _) = turn(&open, "deaf");
+    let child = said.split_whitespace().last().unwrap().parse().unwrap();
+    assert!(crate::testutil::alive(child));
+    let (session, rx) = open;
+    drop(session);
+    until(&rx, |_, event| matches!(event, Event::Closed));
+    assert!(!crate::testutil::alive(child));
+}
+
+#[cfg(unix)]
+#[test]
+fn host_exit_ends_claude_and_a_command_deaf_to_term() {
+    crate::testutil::check_agent_host_exit(|| {
         let run = boot();
-        let (_s, id, child) = busy(&run, "spawn");
-        println!("child {child} {id}");
-        loop {
-            thread::park();
-        }
-    }
-    let tmp = tempfile::tempdir().unwrap();
-    let mut host = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "claude::tests::a_killed_host_leaves_nothing"])
-        .arg("--nocapture")
-        .env(HOST, "1")
-        .env("TMPDIR", tmp.path())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
-    let lines = BufReader::new(host.stdout.take().unwrap()).lines();
-    let line = lines.map_while(std::io::Result::ok);
-    let line = line
-        .filter_map(|l| Some(l.strip_prefix("child ")?.to_string()))
-        .next();
-    let line = line.expect("the host's session ran its command");
-    let (child, id) = line.split_once(' ').unwrap();
-    host.kill().unwrap();
-    host.wait().unwrap();
-    // The leash's SIGTERM, then its 5 s before a SIGKILL.
-    eventually("the session ends with the host", || {
-        !left(id, child.parse().unwrap())
+        let (s, _, pids) = busy(&run, "deaf");
+        ((run, s), pids.to_vec())
     });
 }
 
@@ -465,7 +450,7 @@ fn a_killed_host_leaves_nothing() {
 #[test]
 fn a_hang_up_on_the_leash_ends_the_session() {
     let run = boot();
-    let (_s, id, child) = busy(&run, "spawn");
+    let (_s, id, [_, child]) = busy(&run, "spawn");
     let me = std::process::id().to_string();
     let out = std::process::Command::new("pgrep")
         .args(["-P", &me, "-f", &id])

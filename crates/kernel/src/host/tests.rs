@@ -4,13 +4,13 @@ use std::sync::Arc;
 use detached_core::api;
 use detached_core::git::testutil::Sandbox;
 use detached_core::types::{AccountInput, Provider};
-use detached_forge_fake::{Forge, Kind, Mr, MrState, Project, Seed};
+use detached_forge_fake::{Forge, Kind as ForgeKind, Mr, MrState, Project, Seed};
 use gpui::TestAppContext;
 use serde_json::json;
 use tempfile::TempDir;
 
 use super::*;
-use crate::wait_until;
+use crate::{inbox, wait_until};
 
 /// Repos `a`, on the forge fake with MRs 1 and 2, and `b`, with no remote, every status loaded.
 pub(crate) fn boot(cx: &mut TestAppContext) -> (TempDir, Forge, String, String) {
@@ -52,7 +52,7 @@ pub(crate) fn boot(cx: &mut TestAppContext) -> (TempDir, Forge, String, String) 
     forge.reset(Seed {
         user: "tester".into(),
         projects: vec![Project {
-            forge: Kind::Gitlab,
+            forge: ForgeKind::Gitlab,
             path: "group/app".into(),
             default_branch: "main".into(),
             mrs: vec![mr(1, "One"), mr(2, "Two")],
@@ -95,6 +95,168 @@ fn ask(cx: &mut TestAppContext, who: &Identity, q: &str) -> Value {
     let task = cx.update(|cx| query(cx, who, q));
     cx.executor().allow_parking();
     cx.foreground_executor().block_test(task).unwrap()
+}
+
+fn report(cx: &mut TestAppContext, to: &str, from: &str, text: &str) {
+    let saved = cx.update(|cx| inbox::report(cx, from, to, text.into()));
+    cx.executor().allow_parking();
+    cx.foreground_executor().block_test(saved).unwrap();
+}
+
+#[gpui::test]
+fn inbox_pages_mark_only_returned_text_and_keep_the_cursor_across_arrivals(
+    cx: &mut TestAppContext,
+) {
+    let _dir = crate::boot(cx);
+    let who = Identity {
+        session: Some("me".into()),
+        ..Identity::of(Kind::Chat, "")
+    };
+    for (from, body) in [("one", "a"), ("two", "b"), ("three", "")] {
+        report(cx, "me", from, body);
+    }
+    report(cx, "other", "secret", "another inbox");
+    let page = |cx: &mut TestAppContext, args: &str, fields: &str| {
+        ask(cx, &who, &format!("{{ inboxPage({args}) {{ {fields} }} }}"))
+    };
+    let unread = |cx: &TestAppContext| {
+        cx.read(|cx| {
+            inbox::Messages::get(cx)
+                .inbox("me")
+                .iter()
+                .map(|m| !m.read)
+                .collect::<Vec<_>>()
+        })
+    };
+    let hidden = ask(cx, &who, "{ x: inbox { id } x: group { id } }");
+    assert_eq!(hidden["data"]["x"], json!([]));
+    let preview = page(cx, "limit: 2", "body: text body: from cursor");
+    assert_eq!(preview["data"]["inboxPage"][0]["body"], "one");
+    assert_eq!(unread(cx), [true, true, true]);
+    let first = page(cx, "limit: 2", "id body: text cursor");
+    let rows = first["data"]["inboxPage"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        (&rows[0]["body"], &rows[1]["body"]),
+        (&json!("a"), &json!("b"))
+    );
+    assert_eq!(unread(cx), [false, false, true]);
+    let retry = page(cx, "limit: 2, all: true", "id body: text cursor");
+    assert_eq!(retry, first);
+
+    report(cx, "me", "four", "arrived later");
+    let after = format!("after: {}", rows[1]["cursor"]);
+    let rest = page(cx, &after, "text complete");
+    assert_eq!(
+        rest["data"]["inboxPage"],
+        json!([
+            {"text": "", "complete": true}, {"text": "arrived later", "complete": true}
+        ])
+    );
+    assert_eq!(unread(cx), [false; 4]);
+    assert_eq!(page(cx, "limit: 1", "text")["data"]["inboxPage"], json!([]));
+    for args in [
+        "limit: 0",
+        "limit: 101",
+        "after: \"invalid\"",
+        "after: \"0:report:secret\"",
+    ] {
+        assert!(page(cx, args, "text")["errors"].is_array());
+    }
+    let restricted = Identity {
+        session: who.session.clone(),
+        ..Identity::owner()
+    };
+    assert_eq!(
+        ask(cx, &restricted, "{ inboxPage(all: true) { text } }")["data"]["inboxPage"],
+        json!([])
+    );
+    assert!(cx.read(|cx| !inbox::Messages::get(cx).inbox("other")[0].read));
+    report(cx, "me", "legacy", "short");
+    assert_eq!(
+        ask(cx, &who, "{ inbox { id } }")["data"]["inbox"],
+        json!([{"id":"report:legacy"}])
+    );
+    assert_eq!(unread(cx), [false; 5]);
+}
+
+#[gpui::test]
+fn oversized_inbox_report_reassembles_across_retries_and_reload(cx: &mut TestAppContext) {
+    let _dir = crate::boot(cx);
+    let who = Identity {
+        session: Some("me".into()),
+        ..Identity::of(Kind::Chat, "")
+    };
+    let body = "🦀\0".repeat(60_000);
+    report(cx, "me", "worker", &body);
+    let state = |cx: &TestAppContext| {
+        cx.read(|cx| {
+            let m = &inbox::Messages::get(cx).inbox("me")[0];
+            (m.read_bytes, m.read)
+        })
+    };
+    let refused = cx.update(|cx| query(cx, &who, "{ inbox { text } }"));
+    assert!(
+        cx.foreground_executor()
+            .block_test(refused)
+            .unwrap_err()
+            .to_string()
+            .contains("256 KB")
+    );
+    let refused = cx.update(|cx| {
+        query(
+            cx,
+            &who,
+            "{ inboxPage { a:text b:text c:text d:text e:text } }",
+        )
+    });
+    assert!(cx.foreground_executor().block_test(refused).is_err());
+    assert_eq!(state(cx), (0, false));
+    let page = |cx: &mut TestAppContext, cursor: &Value, fields: &str| {
+        ask(
+            cx,
+            &who,
+            &format!("{{ inboxPage(limit: 1, after: {cursor}) {{ {fields} }} }}"),
+        )
+    };
+    let fields = "id text complete cursor";
+    let mut cursor = Value::Null;
+    let mut assembled = String::new();
+    let preview = page(cx, &cursor, "cursor complete");
+    let skipped = &preview["data"]["inboxPage"][0]["cursor"];
+    assert!(page(cx, skipped, fields)["errors"].is_array());
+    assert!(page(cx, &json!("1:report:worker"), fields)["errors"].is_array());
+    assert_eq!(state(cx), (0, false));
+    loop {
+        let answer = page(cx, &cursor, fields);
+        assert!(answer.to_string().len() < 256 * 1024);
+        let row = &answer["data"]["inboxPage"][0];
+        assert_eq!(row["id"], "report:worker");
+        let part = row["text"].as_str().unwrap();
+        assert!(!part.is_empty());
+        assembled.push_str(part);
+        let complete = assembled.len() == body.len();
+        assert_eq!(row["complete"], complete);
+        assert_eq!(state(cx), (assembled.len(), complete));
+        assert_eq!(page(cx, &cursor, fields), answer);
+        if cursor.is_null() {
+            report(cx, "me", "late", "after the report");
+            cx.update(inbox::init);
+        } else if !complete {
+            page(cx, &Value::Null, fields);
+            assert_eq!(state(cx), (assembled.len(), false));
+        }
+        cursor = row["cursor"].clone();
+        if complete {
+            break;
+        }
+    }
+    assert_eq!(assembled, body);
+    assert!(cx.read(|cx| !inbox::Messages::get(cx).inbox("me")[1].read));
+    assert_eq!(
+        page(cx, &cursor, "text")["data"]["inboxPage"],
+        json!([{"text":"after the report"}])
+    );
 }
 
 #[gpui::test]

@@ -10,6 +10,7 @@ use detached_app::ui::theme::chat::{CONVERSATION, PROSE};
 use detached_core::adapters::{BLOCK, CLAUDE, CODEX, Config, CouncilStart};
 use detached_core::backend::{Model, Tool};
 use detached_core::chat_settings::{self, Preset};
+use gpui_kit::base::dock::{DockAreaState, PanelInfo, PanelState};
 use gpui_kit::base::test_support::texts;
 use gpui_kit::test::{ElementSnapshot, TestWindowExt};
 use gpui_kit::{
@@ -389,8 +390,40 @@ fn new_chat(cx: &mut VisualTestContext) {
     }
 }
 
-fn show_chats(cx: &mut VisualTestContext) {
-    pick(cx, "pane.new", "Chats");
+fn with_saved_chats(cx: &mut TestAppContext, seed: impl FnOnce(&Sandbox)) -> TestApp {
+    open_seeded(cx, |sb| {
+        seed(sb);
+        let mut layouts = json!({});
+        for ws in sb.state.get_settings().workspaces {
+            let sets = detached_core::sessions::list(&sb.state, &ws.id)
+                .unwrap()
+                .sets;
+            for session in std::iter::once("main").chain(sets.iter().map(|s| s.id.as_str())) {
+                let doc = Doc::Tool {
+                    name: "chats".into(),
+                    tab: "tab.chats".into(),
+                };
+                let panel = PanelState {
+                    info: PanelInfo::panel(
+                        json!({"doc": doc, "keep": true, "workspace": ws.id, "session": session}),
+                    ),
+                    ..PanelState::new("doc")
+                };
+                let dock = DockAreaState {
+                    version: Some(2),
+                    center: PanelState {
+                        info: PanelInfo::tabs(0),
+                        children: vec![panel],
+                        ..PanelState::new("TabPanel")
+                    },
+                    ..Default::default()
+                };
+                layouts[format!("session.{}.{session}.layout", ws.id)] =
+                    json!({"dock": dock, "focus": 0});
+            }
+        }
+        write(&sb.state.config_dir, [("ui.json", layouts.to_string())]);
+    })
 }
 
 fn label(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> Option<String> {
@@ -602,7 +635,10 @@ fn an_opened_chat_starts_nothing_until_the_first_message(cx: &mut TestAppContext
     settle(&app);
     let mut restarted = TestAppContext::single();
     let cx = &mut boot_app(&mut restarted, &app.sb);
-    cx.click("sessions.row.main");
+    cx.click(SharedString::from(format!(
+        "sessions.chat.main.{}.0",
+        app.sb.solo().display()
+    )));
     wait_until(cx, |cx| cx.find("chat").is_some());
     assert_eq!(label(cx, "doc.chat").as_deref(), Some("New chat"));
     no_session(cx);
@@ -1020,12 +1056,45 @@ fn stop_ends_the_turn_and_its_text_keeps_its_lines(cx: &mut TestAppContext) {
     let at = items(cx).iter().position(|i| i == "Working").unwrap();
     let height =
         |cx: &mut VisualTestContext| cx.find(("chat.item", at)).unwrap().bounds().size.height;
-    // One line at 14px and a line height of 1.6, plain while streaming and markdown after.
+    assert!(cx.find("markdown").is_some());
     let line = px(14. * 1.6);
     assert!((height(cx) - line).abs() < px(0.5), "{:?}", height(cx));
     cx.click("chat.stop");
     idle(cx);
     wait_until(cx, |cx| (height(cx) - line).abs() < px(0.5));
+}
+
+#[gpui_kit::test]
+fn a_streamed_fence_keeps_its_final_paragraph_when_the_turn_ends(cx: &mut TestAppContext) {
+    let app = &mut open(cx);
+    say(app, "say ``; wait finish");
+    wait_until(app, |cx| cx.find("markdown").is_some());
+    let solo = app.sb.solo().display().to_string();
+    app.update(|_, cx| {
+        let chat = chat::find(&solo, 0, cx).unwrap();
+        let session = chat.read(cx).current().unwrap().clone();
+        session.update(cx, |s, cx| {
+            let Some(Item::Text(text)) = s.items.last_mut() else {
+                panic!("missing reply")
+            };
+            assert_eq!(text, "``");
+            text.push_str("`rust\nfn main() {}\n```\n\n");
+            text.push_str(&"A long paragraph. ".repeat(300));
+            text.push_str("\n\n[Last words](README.md)");
+            cx.notify();
+        });
+    });
+    let tail = |cx: &mut VisualTestContext| {
+        cx.update(|w, cx| {
+            w.render_frame(cx);
+            texts(w).iter().any(|t| t.text() == "Last words")
+        })
+    };
+    wait_until(app, tail);
+    assert!(app.find("chat.stop").is_some());
+    std::fs::write(app.sb.path("claude/finish"), "").unwrap();
+    idle(app);
+    assert!(tail(app));
 }
 
 #[gpui_kit::test]
@@ -1262,16 +1331,15 @@ fn a_clipped_tab_title_shows_whole_in_its_tooltip(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_chats_plus_opens_another_chat_beside_and_ending_one_stops_its_session(
-    cx: &mut TestAppContext,
-) {
+fn the_sidebar_opens_another_chat_beside_and_ending_one_stops_its_session(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     say(cx, "hello");
     wait_for_item(cx, "said hello");
     idle(cx);
     let first = id(cx, 0);
-    show_chats(cx);
-    pick(cx, "chats.new", "solo");
+    cx.click("sessions.newChat.main");
+    cx.input("solo");
+    cx.press("enter");
     settle(cx);
     assert!(!items(cx).iter().any(|i| i.starts_with("You:")));
     assert!(cx.find("doc.chat.1").is_some() && cx.find("doc.chat").is_some());
@@ -1290,12 +1358,14 @@ fn the_chats_plus_opens_another_chat_beside_and_ending_one_stops_its_session(
     let live = |id: &str| dir.join(format!("{id}.live"));
     let (first, second) = (live(&first), live(&second));
     wait_until(cx, |_| second.exists());
-    show_chats(cx);
-    assert!(cx.find(("chats.open", 1usize)).is_some(), "both are active");
-    cx.update(|w, cx| w.hover(("chats.open", 0usize), cx));
-    cx.click(("chats.open.end", 0usize));
+    let row = |n| SharedString::from(format!("sessions.chat.main.{}.{n}", cx.sb.solo().display()));
+    let (first_row, second_row) = (row(0), row(1));
+    assert!(cx.find(second_row.clone()).is_some());
+    cx.update(|w, cx| w.right_click(first_row.clone(), cx));
+    cx.update(|w, cx| assert!(menu::pick("End chat", w, cx)));
     settle(cx);
-    assert!(cx.find("doc.chat").is_none() && cx.find(("chats.open", 1usize)).is_none());
+    assert!(cx.find("doc.chat").is_none() && cx.find(first_row).is_none());
+    assert!(cx.find(second_row).is_some());
     // Its own CLI ends, and the other's runs on.
     wait_until(cx, |_| !first.exists());
     assert!(second.exists());
@@ -1310,10 +1380,10 @@ fn the_chats_plus_opens_another_chat_beside_and_ending_one_stops_its_session(
 
 #[gpui_kit::test]
 fn the_chats_plus_offers_the_current_repo_then_each_folder_above_it(cx: &mut TestAppContext) {
-    let cx = &mut open(cx);
+    let cx = &mut with_saved_chats(cx, |_| {});
     let api = cx.sb.repo("group/api").display().to_string();
     cx.workspace(|w, cx| w.set_current(Some(api), cx));
-    show_chats(cx);
+    cx.click("tab.chats");
     cx.click("chats.new");
     let labels: Vec<_> = (0..8usize)
         .filter_map(|n| label(cx, ("menu.item", n)))
@@ -1336,19 +1406,16 @@ fn an_active_chat_archives_or_deletes_its_conversation_and_ends(cx: &mut TestApp
     wait_for_item(cx, "said hello");
     idle(cx);
     let first = id(cx, 0);
-    show_chats(cx);
-    cx.update(|w, cx| w.hover(("chats.open", 0usize), cx));
-    assert!(
-        cx.find(("chats.open.archive", 0usize)).is_none(),
-        "End alone on hover"
-    );
-    cx.update(|w, cx| w.right_click(("chats.open", 0usize), cx));
-    cx.update(|w, cx| assert!(menu::pick("Archive", w, cx)));
+    let row = SharedString::from(format!("sessions.chat.main.{}.0", cx.sb.solo().display()));
+    cx.update(|w, cx| w.right_click(row.clone(), cx));
+    cx.update(|w, cx| assert!(menu::pick("Archive conversation", w, cx)));
     wait_until(cx, |_| {
         let index: serde_json::Value = serde_json::from_str(&read(&index)).unwrap_or_default();
         index[&first]["archived"] == true
     });
-    assert!(cx.find(("chats.open", 0usize)).is_none() && cx.find("doc.chat").is_none());
+    wait_until(cx, |cx| {
+        cx.find(row.clone()).is_none() && cx.find("doc.chat").is_none()
+    });
 
     new_chat(cx);
     say(cx, "again");
@@ -1357,18 +1424,12 @@ fn an_active_chat_archives_or_deletes_its_conversation_and_ends(cx: &mut TestApp
     let second = id(cx, 0);
     let transcript = project(&cx.sb, &cx.sb.solo()).join(format!("{second}.jsonl"));
     assert!(transcript.exists());
-    show_chats(cx);
-    cx.click("chats.list");
-    cx.press("down");
-    cx.press("down");
-    cx.press("backspace");
-    assert!(
-        cx.find(("chats.open.confirm", 0usize)).is_some(),
-        "asks first"
-    );
-    cx.press("enter");
+    cx.update(|w, cx| w.right_click(row.clone(), cx));
+    cx.update(|w, cx| assert!(menu::pick("Delete conversation…", w, cx)));
+    assert!(cx.cx.has_pending_prompt() && transcript.exists());
+    cx.cx.simulate_prompt_answer("Delete");
     wait_until(cx, |_| !transcript.exists());
-    assert!(cx.find(("chats.open", 0usize)).is_none());
+    assert!(cx.find(row).is_none());
 }
 
 #[gpui_kit::test]
@@ -2329,11 +2390,11 @@ fn a_chat_that_needs_you_while_the_window_is_away_opens_a_hud_with_the_ask(
 
 #[gpui_kit::test]
 fn the_chats_search_keeps_the_rows_that_match_and_escape_clears_it(cx: &mut TestAppContext) {
-    let cx = &mut open_seeded(cx, |sb| {
+    let cx = &mut with_saved_chats(cx, |sb| {
         past(sb, &sb.solo(), "a", "Fix the build", 60);
         past(sb, &sb.solo(), "b", "Add tests", 120);
     });
-    show_chats(cx);
+    cx.click("tab.chats");
     wait_until(cx, |cx| cx.find(("chats.past", 1usize)).is_some());
     cx.click("chats.search");
     cx.input("TESTS");
@@ -2875,13 +2936,12 @@ fn opening_past_conversations_keeps_the_recovered_draft_in_its_chat(cx: &mut Tes
     cx.workspace(|w, cx| w.show(original.clone(), cx));
     assert_eq!(composer(cx).value(), Some("hello"));
 
-    show_chats(cx);
-    let older = |cx: &mut VisualTestContext| {
-        (0..2usize).find(|&i| label(cx, ("chats.past", i)).as_deref() == Some("Older"))
-    };
-    wait_until(cx, |cx| older(cx).is_some());
-    let row = older(cx).unwrap();
-    cx.click(("chats.past", row));
+    cx.update(|w, cx| detached_app::actions::dispatch(w, cx, "panel.chats"));
+    cx.input("Older");
+    wait_until(cx, |cx| {
+        label(cx, ("palette.row", 0usize)).as_deref() == Some("Older")
+    });
+    cx.press("enter");
     wait_for_item(cx, "fixed");
     assert_eq!(composer(cx).value(), Some(""));
     cx.workspace(|w, cx| w.show(original.clone(), cx));
@@ -2975,7 +3035,7 @@ fn the_chat_names_what_runs_by_the_provider_s_label(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_chats_app_lists_open_chats_and_past_ones_in_the_workspace(cx: &mut TestAppContext) {
-    let cx = &mut open_seeded(cx, |sb| {
+    let cx = &mut with_saved_chats(cx, |sb| {
         past(sb, &sb.solo(), "old1", "Fix the build", 60);
         let far = sb.path("far");
         std::fs::create_dir_all(&far).unwrap();
@@ -2984,7 +3044,7 @@ fn the_chats_app_lists_open_chats_and_past_ones_in_the_workspace(cx: &mut TestAp
         let far = far.display().to_string();
         detached_core::api::add_folder(&sb.state, Some(other), far).unwrap();
     });
-    show_chats(cx);
+    cx.click("tab.chats");
     wait_until(cx, |cx| cx.find(("chats.past", 0usize)).is_some());
     assert_eq!(
         label(cx, ("chats.past", 0usize)).as_deref(),
@@ -3006,7 +3066,7 @@ fn the_chats_app_lists_open_chats_and_past_ones_in_the_workspace(cx: &mut TestAp
     cx.update(|w, cx| w.click_at(("chats.past", 0usize), at, cx));
     settle(cx);
     wait_for_item(cx, "fixed");
-    show_chats(cx);
+    cx.click("tab.chats");
     cx.click("chats.refresh");
     wait_until(cx, |cx| {
         label(cx, ("chats.open", 0usize)).as_deref() == Some("Fix the build")
@@ -3018,7 +3078,7 @@ fn the_chats_app_lists_open_chats_and_past_ones_in_the_workspace(cx: &mut TestAp
     let other = all.into_iter().find(|w| w.name == "Other").unwrap().id;
     cx.workspace(|w, cx| w.switch(other.clone(), cx));
     wait_until(cx, |cx| cx.workspace(|w, _| w.id() == Some(other.as_str())));
-    show_chats(cx);
+    cx.click("tab.chats");
     wait_until(cx, |cx| {
         label(cx, ("chats.past", 0usize)).as_deref() == Some("Elsewhere")
     });
@@ -3031,7 +3091,7 @@ fn the_chats_app_lists_open_chats_and_past_ones_in_the_workspace(cx: &mut TestAp
     wait_until(cx, |cx| {
         cx.workspace(|w, _| w.id() == Some(original.as_str()))
     });
-    show_chats(cx);
+    cx.click("tab.chats");
     cx.update(|w, cx| w.click_at(("chats.open", 0usize), at, cx));
     let repo = cx.sb.solo().display().to_string();
     wait_until(cx, |cx| {
@@ -3083,7 +3143,7 @@ fn a_session_chat_reads_its_checkout_s_playbook(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut TestAppContext) {
     let mut session = String::new();
-    let cx = &mut open_seeded(cx, |sb| {
+    let cx = &mut with_saved_chats(cx, |sb| {
         let linked = sb.root().join("adopted");
         let path = linked.display().to_string();
         sb.git(&sb.solo(), &["worktree", "add", "-b", "topic", &path]);
@@ -3107,7 +3167,7 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
     let owner = detached_core::sessions::chat_owner(&cx.sb.state, &cwd).unwrap();
     assert_eq!(owner.1, session);
     assert_eq!(label(cx, "chat.checkout").as_deref(), Some("Topic"));
-    show_chats(cx);
+    cx.click("tab.chats");
     wait_until(cx, |cx| {
         label(cx, ("chats.past", 0usize)).as_deref() == Some("Adopted worktree history")
     });
@@ -3140,6 +3200,9 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
         });
     });
     cx.click(row);
+    cx.click(SharedString::from(format!(
+        "sessions.chat.{session}.{cwd}.{n}"
+    )));
     let answer = json!({"data": {"workspace": {"repos": [{"path": repo}]}}});
     wait_for_item(cx, &answer.to_string());
     idle(cx);
@@ -3178,9 +3241,47 @@ fn a_folder_s_chat_snapshots_each_repo_in_it_and_goes_back_in_each(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn earlier_chats_archive_and_return_to_search_without_a_saved_tab(cx: &mut TestAppContext) {
+    let mut transcript = PathBuf::new();
+    let app = &mut open_seeded(cx, |sb| {
+        transcript = past(sb, &sb.solo(), "unplaced", "Before session layouts", 60);
+    });
+    let earlier = |app: &mut VisualTestContext| {
+        wait_until(app, |cx| cx.find("sessions.earlier.main").is_some());
+        app.click("sessions.earlier.main");
+        app.input("Before session layouts");
+        wait_until(app, |cx| {
+            label(cx, ("palette.row", 0usize)).as_deref() == Some("Before session layouts")
+        });
+        app.update(|w, cx| w.right_click(("palette.row", 0usize), cx));
+    };
+    earlier(app);
+    app.update(|w, cx| assert!(menu::pick("Archive conversation", w, cx)));
+    wait_until(app, |cx| cx.find("sessions.earlier.main").is_none());
+    app.click("sessions.archive");
+    wait_until(app, |cx| {
+        label(cx, ("archive.pastChat", 0usize)).as_deref() == Some("Before session layouts")
+    });
+    app.update(|w, cx| w.right_click(("archive.pastChat", 0usize), cx));
+    app.update(|w, cx| assert!(menu::pick("Unarchive conversation", w, cx)));
+    wait_until(app, |cx| cx.find(("archive.pastChat", 0usize)).is_none());
+    earlier(app);
+    app.update(|w, cx| assert!(menu::pick("Delete conversation…", w, cx)));
+    app.cx.simulate_prompt_answer("Cancel");
+    settle(app);
+    assert!(transcript.exists());
+    earlier(app);
+    app.update(|w, cx| assert!(menu::pick("Delete conversation…", w, cx)));
+    app.cx.simulate_prompt_answer("Delete");
+    wait_until(app, |cx| {
+        !transcript.exists() && cx.find("sessions.earlier.main").is_none()
+    });
+}
+
+#[gpui_kit::test]
 fn a_past_chat_archives_unarchives_and_deletes_after_a_confirm(cx: &mut TestAppContext) {
     let files = std::cell::RefCell::new(None);
-    let cx = &mut open_seeded(cx, |sb| {
+    let cx = &mut with_saved_chats(cx, |sb| {
         let keep = past(sb, &sb.solo(), "a", "Keep me", 60);
         let drop = past(sb, &sb.solo(), "b", "Drop me", 120);
         *files.borrow_mut() = Some((keep, drop));
@@ -3191,7 +3292,7 @@ fn a_past_chat_archives_unarchives_and_deletes_after_a_confirm(cx: &mut TestAppC
         cx.click((button, row));
     };
     let title = |cx: &mut VisualTestContext, row: usize| label(cx, ("chats.past", row));
-    show_chats(cx);
+    cx.click("tab.chats");
     wait_until(cx, |cx| title(cx, 1).is_some());
 
     on_hover(cx, 0, "chats.archive");
@@ -3224,14 +3325,15 @@ fn group(cx: &mut VisualTestContext, i: usize) -> (Option<String>, Option<bool>)
 
 /// Chats group `i`'s open state once the window is closed and another opened, as after a restart.
 fn group_after_restart(cx: &mut VisualTestContext, i: usize) -> Option<bool> {
-    let apps = cx.update(|_, cx| detached_app::dock::apps(cx));
-    let chats = apps.into_iter().find(|a| a.id == "tab.chats").unwrap().name;
     cx.update(|w, _| w.remove_window());
     settle(cx);
     let w = cx.cx.update(detached_app::shell::open).unwrap();
     settle(cx);
-    let show = cx.update_window(w, |_, w, cx| detached_app::dock::open(chats, w, cx));
-    show.unwrap();
+    cx.update_window(w, |_, w, cx| w.click("sessions.row.main", cx))
+        .unwrap();
+    settle(cx);
+    cx.update_window(w, |_, w, cx| w.click("tab.chats", cx))
+        .unwrap();
     settle(cx);
     cx.update_window(w, |_, w, cx| {
         w.render_frame(cx);
@@ -3244,14 +3346,14 @@ fn group_after_restart(cx: &mut VisualTestContext, i: usize) -> Option<bool> {
 fn the_chats_group_by_place_open_ones_first_and_the_newest_groups_start_open(
     cx: &mut TestAppContext,
 ) {
-    let cx = &mut open_seeded(cx, |sb| {
+    let cx = &mut with_saved_chats(cx, |sb| {
         past(sb, &sb.solo(), "s", "In solo", 30);
         past(sb, &sb.repo("app"), "a", "In app", 60);
         past(sb, &sb.ws(), "w", "In ws", 90);
         past(sb, &sb.repo("lib"), "l", "In lib", 120);
         past(sb, &sb.repo("group/api"), "g", "In api", 240);
     });
-    show_chats(cx);
+    cx.click("tab.chats");
     wait_until(cx, |cx| group(cx, 4).0.is_some());
     // Solo has the open chat; then newest first, a folder's own chats as a group of their own.
     assert_eq!(group(cx, 0), (Some("solo".into()), Some(true)));
@@ -3288,7 +3390,7 @@ fn the_chats_group_by_place_open_ones_first_and_the_newest_groups_start_open(
 
 #[gpui_kit::test]
 fn places_of_the_same_name_are_told_apart_by_their_parent(cx: &mut TestAppContext) {
-    let cx = &mut open_seeded(cx, |sb| {
+    let cx = &mut with_saved_chats(cx, |sb| {
         let mut folders = vec![];
         for (side, age) in [("a", 30), ("b", 60)] {
             let dir = sb.path(side).join("shared");
@@ -3305,7 +3407,7 @@ fn places_of_the_same_name_are_told_apart_by_their_parent(cx: &mut TestAppContex
     let twins = all.into_iter().find(|w| w.name == "Twins").unwrap().id;
     cx.workspace(|w, cx| w.switch(twins.clone(), cx));
     wait_until(cx, |cx| cx.workspace(|w, _| w.id() == Some(twins.as_str())));
-    show_chats(cx);
+    cx.click("tab.chats");
     let names = |cx: &mut VisualTestContext| -> Vec<String> {
         (0..3usize).filter_map(|i| group(cx, i).0).collect()
     };
@@ -3318,11 +3420,11 @@ fn places_of_the_same_name_are_told_apart_by_their_parent(cx: &mut TestAppContex
 
 #[gpui_kit::test]
 fn a_chat_s_title_takes_the_row_s_width_and_keeps_it_on_hover(cx: &mut TestAppContext) {
-    let cx = &mut open_seeded(cx, |sb| {
+    let cx = &mut with_saved_chats(cx, |sb| {
         let long = "A title long enough to want the whole width of the row and more";
         past(sb, &sb.solo(), "a", long, 60);
     });
-    show_chats(cx);
+    cx.click("tab.chats");
     wait_until(cx, |cx| cx.find(("chats.past", 0usize)).is_some());
     let title =
         |cx: &mut VisualTestContext| cx.find(("chats.past.title", 0usize)).unwrap().bounds();
@@ -3337,7 +3439,7 @@ fn a_chat_s_title_takes_the_row_s_width_and_keeps_it_on_hover(cx: &mut TestAppCo
 
 #[gpui_kit::test]
 fn a_group_starts_as_the_old_tree_left_its_place(cx: &mut TestAppContext) {
-    let cx = &mut open_seeded(cx, |sb| {
+    let cx = &mut with_saved_chats(cx, |sb| {
         past(sb, &sb.solo(), "s", "In solo", 30);
         past(sb, &sb.ws(), "w", "In ws", 60);
         past(sb, &sb.repo("app"), "a", "In app", 90);
@@ -3349,7 +3451,7 @@ fn a_group_starts_as_the_old_tree_left_its_place(cx: &mut TestAppContext) {
         // The folder's node held app: it says nothing of the folder's own chats.
         kernel::ui_state::set(&format!("chats.tree.{ws}"), false, cx);
     });
-    show_chats(cx);
+    cx.click("tab.chats");
     wait_until(cx, |cx| group(cx, 2).0.is_some());
     assert_eq!(group(cx, 0), (Some("solo".into()), Some(false)));
     assert_eq!(group(cx, 1), (Some("ws/".into()), Some(true)));
@@ -3368,11 +3470,11 @@ fn a_group_starts_as_the_old_tree_left_its_place(cx: &mut TestAppContext) {
 fn a_group_closes_and_opens_by_click_and_arrows_and_stays_so_after_a_restart(
     cx: &mut TestAppContext,
 ) {
-    let cx = &mut open_seeded(cx, |sb| {
+    let cx = &mut with_saved_chats(cx, |sb| {
         past(sb, &sb.solo(), "a", "First", 60);
         past(sb, &sb.solo(), "b", "Second", 120);
     });
-    show_chats(cx);
+    cx.click("tab.chats");
     wait_until(cx, |cx| cx.find(("chats.past", 1usize)).is_some());
     assert_eq!(group(cx, 0), (Some("solo".into()), Some(true)));
 
@@ -3395,11 +3497,11 @@ fn a_group_closes_and_opens_by_click_and_arrows_and_stays_so_after_a_restart(
 
 #[gpui_kit::test]
 fn the_chats_search_opens_the_groups_it_matches_in_and_hides_the_rest(cx: &mut TestAppContext) {
-    let cx = &mut open_seeded(cx, |sb| {
+    let cx = &mut with_saved_chats(cx, |sb| {
         past(sb, &sb.solo(), "s", "Fix the build", 60);
         past(sb, &sb.repo("app"), "a", "In app", 120);
     });
-    show_chats(cx);
+    cx.click("tab.chats");
     wait_until(cx, |cx| group(cx, 1).0.is_some());
     cx.click(("chats.group", 0usize));
     assert_eq!(group(cx, 0), (Some("solo".into()), Some(false)));
@@ -3421,7 +3523,7 @@ fn the_chats_search_opens_the_groups_it_matches_in_and_hides_the_rest(cx: &mut T
 
 #[gpui_kit::test]
 fn a_group_s_chats_past_five_wait_behind_show_more(cx: &mut TestAppContext) {
-    let cx = &mut open_seeded(cx, |sb| {
+    let cx = &mut with_saved_chats(cx, |sb| {
         for i in 0..7u64 {
             past(
                 sb,
@@ -3432,7 +3534,7 @@ fn a_group_s_chats_past_five_wait_behind_show_more(cx: &mut TestAppContext) {
             );
         }
     });
-    show_chats(cx);
+    cx.click("tab.chats");
     wait_until(cx, |cx| cx.find(("chats.past", 4usize)).is_some());
     assert!(cx.find(("chats.past", 5usize)).is_none());
     assert_eq!(
@@ -3449,13 +3551,13 @@ fn the_keys_walk_the_chats_archive_and_delete_and_the_filter_splits_active_from_
     cx: &mut TestAppContext,
 ) {
     let file = std::cell::RefCell::new(None);
-    let cx = &mut open_seeded(cx, |sb| {
+    let cx = &mut with_saved_chats(cx, |sb| {
         past(sb, &sb.solo(), "a", "First", 60);
         *file.borrow_mut() = Some(past(sb, &sb.solo(), "b", "Second", 120));
     });
     let second = file.into_inner().unwrap();
     let title = |cx: &mut VisualTestContext, row: usize| label(cx, ("chats.past", row));
-    show_chats(cx);
+    cx.click("tab.chats");
     wait_until(cx, |cx| title(cx, 1).is_some());
     let open = cx.find(("chats.open", 0usize)).unwrap();
     assert_eq!(open.description(), Some("Idle · solo"), "no turn yet");
@@ -3501,14 +3603,14 @@ fn the_keys_walk_the_chats_archive_and_delete_and_the_filter_splits_active_from_
 
 #[gpui_kit::test]
 fn an_open_chat_shows_whether_it_waits_for_you_or_is_done(cx: &mut TestAppContext) {
-    let cx = &mut open(cx);
+    let cx = &mut with_saved_chats(cx, |_| {});
     let state = |cx: &mut VisualTestContext| {
         cx.find(("chats.open", 0usize))
             .and_then(|e| e.description().map(String::from))
     };
     say(cx, ASK);
     wait_for_item(cx, "waiting");
-    show_chats(cx);
+    cx.click("tab.chats");
     assert_eq!(state(cx).as_deref(), Some("Waiting · solo"));
     cx.update(|w, cx| w.right_click(("chats.open", 0usize), cx));
     cx.update(|w, cx| assert!(!menu::pick("Archive", w, cx)));
@@ -3522,7 +3624,7 @@ fn an_open_chat_shows_whether_it_waits_for_you_or_is_done(cx: &mut TestAppContex
     let i = index_of(cx, "waiting");
     cx.click(("chat.allow", i));
     idle(cx);
-    show_chats(cx);
+    cx.click("tab.chats");
     assert_eq!(state(cx).as_deref(), Some("Done · solo"));
 }
 

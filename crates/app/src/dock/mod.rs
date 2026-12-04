@@ -522,21 +522,6 @@ pub fn is_shown(name: &str, cx: &App) -> bool {
     tool_doc(name, cx).is_some_and(|doc| Workspace::get(cx).shown() == Some(&doc))
 }
 
-pub(crate) fn toggle_tool(name: &str, window: &mut Window, cx: &mut App) {
-    if let Some(doc) = tool_doc(name, cx)
-        && Workspace::get(cx).shown() == Some(&doc)
-        && let Some(area) = current_area(cx)
-        && let Some((_, tab)) = docs(area.read(cx)).into_iter().find(|(_, tab)| {
-            let tab = tab.read(cx);
-            tab.doc == doc && !tab.archived()
-        })
-    {
-        close_doc(tab, window, cx);
-    } else {
-        open(name, window, cx);
-    }
-}
-
 fn tool_doc(name: &str, cx: &App) -> Option<Doc> {
     apps(cx)
         .into_iter()
@@ -786,7 +771,7 @@ pub fn confirm_restart(
     );
 }
 
-fn remove_doc(tab: Entity<DocTab>, window: &mut Window, cx: &mut App) {
+pub(crate) fn remove_doc(tab: Entity<DocTab>, window: &mut Window, cx: &mut App) {
     for area in areas(cx) {
         if docs(area.read(cx)).iter().any(|(_, t)| *t == tab) {
             area.update(cx, |a, cx| a.remove_panel(tab.clone(), window, cx));
@@ -996,7 +981,9 @@ pub(crate) fn switchable_tabs(cx: &App, skip_recent: bool) -> Vec<(PanelId, Stri
             .into_iter()
             .filter(|(_, tab)| {
                 let tab = tab.read(cx);
-                tabs::mine(tab, cx) && (!skip_recent || recent(tab).is_none())
+                tabs::mine(tab, cx)
+                    && !matches!(tab.doc, Doc::Chat { .. })
+                    && (!skip_recent || recent(tab).is_none())
             })
             .map(|(id, tab)| (id, tab.read(cx).title(cx).to_string()))
             .collect()
