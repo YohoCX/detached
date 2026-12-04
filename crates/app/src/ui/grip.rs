@@ -3,8 +3,8 @@
 use gpui_kit::{
     Along, App, AppContext, Axis, Div, DragMoveEvent, ElementId, Empty, Entity, EntityId,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, RenderOnce,
-    StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder, px,
-    relative,
+    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
+    prelude::FluentBuilder, px, relative,
 };
 
 use gpui_kit::base::TestSupportExt;
@@ -17,11 +17,12 @@ pub enum Edge {
     Left,
     Right,
     Top,
+    Bottom,
 }
 
 #[derive(IntoElement)]
 pub struct Pane {
-    key: &'static str,
+    key: SharedString,
     edge: Edge,
     size: f32,
     min: f32,
@@ -30,16 +31,16 @@ pub struct Pane {
     base: Div,
 }
 
-/// The layout can constrain this pane without changing its saved size.
-pub fn pane(key: &'static str, edge: Edge, size: f32, min: f32, max: f32) -> Pane {
+/// The layout can constrain this pane without changing its saved size; a double click resets it.
+pub fn pane(key: impl Into<SharedString>, edge: Edge, size: f32, min: f32, max: f32) -> Pane {
     Pane {
-        key,
+        key: key.into(),
         edge,
         size,
         min,
         max: max.max(min),
         state: None,
-        base: div(),
+        base: div().relative().flex_none(),
     }
 }
 
@@ -87,24 +88,31 @@ impl RenderOnce for Pane {
         let Pane {
             key,
             edge,
+            size: default,
             min,
             max,
             ..
         } = self;
         let (size, extent, show_grip) = self.state.unwrap_or_else(|| {
-            let size = window.use_keyed_state(key, cx, |_, cx| Size::load(key, self.size, cx));
+            let size =
+                window.use_keyed_state(key.clone(), cx, |_, cx| Size::load(&key, default, cx));
             let extent = size.read(cx).pixels(min, max);
             (size, extent, true)
         });
         let id = size.entity_id();
-        let axis = if edge == Edge::Top {
+        let axis = if matches!(edge, Edge::Top | Edge::Bottom) {
             Axis::Vertical
         } else {
             Axis::Horizontal
         };
-        let sign = if edge == Edge::Right { 1. } else { -1. };
+        let sign = if matches!(edge, Edge::Right | Edge::Bottom) {
+            1.
+        } else {
+            -1.
+        };
         let t = theme(cx);
-        let (pressed, saved) = (size.clone(), size.clone());
+        let (pressed, saved, reset) = (size.clone(), size.clone(), size.clone());
+        let (saved_key, reset_key) = (key.clone(), key.clone());
         let grip = div()
             .id(ElementId::Name(format!("grip.{key}").into()))
             .test_support()
@@ -117,6 +125,13 @@ impl RenderOnce for Pane {
                     .right(px(14.))
                     .h(px(4.))
                     .rounded_b(radius::BADGE)
+                    .cursor_row_resize(),
+                Edge::Bottom => g
+                    .bottom_0()
+                    .left(px(14.))
+                    .right(px(14.))
+                    .h(px(4.))
+                    .rounded_t(radius::BADGE)
                     .cursor_row_resize(),
                 _ => g
                     .top(px(14.))
@@ -131,9 +146,18 @@ impl RenderOnce for Pane {
             .on_mouse_down(MouseButton::Left, move |e, _, cx| {
                 pressed.update(cx, |s, _| s.grab = (e.position.along(axis), None));
             })
+            .on_click(move |e, _, cx| {
+                if e.click_count() > 1 {
+                    reset.update(cx, |s, cx| {
+                        s.preferred = default;
+                        cx.notify();
+                    });
+                    ui_state::set(&format!("size.{reset_key}"), default, cx);
+                }
+            })
             .on_drag(Resize(id), move |_, _, _, cx| {
                 let view = cx.new(|_| Dragging);
-                let size = saved.clone();
+                let (size, key) = (saved.clone(), saved_key.clone());
                 // The drag's view goes when the drag ends, wherever the mouse is released.
                 cx.observe_release(&view, move |_, cx| {
                     ui_state::set(&format!("size.{key}"), size.read(cx).preferred, cx);
@@ -143,10 +167,8 @@ impl RenderOnce for Pane {
             });
         let limit = relative(0.8);
         self.base
-            .relative()
-            .flex_none()
             .map(|p| match edge {
-                Edge::Top => p.h(extent).max_h(limit),
+                Edge::Top | Edge::Bottom => p.h(extent).max_h(limit),
                 _ => p.w(extent).max_w(limit),
             })
             .on_drag_move(move |e: &DragMoveEvent<Resize>, _, cx| {

@@ -558,17 +558,28 @@ impl Overview {
             .flex_col()
             .min_h_0()
             .min_w_0()
-            .when(!narrow, |d| {
-                d.flex_none()
-                    .w(room_size::LEFT)
-                    .h_full()
-                    .border_r_1()
-                    .border_color(t.line)
-            })
-            .when(narrow, |d| d.w_full().border_b_1().border_color(t.line))
+            .size_full()
+            .when(!narrow, |d| d.border_r_1().border_color(t.line))
+            .when(narrow, |d| d.border_b_1().border_color(t.line))
             .child(left_head)
             .child(left_body)
             .child(prompt_bar);
+        let left_col = if narrow {
+            left_col.into_any_element()
+        } else {
+            let (min, left) = (f32::from(room_size::DIFF_MIN), f32::from(room_size::LEFT));
+            let key = format!(
+                "room.left.{}.{}",
+                w.id().unwrap_or_default(),
+                w.session_id()
+            );
+            ui::pane(key, ui::Edge::Right, left, min, 1400.)
+                .flex_shrink(1.)
+                .min_w(room_size::DIFF_MIN)
+                .h_full()
+                .child(left_col)
+                .into_any_element()
+        };
 
         let changes_label = if changed_count > 0 {
             format!("Changes · {changed_count}")
@@ -689,7 +700,7 @@ impl Overview {
             .flex()
             .flex_col()
             .flex_1()
-            .min_w_0()
+            .min_w(room_size::DIFF_MIN)
             .min_h_0()
             .child(right_head)
             .child(right_body);

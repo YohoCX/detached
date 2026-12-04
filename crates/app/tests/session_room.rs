@@ -907,3 +907,76 @@ fn the_worker_tree_and_paused_plan_open_their_own_conversations(cx: &mut TestApp
     });
     app.click("chat.stop");
 }
+
+#[gpui_kit::test]
+fn the_room_splitters_resize_clamp_persist_per_session_and_reset(cx: &mut TestAppContext) {
+    use detached_app::ui::theme::room;
+    use gpui_kit::point;
+    let (mut ws, mut a, mut b) = (String::new(), String::new(), String::new());
+    let app = &mut open_app_with(cx, |sb| {
+        ws = sb.state.get_settings().workspaces[0].id.clone();
+        let api = worktree(sb, "api", "topic");
+        let web = worktree(sb, "web", "topic");
+        write(&api, [("a.txt", "changed\n")]);
+        a = sessions::adopt(&sb.state, &ws, "A", &[api.display().to_string()])
+            .unwrap()
+            .id;
+        b = sessions::adopt(&sb.state, &ws, "B", &[web.display().to_string()])
+            .unwrap()
+            .id;
+    });
+    app.simulate_resize(size(px(1400.), px(900.)));
+    let open = |app: &mut VisualTestContext, session: &str| {
+        app.click(SharedString::from(format!("sessions.row.{session}")));
+        wait_until(app, |cx| cx.find("room.leftCol").is_some());
+    };
+    let width = |app: &mut VisualTestContext| app.find("room.leftCol").unwrap().bounds().size.width;
+    let files =
+        |app: &mut VisualTestContext| app.find("room.changes.focus").unwrap().bounds().size.height;
+    let drag = |app: &mut VisualTestContext, grip: &str, dx: f32, dy: f32| {
+        let from = app
+            .find(SharedString::from(grip.to_string()))
+            .unwrap()
+            .bounds()
+            .center();
+        app.update(|w, cx| w.drag(from, point(from.x + px(dx), from.y + px(dy)), cx));
+        settle(app);
+    };
+    let (left, list) = (
+        format!("grip.room.left.{ws}.{a}"),
+        format!("grip.room.files.{ws}.{a}"),
+    );
+
+    open(app, &a);
+    wait_until(app, |cx| cx.find("room.changes.diff").is_some());
+    assert_eq!(width(app), room::LEFT);
+    assert_eq!(files(app), room::DIFF_MIN / 2.);
+
+    drag(app, &left, 100., 0.);
+    assert_eq!(width(app), room::LEFT + px(100.));
+    drag(app, &list, 0., 100.);
+    assert_eq!(files(app), room::DIFF_MIN / 2. + px(100.));
+
+    drag(app, &left, 2000., 0.);
+    assert!(app.find("room.rightCol").unwrap().bounds().size.width >= room::DIFF_MIN);
+    drag(app, &left, -2000., 0.);
+    assert_eq!(width(app), room::DIFF_MIN);
+    drag(app, &list, 0., 2000.);
+    assert!(app.find("room.changes.diff").unwrap().bounds().size.height >= room::DIFF_MIN);
+    drag(app, &list, 0., -2000.);
+    assert_eq!(files(app), room::row());
+
+    drag(app, &left, 50., 0.);
+    drag(app, &list, 0., 60.);
+    let (w, h) = (width(app), files(app));
+    open(app, &b);
+    assert_eq!(width(app), room::LEFT);
+    open(app, &a);
+    wait_until(app, |cx| cx.find("room.changes.diff").is_some());
+    assert_eq!((width(app), files(app)), (w, h));
+
+    app.update(|w, cx| w.double_click(SharedString::from(left.clone()), cx));
+    app.update(|w, cx| w.double_click(SharedString::from(list.clone()), cx));
+    settle(app);
+    assert_eq!((width(app), files(app)), (room::LEFT, room::DIFF_MIN / 2.));
+}

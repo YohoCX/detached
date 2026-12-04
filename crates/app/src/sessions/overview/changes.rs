@@ -552,6 +552,37 @@ impl WorkingChanges {
                 .collect::<Vec<_>>()
         });
         let diff = self.diff.clone().filter(|_| self.selected.is_some());
+        let list = div()
+            .id("room.changes.focus")
+            .test_support()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::on_key))
+            .flex()
+            .flex_col()
+            .gap(space::XXS)
+            .overflow_y_scroll()
+            .px(space::LG)
+            .py(space::SM)
+            .children(notes)
+            .children(state)
+            .children(rows.into_iter().flatten());
+        let list = if diff.is_some() {
+            let (min, files) = (f32::from(room::row()), f32::from(room::DIFF_MIN) / 2.);
+            let key = format!(
+                "room.files.{}.{}",
+                self.workspace.as_deref().unwrap_or_default(),
+                self.session
+            );
+            ui::pane(key, ui::Edge::Bottom, files, min, 1400.)
+                .flex_shrink(1.)
+                .min_h(room::row())
+                .child(list.size_full())
+                .into_any_element()
+        } else {
+            list.flex_none()
+                .max_h(room::DIFF_MIN / 2.)
+                .into_any_element()
+        };
         div()
             .flex()
             .flex_col()
@@ -559,23 +590,7 @@ impl WorkingChanges {
             .min_h_0()
             .min_w_0()
             .when(!groups.is_empty(), |d| d.child(bar))
-            .child(
-                div()
-                    .id("room.changes.focus")
-                    .track_focus(&self.focus)
-                    .on_key_down(cx.listener(Self::on_key))
-                    .flex()
-                    .flex_none()
-                    .flex_col()
-                    .gap(space::XXS)
-                    .max_h(room::DIFF_MIN / 2.)
-                    .overflow_y_scroll()
-                    .px(space::LG)
-                    .py(space::SM)
-                    .children(notes)
-                    .children(state)
-                    .children(rows.into_iter().flatten()),
-            )
+            .child(list)
             .children(diff.map(|view| {
                 div()
                     .id("room.changes.diff")
