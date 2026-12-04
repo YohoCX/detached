@@ -319,6 +319,8 @@ fn an_empty_mission_is_reachable_as_its_chat_tab(cx: &mut TestAppContext) {
         unreachable!()
     };
     let child = SharedString::from(format!("sessions.chat.{id}.{repo}.{n}"));
+    assert!(app.find(child.clone()).is_none());
+    app.click(SharedString::from(format!("sessions.expand.{id}")));
     assert!(app.find(child).is_some_and(|e| e.visible()));
     app.click("title.chatOnly");
     assert!(app.find("chat.only").is_some());

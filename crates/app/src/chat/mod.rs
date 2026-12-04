@@ -906,6 +906,7 @@ pub(crate) struct SessionChat {
     pub past: Option<(&'static Provider, String, Option<String>)>,
     pub worker: Option<Entity<Session>>,
     pub conductor: bool,
+    pub nested: bool,
 }
 
 impl SessionChat {
@@ -1260,6 +1261,7 @@ pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionC
             past: None,
             past_only: false,
             conductor: false,
+            nested: false,
             worker: None,
         })
         .collect();
@@ -1293,6 +1295,7 @@ pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionC
                     past_only: true,
                     worker: None,
                     conductor: false,
+                    nested: false,
                     past,
                 });
             }
@@ -1337,6 +1340,7 @@ pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionC
                 },
                 worker: None,
                 conductor: false,
+                nested: false,
                 past_only: true,
                 past: Some((p, past.id.clone(), Some(past.title.clone()))),
             });
@@ -1372,6 +1376,7 @@ pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionC
                 past_only: false,
                 past: None,
                 conductor: false,
+                nested: false,
             });
         }
     }
@@ -1403,22 +1408,29 @@ pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionC
         .filter(|r| r.conductor)
         .map(|r| r.key(cx))
         .collect();
-    all.sort_by_cached_key(|r| {
+    let parent = |r: &SessionChat| {
         let key = r.key(cx);
+        let owner = messages
+            .and_then(|m| m.saved.dispatches.get(&key))
+            .map(|d| &d.conductor)
+            .or_else(|| {
+                plans
+                    .iter()
+                    .find(|p| p.step.worker.as_ref() == Some(&key))
+                    .map(|p| &p.conductor)
+            });
+        conductors.iter().position(|c| owner == Some(c))
+    };
+    for row in &mut all {
+        row.nested = row.worker.is_some() && parent(row).is_some();
+    }
+    all.sort_by_cached_key(|r| {
         if r.conductor {
+            let key = r.key(cx);
             return (0, conductors.iter().position(|c| *c == key), String::new());
         }
         if let Some(worker) = &r.worker {
-            let owner = messages
-                .and_then(|m| m.saved.dispatches.get(&key))
-                .map(|d| &d.conductor)
-                .or_else(|| {
-                    plans
-                        .iter()
-                        .find(|p| p.step.worker.as_ref() == Some(&key))
-                        .map(|p| &p.conductor)
-                });
-            let parent = conductors.iter().position(|c| owner == Some(c));
+            let parent = parent(r);
             return (
                 usize::from(parent.is_none()),
                 parent,

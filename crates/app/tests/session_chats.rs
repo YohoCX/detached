@@ -67,6 +67,7 @@ fn the_tree_keeps_its_expansion_and_search_reopens_a_closed_chat_in_its_owner(
     let parent = SharedString::from(format!("sessions.row.{session}"));
     let toggle = SharedString::from(format!("sessions.expand.{session}"));
     app.click(parent.clone());
+    app.click(toggle.clone());
     let (scope, repo) = app.workspace(|w, _| {
         (
             w.scope().id().clone(),
@@ -238,6 +239,7 @@ fn overview_shows_empty_chats_and_all_chats_opens_twice(cx: &mut TestAppContext)
     cx.update(|_, cx| kernel::chat::close(&untabbed, cx));
     wait_until(cx, |cx| cx.find(other).is_none());
     assert!(cx.find("tab.chats").is_none());
+    cx.click(SharedString::from(format!("sessions.expand.{session}")));
     cx.click(SharedString::from(format!("sessions.earlier.{session}")));
     wait_until(cx, |cx| {
         cx.find(("palette.row", 0usize))
@@ -365,9 +367,7 @@ fn session_rows_show_open_chats_and_their_highest_priority_state(cx: &mut TestAp
         cx.update(|_, cx| chat::new_chat(repo.clone(), cx));
     };
     new_chat(cx);
-    wait_until(cx, |cx| cx.find(row(0)).is_some());
-    assert_eq!(cx.find(row(0)).unwrap().label(), Some("New chat"));
-    assert_eq!(cx.find(row(0)).unwrap().description(), Some("Idle · solo"));
+    wait_until(cx, |cx| cx.update(|_, cx| find(0, cx).is_some()));
     assert!(cx.find(badge.clone()).is_none());
 
     let key = Keystroke::parse("f24").unwrap();
@@ -393,9 +393,18 @@ fn session_rows_show_open_chats_and_their_highest_priority_state(cx: &mut TestAp
     send(cx, 0, "hi");
     wait_state(cx, 0, chat::State::Done);
     status(cx, "Done");
+    let chat = cx.workspace(|w, _| w.shown().cloned()).unwrap();
+    cx.workspace(|w, cx| w.show(Doc::SessionOverview, cx));
+    cx.workspace(|w, cx| w.show(chat, cx));
+    settle(cx);
+    assert!(cx.find(row(0)).is_none());
+    cx.click(SharedString::from(format!("sessions.expand.{session}")));
+    assert_eq!(cx.find(row(0)).unwrap().description(), Some("Done · solo"));
     new_chat(cx);
-    wait_until(cx, |cx| cx.find(row(1)).is_some());
+    wait_until(cx, |cx| cx.update(|_, cx| find(1, cx).is_some()));
+    assert!(cx.find(row(1)).is_none());
     send(cx, 1, "wait allow; ask");
+    wait_until(cx, |cx| cx.find(row(1)).is_some());
     wait_state(cx, 1, chat::State::Working);
     status(cx, "Working");
     assert_eq!(cx.find(row(0)).unwrap().description(), Some("Done · solo"));
@@ -403,7 +412,7 @@ fn session_rows_show_open_chats_and_their_highest_priority_state(cx: &mut TestAp
     cx.workspace(|w, cx| w.show(Doc::NewTab, cx));
     settle(cx);
     status(cx, "Working");
-    assert!(cx.find(row(0)).is_none());
+    assert!(cx.find(row(0)).is_some());
     std::fs::write(cx.sb.path("claude/allow"), "").unwrap();
     wait_state(cx, 1, chat::State::Waiting);
     status(cx, "Waiting");
@@ -486,7 +495,9 @@ fn chats_dismiss_the_finished_new_session_page(cx: &mut TestAppContext) {
     });
     let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
     let row = SharedString::from(format!("sessions.chat.main.{repo}.0"));
-    cx.update(|_, cx| chat::new_chat(repo, cx));
+    cx.update(|_, cx| chat::ask(repo, "hi".into(), cx));
+    cx.click("sessions.expand.main");
+    wait_until(cx, |cx| cx.find(row.clone()).is_some());
     for name in ["From Chats action", "From sidebar"] {
         new_session_form(cx);
         cx.input(name);
@@ -560,6 +571,7 @@ fn restored_background_chat_tabs_appear_before_their_views_are_built(cx: &mut Te
     assert!(cx.find("session.overview").unwrap().visible());
     assert_eq!(cx.find("doc.chat").unwrap().checked(), Some(false));
     assert!(cx.find(topic_row.clone()).is_none());
+    cx.click("sessions.expand.main");
     cx.click(SharedString::from(format!("sessions.expand.{session}")));
     for row in [main_row.clone(), topic_row.clone()] {
         let row = cx.find(row).unwrap();
@@ -570,7 +582,7 @@ fn restored_background_chat_tabs_appear_before_their_views_are_built(cx: &mut Te
 
     cx.update(|_, cx| chat::new_chat(main.clone(), cx));
     assert!(cx.find("doc.chat.1").is_none());
-    assert_eq!(cx.find(main_row).unwrap().selected(), Some(true));
+    assert!(cx.find(main_row).is_none());
     assert!(cx.update(|_, cx| chat::find(&main, 0, cx).is_some()));
     assert_eq!(
         cx.workspace(|w, _| w.shown().cloned()),
@@ -582,7 +594,7 @@ fn restored_background_chat_tabs_appear_before_their_views_are_built(cx: &mut Te
     wait_until(cx, |cx| {
         cx.find("chat.composer").is_some_and(|e| e.visible())
     });
-    assert_eq!(cx.find(topic_row).unwrap().selected(), Some(true));
+    assert!(cx.find(topic_row).is_none());
     assert_eq!(cx.workspace(|w, _| w.session_id().to_string()), session);
 }
 
@@ -642,6 +654,7 @@ fn a_restored_chat_tab_goes_on_with_its_conversation_and_settings(cx: &mut TestA
         write(&sb.state.config_dir, [("ui.json", layout.to_string())]);
     });
     cx.click("sessions.row.main");
+    cx.click("sessions.expand.main");
     let row = SharedString::from(format!("sessions.chat.main.{main}.0"));
     wait_until(cx, |cx| {
         cx.find(row.clone())

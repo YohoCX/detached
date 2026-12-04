@@ -863,7 +863,19 @@ fn the_worker_tree_and_paused_plan_open_their_own_conversations(cx: &mut TestApp
         "sessions.chat.{session}.{}",
         p.step.worker.unwrap()
     ));
+    app.click(SharedString::from(format!("sessions.expand.{session}")));
     wait_until(app, |app| app.find(worker.clone()).is_some());
+    let Some(Doc::Chat { repo, n }) = &conductor else {
+        unreachable!()
+    };
+    let lead = app
+        .find(SharedString::from(format!(
+            "sessions.chat.{session}.{repo}.{n}"
+        )))
+        .unwrap()
+        .bounds();
+    let nested = app.find(worker.clone()).unwrap().bounds();
+    assert!(nested.top() >= lead.bottom() && nested.left() > lead.left());
     app.click(worker.clone());
     wait_until(app, |app| {
         app.workspace(|w, _| w.shown().cloned()) != conductor

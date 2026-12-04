@@ -60,6 +60,8 @@ the chat title and “No repos attached.”
    The room and explorer use `chats_of` for the session's tabs and registered chats, including
    mirrored chats on a paired host. Locally they also list past conversations from the index and
    reopen them in their session. `chat::name_of` names a plan step's worker by its item.
+   The left rail lists no empty chat but the conductor, nests each worker under its conductor
+   (`SessionChat::nested`) and expands a session on its chevron or for Waiting or Failed.
 6. When Settings › Agents is set to Ask, `work` shows the checkout and full brief in the
    conductor's chat. The card shows the supplied scope and the estimate from comparable runs
    when available. Assembly confirmations can show the proposed scope before any repo is added.

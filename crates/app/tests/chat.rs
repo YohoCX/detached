@@ -635,6 +635,7 @@ fn an_opened_chat_starts_nothing_until_the_first_message(cx: &mut TestAppContext
     settle(&app);
     let mut restarted = TestAppContext::single();
     let cx = &mut boot_app(&mut restarted, &app.sb);
+    cx.click("sessions.expand.main");
     cx.click(SharedString::from(format!(
         "sessions.chat.main.{}.0",
         app.sb.solo().display()
@@ -1337,6 +1338,7 @@ fn the_sidebar_opens_another_chat_beside_and_ending_one_stops_its_session(cx: &m
     wait_for_item(cx, "said hello");
     idle(cx);
     let first = id(cx, 0);
+    cx.click("sessions.expand.main");
     cx.click("sessions.newChat.main");
     cx.input("solo");
     cx.press("enter");
@@ -1407,6 +1409,7 @@ fn an_active_chat_archives_or_deletes_its_conversation_and_ends(cx: &mut TestApp
     idle(cx);
     let first = id(cx, 0);
     let row = SharedString::from(format!("sessions.chat.main.{}.0", cx.sb.solo().display()));
+    cx.click("sessions.expand.main");
     cx.update(|w, cx| w.right_click(row.clone(), cx));
     cx.update(|w, cx| assert!(menu::pick("Archive conversation", w, cx)));
     wait_until(cx, |_| {
@@ -3200,6 +3203,7 @@ fn a_named_session_s_chat_keeps_its_worktree_scope_in_the_background(cx: &mut Te
         });
     });
     cx.click(row);
+    cx.click(SharedString::from(format!("sessions.expand.{session}")));
     cx.click(SharedString::from(format!(
         "sessions.chat.{session}.{cwd}.{n}"
     )));
@@ -3246,6 +3250,7 @@ fn earlier_chats_archive_and_return_to_search_without_a_saved_tab(cx: &mut TestA
     let app = &mut open_seeded(cx, |sb| {
         transcript = past(sb, &sb.solo(), "unplaced", "Before session layouts", 60);
     });
+    app.click("sessions.expand.main");
     let earlier = |app: &mut VisualTestContext| {
         wait_until(app, |cx| cx.find("sessions.earlier.main").is_some());
         app.click("sessions.earlier.main");
