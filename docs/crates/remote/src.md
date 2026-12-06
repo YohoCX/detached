@@ -11,7 +11,7 @@ covers:
 `detached-remote` owns iroh and its own two-thread Tokio runtime, and turns authenticated QUIC
 streams into the kernel's framed byte pipes. Device approval, revocation and workspace
 authorization stay with the host kernel. Decisions: [transport](../../decisions/2026-11-27-remote-transport.md),
-[relay](../../decisions/2026-11-30-remote-relay.md), [prediction](../../decisions/2026-12-01-rm37-sample-before-dial.md).
+[relay](../../decisions/2026-11-30-remote-relay.md), [prediction](../../decisions/2026-12-01-remote-paths.md).
 
 ## Public API
 

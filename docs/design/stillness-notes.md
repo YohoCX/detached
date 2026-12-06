@@ -1,6 +1,6 @@
 # Detached 0.8.0 · Stillness — D1 Design Notes
 
-Canvas: [index.html](index.html) (self-contained, offline, 1440×900 per screen, light/dark via `prefers-color-scheme` + toggle; keys `1`–`7` switch screens, `All 7` stacks all screens).
+Canvas: [stillness.html](stillness.html) (self-contained, offline, 1440×900 per screen, light/dark via `prefers-color-scheme` + toggle; keys `1`–`7` switch screens, `All 7` stacks all screens).
 
 ## What changed vs. `vision-stillness.md` (decisions win)
 
