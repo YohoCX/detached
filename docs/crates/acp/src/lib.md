@@ -23,7 +23,7 @@ not depend on it. Why: docs/decisions/2026-11-25-antigravity-acp.md,
 ## Flow
 1. `adapter` finds the CLI and checks its version: an adapter against its catalog entry, an
    ACP CLI against its own floor. Old refuses; blocked warns a chat and refuses the rest
-   (`lib.rs:221`).
+   (`lib.rs:259`).
 2. `Full` on a provider with a full flag adds the flag to argv, only for a verifier or a trusted
    chat (`wants_full_flag`).
 3. Codex: an untrusted participant gets a `CODEX_HOME` of its own; otherwise `CODEX_CONFIG`
@@ -49,6 +49,8 @@ not depend on it. Why: docs/decisions/2026-11-25-antigravity-acp.md,
     adapter: stdin closes, `GRACE`, then a kill; its exit reaches every open session.
 
 ## Gotchas
+- An old CLI is refused for every kind, a chat too; direct Claude only warns a chat
+  ([core::claude](../../core/src/claude.md)).
 - A second client initializing a session's host tools ends that session with a failed turn.
 - `Full` by flag is pinned in the mode option: the session cannot switch into or out of it.
 - `config_of` starts drafts, Codex participants and an untrusted `Full` in `ask`.

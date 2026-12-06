@@ -46,6 +46,8 @@ docs/decisions/2026-11-16-claude-direct-connection.md and 2026-11-12-claude-own-
     `GRACE`, KILL. Stdout's end sends `Closed` when asked, else `Exited` with stderr's end.
 
 ## Gotchas
+- An old or blocked CLI only warns a chat; the ACP client refuses an old one for every kind
+  ([detached_acp](../../acp/src/lib.md)).
 - Setting sources follow kind and trust (`sources`, `claude.rs:565`): a trusted chat reads
   `user,project,local` (a session chat no `local`), a verifier `user`, untrusted and drafts none.
 - `Full` runs only for a verifier or a trusted chat (`may_run_full`), at start and on a switch.

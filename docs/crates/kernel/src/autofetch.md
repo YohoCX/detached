@@ -26,7 +26,8 @@ Settings. The repository row shows auto-fetch errors.
 2. A tick skips while a workspace switch is pending, a manual batch or a `Fetch`/`Pull` Activity
    op runs, or the previous round is still going.
 3. A round fetches up to four repos at a time, one per Git common directory (linked worktrees
-   share it), with `git fetch --all --no-write-fetch-head`. Each repo rechecks the skip conditions.
+   share it), with `git fetch --all --no-write-fetch-head --no-recurse-submodules`. Each repo
+   rechecks the skip conditions.
 4. A fetch that ran sets or clears `Repo::auto_fetch_error`, and `invalidate::fetched` refreshes
    status and sends `On::Fetched` for every checkout of that family, locally and to mirror clients.
 

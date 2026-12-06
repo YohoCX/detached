@@ -1,7 +1,9 @@
 ---
 checked: 2026-12-07
+covers:
+  - crates/acp/src/history.rs
 ---
-# crates/acp/src/history.rs
+# detached_acp::history
 
 ## Purpose
 

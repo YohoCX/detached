@@ -1,7 +1,10 @@
 ---
 checked: 2026-12-07
+covers:
+  - crates/core/src/codex.rs
+  - crates/core/src/codex
 ---
-# crates/core/src/codex.rs
+# core::codex
 
 ## Purpose
 
