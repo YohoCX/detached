@@ -193,6 +193,9 @@ mod tests {
 
     #[test]
     fn reads_zshrc_additions_and_the_whole_environment() {
+        if !std::path::Path::new("/bin/zsh").exists() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         let rc = "echo hello from rc\nexport PATH=\"/wb-test-bin:$PATH\"\n\
             export JAVA_HOME_TEST='/opt/java 21'\nexport MULTI='a\nb'\n";
@@ -209,6 +212,9 @@ mod tests {
 
     #[test]
     fn a_disowned_rc_job_holding_stdout_does_not_block() {
+        if !std::path::Path::new("/bin/zsh").exists() {
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(".zshrc"), "sleep 30 &!\n").unwrap();
         let start = Instant::now();
