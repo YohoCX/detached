@@ -10,7 +10,7 @@ use std::process::Command;
 use std::sync::OnceLock;
 #[cfg(feature = "testutil")]
 use std::sync::{Mutex, mpsc};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 #[cfg(feature = "testutil")]
 struct FileRead {
@@ -222,4 +222,13 @@ pub fn scaled(limit: Duration) -> Duration {
     let load = 0.0;
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     limit.mul_f64((load / cores as f64).max(1.0))
+}
+
+/// Polls `done` until it holds, failing with `what` after a scaled 15 s.
+pub fn eventually(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + scaled(Duration::from_secs(15));
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }

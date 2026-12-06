@@ -356,15 +356,6 @@ fn the_host_tools_answer_on_the_session_s_own_pipes_with_nothing_in_argv() {
     assert!(!argv.iter().any(|a| a.contains("http")), "{argv:?}");
 }
 
-#[cfg(unix)]
-fn eventually(what: &str, done: impl Fn() -> bool) {
-    let began = Instant::now();
-    while !done() {
-        assert!(began.elapsed() < Duration::from_secs(15), "{what}");
-        thread::sleep(Duration::from_millis(20));
-    }
-}
-
 /// Whether a process of the session `id` runs: its CLI, the leash or the child, which carries no
 /// id and is checked by pid.
 #[cfg(unix)]
@@ -404,7 +395,7 @@ fn a_close_with_a_command_in_front_leaves_nothing_and_signals_term_before_kill()
         took >= Duration::from_secs(2) && took < GRACE + Duration::from_secs(2),
         "{took:?}"
     );
-    eventually("the command ends with its CLI", || !left(&id, child));
+    crate::testutil::eventually("the command ends with its CLI", || !left(&id, child));
 }
 
 #[cfg(unix)]
@@ -459,7 +450,7 @@ fn a_hang_up_on_the_leash_ends_the_session() {
     let leash = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
     // SAFETY: a signal to the leash this test started.
     unsafe { libc::kill(leash, libc::SIGHUP) };
-    eventually("the session ends on the hang-up", || !left(&id, child));
+    crate::testutil::eventually("the session ends on the hang-up", || !left(&id, child));
 }
 
 #[cfg(unix)]

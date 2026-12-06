@@ -917,14 +917,6 @@ mod tests {
         r.err().expect("refused").to_string()
     }
 
-    fn eventually(what: &str, done: impl Fn() -> bool) {
-        let began = std::time::Instant::now();
-        while !done() {
-            assert!(began.elapsed() < Duration::from_secs(15), "{what}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-
     fn parse(toml: &str, files: &[&str]) -> Result<Manifest> {
         let mut all: Files = files.iter().map(|f| (PathBuf::from(f), vec![])).collect();
         all.insert("plugin.toml".into(), toml.into());
@@ -1465,13 +1457,13 @@ mod tests {
         let pid = sb.path("bin/sleep.pid");
         let running = std::thread::scope(|s| {
             let r = s.spawn(|| run(&spec, &cancel));
-            eventually("fake_pg sleeps", || pid.exists());
+            crate::testutil::eventually("fake_pg sleeps", || pid.exists());
             cancel.store(true, Ordering::SeqCst);
             r.join().unwrap()
         });
         assert!(matches!(running, Err(Error::Cancelled)), "{running:?}");
         let pid = fs::read_to_string(pid).unwrap().parse().unwrap();
-        eventually("fake_pg sleep ends", || !crate::testutil::alive(pid));
+        crate::testutil::eventually("fake_pg sleep ends", || !crate::testutil::alive(pid));
 
         fs::write(
             sb.path("bin/dbs.json"),
