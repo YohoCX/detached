@@ -1,4 +1,5 @@
 ---
+checked: 2026-12-07
 covers:
   - crates/kernel/src/waiting.rs
   - crates/app/src/waiting.rs
@@ -10,83 +11,66 @@ covers:
 
 ## Purpose
 
-The host keeps one observable queue of pending asks and ready Council fixes. Stale docs show
-only on the Docs page ([decision](../../../decisions/2026-12-03-stale-docs-off-needs-you.md)).
-The Needs you sheet and HUD, Overview, the session switcher, and the macOS Dock badge read it.
+One observable queue of pending asks and ready Council fixes, local and from paired hosts. Needs
+you (Overview, Cmd+J sheet, HUD), the switcher, the session room and the macOS Dock badge read it.
+Stale docs stay on the Docs page ([decision](../../../decisions/2026-12-03-stale-docs-off-needs-you.md)).
 
 ## Public API
 
-- `Waiting::global(cx)` returns the entity to observe. `Waiting::get(cx)` borrows its current data.
-- `Waiting::entries()` lists `Entry` values, with a checkout path and an `Ask` or `Fix` kind.
-- `Waiting::ask(id)` resolves a pending ask by its host-generated ID.
-  `Waiting::ask_in(scope, id)` looks up an ask in a particular machine and workspace.
-- `Waiting::has_ask(entity_id)` gives the waiting flag for an agent session, for chat summaries and R1.
-- `Waiting::places(repo)` lists the workspace and session pairs that can open a checkout.
-- `Waiting::rounds(repo, cx)` reads a checkout's loaded Council rounds.
-  `Waiting::checkouts(workspace, session)` lists the checkouts in a place.
-- App helpers `label`, `key`, `here`, and `open` share row labels, identity, scope, and navigation
-  across the switcher, shell Overview, and session room.
+- `Waiting::global(cx)` is the entity to observe; `Waiting::get(cx)` borrows it.
+- `entries()` lists `Entry` (checkout, `Kind::Ask` or `Kind::Fix`, remote `scope`, worksets).
+- `ask(id)` / `ask_in(scope, id)` find an ask by its host id; `has_ask(entity_id)` flags a session.
+- `places(repo)`, `checkouts(workspace, session)` and `rounds(repo, cx)` map checkouts to their
+  workspace/session places and loaded Council rounds.
+- App helpers in `crates/app/src/waiting.rs` (`label`, `key`, `here`, `in_session`, `open`,
+  machine pills and filters) keep rows consistent across views.
 
 ## Flow
 
-1. The session indexes an ask when it keeps the reply. The first accepted answer, Stop, turn end,
-   session end or release removes it. The index exposes the id used by `Session::answer` and
-   `Session::answer_questions`. Remote answers look up the host's current entry and verify the
-   workspace and session-entry ID before consuming its reply.
-2. The workspace rescan lists main checkouts and usable worktrees of visible sessions across
-   workspaces. The index holds their Council rounds resources even with no window.
-   It uses the workspace's resolved checkout key when subscribing to Council history.
-3. A Council reload contributes tracked fixes with a passing re-check that are awaiting
-   disposition.
-4. The shell Overview, Cmd+J ask sheet, Cmd+K switcher, HUD and Dock badge read the global queue.
-   Overview and the ask sheet show machine pills when there are remote hosts. The Overview rail
-   filters its Needs you cards by machine and shows each machine's waiting count.
-   The switcher puts waiting entries above recent tabs and avoids repeating those chats in its
-   empty-query list. The session room filters by workspace and session. The sheet can answer
-   permissions and questions in place, merge or dismiss a ready fix, or open an entry in its own workspace and session. Opening a chat in another session restores
-   that session's layout and selects the requested chat tab (`crates/kernel/src/workspace.rs:563`).
-   Permission actions use Deny, Always allow and Allow once across the Overview, sheet and chat.
-   The sheet shows question choices as chips with inline descriptions and submits through Send answer.
-5. The sheet keeps its selected entry by key when the queue changes. It reads the whole input and
-   Always scope from that ask's feed item. A Fix row carries the branch and reviewed commit.
-   Its actions go to the serving workspace, which rechecks the record before merging or discarding.
-6. A new chat ask while Detached is inactive posts a system notification. Remote alerts name the
-   host and chat topic with a permission or question summary. Clicking activates Detached and
-   opens the chat by host and chat ID, in its owning workspace and session. Local chat asks and
-   waiting items without a chat also use the non-activating HUD where available. On Wayland,
-   items without a chat post a system notification that opens the sheet. Settings › Appearance
-   controls background Needs you alerts.
-7. The macOS Dock badge totals waiting items and unseen chat completions and failures. Agent
-   exits, failed starts, lost trust and failed turns mark a chat as failed. Stop is neutral.
-   A visible chat tab in the active main window marks its completion or failure as seen.
-   Overview shows the active workspace’s working and completed chats with their last message,
-   session and a link to the tab. Working now lists that workspace’s chats, workers, Councils
-   and fixes. An amber dot marks a turn waiting for an answer.
-8. Each host subscription projects waiting rows by workspace and entry ID. An ask uses its
-   mirrored chat's session when available. A standalone ask projects the passive session needed
-   to draw its card. The opening snapshot on each connection fills the queue and sets the
-   notification baseline. New waiting rows from the live feed can alert after that.
+1. A session adds an ask (`ask_added`) when it keeps the reply; the first accepted answer, Stop,
+   turn end, session end or release removes it. `Session::answer` and `answer_questions` use its id.
+2. The workspace rescan feeds `set_checkouts`: main checkouts plus usable members of visible
+   sessions across workspaces. Each path is loaded once and holds a Council rounds `Interest`, even
+   with no window.
+3. A rounds reload (or `fix_changed`) rebuilds that checkout's Fix rows: tracked fixes whose
+   re-check passed and that await merge or discard.
+4. For each host subscription, `capture` sends rows by workspace and entry id, plus snapshots of
+   asking sessions no chat projects; the client's `project` rebuilds them, and `clear_scope` drops them.
+5. The sheet answers permissions (Deny, Always allow, Allow once) and questions in place, merges
+   or dismisses a ready fix, or opens the entry in its owning workspace and session through
+   `Workspace::show_in_scope`. Fix actions go to the serving workspace, which rechecks the record.
+6. `waiting_hud::refresh` runs on every queue change: it updates the Dock badge (waiting items
+   plus unseen chat completions and failures) and, while Detached is inactive, alerts new rows.
+7. A new chat ask posts a system notification naming host and chat; clicking opens that chat.
+   Rows without a chat, and local chat asks, open the non-activating HUD. On Wayland, or if the HUD
+   fails, rows without a chat post one "Needs you" notification that opens the sheet.
 
 ## Gotchas
 
-- An ask holds a weak reference to its session. Its full input and questions live in the feed.
-  Remote rows carry their scope and worksets for navigation and routing.
-- An older host still sends stale-doc rows; the client decodes and drops them.
-- Several workspaces can share a checkout. The index loads it once per path and keeps its places.
-- The HUD closes when the queue clears or the main window takes focus. On macOS, a click in
-  another app also dismisses it.
+- An ask holds a weak session reference; its full input and questions live in the chat feed.
+- A remote row only alerts once that host's snapshot generation is already known, so a reconnect
+  baselines silently and later live rows alert.
+- Remote answers re-resolve the host's current entry and check workspace and session-entry id
+  before consuming the reply; one answer wins across clients.
+- An older host still sends stale-doc rows; they decode and are dropped.
+- Background alerts follow the `waiting.desktopAlerts` UI state, toggled in Appearance.
+- The HUD closes when the queue clears, the main window takes focus or, on macOS, on a click in
+  another app.
+- Agent exit, failed start, lost trust and failed turns mark a chat failed for the badge; Stop
+  does not. A visible chat tab in the active main window marks it seen.
 
 ## Tests
 
-- `crates/kernel/src/session/tests.rs` covers concurrent asks, rejected stale answers and removal
-  on answer, cancel and release. Its loopback case reconnects two clients to the same waiting
-  turn and verifies that one answer wins. `crates/kernel/src/council/tests/fixes.rs` covers Fix readiness
-  and removal on discard.
-- `crates/app/tests/sessions.rs` covers Overview, the switcher and Cmd+J across sessions.
-  `crates/app/tests/docs.rs` checks a stale doc stays off the queue. `crates/app/tests/popups.rs` covers the full permission input, stable selection,
-  multi-choice and custom answers, and HUD dismissal after the queue clears.
-  `crates/app/tests/council.rs` covers removal on merge. `crates/app/tests/shell_overview.rs`
-  covers working and done chats scoped to the active workspace.
-  `crates/app/tests/settings.rs` covers saving the background-alert preference.
-  `crates/app/tests/remote.rs` checks machine filtering, notification clicks from
-  another workspace, and a silent reconnect followed by a live alert.
+- `crates/kernel/src/session/tests.rs`: `two_asks_in_one_acp_session_have_own_ids_and_stale_or_duplicate_answers_are_refused`,
+  `remote_chat_commands_race_by_ask_id_and_reject_an_old_restore`,
+  `cancel_ends_the_turn_even_before_its_prompt_went_out_and_answers_its_asks`.
+- `crates/kernel/src/council/tests/fixes.rs`: Fix readiness and removal on discard.
+- `crates/kernel/src/waiting.rs`: `an_older_hosts_stale_doc_row_still_decodes`.
+- `crates/app/tests/popups.rs`: the ask sheet's full input, stable selection, multi-choice and
+  custom answers, and `the_background_hud_answers_and_goes_away_when_the_queue_clears`.
+- `crates/app/tests/shell_overview.rs`: `needs_you_shows_live_asks_with_inline_actions_and_cmd_j`;
+  `crates/app/tests/sessions.rs`: `a_waiting_chat_appears_in_its_overview_and_the_global_queue`.
+- `crates/app/tests/remote.rs`: `remote_waiting_alert_opens_the_chat_and_reconnect_baselines_waiting`
+  and the `needs.filter` machine filter; `crates/app/tests/settings.rs`:
+  `background_needs_you_alerts_can_be_turned_off`; `crates/app/tests/docs.rs` keeps stale docs off.
+- Run: `make check`, or `make ui-test t=popups`.

@@ -1,57 +1,56 @@
-# Host terminals
+---
+checked: 2026-12-07
+covers:
+  - crates/kernel/src/pty.rs
+  - crates/core/src/os.rs
+  - crates/app/src/terminal
+---
+# kernel::pty
 
 ## Purpose
-
-The kernel owns live shell and plugin PTYs. The host emulator answers VT queries even with no
-clients attached. Each viewer reconstructs its screen from the same ordered stream.
+The kernel owns live shell and plugin PTYs. A hosted PTY keeps a journal and a host emulator that
+answers VT queries with no client attached; every viewer rebuilds its screen from the same ordered stream.
 
 ## Public API
-
-- `Scope::open_pty(cx, cwd)` starts a shell in a host workspace and returns its `HostedPty`.
-- `Scope::open_plugin_tui(cx, tab)` starts the approved plugin command on the host.
-- `Scope::open_agent_terminal(cx, cwd, id, install)` starts a host shell and types the
-  provider's login or installer command once.
-- `Scope::attach_pty(cx, pty, offset)` opens a `PtyLink` on the current subscription. Start at
-  zero with a fresh emulator or pass the next offset of an existing emulator.
-- `PtyLink::recv` yields ordered output and resize events, the replay boundary and exit.
-  `PtyLink::send` and `PtyLink::input` become available at the replay boundary.
-- `Ptys::set_emulator(factory)` installs the app's host emulator before hosted PTYs can start.
-- `Scope::close_pty(cx, pty)` explicitly stops the process by ID.
-- `Ptys::open_plugin(workspace, spec)` starts a hosted plugin TUI from a resolved core
-  command spec. Local shell and plugin views hold a `Local` lease.
+- `Ptys::local_shell` / `local_plugin` start a local PTY and return a `Local` lease; dropping it
+  (closing the tab) stops the PTY.
+- `Scope::open_pty(cx, cwd)` starts a shell on the host and returns its `HostedPty` (in `calls.rs`).
+- `Scope::open_plugin_tui(cx, tab)` (`plugins.rs`) and `Scope::open_agent_terminal(cx, cwd, id, install)`
+  (`agents.rs`, types the provider's login or installer once) also return a `HostedPty`.
+- `Scope::attach_pty(cx, pty, offset)` opens a `PtyLink`: offset 0 with a fresh emulator, or the
+  next offset of an existing one. `Scope::close_pty(cx, pty)` stops it.
+- `PtyLink::recv` yields `Event::Changed` (output or resize), `Ready { next }` and `Exited`;
+  `send` and `input` work only after `Ready`.
+- `Ptys::set_emulator(factory)` installs the app's emulator; hosted PTYs refuse to start without one.
 
 ## Flow
-
-1. The host checks the workspace subscription and opens the requested directory on its own
-   filesystem. The kernel starts the command with `core::proc::pty::spawn`.
-2. On Unix, local and hosted shells start in login mode. They use the shell for the current
-   UID from the account database, with `$SHELL` and then `/bin/sh` as fallbacks. The child gets
-   its selected shell in `SHELL`. Shells get the owner socket. Its process-session registry
-   and env directory lookup use the host PTY ID. Plugin TUIs use their approved command environment.
-3. Input and resize share one ordered queue. The viewer queues controls while the attachment is
-   busy sending and discards pending controls when the attachment ends. The journal orders output
-   and successful resizes. It feeds the host emulator before publishing each change.
-   Subscribers read the same journal.
-4. An attachment reads from its requested offset up to the journal's end at attachment time,
-   receives `Ready`, then continues at the next offset. A drop leaves the process running.
-   A new subscription in the same host boot can resume from the viewer's last applied change.
-5. Child exit, an explicit close or host shutdown removes the run. Closing a local tab
-   releases its lease and stops its PTY. Disabling, removing or approving a replacement
-   plugin stops any superseded hosted TUIs.
+1. The host checks the workspace and spawns in a directory on its own filesystem with
+   `core::proc::pty::spawn`. Shells get `TERM`, `COLORTERM`, the owner socket (`DETACHED_SOCKET`) and
+   on Linux the display env; plugin TUIs get only their approved env.
+2. On Unix a shell starts in login mode with `os::login_shell`: the account's shell, then `$SHELL`,
+   then `/bin/sh`; the child sees it in `SHELL`.
+3. Three threads per PTY: wait, read, write. Input and resize share one ordered queue; a resize is
+   journaled under the journal lock so SIGWINCH output follows it.
+4. The journal feeds the host emulator before publishing each change to subscribers.
+5. `serve` replays from the requested offset to the journal end at attach time, sends `Ready`,
+   then streams live and applies controls. A dropped link leaves the process running.
+6. Child exit, `close`, a lease drop or app quit removes the run. Disabling, removing or replacing
+   a plugin closes its superseded hosted TUIs.
 
 ## Gotchas
-
-- IDs belong to the host boot and workspace. Keep the `HostedPty` with its workspace scope.
-- The journal retains up to 8 MiB of output or 8,192 changes per PTY, whichever fills first.
-  A request for an older offset is refused. The PTY and caught-up viewers keep running.
-- The local view's document ID is independent of the ID used by the owner socket.
-- Under `cfg(test)` or core's `e2e` feature, an executable `$SHELL` wins over the account's
-  shell, so tests run a plain shell without the owner's rc files.
+- IDs belong to the host boot and workspace; keep a `HostedPty` with its scope. A close or attach
+  from another workspace fails as "ended".
+- The journal keeps up to 8 MiB or 8,192 changes per PTY; an older offset is refused while the PTY
+  and caught-up viewers keep running. A zero-size or invalid resize is refused.
+- A local view's document ID is independent of the PTY ID the owner socket uses.
+- Under `cfg(test)` or core's `e2e` feature an executable `$SHELL` wins, so tests skip the owner's rc files.
 
 ## Tests
-
-`crates/kernel/src/calls.rs` connects two headless kernels and checks a scripted shell's
-output, input bursts, resize, replay boundaries, offset refusal and close. `crates/kernel/src/pty.rs` checks
-journal eviction, the Unix shell command and the hosted plugin's environment and exit.
-`crates/core/src/os.rs` checks shell selection order with injected lookups.
-`crates/app/tests/cli.rs` exercises authorization on the owner socket.
+- `crates/kernel/src/pty.rs`: `the_pty_starts_the_selected_shell_in_login_mode`,
+  `history_keeps_only_offsets_inside_both_retention_limits`, `a_hosted_plugin_uses_its_spec_and_releases_its_id_on_exit`.
+- `crates/kernel/src/calls.rs`: `a_host_pty_keeps_its_shell_and_size_when_the_client_leaves` (two
+  headless kernels: output, input bursts, resize, replay, offset refusal, close).
+- `crates/core/src/os.rs`: `login_shell_prefers_the_account_then_the_environment`.
+- `crates/app/tests/terminal.rs` (local terminal tabs) and `crates/kernel/src/plugins.rs`
+  (`a_hosted_action_rechecks_argv_and_disabling_stops_the_host_pty`).
+- Run: `cargo test -p detached-kernel pty` and `make ui-test t=terminal`.

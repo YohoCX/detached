@@ -1,50 +1,51 @@
 ---
-checked: 2026-12-02
+checked: 2026-12-07
+covers:
+  - crates/kernel/src/session/resources.rs
+  - crates/core/src/os/process.rs
+  - crates/app/src/ui/agent_resources.rs
+  - crates/app/src/sessions/overview/activity.rs
+  - crates/app/src/shell/rails.rs
 ---
 # crates/kernel/src/session/resources.rs
 
 ## Purpose
 
-Sample CPU and memory for agent process trees and publish the readings to the session room
-and Working now.
+Sample CPU and memory of working agents' process trees and publish them to the session room and
+Working now.
 
 ## Public API
 
-- `Resources::global(cx)` returns the entity the room and right rail observe for new readings.
-- `Session::resources(cx)` returns an optional `Usage` for a running turn or background task.
-  Its `shared` flag says whether several open sessions use the sampled process tree.
+- `Resources::global(cx)` is the entity the room, the right rail and the host feed observe.
+- `Session::resources(cx)` is the `Usage` of a working session (mirrored for a remote one);
+  `shared` says several open sessions use the same process tree.
 
 ## Flow
 
-1. `Proc::spawn_guarded` captures the child's PID and OS start time before starting its reaper.
-   The backend exposes that identity through `backend::Session::process_tree`.
-2. One kernel loop samples distinct working trees through `blocking::run`. It samples immediately
-   on starting, then waits three seconds between passes. It stops when there are no working trees.
-3. Linux reads one snapshot of `/proc/<pid>/stat` for the batch. macOS walks each tree with
-   `proc_listchildpids` and reads CPU and physical footprint with `proc_pid_rusage`. CPU ticks
-   are scaled using the host's Mach timebase.
-4. The room puts the reading on the agent's Running or Needs you card. Working now puts it
-   on the live turn card. Open chats, workers, Council participants and Fix agents use the
-   same widget. A host subscription carries its readings in the session snapshots, including
-   workers without an open chat. Council participants carry their readings with the run. Stop
-   goes back to the serving kernel by session-entry ID.
+1. `Proc::spawn_guarded` records the child's PID and OS start time as a `ProcessTree`; backends
+   expose it through `backend::Session::process_tree`.
+2. `watch` runs one loop over the distinct trees of working sessions: `ProcessSampler::sample`
+   on `blocking::run`, at once and then every three seconds. It stops and clears when none work.
+3. Linux reads `/proc/<pid>/stat` once per pass. macOS walks each tree with `proc_listchildpids`,
+   reads CPU and physical footprint with `proc_pid_rusage` and scales ticks by the Mach timebase.
+4. `ui::agent_resources` draws the reading on room cards (`overview/activity.rs`) and the Working
+   now turn card (`shell/rails.rs`). Host subscriptions carry readings in session snapshots,
+   including workers without an open chat.
 
 ## Gotchas
 
-- The first reading includes memory. CPU appears from the second reading, using live processes
-  present in both samples. 100% equals one fully used logical core. Work completed by a process
-  between samples can be missed.
-- Linux adds resident bytes across the tree, so shared pages can contribute to more than one
-  process's total. macOS adds each process's physical footprint.
-- A shared adapter reports its whole tree. The reading is labeled Shared while several open
-  sessions use it. A missing or reused root PID leaves the reading unavailable.
+- The first reading has memory only; CPU needs two samples and counts processes present in
+  both. 100% is one logical core; a process that lives between samples is missed.
+- Linux sums resident bytes, so shared pages count more than once; macOS sums physical footprint.
+- A shared adapter reports its whole tree, labelled Shared. A missing or reused root PID gives no
+  reading.
 
 ## Tests
 
-- `crates/core/src/os/process.rs` checks a live parent and child, PID reuse, multicore CPU
-  calculation and parsing Linux procfs fields.
-- `crates/kernel/src/session/tests.rs` checks the first two samples while a turn waits,
-  shared and dedicated trees, clearing the reading when a session ends, and an unattached
-  worker's reading and Stop through loopback.
-- `crates/app/tests/session_room.rs` checks the labels in the room and Working now and their
-  disappearance after Stop.
+- `crates/core/src/os/process.rs`: `walks_descendants_and_refuses_a_reused_root`,
+  `cpu_uses_matching_processes_and_can_exceed_one_core`, `samples_a_live_root_and_its_child`,
+  `stat_parses_names_and_reads_only_the_process_counters`.
+- `crates/kernel/src/session/tests.rs`: `resources_follow_the_working_process_tree`; a mirrored
+  worker's reading in `a_worker_uses_its_worktree_and_group_and_keeps_its_final_report`.
+- `crates/app/tests/session_room.rs`: `agent_resources_show_in_the_room_and_working_now`.
+- Run: `make check`, or `cargo test -p detached-kernel resources`.

@@ -1,5 +1,5 @@
 ---
-checked: 2026-12-02
+checked: 2026-12-07
 covers:
   - crates/kernel/src/session/plan_loop.rs
   - crates/core/src/sessions/plan_loop.rs
@@ -8,113 +8,87 @@ covers:
 
 ## Purpose
 
-Run a mission's ordered plan in one stage worktree. Reuse the mission worker, the checkout's
-defined check and the run-record store.
+Run a mission's ordered plan in one stage worktree, one fresh worker per step, gated by the
+checkout's defined check and recorded in the repository's run-record store.
 
 ## Public API
 
-- `loop` takes the stage worktree's absolute `repo`, its `branch` and ordered `steps`. Each step
-  has an `item`, a `check` and optional repo-relative `paths` for module doc lookup. An optional
-  positive `budget` counts reported input and output tokens for the whole plan.
-- `report_step` takes the full commit `sha` and a `summary`. Each worker attempt can submit one.
-- `resume_loop` takes the returned `plan` id and an optional retry `hint`. Patience and budget
-  pauses and trust checkpoints require approval in the conductor chat; in its Auto or Full mode
-  patience and budget pauses are allowed at once, trust checkpoints still wait for the user.
-  Reports go to its inbox. Any chat of a named session can launch and resume a plan.
-- `plans(scope, cx)` reads active steps on the local kernel or the subscribed host. Each
-  `StepView` carries the workset, conductor, step, total and current state.
+- `loop` host action: the stage worktree's absolute `repo`, its `branch`, ordered `steps` (`item`,
+  `check`, optional repo-relative `paths` for doc lookup) and an optional positive token `budget`.
+- `report_step` takes the full commit `sha` and a `summary`; one per worker attempt.
+- `resume_loop` takes the `plan` id and an optional retry `hint`; only the conductor chat can resume.
+- `plans(scope, cx)` lists `StepView`s (workset, conductor, step, total, `StepState`) from the
+  local kernel or the subscribed host.
 
 ## Flow
 
-1. Verify the checkout is a clean, trusted worktree in the mission, its agent settings are trusted
-   and its defined check allows agent starts. Capture the trust fingerprint and protected refs.
-   Show the plan, checkout, stage branch and starting SHA for confirmation, then publish initial STATE.
-   The launch returns its id after saving the approved plan in `active.json`. A failed save
-   returns an error and releases the checkout. The run then adds one session task per step (`by: loop:<plan id>`) before its first
-   step and saves their ids in its progress. Recovery reuses tasks marked with that plan id.
-   A passing step ticks its own task by id, so replaying the step ticks nothing new (`crates/kernel/src/workset/tasks.rs`). A failed task write
-   is a notice, never a stop.
-2. Wait for busy chats on the same provider before dispatching a step or retry, except the
-   conductor and chats waiting for the owner's answer. Open a
-   fresh worker conversation for each step in orchestrator mode, with the conductor's provider
-   and model choices. Its host actions are `proc` on the stage checkout and `report_step`.
-   Save the worker in the conductor's group; only the loop's first worker turns the conductor's
-   wake on, so the owner turning it off sticks. Give it the item, check, current STATE summary,
-   branch, SHA, previous verified report and matching `Docs::may_need` references. Save the
-   dispatch and its starting HEAD before sending the brief.
-3. Wait for the worker to end its turn and for its process to exit. Require a typed report that
-   names the clean stage HEAD and a commit descended from the step's starting point.
-4. Verify the trust fingerprint and protected refs before and after the defined check. Verify
-   stage HEAD again, then save the result, usage across attempts, report and check log id to the
-   repository's run-record store. Regenerate STATE before advancing or reporting a failure.
-5. On a failure, send the reason and any check log query to the conductor. A rate limit with
-   a future reset schedules a retry for that time. If the failure gives no reset, use the latest
-   future reset among the worker account's exhausted windows in the quota store. A failure
-   without a known reset pauses for resume. A retry reopens the same worker with the last reason,
-   STATE and any guidance.
-6. After two consecutive repeats of the same stage snapshot or gate failing set, pause for
-   approval and clear the streak on approved resume. Five unsuccessful attempts end the plan.
-   Usage-limit failures are exempt.
-   A spent budget also pauses for approval before another dispatch, even after a passing step.
-7. On startup, reopen active checkpoints in the workspace repositories. Restore saved pauses
-   and reset waits. For an interrupted dispatch, a clean descendant of the dispatched HEAD goes
-   through the gate using the saved report or the commit subject. A completed gate result for
-   that dispatch is reused. If the worktree is dirty, save the index and working tree to backup
-   refs, restore the worktree to its current HEAD and rerun the step in a fresh conversation.
-   A clean checkout at the dispatched HEAD with no report also reruns the step.
-8. Remote clients send prompts and approvals through the host chat and use its Stop action.
-   The host publishes active step state to the room. On reconnect the client takes a fresh
-   snapshot, including reports saved while its link was down.
+1. Launch runs from an active turn of a session chat. `Plan::prepare` and `Plan::guard` check a
+   clean, trusted stage worktree in the mission, trusted agent settings and a check process that
+   lets agents start it, and capture the trust fingerprint and protected refs (`Guard`).
+2. The owner confirms the plan, checkout, branch and starting SHA. The id is returned only after
+   `active.json` is saved; a failed save releases the checkout.
+3. Before the first step the run adds one session task per step (`tasks::plan_started`) and keeps
+   their ids in its progress; a passing step ticks its own task, so a replay ticks nothing new.
+4. Before each dispatch it waits for busy chats on the same provider, except the conductor and
+   chats waiting for the owner.
+5. Each step opens a fresh worker in orchestrator (Full) mode with the conductor's provider, model
+   and effort, joins it to the conductor's group (only the first worker turns wake on) and saves
+   the dispatch and its HEAD before sending the brief (`Plan::brief`).
+6. The brief carries the item, check, HEAD, STATE, the previous verified report and
+   `Docs::may_need` for the step's `paths`.
+7. After the turn ends and the worker process exits, the attempt needs an end-turn stop and a
+   `report_step` naming the clean stage HEAD, a descendant of the step's base.
+8. `verify` rechecks the guard and the report around `gate::run_once_on`, then saves the
+   `StepRecord` and regenerates STATE before advancing or reporting a failure.
+9. A failure goes to the conductor's inbox with any gate log query. A rate limit with a future
+   reset sleeps until then; without one the quota store's latest exhausted window is used; with
+   no known reset the plan pauses for resume.
+10. A retry reopens the same worker with the reason, STATE and hint; the next step gets a fresh one.
+11. The same stage snapshot or failing set unchanged twice pauses for approval (patience). Five
+    attempts end the plan, not counting usage-limit failures. A spent budget pauses before the next
+    dispatch, even after a pass.
+12. On startup `recover` reopens `active.json` in every workspace repository, restores pauses
+    and reset waits, and replays an interrupted dispatch through `Plan::recover`.
+13. Recovery verifies a clean descendant of the dispatched HEAD with the saved report or the
+    commit subject. A dirty tree is backed up and cleaned, and a clean HEAD with no report reruns
+    the step in a fresh conversation.
 
 ## Gotchas
 
-- The launch requires a one-time confirmation, allowed at once in the chat's Auto or Full mode.
-  The Council launch setting can refuse it.
-- One plan loop owns the checkout until it completes or stops. The worker commits its changes.
-- The worker, its defined processes and the plan's check start with Git transports disabled
-  through `GIT_ALLOW_PROTOCOL`. Orchestrator mode gives the worker a full shell.
-- The runner compares local branches to the approved baseline. A branch that existed then and
-  is checked out in no worktree pauses the plan if it moves or goes. The stage branch, branches
-  checked out elsewhere, new branches, tags, remote-tracking refs and the stash may change.
-  The owner's confirmation takes the current branches as the new baseline.
-- A trust change ends the active worker and saves a checkpoint. Resuming rechecks checkout
-  trust and agent settings before accepting the current fingerprint. A saved plan from before
-  trust baselines were recorded also requires confirmation before continuing.
-- The stage snapshot hashes the same checkout contents used for turn restore. The hash ignores
-  commit metadata and includes working changes. Each step tracks its own streak.
-- Budget checks use completed-turn records, so a turn can exceed the threshold before the plan
-  pauses. Approval at the budget pause authorizes the remaining work in the approved plan.
-- Group Stop cancels a worker, gate, pause or timer. Once a worker turn is underway, chat turns
-  take priority at the next dispatch.
-- `active.json` beside STATE holds the approved plan, current dispatch or result, and retry
-  state. Stop and completion remove it. A checkout or trust refusal pauses recovery until
-  `resume_loop` can recheck it.
-- Recovery reuses the saved step record ID and the attempt's inbox report ID. If the inbox
-  save fails, the settled checkpoint remains available for recovery.
-- Backup refs end in `/tree` and `/index` under `refs/detached/loop/`. Ignored files stay
-  in place unless already tracked or staged. Backup and cleanup leave the stage branch at its
-  current commit. A check interrupted before it records a result can run again.
-- STATE lives at `<git common dir>/detached/loop/<plan id>/STATE` and stays out of the checkout.
-  If publication fails, the loop stops and any saved attempt stays in the run-record store.
+- Launch and patience/budget resumes go through `ask_action`, allowed at once in Auto or Full
+  mode; trust checkpoints use `ask_user` and always wait. `CouncilStart::Never` refuses workers.
+- One plan loop owns the checkout until it stops or completes; `busy` also blocks during startup
+  recovery. The worker commits its own changes.
+- Worker, its processes and the check run with Git transports off through `GIT_ALLOW_PROTOCOL`;
+  orchestrator mode still gives the worker a full shell.
+- `Guard` compares local branches checked out in no worktree to the baseline; one that moves or
+  goes pauses the plan. The stage branch, checked-out branches, new branches, tags, remote refs
+  and the stash may change. Confirming takes the current branches as the new baseline.
+- A trust change ends the worker and checkpoints; resuming rechecks trust before accepting the
+  current fingerprint. A saved plan without a baseline also needs confirmation.
+- Budget counts completed turns, so a turn can overshoot before the pause. Approving the budget
+  pause authorizes the rest of the plan.
+- Group Stop cancels a worker, gate, pause or timer. Chats take priority again at each dispatch.
+- Stop and completion remove `active.json`. A checkout or trust refusal during recovery pauses
+  until `resume_loop` can recheck it.
+- Recovery reuses the step record id and the attempt's report id (`report:<plan>-<step>-<attempt>`),
+  so the record and inbox hold one result each.
+- Backups go to `refs/detached/loop/<dispatch id>/tree` and `/index`; ignored files stay unless
+  tracked or staged, and the stage branch is not moved.
+- STATE is `<git common dir>/detached/loop/<plan id>/STATE`, outside the checkout. A failed
+  publish stops the loop; saved attempts stay in the run-record store.
 
 ## Tests
 
-- `crates/core/src/sessions/plan_loop.rs` covers brief content, checkout and report validation,
-  rejecting a check that changes the worktree, detecting changed trust and protected branches,
-  blocking a Git push from a plan check, and classifying interrupted dispatches.
-- `crates/core/src/git/snapshot.rs` checks that both staged and working contents are backed up
-  before cleanup and ignored files are kept.
-- `crates/kernel/src/session/tests.rs` covers a failed gate, the resumed conversation, a fresh
-  worker for the next step, saved reports and metrics, and STATE on disk and in the brief after
-  approval. It also covers budget approval, patience, the hard stop, reset timing, and chat
-  priority before retry but not to a chat waiting for the owner, checkpointing a running step on trust revocation, and a confirmed
-  resume accepting a deleted branch.
-- The session tests also check a worker that sleeps to a saved reset without receiving one from
-  its own connection.
-- `crates/kernel/src/session/plan_loop.rs` replays saved dispatches and checks that a landed
-  commit reuses its gate result and a dirty checkout starts the step again with a backup.
-  `auto_mode_resumes_a_budget_pause_and_a_trust_checkpoint_still_waits` checks the two pauses
-  in Auto mode. Its loopback test finishes a worker during a drop, restarts from a saved pause and checks
-  that the gate ran once and the record and inbox each contain one result.
-- `crates/app/tests/chat.rs` covers the budget on the launch and continuation cards, the reason
-  for a trust checkpoint and declining either action.
+- `crates/core/src/sessions/plan_loop.rs`: `the_gate_and_report_are_bound_to_a_clean_stage_commit`,
+  `a_plan_gate_cannot_push`, `the_brief_includes_stage_state_previous_report_and_covered_docs`.
+- `crates/core/src/git/snapshot.rs`: `recovery_backs_up_staged_and_working_contents_before_cleaning`.
+- `crates/kernel/src/session/tests.rs`: `a_plan_*` cases for a failed launch save, in-place retry
+  then a fresh worker, trust revocation, a moved branch, patience and the hard stop, quota resets
+  and chat priority.
+- `crates/kernel/src/session/plan_loop.rs`: `auto_mode_resumes_a_budget_pause_and_a_trust_checkpoint_still_waits`,
+  `a_dropped_loop_reports_and_recovers_once_on_a_new_host`, `recovery_reuses_a_landed_steps_completed_gate`,
+  `recovery_backs_up_dirty_edits_and_dispatches_the_step_again`.
+- `crates/app/tests/chat.rs`: `a_plan_loop_shows_its_stage_branch_steps_and_budget_before_launch`,
+  `a_plan_loop_shows_why_trust_needs_a_new_confirmation`.
+- Run: `make check`, or `cargo test -p detached-kernel plan`.

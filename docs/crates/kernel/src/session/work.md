@@ -1,4 +1,5 @@
 ---
+checked: 2026-12-07
 covers:
   - crates/kernel/src/session/work.rs
 ---
@@ -7,55 +8,53 @@ covers:
 ## Purpose
 
 Run a brief from any chat of a named session in a fresh agent session on one of the session's
-worktrees and deliver the worker's report to that chat (the conductor).
+worktrees, and deliver the worker's final reply to that chat (the conductor). Also holds the
+worker plumbing (`Live`, `policy`, `spec`, `report`) the plan loop reuses.
 
 ## Public API
 
-- `detached_act` action `work` takes `repo` (the absolute checkout path), `brief`
-  (nonempty instructions) and optional `scope` (work item, file, repo and owner decision counts
-  and whether the brief fits one context). It returns `worker` (the conversation ID), `repo`
-  and, with scope, the historical `estimate` on dispatch.
-- `detached_read` returns the final reply or a failure summary as an inbox message
-  with `report: true`.
+- `work` host action: `repo` (absolute checkout), nonempty `brief` and optional `scope`. Returns
+  `worker` (conversation id), `repo` and, with a scope, the historical `estimate`.
+- The report reaches the conductor through `detached_read` as an inbox message with `report: true`.
 
 ## Flow
 
-1. The host resolves a usable, trusted worktree in the conductor's mission. The Council launch
-   setting controls dispatch. In Ask, the conductor's chat shows the checkout, full brief,
-   supplied scope and comparable history; in the chat's Auto or Full mode that card is allowed at
-   once and stays as a record (`Session::ask_action`). Without asking proceeds after validation.
-   Never refuses the call.
-2. The worker opens with the conductor's provider, model and effort, in its Auto or Full mode
-   when the conductor runs in one, else in asking mode.
-   The host saves the worker ID, conductor ID, checkout, brief and group membership together before sending the brief. A new group is created when
-   the conductor has none.
-3. The brief's turn saves the agreed scope with its run record. After the turn, the host saves the
-   report to the conductor's inbox before the notice and closes the worker. Dispatch turns on
-   the conductor's wake, so the report wakes it. Saving the report clears its dispatch in the same write.
-   On startup a pending dispatch produces an interrupted report from the original worker ID.
-4. The host keeps the worker running across link drops. It publishes group membership,
-   worker activity and saved reports to the conductor's scoped message view.
+1. `start` needs an active turn of a session chat. `sessions::worker_checkout` resolves a usable,
+   trusted worktree in the conductor's mission; with a scope, the run-record store gives an estimate.
+2. The Council launch setting (`CouncilStart`) decides: Never refuses, Without asking goes on, Ask
+   shows a card with checkout, brief, scope and estimate through `Session::ask_action` (allowed at
+   once in the chat's Auto or Full mode, where the card stays as a record).
+3. The worker opens with the conductor's provider, model and effort, and its Auto or Full mode
+   when the conductor runs in one, else asking mode.
+4. `inbox::dispatch` saves worker, conductor, checkout and brief, groups the worker with the
+   conductor (creating a group if needed) and turns the conductor's wake on, all before the brief.
+5. The brief's turn carries the scope into its run record. When the worker settles,
+   `inbox::save_report` saves `report` (final reply, error or why it stopped) and clears the
+   dispatch in one write; then the worker ends.
+6. On startup a dispatch with no report yields one interrupted report under the original worker id.
 
 ## Gotchas
 
-- The host rechecks the conductor's turn and launch setting before dispatch and validates
-  worktree membership and branch trust at worker startup and when the turn begins.
-- A plan loop reserves its stage worktree until the loop stops or completes.
-- The worker's host repo scope is its checkout. It can use group messages, permitted processes,
-  checks and watches. Group Stop cancels the brief.
-- Opening a worker's question through Needs you shows its live chat in the owning session.
-- If the inbox save fails, the host keeps the worker and retries the same report every minute.
-  The live conductor and Activity show the first error.
-- If the estimate lookup fails, the host reports the error and the worker can still dispatch.
-  The estimate uses the conductor's reported model while its selection matches the start of the
-  turn. Otherwise it uses the configured model. Comparability rules are in [run records](../../../core/src/run_record.md).
+- Policy, turn and plan-loop ownership (`plan_loop::busy`) are rechecked after the card and
+  before the brief. Worktree membership and branch trust are checked again at worker start.
+- A worker that crashes in Auto or Full restarts on the same conversation (`Live::finish`).
+- A provider that reopens the conductor or reuses an earlier worker conversation is refused.
+- The worker's repo scope is its checkout; it can use group messages, permitted processes, checks
+  and watches. Group Stop cancels the brief. The host keeps workers running across link drops.
+- A failed report save keeps the worker and retries every minute; the first error goes to the
+  conductor and Activity.
+- A failed estimate lookup is reported and does not block dispatch. The estimate uses the turn's
+  reported model while the model choice is unchanged, else the configured one; comparability is in
+  [run records](../../../core/src/run_record.md).
 
 ## Tests
 
-- `crates/core/src/host.rs` tests discovery and the action's arguments.
-- `crates/core/src/sessions/tests.rs` tests membership and branch trust.
-- `crates/kernel/src/session/tests.rs` covers Never and Without asking, worktree scope,
-  dispatch from a non-conductor chat in Auto mode without a waiting card and in Ask mode with one,
-  permission handling, group Stop, the saved report and reuse of the scoped turn record.
-- `crates/app/tests/chat.rs` covers approval, decline, opening a worker question and reading
-  the report. It also checks scope and historical estimates on the approval card.
+- `crates/core/src/host.rs`: `work_is_advertised_to_session_chats_and_requires_a_checkout_and_brief`.
+- `crates/core/src/sessions/tests.rs`: `work_requires_an_active_member_with_a_trusted_branch`.
+- `crates/kernel/src/session/tests.rs`: `a_worker_takes_the_conductor_s_permission_mode`,
+  `a_worker_uses_its_worktree_and_group_and_keeps_its_final_report`,
+  `auto_mode_starts_a_worker_from_any_session_chat_and_ask_mode_waits`.
+- `crates/kernel/src/inbox/tests.rs`: `a_worker_report_survives_a_failed_write_and_wakes_off_the_cap`,
+  `startup_reports_an_interrupted_worker_once`.
+- `crates/app/tests/chat.rs`: `a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox`.
+- Run: `make check`, or `cargo test -p detached-kernel worker`.

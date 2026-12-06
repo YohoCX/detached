@@ -1,68 +1,57 @@
 ---
+checked: 2026-12-07
 covers:
   - crates/kernel/src/forge.rs
   - crates/kernel/src/calls/forge.rs
   - crates/app/src/forge
   - crates/app/src/shell/popups/event_popover.rs
 ---
-# crates/kernel/src/forge.rs
+# Forge resources and calls
 
 ## Purpose
 
-The MR and pipeline views use scoped resources and typed calls to read and edit forge data with
-the workspace's repository and account configuration. The CI event popover uses the same calls
-for failed jobs and their logs.
+The MR, pipeline and job-log views read and edit forge data through scoped resources and typed
+calls, resolved with the serving kernel's repos and accounts. The CI event popover uses the same
+calls for failed jobs and their logs.
 
 ## Public API
 
-- `mrs(cx, scope, repo, filter)` returns the filtered list or a setup message.
-- `current_mr(cx, scope, repo, branch)` tracks the branch and upstream's MR.
-- `mr(cx, scope, repo, number)` loads the detail and discussion together.
-- `pipelines(cx, scope, repo, mr, all)` loads branch, all-branch or MR pipelines.
-- `loaded_pipelines(cx, repo)` looks up the current scope's branch pipelines.
-- `pipeline_hosts(cx, scope, repo)` loads setup and GitHub capability information.
-- `jobs(cx, scope, repo, project, pipeline)` loads a pipeline's stages and jobs.
-- `Scope::forge_read` dispatches a typed forge query on the workspace's owner.
-- `Scope::pipeline_jobs` and `Scope::job_log` read job metadata and trace pages.
-- `Scope::create_mr` submits the title, description and target from a form loaded by the owner.
-- `Scope::edit_forge` sends MR reviews and other MR edits, starts pipelines, and changes pipelines
-  and jobs.
-- `Scope::mr_comparison` checks the comparison refs and can fetch missing objects on the owner.
+- `mrs`, `current_mr`, `mr`, `pipelines`, `pipeline_hosts`, `jobs` — named resources keyed by
+  scope, repo and arguments; `loaded_pipelines(cx, repo)` finds the current scope's branch list.
+- `setup_problem(hosts)` — why MRs cannot load (no MR remote, no forge, no or ambiguous account).
+- `Scope::forge_read` — a `ForgeRead` query; `pipeline_jobs` and `job_log` wrap two of them.
+- `Scope::create_mr`, `edit_forge` (`ForgeEdit`: review, run, pipeline or job action) — writes.
+- `Scope::mr_comparison(cx, repo, mr, fetch_missing)` — checks objects, fetches if missing, compares.
 
 ## Flow
 
-1. A view attaches an interest to a resource keyed by machine, workspace, repo and query arguments.
-   The dispatcher resolves the forge and its account in the owning kernel.
-2. The MR list polls every 60 seconds. Branch and MR pipelines poll every five seconds while
-   active. Expanded pipelines refresh their jobs after a successful list reload. MR details reload
-   on refresh, a changed MR remote or a fresh connection.
-3. For a job log, the view passes the last accepted byte cursor on each poll. It drains pages the
-   host marks as available, polls again while the job is active and resumes that cursor after
-   reconnecting. GitHub serves final log text after completion, with steps available meanwhile.
-4. The first MR comparison checks for the Git objects on the workspace's owner. When needed, a
-   named fetch resolves the MR remote and refs there and reports progress through scoped Activity.
-   Comparisons and comment hunks use that checkout's Git history. The MR page shows a short reason
-   if fetching fails and logs the full diagnostic in Events.
-5. MR and pipeline writes invalidate their scoped resources. The client shows the outcome in
-   status feedback and keeps failures as notices in Events. The CI event popover can open the
-   failed job or pipeline URL in the client's browser.
+1. A view holds an `Interest` in a resource; the call runs on the scope's serving kernel, which
+   resolves the forge and account.
+2. Policies: the MR list polls every 60 s; pipelines every 5 s while one is pending or running;
+   details and jobs reload on refresh or their `On` events (`MrRemote`, `Mrs`, `Pipelines`, `Head`;
+   the branch MR also on `Fetched`). Polls pause while the window is hidden.
+3. A job log polls with the last accepted byte offset, drains pages marked `more`, and resumes
+   that offset after a reconnect. GitHub serves the log only after the job ends; steps show meanwhile.
+4. `mr_comparison` asks `NeedsMrFetch`; if objects are missing, `Call::FetchMr` runs a `Fetch !<n>`
+   Activity op on the serving kernel, then `Comparison` reads that checkout's history.
+5. Create and review writes publish `On::Mrs`, other edits `On::Pipelines`, to the scope.
 
 ## Gotchas
 
-- Log text is decoded separately from its byte cursor. A page ends before a split UTF-8 character,
-  and replacement characters from invalid bytes do not move the cursor.
-- Job documents saved before the optional pipeline ID still load their trace. Documents with
-  a pipeline ID can also reload job status, steps and the browser link.
-- Creation checks that the source branch and projects still match the form. Reviews and fetches
-  verify the MR's project. Read-only archived MRs compare the objects already present.
-- An action whose acknowledgment is lost reports an unknown outcome. Reconnect reloads forge
-  resources while leaving the action for the user to reconcile with the refreshed state.
+- Log text is decoded apart from its byte offset: a page ends before a split UTF-8 character, and
+  replacement characters do not move the offset.
+- A job document's `pipeline` is optional; without it only the trace loads (no status or steps).
+- Creation refuses if the source branch or projects no longer match the form; an MR fetch
+  refuses if the MR's target project changed.
+- The MR fetch outlives the tab that started it.
+- A lost acknowledgment is an unknown outcome; the refreshed resources show what happened.
 
 ## Tests
 
-`crates/kernel/src/forge.rs` compares local and loopback reads, checks refresh after a host
-review, and verifies that a host MR fetch gets the missing objects without moving refs.
-`crates/app/tests/forge.rs` covers loopback creation, approval, pipeline dispatch and cancellation,
-job retry, fetch error feedback, and job-log reconnect without a client forge account.
-`crates/app/tests/popups.rs` checks the CI failure log and browser link.
-`crates/core/src/forge/tests.rs` checks stale creation forms and log paging.
+- `crates/kernel/src/forge.rs`: poll policies, `forge_reads_match_on_loopback_and_fetch_refreshes_the_branch_mr`,
+  `mr_comparison_fetches_missing_objects_on_the_host`.
+- `crates/app/tests/forge.rs`: pipelines, jobs, logs, MR actions, `a_head_missing_here_is_fetched_and_its_failure_shows`,
+  `loopback_forge_routes_actions_and_resumes_a_live_job_log`.
+- `crates/app/tests/popups.rs`: `event_popover_anchors_to_ci_failure_and_council_finding`.
+- `crates/core/src/forge/tests.rs`: stale creation form, log paging and UTF-8 splits.
+- Run: `cargo test -p detached-kernel forge`, `make ui-test t=forge`.

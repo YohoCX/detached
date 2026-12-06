@@ -1,4 +1,5 @@
 ---
+checked: 2026-12-07
 covers:
   - crates/kernel/src/inbox.rs
   - crates/kernel/src/inbox
@@ -7,97 +8,65 @@ covers:
 # kernel::inbox
 
 ## Purpose
-Messages between agent sessions (PLAN-AGENT-HOST §9), including worker reports and watch results.
-Receivers read messages through `detached_read`'s `inbox` or `inboxPage`. A wake sends the fixed prompt `WAKE`.
+Messages between agent sessions ([decision](../../../decisions/2026-11-10-agent-messages.md)):
+inboxes, groups, worker reports, watch results, wake with its cap, and a group's Stop. Receivers read
+messages through `detached_read`'s `inbox` or `inboxPage`; the wake prompt `WAKE` carries none of it.
 
 ## Public API
-- `Messages::get(cx)` reads the local view. `Messages::in_scope(scope, cx)` reads the view for
-  a captured workspace. The view exposes `saved`, `group(id)`, `inbox(id)`, `watches()` and
-  `fresh_name()`.
-- `Watch { id, watcher, repo, target }`: what a live process or pipeline watch is about.
-- `Message.from` identifies the sender by conversation ID or `DETACHED`.
-- `inboxPage(after, limit, all)` returns up to 32 KiB of UTF-8 text and at most `limit` rows
-  (default 50, range 1–100). Each row's `cursor` resumes after its text, even within one report.
-  Append parts with the same ID until `complete` is true. An empty page ends the scan.
-- `join(cx, id, Some(name) | None)` — into a group, made if new, or out; an empty group goes.
-- `new_group(cx, id)` creates a group with the first available name and puts `id` in it.
-- `set_wake(cx, id, on)`.
-- `send(cx, from, &SendAct) -> Task<Result<String>>` saves a message for another member of the sender's group.
-- `join_worker(cx, conductor, worker)` saves both IDs in the conductor's existing group or creates one.
-- `report(cx, from, to, text) -> Task<Result<()>>` saves a worker's final report for its assigned conductor.
-  It follows that assignment across group changes. Repeating the same report is idempotent.
-- `watch(cx, watcher, &Identity, &WatchAct) -> Result<String>` — one message once a running process is ready
-  (or exits or fails first), or once a pipeline ends.
-- `workers(scope, cx)` lists the local worker sessions or the scope's mirrored workers.
-- `stop(cx, &session)` — cancels the running turns of the session's group and holds its wakes.
-- `WAKE`, `CAP` (5), `HELD` (the note of a wake refused), `DETACHED`.
+- `Messages::get(cx)` is the local `View`; `Messages::in_scope(scope, cx)` a captured workspace's.
+  `View` exposes `saved`, `group(id)`, `inbox(id)`, `watches()`, `fresh_name()`.
+- `join(cx, id, Some(name) | None)` moves into a group (made if new) or out; an empty group goes.
+- `new_group(cx, id)`, `set_wake(cx, id, on)`.
+- `send(cx, from, &SendAct)` saves a message for another member of the sender's group.
+- `report(cx, from, to, text)` saves a worker's final report (id `report:<worker>`) for its
+  conductor; the same text again is a no-op, a different one an error.
+- `watch(cx, watcher, &Identity, &WatchAct)`: one message once a running process is ready (or exits or
+  fails first), or once a pipeline ends. `Watch { id, watcher, repo, target }` describes one.
+- `workers(scope, cx)` lists the local worker sessions or the scope's mirrored ones.
+- `stop(cx, &session)` cancels the running turns of the session's group and holds its wakes.
+- `WAKE`, `CAP` (5), `HELD` (the note of a refused wake), `DETACHED` (sender of watch results).
 
 ## Flow
-1. `deliver` queues an inbox append. The writer saves to `messages.json` in the data directory before
-   publishing the updated inbox, posting a report notice, or waking the receiver. A hibernated, crashed or failed chat resumes on a new wake. A pending crash backoff still applies.
-   After host startup, an enabled unread report reopens its conductor even without a tab. Recovery
-   uses the indexed provider, session, tab and settings. For an older conversation it looks up
-   the visible mission by scratch folder or uniquely owned checkout.
-   A cold open uses Ask when the previous mode is unavailable. A failed save leaves the live state
-   intact. The read tool saves progress before returning. A paged read advances only for selected
-   text and marks a message read when its last byte is delivered. The original `inbox` read marks
-   every returned row. Both queries use only the caller’s scoped inbox.
-2. `Session::wake` defers wakes while a session starts or runs a turn. A queued report takes
-   priority over a watch, then a message. Once idle, ordinary wakes count against the group's
-   cap. Fresh reports are exempt in every mode, and watch results are exempt in Auto and Full.
-   If a woken turn fails with a report still unread, its retry uses the ordinary budget.
-   A known quota reset delays that retry in Auto and Full. The wake keeps the owner's Auto or
-   Full mode if the agent is already in it. Otherwise it uses Ask. If a switch is needed, the
-   backend must acknowledge it before the session records `Item::Woken` and sends `WAKE`.
-3. While a wake is pending or running, the session suspends always-rules and holds settings.
-   A refusal aborts the wake. After 10 seconds without acknowledgement, the session retries once.
-   A second timeout leaves the message unread, returns queued prompts and leaves the session idle. A later mode change away from the wake's mode cancels
-   the woken turn. Once idle with no wake due, `unwake` restores the owner's mode and applies held settings.
-4. `stop` holds all wakes, including report and watch wakes. During startup it returns queued prompts and
-   uses the selected backend's capabilities to decide whether to close the chat. A user's prompt in
-   any group member releases the hold and clears the count.
-5. Registering a watch enables wake for its watcher. `watch` observes the `Proc` entity, or holds an `Interest` in `forge::pipelines(repo)`, reloads
-   it every 10 s and reads only loads made after registration. An explicit id waits for that
-   pipeline to end. Without an id, the first fresh list sets the lowest eligible id to its
-   newest id if that pipeline is running, or the following id if it has ended. Three consecutive
-   load failures deliver the error. Each watch delivers once.
-6. Chat menu actions go through the scoped chat command. The serving kernel checks the current
-   session entry and queues the edit with the inbox writer. The subscription carries group
-   membership, relevant inboxes and watches, and active workers. The session room and chat menu
-   observe `Messages::global(cx)` and read the view for their own scope.
+1. Every edit goes through one writer task: it saves `messages.json` in the data directory, then
+   publishes the view, posts a "Worker report received" notice for a report, and wakes the receiver.
+   A failed save leaves the live state as it was.
+2. At startup the writer loads the store, wakes conductors with an unread report and wake on, and
+   reopens them even without a tab (`open_conductor`, via the chat index and the owning session).
+   A worker dispatched but never reported gets an "interrupted" report saved for its conductor.
+3. `Session::wake` defers while a session starts, runs a turn or waits for a quota reset; the
+   strongest pending reason wins (report, then watch, then message).
+4. `spend` checks the group's budget: messages count against `CAP`, watch results count outside Auto
+   and Full, reports never do. A Stop refuses all. A refused wake notes `HELD`.
+5. The woken turn keeps the owner's Auto or Full when the agent is in it, otherwise it runs in Ask.
+   The backend must acknowledge the mode switch before `Item::Woken` and `WAKE`; after 10 s without
+   it the session retries once, then leaves the message unread and the session idle.
+6. Once idle with no wake due, `unwake` restores the owner's mode and applies settings picked meanwhile.
+7. `stop` marks the group's budget stopped and cancels or ends its members and their plan-loop
+   workers. A user turn in any member (`user_turn`) clears the count and the hold.
+8. `watch` turns wake on for the watcher. A process watch observes the `Proc` entity. A pipeline watch
+   holds an `Interest` in `forge::pipelines`, refreshes it every 10 s and reads only fresh loads.
+9. Without a pipeline id, the first fresh list fixes the lowest eligible id: the newest if running,
+   else the one after. Three load failures in a row deliver the error. Each watch fires once.
+10. Remote: `capture` sends a scope its groups, the inboxes and wake of its conversations, plans and
+    groupmates, its watches and working workers; `project` installs that as the mirror.
 
 ## Gotchas
-- A cursor follows a message ID in delivery order as messages arrive or become read. Pass
-  `all: true` to replay previously completed rows. Retries preserve the furthest delivered byte.
-  A partial cursor requires the preceding text to have been read and can replay the final part after completion.
-- Inboxes, groups and wake preferences follow conversation IDs across tab closes and app restarts.
-  Deleting a conversation clears its own inbox and membership. Wake counts and watches live in memory.
-- Groups can span workspaces on the same host. A subscription includes the host's group roster
-  for the Join menu and inboxes for the workspace's conversations, active plans and groupmates.
-- Report wakes honor the recipient's wake setting. A conversation that resumes with wake enabled
-  can pick up an unread report received while its agent was closed.
-- A wake that changes mode requires an acknowledged in-session switch. In Auto or Full,
-  the woken turn's action cards are allowed at once (`Session::free` reads the live mode).
+- Inboxes, groups and wake follow conversation IDs across tab closes and restarts; deleting a
+  conversation (`forget`) clears its inbox, membership, wake and dispatch. Counts and watches are memory only.
+- Groups span workspaces on one host; the budget key is the group name (or the id when ungrouped).
+- A report follows its dispatch, not the group: moving the worker elsewhere still reaches the conductor.
+- `inboxPage` (in `host/exec.rs`): up to 32 KiB and `limit` rows (default 50, 1–100). A cursor is
+  `<byte>:<id>`; a partial cursor past the read bytes is refused. `all: true` replays read rows.
+- A message is marked read only when its last byte was delivered; the plain `inbox` read marks all rows.
+- In Auto or Full the woken turn's action cards are allowed at once (`Session::free` reads the live mode).
 
 ## Tests
-- `crates/kernel/src/host/tests.rs` covers partial retries across reload, arrivals, scoped cursors,
-  metadata-only reads and refused responses. The executor tests page a queue over 256 KiB.
-- `crates/kernel/src/inbox/tests.rs` on `fake_claude` (`fake-wake:`, `reply`, `bash`): a message is
-  a tool result and never prompt text; wake only with wake on, and after a busy turn; the sixth
-  woken turn held until a user turn; always-rules suspended; `edits` asked in and back after; `auto` woken in
-  `auto` with its `define` card allowed at once; `full` woken in `full`; a
-  frame in another mode stops the turn; two sessions finish one change and one Stop ends both; a
-  process ready in Auto wakes its watcher at the cap. Pipeline tests cover exact ids,
-  transient and repeated errors, and delivery once.
-- The same tests cover a reload, a report save failure and retry, a report waking at the cap, and a
-  resumed receiver waking for an unread report.
-- Codex and Antigravity tests cover confirmed wakes asking from Edits, in Auto from Auto, and
-  previous mode restoration.
-  The direct Codex test covers a refused switch. The adapter test covers a missing acknowledgement
-  on both attempts, the returned prompt, and a successful retry. A hibernation test checks that an ordinary wake survives the reopen.
-- `crates/app/tests/chat.rs` checks the message menu after reopening a chat and the inbox after a
-  delayed wake acknowledgement. Its loopback chat creates a group and changes its wake preference
-  from the host mirror.
-- `crates/app/tests/session_room.rs` covers a group message visible in the room and saved on disk,
-  with a live process watch alongside it.
+- `crates/kernel/src/inbox/tests.rs` on `fake_claude`, Codex and Antigravity: reload, a report through a
+  failed save, wake only with wake on, the sixth woken turn held, always-rules suspended, wake modes per
+  provider, a missing ack, Stop ending both sessions, process and pipeline watches, the interrupted worker.
+- `crates/kernel/src/host/tests.rs`: `inbox_pages_mark_only_returned_text_and_keep_the_cursor_across_arrivals`,
+  `oversized_inbox_report_reassembles_across_retries_and_reload`.
+- `crates/app/tests/chat.rs` (`message_group_and_wake_survive_closing_and_reopening_a_chat`,
+  `chats_in_one_group_message_each_other_and_a_message_wakes_the_one_with_wake_on`) and
+  `crates/app/tests/session_room.rs`.
 - Run: `cargo test -p detached-kernel inbox::`.
