@@ -9,7 +9,7 @@ main() {
   dir=${DETACHED_DIR:-/Applications}
   [ "$(uname -s)" = Darwin ] || { echo "This script installs the macOS app only." >&2; exit 1; }
   if [ -z "${DETACHED_URL:-}" ] && [ "$(sw_vers -productVersion | cut -d. -f1)" -lt 15 ]; then
-    echo "Detached needs macOS 15; older Macs can install v0.3.0 (see the README)." >&2
+    echo "Detached needs macOS 15." >&2
     exit 1
   fi
   # Apple silicon says 1 even to a shell under Rosetta.
