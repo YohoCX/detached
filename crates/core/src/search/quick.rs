@@ -149,6 +149,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "a benchmark: run it alone, in release, on an idle machine"]
     fn fifty_thousand_files_rank_in_under_100_ms() {
         let dirs = [
             "src",

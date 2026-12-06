@@ -356,7 +356,7 @@ mod tests {
             matches!(&r, Err(Error::Other(e)) if e.contains("no response")),
             "{r:?}"
         );
-        assert!(start.elapsed() < Duration::from_secs(8));
+        assert!(start.elapsed() < crate::testutil::scaled(Duration::from_secs(8)));
         assert!(group_gone(&pgid));
     }
 

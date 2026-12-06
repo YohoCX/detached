@@ -1609,7 +1609,10 @@ mod tests {
         let id = activity(cx, |s, _| s.ops[0].id) as usize;
         let start = Instant::now();
         while activity(cx, |s, _| s.ops[0].line.is_empty()) {
-            assert!(start.elapsed() < Duration::from_secs(10), "no progress");
+            assert!(
+                start.elapsed() < detached_core::testutil::scaled(Duration::from_secs(10)),
+                "no progress"
+            );
             let tick = cx.executor().timer(Duration::from_millis(10));
             cx.foreground_executor().block_test(tick);
         }

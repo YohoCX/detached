@@ -1038,7 +1038,7 @@ mod tests {
         let began = std::time::Instant::now();
         let r = prepare(&sb.state, &s, "t", "run", hung, &stop);
         assert!(matches!(r, Err(Error::Cancelled)));
-        assert!(began.elapsed() < std::time::Duration::from_secs(5));
+        assert!(began.elapsed() < crate::testutil::scaled(std::time::Duration::from_secs(5)));
         assert!(!tree::trusted_root(&sb.state, "run").exists());
     }
 }

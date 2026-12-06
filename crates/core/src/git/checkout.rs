@@ -461,7 +461,10 @@ mod tests {
         let start = Instant::now();
         assert_eq!(go(&sb, &work, "other"), Switched { warning: None });
         let took = start.elapsed();
-        assert!(took < Duration::from_secs(7), "{took:?}");
+        assert!(
+            took < crate::testutil::scaled(Duration::from_secs(7)),
+            "{took:?}"
+        );
         assert!(sb.state.locks.get(&work).try_lock().is_ok());
         let count = || std::fs::read_to_string(&ticks).map_or(0, |t| t.lines().count());
         let deadline = Instant::now() + Duration::from_secs(30);

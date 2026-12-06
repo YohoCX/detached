@@ -494,7 +494,10 @@ mod tests {
         let run = std::thread::spawn(move || owner::show(&data, display));
         let start = Instant::now();
         while !run.is_finished() {
-            assert!(start.elapsed() < Duration::from_secs(10), "show timed out");
+            assert!(
+                start.elapsed() < detached_core::testutil::scaled(Duration::from_secs(10)),
+                "show timed out"
+            );
             let tick = cx.executor().timer(Duration::from_millis(10));
             cx.foreground_executor().block_test(tick);
         }

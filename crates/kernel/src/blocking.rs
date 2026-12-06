@@ -210,7 +210,7 @@ mod tests {
         let items: Vec<i32> = batches.iter().flatten().copied().collect();
         assert_eq!(items, (0..1000).collect::<Vec<_>>());
         assert!(batches.len() < 1000, "items come in batches");
-        assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(start.elapsed() < detached_core::testutil::scaled(Duration::from_secs(10)));
     }
 
     #[gpui::test]

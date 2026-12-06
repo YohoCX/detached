@@ -215,7 +215,7 @@ mod tests {
         let zdotdir = dir.path().to_str().unwrap();
         assert!(login_env("/bin/zsh", &[("ZDOTDIR", zdotdir)]).is_some());
         assert!(
-            start.elapsed() < Duration::from_secs(4),
+            start.elapsed() < crate::testutil::scaled(Duration::from_secs(4)),
             "{:?}",
             start.elapsed()
         );
