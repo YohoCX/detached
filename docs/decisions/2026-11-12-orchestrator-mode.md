@@ -1,31 +1,21 @@
 # Orchestrator mode, and trust by workspace or repo
 
-Decided by the owner on 2026-11-12.
+2026-11-12, the owner.
 
-- **Free agents, reviewed as commits.** On trusted work, agents get free access while the owner
-  orchestrates and reviews their work as commits.
-- **Trusted subject: orchestrator mode.**
-  - Agents and panel finders get the full shell, the file tools and commits, with no permission
-    prompts and no sandbox.
-  - Each works in its own worktree on its own branch. Verifiers read in the pinned tree, with no
-    branch.
-  - Detached shows each one's commits, and the owner merges what he wants.
-  - Fix on a trusted subject is the same flow.
-- **Untrusted subject:** a sandboxed, read-only review, and no Fix
-  ([decision](2026-11-12-untrusted-read-only.md)).
-- **Trust by workspace or repo.**
-  - The owner can mark a whole workspace or a single repo trusted, such as work projects.
-    Trusted in it: local branches with no upstream or with an upstream on a `refs/heads/*` branch of
-    the repo's own remote, colleagues' remote branches (refs that every fetch refspec of the remote
-    able to produce them maps from `refs/heads/*`), and MRs and branches from that remote.
-    Untrusted in it: a branch whose upstream is `refs/pull/*`, `refs/merge-requests/*`, another
-    remote or a URL. That is a best-effort guard against the common fork checkouts (`gh pr
-    checkout`, `glab mr checkout`), not a guarantee. Code the owner brings into a trusted repo's
-    checkout any other way is the owner's, as with running `claude` there from a terminal.
-  - MRs from a fork stay untrusted unless "include forks" is ticked for that repo or workspace.
-  - The per-branch mark stays for repos not trusted as a whole.
-  - Marks are shown on the Sharing page and in each panel's start dialog, stored per machine in the
-    personal scope, and never shared through git.
-- **Rejected:** trust only per branch.
-- **Plan:** [PLAN-COUNCIL.md](../../PLAN-COUNCIL.md) §3, §4, §12;
-  [PLAN-AGENT-HOST.md](../../PLAN-AGENT-HOST.md) §4, §5.
+- On a trusted subject, agents and Council finders get the full shell, file tools and commits, with
+  no permission prompts and no sandbox. Each works in its own worktree on its own branch; verifiers
+  read in the pinned tree. Detached shows their commits and the owner merges what he wants. Fix is
+  the same flow.
+- An untrusted subject gets a read-only review and no Fix
+  ([2026-11-12-untrusted-read-only.md](2026-11-12-untrusted-read-only.md)).
+- The owner can mark a whole workspace or repo trusted. Trusted in it: local branches with no
+  upstream or one on a `refs/heads/*` branch of the repo's own remote, colleagues' branches of that
+  remote, and its MRs. Untrusted: a branch whose upstream is `refs/pull/*`,
+  `refs/merge-requests/*`, another remote or a URL, a best-effort guard against the common fork
+  checkouts. Code the owner brings in any other way is his, as with `claude` in a terminal.
+- MRs from a fork stay untrusted unless "include forks" is ticked for that repo or workspace. Repos
+  not trusted as a whole keep the per-branch mark.
+- Marks show on the Sharing page and in Council's start form, are stored per machine in the
+  personal scope and never shared through git.
+
+Rejected: trust only per branch.

@@ -1,25 +1,13 @@
 # Panels is renamed Council
 
-**Decided by the owner on 2026-11-18.**
+2026-11-18, the owner.
 
-## What was decided
+- The multi-agent feature (review, gate, triage, plan review, dialectic, brainstorm) is Council
+  everywhere: the app and its tab, its stats, actions, element ids, modules, types and the read
+  tool's fields.
+- What 0.6.0 wrote as "Panels" (the settings block, keymap overrides, `ui.json` keys and tabs, run
+  records) moved over once, with no alias kept.
+- Why: "panel" already names parts of the window, and a dialectic or brainstorm is not a review
+  panel's work.
 
-- The multi-agent feature (review, gate, triage, plan review, dialectic, brainstorm) is **Council**
-  everywhere: the app and its tab, Council stats, the action `panel.council`, element ids
-  `council.*`, the modules `core::council`, `kernel::council` and `crates/app/src/council`, the
-  types (`Doc::Council`, `CouncilTask`, `CouncilStats`), the read tool's `councils` and `Council`,
-  and the plan, [PLAN-COUNCIL.md](../../PLAN-COUNCIL.md).
-- 0.6.0 shipped "Panels", so what an install holds moves over once, with no alias kept after it:
-  the settings block, the `keymap.json` override, `ui.json`'s keys and saved tabs, and each repo's
-  run records ([PLAN-WORKSPACES.md](../../PLAN-WORKSPACES.md) §13 lists them).
-- It goes before W6, so the per-workspace Council writes the new names once.
-
-## Why
-
-- "Panel" already names parts of the window: dock panels, `panel.project`, `panel.log`, the side
-  panel.
-- The modes go beyond review: a dialectic and a brainstorm are not a review panel's work.
-
-## Rejected
-
-Roundtable, Bench, Jury.
+Rejected: Roundtable, Bench, Jury.
