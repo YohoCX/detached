@@ -1,8 +1,8 @@
 # Detached — vault plan
 
-**Status (2026-12-02): brainstorm settled with the owner, not started. After 0.8.0.**
+**Status (2026-12-02): settled with the owner, not started.**
 
-Decision: [vault](docs/decisions/2026-12-02-vault.md).
+Decision: [vault](../decisions/2026-12-02-vault.md).
 
 The vault holds what a workspace or repo needs but git must not track: ADRs, structure, BA documents, plans,
 research, notes. People and agents read and write it; it syncs between paired devices, and marked parts publish to
