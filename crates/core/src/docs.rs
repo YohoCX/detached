@@ -118,8 +118,9 @@ impl Docs {
             n.sort();
             n
         };
-        for n in names(repo).into_iter().filter(|n| n.starts_with("PLAN")) {
-            all.push(doc(n.clone(), Kind::Plan, file(&n)));
+        for n in names(&repo.join("docs/plans")) {
+            let p = format!("docs/plans/{n}");
+            all.push(doc(p.clone(), Kind::Plan, file(&p)));
         }
         for n in names(&repo.join("docs/decisions")).into_iter().rev() {
             let p = format!("docs/decisions/{n}");
@@ -451,9 +452,10 @@ mod tests {
         );
         w("src/watch.rs", "fn watch() {}\n");
         w(
-            "PLAN-X.md",
+            "docs/plans/X.md",
             "---\ncovers: src, crates/x/\n---\n# Plan X\n\n## Steps\nOne.\n",
         );
+        w("PLAN-OLD.md", "# Not a plan: plans live in docs/plans\n");
         w("docs/decisions/2026-01-02-b.md", "# B\n");
         w("docs/decisions/2026-01-01-a.md", "# A\n");
         w("docs/KEYMAP.md", "# Keys\n");
@@ -474,7 +476,7 @@ mod tests {
             [
                 ("docs/watch.md", Kind::Module),
                 ("docs/store.md", Kind::Module),
-                ("PLAN-X.md", Kind::Plan),
+                ("docs/plans/X.md", Kind::Plan),
                 ("docs/decisions/2026-01-02-b.md", Kind::Decision),
                 ("docs/decisions/2026-01-01-a.md", Kind::Decision),
                 ("docs/KEYMAP.md", Kind::Contract),
@@ -528,7 +530,7 @@ mod tests {
         let r = repo(&sb, true);
         let write = |p: &str, text: &str| fs::write(r.join(p), text).unwrap();
         write(
-            "PLAN-X.md",
+            "docs/plans/X.md",
             &format!(
                 "---\ncovers: src\n---\n# Delivery\n\nWait for quiescence.\n\n## Rollout\n\
                  Promote the immutable snapshot.\n\n## History\n{}",
@@ -550,7 +552,7 @@ mod tests {
         let docs = Docs::read(&r);
         let hits = docs.find("IMMUTABLE SNAPSHOTS");
         assert_eq!(hits.len(), 2);
-        assert_eq!(hits[0].doc.path, "PLAN-X.md");
+        assert_eq!(hits[0].doc.path, "docs/plans/X.md");
         let rollout = hits[0].section.unwrap();
         assert_eq!((rollout.heading.as_str(), rollout.line), ("Rollout", 8));
         assert_eq!(rollout.text, "Promote the immutable snapshot.");
@@ -584,7 +586,7 @@ mod tests {
         let docs = Docs::load(&env, &r);
         assert_eq!(stale(&docs, "docs/watch.md"), ["watch moved"]);
         assert!(stale(&docs, "docs/store.md").is_empty());
-        assert_eq!(stale(&docs, "PLAN-X.md"), ["other", "watch moved"]);
+        assert_eq!(stale(&docs, "docs/plans/X.md"), ["other", "watch moved"]);
         sb.commit(
             &r,
             "docs/watch.md",
@@ -641,7 +643,7 @@ mod tests {
             needs
         );
         assert!(changed(&["src/watch.rs", "docs/watch.md"]).is_empty());
-        assert!(changed(&["src/watch.rsx", "PLAN-X.md"]).is_empty());
+        assert!(changed(&["src/watch.rsx", "docs/plans/X.md"]).is_empty());
         let r = sb.path("repo");
         fs::write(
             r.join("docs/watch.md"),

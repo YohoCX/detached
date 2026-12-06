@@ -12,7 +12,8 @@ tool's `docs`, the Docs app and a turn's "docs may need" item. It only reads: ag
 
 ## Public API
 - `Docs::read(repo)`: `index` (whether `docs/INDEX.md` exists) and `all`: index docs in order
-  (`Kind::Module`), root `PLAN*.md`, `docs/decisions/` newest first, the three contracts.
+  (`Kind::Module`), `docs/plans/*.md` (`Kind::Plan`), `docs/decisions/` newest first, the three
+  contracts.
 - `Docs::load(env, repo)`: `read`, plus `newer` (covered commits after the doc's own) per doc.
 - `Docs::find(query)`: up to two hits, each with its best section or the whole doc.
 - `Docs::may_need(changed)`: a `Need` per module doc covering a changed file, with the section to

@@ -45,7 +45,7 @@ fn the_docs_app_shows_the_index_sections_their_cites_staleness_and_decisions_by_
                      Debounced in `src/w.rs:3`.\n",
                 ),
                 ("src/w.rs", "1\n2\n3\n"),
-                ("PLAN-A.md", "# Plan A\n\n## Steps\nOne.\n"),
+                ("docs/plans/A.md", "# Plan A\n\n## Steps\nOne.\n"),
                 ("docs/decisions/2026-01-01-old.md", "# Old\n"),
                 ("docs/decisions/2026-02-01-new.md", "# New\n"),
                 ("docs/KEYMAP.md", "# Keys\n\n| a | b |\n"),
@@ -66,7 +66,7 @@ fn the_docs_app_shows_the_index_sections_their_cites_staleness_and_decisions_by_
         cx.update(|_, cx| kernel::waiting::Waiting::get(cx).entries().next().is_none()),
         "a stale doc stays off Needs you"
     );
-    assert_eq!(label(cx, "docs.doc.PLAN-A.md"), "PLAN-A.md");
+    assert_eq!(label(cx, "docs.doc.docs/plans/A.md"), "docs/plans/A.md");
     let decisions = cx.update(|w, cx| {
         w.render_frame(cx);
         let ids = [

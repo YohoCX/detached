@@ -447,11 +447,12 @@ fn docs_search_plans_and_decisions_in_a_repo_without_an_index(cx: &mut TestAppCo
     let (_dir, _forge, _, b) = boot(cx);
     let at = |p: &str| Path::new(&b).join(p);
     std::fs::create_dir_all(at("docs/decisions")).unwrap();
+    std::fs::create_dir_all(at("docs/plans")).unwrap();
     let plan = format!(
         "# Rollout\n\n## Steps\nRotate the checkpoint.\n\n## Detail\n{}",
         "filler\n".repeat(100)
     );
-    std::fs::write(at("PLAN-ROLL.md"), plan).unwrap();
+    std::fs::write(at("docs/plans/ROLL.md"), plan).unwrap();
     let decision = "docs/decisions/2026-01-02-b.md";
     std::fs::write(at(decision), "# B\nKeep the last checkpoint.\n").unwrap();
 
@@ -466,7 +467,7 @@ fn docs_search_plans_and_decisions_in_a_repo_without_an_index(cx: &mut TestAppCo
         out,
         json!({"data": {"repo": {
             "docs": [
-                {"path": "PLAN-ROLL.md", "heading": "Steps", "line": 3,
+                {"path": "docs/plans/ROLL.md", "heading": "Steps", "line": 3,
                     "text": "Rotate the checkpoint."},
                 {"path": decision, "heading": null, "line": 1,
                     "text": "# B\nKeep the last checkpoint."}
