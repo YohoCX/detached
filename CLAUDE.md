@@ -8,14 +8,17 @@ and restores, plan-loop recovery backups under `refs/detached/loop/` and checkou
 the git-dir store and Share / Make local moves, a file saved in its tab, and Review's local
 fast-forwards and branch pushes for an MR set. The host makes the same writes on its machine.
 - `crates/core`: the backend (git, forge, accounts, search, settings, store, the agents' processes
-  and PTYs in `proc`, defined processes in `processes`, plugins from a folder in `plugins`, the env store in `secrets`, the agent backend seam in `backend`, Claude's direct client in the private `claude`
-  with `fake_claude`, Codex's direct client in the private `codex` with `fake_codex`, and trust), blocking
-  Rust, no UI types.
+  and PTYs in `proc`, defined processes in `processes`, plugins from a folder in `plugins`, the env
+  store in `secrets`, the agent backend seam in `backend`, Claude's direct client in the private
+  `claude` with `fake_claude`, Codex's in the private `codex` with `fake_codex`, and trust),
+  blocking Rust, no UI types.
 - `crates/acp`: the ACP client on `agent-client-protocol`, a blocking API whose async deps stay
   inside, and `fake_acp`, the scripted agent the tests run.
 - `crates/kernel`: the app's live state and its exchange as GPUI entities (`blocking`, `ui_state`,
   `Activity`, `Doc`, `Session`, the `Settings` snapshot), on gpui-pre alone; it draws nothing. See [the kernel decision](docs/decisions/2026-12-07-kernel.md).
 - `crates/app`: the client on GPUI (gpui-kit), binary `detached`; see [the native client decision](docs/decisions/2026-12-07-native-client.md).
+- `crates/remote`: the iroh link between desktop and host, on its own Tokio runtime.
+- `crates/server`: `detached-server`, the self-hosted relay.
 - `crates/forge-fake`: a local GitLab and GitHub Enterprise for the tests.
 
 ## Commands
@@ -113,8 +116,8 @@ bundle's `LSHandlerRank`) make Detached their default app.
 
 ## Tests
 
-- Core: unit tests next to the code, temp repos through `testutil::Sandbox`, no network except the
-  local fakes.
+- Core: unit tests next to the code, temp repos through `git::testutil::Sandbox`, no network
+  except the local fakes.
 - Kernel: unit tests next to the code, in GPUI's test context without a window, on GPUI's clock.
 - Native UI: `crates/app/tests/<vertical>.rs` with the kit's headless harness, real git, the forge
   fake. A new behavior gets a test unless it would be expensive; say so in the commit.
@@ -143,13 +146,14 @@ bundle's `LSHandlerRank`) make Detached their default app.
 
 ## Docs
 
+- Layout: [repo layout](docs/decisions/2026-12-07-repo-layout.md). The root keeps README,
+  CLAUDE.md and LICENSE only; README describes what a user installs today.
 - Plans in docs/plans/ keep a dated status line; update it when a step closes. A finished plan is
   deleted: its decisions go to docs/decisions/, what is left to docs/BACKLOG.md.
-- docs/KEYMAP.md is the keymap contract; docs/BACKLOG.md takes features, docs/TECHDEBT.md bugs and
-  shortcuts found along the way.
+- docs/KEYMAP.md and docs/THEMES.md are contracts; docs/BACKLOG.md takes features, docs/TECHDEBT.md
+  bugs and shortcuts found along the way.
 - docs/decisions/ holds one file per owner decision, `YYYY-MM-DD-<topic>.md`: what was decided,
   why, what was rejected. Write one when the owner settles a question; plans link to it.
-- README describes what a user installs today.
 
 ## Git
 

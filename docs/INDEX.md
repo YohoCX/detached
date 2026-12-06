@@ -2,7 +2,7 @@
 
 Use one line per module doc, `- <doc> — <covered paths> — read when <trigger>.` The read tool's
 `docs(query)` uses these lines to route module docs and searches decisions by text.
-docs/decisions/2026-11-12-docs-mechanism.md decided the layout.
+docs/decisions/2026-11-12-docs-mechanism.md and 2026-12-07-repo-layout.md decided the layout.
 
 - docs/crates/acp/src/history.md — crates/acp/src/history.rs — read when changing the parser for Antigravity's transcript files.
 - docs/crates/app/src/chat.md — crates/app/src/chat, crates/kernel/src/chat.rs, crates/kernel/src/session.rs, crates/core/src/chat_index.rs — read when changing chat ownership, restored chat tabs, a session's chat list, mirrored feeds, mission tabs, worker approval cards, restart, hibernation, composer quota or terminal handoff.
