@@ -1,117 +1,91 @@
+---
+checked: 2026-12-07
+covers:
+  - crates/remote/src
+  - crates/app/src/remote.rs
+---
 # crates/remote/src
 
 ## Purpose
 
-`detached-remote` owns iroh and its Tokio runtime. The app adapts authenticated QUIC streams to
-the kernel's framed byte pipes. The host kernel remains responsible for device approval,
-revocation and workspace authorization.
+`detached-remote` owns iroh and its own two-thread Tokio runtime, and turns authenticated QUIC
+streams into the kernel's framed byte pipes. Device approval, revocation and workspace
+authorization stay with the host kernel. Decisions: [transport](../../decisions/2026-11-27-remote-transport.md),
+[relay](../../decisions/2026-11-30-remote-relay.md), [prediction](../../decisions/2026-12-01-rm37-sample-before-dial.md).
 
 ## Public API
 
-- `Link::bind(key, relays, max_frame)` opens an endpoint and returns its bounded inbox of
-  `Incoming { peer, pipe }` requests.
-- `Link::open(addr)` opens a `BytePipe` to the given `EndpointId` or `EndpointAddr`.
-- `Link::id()` and `Link::addr()` provide the local identity and the current invitation hints.
-- `Link::set_relays(relays)` changes the relay map while keeping the endpoint and its live connections.
-- `Link::relay_latencies()` reports the latest HTTPS measurements for the configured relay URLs.
-- `Link::network_report()` returns a plain `NetworkReport` (UDP IPv4/IPv6 reachability, per-destination port mapping behavior, preferred relay and measured relay latencies).
-- `Link::check_network(relays)` takes a fresh report against the selected relay list.
-- `Link::try_direct(peer)` restarts prediction on the peer's live relay connection and returns, within
-  20 seconds, a line naming what it tried and whether a direct path is in use.
-- `Link::path(peer)` reports the selected address and QUIC RTT of an outbound connection
-  with `PathKind::Relayed`, `Direct` or `Predicted`.
-- `Link::close()` closes the endpoint and its connections.
-- `Relays` and `OwnedRelay` describe the maintained relay list. `Relays::urls()` returns its URLs
-  after checking the own-relay addresses.
-- `Link::relay_identity(url)` fetches the relay key and derives its four comparison words.
-- `Link::enroll(relay, code)` enrolls the host key with the relay that issued the one-time code.
-- `Link::grant(relay, revision, expires_at)` signs the own-relay grant for an invitation.
-- `Link::admit(relay, host, grant)` verifies the host's grant and reserves a relay slot for the client key.
-- `Link::sync_roster(relays, roster)` replaces the pending allowlist snapshot for the host's own relays.
-- `remote::client(cx)` and `remote::host(cx)` return the desktop's lazily started endpoints.
-- `remote::open(link, addr)` opens a kernel pipe for an invitation knock.
-- `remote::connect(addr, workspace, cx)` uses the same transport for a paired workspace and its calls.
+- `Link::bind(key, relays, max_frame)` opens the endpoint and returns a bounded inbox of
+  `Incoming { peer, pipe }`; `Link::open(addr)` dials a `BytePipe`; `close()` ends both.
+- `id()`, `addr()` give the identity and invitation hints; `set_relays` swaps the relay map
+  keeping live connections.
+- `relay_latencies()`, `network_report()` (a plain `NetworkReport`) and `check_network(relays)`
+  (a fresh report from a short-lived endpoint, five-second wait) serve diagnostics.
+- `path(peer)` gives the selected route, RTT and `PathKind` (`Relayed`, `Direct`, `Predicted`);
+  `try_direct(peer)` restarts prediction and answers within 20 s with what it tried.
+- `Relays { public, owned }` (public on by default) and `OwnedRelay`; `Relays::urls()` validates.
+- Own relay: `relay_identity(url)` (key and four comparison words), `enroll(relay, code)`,
+  `grant(relay, revision, expires_at)`, `admit(relay, host, grant)`, `sync_roster(relays, roster)`.
+- App side (`crates/app/src/remote.rs`): `client(cx)` and `host(cx)` start endpoints lazily;
+  `open(link, addr)` makes a kernel pipe; `connect(addr, workspace, cx)` returns a paired `Remote`.
 
 ## Flow
 
-1. Desktop startup observes the persistent device roster and `remote_relays` settings block
-   in `crates/app/src/remote.rs`. A host with access enabled starts accepting streams. The client
-   reads its `remote_hosts` settings block and reconnects each paired host in the background.
-   The switcher shows each host's status while the active workspace stays local at startup.
-2. An invitation supplies the host's endpoint ID and address hints. With public relays enabled,
-   iroh's n0 lookup can also resolve the ID. For enrollment, compare the relay fingerprint, then
-   submit the signed proof. A joining device submits its own-relay grant before dialing that relay.
-   If the grant is refused, the device still tries to dial using any access it already has.
-   On approval the client saves the host's name, endpoint ID, relay URLs, direct addresses, workspace
-   ID and last seen time. Remove in the workspace switcher and revocation clear the saved entry.
-3. Before a new relay-capable IPv4 dial sends its first packet to the host, including on reconnect,
-   the client waits up to 1.5 seconds for a fresh UDP mapping from Cloudflare or Google STUN.
-   The STUN servers' DNS is resolved once, at link start, with a two-second deadline. Without an
-   answer, the client samples again once the relay carries the connection. When a direct IPv4 path
-   is selected, the client keeps the address the host observed for it in memory, keyed by host
-   endpoint ID for the life of the link. Until then it keeps the host's first pre-dial STUN sample.
-   On a relayed reconnect the client first advertises the remembered port's neighbors: from 4 below
-   to 16 above an observed port, or the 64 above a sampled one. Next it tries the 64 ports above the
-   fresh sample, or the 64 below a sample taken after the dial. When neither mapping is available
-   on connect, ordinary traversal gets at least five seconds before the sweep.
-   The fallback uses two-second rounds of 96-port windows that alternate above and below iroh's
-   QAD mapping, up to 4096 ports either side, and restarts when that mapping changes. After a
-   sweep it retries on a new report or after 60 seconds. Requests continue on the relay as iroh
-   probes candidates. The client reports a predicted path when the host's observation for the
-   selected path ID matches an advertised guess.
-4. Each request gets an independent bidirectional stream on the connection. The bridge reads
-   the four-byte kernel frame length and caps payloads at the kernel's frame limit.
-   The host passes the authenticated peer key to `calls::serve`.
-5. The host syncs its latest signed, revisioned roster over HTTPS. The sync worker retries after
-   a failed push and after changes to its home relay connection. The host checks authorization
-   locally even while an own relay still has a stale roster.
-6. Changing the relay list projects the settings to existing subscribers before changing the
-   host endpoint's map. Clients save the projected relay URLs, refresh direct hints from successful
-   direct paths and track last seen while connected. A reconnect can use a saved relay to reach the
-   same endpoint after its direct address changes. The kernel takes a fresh snapshot on reconnect.
-7. Settings › Remote › Test network requests fresh iroh reports on both machines using the
-   selected workspace's relays. Each starts a short-lived measurement endpoint and waits up to
-   five seconds for a report. The sheet then restarts the initial prediction windows and sweep
-   on a live relayed connection and shows what was tried: the STUN sample, the remembered and QAD
-   mappings, the windows and their port range, and whether a direct path is in use. The relay
-   still carries traffic during the attempt, and prediction goes on after the 20-second check.
-   Its live RTT fills in when the active public relay lacks an HTTPS result.
+1. Startup reads the device roster and the `remote_relays` block; a host with access on accepts
+   streams. The client reconnects each `remote_hosts` entry in the background while staying local.
+2. An invitation brings the host's endpoint id and hints; with public relays n0 lookup can resolve
+   the id. A joiner submits its own-relay grant (`admit`) before dialing that relay; a refusal
+   still dials with any access it has.
+3. On approval the client saves the host's name, id, relay URLs, direct addresses, workspace and
+   last seen; Remove and revocation clear it.
+4. Each request is its own bidirectional stream; the bridge reads the four-byte kernel frame length,
+   caps payloads at `max_frame`, and the host passes the authenticated peer key to `calls::serve`.
+5. Before an IPv4 relay-capable dial's first packet the client waits up to 1.5 s for a fresh STUN
+   sample (Cloudflare, Google; DNS warmed at link start, 2 s); without one it samples later.
+6. Each host's first sample, then the address the host observed on a direct path, is remembered
+   in memory per endpoint id for the life of the link.
+7. On a relayed connection prediction advertises windows: the remembered port (-4..+16 if
+   observed, +64 if sampled), then 64 above the fresh sample (or 64 below a late one).
+8. Without either, ordinary traversal gets 5 s first. The fallback sweeps 96-port windows every
+   2 s, alternating around iroh's QAD mapping to ±4096, restarting when it changes, retrying on a
+   new report or after 60 s.
+9. A path is `Predicted` when the host's observation for its path id matches an advertised guess.
+10. The host pushes its signed, revisioned roster to own relays over HTTPS, retrying after
+    failures and home-relay changes; it still authorizes locally against a stale relay roster.
+11. A relay change projects settings to subscribers, waits for their acknowledgment, then changes
+    the host's map. Clients save the projected URLs, refresh direct hints and track last seen.
+12. Settings › Remote › Test network runs `check_network` on both machines, then `try_direct` on the
+    live connection; the relay keeps carrying traffic and prediction goes on after the 20 s check.
 
 ## Gotchas
 
-- Public relays are enabled by default. A private-only setup uses the relays named in the
-  invitation. An empty list with public disabled uses direct address hints.
-- The host stores a private `remote-endpoint.key` in its data directory for headless startup.
-  The desktop client stores its key through the existing token store.
-- Own-relay control requests use HTTPS with the endpoint's TLS trust anchors. The full relay
-  key binds the signature. The fingerprint supports visual comparison.
-- The fresh STUN sample helps when the NAT allocates from a counter shared by sockets.
-  The fallback uses an IPv4 mapping from iroh's UDP socket and skips mappings reported as
-  destination-independent. `detached-server` serves QAD on UDP 7842 and WSS on TCP 443.
-- The STUN sample must leave before the first packet to the host, which can create the mapping.
-- iroh adds a window's candidates before it drops the previous ones, so the candidate cap holds
-  two windows.
-- Guess registration is ascending and serialized per endpoint. Iroh 1.5 controls the order
-  of traversal frames and probes. The guesses expire after the traversal window and are
-  filtered from invitation hints.
-- The relay cutover waits up to the kernel subscription deadline for online acknowledgments.
-  A device that missed a private relay change may need a fresh invitation.
+- Public relays off with no owned relay leaves only direct address hints.
+- The host keeps `remote-endpoint.key` in its data directory for headless start; the desktop
+  client keeps its key in the token store.
+- Own-relay control uses HTTPS with the endpoint's TLS roots; the full relay key binds signatures,
+  the four words are for eyes only.
+- The STUN sample must precede the first packet to the host, which may create the mapping; it
+  matters on NATs that allocate from a shared counter.
+- The fallback uses iroh's IPv4 mapping and skips destination-independent mappings.
+- iroh adds a window's candidates before dropping the old, so `MAX_CANDIDATES` is 2 × 96 + 32.
+- Guesses register in ascending order, serialized per endpoint, expire after the traversal window
+  and are filtered from invitation hints.
+- The relay cutover waits up to the subscription deadline for acknowledgments; a device that
+  missed a private relay change may need a fresh invitation.
 
 ## Tests
 
-`crates/remote/src/link/tests.rs` uses local endpoints and TLS fixtures for direct-only and
-relay-only paths, a dead relay, live direct upgrade from relay bootstrap, relay replacement
-and rejoin, framed data and limits, and signed enrollment, admission and roster retry.
-`crates/remote/src/link/tests/nat.rs` uses Linux loopback proxies to model sequential
-per-destination mapping with a 400-port gap and exact address-and-port filtering. It checks the
-predicted path classification, that the host's observed mapping is remembered, and exchanges
-frames on the original stream after stopping the relay.
-`crates/remote/src/link/prediction.rs` checks the order of the remembered and fresh STUN windows,
-port bounds, the alternating sweep, the sample's deadline before the dial on Tokio's clock, and
-the tried line. `crates/remote/src/link/prediction/stun.rs` checks STUN response decoding.
-`crates/app/tests/remote_settings.rs` checks the live RTT fallback, root-dot trimming, and that
-Run again shows both progress stages and uses fresh client and host measurements.
-`crates/kernel/src/remote.rs` tests the settings acknowledgment barrier on the GPUI clock.
-`crates/app/src/remote.rs` covers the paired-host settings round-trip, host-key persistence and
-damaged keys. `crates/app/tests/remote_pair.rs` covers client restart, reconnect and removal over
-local iroh endpoints. The owner's spikes A and B qualify the office route and installed headless host.
+- `crates/remote/src/link/tests.rs`: `direct_only_uses_the_invitation_address_and_checks_the_frame_limit`,
+  `relay_only_skips_a_dead_relay_and_rejoins_after_a_change`,
+  `a_relay_bootstrap_upgrades_the_live_connection_to_direct_udp`,
+  `own_relay_enrollment_admission_and_roster_sync_recover_a_lost_reply`.
+- `crates/remote/src/link/tests/nat.rs`: `prediction_upgrades_a_live_stream_through_two_nats`
+  (Linux loopback NAT proxies).
+- `crates/remote/src/link/prediction.rs`: window order and bounds, the sweep, the sample deadline
+  before the dial, the tried line; `prediction/stun.rs` decodes STUN.
+- `crates/kernel/src/remote.rs`: `relay_changes_wait_for_the_settings_acknowledgement`.
+- `crates/app/src/remote.rs`: `paired_hosts_round_trip_in_settings`,
+  `the_host_identity_survives_restart_and_a_damaged_key_is_refused`.
+- `crates/app/tests/remote_pair.rs` (pairing, restart, reconnect, removal) and
+  `crates/app/tests/remote_settings.rs` (relays, path diagnostics, Test network).
+- Run: `cargo test -p detached-remote`, `make ui-test t=remote_pair`, or `make check`.
