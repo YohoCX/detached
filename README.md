@@ -106,7 +106,7 @@ Paired devices can manage access in Settings › Remote. If you lose all paired 
 as the service user. The host can also check for signed Debian updates and restart after
 confirmation. [Host setup, updates and recovery](docs/crates/kernel/src/remote.md#flow)
 
-[What's new in 0.8.4](docs/releases/0.8.4.md)
+[What's new in 0.8.5](docs/releases/0.8.5.md)
 
 ## License
 
