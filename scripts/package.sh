@@ -57,8 +57,8 @@ Darwin)
   arch=arm64
   rustup target add $target
   # One binary at a time: each LTO link peaks near 6 GB, more than a CI runner holds twice.
-  cargo build --release -p detached-app --target "$target" --bin detached-cli
-  cargo build --release -p detached-app --target "$target" --bin detached
+  cargo build --locked --release -p detached-app --target "$target" --bin detached-cli
+  cargo build --locked --release -p detached-app --target "$target" --bin detached
   package --target "$target" -f app
   mkdir "$out/$arch"
   mv "$out/Detached.app" "$out/$arch/"
@@ -81,7 +81,7 @@ MINGW* | MSYS* | CYGWIN*)
   mv "$out"/*-setup.exe "$out/Detached-windows-x64-setup.exe"
   ;;
 *)
-  cargo build --release -p detached-app
+  cargo build --locked --release -p detached-app
   # appimagetool rejects an AppRun others cannot execute; the packager downloads it as 0764.
   tools="${XDG_CACHE_HOME:-$HOME/.cache}/.cargo-packager/AppImage"
   mkdir -p "$tools"
