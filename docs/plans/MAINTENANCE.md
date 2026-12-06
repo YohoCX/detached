@@ -1,7 +1,8 @@
 # Maintenance plan: tests, builds, packages
 
-**Status (2026-12-07): audit done, nothing applied.** Items marked *tonight* are low risk,
-mechanical and checked by `make check`; the rest wait for the owner.
+**Status (2026-12-07): 1-7 done; 8 and later open.** Items marked *tonight* are low risk,
+mechanical and checked by `make check`; the rest wait for the owner. Also done: the Docs index
+reads plans from `docs/plans/`, and the zsh env tests skip without `/bin/zsh`.
 
 ## Findings
 
@@ -108,24 +109,24 @@ Windows code neither built nor checked.
 
 ## Proposed changes
 
-1. **Scale the wall-clock bounds.** *Tonight.* Wrap the upper bounds listed above in
+1. **Scale the wall-clock bounds.** Done. Wrap the upper bounds listed above in
    `testutil::scaled`; make `fifty_thousand_files_rank_in_under_100_ms` an ignored benchmark like
    `git/log.rs:587`. Why: unscaled bounds fail under a loaded `make check`. Risk low. Check:
    `make check`. Owner: no.
-2. **Two-NAT proxy without the panic.** *Tonight.* `nat.rs:29`: `let Ok(mut server) = … else
+2. **Two-NAT proxy without the panic.** Done. `nat.rs:29`: `let Ok(mut server) = … else
    { return };`, then drop the TECHDEBT row. Risk low. Check: `make check`, no panic in
    `cargo test -p detached-remote` output. Owner: no.
-3. **KEYMAP test both ways.** *Tonight.* In `keymap.rs:698` also assert every backticked id in the
+3. **KEYMAP test both ways.** Done. In `keymap.rs:698` also assert every backticked id in the
    table's first column is in `ACTIONS`. Risk low (both lists match today). Check: `make check`.
    Owner: no.
-4. **One `eventually`.** *Tonight.* Move it into `core::testutil` (scaled), use it from
+4. **One `eventually`.** Done. Move it into `core::testutil` (scaled), use it from
    `plugins.rs` and `claude/tests.rs`. Risk low. Check: `make check`. Owner: no.
-5. **Drop kernel's duplicate `tempfile` dev-dependency.** *Tonight.* `kernel/Cargo.toml:26`.
+5. **Drop kernel's duplicate `tempfile` dev-dependency.** Done. `kernel/Cargo.toml:26`.
    Risk low. Check: `make check`. Owner: no.
-6. **install.sh's old-Mac message.** *Tonight* (not covered by `make check`). `install.sh:12`:
+6. **install.sh's old-Mac message.** Done (not covered by `make check`). `install.sh:12`:
    "Detached needs macOS 15." without v0.3.0, matching the README. Risk low. Check: `sh -n
    scripts/install.sh`. Owner: no, unless v0.3.0 should come back to the README.
-7. **`--locked` on the desktop builds.** `package.sh:60,61,84`, as the relay does. Risk low.
+7. **`--locked` on the desktop builds.** Done. `package.sh:60,61,84`, as the relay does. Risk low.
    Check: `gh workflow run release.yml` (build only). Owner: no.
 8. **Pin AppRun's checksum.** Check its SHA-256 after the download in `package.sh:88`. Risk low.
    Check: manual release run. Owner: no.
