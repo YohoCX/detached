@@ -82,8 +82,9 @@ the app’s installed location and the config, data and cache directories select
    `systemctl --user start detached.service`. A desktop launch opens the host's window on request.
 2. Choose **Invite device** and copy the one-time invitation. It expires in five minutes.
 3. On the other desktop, choose **Connect to a host…** in the workspace switcher
-   (Cmd+Shift+H, or Ctrl+Shift+H on Linux). Paste the invite, compare the host fingerprint and
-   name the device. Compare the new device's fingerprint on the inviting desktop and approve it.
+   (Cmd+Shift+H, or Ctrl+Shift+H on Linux) or press Cmd+Shift+C. Paste the invite, compare the
+   host fingerprint and name the device. Compare the new device's fingerprint on the inviting
+   desktop and approve it.
 
 After a restart, paired hosts reappear in **Remote hosts** and reconnect in the background.
 Use **Remove** in the switcher to forget a host on this desktop.
@@ -114,8 +115,8 @@ confirmation. [Host setup, updates and recovery](docs/crates/kernel/src/remote.m
 
 ## Development
 
-Needs Rust 1.90+, git and curl; on macOS the Xcode command line tools, on Linux the packages
-`.github/workflows/check.yml` installs. The terminal's emulator, libghostty-vt 1.0, is fetched by
+Needs rustup (`rust-toolchain.toml` pins the toolchain), git and curl; on macOS the Xcode command
+line tools, on Linux the packages `.github/workflows/check.yml` installs. The terminal's emulator, libghostty-vt 1.0, is fetched by
 the build: prebuilt on macOS, built from Ghostty's source with [Zig](https://ziglang.org) 0.17 on
 `PATH` on Linux (a few minutes, once per target directory; `GHOSTTY_VT_DIR` keeps it
 in a directory of your choice).
@@ -181,11 +182,12 @@ ditto -x -k Detached-macos-arm64-dSYM.zip .
 atos -o detached.dSYM -arch arm64 -l <load address> <addresses> | rustfilt  # cargo install rustfilt
 ```
 
-`crates/core` is the backend (git, forges, accounts, search, settings, agents' processes, Claude
-Code's client), `crates/acp` the client of agents on the Agent Client Protocol, `crates/kernel` the
-app's live state, `crates/app` the GPUI client and `crates/forge-fake` a local GitLab and GitHub
+`crates/core` is the backend (git, forges, accounts, search, settings, agents' processes and
+clients), `crates/acp` the client of agents on the Agent Client Protocol, `crates/kernel` the app's
+live state, `crates/app` the GPUI client, `crates/remote` the iroh link between desktop and host,
+`crates/server` the `detached-server` relay and `crates/forge-fake` a local GitLab and GitHub
 Enterprise for the UI tests in `crates/app/tests`, which drive real views headless against temp
-repos. The agent tests run scripted fakes of Claude Code and of an ACP agent.
+repos. The agent tests run scripted fakes of Claude Code, Codex and an ACP agent.
 
 Design: [docs/decisions/](docs/decisions/), [docs/plans/](docs/plans/), [docs/BACKLOG.md](docs/BACKLOG.md),
 [docs/TECHDEBT.md](docs/TECHDEBT.md). Release notes: [docs/releases/](docs/releases/).

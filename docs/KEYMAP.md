@@ -1,11 +1,13 @@
 # Default keymap
 
 JetBrains macOS keymap. On Linux, Cmd maps to Ctrl and `Meta` names the Super key.
-Override chords by action id in `keymap.json` in the app's config directory
-(`~/Library/Application Support/com.w-devs.detached` or `~/.config/com.w-devs.detached`).
-For example, `{"file.goto": "Cmd+Shift+N"}` changes Go to File. An empty or invalid override
-unbinds the action. The rollback chord is reserved. The Owner column records where each
-action was introduced ([verticals](decisions/2026-12-07-vertical-contracts.md)).
+Override chords by action id in `keymap.json` in the config directory
+(`~/Library/Application Support/com.w-devs.detached`, `~/.config/com.w-devs.detached` or
+`DETACHED_CONFIG_DIR`), read at launch. For example, `{"file.goto": "Cmd+Shift+N"}` changes Go to
+File. An empty or invalid override unbinds the action; an unknown id is ignored. Cmd+Alt+Z is kept
+free of defaults for rollback, which is not an action yet. The Owner column names the vertical
+that owns an action ([verticals](decisions/2026-12-07-vertical-contracts.md)). On macOS the menu
+keeps Cmd+Q, Cmd+H, Alt+Cmd+H and Cmd+M; they cannot be overridden.
 
 Plugin tabs use `plugin.<id>.<tab>`. A tab's commands use `plugin.<id>.<tab>.<action>` while
 the tab is active. Bind either form in `keymap.json` and restart. Installed plugins supply no
@@ -18,8 +20,8 @@ by spaces, such as `"panel.review": "Ctrl+G R"`. Each override replaces all defa
 its action. Sequences apply outside editors, text fields and terminals.
 
 Press **`f`** from navigation to label visible, enabled controls with two letters. The first
-letter narrows the labels and the second activates the matching control. Esc, an unmatched letter,
-a mouse press, scrolling or a focus change dismisses the labels.
+letter narrows the labels and the second activates the matching control. Esc, any other key, a mouse
+press, scrolling or a focus change dismisses the labels.
 
 | Action id | Action | Keys | Milestone | Owner |
 | --- | --- | --- | --- | --- |
@@ -56,7 +58,6 @@ a mouse press, scrolling or a focus change dismisses the labels.
 | `vcs.popup` | VCS operations popup | Ctrl+V / `` Alt+` `` on Linux | M1 | V3 |
 | `diff.show` | Show diff | Cmd+D | M1 | V2 |
 | `diff.next` / `diff.prev` | Next / previous change | F7 / Shift+F7 | M1 | V2 |
-| `vcs.rollback` | Rollback | Cmd+Alt+Z | M3 | — |
 | `app.settings` | Settings (accounts, removed repos, git) | Cmd+, | M1 | V1 |
 | `panel.mergeRequests` | Merge Requests app | | M2 | V5 |
 | `panel.pipelines` | Pipelines app | | M2 | F |
@@ -115,9 +116,11 @@ a mouse press, scrolling or a focus change dismisses the labels.
 Chords are bound in the window's context, so a focused text field or editor keeps its own binding
 of a chord: Cmd+[ and Cmd+] (outdent, indent) in an editable multi-line field, and on macOS
 Cmd+Shift+F (replace) in an editor. The viewer's read-only editor is the exception: there the app's
-chords win, while Cmd+F (its search) and Cmd+C stay its own.
+chords win, while Cmd+F (its search) and Cmd+C stay its own. The `review.*` single keys work only
+in Review, outside its text fields.
 
-Text-size shortcuts also work in focused text fields, editors, and terminals.
+Text-size shortcuts also work in focused text fields, editors and terminals. A focused terminal
+takes every other key except Settings and the panel, tab, pane and session switching chords.
 
 With an empty session switcher query, Cmd+1 through Cmd+6 on macOS (Ctrl+1 through Ctrl+6 on
 Linux) open the corresponding waiting entry or recent chat or terminal.

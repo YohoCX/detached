@@ -1,12 +1,10 @@
-# Detached — vault plan
+# Vault plan
 
-**Status (2026-12-02): settled with the owner, not started.**
-
-Decision: [vault](../decisions/2026-12-02-vault.md).
+**Status (2026-12-02): settled with the owner, not started.** [Decision](../decisions/2026-12-02-vault.md).
 
 The vault holds what a workspace or repo needs but git must not track: ADRs, structure, BA documents, plans,
-research, notes. People and agents read and write it; it syncs between paired devices, and marked parts publish to
-Google Drive, where NotebookLM turns them into podcasts.
+research, notes. People and agents edit it, it syncs between paired devices, and marked parts publish to Google
+Drive for NotebookLM podcasts.
 
 ## Rulings
 
@@ -16,8 +14,8 @@ Google Drive, where NotebookLM turns them into podcasts.
 - **Layout:** a folder per kind with a template: `adr/`, `structure/`, `ba/`, `plans/`, `research/`, free folders
   besides. Branch notes in the repo vault under `branches/<branch>/`; a deleted branch's notes go to the Archive.
 - **Identity:** each document has a stable id; links and history follow it through renames and moves between scopes.
-- **Version store:** content-addressed blobs and a version vector per document. It gives per-file history, undo of an
-  agent turn's vault edits together, and sync's merge bases. No git, internal or otherwise.
+- **Version store:** content-addressed blobs and a version vector per document, for per-file history, undo of an
+  agent turn's edits together, and sync's merge bases. No git.
 - **Sync:** over the paired devices' iroh link. Markdown merges three ways against the last synced version; lines
   changed on both sides keep both and show a conflict copy. Binaries: latest wins, the other kept as a conflict copy.
   Deletes are tombstones. Each device holds a full copy and merges on reconnect. Repo vaults link by repo id;
