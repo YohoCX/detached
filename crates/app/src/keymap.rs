@@ -719,6 +719,16 @@ mod tests {
                 );
             }
         }
+        let doc_ids = md
+            .lines()
+            .filter_map(|l| l.split('|').nth(1).filter(|_| l.starts_with("| `")))
+            .flat_map(|ids| ids.split('`').skip(1).step_by(2));
+        for id in doc_ids {
+            assert!(
+                actions::find(id).is_some(),
+                "docs/KEYMAP.md lists unknown {id}"
+            );
+        }
     }
 
     #[test]
