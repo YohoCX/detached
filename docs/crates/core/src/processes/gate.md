@@ -1,4 +1,5 @@
 ---
+checked: 2026-12-07
 covers:
   - crates/core/src/processes/gate.rs
   - crates/core/src/processes.rs
@@ -7,49 +8,48 @@ covers:
 # core::processes::gate
 
 ## Purpose
-Runs a checkout's configured check for the host and saves its diagnostics and redacted log.
+Runs a checkout's defined `check` process for an agent (`gate`), a plan step or Review, and saves
+its failure summary, a failing-set fingerprint and the redacted log.
 
 ## Public API
-- `NAME` is `check`, the name to use in Processes or in a `check.toml` definition.
-- `run(state, repo, op)` waits for the check and returns a `Report` or a launch, capture or
-  cancellation error.
-- `run_on(state, repo, branch, head, cancel)` runs a plan step's check against the given clean
-  stage commit and requires the checkout and definition to match at completion.
-- `run_once_on` also takes a dispatch id and reuses its recorded result when the checkout and
-  check definition still match. It disables Git transports in the check's environment.
-- `Report` carries the exit code, the failure summary, a failing-set fingerprint when available,
-  and the log's id and path.
-- `status(state, repo, branch, head)` reports whether a configured check passed or failed
-  for that clean checkout, or whether it still needs to run.
-- `log(state, repo, id, offset)` reads the checkout's log if its definition allows agent reads.
-- `LogPage` carries the text and the next byte offset, if more log text follows.
+- `NAME` — `"check"`, the defined process the gate runs.
+- `run(state, repo, op)` — an agent's check under an op id; needs `agents = "start"`.
+- `run_on(…, branch, head, cancel)` — a plan step's check; the checkout must be clean at that
+  branch and head at start and end, with the definition unchanged.
+- `run_once_on(…, dispatch, cancel)` — `run_on` that reuses the dispatch's saved result, and runs
+  with Git transports disabled.
+- `Report` — exit code, summary, `failing_set`, `log_id`, `log_path`.
+- `status(state, repo, branch, head)` — `Unconfigured`, `Needed`, `Passed` or `Failed(summary)`
+  from the last saved result.
+- `log(state, repo, id, offset)` → `LogPage { text, next_offset }`, 64 KiB pages; needs `agents`
+  at least `read`.
 
 ## Flow
-1. Load `check` through the process store and require `agents = "start"`. Configure its
-   command, working folder and env profile in Processes.
-2. The process runner checks the active branch against the existing subject trust rules.
-   Linked worktrees can use the main checkout's marks, matched by canonical path so a
-   symlinked alias counts. A detached checkout is refused.
-   The rule also applies to manual starts of `check`. See `crates/core/src/council/marks.rs:184`.
-3. The PTY runner spools its usual plain-text, redacted lines to a file on the host. The
-   exit code determines success. A failure summary keeps diagnostic lines and nearby stack
-   frames, with a short tail for output it cannot recognize. The fingerprint uses a sorted,
-   deduplicated set of recognized failing test names or, when no names are found, diagnostics
-   from the full captured output.
-4. Publish the complete captured log under `data/gate-logs`. Its id identifies this run
-   across subsequent checks. A plan dispatch saves its result alongside the log so startup
-   recovery can reuse it.
-5. Review uses the last result if the tree was clean on the same branch and commit at the
-   start and end of the run. The recorded command, working folder and profile must match the
-   current definition. An owner-started check uses the same trust rule and log capture.
+1. Take the checkout's lock (one check per checkout) and load `check` from the process store.
+2. `processes::start_run` refuses an untrusted checkout for `check` (and for plan-step
+   processes): `council::marks::checkout` needs a registered, non-detached checkout on a branch
+   marked trusted or whose upstream is the owner's own; a linked worktree may use the main
+   checkout's marks, matched by canonical path.
+3. Output lines (the PTY runner's redacted text) are spooled to a temp file in
+   `data/gate-logs/<sha256 of the canonical repo path>/`; the exit code decides success.
+4. On failure, `summarize` keeps diagnostic lines with nearby stack frames, or a bounded tail of
+   unrecognized output; the fingerprint hashes the sorted, deduplicated failing test names, or
+   the diagnostics when none are recognized.
+5. The log is persisted as `gate-<16 chars>`; that name is the `log_id`.
+6. When the tree was clean on the same branch and head at start and end and the definition is
+   unchanged, the result goes to `latest.json` (and `dispatch-<id>.json` for a plan dispatch).
 
 ## Gotchas
-- The definition must be accepted in Sharing if it comes from an unaccepted shared item.
-- The log retains every line the process reader emits, including its usual long-line cuts.
-  Scoped tool reads return up to 64 KiB at a time.
-- A failed check has a normal report. A check interrupted by the caller returns cancellation.
+- `status` and the dispatch reuse match on branch, head and a hash of the definition's command,
+  folder and profile; any change means `Needed` or a "changed" error.
+- Review runs through `run_for_review`, which skips the `agents` requirement but not trust.
+- A shared definition must be accepted in Sharing before it loads.
+- A failed check is a normal `Report`; only the caller's cancel returns `Cancelled`.
+- `log` refuses a line over 64 KiB and any id not shaped `gate-<16 alphanumerics>`.
 
 ## Tests
-- `crates/core/src/processes/gate.rs` covers checkout and upstream trust, agent access,
-  cancellation before launch, early failure and stack excerpts, redaction, complete log paging
-  and fingerprints that survive changes in test order and timing.
+- `crates/core/src/processes/gate.rs`: `a_check_runs_only_on_a_trusted_checkout_and_respects_agent_access`,
+  `a_failed_check_reports_early_failures_and_keeps_the_redacted_log`,
+  `summary_keeps_tracebacks_and_bounds_unrecognized_output`,
+  `the_failing_set_ignores_order_repetition_and_test_runner_timing`.
+- Run: `cargo test -p detached-core gate`.

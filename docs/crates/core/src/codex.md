@@ -1,56 +1,47 @@
+---
+checked: 2026-12-07
+---
 # crates/core/src/codex.rs
 
 ## Purpose
 
-Runs the user's `codex` CLI as a blocking backend for chats, Council participants and one-turn
-drafts such as commit messages. A process owns one live conversation. The backend translates
-between Codex and the session events used by Detached.
+Direct Codex: the user's `codex app-server` as a blocking backend for chats, Council participants
+and one-turn drafts. One process owns one live thread.
 
 ## Public API
 
-- `backend::codex()` returns the `Backend` for open, resume, past, transcript and archive.
-- `adapters::Config::codex_acp` selects the existing adapter for new opens. Both paths use the
-  same provider and conversation IDs.
+- `backend::codex()`: open, resume, past, archive_past, transcript and delete.
+- `adapters::Config::codex_acp` switches new opens to the ACP adapter; ids stay the same.
 
 ## Flow
 
-1. Start probes the CLI version, initializes the connection, reads the effective project
-  configuration and lists models. The thread opens with the requested mode, model and effort.
-2. Each setting change waits for a bounded acknowledgement. The backend publishes the confirmed
-  setting before returning its acknowledgement to the kernel. A wake prompt requires its mode
-  confirmed. A missing reply lets the kernel retry the wake before sending a prompt.
-3. A turn streams text, reasoning, tool output and usage. Codex's approval and question requests
-  become the session's ask cards. Replies keep the server's request ID.
-4. Stop interrupts the active turn and waits for background-terminal cleanup before ending it.
-  Individual tasks can be stopped by their process ID. The next prompt uses the open thread. A
-  Council participant's process retains its exit guard until it is reaped.
-5. The passive archive reads Codex's active and archived rollouts without launching a process.
-  Resume keeps the thread ID and replays paginated turns, with the rollout as a fallback.
-  Deleting an owned chat archives its Codex thread.
-6. Continue in terminal passes the thread ID to the configured CLI as `codex resume <id>`
-  after Detached closes its thread connection. The chat reads new rollout entries on CLI exit.
-7. The direct backend reads account limit windows at open and after a turn when the opening
-  read succeeded. It also accepts account limit updates while the connection is open.
+1. Start checks the CLI version, initializes, reads the effective config, lists models and opens
+   the thread with mode, model and effort, then verifies the granted sandbox and approvals.
+2. A setting change waits for its acknowledgement before later prompts. A wake prompt needs its
+   mode confirmed; an unanswered ack is left for the kernel to retry.
+3. A turn streams text, reasoning, tool output and usage. Approvals and questions become ask
+   cards whose answers reuse the server's request id.
+4. Stop interrupts the turn and cleans its background terminals; the thread stays open. One task
+   can be stopped by process id.
+5. Past and archive read active and archived rollouts without a process. Resume replays the
+   thread's turns, falling back to the rollout. Deleting an owned chat archives its thread.
+6. Continue in terminal runs `codex resume <id>`.
+7. Limits are read at open and after each turn while that works; updates are forwarded.
 
 ## Gotchas
 
-- Chats load their project layer only after Detached's trust check. An untrusted participant uses
-  a private Codex home and an explicit read-only reviewer profile with its deny paths. Verifiers
-  and drafts run read-only with approvals disabled.
-- A session chat starts in its scratch directory. Trusted session checkouts are additional
-  writable roots in workspace-write mode and are passed again with turn and mode settings.
-- Configured MCP servers are disabled for the thread. The host tools' loopback URL travels in
-  thread configuration over stdin. Its tool calls have a one-hour timeout for gates and owner
-  approvals. The route is revoked when the connection closes.
-- After a missed setting reply, prompts use the last confirmed settings. A failed interrupt or cleanup
-  deadline ends the connection so that its process can be reaped.
-- The direct backend's capability probe returns models, efforts and account information. Codex's
-  terminal command menu is specific to its CLI.
+- A chat runs only in a trusted repo (Codex loads the project layer itself); WSL is refused.
+- An untrusted participant gets a private `CODEX_HOME` and the read-only `detached-reviewer`
+  profile with its deny paths. Verifiers and drafts run read-only.
+- A session chat starts in its scratch dir; trusted checkouts are writable roots, passed again
+  with every turn and setting change.
+- Configured MCP servers are disabled. The host tools' loopback URL goes in the thread config over
+  stdin, with a one-hour tool timeout; the route closes with the connection.
+- A turn that ignores Stop, or a lost connection, ends the process so it is reaped. A
+  participant's process keeps its exit guard until then.
 
 ## Tests
 
-`fake_codex` drives startup, mode acknowledgements and timeouts, approvals, questions, host
-tools, output, Stop, exit guards, usage and history. Kernel tests cover the chat and probe entry
-points.
-`crates/app/tests/chat.rs` exercises Codex selection, command output and Stop through the composer.
-The owner's `make codex-live` exercises the installed CLI and its sandbox.
+`crates/core/src/codex/tests.rs` on `fake_codex`; `direct_codex_shows_command_output_and_stop_keeps_the_chat_open`
+in `crates/app/tests/chat.rs`. Run `cargo test -p detached-core codex::`; the owner's
+`make codex-live` runs the real CLI.

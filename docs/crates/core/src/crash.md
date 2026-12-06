@@ -1,4 +1,5 @@
 ---
+checked: 2026-12-07
 covers:
   - crates/core/src/crash.rs
   - crates/core/src/crash
@@ -8,35 +9,30 @@ covers:
 
 ## Purpose
 
-Records Rust panics and native crashes so the kernel can show a notice on the next start.
+Records Rust panics and native crashes in `<config>/crashes/` so the next start offers a notice.
 
 ## Public API
 
-- `save(config_dir, info)` writes a Rust panic report with a backtrace.
-- `newest(config_dir)` returns the newest report in `crashes/` by filename.
-- `install(config_dir)` recovers any native marker and installs fatal signal handlers on Linux
-  and macOS. It returns an I/O error if setup or recovery fails.
+- `save(config_dir, info)` writes a panic report with a backtrace; it never panics.
+- `newest(config_dir)` returns the newest report (names are UTC times).
+- `install(config_dir)`, Linux and macOS: recovers a native marker, installs fatal signal handlers.
+- `kernel::crash::check(cx)` notifies once per new report.
 
 ## Flow
 
-1. The primary process claims ownership before opening the marker file and installing the
-   handlers (`crates/app/src/main.rs:83`).
-2. A fatal signal writes the PID and signal number to the open marker file. The handler restores
-   the default action and raises the signal again (`crates/core/src/crash/native.rs:38`).
-3. The next primary process converts the marker into a report and clears the marker. The report
-   uses the PID to identify the systemd coredump on Linux or the system crash report in macOS
-   Console.
-4. The kernel offers to open the newest report and remembers the filename it showed
-   (`crates/kernel/src/crash.rs:13`).
+1. Every process sets the panic hook; only the one that claimed ownership calls `install`.
+2. A fatal signal writes the PID and signal to `crashes/native-pending`, restores the default
+   action and raises the signal again.
+3. The next owner turns the marker into a report naming `coredumpctl info <pid>` (Linux) or
+   Console's crash reports (macOS), then empties it.
+4. `check` remembers the shown report in `ui.json` (`crash.seen`) and offers to open it.
 
 ## Gotchas
 
-- Detached keeps the newest 20 reports. The OS controls whether it saves a native dump.
-- Smoke and debug session launches skip native marker installation. Windows uses the Rust panic
-  hook.
+- Only the newest 20 reports are kept; whether a native dump exists is up to the OS.
+- `--smoke` and `--session` launches record no native crashes; an `install` error is ignored.
 
 ## Tests
 
-- `crates/core/src/crash.rs` checks panic report contents and retention.
-- `crates/core/src/crash/native.rs` checks recovery from the recorded bytes on Linux and macOS.
-- Run with `cargo test -p detached-core crash::`.
+`crates/core/src/crash.rs` (report contents, retention) and `crates/core/src/crash/native.rs`
+(marker recovery). Run `cargo test -p detached-core crash::`.

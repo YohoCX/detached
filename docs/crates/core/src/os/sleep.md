@@ -1,42 +1,48 @@
 ---
-checked: 2026-12-04
+checked: 2026-12-07
+covers:
+  - crates/core/src/os/sleep.rs
+  - crates/kernel/src/keep_awake.rs
+  - crates/app/src/settings/agents.rs
 ---
 # crates/core/src/os/sleep.rs
 
 ## Purpose
-
-Detached can prevent the host from sleeping through a running turn or a pending approval, including
-when the host is windowless. Settings › Agents controls the policy.
+Keeps the host from idle-sleeping through a running turn, a pending ask or a local plan loop, even
+when the host is windowless. Settings › Agents › Keep awake sets the policy.
 
 ## Public API
-
-- `KeepAwake` defines the Auto, On and Off values in the `keepAwake` settings block.
-- `KeepAwake::read(settings)` reads the saved mode and defaults to Auto.
-- `IdleSleepInhibitor::acquire()` returns an owned OS inhibitor or a core error. Drop releases it.
-- `Scope::edit_agents(cx, Edit::KeepAwake(mode))` saves the mode on the serving kernel.
+- `KeepAwake` — `Auto` (default), `On`, `Off`, saved lowercase in the `keepAwake` block
+  (`KeepAwake::BLOCK`); `KeepAwake::read(settings)` falls back to Auto on a missing or bad value.
+- `IdleSleepInhibitor::acquire()` — an owned OS inhibitor or an error; dropping it releases it.
+- Kernel: `kernel::agents::Edit::KeepAwake(mode)` through `Scope::edit_agents` saves the mode on
+  the serving host; `keep_awake::session_active` and `refresh` feed the policy.
 
 ## Flow
-
-1. Auto holds one inhibitor across all live sessions with a running or queued turn or a pending
-   ask. An active local plan loop also holds it between turns, through its gate, and while waiting
-   for a quota reset. On holds it for the lifetime of the host. Off releases it.
-2. Session notifications and release callbacks update the host's active set. The kernel reconciles
-   the set with its settings snapshot on the blocking pool. Remote clients display the saved mode
-   from the host settings projection.
-3. macOS holds an IOKit `PreventUserIdleSystemSleep` assertion. Linux holds the close-on-exec
-   file descriptor returned by logind's `Inhibit("idle", …, "block")`.
-4. On quit, the host clears its request and drops the inhibitor. The OS reclaims either handle
-   on process exit, including after a crash.
+1. A session observer marks it active while it is busy or has pending replies and has not ended;
+   a plan loop's start and end call `refresh`.
+2. `refresh` wants the inhibitor when the mode is On, or Auto with an active session or a running
+   local plan loop (between turns, at its gate, waiting for a quota reset); Off never.
+3. A change of want reconciles on the blocking pool: acquire or drop the one shared inhibitor.
+4. macOS holds an IOKit `PreventUserIdleSystemSleep` assertion; Linux holds the fd returned by
+   logind's `Inhibit("idle", …, "block")` on the system bus.
+5. On quit the host clears its want and releases the inhibitor before exiting; the OS reclaims
+   either handle on process exit anyway, crash included.
 
 ## Gotchas
-
-- User-requested sleep still works. The inhibitor covers idle system sleep.
-- Linux requires a system bus with logind. Acquisition failures appear through Activity.
+- Only idle sleep is blocked: a sleep the user asks for still happens.
+- Linux needs a system bus with logind; an acquire failure while still wanted shows in Activity.
+  Other platforms always fail to acquire.
+- Remote clients show and edit the host's mode (`Settings::in_scope`), never their own.
+- Tests never acquire: `refresh` returns before reconciling under `cx.is_test()`, and checks use
+  `keep_awake::requested`.
 
 ## Tests
-
-Core tests cover defaulting and persistence. The windowless kernel test covers concurrent turns,
-waiting asks, mode changes, session release and quit. Plan-loop tests hold a gate open and wait
-for a quota reset with every agent idle. The loopback test changes the host policy and
-checks the mirrored settings. The Settings UI test exercises the three
-choices. These tests use the policy without changing the test machine's power state.
+- Core: `keep_awake_defaults_to_auto_and_round_trips` (`crates/core/src/os/sleep.rs`).
+- Kernel: `keep_awake_is_changed_on_the_serving_host` (`crates/kernel/src/keep_awake.rs`);
+  `keep_awake_tracks_turns_and_mode_changes_without_a_window`,
+  `a_plan_retries_a_failed_gate_in_place_then_dispatches_a_fresh_worker`,
+  `a_plan_waits_for_its_quota_reset_then_yields_to_chat` (`crates/kernel/src/session/tests.rs`);
+  `an_auto_chat_waits_for_a_saved_limit_reset_then_goes_on` (`session/tests/resilience.rs`).
+- UI: `keep_awake_defaults_to_auto_and_saves_each_mode` (`crates/app/tests/settings.rs`).
+- Run: `cargo test -p detached-core keep_awake`, `cargo test -p detached-kernel keep_awake`.

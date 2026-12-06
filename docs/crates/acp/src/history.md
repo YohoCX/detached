@@ -1,33 +1,33 @@
 ---
-checked: 2026-12-02
+checked: 2026-12-07
 ---
 # crates/acp/src/history.rs
 
 ## Purpose
 
-Reads Antigravity conversation listings and transcripts directly from its local log files.
-The backend uses these functions when Detached opens Chats or reads a past conversation.
+Reads Antigravity chat listings and transcripts from its log files, without starting the agent.
 
 ## Public API
 
-- `past(core, folders, known)` returns indexed Antigravity chats for those folders.
-- `transcript(core, id)` returns the conversation's user, assistant and tool updates.
+- `past(core, folders, known)` lists the Antigravity chats in Detached's chat index whose cwd is
+  one of `folders`, titled by their first user line.
+- `transcript(core, id)` returns the conversation's user, thought, text and tool updates.
 
 ## Flow
 
-1. Prefer `transcript_full.jsonl` over `transcript.jsonl` in the conversation's log directory.
-2. Strip the user request wrapper and read the planner response's text, thinking and calls.
-3. Match each subsequent model `GENERIC` record to the call at its step offset within the
-   planner response's batch. Apply its output and status to the existing tool row.
+1. Read `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/`, preferring
+   `transcript_full.jsonl` over `transcript.jsonl`.
+2. Strip the `<USER_REQUEST>` wrapper; read each planner response's thinking, calls and text.
+3. A following model `GENERIC` record at step `s` fills the call at `s - step - 1` of that
+   response's batch with its output or error and status.
 
 ## Gotchas
 
-- The log has step indices for the call batch and its result records. Missing steps leave
-  gaps, and a new non-result record ends the batch.
-- Reads skip invalid JSON and reject records larger than 8 MiB.
+- Any other record type ends the batch; a missing result leaves its call completed without output.
+- Invalid JSON lines are skipped; a record over 8 MiB ends the read with an error.
 
 ## Tests
 
 `antigravity_past_and_transcript_read_passively_from_disk_and_delete_is_local` in
-`crates/acp/src/tests.rs` covers parallel calls, a missing output, an error and a result
-outside its batch.
+`crates/acp/src/tests.rs`: parallel calls, a missing output, an error, a result outside its batch.
+Run `cargo test -p detached-acp antigravity`.

@@ -1,4 +1,5 @@
 ---
+checked: 2026-12-07
 covers:
   - crates/core/src/playbooks.rs
   - crates/core/src/playbooks
@@ -6,39 +7,38 @@ covers:
 # core::playbooks
 
 ## Purpose
-Provide Markdown instructions for the session chat conducting work, brainstorm, plan review
-and the plan loop. The host's `detached_read` query executor loads them
-(`crates/kernel/src/host/exec.rs:186`).
+Markdown instructions a session's conductor reads before proposing a way of working (`work`,
+`brainstorm`, `plan-review`, `loop`), plus `cookbook`, recipes for every agent's host tools.
+Served by the `playbook(name, repo)` query of `detached_read` (`crates/kernel/src/host/exec.rs`).
 
 ## Public API
-- `load(name, repo) -> Result<String>` returns the instructions and scope-estimate guidance.
-  Names are `work`, `brainstorm`, `plan-review` and `loop`, and `cookbook`: recipes for every
-  agent's host tools, served without the scope guidance.
+- `load(name, repo: Option<(&AppState, &Path)>) -> Result<String>` — the playbook, with the
+  scope-estimate guidance appended to all but `cookbook`; an unknown name is an error.
 
 ## Flow
-1. Without a checkout path, return the Markdown embedded in the binary. A session can read it
-   before it has any repositories.
-2. For a checkout, look for `<name>.md` in `<git common dir>/detached/local/playbooks/`, then
-   in `<checkout>/.detached/playbooks/`. If neither exists, use the built-in file.
-3. Append instructions to estimate work items, files, repos, decisions and context fit and to
-   apply the owner's corrections. The work playbook sends the agreed scope with the brief.
+1. Without a checkout, return the built-in embedded in the binary, so a session reads it before
+   it has repositories.
+2. With one, `RepoStore` looks for `<name>.md` locally (`<git common dir>/detached/local/playbooks/`)
+   then shared (`<checkout>/.detached/playbooks/`), else the built-in.
+3. Append the scope guidance: work items, files, repos, owner decisions and context fit, never time
+   or usage, revised on the owner's corrections.
 
 ## Gotchas
-- Accept an override's contents in Settings › Sharing. An edited file needs acceptance again,
-  and a pending override returns a field error. Omit the checkout to request the built-in.
-- Each override is a nonempty UTF-8 file. Shared overrides come from the selected checkout.
-  Local overrides apply to all checkouts sharing the git common directory.
-- The brainstorm and plan-review playbooks describe how the conductor calls Council. Council's
-  participant prompts and stage graphs live under `crates/core/src/council/builtin/`.
-- The work playbook points the conductor to `gate` for a trusted checkout's configured check.
-- The loop playbook limits commits to the stage branch and directs the conductor to seek
-  confirmation at trust checkpoints.
+- A shared override must be accepted in Settings › Sharing, and again after every edit; until
+  then `load` errors ("needs acceptance"), it does not fall back to the built-in.
+- An override must be a nonempty UTF-8 file. A local override applies to every checkout sharing
+  the git common directory.
+- The kernel takes `repo` only when it is in the session's scope.
+- Brainstorm and plan-review describe how the conductor calls Council; Council's own prompts live
+  under `crates/core/src/council/builtin/`.
+- The cookbook's `json` and `graphql` blocks are checked against `Act` and the SDL by tests: change
+  them together.
 
 ## Tests
-- `the_cookbook_s_actions_exist_with_their_required_args` (`crates/core/src/host.rs`) and
-  `the_cookbook_s_queries_pass_the_schema` (`crates/kernel/src/host/exec.rs`) keep the cookbook's
-  `json` and `graphql` blocks valid.
-- Core tests in `crates/core/src/playbooks.rs` cover the built-ins, local precedence and
-  acceptance after edits. Run with `cargo test -p detached-core playbooks`.
-- Host and session tests cover the scoped query and a chat with an empty repository list.
-  The headless chat test in `crates/app/tests/chat.rs` reads a named session's checkout override.
+- `crates/core/src/playbooks.rs`: `the_playbooks_describe_the_work_and_estimate_scope`,
+  `repo_playbooks_use_accepted_contents_and_local_precedence`.
+- Cookbook: `the_cookbook_s_actions_exist_with_their_required_args` (`crates/core/src/host.rs`),
+  `the_cookbook_s_queries_pass_the_schema` (`crates/kernel/src/host/exec.rs`).
+- Kernel: `playbooks_use_the_requested_repo_only_when_it_is_in_scope` (`crates/kernel/src/host/tests.rs`);
+  UI: `a_session_chat_reads_its_checkout_s_playbook` (`crates/app/tests/chat.rs`).
+- Run: `cargo test -p detached-core playbooks`.

@@ -1,4 +1,5 @@
 ---
+checked: 2026-12-07
 covers:
   - crates/core/src/run_record.rs
   - crates/kernel/src/session.rs
@@ -6,79 +7,57 @@ covers:
 # core::run_record
 
 ## Purpose
-
-Stores local measurements from agent turns and plan steps. Council uses the same turn record in
-its existing event log.
+Local measurements of agent turns and plan steps (model, tokens, duration, quota share), the plan
+runner's checkpoint and `STATE` file, and worker estimates drawn from past turns.
 
 ## Public API
-
-- `Metrics` holds the model, input and output tokens, wall duration in milliseconds and observed
-  plan limit shares. `Metrics::total_tokens()` sums the reported counts for budgets.
-- `LimitShare::between(before, after)` measures percentage-point changes in matching quota windows.
-- `TurnRecord` identifies the turn, session and provider and stores its metrics, outcome, cost,
-  effort setting and the brief's scope when the turn runs a scoped worker.
-- `TurnOutcome` captures the provider's stop reason, failure or interruption.
-- `StepRecord` stores step metrics and the optional `GateResult`. Its `PlanStep` holds the stage
-  branch, base SHA, worker, attempt count, typed report, failure and gate log id.
-- `Store::open(core, cwd)` locates the records. With a checkout it uses
-  `<git common dir>/detached/runs/`. Otherwise it uses `runs/` in the app's data directory.
-- `Store::save_turn` and `Store::save_step` atomically write one entry by id. Saving the same id
-  replaces that entry. Ids use ASCII letters, digits and hyphens.
-- `Store::turns()` and `Store::steps()` read entries in completion order, using ids to break ties.
-- `Store::save_plan`, `active_plans` and `finish_plan` manage the runner's checkpoint under
-  `<git common dir>/detached/loop/<plan id>/active.json`.
-- `Store::write_plan_state(id, plan, start)` generates text from the approved plan and saved
-  step records. It atomically replaces `<git common dir>/detached/loop/<plan id>/STATE` and
-  returns the same text for the worker brief.
-- `Store::estimate(scope, provider, model, effort)` returns the number of comparable worker
-  turns and median measurements once enough samples exist.
-- Kernel `Session::turn_metrics()` reads the active turn. The session's `last_run()` and the
-  feed's `Item::End.record` expose the completed records for the shell.
+- `Metrics` — model, `(input, output)` tokens, `duration_ms`, `limit_share`; `total_tokens()`
+  for budgets, `add_turn` to accumulate attempts.
+- `LimitShare::between(before, after)` — percentage-point change per quota window.
+- `TurnRecord` — turn id, session, provider, metrics, `TurnOutcome`, cost, effort and the
+  worker brief's `Scope`; `StepRecord` — step metrics, `GateResult` and `PlanStep`.
+- `Store::open(core, cwd)` — `<git common dir>/detached/runs/` for a checkout, else `runs/` in
+  the data directory (no plan store then).
+- `save_turn`, `save_step` — atomic, one `run-<id>.json` per id, replaced on resave; `turns()`,
+  `steps()` — in completion order, ties by id.
+- `save_plan`, `active_plans`, `finish_plan` — `<git common dir>/detached/loop/<plan>/active.json`.
+- `write_plan_state(id, plan, start)` — writes and returns `loop/<plan>/STATE` for the worker brief.
+- `estimate(scope, provider, model, effort)` — sample count and medians once
+  `MIN_ESTIMATE_RUNS` (5) comparable turns exist.
 
 ## Flow
-
-1. `kernel::session` starts measuring when it sends the prompt. It saves a turn on completion
-   or interruption, with the token count and model available from the backend at the time.
-   The turn starts with its account's saved quota baseline and uses a new pre-turn reading
-   when available. A post-turn reading also updates the shared quota store.
-2. Claude supplies a model from its turn initialization and assistant messages. An adapter that
-   reports a model setting supplies the active id it confirmed when the prompt went out.
-3. Chats save to `turns/` in the local store. Council appends `turn_finished` to its run log.
-   A chat's save runs on the core pool, and its error notice follows the app lifetime.
-   The `run_ended` event holds the Council's gate decision.
-4. Mission cards and the room show measured models and durations from the session records.
-   Mission Peek also shows reported tokens and limit shares and the latest recorded Council gate.
-5. The plan runner saves each attempt to `steps/`. A retry replaces that step's entry and adds
-   its measured tokens, duration and observed limit shares to the preceding attempts' totals.
-   The startup checkpoint is written before dispatch and before publishing the attempt result.
-6. Worker estimates read completed briefs from the same repository's turn store. The scope
-   counts, context fit, provider, actual model and effort must match. Five comparable turns
-   unlock the median duration. Each quota window needs five observed shares for its own median.
+1. `kernel::session` measures a turn from the prompt's send; the end (or interruption) builds a
+   `TurnRecord` from what the backend reported, with the quota share from the account's
+   pre-turn baseline and a post-turn reading.
+2. A chat's record is saved on the blocking pool; a failed save is an Activity notice. A Council
+   turn is not saved here: Council logs `turn_finished` in its own run log.
+3. The record also reaches the UI through `Session::last_run()` and the feed's `Item::End.record`;
+   `Session::turn_metrics()` is the running turn's.
+4. The plan runner saves each attempt as step `<plan>-<index>`; a retry replaces the entry with
+   metrics accumulated over all attempts. The checkpoint is saved before dispatch and before an
+   attempt's result is published.
+5. `STATE` walks the steps' records: the verified HEAD starts at the approved SHA and advances
+   through each step with a passing gate, a report and no failure; it stops at the first
+   unfinished step and adds the token budget and observed limit shares.
+6. `estimate` reads turns that ended with `EndTurn` and match scope, provider, actual model and
+   effort; the duration median needs 5 samples, and each quota window needs 5 of its own.
 
 ## Gotchas
-
-- A quota share is the change in the account's utilization across a turn, so it can include
-  other activity on the same account. It requires two samples with the same reset time and
-  nondecreasing utilization. Missing samples and resets leave the share unknown.
-- Tokens, model and cost can be absent if the provider supplied no value. An interrupted turn
-  can still have a model and duration.
-- Old records without a scope still load. Only successful scoped worker turns contribute
-  estimates. A missing quota measurement contributes no sample. Measured zero counts.
-- Old step records without plan details still load. Limit shares accumulate within each quota
-  window and reset time. The step model is the most recently reported actual model.
-- Each plan has its own STATE. Its verified HEAD starts at the approved SHA and advances
-  through reports with passing gates. STATE uses each step's latest record, including its
-  cumulative observed limit shares. When the plan has a token budget, STATE shows its original
-  budget and total reported tokens spent across steps and retries.
+- A quota share is the account's utilization change across the turn, so other use of the account
+  counts. It needs both readings in the same window with the same reset and no decrease;
+  otherwise the share is absent, never zero.
+- Tokens, model and cost are absent when the provider reported none; an interrupted turn still
+  keeps its model and duration.
+- Records without `scope` or `step` load fine; only scoped successful turns feed estimates.
+- Run records and plan state live in the git common directory, so all linked worktrees share them.
+- Ids are ASCII letters, digits and `-`; anything else is refused.
 
 ## Tests
-
-- `crates/core/src/run_record.rs` covers limit window matching and round-tripping records across
-  linked worktrees, including an updated step gate result. It also covers estimate eligibility,
-  the five-run threshold, missing or duplicate quota observations, and STATE before and after
-  a failed check is retried. It also checks that an active checkpoint is shared across linked
-  worktrees and can be removed while keeping STATE.
-- `crates/kernel/src/session/tests.rs` covers saved records from both backend paths and the
-  measurements retained on failure and interruption. It checks that the feed and disk contain
-  the same records.
-- `crates/app/tests/session_room.rs` checks the actual model and token count shown by the room and Mission Peek.
+- `crates/core/src/run_record.rs`: `plan_state_projects_saved_attempts_into_the_common_git_dir`,
+  `shares_require_both_samples_in_the_same_window`,
+  `estimates_use_five_matching_completed_runs_per_measurement`,
+  `turns_and_steps_follow_the_common_git_dir_and_a_step_can_be_updated`.
+- Kernel: `failed_and_interrupted_turns_keep_the_metrics_the_backend_reported`
+  (`crates/kernel/src/session/tests.rs`). UI: Mission Peek's model and tokens in
+  `crates/app/tests/session_room.rs`.
+- Run: `cargo test -p detached-core run_record`.

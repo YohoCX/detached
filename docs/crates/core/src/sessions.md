@@ -1,4 +1,5 @@
 ---
+checked: 2026-12-07
 covers:
   - crates/core/src/sessions.rs
   - crates/core/src/sessions/provision.rs
@@ -8,108 +9,85 @@ covers:
 
 ## Purpose
 
-Stores a workspace's named sessions and the worktrees they own. The app reads these
-manifests through the kernel and calls core to adopt, provision, archive, and resume members.
+Stores a workspace's named sessions (missions) and the worktrees they own, one manifest per
+session at `<data_dir>/workspaces/<ws>/sessions/<id>/manifest.json`, with `tasks.json` and the
+chats' scratch folders (`chats/<chat>`) beside it. The kernel reads the manifests; core adopts,
+provisions, archives, resumes and removes members.
 
 ## Public API
 
-- `MAIN` identifies the built-in Main checkouts view.
-- `Listing` holds the discovered sessions and any manifest problems.
-- `Workset` is the session manifest. `visible()` checks whether the session is live.
-  `tab_only()` identifies a new mission waiting for its first repository.
-  `listed()` checks whether the live session has repos: Review and MR lookup take only those.
-  `default_branch()` returns the shared branch name or the first member's branch.
-- `Member` describes one repository's checkout and its provisioning record. `base_ref()`
-  returns its saved `ComparisonBase` or the legacy fallback.
-- `ComparisonBase` holds the label and commit used for comparison, or the error from selecting
-  or resolving the base.
-- `Stage` is the member's persisted provisioning or removal stage.
-- `MemberState` describes the member's availability. `usable()` checks whether the checkout
-  is usable, and `label()` returns the display label.
-- `Candidate` describes a linked worktree and any reason it cannot be adopted.
-- `list(core, workspace)` reads the workspace's manifests and verifies its worktrees.
-- `list_for(core, workspace, attached)` uses a supplied repository listing.
-- `get(core, workspace, id)` reads one session's saved manifest by workspace and session ID.
-- `candidates(core, workspace)` lists linked worktrees and their adoption eligibility.
-- `adopt(core, workspace, label, paths)` creates a session from existing linked worktrees.
-- `rename(core, workspace, id, label)` updates the session name in its manifest.
-  `name_mission` does the same for the conductor's `name` act, only while the name is still
-  `NEW_MISSION`, so the owner's own name stays.
-- `tasks::list`, `tasks::all` and `tasks::edit` read and write a session's checklist in
-  `tasks.json` beside its manifest. Only `edit` locks, with `tasks.lock` of its own, so it never
-  waits on provisioning; reads see whole files because writes are atomic. `all` skips a session
-  whose list does not read. An edit's item without an id adds a task; ids grow and are never
-  reused; a blank `by` is none. A bad item or id leaves the file unchanged.
-- `new_mission(core, workspace)` saves a live empty session and returns its workspace and
-  manifest. With no selected workspace it uses the active or first workspace, or creates Default.
-- `Request` carries a repository, branch, and optional base for a new member.
-- `Job` identifies a member and supplies cancellation and progress callbacks.
-- `preview(core, ws, request)` previews provisioning from local refs and the worktree recipe.
-- `begin(core, ws, label, branch, requests)` creates a draft with pending members.
-- `begin_add(core, ws, id, request)` records a pending member in an open session.
-- `preview_assembly` previews a mission's worktrees. `assemble` revalidates the approved plan
-  under the sessions lock, records pending members and provisions them.
-- `worker_checkout(core, ws, id, repo)` gets the specified usable worktree of a live session
-  if its checked-out branch satisfies the Council trust marks, using canonical paths to match
-  the main checkout to its marks (`crates/core/src/council/marks.rs`).
-- `add_existing(core, ws, id, worktree)` adopts a linked worktree into an open session.
-- `discard_draft(core, ws, id)` removes a draft if it still owns no worktrees.
-- `provision(core, job, override_branch)` creates, recreates, or finishes one member's checkout.
-- `archive(core, ws, id)` archives a session and keeps its worktrees.
-- `cleanup_preview(core, ws, id)` reports what removal would lose in each owned worktree.
-- `remove(core, job, force, drop_member)` removes a worktree and optionally its membership.
-- `remove_checked` also verifies the inspected member's identity under the sessions lock.
-- `drop_member(core, ws, id, repo)` removes the membership from an open session.
-- `resume(core, ws, id, recreate)` reopens a session or marks missing checkouts for recreation.
+- `MAIN` is the built-in Main checkouts view; `NEW_MISSION` the default name of a new mission.
+- `Workset` is the manifest. `visible()`: not archived, not a draft. `tab_only()`: a new mission
+  awaiting its first repository. `listed()`: visible with repos, what Review and MR lookup take.
+- `Member` is one repository's checkout and its provisioning journal (`Stage`); `base_ref()`
+  returns its saved `ComparisonBase`, or the short `base_sha` for manifests without one.
+- `MemberState` is the computed availability; `usable()` is Ready, CopyFailed or InstallFailed.
+- `list`/`list_for` read every manifest and verify members against Git; `get` reads one as saved.
+- `candidates` lists linked worktrees with a refusal reason; `adopt` makes a session of them,
+  `add_existing` adds one to an open session.
+- `rename` sets the name; `name_mission` (the conductor's `name` act) only while it is still
+  `NEW_MISSION`, so the owner's name stays.
+- `new_mission(core, workspace)` saves a live empty session; with no workspace it takes the
+  active or first one, or creates Default.
+- `begin`/`begin_add` record pending members from a `Request`; `preview` previews one worktree.
+- `preview_assembly`/`assemble`: a mission's worktrees from an `AssembleAct`; `assemble` replans
+  under the lock, refuses a plan that differs from the approved `Assembly`, then provisions.
+- `provision(core, Job, override_branch)` creates, recreates or finishes one member's checkout.
+- `archive` keeps the worktrees; `resume(.., recreate)` reopens, or marks missing ones Removed.
+- `cleanup_preview` reports what removal would lose; `remove`/`remove_checked` remove a worktree
+  (and optionally the member); `drop_member` forgets a member; `discard_draft` an unowned draft.
+- `chat_repos` lists a live session's usable members as repos; `worker_checkout` picks one only
+  if its branch is trusted by Council's marks (`council::marks::checkout`).
+- `chat_root`, `chat_owner`, `prepare_chat`, `remove_chat_dir`: a session chat's scratch folder.
+- `member_paths` lists every claimed worktree path with its workspace and session.
+- `tasks::list`, `tasks::all`, `tasks::edit`: the session's checklist in `tasks.json`.
+- `overlaps` and `plan_loop` have their own docs.
 
 ## Flow
 
-A mission starts with an empty manifest (`crates/core/src/sessions/provision.rs:343`).
-Its chat uses the named session's scratch path and can assemble the first repository into the
-same manifest. Recording the first member ends the tab-only stage.
-
-1. Creation and addition resolve each member's comparison base from its override, the repository's
-   accepted recipe (including the selected plugin provider), or `refs/remotes/origin/HEAD`
-   (`crates/core/src/sessions.rs:118`). The manifest saves the resulting label and commit or error.
-2. Provisioning journals worktree creation, copying, and installation in the manifest. Retries,
-   branch overrides, and recreation keep the saved comparison base. Assembly retries keep it
-   when the requested base is unchanged. Progress identifies each repository by name and branch.
-   The result page shows the same labels and offers checkout paths on hover. A member reports
-   Ready after saving its ready state.
-3. If the repository has no recipe, the session records the selected plugin provider's scope
-   and id before adding the worktree. Assembly previews the provider's install and reuses the
-   saved provider on retry. Setup and removal recheck consent. Cleanup shows the declared
-   teardown and keeps the branch. A failed provider teardown keeps the worktree for retry.
-4. The kernel refreshes the Overview comparison on worktree and repository status loads in the
-   captured workspace. `compare_session_base` in `crates/core/src/api.rs` compares the worktree's
-   current `HEAD` to the saved commit.
+1. A mission starts as an empty manifest with `awaiting_repos`; its chat runs in the session's
+   scratch folder and can assemble the first repository into the same manifest, which ends
+   the tab-only stage.
+2. Recording a member resolves its comparison base once: the override (an `origin/...` ref is
+   read from `refs/remotes`), else the accepted recipe's base (including a plugin provider's),
+   else `refs/remotes/origin/HEAD`. The label and commit, or the error, are saved.
+3. Without a recipe, the member records the selected plugin provider; assembly previews its
+   install, retries reuse it, and setup and removal recheck consent. A failed provider teardown
+   keeps the worktree for retry.
+4. `provision` journals each stage in the manifest (Pending, Adding, Copy, Install, Ready) and
+   up to 20 step lines; a retry resumes from the saved stage. The draft flag drops at Copy.
+5. Progress names each repo as `Working on <name> · <branch>` and reports `Ready` once saved.
+6. `list` assigns each claimed path to the oldest manifest across all workspaces; a later one
+   gets `Conflict`. It checks the worktree's Git registration and generation, so a replacement
+   checkout at the same path does not count as the member.
+7. The kernel compares a member's worktree to its saved commit with
+   `api::compare_session_base` on worktree and status loads.
 
 ## Gotchas
 
-- Mission creation holds the sessions lock from workspace selection through the manifest save.
-  It uses that guard to save Default. Plugin and env profile edits take the sessions lock
-  before their own locks, in the same order as worktree provisioning.
-- `base_sha` records the checkout commit for provisioning and recovery. Older manifests use that
-  SHA as their comparison base and show its short hash. Provisioning preserves that fallback
-  before it updates `base_sha`. An older pending record with no SHA captures its base when
-  provisioning first runs.
-- The comparison uses the locally available refs when membership is recorded. A ref that fails
-  to resolve at that point leaves the comparison unavailable for that membership.
-- The manifest records a commit ID. If Git later prunes the commit object, comparison reports
-  the Git error.
-- Cleanup checks the member's path and saved worktree generation against the worktree that was
-  inspected. Removal rechecks Git registration and checks the current file status for
-  clean-only removal.
+- One file lock, `<config_dir>/.sessions.lock`, guards manifests and every settings write
+  (`AppState::update`, the env store, workspace saves). It is not reentrant: under it, use the
+  guard's methods (`new_mission` saves Default through the guard).
+- `tasks::edit` takes its own `tasks.lock`, so it never waits on provisioning; reads take none as
+  writes are atomic. Ids grow and are never reused; a bad item leaves the file unchanged.
+- `base_sha` is the checkout commit for provisioning and recovery, not the comparison base.
+- The base resolves from local refs when the member is recorded; a ref that fails then leaves
+  comparison unavailable for that membership, and a pruned commit reports the Git error.
+- Drafts stay hidden until a member is usable; `list` with migration binds older members'
+  registration only when it gets the lock without waiting.
+- Removal checks path and worktree generation against what was inspected, Git registration, and
+  current status for clean-only removal.
+- `resume` with missing checkouts and `recreate` saves them as Removed but leaves the session
+  archived; the kernel (`calls/worksets.rs`) provisions them, then calls `resume` again.
 
 ## Tests
 
-`crates/core/src/sessions/tasks.rs` tests the checklist's edits and refusals.
-Core tests in `crates/core/src/sessions/tests.rs` cover naming a mission once, empty mission creation, concurrent first
-missions sharing one Default workspace, moved refs, overrides, assembly and provisioning retries,
-replaced worktrees, recreation from older manifests, worker checkout eligibility, and provider
-setup and teardown with an encrypted override.
-`crates/kernel/src/workspace.rs` checks that an empty mission stays selected across a rescan.
-`crates/kernel/src/calls/worksets.rs` checks multi-repository progress labels.
-`crates/kernel/src/workset.rs` checks a held comparison through recipe acceptance and worktree
-updates. The headless UI tests in `crates/app/tests/session_status.rs` check the Overview counts
-and error label. All run through the workspace `make check` gate.
+- `crates/core/src/sessions/tests.rs`: missions and naming, concurrent first missions sharing one
+  Default, ownership and conflicts, moved refs and overrides, assembly and retries, cancel,
+  recreation of legacy members, replaced worktrees, worker trust, provider setup and teardown.
+- `crates/core/src/sessions/tasks.rs`: `tasks_are_added_ticked_and_removed_with_ids_never_reused`,
+  `a_bad_edit_changes_nothing`.
+- Kernel: `an_empty_mission_is_selectable_and_survives_a_rescan` (`workspace.rs`),
+  `multi_repo_provisioning_progress_uses_names_and_branches` (`calls/worksets.rs`),
+  `a_held_session_base_counts_new_work_against_the_saved_commit` (`workset.rs`).
+- UI: `crates/app/tests/session_status.rs`. Run with `make check`.
