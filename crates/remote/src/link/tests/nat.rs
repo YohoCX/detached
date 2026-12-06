@@ -26,7 +26,7 @@ async fn prediction_upgrades_a_live_stream_through_two_nats() {
                 result = relay_ingress.accept() => {
                     let (mut client, _) = result.unwrap();
                     tasks.spawn(async move {
-                        let mut server = TcpStream::connect(relay_address).await.unwrap();
+                        let Ok(mut server) = TcpStream::connect(relay_address).await else { return };
                         _ = tokio::io::copy_bidirectional(&mut client, &mut server).await;
                     });
                 }
