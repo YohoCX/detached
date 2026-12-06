@@ -5,8 +5,9 @@
 - One rule: when a chat's permission mode is Auto or Full, its own action cards for `work`,
   `loop`, `resume_loop`, `council`, `assemble` and a new `define` are allowed at once. The card
   stays in the feed, marked "allowed automatically", as the record. Ask, Edits and Plan modes still
-  wait for the user. A worker started from a chat in Auto or Full mode runs in that mode. New
-  chats default to Auto, so this is the out-of-the-box behavior.
+  wait for the user. Workers take that mode
+  ([2026-12-02-mission-worker-mode.md](2026-12-02-mission-worker-mode.md)). New chats default to
+  Auto, so this is the out-of-the-box behavior.
 - Still refused or asked in any mode: Settings › Agents set to Never refuses workers, loops and
   Councils; a Council blocked on an unaccepted trusted checkout keeps its card waiting; resuming
   a plan after a trust checkpoint waits for the user. A patience or token budget pause resumes

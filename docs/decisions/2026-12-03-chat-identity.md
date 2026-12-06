@@ -1,8 +1,8 @@
 # A chat belongs to its session; a tab only shows it
 
-2026-12-03, a default taken for the autonomy work (lane chat-identity); the owner may change it.
-Changes the part of [2026-11-23-sessions.md](2026-11-23-sessions.md) about asking before closing
-a tab that has a chat with a turn in progress.
+2026-12-03, a default taken for the autonomy work; the owner may change it. Replaces
+[2026-11-23-sessions.md](2026-11-23-sessions.md)'s ask before closing a chat with a turn in
+progress.
 
 - A chat has an owner: the session whose scratch folder or member worktree holds its folder,
   else the session current when it began. The host's chat index records it with the
