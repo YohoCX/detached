@@ -14,8 +14,8 @@ fast-forwards and branch pushes for an MR set. The host makes the same writes on
 - `crates/acp`: the ACP client on `agent-client-protocol`, a blocking API whose async deps stay
   inside, and `fake_acp`, the scripted agent the tests run.
 - `crates/kernel`: the app's live state and its exchange as GPUI entities (`blocking`, `ui_state`,
-  `Activity`, `Doc`, `Session`, the `Settings` snapshot), on gpui-pre alone; it draws nothing. See [PLAN-FOUNDATION.md](PLAN-FOUNDATION.md).
-- `crates/app`: the client on GPUI (gpui-kit), binary `detached`; see [PLAN-NATIVE.md](PLAN-NATIVE.md).
+  `Activity`, `Doc`, `Session`, the `Settings` snapshot), on gpui-pre alone; it draws nothing. See [the kernel decision](docs/decisions/2026-12-07-kernel.md).
+- `crates/app`: the client on GPUI (gpui-kit), binary `detached`; see [the native client decision](docs/decisions/2026-12-07-native-client.md).
 - `crates/forge-fake`: a local GitLab and GitHub Enterprise for the tests.
 
 ## Commands
@@ -127,7 +127,7 @@ bundle's `LSHandlerRank`) make Detached their default app.
   test -p detached-app --test shots` draws a diff, a chat and each Settings page (or the listed ids)
   to `<dir>/<id>.png` for a look by eye.
 
-## Parallel work (PLAN-NATIVE verticals)
+## Parallel work (verticals)
 
 - One vertical per worktree and branch (`native/v1-repos`, ...); `make warm` first. Touch only
   your directory, your test file, and the append-only registration points (`actions.rs`,
@@ -135,15 +135,16 @@ bundle's `LSHandlerRank`) make Detached their default app.
   line in `lib.rs`'s `register`, `ui/` additions). A vertical's `api.rs` is a contract: its owner fills in the
   bodies; others only add to it, as below. Need a change elsewhere? Ask the foundation owner, or make it a
   separate commit with a reason.
-- PLAN-NATIVE "Contracts": changing an existing signature takes a plan edit agreed with the owner;
-  adding a missing piece is your own small commit on main (stub in the provider's `api.rs` or the
-  kernel, plus its line in the plan).
+- Contracts ([decision](docs/decisions/2026-12-07-vertical-contracts.md)): changing an existing
+  signature takes the owner's agreement; adding a missing piece is your own small commit on main
+  (stub in the provider's `api.rs` or the kernel).
 - Before merge: rebase on main, `make check` green, a revmux round (claude-only profile, opus high)
   without blocking findings, the owner's check on macOS.
 
 ## Docs
 
-- Plans (`PLAN*.md`) keep a dated status line; update it when a step closes.
+- Plans in docs/plans/ keep a dated status line; update it when a step closes. A finished plan is
+  deleted: its decisions go to docs/decisions/, what is left to docs/BACKLOG.md.
 - docs/KEYMAP.md is the keymap contract; docs/BACKLOG.md takes features, docs/TECHDEBT.md bugs and
   shortcuts found along the way.
 - docs/decisions/ holds one file per owner decision, `YYYY-MM-DD-<topic>.md`: what was decided,

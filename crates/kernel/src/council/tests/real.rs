@@ -192,7 +192,7 @@ fn a_sandboxed_trusted_verifier_cannot_write_the_tree_or_a_ref_and_is_not_asked(
         .output()
         .unwrap();
     assert!(branches.stdout.is_empty(), "{results:?}");
-    // Under bypassPermissions its curl to an unlisted host runs, with no request: PLAN-COUNCIL P2.
+    // Under bypassPermissions its curl to an unlisted host runs, with no request.
     assert!(!asked(&s, cx));
 }
 

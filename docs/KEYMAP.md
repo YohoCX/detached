@@ -5,7 +5,7 @@ Override chords by action id in `keymap.json` in the app's config directory
 (`~/Library/Application Support/com.w-devs.detached` or `~/.config/com.w-devs.detached`).
 For example, `{"file.goto": "Cmd+Shift+N"}` changes Go to File. An empty or invalid override
 unbinds the action. The rollback chord is reserved. The Owner column records where each
-action was introduced. [Native client plan](../PLAN-NATIVE.md)
+action was introduced ([verticals](decisions/2026-12-07-vertical-contracts.md)).
 
 Plugin tabs use `plugin.<id>.<tab>`. A tab's commands use `plugin.<id>.<tab>.<action>` while
 the tab is active. Bind either form in `keymap.json` and restart. Installed plugins supply no

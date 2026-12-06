@@ -1,4 +1,4 @@
-//! Plugins from a folder (PLAN-PLUGINS): a manifest's themes, tabs and commands, installed as a
+//! Plugins from a folder: a manifest's themes, tabs and commands, installed as a
 //! copy, global or a workspace's own. A command runs only through `spec`, while the plugin is on
 //! and its files hash to the ones the owner accepted.
 
