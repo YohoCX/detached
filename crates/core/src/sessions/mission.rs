@@ -56,7 +56,7 @@ pub enum Launch {
 
 /// The per-request lock stays held until the host can return the original launch result.
 pub struct LaunchReceipt {
-    _lock: File,
+    lock: File,
     path: PathBuf,
     fingerprint: String,
 }
@@ -74,6 +74,13 @@ impl LaunchReceipt {
             result,
         };
         crate::store::atomic(&self.path, &serde_json::to_vec(&receipt)?)
+    }
+}
+
+impl Drop for LaunchReceipt {
+    fn drop(&mut self) {
+        // Release the reservation even if a duplicate descriptor is still open.
+        let _ = self.lock.unlock();
     }
 }
 
@@ -131,21 +138,22 @@ pub fn reserve_launch(
         }
         Err(TryLockError::Error(error)) => return Err(error.into()),
     }
-    match fs::read(&path) {
+    let receipt = LaunchReceipt {
+        lock,
+        path,
+        fingerprint,
+    };
+    match fs::read(&receipt.path) {
         Ok(bytes) => {
-            let receipt: SavedLaunch = serde_json::from_slice(&bytes)?;
-            if receipt.fingerprint != fingerprint {
+            let saved: SavedLaunch = serde_json::from_slice(&bytes)?;
+            if saved.fingerprint != receipt.fingerprint {
                 return Err(Error::Other(
                     "This requestId was already used for different launch parameters.".into(),
                 ));
             }
-            Ok(Launch::Started(receipt.result))
+            Ok(Launch::Started(saved.result))
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Launch::Reserved(LaunchReceipt {
-            _lock: lock,
-            path,
-            fingerprint,
-        })),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Launch::Reserved(receipt)),
         Err(error) => Err(error.into()),
     }
 }
@@ -392,5 +400,33 @@ mod tests {
             };
             assert_eq!(result["worker"], id);
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launch_reservation_ends_even_with_a_cloned_file_description() {
+        let sb = Sandbox::new();
+        let (workspace, set) = super::super::new_mission(&sb.state, None).unwrap();
+        let owner = (workspace, set.id);
+        let action = work(Some("start"), "Check the result");
+        let reserve = || match reserve_launch(&sb.state, &owner, 1, &action).unwrap() {
+            Launch::Reserved(receipt) => receipt,
+            Launch::Started(result) => panic!("Expected an unused request, got {result}"),
+        };
+
+        let first = reserve();
+        let first_clone = first.lock.try_clone().unwrap();
+        drop(first);
+        let retry = reserve();
+        let retry_clone = retry.lock.try_clone().unwrap();
+        let result = json!({"worker": "only-worker"});
+        retry.save(result.clone()).unwrap();
+        drop(retry);
+
+        let Launch::Started(saved) = reserve_launch(&sb.state, &owner, 1, &action).unwrap() else {
+            panic!("The completed request must replay its saved result");
+        };
+        assert_eq!(saved, result);
+        drop((first_clone, retry_clone));
     }
 }
