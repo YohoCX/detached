@@ -281,7 +281,11 @@ impl Render for DocsApp {
                 if let Some(docs) = docs {
                     if !docs.index {
                         let name = Workspace::get(cx).name_of(&repo);
-                        let prompt = kernel::docs::WRITE_INDEX.to_string();
+                        let scope = Workspace::get(cx).scope();
+                        let id = scope.id().clone();
+                        let provider = kernel::chat::default_provider_in(&id, cx);
+                        let online = scope.is_connected();
+                        let allowed = online && provider.is_some();
                         rows.push(
                             div()
                                 .flex()
@@ -297,13 +301,44 @@ impl Render for DocsApp {
                                         .text_color(t.muted)
                                         .child(format!("{name} has no docs/INDEX.md.")),
                                 )
-                                .child(
-                                    ui::button("docs.write-index", "Ask Claude to write one", cx)
-                                        .test_support()
-                                        .on_hint_click(move |_, _, cx| {
-                                            crate::chat::ask(repo.clone(), prompt.clone(), cx)
-                                        }),
-                                )
+                                .when_some(provider.filter(|_| allowed), |d, provider| {
+                                    d.child(div().text_color(t.muted).child(format!("New {} chat", provider.name)))
+                                        .child(
+                                            ui::button("docs.write-index", "Create index…", cx)
+                                                .test_support()
+                                                .role(gpui_kit::Role::Button)
+                                                .tab_index(0)
+                                                .on_hint_click(move |_, window, cx| {
+                                                    let title = format!("Create index with {}", provider.name);
+                                                    let detail = format!("Sends this task to a new chat immediately after confirmation.\n\n{}", kernel::docs::WRITE_INDEX);
+                                                    let prompt = window.prompt(gpui_kit::PromptLevel::Info, &title, Some(&detail), &["Send task", "Cancel"], cx);
+                                                    let (id, repo) = (id.clone(), repo.clone());
+                                                    cx.spawn(async move |cx| {
+                                                        if matches!(prompt.await, Ok(0)) {
+                                                            cx.update(|cx| {
+                                                                let w = Workspace::get(cx);
+                                                                if w.scope().id() != &id
+                                                                    || !w.scope().is_connected()
+                                                                    || kernel::chat::default_provider_in(&id, cx).map(|p| p.id) != Some(provider.id)
+                                                                {
+                                                                    return crate::chat::say("The provider or workspace changed. Open Create index again.", cx);
+                                                                }
+                                                                crate::chat::ask(repo, kernel::docs::WRITE_INDEX.into(), cx);
+                                                            });
+                                                        }
+                                                    }).detach();
+                                                }),
+                                        )
+                                })
+                                .when(!online, |d| d.child("Reconnect to the host to create the index."))
+                                .when(online && !allowed, |d| {
+                                    d.child("An enabled provider is needed to create the index.")
+                                        .child(ui::quiet_button("docs.agents", "Open Agents settings", cx)
+                                            .test_support()
+                                            .role(gpui_kit::Role::Button)
+                                            .tab_index(0)
+                                            .on_hint_click(|_, _, cx| crate::settings::open(cx, "agents")))
+                                })
                                 .into_any_element(),
                         );
                     }

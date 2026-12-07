@@ -1482,14 +1482,25 @@ fn has_messages(items: &[Item]) -> bool {
     })
 }
 
+fn preferred_provider(preset: &Preset, config: &Config) -> Option<&'static Provider> {
+    let mut providers = PROVIDERS.into_iter().filter(|p| config.shows(p));
+    providers
+        .clone()
+        .find(|p| p.id == preset.provider)
+        .or_else(|| providers.next())
+}
+
+pub fn default_provider_in(scope: &ScopeId, cx: &App) -> Option<&'static Provider> {
+    let settings = Settings::in_scope(cx, scope)?;
+    if scope.is_local() && !Settings::ready(cx) {
+        return None;
+    }
+    preferred_provider(&Preset::read(settings), &provider_config_in(scope, cx))
+}
+
 fn defaults(cx: &App) -> Option<(&'static Provider, Choices)> {
     let preset = Preset::read(Settings::get(cx));
-    let providers = providers(cx);
-    let p = providers
-        .iter()
-        .copied()
-        .find(|p| p.id == preset.provider)
-        .or_else(|| providers.first().copied())?;
+    let p = preferred_provider(&preset, &provider_config(cx))?;
     Some((p, choices(&preset, p)))
 }
 
