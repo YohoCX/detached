@@ -1486,6 +1486,8 @@ mod tests {
             snap: &snap,
             shadowed,
             needs: RefCell::default(),
+            available: OnceCell::new(),
+            mission: OnceCell::new(),
             errors: RefCell::default(),
             read: RefCell::default(),
             size: Cell::default(),
