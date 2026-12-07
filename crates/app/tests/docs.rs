@@ -16,7 +16,7 @@ fn label(cx: &mut TestApp, id: &str) -> String {
         .to_string()
 }
 
-fn shown(cx: &mut TestApp) -> Option<Doc> {
+fn shown(cx: &mut gpui_kit::VisualTestContext) -> Option<Doc> {
     cx.update(|_, cx| kernel::workspace::Workspace::get(cx).shown().cloned())
 }
 
