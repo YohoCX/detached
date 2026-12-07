@@ -377,6 +377,15 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
         let rows = rows.map_err(|e| e.to_string())?;
         Ok(Out::Rows(rows.into_iter().map(|[sha, author, subject]| json!({"sha": sha, "author": author, "subject": subject})).collect()))
     }),
+    ("Commit", "sha", |_, n, _| {
+        Ok(Out::Value(n.row()["sha"].clone()))
+    }),
+    ("Commit", "author", |_, n, _| {
+        Ok(Out::Value(n.row()["author"].clone()))
+    }),
+    ("Commit", "subject", |_, n, _| {
+        Ok(Out::Value(n.row()["subject"].clone()))
+    }),
     ("Repo", "search", |c, n, a| c.search(c.path(n), a)),
     ("Repo", "file", |c, n, a| {
         let path = text(a, "path").unwrap_or_default();
