@@ -260,6 +260,7 @@ fn toast(
 fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
     match action {
         ToastAction::Command(cmd) => actions::dispatch(window, cx, &cmd),
+        ToastAction::Url(url) => cx.open_url(&url),
         ToastAction::Doc(doc) => {
             shell::enter_session(window, cx);
             dock::open_doc(doc, true, window, cx);

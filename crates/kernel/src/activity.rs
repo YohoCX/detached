@@ -47,6 +47,7 @@ pub enum ToastSignal {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToastAction {
     Command(String),
+    Url(String),
     Doc(Doc),
     Session(String),
     RevokeDevice {
