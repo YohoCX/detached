@@ -1,7 +1,8 @@
 # Detached
 
 Multi-repo git client, native on GPUI. It writes to a repo only through switch, stash, pull, fetch
-(including auto-fetch) and prune, branch creation, deletion and upstream changes, managed worktrees
+(including auto-fetch) and prune, branch creation, deletion (local, and remote on the owner's Delete or
+a merge that removes the source branch) and upstream changes, managed worktrees
 (`git worktree add`/`remove`), Council's pinned trees and finder branches with their Merge and Discard,
 a Fix's branch and worktree, MR subject refs under `refs/detached/subjects/`, chat turn snapshots
 and restores, plan-loop recovery backups under `refs/detached/loop/` and checkout cleanup,
