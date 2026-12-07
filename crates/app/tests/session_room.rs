@@ -835,7 +835,10 @@ fn the_room_keeps_a_task_list_and_the_row_shows_its_progress(cx: &mut TestAppCon
     });
     let progress = SharedString::from(format!("sessions.row.{id}.tasks"));
     app.click("rail.overview");
-    assert_eq!(label(app, progress.clone()).as_deref(), Some("1/1"));
+    assert_eq!(
+        label(app, progress.clone()).as_deref(),
+        Some("Tasks: 1 of 1 complete")
+    );
     app.click(SharedString::from(format!("sessions.row.{id}")));
 
     let added = Edit {
