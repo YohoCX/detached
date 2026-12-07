@@ -42,6 +42,98 @@ fn type_in(cx: &mut VisualTestContext, id: &str, text: &str) {
 }
 
 #[gpui_kit::test]
+fn previewing_and_cancelling_a_check_leaves_its_definition_for_explicit_save_and_sharing(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::store::{Kind, RepoStore, Scope};
+    use std::fs;
+
+    let cx = &mut open(cx, |sb, main| {
+        let web = main.join("web");
+        fs::create_dir(&web).unwrap();
+        fs::write(
+            web.join("package.json"),
+            r#"{"scripts":{"lint":"touch ran","test":"node --test"}}"#,
+        )
+        .unwrap();
+        fs::write(main.join("pnpm-lock.yaml"), "").unwrap();
+        RepoStore::open(&sb.state, main)
+            .unwrap()
+            .set_default(&sb.state, Kind::Processes, Scope::Shared)
+            .unwrap();
+    });
+    let repo = cx.sb.path("repos/main");
+    let path = repo.join(".detached/processes/check.toml");
+    wait_until(cx, |cx| cx.find(("processes.check.preview", 1)).is_some());
+    assert!(cx.find("processes.empty").is_some());
+    cx.click(("processes.check.preview", 0));
+    wait_label(cx, "processes.check.command", "pnpm run lint");
+    assert_eq!(
+        label(cx, "processes.check.folder"),
+        format!("Working directory · {}", repo.join("web").display())
+    );
+    assert_eq!(
+        label(cx, "processes.check.script"),
+        "Package script · touch ran"
+    );
+    cx.click("processes.check.cancel");
+    wait_until(cx, |cx| cx.find("processes.check.save").is_none());
+    assert!(!path.exists() && processes::list(&core(cx), &repo).unwrap().is_empty());
+    cx.click(("processes.check.preview", 0));
+    wait_label(cx, "processes.check.command", "pnpm run lint");
+    cx.click("processes.check.save");
+    wait_until(cx, |cx| cx.find("processes.untrusted").is_some());
+    assert!(label(cx, "processes.untrusted").contains("Sharing"));
+    assert!(cx.find("processes.check.missing").is_none());
+    let written = fs::read(&path).unwrap();
+    assert!(processes::get(&core(cx), &repo, "check").is_err());
+    cx.click("processes.sharing");
+    wait_until(cx, |cx| {
+        cx.find("sharing.processes.check.toml.Shared.accept")
+            .is_some()
+    });
+    cx.click("sharing.processes.check.toml.Shared.accept");
+    wait_until(cx, |cx| processes::get(&core(cx), &repo, "check").is_ok());
+    assert_eq!(fs::read(&path).unwrap(), written);
+    let def = processes::get(&core(cx), &repo, "check").unwrap();
+    assert_eq!(
+        (def.command.as_str(), def.folder.as_str(), def.agents),
+        ("pnpm run lint", "web", Agents::Start)
+    );
+    assert!(!repo.join("web/ran").exists());
+}
+
+#[gpui_kit::test]
+fn a_failed_process_refresh_replaces_cached_empty_hints_and_retry_recovers(
+    cx: &mut TestAppContext,
+) {
+    let cx = &mut open(cx, |_, main| {
+        std::fs::write(
+            main.join("package.json"),
+            r#"{"scripts":{"test":"node --test"}}"#,
+        )
+        .unwrap();
+    });
+    wait_until(cx, |cx| cx.find(("processes.check.preview", 0)).is_some());
+    let repo = cx.sb.path("repos/main");
+    let store = detached_core::store::RepoStore::open(&core(cx), &repo).unwrap();
+    let local = store.local.join("local");
+    std::fs::create_dir_all(&local).unwrap();
+    let invalid = local.join("processes");
+    std::fs::write(&invalid, "not a directory").unwrap();
+    cx.update(|_, cx| {
+        kernel::proc::definitions(cx, repo.to_str().unwrap()).update(cx, |d, cx| d.refresh(cx));
+    });
+    wait_until(cx, |cx| cx.find("processes.load.error").is_some());
+    assert!(cx.find("processes.empty").is_none() && cx.find("processes.check.missing").is_none());
+    assert!(cx.find(("processes.check.preview", 0)).is_none());
+    std::fs::remove_file(&invalid).unwrap();
+    cx.click("processes.retry");
+    wait_until(cx, |cx| cx.find(("processes.check.preview", 0)).is_some());
+    assert!(cx.find("processes.load.error").is_none());
+}
+
+#[gpui_kit::test]
 fn the_process_list_fits_a_narrow_split_and_keeps_its_saved_width(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, |sb| define(sb, "main", "web"));
     let repo = cx.sb.path("repos/main").display().to_string();

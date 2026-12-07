@@ -9,7 +9,7 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{Agents, Definition, Output, get, list, start_run};
+use super::{Agents, Definition, Output, entry, get, scripts, start_run};
 use crate::error::{Error, Result};
 use crate::git::worktree::cancelled;
 use crate::state::{AppState, Cancel};
@@ -65,7 +65,7 @@ fn fingerprint(def: &Definition) -> Result<String> {
 }
 
 pub fn status(state: &AppState, repo: &Path, branch: &str, head: &str) -> Result<Status> {
-    let Some(entry) = list(state, repo)?.into_iter().find(|e| e.name == NAME) else {
+    let Some(entry) = entry(state, repo, NAME)? else {
         return Ok(Status::Unconfigured);
     };
     let def = entry.def.map_err(Error::Other)?;
@@ -103,6 +103,34 @@ fn log_dir(state: &AppState, repo: &Path) -> Result<PathBuf> {
         .join(key);
     store::no_links(&dir)?;
     Ok(dir)
+}
+
+fn unconfigured(repo: &Path) -> Error {
+    const SHOWN: usize = 6;
+    let mut why = format!(
+        "Gate unavailable in {}. No process named `check` is defined. Open Processes to define it.",
+        repo.display()
+    );
+    match scripts::candidates(repo) {
+        Ok(candidates) => {
+            for candidate in candidates.iter().take(SHOWN) {
+                let cwd = repo.join(&candidate.folder);
+                why.push_str(&format!(
+                    "\nCandidate in {}: {}",
+                    cwd.display(),
+                    candidate.command
+                ));
+            }
+            if candidates.len() > SHOWN {
+                why.push_str(&format!(
+                    "\n{} more in Processes.",
+                    candidates.len() - SHOWN
+                ));
+            }
+        }
+        Err(e) => why.push_str(&format!("\nCould not read package scripts: {e}")),
+    }
+    Error::Other(why)
 }
 
 /// Runs the checkout's agent-enabled check and saves its redacted output.
@@ -161,7 +189,10 @@ fn run_check(
     let _guard = lock
         .try_lock()
         .map_err(|_| Error::Other("A check is already running in this checkout.".into()))?;
-    let def = get(state, repo, NAME)?;
+    let def = entry(state, repo, NAME)?
+        .ok_or_else(|| unconfigured(repo))?
+        .def
+        .map_err(|e| Error::Other(format!("{NAME}: {e}")))?;
     if agent && def.agents != Agents::Start {
         return Err(Error::Other(
             "The check process must let agents start it.".into(),

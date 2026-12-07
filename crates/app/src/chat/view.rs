@@ -2218,7 +2218,38 @@ impl ChatView {
             (_, _, true) => format!("{name} asks to use {}", kind(tool)),
             _ => format!("{name} asks"),
         };
-        let (place, place_path) = self.ask_place(cx);
+        let repo = tool
+            .input
+            .as_ref()
+            .and_then(|input| input["repo"].as_str())
+            .filter(|_| define);
+        let (place, place_path) = match repo {
+            Some(path) => (format!("Repository · {path}"), path.to_owned()),
+            None => self.ask_place(cx),
+        };
+        let state = if define {
+            let receipt = tool.output.as_ref();
+            let source = match answer {
+                Answer::Once | Answer::Always => "Allowed by the owner".into(),
+                Answer::Rejected => "Declined by the owner".into(),
+                Answer::Auto => receipt.and_then(|r| r["mode"].as_str()).map_or_else(
+                    || state.to_string(),
+                    |mode| format!("Allowed by {mode} mode"),
+                ),
+                _ => state.to_string(),
+            };
+            let at = receipt
+                .and_then(|r| r["at"].as_i64())
+                .map(crate::util::when);
+            let outcome = receipt.and_then(|r| r["result"].as_str());
+            [Some(source.as_str()), at.as_deref(), outcome]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ")
+        } else {
+            state.to_string()
+        };
         let place_row = div()
             .id(("chat.ask.place", i))
             .test_support()

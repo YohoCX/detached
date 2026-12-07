@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use detached_core::error::Error;
 use detached_core::host::Op;
-use detached_core::processes::{Agents, Definition, Entry};
+use detached_core::processes::{Agents, Definition, Entry, gate, scripts::Candidate};
 use detached_core::secrets::{self, Profiles};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::IndexPath;
@@ -173,6 +173,8 @@ struct Processes {
     scope: Scope,
     repo: Option<String>,
     defs: Option<Interest<Vec<Entry>>>,
+    scripts: Option<Interest<Vec<Candidate>>>,
+    preview: Option<Candidate>,
     env_overrides: Option<Interest<[Profiles; 2]>>,
     selected: Option<String>,
     log: Option<(String, Interest<Vec<String>>)>,
@@ -193,6 +195,8 @@ impl Processes {
             scope: Workspace::get(cx).scope().clone(),
             repo: None,
             defs: None,
+            scripts: None,
+            preview: None,
             env_overrides: None,
             selected: None,
             log: None,
@@ -230,6 +234,7 @@ impl Processes {
                 Interest::shared_view(kernel::secrets::overrides_in(cx, self.scope.clone(), r), cx)
             });
             (self.repo, self.selected, self.form, self.error) = (repo, None, None, None);
+            (self.scripts, self.preview) = (None, None);
             self.log = None;
             self.busy = false;
             self.job += 1;
@@ -298,15 +303,21 @@ impl Processes {
                         this.form = None;
                     }
                     Ok(()) => {}
-                    Err(Error::ProcessExists(name)) => {
-                        if same_form
-                            && let Some(f) = &mut this.form
+                    Err(Error::ProcessExists(name)) if same_form && this.form.is_some() => {
+                        if let Some(f) = &mut this.form
                             && f.name.read(cx).value().trim() == name
                         {
                             f.conflict = Some(name);
                         }
                     }
-                    Err(e) => this.error = Some(e.to_string()),
+                    Err(e) => {
+                        this.error = Some(e.to_string());
+                        if this.preview.take().is_some()
+                            && let Some(scripts) = &this.scripts
+                        {
+                            scripts.refresh(cx);
+                        }
+                    }
                 }
                 if refresh && let Some(d) = &this.defs {
                     d.refresh(cx);
@@ -342,6 +353,7 @@ impl Processes {
     }
 
     fn edit(&mut self, def: Option<Definition>, window: &mut Window, cx: &mut Context<Self>) {
+        self.preview = None;
         if let Some(d) = &def {
             self.selected = Some(d.name.clone());
         }
@@ -440,6 +452,7 @@ impl Processes {
             )
             .on_hint_click(cx.listener(move |this, _, _, cx| {
                 (this.selected, this.form) = (Some(name.clone()), None);
+                this.preview = None;
                 cx.notify();
             }))
         });
@@ -473,7 +486,11 @@ impl Processes {
             Ok(def) => def.clone(),
             Err(why) => {
                 let name = e.name.clone();
-                let said = format!("{}: {why} Accept or fix it on the Sharing page.", e.name);
+                let said = if e.name == gate::NAME {
+                    format!("Gate unavailable. {why}")
+                } else {
+                    format!("{}: {why} Accept or fix it on the Sharing page.", e.name)
+                };
                 return div()
                     .flex()
                     .flex_col()
@@ -498,9 +515,20 @@ impl Processes {
                                     }
                                 }))
                             })
-                            .child(button("processes.sharing", "Open Sharing", true, cx, {
-                                |_, _, cx| crate::settings::open(cx, "sharing")
-                            })),
+                            .child(button(
+                                "processes.sharing",
+                                "Open Sharing",
+                                self.scope.id() == Workspace::get(cx).scope().id(),
+                                cx,
+                                move |_, _, cx| {
+                                    Workspace::global(cx).update(cx, |w, cx| {
+                                        if w.current() != Some(repo.as_str()) {
+                                            w.set_current(Some(repo.clone()), cx);
+                                        }
+                                    });
+                                    crate::settings::open(cx, "sharing");
+                                },
+                            )),
                     )
                     .child(log(lines, cx))
                     .into_any_element();
@@ -610,6 +638,12 @@ impl Processes {
             )
             .child(buttons)
             .child(agents)
+            .when(e.name == gate::NAME && level != Agents::Start, |d| {
+                d.child(muted(
+                    "Gate is unavailable to agents. It needs Start access to check.",
+                    cx,
+                ))
+            })
             .when(level == Agents::Start, |d| {
                 d.child(
                     labeled("processes.warning", warning(e, &self.profiles(cx)))
@@ -618,6 +652,117 @@ impl Processes {
                 )
             })
             .child(log(lines, cx))
+            .into_any_element()
+    }
+
+    fn check_setup(&self, empty: bool, repo: &str, cx: &mut Context<Self>) -> AnyElement {
+        let panel = div()
+            .id("processes.check.setup")
+            .flex_1()
+            .min_w_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(space::SM)
+            .p(space::MD)
+            .when(empty, |d| {
+                d.child(labeled("processes.empty", "No processes defined."))
+            })
+            .child(labeled(
+                "processes.check.missing",
+                "Gate unavailable. Define a process named check.",
+            ))
+            .child(muted(repo.to_owned(), cx));
+        if let Some(candidate) = &self.preview {
+            let cwd = std::path::Path::new(repo).join(&candidate.folder);
+            let candidate = candidate.clone();
+            return panel
+                .child(
+                    labeled("processes.check.command", candidate.command.clone())
+                        .font_family(theme::mono(cx)),
+                )
+                .child(labeled(
+                    "processes.check.folder",
+                    format!("Working directory · {}", cwd.display()),
+                ))
+                .child(labeled(
+                    "processes.check.script",
+                    format!("Package script · {}", candidate.script),
+                ))
+                .child(muted(
+                    "Saving grants agents Start access to this command on a trusted checkout.",
+                    cx,
+                ))
+                .child(
+                    row()
+                        .child(button(
+                            "processes.check.save",
+                            "Define check",
+                            !self.busy,
+                            cx,
+                            move |this, _, cx| {
+                                this.selected = Some(gate::NAME.into());
+                                this.edit_process(Edit::CreateCheck(candidate.clone()), true, cx);
+                            },
+                        ))
+                        .child(button(
+                            "processes.check.cancel",
+                            "Cancel",
+                            !self.busy,
+                            cx,
+                            |this, _, cx| {
+                                this.preview = None;
+                                this.error = None;
+                                cx.notify();
+                            },
+                        )),
+                )
+                .into_any_element();
+        }
+        let scripts = self.scripts.as_ref().map(|s| s.read(cx));
+        if let Some(why) = scripts.and_then(|s| s.error.as_ref()) {
+            return panel
+                .child(muted(format!("Could not read package scripts: {why}"), cx))
+                .into_any_element();
+        }
+        let Some(scripts) = scripts.and_then(|s| s.value.as_ref()) else {
+            return panel
+                .child(muted("Reading package scripts…", cx))
+                .into_any_element();
+        };
+        if scripts.is_empty() {
+            return panel
+                .child(muted(
+                    "No check command to suggest from package.json. Use New to enter a command.",
+                    cx,
+                ))
+                .into_any_element();
+        }
+        panel
+            .children(scripts.iter().enumerate().map(|(i, candidate)| {
+                let folder = if candidate.folder.is_empty() {
+                    "."
+                } else {
+                    &candidate.folder
+                };
+                let label = format!("{} · {folder}", candidate.command);
+                let candidate = candidate.clone();
+                row()
+                    .child(
+                        labeled(("processes.check.candidate", i), label)
+                            .font_family(theme::mono(cx)),
+                    )
+                    .child(button(
+                        ("processes.check.preview", i),
+                        "Preview",
+                        !self.busy,
+                        cx,
+                        move |this, _, cx| {
+                            this.preview = Some(candidate.clone());
+                            cx.notify();
+                        },
+                    ))
+            }))
             .into_any_element()
     }
 
@@ -800,23 +945,41 @@ impl Render for Processes {
             None => self.log = None,
             _ => {}
         }
-        let loading = self.defs.as_ref().map(|d| d.read(cx));
-        let note = match (&self.repo, loading) {
-            (None, _) => Some("Select a repository".to_string()),
-            _ if self.form.is_some() => None,
-            (_, Some(r)) if r.value.is_none() => {
-                Some(r.error.clone().unwrap_or("Loading processes…".into()))
-            }
-            _ if entries.is_empty() => Some("No processes yet: New defines one.".into()),
-            _ => None,
-        };
+        let defs = self.defs.as_ref().map(|d| d.read(cx));
+        let load_error = defs.and_then(|r| r.error.clone());
+        let loaded = defs.and_then(|r| r.value.as_ref());
+        let missing = load_error.is_none()
+            && loaded.is_some_and(|defs| !defs.iter().any(|e| e.name == gate::NAME));
+        let loading = loaded.is_none() && load_error.is_none();
         let shown = self
             .selected
             .as_ref()
             .and_then(|s| entries.iter().find(|e| &e.name == s));
+        if !missing {
+            (self.scripts, self.preview) = (None, None);
+        } else if self.scripts.is_none()
+            && self.form.is_none()
+            && shown.is_none()
+            && let Some(repo) = &self.repo
+        {
+            let scripts = procs::check_scripts(cx, self.scope.clone(), repo);
+            self.scripts = Some(Interest::shared_view(scripts, cx));
+        }
         let detail = match (&self.form, shown) {
             (Some(f), _) => Some(self.editor(f, cx)),
             (None, Some(e)) => Some(self.detail(e, cx)),
+            (None, None) if missing => self
+                .repo
+                .as_ref()
+                .map(|repo| self.check_setup(entries.is_empty(), repo, cx)),
+            (None, None) if self.repo.is_none() || loading => {
+                let note = if self.repo.is_none() {
+                    "Select a repository"
+                } else {
+                    "Loading processes…"
+                };
+                Some(div().p(space::MD).child(muted(note, cx)).into_any_element())
+            }
             (None, None) => None,
         };
         let bar = div()
@@ -841,6 +1004,18 @@ impl Render for Processes {
                         .text_color(theme(cx).error),
                 )
             })
+            .when(missing && shown.is_some() && self.form.is_none(), |b| {
+                b.child(button(
+                    "processes.check.show",
+                    "Set up gate",
+                    true,
+                    cx,
+                    |this, _, cx| {
+                        this.selected = None;
+                        cx.notify();
+                    },
+                ))
+            })
             .when(self.repo.is_some(), |b| {
                 b.child(button("processes.new", "New", true, cx, |this, w, cx| {
                     this.edit(None, w, cx)
@@ -853,15 +1028,37 @@ impl Render for Processes {
             .flex_col()
             .size_full()
             .child(bar)
-            .child(match note {
-                Some(n) => div().p(space::MD).child(muted(n, cx)).into_any_element(),
-                None => div()
+            .when_some(load_error, |d, why| {
+                d.child(
+                    row()
+                        .px(space::MD)
+                        .child(
+                            labeled(
+                                "processes.load.error",
+                                format!("Could not load processes: {why}"),
+                            )
+                            .text_color(theme(cx).error),
+                        )
+                        .child(button(
+                            "processes.retry",
+                            "Retry",
+                            true,
+                            cx,
+                            |this, _, cx| {
+                                if let Some(defs) = &this.defs {
+                                    defs.refresh(cx);
+                                }
+                            },
+                        )),
+                )
+            })
+            .child(
+                div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.list(&entries, cx))
-                    .children(detail)
-                    .into_any_element(),
-            })
+                    .when(!entries.is_empty(), |d| d.child(self.list(&entries, cx)))
+                    .children(detail),
+            )
     }
 }

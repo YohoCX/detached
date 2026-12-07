@@ -17,6 +17,7 @@ use crate::state::{AppState, Cancel};
 use crate::store::{self, Item, Kind, RepoStore, Scope};
 
 pub mod gate;
+pub mod scripts;
 
 const EXT: &str = ".toml";
 /// A line longer than this keeps its start alone.
@@ -99,9 +100,13 @@ fn load(item: &Item) -> std::result::Result<Definition, String> {
 
 /// The definition `name` of `repo`, once it loads.
 pub fn get(state: &AppState, repo: &Path, name: &str) -> Result<Definition> {
-    let entry = list(state, repo)?.into_iter().find(|e| e.name == name);
-    let entry = entry.ok_or_else(|| Error::Other(format!("No process \"{name}\".")))?;
+    let entry =
+        entry(state, repo, name)?.ok_or_else(|| Error::Other(format!("No process \"{name}\".")))?;
     entry.def.map_err(|e| Error::Other(format!("{name}: {e}")))
+}
+
+pub fn entry(state: &AppState, repo: &Path, name: &str) -> Result<Option<Entry>> {
+    Ok(list(state, repo)?.into_iter().find(|e| e.name == name))
 }
 
 fn definition_file(def: &Definition) -> Result<store::Files> {

@@ -5038,6 +5038,42 @@ fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
 }
 
 #[gpui_kit::test]
+fn a_define_card_names_the_target_repo_and_records_the_owner_decision_before_sharing(
+    cx: &mut TestAppContext,
+) {
+    use detached_core::store::{Kind, RepoStore, Scope};
+
+    let cx = &mut open_seeded(cx, |sb| {
+        RepoStore::open(&sb.state, &sb.repo("group/api"))
+            .unwrap()
+            .set_default(&sb.state, Kind::Processes, Scope::Shared)
+            .unwrap();
+    });
+    let repo = cx.sb.repo("group/api");
+    let file = repo.join(".detached/processes/check.toml");
+    let request =
+        json!({"action":"define","args":{"repo":repo,"name":"check","command":"fixture-check"}});
+    say(cx, &format!("act {request}"));
+    let i = index_of(cx, "asks to define a process");
+    assert_eq!(
+        label(cx, ("chat.ask.place", i)).unwrap(),
+        format!("Repository · {}", repo.display())
+    );
+    assert!(items(cx)[i].ends_with("waiting") && !file.exists());
+    cx.click(("chat.allow", i));
+    wait_until(cx, |cx| {
+        items(cx)[i].contains("Awaiting acceptance in Sharing.")
+    });
+    let card = &items(cx)[i];
+    let (_, receipt) = card.split_once("Allowed by the owner · ").unwrap();
+    let (when, saved) = receipt
+        .split_once(" · Saved the process check in ")
+        .unwrap();
+    assert!(!when.is_empty() && saved.starts_with(repo.to_str().unwrap()));
+    assert!(file.is_file());
+}
+
+#[gpui_kit::test]
 fn a_chat_shows_its_completed_check_and_failure_summary(cx: &mut TestAppContext) {
     use detached_core::council::marks;
     use detached_core::processes::{self, Agents, Definition, gate};

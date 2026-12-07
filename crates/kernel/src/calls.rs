@@ -156,6 +156,9 @@ pub enum Call {
     ProcessDefinitions {
         repo: String,
     },
+    CheckScripts {
+        repo: String,
+    },
     ProcessLog {
         repo: String,
         name: String,
@@ -335,6 +338,7 @@ impl Call {
             | Self::PluginActionPreview { .. }
             | Self::EnvOverrides { .. }
             | Self::ProcessDefinitions { .. }
+            | Self::CheckScripts { .. }
             | Self::ProcessLog { .. }
             | Self::ReadSharing { .. }
             | Self::VerifyAccount(_)
@@ -745,6 +749,17 @@ impl Scope {
                 }
                 Ok(entries)
             }
+            _ => Err(invalid()),
+        })
+    }
+
+    pub(crate) fn check_scripts(
+        &self,
+        cx: &App,
+        repo: String,
+    ) -> Task<Result<Vec<detached_core::processes::scripts::Candidate>>> {
+        self.query(cx, Call::CheckScripts { repo }, |reply| match reply {
+            Reply::CheckScripts(scripts) => Ok(scripts),
             _ => Err(invalid()),
         })
     }
@@ -1191,6 +1206,7 @@ pub(crate) enum Reply {
     EnvOverrides([detached_core::secrets::Profiles; 2]),
     ProcessDefinitions(Vec<detached_core::processes::Entry>),
     ProcessExists(String),
+    CheckScripts(Vec<detached_core::processes::scripts::Candidate>),
     ProcessLog(Vec<String>),
     Sharing(Sharing),
     AccountSaved(detached_core::types::Account),
@@ -1715,6 +1731,10 @@ fn dispatch(
                 Call::ProcessDefinitions { repo } => {
                     detached_core::processes::list(&core, repo.as_ref())
                         .map(Reply::ProcessDefinitions)
+                }
+                Call::CheckScripts { repo } => {
+                    detached_core::processes::scripts::candidates(repo.as_ref())
+                        .map(Reply::CheckScripts)
                 }
                 Call::ProcessLog { .. } => Ok(Reply::ProcessLog(log)),
                 Call::ReadSharing { repo } => {
