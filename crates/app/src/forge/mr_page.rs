@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::mem;
 use std::rc::Rc;
 
@@ -15,7 +16,7 @@ use gpui_kit::{
 
 use super::merge::MergeWidget;
 use super::mr::{bare_title, is_gitlab, links};
-use super::thread::Thread;
+use super::thread::{DraftKey, Thread};
 use super::{Pipelines, action_notice, color, glyph, labeled, labelled, name, note, now};
 use crate::files::{Annotation, DiffDoc, DiffOptions, DiffSide, DiffView, Links, Markdown};
 use crate::history::CommitDetails;
@@ -87,6 +88,7 @@ pub struct MrPage {
     /// The file's threads under their lines.
     zones: Vec<Entity<Thread>>,
     draft: Option<(DiffSide, u32, Entity<Thread>)>,
+    pub(super) discussion_drafts: HashMap<DraftKey, String>,
     _hunks: Task<()>,
     _review: Subscription,
 }
@@ -175,6 +177,7 @@ impl MrPage {
             diff: None,
             zones: vec![],
             draft: None,
+            discussion_drafts: HashMap::new(),
             _hunks: Task::ready(()),
             _review: typed,
         }
@@ -377,7 +380,13 @@ impl MrPage {
         };
         let start = line_comment(is_gitlab(m), f, &r.head, side, line, other);
         let page = cx.weak_entity();
-        let view = cx.new(|cx| Thread::draft(page, start, window, cx));
+        let key = DraftKey::Line {
+            path: f.path.clone(),
+            head: r.head.clone(),
+            original: side == DiffSide::Original,
+            line,
+        };
+        let view = cx.new(|cx| Thread::draft(page, start, key, window, cx));
         self.draft = Some((side, line, view));
         self.annotate(cx);
     }
