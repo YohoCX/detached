@@ -906,7 +906,6 @@ pub(crate) struct SessionChat {
     pub past: Option<(&'static Provider, String, Option<String>)>,
     pub worker: Option<Entity<Session>>,
     pub conductor: bool,
-    pub nested: bool,
 }
 
 impl SessionChat {
@@ -1317,7 +1316,6 @@ pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionC
             past: None,
             past_only: false,
             conductor: false,
-            nested: false,
             worker: None,
         })
         .collect();
@@ -1351,7 +1349,6 @@ pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionC
                     past_only: true,
                     worker: None,
                     conductor: false,
-                    nested: false,
                     past,
                 });
             }
@@ -1396,7 +1393,6 @@ pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionC
                 },
                 worker: None,
                 conductor: false,
-                nested: false,
                 past_only: true,
                 past: Some((p, past.id.clone(), Some(past.title.clone()))),
             });
@@ -1432,7 +1428,6 @@ pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionC
                 past_only: false,
                 past: None,
                 conductor: false,
-                nested: false,
             });
         }
     }
@@ -1449,8 +1444,12 @@ pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionC
         let key = row.key(cx);
         row.conductor = row.worker.is_none()
             && (plans.iter().any(|p| p.conductor == key)
-                || messages
-                    .is_some_and(|m| m.saved.dispatches.values().any(|d| d.conductor == key))
+                || messages.is_some_and(|m| {
+                    m.saved.dispatches.values().any(|d| d.conductor == key)
+                        || m.saved.inboxes.get(&key).is_some_and(|inbox| {
+                            inbox.messages.iter().any(|m| m.report && m.from != key)
+                        })
+                })
                 || session != MAIN
                     && (sessions::chat_owner(kernel::core(cx), &row.tab.repo)
                         == Some((ws, session))
@@ -1477,9 +1476,6 @@ pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionC
             });
         conductors.iter().position(|c| owner == Some(c))
     };
-    for row in &mut all {
-        row.nested = row.worker.is_some() && parent(row).is_some();
-    }
     all.sort_by_cached_key(|r| {
         if r.conductor {
             let key = r.key(cx);
@@ -1496,6 +1492,28 @@ pub(crate) fn chats_of(scope: &ScopeId, session: &str, cx: &App) -> Vec<SessionC
         (if r.past_only { 3 } else { 2 }, None, String::new())
     });
     all
+}
+
+pub(crate) fn worker_reports<'a>(
+    scope: &ScopeId,
+    chats: &[SessionChat],
+    cx: &'a App,
+) -> std::collections::BTreeMap<String, &'a kernel::inbox::Message> {
+    let mut reports = std::collections::BTreeMap::new();
+    let Some(messages) = kernel::inbox::Messages::in_scope(scope, cx) else {
+        return reports;
+    };
+    for chat in chats {
+        let id = chat.key(cx);
+        if let Some(inbox) = messages.saved.inboxes.get(&id) {
+            for message in inbox.messages.iter().rev() {
+                if message.report && message.from != id {
+                    reports.entry(message.from.clone()).or_insert(message);
+                }
+            }
+        }
+    }
+    reports
 }
 
 /// The current session's active or primary chat: the shown chat, else waiting/working, else first.

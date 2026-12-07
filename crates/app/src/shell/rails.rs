@@ -1020,10 +1020,11 @@ fn session_row(
     });
     let scope = w.scope().id();
     let mut chats = chat::chats_of(scope, id, cx);
+    let reports = chat::worker_reports(scope, &chats, cx);
     chats.retain(|c| {
-        c.conductor
-            || c.worker.is_some()
-            || !c.tab.chat.as_ref().is_some_and(|m| m.read(cx).is_new(cx))
+        c.worker.is_none()
+            && !reports.contains_key(&c.key(cx))
+            && (c.conductor || !c.tab.chat.as_ref().is_some_and(|m| m.read(cx).is_new(cx)))
     });
     let meta = data::session_signal(cx, set);
     let badge = [
@@ -1042,39 +1043,27 @@ fn session_row(
     let active_chat = |c: &chat::SessionChat| {
         selected_session == Some(id)
             && !c.past_only
-            && (c.worker.is_none() || c.tab.chat.is_some())
             && matches!(selected_chat, Some(Doc::Chat { repo, n }) if repo == &c.tab.repo && *n == c.tab.n)
     };
     let selected = selected_session == Some(id) && !(expanded && chats.iter().any(active_chat));
-    let earlier = chats
-        .iter()
-        .filter(|c| c.past_only && !c.conductor && c.worker.is_none())
-        .count();
+    let earlier = chats.iter().filter(|c| c.past_only && !c.conductor).count();
     let has_chats = !chats.is_empty();
-    let mut chat_rows: Vec<(AnyElement, Vec<AnyElement>)> = vec![];
-    for (nested, row) in chats
+    let chat_rows = chats
         .into_iter()
-        .filter(|c| !c.past_only || c.conductor || c.worker.is_some())
+        .filter(|c| !c.past_only || c.conductor)
         .map(|c| {
             let active = active_chat(&c);
-            let nested = c.nested;
             let state = c.state(cx);
             let title = c.title(cx);
-            let role = if c.conductor {
-                "Conductor · "
-            } else if c.worker.is_some() {
-                "Worker · "
-            } else {
-                ""
-            };
+            let role = if c.conductor { "Conductor · " } else { "" };
             let title = format!("{role}{title}");
-            let row_id = if c.worker.is_some() || c.past_only {
+            let row_id = if c.past_only {
                 format!("sessions.chat.{id}.{}", c.key(cx))
             } else {
                 format!("sessions.chat.{id}.{}.{}", c.tab.repo, c.tab.n)
             };
             let context = c.clone();
-            let row = ui::pressable(SharedString::from(row_id))
+            ui::pressable(SharedString::from(row_id))
                 .test_support()
                 .role(Role::ListItem)
                 .aria_label(title.clone())
@@ -1098,22 +1087,9 @@ fn session_row(
                 .on_hint_click(move |_, w, cx| {
                     super::enter_session(w, cx);
                     c.open(cx);
-                });
-            (nested, row.into_any_element())
-        })
-    {
-        match chat_rows.last_mut() {
-            Some((_, workers)) if nested => workers.push(row),
-            _ => chat_rows.push((row, vec![])),
-        }
-    }
-    let chat_rows = chat_rows.into_iter().map(|(row, workers)| {
-        div()
-            .flex()
-            .flex_col()
-            .child(row)
-            .child(div().flex().flex_col().pl(space::LG).children(workers))
-    });
+                })
+                .into_any_element()
+        });
 
     let status = |path: &str| Repo::get(cx, path).and_then(Repo::status);
     let needs_look = |path: &str, state: MemberState| {

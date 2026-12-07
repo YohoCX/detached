@@ -1681,6 +1681,20 @@ impl Session {
         self.begin(submission, cx);
     }
 
+    pub fn worker_outcome(&self) -> detached_core::inbox::WorkerOutcome {
+        use detached_core::inbox::WorkerOutcome;
+        let stop = self.items.iter().rev().find_map(|item| match item {
+            Item::End { stop, .. } => Some(*stop),
+            _ => None,
+        });
+        match stop.flatten() {
+            _ if self.cancelled => WorkerOutcome::Cancelled,
+            Some(StopReason::EndTurn) => WorkerOutcome::Completed,
+            Some(StopReason::Cancelled) => WorkerOutcome::Cancelled,
+            _ => WorkerOutcome::Failed,
+        }
+    }
+
     pub fn is_worker(&self) -> bool {
         self.worker.is_some() || self.mirrored_worker
     }

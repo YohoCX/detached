@@ -11,7 +11,7 @@ use std::sync::Arc;
 use detached_core::backend;
 use detached_core::error::{Error, Result};
 use detached_core::host::{SendAct, WatchAct};
-use detached_core::inbox::{Dispatch, Saved, Store};
+use detached_core::inbox::{Dispatch, Saved, Store, WorkerOutcome, WorkerReport};
 pub use detached_core::inbox::{Group, Inbox, Message};
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
@@ -127,7 +127,7 @@ pub(crate) fn init(cx: &mut App) {
                         let text = format!("Worker {worker} was interrupted before saving its report. Checkout: {}. Brief: {}", dispatch.checkout, dispatch.brief);
                         let (worker, conductor) = (worker.clone(), dispatch.conductor.clone());
                         cx.spawn(async move |cx| {
-                            save_report(cx, &worker, &conductor, text).await;
+                            save_report(cx, &worker, &conductor, text, WorkerOutcome::Failed).await;
                             cx.update(|cx| open_conductor(cx, conductor));
                         }).detach();
                     }
@@ -373,8 +373,14 @@ pub(crate) fn capture(scope: &ScopeId, transcripts: &mut session::Transcripts, c
         working: session::all(cx)
             .filter_map(|s| {
                 let s = s.read(cx);
-                (s.workspace() == scope && s.is_worker() && s.is_working())
-                    .then(|| (s.entry_id().into(), transcripts.capture("worker", s, cx)))
+                (s.workspace() == scope
+                    && s.is_worker()
+                    && (!matches!(
+                        s.state,
+                        State::Ended(session::End::Closed | session::End::Hibernated)
+                    ) || s.busy()
+                        || s.is_waiting()))
+                .then(|| (s.entry_id().into(), transcripts.capture("worker", s, cx)))
             })
             .collect(),
     }
@@ -536,6 +542,7 @@ pub fn send(cx: &App, from: &str, m: &SendAct) -> Task<Result<String>> {
             read: false,
             read_bytes: 0,
             report: false,
+            worker: None,
         },
     );
     cx.spawn(async move |_| {
@@ -549,11 +556,36 @@ pub fn report(cx: &App, from: &str, to: &str, text: String) -> Task<Result<()>> 
     report_as(cx, from, to, format!("report:{from}"), text)
 }
 
-pub(crate) async fn save_report(cx: &mut AsyncApp, worker: &str, conductor: &str, text: String) {
+pub(crate) async fn save_report(
+    cx: &mut AsyncApp,
+    worker: &str,
+    conductor: &str,
+    text: String,
+    outcome: WorkerOutcome,
+) {
     let mut warned = false;
     loop {
         let saved = cx
-            .update(|cx| report(cx, worker, conductor, text.clone()))
+            .update(|cx| {
+                deliver(
+                    cx,
+                    conductor.into(),
+                    Wake::Report,
+                    Message {
+                        id: format!("report:{worker}"),
+                        from: worker.into(),
+                        text: text.clone(),
+                        reply_to: None,
+                        read: false,
+                        read_bytes: 0,
+                        report: true,
+                        worker: Some(WorkerReport {
+                            brief: String::new(),
+                            outcome,
+                        }),
+                    },
+                )
+            })
             .await;
         let Err(e) = saved else { return };
         if !warned {
@@ -595,6 +627,7 @@ pub(crate) fn report_as(
             read: false,
             read_bytes: 0,
             report: true,
+            worker: None,
         },
     )
 }
@@ -604,6 +637,7 @@ fn deliver(cx: &App, to: String, why: Wake, message: Message) -> Task<Result<()>
     write(
         cx,
         move |saved| {
+            let mut message = message;
             let from = &message.from;
             if why == Wake::Message
                 && (from == &to || !group(saved, from).is_some_and(|g| g.members.contains(&to)))
@@ -618,8 +652,10 @@ fn deliver(cx: &App, to: String, why: Wake, message: Message) -> Task<Result<()>
                     .dispatches
                     .get(from)
                     .is_some_and(|d| d.conductor == to)
+                && let Some(dispatch) = saved.dispatches.remove(from)
+                && let Some(worker) = &mut message.worker
             {
-                saved.dispatches.remove(from);
+                worker.brief = dispatch.brief;
             }
             let inbox = &mut Arc::make_mut(saved.inboxes.entry(to).or_default()).messages;
             if message.report
@@ -1022,6 +1058,7 @@ fn on_change<T: 'static>(
                 read: false,
                 read_bytes: 0,
                 report: false,
+                worker: None,
             },
         );
         save_in_background(cx, done);

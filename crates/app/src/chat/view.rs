@@ -1,6 +1,7 @@
 //! The chat page: what is set for the session, the conversation, and the box to write in.
 
 mod outgoing;
+mod workers;
 
 use outgoing::{Outgoing, Status};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -221,6 +222,7 @@ pub struct ChatView {
     /// The `/clear` whose earlier entries show.
     earlier: Option<usize>,
     _files: Option<Task<()>>,
+    workers: workers::Panel,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -369,6 +371,7 @@ impl ChatView {
             seen: 0,
             earlier: None,
             _files: None,
+            workers: workers::Panel::new(cx),
             _subscriptions: subscriptions,
         };
         for entry in &view.outgoing {
@@ -3716,10 +3719,12 @@ impl Render for ChatView {
         let panel = div()
             .id("chat")
             .test_support()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
             .bg(t.panel_bg)
+            .child(self.workers_header(cx))
             .child(transcript);
         let review = self.review(cx);
         let footer = self.footer(cx);
@@ -3823,7 +3828,10 @@ impl Render for ChatView {
                             .child(bar),
                     ),
             );
-        panel.child(composer).into_any_element()
+        panel
+            .child(composer)
+            .children(self.workers_panel(cx))
+            .into_any_element()
     }
 }
 
