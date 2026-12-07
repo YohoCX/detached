@@ -14,7 +14,9 @@ use detached_core::sessions;
 use detached_core::types::{AccountInput, Provider};
 use detached_forge_fake::{Forge, Seed};
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{ElementId, Pixels, Role, TestAppContext, VisualTestContext, point, px, size};
+use gpui_kit::{
+    ElementId, Pixels, Role, ScrollDelta, TestAppContext, VisualTestContext, point, px, size,
+};
 use kernel::activity::{Activity, Level, Message, Notice};
 use kernel::doc::Doc;
 use kernel::remote::{LinkState, Remote};
@@ -849,9 +851,29 @@ fn switch_branch(cx: &mut VisualTestContext) {
     if cx.find(("overview.repository", index)).is_none() {
         cx.click("overview.clean");
     }
-    cx.update(|w, cx| w.hover(("overview.repository", index), cx));
-    settle(cx);
-    cx.click(("overview.switch", index));
+    let repo = ("overview.repository", index);
+    let switch = ("overview.switch", index);
+    wait_until(cx, |cx| {
+        cx.find(repo).is_some() && cx.find(switch).is_some()
+    });
+    let row = cx.find(repo).unwrap().bounds();
+    let viewport = cx.find("session.overview").unwrap().bounds();
+    if row.bottom() > viewport.bottom() || row.top() < viewport.top() {
+        let dy = viewport.center().y - row.center().y;
+        cx.update(|w, cx| {
+            w.scroll(
+                "session.overview",
+                ScrollDelta::Pixels(point(px(0.), dy)),
+                cx,
+            );
+        });
+        settle(cx);
+    }
+    cx.update(|w, cx| w.hover(repo, cx));
+    wait_until(cx, |cx| {
+        cx.find(switch).is_some_and(|button| button.visible())
+    });
+    cx.click(switch);
     wait_until(cx, |cx| {
         cx.find("branches.query")
             .is_some_and(|query| query.focused() == Some(true))
@@ -1245,7 +1267,6 @@ fn recent_lists_the_branch_left_and_a_remote_branch_checks_out_tracking_it(
         sb.git(&lib, &["push", "-q", "origin", "HEAD:refs/heads/topic"]);
         sb.git(&lib, &["fetch", "-q"]);
     });
-    cx.simulate_resize(size(px(1400.), px(900.)));
     select(cx, "lib");
     switch_branch(cx);
     search(cx, "main", "main");
