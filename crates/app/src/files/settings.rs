@@ -320,7 +320,7 @@ impl Render for Page {
                 .font_family(theme::mono(cx))
                 .text_size(text::small())
                 .child(name.clone());
-            item(shown, Some("Hidden in every repository".into()), cx).child(button(
+            item(shown, Some("Hidden in every repository"), cx).child(button(
                 SharedString::from(format!("files.hidden.remove.{i}")),
                 "Show again",
                 !self.busy,
@@ -349,7 +349,7 @@ impl Render for Page {
             cx,
         )
         .child(card(
-            Some("Hidden in every repository".into()),
+            Some("Hidden in every repository"),
             Some(about.into()),
             rows,
             cx,
