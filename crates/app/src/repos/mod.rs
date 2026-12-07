@@ -5,6 +5,7 @@ mod branches;
 mod folders;
 mod pages;
 mod sidebar;
+pub(crate) mod status;
 mod sync;
 mod workspaces;
 

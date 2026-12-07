@@ -97,6 +97,23 @@ pub fn status(cx: &mut App, repo: &str) -> Task<()> {
     status_in(cx, &scope, repo)
 }
 
+/// Whether a status read is pending for this checkout in the active workspace.
+pub fn status_loading(cx: &App, repo: &str) -> bool {
+    let w = Workspace::get(cx);
+    cx.try_global::<Loading>().is_some_and(|loading| {
+        !loading.waiters.is_empty()
+            && loading
+                .waiters
+                .contains_key(&(w.scope().id().clone(), w.path_key(repo).into()))
+    })
+}
+
+fn notify_status(key: &StatusKey, cx: &mut App) {
+    if let Some(repo) = Workspace::get(cx).repo_in(&key.0, &key.1) {
+        cx.notify(repo.entity_id());
+    }
+}
+
 /// Invalidates a checkout in the captured scope. Calls during a load queue one more.
 pub fn status_in(cx: &mut App, scope: &ScopeId, repo: &str) -> Task<()> {
     let (tx, rx) = oneshot::channel();
@@ -108,6 +125,7 @@ pub fn status_in(cx: &mut App, scope: &ScopeId, repo: &str) -> Task<()> {
         waiting.push(tx);
     } else {
         waiters.insert(key.clone(), vec![tx]);
+        notify_status(&key, cx);
         let repo = repo.to_string();
         crate::spawn(cx, async move |cx| {
             let mut pending = Vec::new();
@@ -132,6 +150,7 @@ pub fn status_in(cx: &mut App, scope: &ScopeId, repo: &str) -> Task<()> {
                     let done = waiters.get(&key).is_none_or(Vec::is_empty);
                     if done {
                         waiters.remove(&key);
+                        notify_status(&key, cx);
                     }
                     done
                 });

@@ -1120,6 +1120,175 @@ fn double_click(cx: &mut VisualTestContext, id: impl Into<ElementId>) {
 }
 
 #[gpui_kit::test]
+fn local_changes_wait_for_each_checkout_and_keep_the_list_during_refresh(cx: &mut TestAppContext) {
+    let mut app = open_app_with(cx, |sb| {
+        repo(sb, "clean");
+        write(&repo(sb, "dirty"), [("draft.txt", "draft\n")]);
+    });
+    wait_until(&mut app, |app| {
+        app.update(|_, cx| !invalidate::rescanning(cx))
+    });
+    let [dirty, clean] = ["dirty", "clean"].map(|name| app.sb.path(&format!("repos/{name}")));
+    for path in [&dirty, &clean] {
+        app.repo(path.to_str().unwrap(), |r, cx| {
+            r.status = None;
+            cx.notify();
+        });
+    }
+    make_current(&mut app, &dirty);
+    open_changes(&mut app);
+    assert_eq!(
+        label(&mut app, "changes.empty").as_deref(),
+        Some("Loading status…")
+    );
+    app.click("changes.refresh");
+    let draft = ["Unversioned Files: 1 file", "draft.txt untracked"];
+    wait_until(&mut app, |app| changes(app) == draft);
+
+    app.update(|w, cx| {
+        w.click("changes.refresh", cx);
+        w.render_frame(cx);
+        assert_eq!(w.find("changes.status").label(), Some("Refreshing status…"));
+        assert_eq!(w.find(("changes.row", 1usize)).label(), Some("draft.txt"));
+    });
+    wait_until(&mut app, |app| app.find("changes.status").is_none());
+    make_current(&mut app, &clean);
+    assert!(changes(&mut app).is_empty());
+    assert_eq!(
+        label(&mut app, "changes.empty").as_deref(),
+        Some("Loading status…")
+    );
+    app.repo(clean.to_str().unwrap(), |r, cx| {
+        r.status = Some(Err("Cannot read index".into()));
+        cx.notify();
+    });
+    assert_eq!(
+        label(&mut app, "changes.empty").as_deref(),
+        Some("Status unavailable · Cannot read index")
+    );
+    app.click("changes.refresh");
+    wait_until(&mut app, |app| {
+        label(app, "changes.empty").as_deref() == Some("No local changes")
+    });
+    app.workspace(|w, cx| w.set_current(None, cx));
+    assert_eq!(
+        label(&mut app, "changes.empty").as_deref(),
+        Some("No repository")
+    );
+}
+
+#[gpui_kit::test]
+fn reopening_local_changes_offline_keeps_the_host_list_until_reconnect(cx: &mut TestAppContext) {
+    use detached_core::error::Error;
+    use kernel::calls::{Pipe, serve_local};
+    use kernel::remote::{LinkState, Remote};
+
+    let mut host = cx.new_app();
+    let mut home = open_app_with(&mut host, |sb| {
+        repo(sb, "clean");
+        write(&repo(sb, "dirty"), [("draft.txt", "draft\n")]);
+    });
+    let [dirty, clean] = ["dirty", "clean"].map(|name| home.sb.path(&format!("repos/{name}")));
+    let workspace = home.workspace(|w, _| w.local_id().workspace.clone());
+    let server = host.read(|cx| cx.to_async());
+    let mut client = open_app(cx);
+    open_changes(&mut client);
+    assert_eq!(
+        label(&mut client, "changes.empty").as_deref(),
+        Some("No repository")
+    );
+    let online = Rc::new(Cell::new(true));
+    let pipes = Rc::new(RefCell::new(Vec::new()));
+    let remote = client.update(|_, cx| {
+        let (online, pipes) = (online.clone(), pipes.clone());
+        Remote::connect(
+            "home".into(),
+            workspace,
+            move || {
+                std::future::ready(if online.get() {
+                    let (client, host) = Pipe::pair();
+                    pipes
+                        .borrow_mut()
+                        .push(server.update(|cx| serve_local(cx, host)));
+                    Ok(client)
+                } else {
+                    Err(Error::Other("Test host offline".into()))
+                })
+            },
+            cx,
+        )
+    });
+    let connected = |app: &mut VisualTestContext| {
+        app.update(|_, cx| remote.read(cx).state() == &LinkState::Online)
+    };
+    wait_until(&mut client, connected);
+    let scope = client.update(|_, cx| remote.read(cx).scope().id().clone());
+    client.workspace(|w, cx| w.switch_scope(&scope, cx));
+    client.click("sessions.row.main");
+    make_current(&mut client, &dirty);
+    open_changes(&mut client);
+    let draft = ["Unversioned Files: 1 file", "draft.txt untracked"];
+    let rail = "sessions.row.main.changed";
+    wait_until(&mut client, |app| {
+        changes(app) == draft && label(app, rail).as_deref() == Some("1 changed file")
+    });
+    online.set(false);
+    pipes.borrow_mut().clear();
+    wait_until(&mut client, |app| !connected(app));
+    client.update(|w, cx| w.within("tool.Changes").click("tab.close", cx));
+    wait_until(&mut client, |app| app.find("tool.Changes").is_none());
+    client.click("sessions.row.main");
+    assert!(client.find(rail).is_none());
+    for i in 0..2usize {
+        assert_eq!(
+            client.find(("overview.status", i)).unwrap().label(),
+            Some("Host offline")
+        );
+    }
+    open_changes(&mut client);
+    assert_eq!(changes(&mut client), draft);
+    assert_eq!(
+        label(&mut client, "changes.status").as_deref(),
+        Some("Host offline · Showing last known changes")
+    );
+    make_current(&mut client, &clean);
+    assert_eq!(
+        label(&mut client, "changes.empty").as_deref(),
+        Some("Host offline · No changes at last check")
+    );
+
+    make_current(&mut client, &dirty);
+    home.workspace(|w, cx| {
+        let local = w.local_id().clone();
+        w.project_status(
+            &local,
+            dirty.to_str().unwrap(),
+            Err("Host index unavailable".into()),
+            cx,
+        );
+    });
+    online.set(true);
+    client.update(|_, cx| remote.read(cx).retry());
+    wait_until(&mut client, |app| {
+        connected(app)
+            && label(app, "changes.empty").as_deref()
+                == Some("Status unavailable · Host index unavailable")
+    });
+    assert!(changes(&mut client).is_empty());
+    client.click("changes.refresh");
+    wait_until(&mut client, |app| {
+        changes(app) == draft
+            && app.find("changes.status").is_none()
+            && label(app, rail).as_deref() == Some("1 changed file")
+    });
+    make_current(&mut client, &clean);
+    assert_eq!(
+        label(&mut client, "changes.empty").as_deref(),
+        Some("No local changes")
+    );
+}
+
+#[gpui_kit::test]
 fn changes_show_a_diff_on_click_the_file_on_cmd_down_and_focus_the_diff_on_double_click(
     cx: &mut TestAppContext,
 ) {
@@ -1215,11 +1384,10 @@ fn compare_lists_the_branchs_changes_since_the_merge_base(cx: &mut TestAppContex
     cx.update(|w, cx| w.within("changes.mode").click(0usize, cx));
     settle(cx);
     assert!(cx.find("changes.base").is_none());
-    wait_until(cx, |cx| changes(cx).is_empty());
-    assert_eq!(
-        label(cx, "changes.empty").as_deref(),
-        Some("No local changes")
-    );
+    wait_until(cx, |cx| {
+        label(cx, "changes.empty").as_deref() == Some("No local changes")
+    });
+    assert!(changes(cx).is_empty());
 }
 
 #[gpui_kit::test]
@@ -1374,11 +1542,9 @@ fn compare_without_a_default_branch_says_so_and_refresh_reloads(cx: &mut TestApp
         sb.git(&r, &["branch", "-m", "trunk"]);
     });
     open_changes(cx);
-    wait_until(cx, |cx| cx.find("changes.empty").is_some());
-    assert_eq!(
-        label(cx, "changes.empty").as_deref(),
-        Some("No local changes")
-    );
+    wait_until(cx, |cx| {
+        label(cx, "changes.empty").as_deref() == Some("No local changes")
+    });
     write(&cx.sb.path("repos/solo"), [("new.txt", "x\n")]);
     cx.click("changes.refresh");
     wait_until(cx, |cx| {

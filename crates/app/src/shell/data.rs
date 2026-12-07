@@ -22,6 +22,7 @@ use kernel::settings::Settings;
 use kernel::waiting::{Entry, Kind, Waiting};
 use kernel::workspace::Workspace;
 
+use crate::repos::status::{CheckoutStatus, listing_note};
 use crate::ui::Signal;
 use crate::{chat, dock, sessions, util, waiting};
 
@@ -46,8 +47,8 @@ pub(crate) fn ready_count(cx: &App) -> usize {
                 && set.members.iter().all(|m| {
                     m.state == MemberState::Ready
                         && !busy_cwds.contains(m.path.as_str())
-                        && Repo::get(cx, &m.path)
-                            .and_then(Repo::status)
+                        && CheckoutStatus::read(&m.path, cx)
+                            .checked()
                             .is_some_and(|s| s.changes.is_empty() && s.in_progress.is_none())
                 })
         })
@@ -755,69 +756,94 @@ pub struct SessionRowMeta {
 pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta {
     let w = Workspace::get(cx);
     let work = session_work(set.map_or(MAIN, |s| &s.id), cx);
-    let Some(set) = set else {
-        let count = w.repos().iter().filter(|r| r.worktree_of.is_none()).count();
-        let changed: usize = w
-            .repos()
-            .iter()
-            .filter(|r| r.worktree_of.is_none())
-            .filter_map(|r| Repo::get(cx, &r.path).and_then(Repo::status))
-            .map(|s| s.changes.len())
-            .sum();
-        let sub_left = match count {
-            0 => "No repos".into(),
-            1 => "1 repo".into(),
-            n => format!("{n} repos"),
-        };
-        let sub_right = if changed > 0 {
-            format!("●{changed}")
-        } else {
-            "clean".into()
-        };
-        return SessionRowMeta {
-            signal: work.as_ref().map_or(Signal::Neutral, |(s, _)| *s),
-            sub_left,
-            sub_right_signal: work.as_ref().map(|(s, _)| *s),
-            sub_right: work.map_or(sub_right, |(_, label)| label),
-            changed,
-        };
-    };
-
-    let problems = set.members.iter().any(|m| {
-        m.state != MemberState::Ready
-            || Repo::get(cx, &m.path)
-                .and_then(Repo::status)
-                .is_some_and(|s| s.in_progress.is_some())
-    });
-    let usable = set.members.iter().filter(|m| m.state.usable()).count();
-    let changed: usize = set
-        .members
+    let main = if set.is_none() { w.repos() } else { &[] };
+    let main = main
         .iter()
-        .filter_map(|m| Repo::get(cx, &m.path).and_then(Repo::status))
-        .map(|s| s.changes.len())
-        .sum();
-    let repo_label = match usable {
-        0 => "No repos".into(),
+        .filter(|r| r.worktree_of.is_none())
+        .map(|r| (r.path.as_str(), MemberState::Ready));
+    let members = set
+        .into_iter()
+        .flat_map(|s| s.members.iter().map(|m| (m.path.as_str(), m.state)));
+    let mut seen = HashSet::new();
+    let (mut checked, mut changed) = (0, 0);
+    let (mut problems, mut failed, mut refreshing) = (false, false, false);
+    for (path, state) in main.chain(members) {
+        problems |= state != MemberState::Ready;
+        let key = Repo::get(cx, path).map_or(path, |r| r.path.as_str());
+        if !seen.insert(key) || !state.usable() {
+            continue;
+        }
+        match CheckoutStatus::read(path, cx) {
+            CheckoutStatus::Checked(s) => {
+                checked += 1;
+                changed += s.changes.len();
+                problems |= set.is_some() && s.in_progress.is_some();
+            }
+            CheckoutStatus::Failed(_) => failed = true,
+            CheckoutStatus::Refreshing(_) => refreshing = true,
+            _ => {}
+        }
+    }
+    let total = seen.len();
+    let repo_label = match total {
+        0 => listing_note(cx).unwrap_or("No repos").into(),
         1 => "1 repo".into(),
         n => format!("{n} repos"),
     };
-    let sub_left = match sessions::shared_branch(set).filter(|b| *b != set.name) {
-        Some(branch) => format!("{branch} · {repo_label}"),
-        None => repo_label,
-    };
-    let (signal, sub_right, sub_right_signal) = if problems {
-        (Signal::Fail, "problem".into(), Some(Signal::Fail))
-    } else if let Some((signal, label)) = work {
-        (signal, label, Some(signal))
-    } else if changed > 0 {
-        (Signal::Neutral, format!("●{changed}"), None)
-    } else if has_commits_ahead(set, cx) {
-        (Signal::Ready, "ready".into(), Some(Signal::Ready))
+    let mut sub_left = if let Some(branch) =
+        set.and_then(|s| sessions::shared_branch(s).filter(|b| *b != s.name))
+    {
+        format!("{branch} · {repo_label}")
     } else {
-        (Signal::Neutral, "clean".into(), None)
+        repo_label
+    };
+    let work = if problems {
+        Some((Signal::Fail, "problem".into()))
+    } else {
+        work
+    };
+    let partial = (checked > 0 && checked < total).then(|| format!("{checked}/{total} checked"));
+    let (sub_right, sub_right_signal) = if let Some((signal, label)) = work {
+        if let Some(partial) = partial {
+            sub_left = partial;
+        }
+        (label, Some(signal))
+    } else if let Some(partial) = partial {
+        let (state, signal) = if failed {
+            ("Unavailable", Signal::Fail)
+        } else if refreshing {
+            ("Refreshing…", Signal::Neutral)
+        } else {
+            ("Loading…", Signal::Neutral)
+        };
+        sub_left = if changed > 0 {
+            format!("●{changed} · {state}")
+        } else {
+            state.into()
+        };
+        (partial, Some(signal))
+    } else if total == 0 {
+        (String::new(), None)
+    } else if !w.scope().is_connected() {
+        ("Host offline".into(), None)
+    } else if failed {
+        ("Status unavailable".into(), Some(Signal::Fail))
+    } else if checked < total {
+        let label = if refreshing {
+            "Refreshing…"
+        } else {
+            "Loading status…"
+        };
+        (label.into(), None)
+    } else if changed > 0 {
+        (format!("●{changed}"), None)
+    } else if set.is_some_and(|s| has_commits_ahead(s, cx)) {
+        ("ready".into(), Some(Signal::Ready))
+    } else {
+        ("clean".into(), None)
     };
     SessionRowMeta {
-        signal,
+        signal: sub_right_signal.unwrap_or(Signal::Neutral),
         sub_left,
         sub_right,
         sub_right_signal,
@@ -1309,4 +1335,67 @@ pub(crate) fn compress_ci_log(raw: &str) -> String {
         .take(12)
         .collect();
     tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use detached_core::{api, git::testutil::Sandbox};
+    use gpui_kit::TestAppContext;
+
+    use super::*;
+
+    #[gpui_kit::test]
+    fn main_row_waits_for_every_checkout_before_reporting_clean(cx: &mut TestAppContext) {
+        let sb = Sandbox::new();
+        for repo in ["repos/a", "repos/b"] {
+            sb.git(sb.dir.path(), &["init", "-q", repo]);
+        }
+        let (id, repos) =
+            api::add_folder_in(&sb.state, None, sb.path("repos").display().to_string()).unwrap();
+        let a = repos[0].path.clone();
+        let b = repos[1].path.clone();
+        let clean = api::repo_status(&sb.state, &a).unwrap();
+        std::fs::write(std::path::Path::new(&a).join("draft"), "work").unwrap();
+        let dirty = api::repo_status(&sb.state, &a).unwrap();
+        cx.update(|cx| {
+            kernel::init(Arc::new(sb.state), cx);
+            let scope = Scope::remote("host".into(), id, std::future::pending);
+            let ws = Workspace::global(cx);
+            let listing = |repos, cx: &mut App| {
+                ws.update(cx, |w, cx| {
+                    w.project(scope.clone(), repos, Default::default(), vec![], cx);
+                })
+            };
+            let status = |path: &str, result, cx: &mut App| {
+                ws.update(cx, |w, cx| {
+                    w.project_status(scope.id(), path, result, cx);
+                })
+            };
+            let row = |cx: &App, left: &str, right: &str| {
+                let meta = session_signal(cx, None);
+                assert_eq!(
+                    (meta.sub_left.as_str(), meta.sub_right.as_str()),
+                    (left, right)
+                );
+            };
+            ws.update(cx, |w, cx| w.open_scope(scope.clone(), cx));
+            row(cx, "Loading repositories…", "");
+            listing(vec![], cx);
+            row(cx, "No repos", "");
+            listing(repos, cx);
+            row(cx, "2 repos", "Loading status…");
+            status(&a, Ok(dirty), cx);
+            row(cx, "●1 · Loading…", "1/2 checked");
+            status(&b, Err("Cannot read index".into()), cx);
+            row(cx, "●1 · Unavailable", "1/2 checked");
+            status(&a, Err("Cannot read index".into()), cx);
+            row(cx, "2 repos", "Status unavailable");
+            status(&a, Ok(clean.clone()), cx);
+            row(cx, "Unavailable", "1/2 checked");
+            status(&b, Ok(clean), cx);
+            row(cx, "2 repos", "clean");
+        });
+    }
 }

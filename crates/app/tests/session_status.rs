@@ -41,6 +41,61 @@ fn open_session(app: &mut TestApp, paths: &[String]) {
 }
 
 #[gpui_kit::test]
+fn a_named_session_reports_partial_status_until_both_repos_are_checked(cx: &mut TestAppContext) {
+    let mut session = String::new();
+    let mut app = open_app_with(cx, |sb| {
+        let trees = ["api", "web"].map(|name| {
+            let main = repo(sb, name);
+            let path = sb.path(&format!("{name}-work")).display().to_string();
+            sb.git(&main, &["worktree", "add", "-b", "topic", &path]);
+            path
+        });
+        let workspace = &sb.state.get_settings().workspaces[0].id;
+        session = sessions::adopt(&sb.state, workspace, "Topic", &trees)
+            .unwrap()
+            .id;
+    });
+    app.simulate_resize(gpui_kit::size(gpui_kit::px(1400.), gpui_kit::px(900.)));
+    app.click(SharedString::from(format!("sessions.row.{session}")));
+    wait_until(&mut app, |cx| {
+        label(cx, "overview.changeNote").as_deref() == Some("No changes")
+            && cx.update(|_, cx| !invalidate::rescanning(cx))
+    });
+    let path = app.workspace(|w, _| w.session_repos()[1].path.clone());
+    let clean = app.repo(&path, |r, cx| {
+        let clean = r.status.take().unwrap();
+        cx.notify();
+        clean
+    });
+    assert_eq!(
+        label(&mut app, "overview.changePending").as_deref(),
+        Some("Loading changes… · 1/2 checked")
+    );
+    assert!(app.find("overview.changeNote").is_none());
+    app.repo(&path, |r, cx| {
+        r.status = Some(Err("Cannot read index".into()));
+        cx.notify();
+    });
+    assert_eq!(
+        label(&mut app, "overview.changeUnavailable").as_deref(),
+        Some("Some changes are unavailable · 1/2 checked")
+    );
+    assert!(app.find("overview.changeNote").is_none());
+    app.click("rail.review");
+    assert_eq!(
+        label(&mut app, ("review.status", 0usize)).as_deref(),
+        Some("1/2 checked")
+    );
+    app.repo(&path, |r, cx| {
+        r.status = Some(clean);
+        cx.notify();
+    });
+    wait_until(&mut app, |cx| {
+        label(cx, ("review.status", 0usize)).as_deref() == Some("clean")
+    });
+}
+
+#[gpui_kit::test]
 fn named_overview_shows_each_checkout_and_creates_an_mr_for_the_clicked_repo(
     cx: &mut TestAppContext,
 ) {

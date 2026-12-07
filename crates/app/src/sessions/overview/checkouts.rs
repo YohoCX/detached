@@ -13,6 +13,7 @@ use kernel::activity::{Activity, Op};
 use kernel::{doc::Doc, repo::Repo, workspace::Workspace};
 
 use super::{Overview, file_row, heading, sync_line};
+use crate::repos::status::{CheckoutStatus, listing_note};
 use crate::ui::key_hints::HintClick;
 use crate::ui::{self, GAP, Icon, radius, text, theme};
 use crate::{actions, dock, repos};
@@ -21,6 +22,7 @@ struct Checkout<'a> {
     index: usize,
     info: &'a RepoInfo,
     repo: Option<&'a Repo>,
+    status: CheckoutStatus<'a>,
     operations: Vec<&'a Op>,
     conflicts: usize,
 }
@@ -35,17 +37,13 @@ enum Priority {
 }
 
 impl Checkout<'_> {
-    fn status(&self) -> Option<&RepoStatus> {
-        self.repo.and_then(Repo::status)
-    }
-
     fn error(&self) -> Option<&String> {
         self.repo?.status.as_ref()?.as_ref().err()
     }
 
     fn priority(&self) -> Priority {
         let outcome = self.repo.and_then(|r| r.outcome.as_ref());
-        let status = self.status();
+        let status = self.status.checked();
         if self.error().is_some()
             || !self.operations.is_empty()
             || self.conflicts > 0
@@ -86,6 +84,7 @@ impl Overview {
                     index,
                     info,
                     repo,
+                    status: CheckoutStatus::read(&info.path, cx),
                     operations: ops
                         .iter()
                         .copied()
@@ -104,7 +103,8 @@ impl Overview {
         let compact = self.checkout_compact;
         let this = cx.weak_entity();
         let t = theme(cx);
-        let action = empty.then(|| {
+        let listing = listing_note(cx);
+        let action = (empty && listing.is_none()).then(|| {
             button(
                 ui::primary_button("overview.addFolder", "Add a folder…", cx),
                 "Add a folder",
@@ -112,24 +112,28 @@ impl Overview {
             .on_hint_click(|_, window, cx| repos::add_folders(window, cx))
         });
         let mut summary = Vec::new();
-        if rows.iter().all(|row| row.status().is_some()) {
-            let mut seen = HashSet::new();
-            let (files, behind) = rows
-                .iter()
-                .filter_map(|row| row.repo)
-                .filter(|r| seen.insert(r.path.as_str()))
-                .filter_map(Repo::status)
-                .fold((0, 0), |(files, behind), s| {
-                    (files + s.changes.len(), behind + usize::from(s.behind > 0))
-                });
-            if files > 0 {
-                let unit = if files == 1 { "file" } else { "files" };
-                summary.push(format!("{files} changed {unit}"));
+        let mut seen = HashSet::new();
+        let mut checked = 0;
+        let (mut files, mut behind) = (0, 0);
+        for row in &rows {
+            if seen.insert(row.repo.map_or(&row.info.path, |r| &r.path))
+                && let Some(s) = row.status.checked()
+            {
+                checked += 1;
+                files += s.changes.len();
+                behind += usize::from(s.behind > 0);
             }
-            if behind > 0 {
-                let unit = if behind == 1 { "checkout" } else { "checkouts" };
-                summary.push(format!("{behind} {unit} behind upstream"));
-            }
+        }
+        if checked > 0 && checked < seen.len() {
+            summary.push(format!("{checked}/{} checked", seen.len()));
+        }
+        if files > 0 {
+            let unit = if files == 1 { "file" } else { "files" };
+            summary.push(format!("{files} changed {unit}"));
+        }
+        if behind > 0 {
+            let unit = if behind == 1 { "checkout" } else { "checkouts" };
+            summary.push(format!("{behind} {unit} behind upstream"));
         }
         let title = div()
             .child(heading("overview.repositories", "Checkout status", cx))
@@ -185,9 +189,12 @@ impl Overview {
             .when(empty, |d| {
                 let name = workspace.name(cx).unwrap_or("This workspace");
                 d.child(
-                    div()
-                        .text_color(t.muted)
-                        .child(format!("{name} has no repositories yet.")),
+                    div().text_color(t.muted).child(
+                        listing.map_or_else(
+                            || format!("{name} has no repositories yet."),
+                            String::from,
+                        ),
+                    ),
                 )
             })
             .when(!empty, |d| {
@@ -238,7 +245,7 @@ impl Overview {
         let Checkout {
             index: ix, info, ..
         } = *row;
-        let status = row.status();
+        let status = row.status.value();
         let changes = status.map_or(&[][..], |s| s.changes.as_slice());
         let open = self.toggled.contains(&info.path);
         let enabled = row.operations.is_empty()
@@ -355,19 +362,18 @@ impl Overview {
                         .text_color(t.muted),
                 )
             });
-        let (local, upstream) = match status {
-            Some(status) => checkout_status(ix, status, row.conflicts, compact, cx),
-            None => {
-                let (label, color) = if row.error().is_some() {
-                    ("Status unavailable", t.error)
-                } else {
-                    ("Loading status…", t.muted)
-                };
-                (
-                    div().child(line(("overview.status", ix), label).text_color(color)),
-                    div(),
-                )
-            }
+        let note = |label: &'static str, color| {
+            (
+                div().child(line(("overview.status", ix), label).text_color(color)),
+                div(),
+            )
+        };
+        let (local, upstream) = match row.status {
+            CheckoutStatus::Checked(s) => checkout_status(ix, s, row.conflicts, compact, cx),
+            CheckoutStatus::Failed(_) => note("Status unavailable", t.error),
+            CheckoutStatus::Loading => note("Loading status…", t.muted),
+            CheckoutStatus::Refreshing(_) => note("Refreshing status…", t.muted),
+            CheckoutStatus::Offline(_) => note("Host offline", t.muted),
         };
         let local = local
             .when_some(operation, |d, op| {

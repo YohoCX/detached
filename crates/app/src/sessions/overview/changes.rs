@@ -21,6 +21,7 @@ use kernel::{
 };
 
 use crate::files::{Compared, DiffDoc, DiffView, Side, compared, show_diff};
+use crate::repos::status::CheckoutStatus;
 use crate::ui::theme::{mono, room, segment};
 use crate::ui::{self, radius, space, text, theme};
 use crate::{dock, keymap, util};
@@ -57,10 +58,10 @@ impl WorkingChanges {
     pub(super) fn new(cx: &mut Context<Self>) -> Self {
         let global = Workspace::global(cx);
         let observe = cx.observe(&global, |this: &mut Self, _, cx| this.sync(cx));
-        let subscribe = cx.subscribe(&global, |this: &mut Self, _, event, cx| {
-            if let Event::Status(_) = event {
-                this.sync(cx);
-            }
+        let subscribe = cx.subscribe(&global, |this: &mut Self, _, event, cx| match event {
+            Event::Status(_) => this.sync(cx),
+            Event::Changed(_) => cx.notify(),
+            _ => {}
         });
         let workspace = global.read(cx);
         let review = workspace
@@ -386,7 +387,9 @@ impl WorkingChanges {
         let t = theme(cx);
         let mut pending = false;
         let mut unavailable = false;
+        let mut checked = 0;
         let work = Workspace::get(cx);
+        let offline = !work.scope().is_connected();
         let shared = work
             .sessions()
             .iter()
@@ -394,37 +397,38 @@ impl WorkingChanges {
             .and_then(super::super::shared_branch);
         let mut groups = vec![];
         for repo in work.session_repos().iter().filter(|_| self.active) {
-            if let Some(comparison) = self.comparisons.get(&repo.path) {
-                match comparison.files.loaded(cx) {
-                    Some(r) if r.error.is_some() => unavailable = true,
-                    Some(r) if r.value.is_some() => {}
-                    _ => pending = true,
+            let read = CheckoutStatus::read(&repo.path, cx);
+            let comparison = self.comparisons.get(&repo.path);
+            let compared = comparison.and_then(|c| c.files.loaded(cx));
+            let failed = matches!(read, CheckoutStatus::Failed(_))
+                || compared.is_some_and(|r| r.error.is_some() && !r.loading());
+            let complete = read.checked().is_some()
+                && (comparison.is_none()
+                    || compared
+                        .is_some_and(|r| !r.loading() && r.error.is_none() && r.value.is_some()));
+            checked += usize::from(complete);
+            unavailable |= failed;
+            pending |= !complete && !failed;
+            if let Some(status) = read.value() {
+                let branch = match &status.branch {
+                    Some(branch) if Some(branch.as_str()) != shared => Some(branch.clone()),
+                    None => status
+                        .head
+                        .as_deref()
+                        .map(|sha| format!("Detached at {}", sha.get(..8).unwrap_or(sha))),
+                    _ => None,
+                };
+                let files = self.files(&repo.path, cx);
+                if files.is_empty()
+                    && status.ahead == 0
+                    && status.behind == 0
+                    && !status.upstream_gone
+                    && status.in_progress.is_none()
+                    && branch.is_none()
+                {
+                    continue;
                 }
-            }
-            match Repo::get(cx, &repo.path).and_then(|r| r.status.as_ref()) {
-                Some(Ok(status)) => {
-                    let branch = match &status.branch {
-                        Some(branch) if Some(branch.as_str()) != shared => Some(branch.clone()),
-                        None => status
-                            .head
-                            .as_deref()
-                            .map(|sha| format!("Detached at {}", sha.get(..8).unwrap_or(sha))),
-                        _ => None,
-                    };
-                    let files = self.files(&repo.path, cx);
-                    if files.is_empty()
-                        && status.ahead == 0
-                        && status.behind == 0
-                        && !status.upstream_gone
-                        && status.in_progress.is_none()
-                        && branch.is_none()
-                    {
-                        continue;
-                    }
-                    groups.push((repo, status, branch, files));
-                }
-                Some(Err(_)) => unavailable = true,
-                None => pending = true,
+                groups.push((repo, status, branch, files));
             }
         }
         let total: usize = groups.iter().map(|g| g.3.len()).sum();
@@ -518,26 +522,33 @@ impl WorkingChanges {
             .child(div().flex_1())
             .children(keys)
             .children(full);
-        let notes = [
-            (pending, "overview.changePending", "Loading changes…"),
-            (
-                unavailable,
-                "overview.changeUnavailable",
-                "Some changes are unavailable",
-            ),
-            (
-                total == 0 && !pending && !unavailable,
-                "overview.changeNote",
-                "No changes",
-            ),
-        ]
-        .into_iter()
-        .filter(|(show, ..)| *show)
-        .map(|(_, id, note)| {
+        let note = if offline {
+            Some(("overview.changeUnavailable", "Host offline"))
+        } else if unavailable {
+            let text = if pending {
+                "Some changes are unavailable · Loading remaining changes…"
+            } else {
+                "Some changes are unavailable"
+            };
+            Some(("overview.changeUnavailable", text))
+        } else if pending {
+            Some(("overview.changePending", "Loading changes…"))
+        } else if total == 0 && checked > 0 && checked == work.session_repos().len() {
+            Some(("overview.changeNote", "No changes"))
+        } else {
+            None
+        };
+        let notes = note.map(|(id, note)| {
+            let repos = work.session_repos().len();
+            let note: SharedString = if checked > 0 && checked < repos {
+                format!("{note} · {checked}/{repos} checked").into()
+            } else {
+                note.into()
+            };
             div()
                 .id(id)
                 .test_support()
-                .aria_label(note)
+                .aria_label(note.clone())
                 .text_size(text::small())
                 .text_color(t.muted)
                 .child(note)

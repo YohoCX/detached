@@ -25,6 +25,7 @@ use kernel::{
 
 use crate::dock::{self, DocKind};
 use crate::files::{DiffDoc, Side, show_diff};
+use crate::repos::status::CheckoutStatus;
 use crate::ui::key_hints::HintClick;
 use crate::ui::theme::{mono, room as room_size, segment};
 use crate::ui::{self, GAP, radius, space, text, theme};
@@ -383,8 +384,8 @@ impl Overview {
         }
         let clean = has_repos
             && repos.iter().all(|r| {
-                Repo::get(cx, &r.path)
-                    .and_then(Repo::status)
+                CheckoutStatus::read(&r.path, cx)
+                    .checked()
                     .is_some_and(|s| s.changes.is_empty() && s.in_progress.is_none())
             });
         let start = clean && waiting.is_empty() && running.is_empty();
