@@ -161,8 +161,9 @@ fn toast(
         )
     } else if let Some(file) = n.open.clone() {
         Some(
-            ui::primary_button("open", "Open", cx)
+            ui::primary_button("open", "Open file", cx)
                 .test_support()
+                .aria_label("Open file")
                 .h(segment::height())
                 .px(space::LG)
                 .on_hint_click(move |_, _, cx| {
@@ -173,8 +174,9 @@ fn toast(
         )
     } else if let Some(file) = n.reveal.clone() {
         Some(
-            ui::primary_button("reveal", "Open file", cx)
+            ui::primary_button("reveal", "Show in folder", cx)
                 .test_support()
+                .aria_label("Show in folder")
                 .h(segment::height())
                 .px(space::LG)
                 .on_hint_click(move |_, _, cx| {

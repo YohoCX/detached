@@ -4,7 +4,8 @@
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    App, Context, FontWeight, InteractiveElement, IntoElement, ParentElement, Render, Role,
+    App, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    PromptLevel, Render, Role,
     SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder, px, relative,
 };
@@ -47,21 +48,61 @@ impl Render for StatusBar {
         let a = activity.read(cx);
         let message = a.message.as_ref().map(|m| {
             let full = m.text.clone();
-            let message = div()
+            let error = m.error;
+            let content = div()
                 .id("status.message")
                 .test_support()
                 .min_w_0()
-                .max_w(relative(0.5))
+                .flex_1()
                 .truncate()
-                .text_color(if m.error { t.error } else { t.muted })
-                .tooltip(move |window, cx| Tooltip::new(full.clone()).build(window, cx))
-                .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation()
+                .text_color(if error { t.error } else { t.muted })
+                .tooltip({
+                    let full = full.clone();
+                    move |window, cx| Tooltip::new(full.clone()).build(window, cx)
                 })
-                .on_hint_click(|_, _, cx| {
-                    Activity::global(cx).update(cx, |a, cx| a.clear_message(cx))
-                })
-                .child(m.text.clone());
+                .child(m.text.clone())
+                .when(error, |b| {
+                    b.role(Role::Button)
+                        .aria_label(format!("Show error: {full}"))
+                        .tab_index(0)
+                        .on_hint_click(move |_, window, cx| {
+                            let full = full.clone();
+                            let answer = window.prompt(
+                                PromptLevel::Warning,
+                                "Error details",
+                                Some(&full),
+                                &["Copy", "Close"],
+                                cx,
+                            );
+                            window
+                                .spawn(cx, async move |cx| {
+                                    if matches!(answer.await, Ok(0)) {
+                                        let _ = cx.update(|_, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(full));
+                                        });
+                                    }
+                                })
+                                .detach();
+                        })
+                });
+            let message = div()
+                .flex()
+                .items_center()
+                .gap(space::XS)
+                .min_w_0()
+                .max_w(relative(0.5))
+                .child(content)
+                .child(
+                    ui::titled(
+                        ui::icon_button("status.dismiss_message", Icon::Close.size(px(10.)), cx),
+                        "Dismiss status message",
+                    )
+                    .test_support()
+                    .tab_index(0)
+                    .on_hint_click(|_, _, cx| {
+                        Activity::global(cx).update(cx, |a, cx| a.clear_message(cx))
+                    }),
+                );
             ui::appear(m.text.clone(), message, 3., ui::motion::BASE)
         });
         let focused = match w
@@ -218,7 +259,7 @@ fn update(cx: &App) -> Option<impl IntoElement + use<>> {
     let t = theme(cx);
     let label = match (&u.install, &u.state) {
         (Some(Install::Deb), _) => format!("Detached {v} is out"),
-        (_, State::Ready) => format!("Restart to update to {v}"),
+        (_, State::Ready) => format!("Update to {v} ready"),
         (_, s) => s
             .percent()
             .map_or(format!("Update to {v}"), |p| format!("Updating {p}%")),
@@ -232,7 +273,9 @@ fn update(cx: &App) -> Option<impl IntoElement + use<>> {
             .test_support()
             .gap(space::XS)
             .role(Role::Button)
-            .aria_label(label.clone())
+            .aria_label(format!("{label}. Open updates"))
+            .tooltip(|window, cx| Tooltip::new("Open updates").build(window, cx))
+            .tab_index(0)
             .text_color(t.accent)
             .font_weight(FontWeight::SEMIBOLD)
             .when(busy, |d| d.child(ui::spinner(t.accent)))
