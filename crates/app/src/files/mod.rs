@@ -10,6 +10,7 @@ mod goto;
 mod loose;
 mod markdown;
 mod open;
+mod report;
 mod settings;
 mod tree;
 mod viewer;

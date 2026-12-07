@@ -166,6 +166,12 @@ pub enum Call {
     ReadSharing {
         repo: String,
     },
+    ReportManifest(detached_core::report::Source),
+    ReportChunk {
+        report: detached_core::report::Source,
+        part: detached_core::report::Part,
+        offset: u64,
+    },
     PreviewSharing {
         repo: String,
         item: detached_core::store::Item,
@@ -346,6 +352,8 @@ impl Call {
             | Self::ProcessLog { .. }
             | Self::ReadSharing { .. }
             | Self::PreviewSharing { .. }
+            | Self::ReportManifest(_)
+            | Self::ReportChunk { .. }
             | Self::VerifyAccount(_)
             | Self::Folders { .. }
             | Self::Branches { .. }
@@ -792,6 +800,38 @@ impl Scope {
         })
     }
 
+    pub fn report_manifest(
+        &self,
+        cx: &App,
+        report: detached_core::report::Source,
+    ) -> Task<Result<detached_core::report::Manifest>> {
+        self.query(cx, Call::ReportManifest(report), |reply| match reply {
+            Reply::ReportManifest(report) => Ok(report),
+            _ => Err(invalid()),
+        })
+    }
+
+    pub fn report_chunk(
+        &self,
+        cx: &App,
+        report: detached_core::report::Source,
+        part: detached_core::report::Part,
+        offset: u64,
+    ) -> Task<Result<Vec<u8>>> {
+        self.query(
+            cx,
+            Call::ReportChunk {
+                report,
+                part,
+                offset,
+            },
+            |reply| match reply {
+                Reply::ReportChunk(chunk) => Ok(chunk),
+                _ => Err(invalid()),
+            },
+        )
+    }
+
     pub fn preview_sharing(
         &self,
         cx: &App,
@@ -1234,6 +1274,8 @@ pub(crate) enum Reply {
     ProcessLog(Vec<String>),
     Sharing(Sharing),
     SharingPreview(detached_core::store::ItemPreview),
+    ReportManifest(detached_core::report::Manifest),
+    ReportChunk(Vec<u8>),
     AccountSaved(detached_core::types::Account),
     AccountVerified(detached_core::types::VerifyResult),
     FileSaved(TextWrite),
@@ -1413,7 +1455,15 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
         Some(Error::from(access).to_string())
     } else if version != Version::current() {
         Some("host protocol or build version differs".into())
-    } else if (peer.is_some() || ticket.is_some() || call.is_write()) && connection.is_none() {
+    } else if (peer.is_some()
+        || ticket.is_some()
+        || call.is_write()
+        || matches!(
+            call.as_ref(),
+            Call::ReportManifest(_) | Call::ReportChunk { .. }
+        ))
+        && connection.is_none()
+    {
         Some("host workspace subscription expired".into())
     } else if let Call::CouncilHistory { repo, .. } | Call::PreviewSharing { repo, .. } =
         call.as_ref()
@@ -1768,6 +1818,16 @@ fn dispatch(
                 Call::ReadSharing { repo } => {
                     crate::sharing::read(&core, &repo).map(Reply::Sharing)
                 }
+                Call::ReportManifest(report) => {
+                    detached_core::report::manifest(&core, &workspace, &report)
+                        .map(Reply::ReportManifest)
+                }
+                Call::ReportChunk {
+                    report,
+                    part,
+                    offset,
+                } => detached_core::report::chunk(&core, &workspace, &report, &part, offset)
+                    .map(Reply::ReportChunk),
                 Call::PreviewSharing { repo, item } => {
                     if item.scope == detached_core::store::Scope::Personal {
                         Err(Error::Other("This item does not need acceptance.".into()))

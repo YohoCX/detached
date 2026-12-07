@@ -299,7 +299,7 @@ impl Markdown {
         .detach();
     }
 
-    fn click(&mut self, url: &str, cx: &mut Context<Self>) {
+    fn click(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         let url = resolve_url(url, &self.links);
         if is_web(&url) {
             cx.open_url(&url);
@@ -329,7 +329,9 @@ impl Markdown {
             if self.scope.id().is_local() {
                 open_agent_link(&url, folder, rev.clone(), cx).detach();
             } else if let Some((path, line)) = agent_path(&url) {
-                if let Some((rev, path)) = rev.as_ref().zip(review_path(&path)) {
+                if self.chat && rev.is_none() && detached_core::report::is_html(&path) {
+                    super::report::open(self.scope.clone(), folder.join(path), window, cx);
+                } else if let Some((rev, path)) = rev.as_ref().zip(review_path(&path)) {
                     open(
                         cx,
                         Location {
@@ -400,8 +402,8 @@ impl Render for Markdown {
             .image_source(self.image_source())
             // In place of the kit's language label, which Monaco's colorized blocks did not have.
             .code_block_actions(|block, _, cx| copy_button(block.code(), cx))
-            .on_link_click(move |url, _, _, cx| {
-                click.update(cx, |m, cx| m.click(url, cx)).ok();
+            .on_link_click(move |url, _, window, cx| {
+                click.update(cx, |m, cx| m.click(url, window, cx)).ok();
             })
             .markdown_block_parser(|node, _| mermaid_block(node))
             .markdown_block_renderer("mermaid", move |node, _, cx| diagram(&this, node, cx));
