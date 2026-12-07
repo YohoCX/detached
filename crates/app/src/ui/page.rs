@@ -7,10 +7,10 @@ use gpui_kit::component::Theme as Kit;
 use gpui_kit::component::select::{Select, SelectItem, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    Animation, AnimationExt, AnyElement, App, BoxShadow, ClickEvent, ClipboardItem,
-    Context, Div, ElementId, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
-    ParentElement, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    StyledText, TextRun, Window, div, ease_out_quint, font, prelude::FluentBuilder, px,
+    Animation, AnimationExt, AnyElement, App, BoxShadow, ClickEvent, ClipboardItem, Context, Div,
+    ElementId, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement, Styled, StyledText,
+    TextRun, Window, div, ease_out_quint, font, prelude::FluentBuilder, px,
 };
 
 use super::theme::{control, space};

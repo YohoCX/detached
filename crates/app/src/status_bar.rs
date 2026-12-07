@@ -6,8 +6,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
     PromptLevel, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window, div,
-    prelude::FluentBuilder, px, relative,
+    Window, div, prelude::FluentBuilder, px, relative,
 };
 
 use detached_core::update::Install;
@@ -101,7 +100,8 @@ impl Render for StatusBar {
                     .test_support()
                     .tab_index(0)
                     .on_hint_click(move |_, _, cx| {
-                        Activity::global(cx).update(cx, |a, cx| a.clear_message_if_current(version, cx))
+                        Activity::global(cx)
+                            .update(cx, |a, cx| a.clear_message_if_current(version, cx))
                     }),
                 );
             ui::appear(m.text.clone(), message, 3., ui::motion::BASE)

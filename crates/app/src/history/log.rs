@@ -951,12 +951,18 @@ impl Render for Log {
             LogRefs::Head => Some("Revision: HEAD".into()),
             LogRefs::Branch { name } => Some(format!("Branch: {name}")),
             LogRefs::All => None,
-        }.into_iter().chain(FIELDS.iter().zip(&self.filters.fields).filter_map(
-            |((_, label, _), value)| {
-                let value = value.trim();
-                (!value.is_empty()).then(|| format!("{label}: {value}"))
-            },
-        )).collect::<Vec<_>>();
+        }
+        .into_iter()
+        .chain(
+            FIELDS
+                .iter()
+                .zip(&self.filters.fields)
+                .filter_map(|((_, label, _), value)| {
+                    let value = value.trim();
+                    (!value.is_empty()).then(|| format!("{label}: {value}"))
+                }),
+        )
+        .collect::<Vec<_>>();
         let body: AnyElement = if let Some(e) = &self.error {
             message("log.message", e.clone(), t.error).into_any_element()
         } else if self.rows.is_empty() && self.loading {
@@ -974,10 +980,14 @@ impl Render for Log {
                 .justify_center()
                 .gap(space::MD)
                 .child(message("log.message", label, t.muted))
-                .child(ui::button("log.clearFilters", "Clear filters", cx)
-                    .test_support()
-                    .tab_index(0)
-                    .on_hint_click(cx.listener(|this, _, window, cx| this.clear_filters(window, cx))))
+                .child(
+                    ui::button("log.clearFilters", "Clear filters", cx)
+                        .test_support()
+                        .tab_index(0)
+                        .on_hint_click(
+                            cx.listener(|this, _, window, cx| this.clear_filters(window, cx)),
+                        ),
+                )
                 .into_any_element()
         } else {
             let list = cx.processor(|this, range, window, cx| this.rows(range, window, cx));

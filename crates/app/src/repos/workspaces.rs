@@ -388,7 +388,11 @@ impl Workspaces {
                     .flex_1()
                     .min_w_0()
                     .whitespace_normal()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("Delete {name}?")))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("Delete {name}?")),
+                    )
                     .child(div().text_color(t.muted).child("Its folders stay.")),
             )
             .child(
@@ -401,14 +405,14 @@ impl Workspaces {
                     })),
             )
             .child(
-                small("workspaces.delete.cancel", "Cancel").tab_index(0).on_hint_click(cx.listener(
-                    |this, _, _, cx| {
+                small("workspaces.delete.cancel", "Cancel")
+                    .tab_index(0)
+                    .on_hint_click(cx.listener(|this, _, _, cx| {
                         if let Some(o) = &mut this.open {
                             o.deleting = None;
                         }
                         cx.notify();
-                    },
-                )),
+                    })),
             )
             .into_any_element()
     }

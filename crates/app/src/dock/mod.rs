@@ -174,7 +174,12 @@ impl DocKind for ToolDocs {
             return Tab::new(app, cx).into();
         }
         let name = self.title(doc, None, cx);
-        cx.new(|_| ToolStub { name, app, owner: None }).into()
+        cx.new(|_| ToolStub {
+            name,
+            app,
+            owner: None,
+        })
+        .into()
     }
     fn activated(&self, view: &AnyView, w: &mut Window, cx: &mut App) {
         if let Ok(tab) = view.clone().downcast::<Tab>()
@@ -200,7 +205,7 @@ impl ToolStub {
             && tab.read(cx).workspace.as_deref() == w.id()
             && !w.session_tab_only()
             && w.scope().is_connected())
-            .then_some(app.name)
+        .then_some(app.name)
     }
 }
 
@@ -318,7 +323,13 @@ impl Render for Missing {
                     .on_hint_click(cx.listener(|_, _, window, cx| {
                         if let Some(area) = current_area(cx) {
                             let missing = cx.entity();
-                            panes::confirm_close(area, vec![missing.panel_id(cx)], None, window, cx);
+                            panes::confirm_close(
+                                area,
+                                vec![missing.panel_id(cx)],
+                                None,
+                                window,
+                                cx,
+                            );
                         }
                     })),
             )

@@ -96,8 +96,16 @@ impl MergeWidget {
         let source = mr.source_branch.clone();
         let target = mr.target_branch.clone();
         let delete = self.can_delete(mr) && self.delete;
-        let plan = if auto { "When CI succeeds" } else { "Merge now" };
-        let fate = if delete { "Delete source branch" } else { "Keep source branch" };
+        let plan = if auto {
+            "When CI succeeds"
+        } else {
+            "Merge now"
+        };
+        let fate = if delete {
+            "Delete source branch"
+        } else {
+            "Keep source branch"
+        };
         let details = format!("{plan} · {source} → {target} · {fate}");
         let controls = div()
             .flex()
@@ -152,17 +160,26 @@ impl MergeWidget {
                             PromptLevel::Warning,
                             &title,
                             Some(&summary),
-                            &[if auto { "Schedule merge and delete" } else { "Merge and delete" }, "Cancel"],
+                            &[
+                                if auto {
+                                    "Schedule merge and delete"
+                                } else {
+                                    "Merge and delete"
+                                },
+                                "Cancel",
+                            ],
                             cx,
                         );
                         let page = cx.weak_entity();
-                        window.spawn(cx, async move |cx| {
-                            if matches!(prompt.await, Ok(0)) {
-                                let _ = cx.update(|_, cx| {
-                                    let _ = page.update(cx, |p, cx| p.act(action, cx).detach());
-                                });
-                            }
-                        }).detach();
+                        window
+                            .spawn(cx, async move |cx| {
+                                if matches!(prompt.await, Ok(0)) {
+                                    let _ = cx.update(|_, cx| {
+                                        let _ = page.update(cx, |p, cx| p.act(action, cx).detach());
+                                    });
+                                }
+                            })
+                            .detach();
                     },
                 )
             });
@@ -189,8 +206,14 @@ impl MergeWidget {
                     .child(status),
             )
             .when(!mr.auto_merge, |d| {
-                d.child(div().id("merge.target").test_support().aria_label(details.clone()).child(details))
-                    .child(controls)
+                d.child(
+                    div()
+                        .id("merge.target")
+                        .test_support()
+                        .aria_label(details.clone())
+                        .child(details),
+                )
+                .child(controls)
             })
     }
 }

@@ -8,9 +8,9 @@ use detached_core::error::Result;
 use detached_core::os;
 use gpui_kit::base::{SelectableText, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, FocusHandle, InteractiveElement, IntoElement,
-    ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, SystemNotification,
-    Task, Window, div, relative,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, FocusHandle, InteractiveElement,
+    IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription,
+    SystemNotification, Task, Window, div, relative,
 };
 use kernel::activity::{Activity, Level, Notice, ToastAction, ToastSignal};
 use kernel::blocking;
@@ -64,16 +64,19 @@ impl Render for Notices {
         let activity = Activity::global(cx);
         let notices = activity.read(cx).notices.clone();
         self.mirror_unfocused(&notices, window, cx);
-        self.focus.retain(|id, _| notices.iter().any(|n| n.id == *id));
+        self.focus
+            .retain(|id, _| notices.iter().any(|n| n.id == *id));
         for notice in &notices {
             self.focus.entry(notice.id).or_insert_with(|| {
                 let id = notice.id;
                 let focus = cx.focus_handle();
                 let enter = cx.on_focus_in(&focus, window, move |_, _, cx| {
-                    Activity::global(cx).update(cx, |a, cx| a.set_notice_keyboard_paused(id, true, cx));
+                    Activity::global(cx)
+                        .update(cx, |a, cx| a.set_notice_keyboard_paused(id, true, cx));
                 });
                 let leave = cx.on_focus_out(&focus, window, move |_, _, _, cx| {
-                    Activity::global(cx).update(cx, |a, cx| a.set_notice_keyboard_paused(id, false, cx));
+                    Activity::global(cx)
+                        .update(cx, |a, cx| a.set_notice_keyboard_paused(id, false, cx));
                 });
                 (focus, [enter, leave])
             });
@@ -232,7 +235,10 @@ fn toast(
     let status_text = match remaining {
         None => "Stays until dismissed".to_string(),
         Some((rem, _)) if paused => format!("{}s · Paused", rem.div_ceil(1000)),
-        Some((rem, _)) => format!("{}s · Pauses on hover or keyboard focus", rem.div_ceil(1000)),
+        Some((rem, _)) => format!(
+            "{}s · Pauses on hover or keyboard focus",
+            rem.div_ceil(1000)
+        ),
     };
     let progress = remaining.map(|(rem, total)| {
         let frac = if total == 0 {

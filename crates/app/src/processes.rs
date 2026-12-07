@@ -393,7 +393,11 @@ impl Processes {
         let name = field(&d.name, "Example: web", cx);
         let command = field(&d.command, "Example: npm run dev", cx);
         let folder = field(&d.folder, "Repository root", cx);
-        let ready = field(d.ready.as_deref().unwrap_or_default(), "Example: Local:.*http", cx);
+        let ready = field(
+            d.ready.as_deref().unwrap_or_default(),
+            "Example: Local:.*http",
+            cx,
+        );
         let conflict = cx.subscribe(&name, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 if let Some(f) = &mut this.form {
@@ -496,10 +500,12 @@ impl Processes {
     }
 
     fn confirm_delete(&self, name: String, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else { return };
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
         let scope = self.scope.id().clone();
-        let running = procs::get_in(cx, &scope, &repo, &name)
-            .is_some_and(|proc| proc.read(cx).running());
+        let running =
+            procs::get_in(cx, &scope, &repo, &name).is_some_and(|proc| proc.read(cx).running());
         let action = if running { "Stop and delete" } else { "Delete" };
         let label = format!("{action} {name}");
         let repository = format!("Repository: {repo}");
@@ -511,17 +517,19 @@ impl Processes {
             cx,
         );
         let this = cx.weak_entity();
-        window.spawn(cx, async move |cx| {
-            if matches!(prompt.await, Ok(0)) {
-                let _ = cx.update(|_, cx| {
-                    let _ = this.update(cx, |this, cx| {
-                        if this.scope.id() == &scope && this.repo.as_ref() == Some(&repo) {
-                            this.edit_process(Edit::Delete(name), true, cx);
-                        }
+        window
+            .spawn(cx, async move |cx| {
+                if matches!(prompt.await, Ok(0)) {
+                    let _ = cx.update(|_, cx| {
+                        let _ = this.update(cx, |this, cx| {
+                            if this.scope.id() == &scope && this.repo.as_ref() == Some(&repo) {
+                                this.edit_process(Edit::Delete(name), true, cx);
+                            }
+                        });
                     });
-                });
-            }
-        }).detach();
+                }
+            })
+            .detach();
     }
 
     fn process_log(&self, run: Option<&Proc>, cx: &Context<Self>) -> AnyElement {
@@ -529,12 +537,16 @@ impl Processes {
         let line_count = if self.scope.id().is_local() {
             run.map_or(0, |p| p.log.len())
         } else {
-            remote.and_then(|log| log.value.as_ref()).map_or(0, Vec::len)
+            remote
+                .and_then(|log| log.value.as_ref())
+                .map_or(0, Vec::len)
         };
         let lines = if self.scope.id().is_local() {
             run.map_or(vec![], |p| shown(p.log.iter()))
         } else {
-            remote.and_then(|log| log.value.as_ref()).map_or(vec![], |lines| shown(lines.iter()))
+            remote
+                .and_then(|log| log.value.as_ref())
+                .map_or(vec![], |lines| shown(lines.iter()))
         };
         let loading = !self.scope.id().is_local() && remote.is_none_or(|r| r.loading());
         let failure = remote.and_then(|r| r.error.as_ref());
@@ -548,12 +560,21 @@ impl Processes {
                 d.child(
                     row()
                         .flex_wrap()
-                        .child(labeled("processes.log.error", format!("Could not read the host log: {failure}")))
-                        .child(button("processes.log.retry", "Retry", !loading, cx, |this, _, cx| {
-                            if let Some((_, log)) = &this.log {
-                                log.refresh(cx);
-                            }
-                        })),
+                        .child(labeled(
+                            "processes.log.error",
+                            format!("Could not read the host log: {failure}"),
+                        ))
+                        .child(button(
+                            "processes.log.retry",
+                            "Retry",
+                            !loading,
+                            cx,
+                            |this, _, cx| {
+                                if let Some((_, log)) = &this.log {
+                                    log.refresh(cx);
+                                }
+                            },
+                        )),
                 )
             })
             .when(loading, |d| d.child(muted("Loading process log…", cx)))
@@ -561,22 +582,39 @@ impl Processes {
                 d.child(muted("No process output yet.", cx))
             })
             .when(line_count > SHOWN, |d| {
-                d.child(muted(format!(
-                    "Last {SHOWN} lines · {} earlier lines are available",
-                    line_count - SHOWN,
-                ), cx))
-                .child(button("processes.log.older", "Copy available log", true, cx, |this, _, cx| {
-                    let lines = if this.scope.id().is_local() {
-                        this.repo.as_ref().zip(this.selected.as_ref())
-                            .and_then(|(repo, name)| procs::get_in(cx, this.scope.id(), repo, name))
-                            .map(|run| run.read(cx).log.iter().cloned().collect::<Vec<_>>())
-                    } else {
-                        this.log.as_ref().and_then(|(_, r)| r.read(cx).value.clone())
-                    };
-                    if let Some(lines) = lines {
-                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(lines.join("\n")));
-                    }
-                }))
+                d.child(muted(
+                    format!(
+                        "Last {SHOWN} lines · {} earlier lines are available",
+                        line_count - SHOWN,
+                    ),
+                    cx,
+                ))
+                .child(button(
+                    "processes.log.older",
+                    "Copy available log",
+                    true,
+                    cx,
+                    |this, _, cx| {
+                        let lines = if this.scope.id().is_local() {
+                            this.repo
+                                .as_ref()
+                                .zip(this.selected.as_ref())
+                                .and_then(|(repo, name)| {
+                                    procs::get_in(cx, this.scope.id(), repo, name)
+                                })
+                                .map(|run| run.read(cx).log.iter().cloned().collect::<Vec<_>>())
+                        } else {
+                            this.log
+                                .as_ref()
+                                .and_then(|(_, r)| r.read(cx).value.clone())
+                        };
+                        if let Some(lines) = lines {
+                            cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
+                                lines.join("\n"),
+                            ));
+                        }
+                    },
+                ))
             })
             .when(!lines.is_empty(), |d| d.child(log(lines, cx)))
             .into_any_element()
@@ -701,9 +739,10 @@ impl Processes {
                 .test_support()
                 .when(self.busy, |b| b.opacity(0.5))
                 .when(!self.busy, |b| {
-                    b.tab_index(0).on_hint_click(cx.listener(move |this, _, window, cx| {
-                        this.confirm_delete(delete.clone(), window, cx);
-                    }))
+                    b.tab_index(0)
+                        .on_hint_click(cx.listener(move |this, _, window, cx| {
+                            this.confirm_delete(delete.clone(), window, cx);
+                        }))
                 }),
             );
         let (level, command) = (def.agents, def.command.clone());
@@ -883,7 +922,12 @@ impl Processes {
 
     fn editor(&self, f: &Form, cx: &mut Context<Self>) -> AnyElement {
         let field = |state: &Entity<InputState>, id: &'static str, label: &'static str| {
-            div().flex().flex_col().flex_1().min_w_0().gap(space::XS)
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(space::XS)
                 .child(muted(label, cx))
                 .child(ui::input(state, cx).id(id))
         };

@@ -12,8 +12,9 @@ use detached_core::sessions::{
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::input::InputState;
 use gpui_kit::{
-    AnyElement, App, AppContext, AsyncWindowContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, Styled, Subscription, Task, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, AsyncWindowContext, Context, Entity, InteractiveElement,
+    IntoElement, ParentElement, Render, Styled, Subscription, Task, Window, div,
+    prelude::FluentBuilder, px,
 };
 use kernel::calls::{EditSession, Scope};
 use kernel::session;
@@ -779,12 +780,14 @@ impl Render for Sheet {
                                 cx,
                             )
                             .test_support()
-                            .on_hint_click(cx.listener(move |sheet, _, window, cx| {
-                                if Workspace::get(cx).scope().id() == sheet.scope.id() {
-                                    crate::shell::close_overlay(window, cx);
-                                    super::archive::open_session(&session, window, cx);
-                                }
-                            })),
+                            .on_hint_click(cx.listener(
+                                move |sheet, _, window, cx| {
+                                    if Workspace::get(cx).scope().id() == sheet.scope.id() {
+                                        crate::shell::close_overlay(window, cx);
+                                        super::archive::open_session(&session, window, cx);
+                                    }
+                                },
+                            )),
                         )
                     }));
                 out = out.child(detail);

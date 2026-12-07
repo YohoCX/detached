@@ -728,7 +728,8 @@ impl Popup {
         };
         let query = self.text.read(cx).value();
         let mut hits = fuzzy::filter(remote, &query, Branch::full).into_iter();
-        let rows = (&mut hits).take(200)
+        let rows = (&mut hits)
+            .take(200)
             .map(|h| (h.item.full().to_string(), h.indices))
             .collect();
         (rows, hits.next().is_some())
@@ -1000,7 +1001,8 @@ impl Popup {
 
     fn track_view(&self, branch: &str, cx: &mut Context<Self>) -> AnyElement {
         let (tracks, limited) = self.tracking(cx);
-        let rows = tracks.into_iter()
+        let rows = tracks
+            .into_iter()
             .enumerate()
             .map(|(i, (full, hits))| {
                 let (b, up) = (branch.to_string(), full.clone());
@@ -1033,20 +1035,27 @@ impl Popup {
                 };
                 d.child(pad(message, cx))
                     .when(!query.trim().is_empty(), |d| {
-                        d.child(ui::quiet_button("branches.track.clear", "Clear filter", cx)
-                            .test_support()
-                            .tab_index(0)
-                            .on_hint_click(cx.listener(|this, _, window, cx| {
-                                this.text.update(cx, |input, cx| {
-                                    input.set_value("", window, cx);
-                                    input.focus(window, cx);
-                                });
-                                this.menu_sel = 0;
-                                cx.notify();
-                            })))
+                        d.child(
+                            ui::quiet_button("branches.track.clear", "Clear filter", cx)
+                                .test_support()
+                                .tab_index(0)
+                                .on_hint_click(cx.listener(|this, _, window, cx| {
+                                    this.text.update(cx, |input, cx| {
+                                        input.set_value("", window, cx);
+                                        input.focus(window, cx);
+                                    });
+                                    this.menu_sel = 0;
+                                    cx.notify();
+                                })),
+                        )
                     })
             })
-            .when(limited, |d| d.child(pad("Showing the first 200 matches. Refine the filter for more.", cx)))
+            .when(limited, |d| {
+                d.child(pad(
+                    "Showing the first 200 matches. Refine the filter for more.",
+                    cx,
+                ))
+            })
             .child(
                 div()
                     .id("branches.tracks")

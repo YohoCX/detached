@@ -1009,7 +1009,9 @@ impl Palette {
                         .truncate()
                         .when(off, |d| d.text_color(t.muted)),
                 )
-                .when(off && on, |r| r.child(small.child("Unavailable in this view")))
+                .when(off && on, |r| {
+                    r.child(small.child("Unavailable in this view"))
+                })
                 .when(!(off && on) && !detail.is_empty(), |r| {
                     r.child(ui::kbd(detail, cx).text_color(t.muted))
                 }),
@@ -1337,8 +1339,16 @@ impl Render for Palette {
             }))
             .child(head)
             .when_some(source, |d, source| {
-                d.child(div().id("palette.source").test_support().aria_label(source.clone())
-                    .px(space::XL).text_color(t.muted).text_size(text::small()).child(source))
+                d.child(
+                    div()
+                        .id("palette.source")
+                        .test_support()
+                        .aria_label(source.clone())
+                        .px(space::XL)
+                        .text_color(t.muted)
+                        .text_size(text::small())
+                        .child(source),
+                )
             })
             .child(div().pt(space::XS).px(space::MD).pb(space::MD).child(query))
             .map(|d| {

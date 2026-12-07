@@ -171,7 +171,10 @@ fn source_label(repos: &[String], revision: Option<&str>, cx: &gpui_kit::App) ->
         [] => "No repository".into(),
         [repo] => {
             let name = kernel::workspace::Workspace::get(cx).name_of(repo);
-            revision.map_or_else(|| format!("{name} · Working tree"), |rev| format!("{name} @ {rev}"))
+            revision.map_or_else(
+                || format!("{name} · Working tree"),
+                |rev| format!("{name} @ {rev}"),
+            )
         }
         _ => format!("Working trees · {} repositories", repos.len()),
     }

@@ -133,7 +133,10 @@ impl Review {
 
     pub fn retained_selection(&self, cx: &App) -> bool {
         self.selected_scope.as_ref() == Some(Workspace::get(cx).scope().id())
-            && self.selected.as_ref().is_some_and(|id| self.queue(cx).iter().any(|set| set.id == *id))
+            && self
+                .selected
+                .as_ref()
+                .is_some_and(|id| self.queue(cx).iter().any(|set| set.id == *id))
     }
 
     pub fn active(&self) -> bool {
@@ -280,7 +283,10 @@ impl Review {
                 _ => None,
             })
             .collect();
-        if !current.files.iter().map(|(repo, sha, _)| (repo, sha))
+        if !current
+            .files
+            .iter()
+            .map(|(repo, sha, _)| (repo, sha))
             .eq(bases.iter().map(|(repo, sha)| (repo, sha)))
         {
             current.files = bases
@@ -293,7 +299,10 @@ impl Review {
         }
         let docs = files(current, cx);
         let waiting = current.rows.loaded(cx).is_none()
-            || current.files.iter().any(|(_, _, interest)| interest.loaded(cx).is_none());
+            || current
+                .files
+                .iter()
+                .any(|(_, _, interest)| interest.loaded(cx).is_none());
         if let Some(restore) = &current.restore {
             if let Some((doc, _)) = docs
                 .iter()
@@ -315,7 +324,10 @@ impl Review {
             Some(_) if shown.is_some_and(|s| docs.iter().any(|(d, _)| d == s)) => {}
             Some((doc, _)) => {
                 let preferred = shown
-                    .and_then(|shown| docs.iter().find(|(d, _)| d.repo == shown.repo && d.path == shown.path))
+                    .and_then(|shown| {
+                        docs.iter()
+                            .find(|(d, _)| d.repo == shown.repo && d.path == shown.path)
+                    })
                     .map_or(doc, |(d, _)| d);
                 show(current, preferred.clone(), None, cx);
             }
@@ -400,21 +412,20 @@ impl Review {
                 }))
         };
         let Some(rows) = resource.value.as_deref() else {
-            return div()
-                .flex()
-                .flex_col()
-                .gap(space::LG)
-                .child(head)
-                .child(match loaded.and_then(|r| r.error.as_ref()) {
+            return div().flex().flex_col().gap(space::LG).child(head).child(
+                match loaded.and_then(|r| r.error.as_ref()) {
                     Some(error) => div()
                         .flex()
                         .items_center()
                         .gap(space::SM)
                         .child(ui::placeholder(error.to_string(), cx))
-                        .when(!resource.loading(), |d| d.child(refresh("review.retry", "Retry")))
+                        .when(!resource.loading(), |d| {
+                            d.child(refresh("review.retry", "Retry"))
+                        })
                         .when(resource.loading(), |d| d.child("Retrying…")),
                     None => div().child(ui::placeholder("Loading repository acceptance…", cx)),
-                });
+                },
+            );
         };
         let merge_rows = current.merge_rows(cx);
         let merge_targets: Vec<_> = merge_rows
@@ -474,7 +485,9 @@ impl Review {
                     cx.listener(|this, _, w, cx| this.rework(w, cx)),
                     cx,
                 ))
-                .when(!resource.loading(), |d| d.child(refresh("review.refresh", "Refresh")))
+                .when(!resource.loading(), |d| {
+                    d.child(refresh("review.refresh", "Refresh"))
+                })
                 .child(div().flex_1())
                 .when(running, |d| {
                     d.child(div().text_color(t.muted).child("Working…"))
@@ -512,22 +525,18 @@ impl Review {
                 .when(online && !running && merge > 0, |d| {
                     let chord = keymap::chord_for("review.merge", cx);
                     d.child(
-                        ui::primary_button(
-                            "review.merge",
-                            merge_label,
-                            cx,
-                        )
-                        .test_support()
-                        .gap(space::SM)
-                        .when(!chord.is_empty(), |b| {
-                            b.child(
-                                ui::kbd(chord.clone(), cx)
-                                    .id("review.merge.hint")
-                                    .test_support()
-                                    .aria_label(chord),
-                            )
-                        })
-                        .on_hint_click(cx.listener(|this, _, _, cx| this.merge(cx))),
+                        ui::primary_button("review.merge", merge_label, cx)
+                            .test_support()
+                            .gap(space::SM)
+                            .when(!chord.is_empty(), |b| {
+                                b.child(
+                                    ui::kbd(chord.clone(), cx)
+                                        .id("review.merge.hint")
+                                        .test_support()
+                                        .aria_label(chord),
+                                )
+                            })
+                            .on_hint_click(cx.listener(|this, _, _, cx| this.merge(cx))),
                     )
                 })
                 .into_any_element(),
@@ -579,7 +588,11 @@ impl Review {
                 d.child(
                     ui::quiet_button(
                         "review.toggleDetails",
-                        if self.show_table { "Hide repository details" } else { "Show repository details" },
+                        if self.show_table {
+                            "Hide repository details"
+                        } else {
+                            "Show repository details"
+                        },
                         cx,
                     )
                     .tab_index(0)
@@ -599,7 +612,12 @@ impl Review {
                     .child(availability),
             )
             .when(resource.loading(), |d| {
-                d.child(div().text_size(text::small()).text_color(t.muted).child("Refreshing repository details…"))
+                d.child(
+                    div()
+                        .text_size(text::small())
+                        .text_color(t.muted)
+                        .child("Refreshing repository details…"),
+                )
             })
             .child(actions)
             .children(diff)
@@ -637,7 +655,9 @@ impl Review {
             Ok(Status::Needed) => ("Check required", Signal::Wait),
             Ok(Status::Passed) => ("Passed", Signal::Ready),
             Ok(Status::Failed(_)) => ("Failed", Signal::Fail),
-            Err(_) if readiness::needs_sharing(row) => ("check.toml needs acceptance", Signal::Fail),
+            Err(_) if readiness::needs_sharing(row) => {
+                ("check.toml needs acceptance", Signal::Fail)
+            }
             Err(e) if row.commit.is_ok() && !no_base => (e.as_str(), Signal::Fail),
             Err(_) => ("Unavailable", Signal::Neutral),
         };
@@ -853,12 +873,21 @@ impl Review {
                             let checkout = row.checkout.clone();
                             d.child(
                                 div().child(
-                                    ui::quiet_button(("review.sharing", i), "Open check.toml in Sharing", cx)
-                                        .test_support()
-                                        .tab_index(0)
-                                        .on_hint_click(move |_, _, cx| {
-                                            crate::settings::open_sharing_check(checkout.clone(), cx);
-                                        }),
+                                    ui::quiet_button(
+                                        ("review.sharing", i),
+                                        "Open check.toml in Sharing",
+                                        cx,
+                                    )
+                                    .test_support()
+                                    .tab_index(0)
+                                    .on_hint_click(
+                                        move |_, _, cx| {
+                                            crate::settings::open_sharing_check(
+                                                checkout.clone(),
+                                                cx,
+                                            );
+                                        },
+                                    ),
                                 ),
                             )
                         })
@@ -1242,7 +1271,10 @@ impl Render for Review {
         let sets = self.queue(cx);
         let selected = sets
             .iter()
-            .find(|s| self.selected_scope.as_ref() == Some(scope.id()) && Some(&s.id) == self.selected.as_ref())
+            .find(|s| {
+                self.selected_scope.as_ref() == Some(scope.id())
+                    && Some(&s.id) == self.selected.as_ref()
+            })
             .or_else(|| sets.first())
             .cloned();
         if let Some(set) = &selected {
@@ -1260,7 +1292,10 @@ impl Render for Review {
                     rows: Interest::shared_view(resource, cx),
                     files: vec![],
                     diff: None,
-                    restore: self.selections.get(&(scope.id().clone(), set.id.clone())).cloned(),
+                    restore: self
+                        .selections
+                        .get(&(scope.id().clone(), set.id.clone()))
+                        .cloned(),
                     _run: cx.observe(&run, |_, _, cx| cx.notify()),
                     run,
                 });
@@ -1271,7 +1306,11 @@ impl Render for Review {
             self.release(cx);
         }
         self.sync_files(cx);
-        if let Some((_, view)) = self.current.as_ref().and_then(|current| current.diff.as_ref()) {
+        if let Some((_, view)) = self
+            .current
+            .as_ref()
+            .and_then(|current| current.diff.as_ref())
+        {
             let view = view.clone();
             if view.read(cx).review_narrow() != Some(narrow) {
                 view.update(cx, |view, cx| view.resize_review(narrow, cx));

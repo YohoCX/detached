@@ -290,10 +290,13 @@ impl Pipelines {
         let key = cx.new(|cx| InputState::new(window, cx).placeholder("Key"));
         let value = cx.new(|cx| InputState::new(window, cx).placeholder("Value"));
         if let Some(f) = &mut self.run {
-            let changes = [&key, &value].map(|input| {
-                cx.subscribe(input, |_, _, _: &InputEvent, cx| cx.notify())
+            let changes = [&key, &value]
+                .map(|input| cx.subscribe(input, |_, _, _: &InputEvent, cx| cx.notify()));
+            f.vars.push(RunVariable {
+                key,
+                value,
+                _changes: changes,
             });
-            f.vars.push(RunVariable { key, value, _changes: changes });
         }
         cx.notify();
     }
@@ -320,11 +323,16 @@ impl Pipelines {
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = &self.run else { return };
         if let Some(var) = f.vars.iter().find(|var| var.missing_key(cx)) {
-            var.key.clone().update(cx, |field, cx| field.focus(window, cx));
+            var.key
+                .clone()
+                .update(cx, |field, cx| field.focus(window, cx));
             return;
         }
         let value = |s: &Entity<InputState>| s.read(cx).value().to_string();
-        let variables = f.vars.iter().map(|var| (value(&var.key), value(&var.value)));
+        let variables = f
+            .vars
+            .iter()
+            .map(|var| (value(&var.key), value(&var.value)));
         let input = RunPipeline {
             project: f.project.clone(),
             branch: value(&f.branch).trim().into(),
@@ -475,16 +483,28 @@ impl Pipelines {
                 .items_start()
                 .gap(ui::space::XS)
                 .child(
-                    div().flex().flex_col().gap(ui::space::XS)
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(ui::space::XS)
                         .child(Input::new(&var.key).id(("run.key", i)).small().w(px(120.)))
                         .when(missing, |d| {
-                            d.child(div().id(("run.key.error", i)).test_support()
-                                .aria_label("Enter a key for this value")
-                                .text_color(t.error)
-                                .child("Key required"))
+                            d.child(
+                                div()
+                                    .id(("run.key.error", i))
+                                    .test_support()
+                                    .aria_label("Enter a key for this value")
+                                    .text_color(t.error)
+                                    .child("Key required"),
+                            )
                         }),
                 )
-                .child(Input::new(&var.value).id(("run.value", i)).small().w(px(120.)))
+                .child(
+                    Input::new(&var.value)
+                        .id(("run.value", i))
+                        .small()
+                        .w(px(120.)),
+                )
                 .child(
                     ui::icon_button(("run.remove", i), Icon::Close.size(px(12.)), cx)
                         .test_support()
@@ -548,9 +568,10 @@ impl Pipelines {
                     .test_support()
                     .when(!can_submit || has_invalid_key, |b| b.opacity(0.5))
                     .when(can_submit, |b| {
-                        b.tab_index(0).on_hint_click(cx.listener(|this, _, window, cx| {
-                            this.start(window, cx);
-                        }))
+                        b.tab_index(0)
+                            .on_hint_click(cx.listener(|this, _, window, cx| {
+                                this.start(window, cx);
+                            }))
                     }),
             )
             .child(
@@ -770,8 +791,13 @@ impl Pipelines {
                     .into_any_element(),
             ],
             (Some(stages), None) if stages.is_empty() => vec![
-                sub().id(("jobs.empty", p.id)).test_support().aria_label("No jobs yet")
-                    .text_color(t.muted).child("No jobs yet").into_any_element(),
+                sub()
+                    .id(("jobs.empty", p.id))
+                    .test_support()
+                    .aria_label("No jobs yet")
+                    .text_color(t.muted)
+                    .child("No jobs yet")
+                    .into_any_element(),
             ],
             (Some(stages), None) => stages
                 .iter()

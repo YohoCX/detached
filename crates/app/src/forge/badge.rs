@@ -76,9 +76,7 @@ impl PipelineBadge {
 impl Render for PipelineBadge {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let latest = self.latest.as_ref().map(|l| l.read(cx));
-        let Some(p) = latest
-            .and_then(|l| l.value.as_ref()?.first())
-        else {
+        let Some(p) = latest.and_then(|l| l.value.as_ref()?.first()) else {
             return div().hidden().into_any_element();
         };
         if p.status != PipelineStatus::Failed {
@@ -94,7 +92,12 @@ impl Render for PipelineBadge {
         };
         let tip = stale.map_or_else(
             || format!("Pipeline #{}: {status}", p.id),
-            |error| format!("Last known pipeline #{}: {status}. Could not refresh: {error}", p.id),
+            |error| {
+                format!(
+                    "Last known pipeline #{}: {status}. Could not refresh: {error}",
+                    p.id
+                )
+            },
         );
         ui::pressable("pipeline.badge")
             .test_support()

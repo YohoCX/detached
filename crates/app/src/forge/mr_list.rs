@@ -44,7 +44,8 @@ pub struct MrList {
 
 impl MrList {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Number, title, author or branch"));
+        let query =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Number, title, author or branch"));
         let labels = SearchableVec::new(FILTERS.map(|f| f.1).to_vec());
         let pick = cx.new(|cx| SelectState::new(labels, Some(IndexPath::new(0)), window, cx));
         let subscriptions = vec![
@@ -257,8 +258,14 @@ impl Render for MrList {
                 let keyed: Vec<_> = mrs
                     .iter()
                     .map(|m| {
-                        let text =
-                            format!("{} {} {} {} {}", number(m), m.title, m.author, m.source_branch, m.target_branch);
+                        let text = format!(
+                            "{} {} {} {} {}",
+                            number(m),
+                            m.title,
+                            m.author,
+                            m.source_branch,
+                            m.target_branch
+                        );
                         (text, m)
                     })
                     .collect();

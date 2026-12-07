@@ -403,9 +403,9 @@ impl DiffView {
 
     pub(crate) fn resize_review(&mut self, narrow: bool, cx: &mut Context<Self>) {
         self.review_narrow = Some(narrow);
-        let split = self.review_split.unwrap_or_else(|| {
-            !narrow && ui_state::get("viewer.sideBySide", cx).unwrap_or(true)
-        });
+        let split = self
+            .review_split
+            .unwrap_or_else(|| !narrow && ui_state::get("viewer.sideBySide", cx).unwrap_or(true));
         if self.split(cx) != split {
             self.state.update(cx, |s, cx| s.set_mode(mode(split), cx));
         }

@@ -314,7 +314,9 @@ pub(super) fn preview_batch(
     }
     let mut expected = HashMap::new();
     let w = Workspace::get(cx);
-    let preview = repos.iter().map(|repo| {
+    let preview = repos
+        .iter()
+        .map(|repo| {
             let status = Repo::get_in(cx, scope.id(), repo).and_then(Repo::status);
             if let Some(status) = status {
                 expected.insert(repo.clone(), status.clone());
@@ -333,7 +335,11 @@ pub(super) fn preview_batch(
         .collect::<Vec<_>>()
         .join("\n");
     let count = repos.len();
-    let noun = if count == 1 { "repository" } else { "repositories" };
+    let noun = if count == 1 {
+        "repository"
+    } else {
+        "repositories"
+    };
     let title = format!("Pull {count} {noun} in {target}?");
     let prompt = window.prompt(
         gpui_kit::PromptLevel::Info,
@@ -386,7 +392,9 @@ impl Render for SyncButtons {
             let progress = bulk.filter(|b| b.kind == kind);
             let title = match progress {
                 Some(b) => format!("{verb}: {} of {} repositories", b.done, b.total),
-                None => crate::keymap::tip(&format!("{verb} the session's repositories"), action, cx),
+                None => {
+                    crate::keymap::tip(&format!("{verb} the session's repositories"), action, cx)
+                }
             };
             let label = match progress {
                 Some(b) => format!("{}/{}", b.done, b.total),

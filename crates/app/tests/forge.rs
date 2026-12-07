@@ -404,7 +404,10 @@ fn gitlab_job_log_colours_follows_and_stops(cx: &mut TestAppContext) {
     );
     cx.executor().advance_clock(Duration::from_secs(3));
     wait_until(cx, |cx| label(cx, line(0)).as_deref() == Some("step one"));
-    assert_eq!(label(cx, "job.following").as_deref(), Some("Following live output…"));
+    assert_eq!(
+        label(cx, "job.following").as_deref(),
+        Some("Following live output…")
+    );
     forge.append(gitlab, app, 101, "step two\n", Some(Status::Success));
     cx.executor().advance_clock(Duration::from_secs(3));
     wait_until(cx, |cx| label(cx, line(1)).as_deref() == Some("step two"));

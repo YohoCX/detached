@@ -460,11 +460,16 @@ pub(crate) fn set_anchored_event(id: Option<String>, window: &Window, cx: &mut A
 }
 
 fn open_review(window: &mut Window, cx: &mut App) {
-    let retained = shell(window, cx).is_some_and(|s| s.read(cx).review.read(cx).retained_selection(cx));
+    let retained =
+        shell(window, cx).is_some_and(|s| s.read(cx).review.read(cx).retained_selection(cx));
     let initial = if retained {
         None
     } else {
-        data::mission_cards(cx).0.into_iter().next().map(|card| card.session_id)
+        data::mission_cards(cx)
+            .0
+            .into_iter()
+            .next()
+            .map(|card| card.session_id)
     };
     show_review(initial, window, cx);
 }

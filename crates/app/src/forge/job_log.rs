@@ -98,7 +98,11 @@ impl JobLog {
     fn fetch(&mut self, restart: bool, cx: &mut Context<Self>) {
         let mut offset = if restart { 0 } else { self.next };
         let mut replacing = restart && !self.rows.is_empty();
-        let mut raw = if restart { String::new() } else { self.tail.clone() };
+        let mut raw = if restart {
+            String::new()
+        } else {
+            self.tail.clone()
+        };
         self.retrying = self.error.is_some();
         if !replacing && self.error.is_none() {
             self.following = true;
@@ -301,21 +305,30 @@ impl JobLog {
             })
             .when(self.cut, |d| {
                 let stamp = self.received.map(crate::util::when).unwrap_or_default();
-                d.child(labeled("job.cut", format!("Log snapshot · last 1 MB · {stamp}")).text_color(t.warning))
-                    .child(ui::quiet_button("job.refresh", "Refresh log", cx)
+                d.child(
+                    labeled("job.cut", format!("Log snapshot · last 1 MB · {stamp}"))
+                        .text_color(t.warning),
+                )
+                .child(
+                    ui::quiet_button("job.refresh", "Refresh log", cx)
                         .test_support()
                         .tab_index(0)
-                        .on_hint_click(cx.listener(|this, _, _, cx| this.fetch(true, cx))))
+                        .on_hint_click(cx.listener(|this, _, _, cx| this.fetch(true, cx))),
+                )
             })
             .when_some(url, |d, url| {
                 d.child(
-                    ui::button("job.open", if self.cut && self.job.as_ref().is_some_and(|job| job.live_log) {
-                        "Open live log"
-                    } else {
-                        "Open in Browser"
-                    }, cx)
-                        .test_support()
-                        .on_hint_click(move |_, _, cx| cx.open_url(&url)),
+                    ui::button(
+                        "job.open",
+                        if self.cut && self.job.as_ref().is_some_and(|job| job.live_log) {
+                            "Open live log"
+                        } else {
+                            "Open in Browser"
+                        },
+                        cx,
+                    )
+                    .test_support()
+                    .on_hint_click(move |_, _, cx| cx.open_url(&url)),
                 )
             })
     }
@@ -432,15 +445,26 @@ impl Render for JobLog {
             .child(self.header(cx))
             .when_some(self.error.as_ref(), |d, error| {
                 d.child(
-                    div().flex().flex_wrap().items_center().gap(ui::space::SM)
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(ui::space::SM)
                         .child(note("job.error", error.clone(), t.error))
                         .when(self.retrying, |d| {
-                            d.child(labeled("job.retrying", "Retrying on the host…").text_color(t.muted))
+                            d.child(
+                                labeled("job.retrying", "Retrying on the host…")
+                                    .text_color(t.muted),
+                            )
                         })
-                        .child(ui::quiet_button("job.retry", "Retry", cx)
-                            .test_support()
-                            .tab_index(0)
-                            .on_hint_click(cx.listener(|this, _, _, cx| this.fetch(this.cut, cx)))),
+                        .child(
+                            ui::quiet_button("job.retry", "Retry", cx)
+                                .test_support()
+                                .tab_index(0)
+                                .on_hint_click(
+                                    cx.listener(|this, _, _, cx| this.fetch(this.cut, cx)),
+                                ),
+                        ),
                 )
             })
             .child(body)

@@ -176,30 +176,38 @@ impl MrChip {
         };
         let scope = self.scope.id().clone();
         let form = f.title.clone();
-        let done = self.scope.create_mr(cx, repo.clone(), input.clone(), f.new.clone());
+        let done = self
+            .scope
+            .create_mr(cx, repo.clone(), input.clone(), f.new.clone());
         (f.pending, f.error) = (Some(input), None);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let done = done.await;
-            cx.update(|_, cx| {
-                match &done {
-                    Ok(mr) => {
-                        let number = super::mr::number(mr);
-                        Activity::global(cx).update(cx, |a, cx| a.notify(Notice {
-                            title: format!("Merge request {number} created"),
-                            body: Some(mr.title.clone()),
-                            signal: Some(ToastSignal::Ready),
-                            action: Some((format!("Open {number}"), ToastAction::Url(mr.web_url.clone()))),
-                            ..Notice::default()
-                        }, cx));
-                    }
-                    Err(_) => action_notice(
-                        &done,
-                        "Merge request created",
-                        "Could not create merge request",
-                        cx,
-                    ),
+            cx.update(|_, cx| match &done {
+                Ok(mr) => {
+                    let number = super::mr::number(mr);
+                    Activity::global(cx).update(cx, |a, cx| {
+                        a.notify(
+                            Notice {
+                                title: format!("Merge request {number} created"),
+                                body: Some(mr.title.clone()),
+                                signal: Some(ToastSignal::Ready),
+                                action: Some((
+                                    format!("Open {number}"),
+                                    ToastAction::Url(mr.web_url.clone()),
+                                )),
+                                ..Notice::default()
+                            },
+                            cx,
+                        )
+                    });
                 }
+                Err(_) => action_notice(
+                    &done,
+                    "Merge request created",
+                    "Could not create merge request",
+                    cx,
+                ),
             })
             .ok();
             this.update_in(cx, |this, window, cx| {
@@ -293,23 +301,61 @@ impl MrChip {
                     } else {
                         sent.description.clone()
                     };
-                    form.child(field("Title", div().child(sent.title.clone()).into_any_element()))
-                        .child(field("Target branch", div().child(sent.target_branch.clone()).into_any_element()))
-                        .child(field("Description", div().id("mr.submittedDescription")
-                            .max_h(px(140.)).overflow_y_scroll().child(description).into_any_element()))
-                        .child(if sent.draft { "Draft" } else { "Ready for review" })
+                    form.child(field(
+                        "Title",
+                        div().child(sent.title.clone()).into_any_element(),
+                    ))
+                    .child(field(
+                        "Target branch",
+                        div().child(sent.target_branch.clone()).into_any_element(),
+                    ))
+                    .child(field(
+                        "Description",
+                        div()
+                            .id("mr.submittedDescription")
+                            .max_h(px(140.))
+                            .overflow_y_scroll()
+                            .child(description)
+                            .into_any_element(),
+                    ))
+                    .child(if sent.draft {
+                        "Draft"
+                    } else {
+                        "Ready for review"
+                    })
                 } else {
-                    form.child(field("Title", Input::new(&f.title).id("mr.title").into_any_element()))
-                        .child(field("Target branch", Input::new(&f.target).id("mr.target").into_any_element()))
-                        .child(field("Description", div().id("mr.description").test_support()
-                            .child(Textarea::new(&f.description)).into_any_element()))
-                        .child(Checkbox::new("mr.draft").label("Draft").checked(f.draft)
-                            .on_hint_change(true, cx.listener(|this, draft: &bool, _, cx| {
-                                if let Some(f) = &mut this.form && f.pending.is_none() {
-                                    f.draft = *draft;
-                                }
-                                cx.notify();
-                            })))
+                    form.child(field(
+                        "Title",
+                        Input::new(&f.title).id("mr.title").into_any_element(),
+                    ))
+                    .child(field(
+                        "Target branch",
+                        Input::new(&f.target).id("mr.target").into_any_element(),
+                    ))
+                    .child(field(
+                        "Description",
+                        div()
+                            .id("mr.description")
+                            .test_support()
+                            .child(Textarea::new(&f.description))
+                            .into_any_element(),
+                    ))
+                    .child(
+                        Checkbox::new("mr.draft")
+                            .label("Draft")
+                            .checked(f.draft)
+                            .on_hint_change(
+                                true,
+                                cx.listener(|this, draft: &bool, _, cx| {
+                                    if let Some(f) = &mut this.form
+                                        && f.pending.is_none()
+                                    {
+                                        f.draft = *draft;
+                                    }
+                                    cx.notify();
+                                }),
+                            ),
+                    )
                 }
             })
             .children(f.error.clone().map(|e| {
@@ -326,19 +372,31 @@ impl MrChip {
                     .justify_end()
                     .gap(ui::space::MD)
                     .child(
-                        ui::button("mr.cancel", if pending.is_some() { "Hide" } else { "Cancel" }, cx)
-                            .test_support()
-                            .on_hint_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                        ui::button(
+                            "mr.cancel",
+                            if pending.is_some() { "Hide" } else { "Cancel" },
+                            cx,
+                        )
+                        .test_support()
+                        .on_hint_click(cx.listener(|this, _, _, cx| this.close(cx))),
                     )
                     .child(
-                        ui::button("mr.submit", if pending.is_some() { "Creating merge request…" } else { "Create" }, cx)
-                            .test_support()
-                            .bg(t.primary)
-                            .text_color(t.primary_fg)
-                            .when(!can, |b| b.opacity(0.5))
-                            .when(can, |b| {
-                                b.on_hint_click(cx.listener(|this, _, w, cx| this.create(w, cx)))
-                            }),
+                        ui::button(
+                            "mr.submit",
+                            if pending.is_some() {
+                                "Creating merge request…"
+                            } else {
+                                "Create"
+                            },
+                            cx,
+                        )
+                        .test_support()
+                        .bg(t.primary)
+                        .text_color(t.primary_fg)
+                        .when(!can, |b| b.opacity(0.5))
+                        .when(can, |b| {
+                            b.on_hint_click(cx.listener(|this, _, w, cx| this.create(w, cx)))
+                        }),
                     ),
             );
         let size = window.viewport_size();

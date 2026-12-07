@@ -776,7 +776,8 @@ impl Render for Page {
             page = page.child(card(
                 Some("Repository check"),
                 reason,
-                entry.into_iter()
+                entry
+                    .into_iter()
                     .map(|entry| render_item(entry, cx))
                     .map(IntoElement::into_any_element)
                     .chain(self.error("items", cx)),
