@@ -908,7 +908,7 @@ fn a_host_folder_and_checkout_change_only_the_host_and_show_a_notice(cx: &mut Te
                     .is_some_and(|label| label.ends_with(&host_path))
         })
     });
-    cx.update(|w, cx| w.within("repos.folderPath").click("input", cx));
+    cx.update(|w, cx| w.click_at("repos.folderPath", point(px(20.), px(15.)), cx));
     cx.press("secondary-a");
     cx.input(&format!("{host_path}/does-not-exist"));
     assert_eq!(
@@ -921,7 +921,7 @@ fn a_host_folder_and_checkout_change_only_the_host_and_show_a_notice(cx: &mut Te
     assert!(cx.find("repos.addHostFolder").is_none());
     assert!(api::list_repos(&core, &work).is_empty());
 
-    cx.update(|w, cx| w.within("repos.folderPath").click("input", cx));
+    cx.update(|w, cx| w.click_at("repos.folderPath", point(px(20.), px(15.)), cx));
     cx.press("secondary-a");
     cx.input(&host_path);
     cx.click("repos.browseHostFolder");
@@ -1245,6 +1245,7 @@ fn recent_lists_the_branch_left_and_a_remote_branch_checks_out_tracking_it(
         sb.git(&lib, &["push", "-q", "origin", "HEAD:refs/heads/topic"]);
         sb.git(&lib, &["fetch", "-q"]);
     });
+    cx.simulate_resize(size(px(1400.), px(900.)));
     select(cx, "lib");
     switch_branch(cx);
     search(cx, "main", "main");
