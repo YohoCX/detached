@@ -10,8 +10,10 @@
   on read. ACP's `thought_level` and `reasoning_effort` normalize to one effort.
 - `agy` has no ACP mode that skips all prompts, so `Full` is the CLI flag
   `--dangerously-skip-permissions` (`FullMode::CliFlag`), passed only to a trusted session started
-  in `Full` (Council, Fix) and never to an untrusted one. Such a participant gets its own process;
-  switching an open session into or out of `Full` is refused with a note.
+  in `Full` (a chat, Council, Fix) and never to an untrusted one. The flag is in the shared adapter's
+  key, so a `Full` session shares a process only with other `Full` ones of the same CLI and env,
+  never with one that prompts; Council participants, Fixes and loop workers get their own (their
+  exit guard). Switching an open session into or out of `Full` is refused with a note.
 - Host MCP calls are auto-allowed by how each provider names them (`HostToolMatch`): for
   Antigravity, only a tool name starting with `mcp_<host>_`, where `<host>` is random per session
   so a repo's `mcp_config.json` cannot predict it. Without a name the user is asked.
