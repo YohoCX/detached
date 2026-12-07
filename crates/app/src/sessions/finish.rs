@@ -146,11 +146,9 @@ fn preview(scope: &Scope, workspace_name: &str, target: &Target, cx: &App) -> Pr
         sessions.insert(set.id.clone());
         for member in &set.members {
             repos.insert(member.path.clone());
-            checkouts.push(format!(
-                "{} · {} · {}",
-                set.name,
-                member.path,
-                member.state.label()
+            checkouts.push((
+                member.path.clone(),
+                format!("{} · {} · {}", set.name, member.path, member.state.label()),
             ));
         }
     }
@@ -158,19 +156,20 @@ fn preview(scope: &Scope, workspace_name: &str, target: &Target, cx: &App) -> Pr
         sessions.insert(MAIN.into());
         for repo in workspace.repos_in(scope.id()) {
             if repos.insert(repo.path.clone()) {
-                checkouts.push(repo.path.clone());
+                checkouts.push((repo.path.clone(), repo.path.clone()));
             }
         }
     }
-    for detail in &mut checkouts {
-        let path = detail.split(" · ").nth(1).unwrap_or(detail.as_str());
-        let state = kernel::repo::Repo::get_in(cx, scope.id(), path).and_then(|r| r.status());
-        if let Some(state) = state {
-            *detail = format!("{detail} · {} changed file(s)", state.changes.len());
-        } else {
-            *detail += " · Git status unavailable";
-        }
-    }
+    let checkouts = checkouts
+        .into_iter()
+        .map(|(path, detail)| {
+            let status = kernel::repo::Repo::get_in(cx, scope.id(), &path).and_then(|r| r.status());
+            match status {
+                Some(status) => format!("{detail} · {} changed file(s)", status.changes.len()),
+                None => format!("{detail} · Git status unavailable"),
+            }
+        })
+        .collect();
     let tabs = dock::tabs_in(scope.id(), cx);
     let drafts = tabs.iter().filter_map(|tab| {
         let tab = tab.read(cx);
