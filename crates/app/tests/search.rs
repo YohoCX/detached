@@ -99,6 +99,77 @@ fn file(repo: &str, rev: Option<&str>, path: &str) -> Option<Doc> {
 }
 
 #[gpui_kit::test]
+fn chat_history_names_its_session_and_global_matches_keep_their_sources(cx: &mut TestAppContext) {
+    use detached_core::{chat_index, sessions};
+    use gpui_kit::{SharedString, size};
+
+    let prefix = "Итоги проверки навигации в истории ".repeat(8);
+    let [first, second] = ["черника", "янтарь"].map(|end| format!("{prefix}{end}"));
+    let mut session = String::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let main = repo(sb, "desktop");
+        let tree = sb.path("review").display().to_string();
+        sb.git(&main, &["worktree", "add", "-b", "review", &tree]);
+        let ws = &sb.state.get_settings().workspaces[0].id;
+        session = sessions::adopt(&sb.state, ws, "Review", std::slice::from_ref(&tree))
+            .unwrap()
+            .id;
+        let main = main.display().to_string();
+        for (id, owner, cwd, title) in [
+            ("a", session.as_str(), &tree, &first),
+            ("b", session.as_str(), &tree, &second),
+            ("c", sessions::MAIN, &main, &first),
+        ] {
+            chat_index::place(
+                &sb.state,
+                id,
+                cwd,
+                chat_index::Home {
+                    workspace: ws.clone(),
+                    session: owner.into(),
+                    provider: Some("claude".into()),
+                    title: Some(title.clone()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+    });
+    app.simulate_resize(size(px(1440.), px(900.)));
+    app.click(SharedString::from(format!("sessions.expand.{session}")));
+    let earlier = SharedString::from(format!("sessions.earlier.{session}"));
+    wait_until(app, |cx| cx.find(earlier.clone()).is_some());
+    app.click(earlier);
+    assert_eq!(title(app).as_deref(), Some("Chat history · Review"));
+    assert_eq!(placeholder(app).as_deref(), Some("Search chats"));
+    assert_eq!(
+        rows(app),
+        [
+            (first.clone(), String::new()),
+            (second.clone(), String::new())
+        ]
+    );
+    search(app, "янтарь", &second);
+    assert!(app.find(row(1)).is_none());
+    assert_eq!(selected(app), Some((0, second)));
+    assert_eq!(title(app).as_deref(), Some("Chat history · Review"));
+    app.press("escape");
+
+    app.update(|w, cx| actions::dispatch(w, cx, "session.switch"));
+    search(app, "черника", &first);
+    assert_eq!(title(app).as_deref(), Some("Switch Session or Tab"));
+    let mut matches = rows(app);
+    matches.sort();
+    assert_eq!(
+        matches,
+        [
+            (first.clone(), "Main checkouts · Earlier chat".into()),
+            (first, "Review · Earlier chat".into()),
+        ]
+    );
+}
+
+#[gpui_kit::test]
 fn loopback_search_opens_the_host_file_and_match_line(cx: &mut TestAppContext) {
     use std::sync::Arc;
 

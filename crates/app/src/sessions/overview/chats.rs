@@ -2,8 +2,8 @@ use std::collections::HashSet;
 
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, Context, EntityId, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    Role, SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
+    AnyElement, Context, EntityId, InteractiveElement, IntoElement, ParentElement, Role,
+    SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, relative,
 };
 use kernel::session::Item;
 
@@ -21,10 +21,17 @@ pub(super) fn block(
     open_chats: &HashSet<EntityId>,
     cx: &Context<Overview>,
 ) -> impl IntoElement + use<> {
+    let common_place = chats.first().and_then(|first| {
+        chats
+            .iter()
+            .all(|c| c.tab.place == first.tab.place)
+            .then(|| first.tab.place.clone())
+    });
+    let show_place = common_place.is_none();
     let rows = chats
         .into_iter()
         .enumerate()
-        .map(|(i, tab)| row(i, tab, turns, open_turns, open_chats, cx))
+        .map(|(i, tab)| row(i, tab, show_place, turns, open_turns, open_chats, cx))
         .collect::<Vec<_>>();
     div()
         .flex()
@@ -38,6 +45,15 @@ pub(super) fn block(
                 .justify_between()
                 .gap(space::MD)
                 .child(super::section_label("overview.chats", "Chats", cx))
+                .children(common_place.map(|place| {
+                    ui::page::labeled("overview.chats.place", place)
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_ellipsis_middle()
+                        .text_size(text::label())
+                        .text_color(theme(cx).muted)
+                }))
                 .child(
                     ui::quiet_button("overview.allChats", "All chats…", cx)
                         .test_support()
@@ -68,13 +84,15 @@ pub(super) fn block(
 fn row(
     i: usize,
     item: chat::SessionChat,
+    show_place: bool,
     turns: &[SessionTurn],
     open_turns: &HashSet<(EntityId, (usize, usize))>,
     open_chats: &HashSet<EntityId>,
     cx: &Context<Overview>,
 ) -> AnyElement {
     let t = theme(cx);
-    let (title, state) = (item.title(cx), item.state(cx));
+    let title = item.topic(cx).lines().next().unwrap_or_default();
+    let state = item.state(cx);
     let chat::Tab { place, chat, .. } = &item.tab;
     let key = chat.as_ref().map(|chat| chat.entity_id());
     let expanded = key.is_some_and(|k| open_chats.contains(&k));
@@ -101,10 +119,9 @@ fn row(
             })
     });
     let context = item.clone();
-    let card = ui::card_button(("overview.chats.row", i), cx)
+    let card = ui::card_button(("overview.chats.row", i), cx);
+    let card = ui::titled(card, title.to_owned())
         .test_support()
-        .role(Role::Button)
-        .aria_label(title.clone())
         .aria_description(format!("{state:?} · {place}"))
         .flex_1()
         .min_w_0()
@@ -117,13 +134,7 @@ fn row(
                 .flex_1()
                 .min_w_0()
                 .text_size(text::small())
-                .child(
-                    div()
-                        .truncate()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(t.fg)
-                        .child(format!("{title} · {place}")),
-                )
+                .child(ui::chat_title(title, &[], cx).text_color(t.fg))
                 .children(preview.map(|preview| {
                     div()
                         .id(("overview.chats.preview", i))
@@ -135,6 +146,16 @@ fn row(
                         .child(preview)
                 })),
         )
+        .when(show_place, |d| {
+            d.child(
+                ui::page::labeled(("overview.chats.place", i), place.clone())
+                    .max_w(relative(0.4))
+                    .truncate()
+                    .text_ellipsis_middle()
+                    .text_size(text::label())
+                    .text_color(t.muted),
+            )
+        })
         .on_aux_click(move |e, window, cx| {
             if e.is_secondary() {
                 context.menu(cx).show(e.position(), window, cx);

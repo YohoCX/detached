@@ -53,6 +53,72 @@ fn sleep_command() -> String {
 }
 
 #[gpui_kit::test]
+fn the_room_shares_a_checkout_label_and_opens_chats_by_their_full_names(cx: &mut TestAppContext) {
+    let mut session = String::new();
+    let mut paths = Vec::new();
+    let app = &mut open_app_with(cx, |sb| {
+        let ws = &sb.state.get_settings().workspaces[0].id;
+        paths = ["api", "web"]
+            .map(|r| worktree(sb, r, "topic").display().to_string())
+            .to_vec();
+        session = sessions::adopt(&sb.state, ws, "Review", &paths).unwrap().id;
+    });
+    app.simulate_resize(size(px(1440.), px(900.)));
+    app.click(SharedString::from(format!("sessions.row.{session}")));
+    let add = |app: &mut VisualTestContext, repo: &str, n, title: &str| {
+        app.update(|_, cx| {
+            let w = kernel::workspace::Workspace::get(cx);
+            let chat = kernel::chat::local(
+                w.id().unwrap().into(),
+                session.clone(),
+                repo.into(),
+                n,
+                w.session_repos().to_vec(),
+                cx,
+            );
+            chat.update(cx, |c, cx| {
+                c.topic = Some(title.into());
+                cx.notify();
+            });
+        });
+    };
+    let prefix = "Обсуждение изменений в истории чата ".repeat(8);
+    let names = ["первая", "вторая"].map(|end| format!("{prefix}{end}"));
+    for (i, name) in names.iter().enumerate() {
+        add(app, &paths[0], i as u32, name);
+    }
+    wait_until(app, |cx| {
+        label(cx, "overview.chats.place").as_deref() == Some("api")
+    });
+    for (i, name) in names.iter().enumerate() {
+        assert_eq!(label(app, ("overview.chats.row", i)).as_ref(), Some(name));
+        assert!(app.find(("overview.chats.place", i)).is_none());
+    }
+    add(app, &paths[1], 0, &names[0]);
+    wait_until(app, |cx| cx.find("overview.chats.place").is_none());
+    for (i, place) in ["api", "api", "web"].into_iter().enumerate() {
+        assert_eq!(
+            label(app, ("overview.chats.place", i)).as_deref(),
+            Some(place)
+        );
+    }
+    app.click(("overview.chats.row", 1usize));
+    assert_eq!(
+        app.workspace(|w, _| w.shown().cloned()),
+        Some(Doc::Chat {
+            repo: paths[0].clone(),
+            n: 1
+        })
+    );
+    app.update(|w, cx| detached_app::actions::dispatch(w, cx, "session.switch"));
+    wait_until(app, |cx| {
+        cx.find(("palette.row", 0usize)).is_some_and(|row| {
+            row.label() == Some(names[1].as_str()) && row.description() == Some("Review")
+        })
+    });
+}
+
+#[gpui_kit::test]
 fn the_room_sends_its_first_prompt_in_a_session_chat(cx: &mut TestAppContext) {
     let mut session_id = String::new();
     let app = &mut open_app_with(cx, |sb| {

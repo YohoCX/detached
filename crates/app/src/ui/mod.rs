@@ -3,6 +3,7 @@
 
 mod agent_resources;
 pub mod appearance;
+mod chat_title;
 pub mod chip;
 pub mod disabled;
 pub mod graph;
@@ -35,6 +36,7 @@ use gpui_kit::{
 };
 
 pub(crate) use agent_resources::agent_resources;
+pub(crate) use chat_title::chat_title;
 pub use chip::chip;
 pub use disabled::disabled;
 pub use grip::{Edge, pane};

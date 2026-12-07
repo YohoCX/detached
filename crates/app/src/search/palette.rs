@@ -304,11 +304,7 @@ impl Palette {
             (Some(Mode::File), false, Some(repo)) => format!("Files in {}", w.name_of(repo)),
             (Some(Mode::File), _, _) => format!("File name in {}", w.session_name()),
             (Some(Mode::Everywhere), _, _) => format!("Search in {}", w.session_name()),
-            (Some(Mode::Session), _, _)
-                if let Some((_, id)) = &cx.global::<Search>().chat_session =>
-            {
-                format!("Search chats in {}", session_name(id, w))
-            }
+            (Some(Mode::Session), _, _) if history_session(cx).is_some() => "Search chats".into(),
             (Some(Mode::Session), _, _) => "Search sessions, chats, tabs, or !123".into(),
             (Some(Mode::Tabs), _, _) => "Switch to a tab in this pane".into(),
             (Some(Mode::Checkout(_)), _, _) => "Search checkouts".into(),
@@ -517,12 +513,7 @@ impl Palette {
             }
             Some(Mode::Session) => {
                 let w = Workspace::get(cx);
-                let filter = cx
-                    .global::<Search>()
-                    .chat_session
-                    .as_ref()
-                    .filter(|(scope, _)| scope == w.scope().id());
-                if let Some((_, id)) = filter {
+                if let Some(id) = history_session(cx) {
                     return session_hits(&chat_items(id, cx), query.trim(), cx);
                 }
                 if let Some(mr) = &self.mr {
@@ -580,7 +571,17 @@ impl Palette {
                         _ => true,
                     })
                     .cloned()
-                    .map(Item::Recent)
+                    .map(|mut tab| {
+                        if let Doc::Chat { repo, n } = &tab.doc
+                            && let Some(chat) =
+                                kernel::chat::find(w.scope().id(), &tab.session, repo, *n, cx)
+                            && let Some(title) =
+                                chat.read(cx).topic(cx).and_then(|t| t.lines().next())
+                        {
+                            tab.title = title.to_owned();
+                        }
+                        Item::Recent(tab)
+                    })
                     .collect();
                 rows.extend(hits(&tabs, ""));
                 let mut items = vec![Item::Session(
@@ -770,10 +771,29 @@ impl Palette {
         }
     }
 
-    fn row(&self, i: usize, row: &Row, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn row(
+        &self,
+        i: usize,
+        row: &Row,
+        mixed_history_roles: Option<bool>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let t = theme(cx);
-        let label = if matches!(row.item, Item::Chat(..)) {
-            crate::util::clip(row.item.text().lines().next().unwrap_or_default(), 256)
+        let chat_row = matches!(
+            row.item,
+            Item::Chat(..)
+                | Item::Recent(RecentTab {
+                    doc: Doc::Chat { .. },
+                    ..
+                })
+        );
+        let label = if chat_row {
+            row.item
+                .text()
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned()
         } else {
             row.item.text().to_owned()
         };
@@ -788,12 +808,15 @@ impl Palette {
             Item::Session(..) => ("Session".to_string(), false),
             Item::Archived(..) => ("Archived · Resume".to_string(), false),
             Item::Tab(..) => ("Tab".to_string(), false),
-            Item::Chat(_, owner, _) => (owner.clone(), false),
-            Item::Recent(tab) => {
-                let w = Workspace::get(cx);
-                let set = w.sessions().iter().find(|s| s.id == tab.session);
-                (set.map_or("Main checkouts", |s| &s.name).into(), false)
-            }
+            Item::Chat(_, owner, chat) => (
+                match mixed_history_roles {
+                    Some(false) => String::new(),
+                    Some(true) => chat_role(chat).into(),
+                    None => owner.clone(),
+                },
+                false,
+            ),
+            Item::Recent(tab) => (session_name(&tab.session, Workspace::get(cx)).into(), false),
             Item::Waiting(..) => ("Needs you".to_string(), false),
             Item::NewSession { .. } => (String::new(), false),
             Item::Action(a, on) => (keymap::chord_for(a.id, cx), !on),
@@ -817,6 +840,12 @@ impl Palette {
         };
         let small = div()
             .flex_none()
+            .when(chat_row, |s| {
+                s.max_w(gpui_kit::relative(0.4))
+                    .truncate()
+                    .text_ellipsis_middle()
+                    .when(detail.is_empty(), |s| s.hidden())
+            })
             .text_size(text::small())
             .text_color(t.muted);
         let jump = (i < 6
@@ -833,8 +862,14 @@ impl Palette {
         let item = row.item.clone();
         let base = div()
             .id(("palette.row", i))
+            .map(|d| {
+                if chat_row {
+                    ui::titled(d, label.clone())
+                } else {
+                    d.aria_label(label.clone())
+                }
+            })
             .role(Role::ListBoxOption)
-            .aria_label(label.clone())
             .aria_description(detail.clone())
             .aria_selected(on)
             .w_full()
@@ -913,7 +948,11 @@ impl Palette {
                     Item::NewSession { .. } => Icon::Plus,
                     _ => Icon::Branch,
                 }))
-                .child(name(&label, &row.indices).flex_1().min_w_0().truncate())
+                .child(if chat_row {
+                    ui::chat_title(&label, &row.indices, cx).flex_1()
+                } else {
+                    name(&label, &row.indices).flex_1().min_w_0().truncate()
+                })
                 .child(small.child(detail))
                 .children(jump)
                 .when(scoped, |d| {
@@ -1018,6 +1057,17 @@ fn session_hits(items: &[Item], query: &str, cx: &App) -> Vec<Row> {
     rows
 }
 
+fn history_session(cx: &App) -> Option<&str> {
+    let search = cx.global::<Search>();
+    search
+        .chat_session
+        .as_ref()
+        .filter(|(scope, _)| {
+            search.mode == Some(Mode::Session) && scope == Workspace::get(cx).scope().id()
+        })
+        .map(|(_, id)| id.as_str())
+}
+
 fn reveal_session(id: &str, cx: &mut App) {
     let key = Workspace::get(cx)
         .scope()
@@ -1039,15 +1089,7 @@ fn chat_items(id: &str, cx: &App) -> Vec<Item> {
     crate::chat::chats_of(w.scope().id(), id, cx)
         .into_iter()
         .map(|c| {
-            let role = if c.worker.is_some() {
-                "Worker"
-            } else if c.conductor {
-                "Conductor"
-            } else if c.past_only {
-                "Earlier chat"
-            } else {
-                "Chat"
-            };
+            let role = chat_role(&c);
             let title = c.topic(cx);
             let title = if title == "New chat" {
                 c.tab.place.clone()
@@ -1057,6 +1099,18 @@ fn chat_items(id: &str, cx: &App) -> Vec<Item> {
             Item::Chat(title, format!("{owner} · {role}"), std::rc::Rc::new(c))
         })
         .collect()
+}
+
+fn chat_role(c: &crate::chat::SessionChat) -> &'static str {
+    if c.worker.is_some() {
+        "Worker"
+    } else if c.conductor {
+        "Conductor"
+    } else if c.past_only {
+        "Earlier chat"
+    } else {
+        "Chat"
+    }
 }
 
 fn mr_number(query: &str) -> Option<u64> {
@@ -1131,6 +1185,9 @@ impl Render for Palette {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_ellipsis_middle()
                     .text_size(text::title())
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(title.clone()),
@@ -1151,12 +1208,23 @@ impl Render for Palette {
             .text_size(text::title())
             .rounded(radius::FIELD)
             .bg(t.input);
+        let mixed_history_roles = scoped.then(|| {
+            let mut roles = rows.iter().filter_map(|row| match &row.item {
+                Item::Chat(_, _, chat) => Some(chat_role(chat)),
+                _ => None,
+            });
+            let first = roles.next();
+            roles.any(|role| Some(role) != first)
+        });
         let list = uniform_list(
             "palette.list",
             n,
             cx.processor(move |this, range: Range<usize>, _, cx| {
                 range
-                    .filter_map(|i| rows.get(i).map(|row| this.row(i, row, cx)))
+                    .filter_map(|i| {
+                        rows.get(i)
+                            .map(|row| this.row(i, row, mixed_history_roles, cx))
+                    })
                     .collect::<Vec<_>>()
             }),
         )

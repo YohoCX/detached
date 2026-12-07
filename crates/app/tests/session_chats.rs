@@ -506,7 +506,8 @@ fn overview_and_chats_limit_long_multibyte_snippets(cx: &mut TestAppContext) {
     cx.click(SharedString::from(format!("sessions.row.{session}")));
     let repo = cx.workspace(|w, _| w.session_current().unwrap().to_string());
     let head = format!("{}界", "a".repeat(255));
-    let prompt = format!("{head}{} last-token\nfake: hi", "界".repeat(4096));
+    let title = format!("{head}{} last-token", "界".repeat(4096));
+    let prompt = format!("{title}\nfake: hi");
     cx.update(|_, cx| chat::ask(repo, prompt, cx));
     cx.click("doc.session-overview");
     let want = format!("{head}…");
@@ -517,7 +518,7 @@ fn overview_and_chats_limit_long_multibyte_snippets(cx: &mut TestAppContext) {
     cx.click("overview.allChats");
     assert_eq!(
         cx.find(("palette.row", 0usize)).unwrap().label(),
-        Some(want.as_str())
+        Some(title.as_str())
     );
     cx.input("last-token");
     assert!(cx.find(("palette.row", 0usize)).unwrap().visible());
