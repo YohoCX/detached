@@ -766,6 +766,7 @@ pub struct SessionRowMeta {
     pub sub_left: String,
     pub sub_right: String,
     pub sub_right_signal: Option<Signal>,
+    pub repository_detail: String,
     pub changed: usize,
 }
 
@@ -818,13 +819,9 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
     } else {
         work
     };
+    let location = sub_left.clone();
     let partial = (checked > 0 && checked < total).then(|| format!("{checked}/{total} checked"));
-    let (sub_right, sub_right_signal) = if let Some((signal, label)) = work {
-        if let Some(partial) = partial {
-            sub_left = partial;
-        }
-        (label, Some(signal))
-    } else if let Some(partial) = partial {
+    let (sub_right, sub_right_signal) = if let Some(partial) = &partial {
         let (state, signal) = if failed {
             ("Unavailable", Signal::Fail)
         } else if refreshing {
@@ -837,7 +834,7 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
         } else {
             state.into()
         };
-        (partial, Some(signal))
+        (partial.clone(), Some(signal))
     } else if total == 0 {
         (String::new(), None)
     } else if !w.scope().is_connected() {
@@ -858,11 +855,24 @@ pub(crate) fn session_signal(cx: &App, set: Option<&Workset>) -> SessionRowMeta 
     } else {
         ("clean".into(), None)
     };
+    let repository_detail = if problems {
+        format!("{location} · Checkout problem")
+    } else if sub_right.is_empty() {
+        sub_left.clone()
+    } else {
+        format!("{sub_left} · {sub_right}")
+    };
+    let (sub_left, sub_right, sub_right_signal) = if let Some((signal, label)) = work {
+        (partial.unwrap_or(location), label, Some(signal))
+    } else {
+        (sub_left, sub_right, sub_right_signal)
+    };
     SessionRowMeta {
         signal: sub_right_signal.unwrap_or(Signal::Neutral),
         sub_left,
         sub_right,
         sub_right_signal,
+        repository_detail,
         changed,
     }
 }

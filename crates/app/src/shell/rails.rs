@@ -1246,10 +1246,7 @@ fn session_row(
     let summary = [
         task_summary.clone(),
         badge.map(|state| format!("Chat: {state:?}")),
-        Some(format!(
-            "Repository: {} · {}",
-            meta.sub_left, meta.sub_right
-        )),
+        Some(format!("Repository: {}", meta.repository_detail)),
     ]
     .into_iter()
     .flatten()

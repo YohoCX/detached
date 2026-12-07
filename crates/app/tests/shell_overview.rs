@@ -178,7 +178,8 @@ fn a_failed_chat_can_restart_from_its_missions_attention_card(cx: &mut TestAppCo
         })
         .unwrap();
     });
-    app.click(SharedString::from(format!("sessions.row.{session}")));
+    let session_row = SharedString::from(format!("sessions.row.{session}"));
+    app.click(session_row.clone());
     app.click("room.prompt.input");
     app.input("die");
     app.click("room.prompt.send");
@@ -193,9 +194,18 @@ fn a_failed_chat_can_restart_from_its_missions_attention_card(cx: &mut TestAppCo
         assert_eq!(c.owner().unwrap().1, session);
         (c.scope().ui_key("needs.failed", &[c.id()]), chat)
     });
-    app.click(SharedString::from(format!("sessions.row.{session}")));
+    app.click(session_row.clone());
     wait_until(app, |app| {
         app.find(SharedString::from(row.clone())).is_some()
+    });
+    wait_until(app, |app| {
+        app.find(session_row.clone())
+            .and_then(|row| row.description().map(String::from))
+            .is_some_and(|text| {
+                let lines = text.lines().collect::<Vec<_>>();
+                lines.contains(&"Chat: Failed")
+                    && lines.contains(&"Repository: repair · 1 repo · clean")
+            })
     });
     app.click("rail.overview");
     app.click(SharedString::from(format!("{row}.restart")));
