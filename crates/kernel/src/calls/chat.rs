@@ -232,10 +232,14 @@ impl Scope {
         chat: String,
         receipt: String,
     ) -> Task<Result<Option<PromptState>>> {
-        self.query(cx, Call::PromptReceipt { chat, receipt }, |reply| match reply {
-            Reply::PromptReceipt(state) => Ok(state),
-            _ => Err(invalid()),
-        })
+        self.query(
+            cx,
+            Call::PromptReceipt { chat, receipt },
+            |reply| match reply {
+                Reply::PromptReceipt(state) => Ok(state),
+                _ => Err(invalid()),
+            },
+        )
     }
 
     pub fn answer_ask(
@@ -580,14 +584,7 @@ pub(super) fn open(open: OpenChat, scope: &ScopeId, cx: &mut App) -> Task<Result
                 }
                 chat.check_trust(cx);
                 if let Some((receipt, prompt)) = prompt {
-                    send(
-                        chat,
-                        Submission {
-                            prompt,
-                            receipt: Some(receipt),
-                        },
-                        cx,
-                    )?;
+                    send(chat, Submission::new(prompt, Some(receipt)), cx)?;
                 }
                 Ok(())
             })?;
@@ -684,14 +681,7 @@ fn apply(chat: &mut Chat, action: ChatAction, cx: &mut gpui::Context<Chat>) -> R
     match action {
         ChatAction::Prompt { receipt, prompt } => {
             if chat.prompt_state(&receipt, cx).is_none() {
-                send(
-                    chat,
-                    Submission {
-                        prompt,
-                        receipt: Some(receipt),
-                    },
-                    cx,
-                )?;
+                send(chat, Submission::new(prompt, Some(receipt)), cx)?;
             }
         }
         ChatAction::Stop { entry } if current(&entry, cx) => chat.stop(cx),

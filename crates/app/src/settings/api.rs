@@ -2,7 +2,7 @@
 
 use gpui_kit::{AnyView, App, Window};
 
-use super::{Close, GlobalOpener, Open, Page, Pages};
+use super::{AgentTarget, Close, GlobalOpener, Open, Page, Pages};
 
 /// Where a page is listed, in this order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -68,7 +68,26 @@ pub fn register_page_after(
 pub fn open(cx: &mut App, id: &'static str) {
     let window = crate::shell::main_window(cx).map(|w| w.window_id());
     if let Some(o) = cx.try_global::<GlobalOpener>() {
-        o.0.clone().update(cx, |_, cx| cx.emit(Open(id, window)));
+        o.0.clone()
+            .update(cx, |_, cx| cx.emit(Open(id, window, None)));
+    }
+}
+
+pub(crate) fn open_agent(
+    scope: kernel::calls::Scope,
+    provider: &'static str,
+    window: &Window,
+    cx: &mut App,
+) {
+    let window = window.window_handle().window_id();
+    if let Some(o) = cx.try_global::<GlobalOpener>() {
+        o.0.clone().update(cx, |_, cx| {
+            cx.emit(Open(
+                "agents",
+                Some(window),
+                Some(AgentTarget(scope, provider)),
+            ));
+        });
     }
 }
 

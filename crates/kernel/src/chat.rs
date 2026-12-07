@@ -327,6 +327,26 @@ impl Chat {
         self.submit(prompt.into().into(), cx)
     }
 
+    pub fn can_requeue(&self, cx: &App) -> bool {
+        !self.is_mirror()
+            && !self.terminal
+            && self.live(cx).is_none_or(|s| !s.read(cx).is_worker())
+            && (!self.is_new(cx) || (can_start(cx) && provider_config(cx).shows(self.provider)))
+    }
+
+    pub fn requeue(&mut self, submission: Submission, cx: &mut Context<Self>) -> bool {
+        if !self.can_requeue(cx) {
+            return false;
+        }
+        if let Some(run) = self.live(cx).filter(|run| run.read(cx).can_reinsert()) {
+            run.update(cx, |run, cx| run.reinsert_queued(submission, cx));
+            cx.notify();
+            true
+        } else {
+            self.submit(submission, cx)
+        }
+    }
+
     pub(crate) fn submit(&mut self, mut submission: Submission, cx: &mut Context<Self>) -> bool {
         if self.is_mirror()
             || self.terminal

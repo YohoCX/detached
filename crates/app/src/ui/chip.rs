@@ -40,6 +40,7 @@ pub fn chip(
             pressable(id)
                 .test_support()
                 .role(Role::Button)
+                .tab_index(0)
                 .aria_label(label.clone())
                 .min_w_0()
                 .h_full()
@@ -69,6 +70,7 @@ pub fn chip(
                 "Remove",
             )
             .test_support()
+            .tab_index(0)
             .h_full()
             .on_hint_click(move |_, window, cx| remove(window, cx)),
         )

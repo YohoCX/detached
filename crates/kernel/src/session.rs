@@ -223,14 +223,24 @@ pub enum PromptState {
 pub struct Submission {
     pub prompt: Prompt,
     pub(crate) receipt: Option<String>,
+    pub queue_key: u64,
+}
+
+impl Submission {
+    pub(crate) fn new(prompt: Prompt, receipt: Option<String>) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self {
+            prompt,
+            receipt,
+            queue_key: NEXT.fetch_add(1, Ordering::Relaxed),
+        }
+    }
 }
 
 impl From<Prompt> for Submission {
     fn from(prompt: Prompt) -> Self {
-        Self {
-            prompt,
-            receipt: None,
-        }
+        Self::new(prompt, None)
     }
 }
 
@@ -2016,6 +2026,43 @@ impl Session {
         let p = self.queue.remove(i)?;
         cx.notify();
         self.return_prompt(p)
+    }
+
+    pub fn take_queued(
+        &mut self,
+        key: u64,
+        removed: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<Submission> {
+        let index = self
+            .queue
+            .iter()
+            .position(|submission| submission.queue_key == key)?;
+        let submission = self.queue.remove(index)?;
+        if removed && let Some(receipt) = &submission.receipt {
+            self.prompt_states
+                .insert(receipt.clone(), PromptState::Returned);
+        }
+        cx.notify();
+        Some(submission)
+    }
+
+    pub(crate) fn can_reinsert(&self) -> bool {
+        matches!(self.state, State::Starting | State::Running) || self.resume_at.is_some()
+    }
+
+    pub(crate) fn reinsert_queued(&mut self, submission: Submission, cx: &mut Context<Self>) {
+        if let Some(receipt) = &submission.receipt {
+            self.prompt_states
+                .insert(receipt.clone(), PromptState::Queued);
+        }
+        let index = self
+            .queue
+            .iter()
+            .position(|p| p.queue_key > submission.queue_key)
+            .unwrap_or(self.queue.len());
+        self.queue.insert(index, submission);
+        cx.notify();
     }
 
     fn return_queue(&mut self) {

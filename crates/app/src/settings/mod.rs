@@ -40,7 +40,9 @@ struct Pages(Vec<Page>);
 impl Global for Pages {}
 
 /// Asks for the layer at a page, opening it if needed.
-struct Open(&'static str, Option<WindowId>);
+struct Open(&'static str, Option<WindowId>, Option<AgentTarget>);
+
+struct AgentTarget(kernel::calls::Scope, &'static str);
 
 struct Close(Option<WindowId>);
 
@@ -90,13 +92,25 @@ fn layer(window: &mut Window, cx: &mut App) -> AnyView {
                     return;
                 }
                 if let Some((dialog, _)) = &host.dialog {
-                    return dialog.update(cx, |d, cx| d.show(e.0, cx));
+                    return dialog.update(cx, |d, cx| {
+                        if let Some(target) = &e.2 {
+                            d.target_agent(target, window, cx);
+                        }
+                        d.show(e.0, cx);
+                    });
                 }
-                let dialog = cx.new(|cx| Dialog::new(e.0, window, cx));
-                let closed = cx.subscribe(&dialog, |host: &mut Host, _, _: &DismissEvent, cx| {
-                    host.dialog = None;
-                    cx.notify();
-                });
+                let dialog = cx.new(|cx| Dialog::new(e.0, e.2.as_ref(), window, cx));
+                let closed = cx.subscribe_in(
+                    &dialog,
+                    window,
+                    |host: &mut Host, dialog, _: &DismissEvent, window, cx| {
+                        if let Some(focus) = dialog.read(cx).return_focus.clone() {
+                            focus.focus(window, cx);
+                        }
+                        host.dialog = None;
+                        cx.notify();
+                    },
+                );
                 host.dialog = Some((dialog, closed));
                 cx.notify();
             },
@@ -132,6 +146,7 @@ impl Render for Host {
 
 struct Dialog {
     focus: FocusHandle,
+    return_focus: Option<FocusHandle>,
     scroll: ScrollHandle,
     page: &'static str,
     /// By group, each page's view made when the dialog opened.
@@ -141,7 +156,13 @@ struct Dialog {
 impl EventEmitter<DismissEvent> for Dialog {}
 
 impl Dialog {
-    fn new(id: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        id: &'static str,
+        target: Option<&AgentTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let return_focus = window.focused(cx);
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut pages = cx.default_global::<Pages>().0.clone();
@@ -149,16 +170,28 @@ impl Dialog {
         let pages: Vec<_> = pages
             .into_iter()
             .map(|p| {
-                let view = (p.view)(window, cx);
+                let view = match target {
+                    Some(AgentTarget(scope, provider)) if p.id == "agents" => {
+                        agents::provider_page(scope.clone(), Some(*provider), window, cx)
+                    }
+                    _ => (p.view)(window, cx),
+                };
                 (p, view)
             })
             .collect();
         let known = pages.iter().find(|p| p.0.id == id);
         Dialog {
             focus,
+            return_focus,
             scroll: ScrollHandle::new(),
             page: known.or(pages.first()).map_or(id, |p| p.0.id),
             pages,
+        }
+    }
+
+    fn target_agent(&mut self, target: &AgentTarget, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((_, view)) = self.pages.iter_mut().find(|(p, _)| p.id == "agents") {
+            *view = agents::provider_page(target.0.clone(), Some(target.1), window, cx);
         }
     }
 
