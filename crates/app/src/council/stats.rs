@@ -3,8 +3,8 @@
 
 use std::time::Instant;
 
-use detached_core::council::stats::{self, By, Row, Stats};
-use gpui_kit::{Div, relative};
+use detached_core::council::stats::{self, By, Stats};
+use gpui_kit::Div;
 
 use super::live::tokens;
 use super::*;
@@ -21,7 +21,8 @@ impl DocKind for StatsDocs {
         cx.new(|cx| StatsView {
             rounds: Interest::view(kernel::council::rounds_view(cx, repo, read_only), cx),
             at: None,
-            stats: Stats::new(),
+            stats: None,
+            expanded: None,
         })
         .into()
     }
@@ -45,7 +46,8 @@ struct StatsView {
     rounds: Interest<Rounds>,
     /// When the rounds the numbers come from loaded.
     at: Option<Instant>,
-    stats: Stats,
+    stats: Option<Stats>,
+    expanded: Option<(By, String)>,
 }
 
 fn pct(a: usize, n: usize) -> String {
@@ -55,21 +57,13 @@ fn pct(a: usize, n: usize) -> String {
     }
 }
 
-fn cell(text: impl Into<SharedString>, w: f32) -> Div {
-    div().w(relative(w)).min_w_0().truncate().child(text.into())
-}
-
-const COLUMNS: [f32; 8] = [0.2, 0.08, 0.08, 0.26, 0.08, 0.08, 0.1, 0.12];
-
 impl StatsView {
-    fn table(&self, by: By, cx: &App) -> Option<Div> {
-        let rows: Vec<(&String, &Row)> = (self.stats.iter())
-            .filter(|((b, _), _)| *b == by)
-            .map(|((_, k), r)| (k, r))
-            .collect();
-        if rows.is_empty() {
-            return None;
-        }
+    fn table(&self, stats: &Stats, by: By, cx: &Context<Self>) -> Option<Div> {
+        let mut rows = stats
+            .iter()
+            .filter(|((group, _), _)| *group == by)
+            .peekable();
+        rows.peek()?;
         let (title, raised) = match by {
             By::Role => ("By role", "raised"),
             By::Lens => ("By lens", "raised"),
@@ -77,77 +71,132 @@ impl StatsView {
             By::Mode => ("By mode", "raised"),
             By::Verifier => ("By verifier", "judged"),
         };
-        let line = |cells: [String; 8]| {
+        let slug = format!("{by:?}").to_lowercase();
+        let t = theme(cx);
+        Some(
             div()
                 .flex()
-                .gap(GAP)
+                .flex_col()
                 .min_w_0()
-                .children(cells.into_iter().zip(COLUMNS).map(|(t, w)| cell(t, w)))
-        };
-        let head = [
-            title,
-            raised,
-            "fixed",
-            "dismissed",
-            "deferred",
-            "open",
-            "set aside",
-            "per fixed",
-        ];
-        let slug = format!("{by:?}").to_lowercase();
-        let mut table = div().flex().flex_col().min_w_0().child(
-            line(head.map(String::from))
-                .text_size(text::small())
-                .text_color(theme(cx).muted),
-        );
-        for (key, r) in rows {
-            let why = r
-                .reason()
-                .map_or(String::new(), |w| format!(", most often \"{w}\""));
-            let dismissed = match r.false_confirms {
-                0 => format!("{}{why}", pct(r.dismissed, r.raised)),
-                n => format!(
-                    "{}, {n} confirmed by verify{why}",
-                    pct(r.dismissed, r.raised)
-                ),
-            };
-            let cells = [
-                key.clone(),
-                r.raised.to_string(),
-                pct(r.fixed, r.raised),
-                dismissed,
-                r.deferred.to_string(),
-                r.open().to_string(),
-                r.aside.to_string(),
-                r.per_fixed().map_or("–".into(), tokens),
-            ];
-            let label = format!(
-                "{key} · {} {raised} · {} fixed · {} dismissed · {} per fixed",
-                cells[1], cells[2], cells[3], cells[7]
-            );
-            let id = SharedString::from(format!("council.stats.{slug}.{key}"));
-            table = table.child(line(cells).id(id).test_support().aria_label(label));
-        }
-        Some(table)
+                .gap(space::XS)
+                .child(
+                    div()
+                        .text_size(text::small())
+                        .text_color(t.muted)
+                        .child(title),
+                )
+                .children(rows.map(|((_, key), r)| {
+                    let summary = format!(
+                        "{} {raised} · {} fixed · {} dismissed",
+                        r.raised,
+                        pct(r.fixed, r.raised),
+                        pct(r.dismissed, r.raised)
+                    );
+                    let expanded = self
+                        .expanded
+                        .as_ref()
+                        .is_some_and(|(b, k)| *b == by && k == key);
+                    let selection = (by, key.clone());
+                    let id = SharedString::from(format!("council.stats.{slug}.{key}"));
+                    let button_id = SharedString::from(format!("{id}.details"));
+                    div()
+                        .id(id)
+                        .test_support()
+                        .aria_label(format!("{key} · {summary}"))
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .gap(space::XS)
+                        .p(space::SM)
+                        .rounded(theme::radius::ITEM)
+                        .bg(t.header_bg)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap(space::SM)
+                                .child(div().min_w_0().child(key.clone()))
+                                .child(
+                                    div()
+                                        .text_size(text::small())
+                                        .text_color(t.muted)
+                                        .child(summary),
+                                )
+                                .child(
+                                    ui::button(
+                                        button_id,
+                                        if expanded { "Hide details" } else { "Details" },
+                                        cx,
+                                    )
+                                    .aria_label(format!(
+                                        "{} details for {key}",
+                                        if expanded { "Hide" } else { "Show" }
+                                    ))
+                                    .aria_expanded(expanded)
+                                    .on_hint_click(
+                                        cx.listener(move |v, _, _, cx| {
+                                            v.expanded = (!expanded).then(|| selection.clone());
+                                            cx.notify();
+                                        }),
+                                    ),
+                                ),
+                        )
+                        .when(expanded, |d| {
+                            let metrics = [
+                                format!("{} deferred", r.deferred),
+                                format!("{} open", r.open()),
+                                format!("{} set aside", r.aside),
+                                format!(
+                                    "{} tokens per fix",
+                                    r.per_fixed().map_or("–".into(), tokens)
+                                ),
+                                format!(
+                                    "{} confirmed by verify and then dismissed",
+                                    r.false_confirms
+                                ),
+                            ];
+                            d.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap(space::SM)
+                                    .text_size(text::small())
+                                    .children(metrics.into_iter().map(|m| div().child(m))),
+                            )
+                            .when_some(r.reason(), |d, reason| {
+                                d.child(
+                                    div()
+                                        .text_size(text::small())
+                                        .child(format!("Most frequent dismissal reason: {reason}")),
+                                )
+                            })
+                        })
+                })),
+        )
     }
 }
 
 impl Render for StatsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let resource = self.rounds.read(cx);
-        if resource.at != self.at {
-            if let Some(r) = &resource.value {
-                self.stats = stats::stats(&r.records);
-            }
-            self.at = resource.at;
-        }
         let error = resource.error.clone();
-        let say = stats::suggest(&self.stats).unwrap_or_else(|| {
-            "No change to suggest: none has five findings or more behind it.".into()
-        });
-        let tables = [By::Role, By::Lens, By::Model, By::Mode, By::Verifier];
-        let tables: Vec<Div> = tables.iter().filter_map(|b| self.table(*b, cx)).collect();
-        div()
+        let loading = resource.loading();
+        if error.is_none() && self.at != resource.at {
+            self.stats = resource
+                .value
+                .as_ref()
+                .map(|value| stats::stats(&value.records));
+            self.at = resource.at;
+        } else if self.stats.is_none() {
+            self.stats = resource
+                .value
+                .as_ref()
+                .map(|value| stats::stats(&value.records));
+        }
+        let t = theme(cx);
+        let mut page = div()
             .id("council.stats")
             .test_support()
             .flex()
@@ -156,26 +205,83 @@ impl Render for StatsView {
             .size_full()
             .min_w_0()
             .p(GAP)
-            .overflow_y_scroll()
-            .when_some(error, |d, e| {
-                d.child(div().text_color(theme(cx).error).child(e))
-            })
-            .child(
+            .overflow_y_scroll();
+        if let Some(error) = error {
+            page = page.child(
                 div()
-                    .id("council.stats.suggestion")
-                    .test_support()
-                    .aria_label(say.clone())
-                    .child(say),
-            )
-            .child(
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(
+                        div()
+                            .text_color(t.error)
+                            .child(format!("Couldn't load Stats: {error}")),
+                    )
+                    .when(!loading, |d| {
+                        d.child(
+                            ui::button("council.stats.retry", "Retry", cx)
+                                .test_support()
+                                .on_hint_click(cx.listener(|v, _, _, cx| v.rounds.refresh(cx))),
+                        )
+                    }),
+            );
+            if self.stats.is_some() {
+                let label = self.at.map_or_else(
+                    || "Showing previously loaded data".into(),
+                    |at| {
+                        let age = cx.background_executor().now().saturating_duration_since(at);
+                        format!("Showing data from {} min ago", age.as_secs() / 60)
+                    },
+                );
+                page = page.child(
+                    div()
+                        .text_size(text::small())
+                        .text_color(t.muted)
+                        .child(label),
+                );
+            }
+        }
+        if loading {
+            page = page.child(
                 div()
-                    .pt(GAP)
-                    .text_size(text::heading())
-                    .child("Dispositions"),
-            )
-            .when(tables.is_empty(), |d| {
-                d.child(ui::placeholder("No dispositions yet", cx))
-            })
-            .children(tables)
+                    .flex()
+                    .items_center()
+                    .gap(space::SM)
+                    .child(ui::spinner(t.accent))
+                    .child(if self.stats.is_some() {
+                        "Refreshing Stats…"
+                    } else {
+                        "Loading Stats…"
+                    }),
+            );
+        }
+        let Some(stats) = &self.stats else {
+            return page;
+        };
+        if stats.is_empty() {
+            return page.child(ui::placeholder("No dispositions yet", cx));
+        }
+        let say = stats::suggest(stats).unwrap_or_else(|| {
+            "No change to suggest: none has five findings or more behind it.".into()
+        });
+        page.child(
+            div()
+                .id("council.stats.suggestion")
+                .test_support()
+                .aria_label(say.clone())
+                .child(say),
+        )
+        .child(
+            div()
+                .pt(GAP)
+                .text_size(text::heading())
+                .child("Dispositions"),
+        )
+        .children(
+            [By::Role, By::Lens, By::Model, By::Mode, By::Verifier]
+                .iter()
+                .filter_map(|b| self.table(stats, *b, cx)),
+        )
     }
 }

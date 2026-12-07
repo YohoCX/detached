@@ -216,6 +216,10 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
     if let Err(e) = allowed(cx, &me, &plan.repo) {
         return Task::ready(Err(e));
     }
+    let mission_revision = match super::mission::authorize(s, &Act::Loop(plan.clone()), cx) {
+        Ok(revision) => revision,
+        Err(error) => return Task::ready(Err(error)),
+    };
     let spec = work::spec(s, &plan.repo);
     let prepared = {
         let (core, owner, plan) = (crate::core(cx).clone(), owner.clone(), plan.clone());
@@ -256,6 +260,9 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
         let act = Act::Loop(plan.clone());
         let (result, saved) = cx.update(|cx| {
             allowed(cx, &me, &plan.repo)?;
+            if super::mission::authorize(me.read(cx), &act, cx)? != mission_revision {
+                return Err("The mission scope changed before the loop opened.".into());
+            }
             let id = backend::random();
             let result = json!({"plan": id, "steps": plan.steps.len(), "repo": plan.repo});
             let launch = Launch {

@@ -126,6 +126,39 @@ impl Page {
                         return Ok(());
                     }
                 }
+                if let Change::Disable(plugin) = &change {
+                    let active = page
+                        .update(cx, |_, cx| {
+                            super::tab::open_tuis(plugin, &scope.id().machine, cx)
+                        })
+                        .map_err(|_| Error::Cancelled)?;
+                    if !active.is_empty() {
+                        let name = if plugin.manifest.name.is_empty() {
+                            &plugin.manifest.id
+                        } else {
+                            &plugin.manifest.name
+                        };
+                        let title = format!("Turn off {name}?");
+                        let detail = format!(
+                            "Turning it off ends these TUI sessions:\n{}",
+                            active.join("\n")
+                        );
+                        let prompt = page
+                            .update_in(cx, |_, window, cx| {
+                                window.prompt(
+                                    PromptLevel::Warning,
+                                    &title,
+                                    Some(&detail),
+                                    &["Cancel", "Turn off"],
+                                    cx,
+                                )
+                            })
+                            .map_err(|_| Error::Cancelled)?;
+                        if !matches!(prompt.await, Ok(1)) {
+                            return Ok(());
+                        }
+                    }
+                }
                 let edit = match change {
                     Change::Add(scope) => Edit::Add(scope, folder.ok_or(Error::Cancelled)?),
                     Change::Update(p) => Edit::Update((&p).into(), folder.ok_or(Error::Cancelled)?),

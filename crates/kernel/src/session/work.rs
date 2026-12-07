@@ -4,7 +4,7 @@ use detached_core::adapters::{self, CouncilStart};
 use detached_core::backend::{Answer, Kind, Model, Reply, Spec, StopReason, Tool};
 use detached_core::error::Error;
 use detached_core::host::{Act, WorkAct};
-use detached_core::inbox::Dispatch;
+use detached_core::inbox::{Dispatch, GitSnapshot, ObservedActivity, WorkerOutcome};
 use detached_core::run_record::{self, Scope};
 use detached_core::sessions;
 use detached_core::types::RepoInfo;
@@ -118,12 +118,26 @@ impl Live {
     }
 
     pub(super) async fn finish(&mut self, cx: &mut AsyncApp) {
+        let mut last = None;
         loop {
             while cx.update(|cx| {
                 let s = self.session.read(cx);
                 s.busy() && !s.restart_due(cx)
             }) {
                 let _ = self.updates.next().await;
+                let activity = cx.update(|cx| {
+                    let session = self.session.read(cx);
+                    let worker = session.id.as_deref()?;
+                    let title = last_action(session)?;
+                    if last.as_ref() == Some(&title) || inbox::dispatch_info(cx, worker).is_none() {
+                        return None;
+                    }
+                    last = Some(title.clone());
+                    Some(inbox::record_activity(cx, worker.into(), title))
+                });
+                if let Some(activity) = activity {
+                    activity.detach();
+                }
             }
             if !cx.update(|cx| self.session.read(cx).restart_due(cx)) {
                 break;
@@ -157,6 +171,10 @@ pub(super) fn start(
     if act.brief.trim().is_empty() {
         return Task::ready(Err("Give the worker a brief.".into()));
     }
+    let mission_revision = match super::mission::authorize(s, &Act::Work(act.clone()), cx) {
+        Ok(revision) => revision,
+        Err(error) => return Task::ready(Err(error)),
+    };
     let asked = spec(s, &act.repo);
     let model = s
         .turn
@@ -225,9 +243,17 @@ pub(super) fn start(
                 _ => return Err(CANCELLED.into()),
             }
         }
+        let baseline = cx.update(|cx| {
+            let core = crate::core(cx).clone();
+            let path = act.repo.clone();
+            blocking::run(cx, move || GitSnapshot::capture(&core, Path::new(&path)))
+        }).await;
         let mut worker = cx.update(|cx| {
             policy(&me, cx)?;
             check_plan(cx, &act.repo)?;
+            if super::mission::authorize(me.read(cx), &Act::Work(act.clone()), cx)? != mission_revision {
+                return Err("The mission scope changed before the worker opened.".into());
+            }
             let spec = spec(me.read(cx), &act.repo);
             Ok::<_, String>(Live::open(spec, None, checkout, owner, Worker::Brief, cx))
         })?;
@@ -235,10 +261,14 @@ pub(super) fn start(
         if id == conductor {
             return Err("The provider reopened the conductor instead of starting a worker.".into());
         }
-        let joined = cx.update(|cx| {
+        let (joined, dispatch) = cx.update(|cx| {
             policy(&me, cx)?;
-            let dispatch = Dispatch { conductor: conductor.clone(), checkout: act.repo.clone(), brief: act.brief.clone() };
-            Ok::<_, String>(inbox::dispatch(cx, id.clone(), dispatch))
+            let dispatch = Dispatch {
+                conductor: conductor.clone(), checkout: act.repo.clone(), brief: act.brief.clone(),
+                revision: mission_revision, started_at: Some(detached_core::os::now()),
+                baseline: Some(baseline), ..Dispatch::default()
+            };
+            Ok::<_, String>((inbox::dispatch(cx, id.clone(), dispatch.clone()), dispatch))
         })?;
         joined.await.map_err(|e| e.to_string())?;
         cx.update(|cx| {
@@ -264,10 +294,25 @@ pub(super) fn start(
             me.update(cx, |s, cx| s.acted(Act::Work(act), cx));
             cx.spawn(async move |cx| {
                 worker.finish(cx).await;
-                let (text, outcome) = cx.update(|cx| {
-                    let worker = worker.session.read(cx);
-                    (report(worker), worker.worker_outcome())
+                let (done, outcome, last) = cx.update(|cx| {
+                    let session = worker.session.read(cx);
+                    (report(session), session.worker_outcome(), last_action(session))
                 });
+                let mut dispatch = cx.update(|cx| inbox::dispatch_info(cx, &id)).unwrap_or(dispatch);
+                let at = detached_core::os::now();
+                if let Some(title) = last
+                    && dispatch.activity.as_ref().is_none_or(|old| old.title != title)
+                {
+                    dispatch.activity = Some(ObservedActivity { title, at });
+                }
+                let done = if matches!(outcome, WorkerOutcome::Cancelled) && dispatch.stop.is_none() {
+                    format!("{done} Stop initiator: unknown.")
+                } else { done };
+                let text = cx.update(|cx| {
+                    let core = crate::core(cx).clone();
+                    let id = id.clone();
+                    blocking::run(cx, move || dispatch.report(&core, &id, &done, at, false))
+                }).await;
                 inbox::save_report(cx, &id, &conductor, text, outcome).await;
                 cx.update(|cx| worker.session.update(cx, Session::end));
             })
@@ -282,6 +327,26 @@ fn check_plan(cx: &App, repo: &str) -> Result<(), String> {
         return Err("A plan loop already uses this checkout.".into());
     }
     Ok(())
+}
+
+fn last_action(session: &Session) -> Option<String> {
+    session
+        .items
+        .iter()
+        .rev()
+        .find_map(|item| match item {
+            Item::Tool(tool) | Item::Ask { tool, .. } => {
+                let title = tool.title.as_deref().or(tool.kind.as_deref())?;
+                Some(format!(
+                    "{title} · {}",
+                    tool.status.as_deref().unwrap_or("status unknown")
+                ))
+            }
+            Item::Act(act) => Some(act.name().into()),
+            Item::Error(error) => Some(error.clone()),
+            _ => None,
+        })
+        .map(|title| title.chars().take(600).collect())
 }
 
 pub(super) fn report(s: &Session) -> String {
@@ -303,7 +368,10 @@ pub(super) fn report(s: &Session) -> String {
         (false, State::Ended(End::Trust)) => {
             "The worker closed when its checkout or trust changed.".into()
         }
-        (false, _) if s.cancelled => "The worker stopped before it completed.".into(),
+        (false, _) if s.cancelled => reply.map_or_else(
+            || "The worker stopped before it completed.".into(),
+            |why| format!("The worker stopped before it completed. Last reported error: {why}"),
+        ),
         _ => reply.unwrap_or_else(|| "The worker ended without a final report.".into()),
     }
 }

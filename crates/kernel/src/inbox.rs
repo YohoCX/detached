@@ -11,7 +11,9 @@ use std::sync::Arc;
 use detached_core::backend;
 use detached_core::error::{Error, Result};
 use detached_core::host::{SendAct, WatchAct};
-use detached_core::inbox::{Dispatch, Saved, Store, WorkerOutcome, WorkerReport};
+use detached_core::inbox::{
+    Dispatch, ObservedActivity, ObservedStop, Saved, Store, WorkerOutcome, WorkerReport,
+};
 pub use detached_core::inbox::{Group, Inbox, Message};
 use futures::StreamExt;
 use futures::channel::{mpsc, oneshot};
@@ -124,9 +126,16 @@ pub(crate) fn init(cx: &mut App) {
                         .cloned()
                         .collect();
                     for (worker, dispatch) in &saved.dispatches {
-                        let text = format!("Worker {worker} was interrupted before saving its report. Checkout: {}. Brief: {}", dispatch.checkout, dispatch.brief);
-                        let (worker, conductor) = (worker.clone(), dispatch.conductor.clone());
+                        let (worker, dispatch) = (worker.clone(), dispatch.clone());
+                        let core = crate::core(cx).clone();
                         cx.spawn(async move |cx| {
+                            let conductor = dispatch.conductor.clone();
+                            let text = cx.update(|cx| {
+                                let worker = worker.clone();
+                                blocking::run(cx, move || dispatch.report(
+                                    &core, &worker, "The worker was interrupted before it saved a final report; the cause is unknown.", detached_core::os::now(), true,
+                                ))
+                            }).await;
                             save_report(cx, &worker, &conductor, text, WorkerOutcome::Failed).await;
                             cx.update(|cx| open_conductor(cx, conductor));
                         }).detach();
@@ -483,6 +492,32 @@ pub(crate) fn dispatch(cx: &App, worker: String, dispatch: Dispatch) -> Task<Res
             }
             group_worker(saved, dispatch.conductor.clone(), worker.clone(), true);
             saved.dispatches.insert(worker, dispatch);
+            Ok(true)
+        },
+        None,
+    )
+}
+
+pub(crate) fn dispatch_info(cx: &App, worker: &str) -> Option<Dispatch> {
+    Messages::get(cx).saved.dispatches.get(worker).cloned()
+}
+
+pub(crate) fn record_activity(cx: &App, worker: String, title: String) -> Task<Result<()>> {
+    let at = detached_core::os::now();
+    write(
+        cx,
+        move |saved| {
+            let Some(dispatch) = saved.dispatches.get_mut(&worker) else {
+                return Ok(false);
+            };
+            if dispatch
+                .activity
+                .as_ref()
+                .is_some_and(|activity| activity.title == title)
+            {
+                return Ok(false);
+            }
+            dispatch.activity = Some(ObservedActivity { title, at });
             Ok(true)
         },
         None,
@@ -897,6 +932,80 @@ pub(crate) fn forget(cx: &mut App, id: String) -> Task<Result<()>> {
 
 /// The owner's Stop on `s`: every running turn of its group ends, and none is woken before a user
 /// turn.
+pub fn stop_preview(cx: &App, session: &Session) -> Vec<String> {
+    let Some(id) = session.id.as_deref() else {
+        return vec![];
+    };
+    let members = Messages::in_scope(session.workspace(), cx)
+        .and_then(|messages| messages.group(id))
+        .map(|group| group.members.clone())
+        .unwrap_or_default();
+    let included = |worker: &str| worker == id || members.iter().any(|member| member == worker);
+    let mut rows: Vec<_> = workers(session.workspace(), cx)
+        .filter_map(|agent| {
+            let agent = agent.read(cx);
+            let worker = agent.id.as_deref()?;
+            (agent.workspace() == session.workspace()
+                && agent.is_worker()
+                && included(worker)
+                && !matches!(agent.state, State::Ended(_)))
+            .then(|| format!("Worker {worker} · {}", agent.spec.repo))
+        })
+        .collect();
+    rows.extend(
+        session::plan_loop::plans(session.workspace(), cx).filter_map(|plan| {
+            (included(&plan.conductor) || plan.step.worker.as_deref().is_some_and(included)).then(
+                || {
+                    format!(
+                        "Plan step {} · {} · {} · {:?}",
+                        plan.step.index + 1,
+                        plan.step.item,
+                        plan.repo,
+                        plan.state
+                    )
+                },
+            )
+        }),
+    );
+    rows.sort();
+    rows.dedup();
+    rows
+}
+
+pub(crate) fn stop_for_finish(cx: &mut App, entity: &Entity<Session>) {
+    let id = entity.read(cx).id.clone();
+    if let Some(id) = id {
+        let at = detached_core::os::now();
+        write(
+            cx,
+            {
+                let id = id.clone();
+                move |saved| {
+                    let Some(dispatch) = saved.dispatches.get_mut(&id) else {
+                        return Ok(false);
+                    };
+                    if dispatch.stop.is_some() {
+                        return Ok(false);
+                    }
+                    dispatch.stop = Some(ObservedStop {
+                        initiator: "Finish work".into(),
+                        at,
+                    });
+                    Ok(true)
+                }
+            },
+            None,
+        )
+        .detach();
+        for worker in session::plan_loop::stop(cx, &[id]) {
+            if worker != *entity {
+                worker.update(cx, |run, cx| run.cancel_and_end(cx));
+            }
+        }
+    }
+    entity.update(cx, |run, cx| run.cancel_and_end(cx));
+}
+
 pub fn stop(cx: &mut App, s: &Entity<Session>) {
     let mut all = vec![s.clone()];
     if let Some(id) = s.read(cx).id.clone() {
@@ -919,6 +1028,36 @@ pub fn stop(cx: &mut App, s: &Entity<Session>) {
             }
         }
     }
+    let stopped: Vec<_> = all
+        .iter()
+        .filter_map(|worker| worker.read(cx).id.clone())
+        .collect();
+    let initiator = s
+        .read(cx)
+        .id
+        .clone()
+        .unwrap_or_else(|| s.read(cx).entry_id().to_string());
+    let at = detached_core::os::now();
+    write(
+        cx,
+        move |saved| {
+            let mut changed = false;
+            for worker in stopped {
+                if let Some(dispatch) = saved.dispatches.get_mut(&worker)
+                    && dispatch.stop.is_none()
+                {
+                    dispatch.stop = Some(ObservedStop {
+                        initiator: initiator.clone(),
+                        at,
+                    });
+                    changed = true;
+                }
+            }
+            Ok(changed)
+        },
+        None,
+    )
+    .detach();
     for s in all {
         s.update(cx, |s, cx| {
             if s.can_stop_tasks() && !s.is_worker() {

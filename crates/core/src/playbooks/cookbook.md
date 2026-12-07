@@ -5,11 +5,25 @@ Recipes for Detached's host tools. A `graphql` block is a `detached_read` query;
 absolute; take them from the first recipe. An action your session lacks is refused by name.
 In Auto or Full mode the actions the owner would confirm run at once: use them on your own.
 
+## Start a mission
+
+1. Identify what the owner asks for now. Answer a question directly when it only needs a reply.
+2. Confirm only missing information about the goal, limits, acceptance and how to verify it.
+3. Read the matching playbook. Use `work` for one deliverable, `brainstorm` for options,
+   `plan-review` for a written plan or `loop` for several independently checkable results.
+4. Record the goal, limits, acceptance, verification, open decisions and exact assignments with
+   `mission`. Request the owner's approval when the brief is ready. Use `name` for a new mission and `track` to maintain an agreed checklist
+   when several steps need tracking.
+5. Read `workspace.repos` for attached checkouts and `workspace.available` for main repositories.
+   Use `assemble` when agreed work needs an additional checkout.
+6. Launch workers only when the task calls for them. Follow the action policy, check the results
+   against the agreed criteria and record what remains.
+
 ## Look around
 
 ### List my repos and which have uncommitted changes
 ```graphql
-{ workspace { current { path } repos { name path branch ahead behind status { changed staged conflicted } } } }
+{ workspace { current { path } repos { name path branch ahead behind status { changed staged conflicted } } available { name path } awaitingRepos { repo path state error } nextStep } }
 ```
 `changed` counts every changed file; `ahead`/`behind` are against the upstream. A repo outside
 your scope is not listed.
@@ -30,7 +44,15 @@ your scope is not listed.
 ```graphql
 { repo(path: "<repo path>") { search(pattern: "fn main", rev: "HEAD", limit: 20) { path line text } } }
 ```
-All three read commits, not the working tree: commit first or use your own shell for uncommitted work.
+These examples read commits. Use WORKTREE for uncommitted and new files.
+An empty search list means no matches in the chosen source.
+```graphql
+{ repo(path: "<checkout path>") { search(source: WORKTREE, pattern: "fn main") { path line text source revision } diffRead(source: WORKTREE, base: "HEAD") { text source revision } } }
+```
+Before attaching, search a main repository from `workspace.available` with the explicit read-only field:
+```graphql
+{ availableSearch(path: "<main repository path>", pattern: "fn main", source: WORKTREE, limit: 20) { path line text source revision } }
+```
 
 ### List open merge requests
 ```graphql

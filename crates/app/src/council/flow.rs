@@ -218,7 +218,12 @@ pub fn layout(run: &Run, width: f32) -> Layout {
     layout
 }
 
-fn cards(run: &Run, layout: Layout, cx: &Context<round::RunView>) -> AnyElement {
+fn cards(
+    run: &Run,
+    layout: Layout,
+    view: &mut round::RunView,
+    cx: &Context<round::RunView>,
+) -> AnyElement {
     let edges = layout
         .edges
         .iter()
@@ -249,7 +254,7 @@ fn cards(run: &Run, layout: Layout, cx: &Context<round::RunView>) -> AnyElement 
                         .child(title)
                 }),
         )
-        .children(layout.nodes.into_iter().map(|n| {
+        .children(layout.nodes.into_iter().enumerate().map(|(i, n)| {
             let r = n.rect;
             let card = div()
                 .absolute()
@@ -265,7 +270,7 @@ fn cards(run: &Run, layout: Layout, cx: &Context<round::RunView>) -> AnyElement 
                 .rounded(theme::radius::ITEM)
                 .bg(theme(cx).header_bg)
                 .border_1()
-                .border_color(theme(cx).line)
+                .border_color(gpui_kit::transparent_black())
                 .text_size(text::small())
                 .overflow_hidden();
             // The lane or severity as a short bar inside the card, clear of its rounded corners.
@@ -299,31 +304,44 @@ fn cards(run: &Run, layout: Layout, cx: &Context<round::RunView>) -> AnyElement 
                     .find(|v| v.id == f.id)
                     .unwrap_or(&f)
                     .clone();
+                let focus = view.flow_focus(i, cx);
+                let selected = view.flow_selection == Some(i);
+                let importance = f.severity.clone();
+                let tone = if muted {
+                    theme(cx).muted
+                } else {
+                    severity(&importance, cx)
+                };
+                let label = format!(
+                    "{} · {}{}",
+                    f.title,
+                    importance,
+                    status.map(|s| format!(" · {s}")).unwrap_or_default()
+                );
+                let ring = theme(cx).selected_ring;
                 card.id(SharedString::from(format!(
                     "council.flow.{}.{}",
                     n.column, f.id
                 )))
                 .test_support()
-                .aria_label(format!("{} · {}", f.title, status.unwrap_or(&f.severity)))
-                .hover(|s| s.border_color(theme(cx).selected_ring))
-                .child(stripe(if muted {
-                    theme(cx).muted
-                } else {
-                    severity(&f.severity, cx)
-                }))
+                .aria_label(label)
+                .track_focus(&focus)
+                .when(selected, |d| d.border_color(ring))
+                .focus_visible(move |d| d.border_color(ring))
+                .bg(tone.opacity(0.10))
+                .child(stripe(tone))
                 .text_color(if muted { theme(cx).muted } else { theme(cx).fg })
                 .child(div().w_full().truncate().child(f.title))
-                .children(n.status.map(|s| {
-                    div().w_full().truncate().text_color(theme(cx).muted).child(
-                        if muted && n.column == 3 {
-                            format!("{s}: {}", f.body)
-                        } else {
-                            s
-                        },
-                    )
-                }))
+                .child(
+                    div().w_full().truncate().text_color(tone).child(
+                        status.map_or(importance.clone(), |s| format!("{importance} · {s}")),
+                    ),
+                )
                 .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
-                .on_hint_click(cx.listener(move |v, _, _, cx| v.select(&finding, cx)))
+                .on_hint_click(cx.listener(move |v, _, _, cx| {
+                    v.select(&finding, cx);
+                    v.flow_selection = Some(i);
+                }))
                 .into_any_element()
             } else {
                 let i = n.agent.unwrap_or_default();
@@ -445,7 +463,8 @@ pub(super) fn render(run: &Run, cx: &Context<round::RunView>) -> AnyElement {
                     canvas(
                         move |bounds, window, cx| {
                             let layout = layout(&data, bounds.size.width.into());
-                            let mut content = view.update(cx, |_, cx| cards(&data, layout, cx));
+                            let mut content =
+                                view.update(cx, |view, cx| cards(&data, layout, view, cx));
                             content.prepaint_as_root(
                                 bounds.origin,
                                 size(

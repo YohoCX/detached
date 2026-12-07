@@ -91,6 +91,16 @@ pub(crate) fn open_agent(
     }
 }
 
+pub(super) fn open_shared_skill(name: String, scope: detached_core::store::Scope, cx: &mut App) {
+    let window = crate::shell::main_window(cx).map(|w| w.window_id());
+    if let Some(o) = cx.try_global::<GlobalOpener>() {
+        let item = super::sharing::ItemFocus { name, scope };
+        o.0.clone().update(cx, |_, cx| {
+            cx.emit(Open("sharing", window, Some(OpenTarget::SharedSkill(item))));
+        });
+    }
+}
+
 /// Closes Settings, as for a page that hands over to a terminal.
 pub fn close(cx: &mut App) {
     let window = crate::shell::main_window(cx).map(|w| w.window_id());

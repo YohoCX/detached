@@ -22,7 +22,7 @@ use crate::ui::page::{
     select, tag,
 };
 use crate::ui::{self, radius, text, theme, theme::mono};
-use kernel::calls::{Machine, Scope, SettingsEdit, SettingsPage, WorkspaceEdit};
+use kernel::calls::{Machine, Scope, ScopeId, SettingsEdit, SettingsPage, WorkspaceEdit};
 use kernel::settings::Settings as Snapshot;
 use kernel::workspace::Workspace;
 
@@ -44,12 +44,20 @@ pub(super) fn register(cx: &mut App) {
 }
 
 #[derive(Default)]
-struct Open(HashMap<WindowId, WeakEntity<Model>>);
+struct Open(HashMap<(WindowId, ScopeId, Option<String>), WeakEntity<Model>>);
 
 impl Global for Open {}
 
 fn page(kind: Kind, window: &mut Window, cx: &mut App) -> AnyView {
-    let id = window.window_handle().window_id();
+    let workspace = Workspace::get(cx);
+    let id = (
+        window.window_handle().window_id(),
+        workspace.scope().id().clone(),
+        workspace.current().map(String::from),
+    );
+    cx.default_global::<Open>()
+        .0
+        .retain(|_, model| model.upgrade().is_some());
     let model = match cx
         .default_global::<Open>()
         .0
@@ -294,6 +302,7 @@ impl Form {
                 let (SelectEvent::Confirm(Some(p)), Some(f)) = (e, &this.form) else {
                     return;
                 };
+                this.required[0] = None;
                 f.base
                     .update(cx, |s, cx| s.set_value(provider(p).1, window, cx));
                 f.user
@@ -329,8 +338,10 @@ struct Model {
     /// Per account; None while checking.
     checks: HashMap<String, Option<VerifyResult>>,
     removing: Option<String>,
-    /// The Accounts section's.
+    /// The Accounts section's write error and the two required fields.
     error: Option<String>,
+    required: [Option<&'static str>; 2],
+    git_errors: [Option<String>; 2],
     form: Option<Form>,
     _focus_in: Subscription,
     _settings: Option<Subscription>,
@@ -362,6 +373,8 @@ impl Model {
             checks: HashMap::new(),
             removing: None,
             error: None,
+            required: [None; 2],
+            git_errors: [None, None],
             form: None,
         };
         this.reload(window, cx);
@@ -380,6 +393,14 @@ impl Model {
             return;
         }
         self.writing = true;
+        let git_field = match &edit {
+            SettingsEdit::GitPath(_) => Some(0),
+            SettingsEdit::AutoFetchSeconds(_) => Some(1),
+            _ => None,
+        };
+        if let Some(field) = git_field {
+            self.git_errors[field] = None;
+        }
         if inline {
             self.error = None;
         }
@@ -392,6 +413,9 @@ impl Model {
                     Ok(saved) => {
                         then(this, saved, window, cx);
                         this.reload(window, cx);
+                    }
+                    Err(e) if let Some(field) = git_field => {
+                        this.git_errors[field] = Some(e.to_string());
                     }
                     Err(e) if inline => this.error = Some(e.to_string()),
                     Err(e) => {
@@ -485,23 +509,41 @@ impl Model {
             return;
         }
         self.removing = None;
+        self.required = [None; 2];
         self.form = Some(Form::new(a, window, cx));
         cx.notify();
     }
 
     fn close_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.form = None;
+        self.required = [None; 2];
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = &self.form else { return };
-        let required = [&f.base, &f.user];
-        if let Some(empty) = required.into_iter().find(|i| i.read(cx).value().is_empty()) {
-            return empty.update(cx, |s, cx| s.focus(window, cx));
+        if self.writing {
+            return;
         }
         let value = |i: &Entity<InputState>| i.read(cx).value().to_string();
+        let base = value(&f.base);
+        let user = value(&f.user);
+        self.required = [
+            if base.trim().is_empty() {
+                Some("Enter a base URL.")
+            } else if !detached_core::accounts::valid_base_url(&base) {
+                Some("Enter a base URL starting with https://.")
+            } else {
+                None
+            },
+            user.trim().is_empty().then_some("Enter a username."),
+        ];
+        if let Some(index) = self.required.iter().position(Option::is_some) {
+            [&f.base, &f.user][index].update(cx, |s, cx| s.focus(window, cx));
+            cx.notify();
+            return;
+        }
         let token = Some(value(&f.token).trim().to_string()).filter(|t| !t.is_empty());
         let check = token.is_some();
         let input = AccountInput {
@@ -512,8 +554,8 @@ impl Model {
                 .selected_value()
                 .cloned()
                 .unwrap_or(Provider::Github),
-            base_url: value(&f.base),
-            username: value(&f.user),
+            base_url: base,
+            username: user,
             label: value(&f.label),
             token,
         };
@@ -648,7 +690,11 @@ impl Model {
         .when(self.data.accounts.is_empty() && !editing, |d| {
             d.child(labeled("accounts.empty", empty).text_color(t.muted))
         })
-        .children(self.form.as_ref().map(|f| form_view(f, !self.writing, cx)))
+        .children(
+            self.form
+                .as_ref()
+                .map(|f| form_view(f, self.required, !self.writing, cx)),
+        )
         .children(
             self.error
                 .as_ref()
@@ -752,7 +798,16 @@ impl Model {
         .child(
             div()
                 .w(px(280.))
-                .child(ui::input(&self.git, cx).id("settings.gitPath")),
+                .child(
+                    ui::input(&self.git, cx)
+                        .id("settings.gitPath")
+                        .aria_label(field_label("Git binary", self.git_errors[0].as_deref())),
+                )
+                .children(
+                    self.git_errors[0]
+                        .clone()
+                        .map(|error_| error("settings.git.error", error_, cx)),
+                ),
         )
         .child(primary(
             "settings.apply",
@@ -779,7 +834,19 @@ impl Model {
         .child(
             div()
                 .w(px(88.))
-                .child(ui::input(&self.auto_fetch, cx).id("settings.autoFetchSeconds")),
+                .child(
+                    ui::input(&self.auto_fetch, cx)
+                        .id("settings.autoFetchSeconds")
+                        .aria_label(field_label(
+                            "Auto-fetch interval. Seconds between fetches. Set to 0 to turn off.",
+                            self.git_errors[1].as_deref(),
+                        )),
+                )
+                .children(
+                    self.git_errors[1]
+                        .clone()
+                        .map(|error_| error("settings.autoFetch.error", error_, cx)),
+                ),
         )
         .child(button(
             "settings.applyAutoFetch",
@@ -788,11 +855,10 @@ impl Model {
             cx,
             |this, window, cx| {
                 let Ok(seconds) = this.auto_fetch.read(cx).value().trim().parse::<u32>() else {
-                    say(
-                        "Enter a whole number of seconds (0 or more).".into(),
-                        true,
-                        cx,
-                    );
+                    this.git_errors[1] =
+                        Some("Enter a whole number of seconds (0 or more).".into());
+                    this.auto_fetch.update(cx, |s, cx| s.focus(window, cx));
+                    cx.notify();
                     return;
                 };
                 this.write(
@@ -816,7 +882,16 @@ impl Model {
     }
 }
 
-fn form_view(f: &Form, enabled: bool, cx: &mut Context<Model>) -> impl IntoElement + use<> {
+fn field_label(label: &str, error: Option<&str>) -> String {
+    error.map_or_else(|| label.to_owned(), |error| format!("{label}. {error}"))
+}
+
+fn form_view(
+    f: &Form,
+    required: [Option<&'static str>; 2],
+    enabled: bool,
+    cx: &mut Context<Model>,
+) -> impl IntoElement + use<> {
     let t = theme(cx);
     let p = f.provider.read(cx).selected_value().cloned();
     let fixed = p.is_some_and(|p| !provider(&p).1.is_empty());
@@ -850,10 +925,26 @@ fn form_view(f: &Form, enabled: bool, cx: &mut Context<Model>) -> impl IntoEleme
             div().child(select(&f.provider, "accounts.provider", cx)),
         ))
         .child(named(
-            "Base URL",
-            div().child(ui::input(&f.base, cx).disabled(fixed).id("accounts.base")),
+            "Base URL (required)",
+            div()
+                .child(
+                    ui::input(&f.base, cx)
+                        .disabled(fixed)
+                        .id("accounts.base")
+                        .aria_label(field_label("Base URL (required)", required[0])),
+                )
+                .children(required[0].map(|e| error("accounts.base.error", e, cx))),
         ))
-        .child(named("Username", input(&f.user, "accounts.user")))
+        .child(named(
+            "Username (required)",
+            div()
+                .child(
+                    ui::input(&f.user, cx)
+                        .id("accounts.user")
+                        .aria_label(field_label("Username (required)", required[1])),
+                )
+                .children(required[1].map(|e| error("accounts.user.error", e, cx))),
+        ))
         .child(named("Label", input(&f.label, "accounts.label")))
         .child(named("Token", input(&f.token, "accounts.token")))
         .child(

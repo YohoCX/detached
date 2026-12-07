@@ -383,6 +383,20 @@ fn areas(cx: &App) -> Vec<Entity<DockArea>> {
         .map_or_else(Vec::new, |z| z.areas.values().cloned().collect())
 }
 
+pub(crate) fn open_views(cx: &App) -> Vec<(Option<String>, AnyView)> {
+    areas(cx)
+        .into_iter()
+        .flat_map(|area| docs(area.read(cx)))
+        .filter_map(|(_, tab)| {
+            let tab = tab.read(cx);
+            if tab.archived() {
+                return None;
+            }
+            Some((tab.session.clone(), tab.view.clone()?))
+        })
+        .collect()
+}
+
 pub fn current_area(cx: &App) -> Option<Entity<DockArea>> {
     cx.try_global::<Layouts>()?
         .areas

@@ -136,6 +136,10 @@ fn a_foreign_local_item_asks_once_and_shared_edits_ask_again(cx: &mut TestAppCon
     assert!(cx.find("sharing.modes.review.md.Local.accept").is_some());
     cx.click("sharing.modes.review.md.Local.accept");
     wait_until(cx, |cx| {
+        cx.find("sharing.modes.review.md.Local.confirm").is_some()
+    });
+    cx.click("sharing.modes.review.md.Local.confirm");
+    wait_until(cx, |cx| {
         cx.find("sharing.modes.review.md.Local.accept").is_none()
     });
     cx.click("sharing.refresh");
@@ -152,6 +156,10 @@ fn a_foreign_local_item_asks_once_and_shared_edits_ask_again(cx: &mut TestAppCon
         cx.find("sharing.modes.review.md.Shared.accept").is_some()
     });
     cx.click("sharing.modes.review.md.Shared.accept");
+    wait_until(cx, |cx| {
+        cx.find("sharing.modes.review.md.Shared.confirm").is_some()
+    });
+    cx.click("sharing.modes.review.md.Shared.confirm");
     wait_until(cx, |cx| {
         cx.find("sharing.modes.review.md.Shared.accept").is_none()
     });

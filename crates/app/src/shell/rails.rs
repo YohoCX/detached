@@ -869,7 +869,7 @@ fn turn_card(i: usize, turn: &LiveTurn, cx: &App) -> AnyElement {
                         .role(Role::Button)
                         .aria_label(format!("Stop {}", turn.title))
                         .h(segment::height())
-                        .on_hint_click(move |_, _, cx| stop_target.stop(cx)),
+                        .on_hint_click(move |_, window, cx| stop_target.stop(window, cx)),
                 ),
         )
         .child(

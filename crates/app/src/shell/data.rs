@@ -323,10 +323,17 @@ pub enum TurnTarget {
 }
 
 impl TurnTarget {
-    pub fn stop(&self, cx: &mut App) {
+    pub fn stop(&self, window: &mut Window, cx: &mut App) {
         match self {
-            TurnTarget::Chat(chat) => chat::stop(chat, cx),
-            TurnTarget::Worker(session) | TurnTarget::Fix { session, .. } => {
+            TurnTarget::Chat(chat) => chat::stop(chat, window, cx),
+            TurnTarget::Worker(session) => {
+                let run = session.read(cx);
+                let (scope, entry) = (run.workspace().clone(), run.entry_id().to_string());
+                chat::confirm_stop(session.clone(), window, cx, move |cx| {
+                    stop_agent(&scope, &entry, cx)
+                });
+            }
+            TurnTarget::Fix { session, .. } => {
                 let run = session.read(cx);
                 stop_agent(run.workspace(), run.entry_id(), cx);
             }

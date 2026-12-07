@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, Global, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    ParentElement, PromptLevel, SharedString, StatefulInteractiveElement, Styled, Subscription,
     SystemNotification, Task, Window, div, px,
 };
 
@@ -728,11 +728,51 @@ pub(crate) fn answer(run: &Entity<Session>, id: String, answer: AskAnswer, cx: &
     .detach();
 }
 
-pub(crate) fn stop(chat: &Entity<Chat>, cx: &mut App) {
-    if let Some(s) = chat.read(cx).current() {
-        let entry = s.read(cx).entry_id().into();
-        command(chat, ChatAction::Stop { entry }, cx);
+pub(crate) fn stop(chat: &Entity<Chat>, window: &mut Window, cx: &mut App) {
+    let Some(session) = chat.read(cx).current().cloned() else {
+        return;
+    };
+    let entry = session.read(cx).entry_id().to_string();
+    let chat = chat.clone();
+    confirm_stop(session, window, cx, move |cx| {
+        command(&chat, ChatAction::Stop { entry }, cx);
+    });
+}
+
+pub(crate) fn confirm_stop(
+    session: Entity<Session>,
+    window: &mut Window,
+    cx: &mut App,
+    stop: impl FnOnce(&mut App) + 'static,
+) {
+    let affected = kernel::inbox::stop_preview(cx, session.read(cx));
+    if affected.is_empty() {
+        stop(cx);
+        return;
     }
+    let answer = window.prompt(
+        PromptLevel::Warning,
+        "Stop this group?",
+        Some(&affected.join("\n")),
+        &["Cancel", "Stop group"],
+        cx,
+    );
+    window
+        .spawn(cx, async move |cx| {
+            if matches!(answer.await, Ok(1)) {
+                let _ = cx.update(|_, cx| {
+                    if kernel::inbox::stop_preview(cx, session.read(cx)) == affected {
+                        stop(cx);
+                    } else {
+                        say(
+                            "The group changed. Open Stop to review its current workers and steps.",
+                            cx,
+                        );
+                    }
+                });
+            }
+        })
+        .detach();
 }
 
 fn can_start(cx: &mut App) -> bool {

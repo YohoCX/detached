@@ -3,8 +3,9 @@
 
 use detached_core::council::record::{self, State};
 use detached_core::council::run::Preview;
+use gpui_kit::component::input::Escape;
 use gpui_kit::component::input::{Textarea, TextareaState};
-use gpui_kit::{AnyElement, ClickEvent, Task};
+use gpui_kit::{AnyElement, ClickEvent, FocusHandle, Focusable, Task};
 use kernel::calls::{FixAction, Scope};
 use kernel::council::fixes::{self, Phase};
 use kernel::council::live;
@@ -17,6 +18,13 @@ use crate::ui::key_hints::HintClick;
 enum Sure {
     Merge,
     Discard,
+}
+
+#[derive(Clone, Copy)]
+enum Step {
+    Preview,
+    Accept,
+    Start,
 }
 
 /// Whether the finding takes a Fix now: verified, its subject trusted or not readable, and no Fix
@@ -58,12 +66,14 @@ pub(super) struct FixCard {
     round: String,
     finding: String,
     rounds: Interest<Rounds>,
-    /// The brief and trust of a Fix about to start.
-    form: Option<std::result::Result<(Preview, Entity<TextareaState>), String>>,
+    text: Option<Entity<TextareaState>>,
+    preview: Option<Preview>,
+    error: Option<(Step, String)>,
+    focus: FocusHandle,
+    pub(super) trigger: FocusHandle,
     /// The action waiting for its confirm.
     confirm: Option<Sure>,
-    /// Its brief is loading.
-    opening: bool,
+    pending: Option<Step>,
     /// The live Fix it redraws with.
     watched: Option<(Entity<fixes::Fix>, Subscription)>,
     _tasks: Vec<Task<()>>,
@@ -84,9 +94,13 @@ impl FixCard {
             task: task.into(),
             round: round.into(),
             finding: finding.into(),
-            form: None,
+            text: None,
+            preview: None,
+            error: None,
+            focus: cx.focus_handle().tab_stop(true),
+            trigger: cx.focus_handle().tab_stop(true),
             confirm: None,
-            opening: false,
+            pending: None,
             watched: None,
             _tasks: vec![],
         }
@@ -107,44 +121,93 @@ impl FixCard {
             .cloned()
     }
 
-    /// Neither its form nor its brief's load is up, so it can offer `Fix…`.
     pub fn idle(&self) -> bool {
-        self.form.is_none() && !self.opening
+        self.preview.is_none() && self.error.is_none() && self.pending.is_none()
     }
 
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let t = super::live::current_route(&self.scope, cx).preview_fix(cx, self.ids().into());
-        self.opening = true;
-        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
-            let r = t.await;
-            this.update_in(cx, |v, window, cx| {
-                v.opening = false;
-                v.form = Some(match r {
-                    Ok((pv, brief)) => {
-                        let text = cx.new(|cx| TextareaState::new(window, cx).rows(4));
-                        text.update(cx, |t, cx| t.set_value(brief, window, cx));
-                        Ok((pv, text))
+        self.request(Step::Preview, window, cx);
+    }
+
+    fn request(&mut self, step: Step, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
+        let route = super::live::current_route(&self.scope, cx);
+        let ids = self.ids().into();
+        let task = match step {
+            Step::Preview => {
+                self.preview = None;
+                let task = route.preview_fix(cx, ids);
+                cx.spawn(async move |_, _| task.await.map(Some))
+            }
+            Step::Accept | Step::Start => {
+                let Some(pv) = self.preview.clone().filter(|pv| pv.trust.trusted) else {
+                    return;
+                };
+                let task = match step {
+                    Step::Accept => route.accept_council(cx, pv),
+                    Step::Start if pv.accepted => {
+                        let Some(text) = &self.text else { return };
+                        route.fix_action(
+                            cx,
+                            ids,
+                            FixAction::Start {
+                                preview: Box::new(pv),
+                                brief: text.read(cx).value().to_string(),
+                            },
+                        )
                     }
-                    Err(e) => Err(e.to_string()),
-                });
+                    _ => return,
+                };
+                cx.spawn(async move |_, _| task.await.map(|()| None))
+            }
+        };
+        self.error = None;
+        self.pending = Some(step);
+        window.focus(&self.focus, cx);
+        cx.notify();
+        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |v, window, cx| {
+                v.pending = None;
+                match result {
+                    Ok(Some((pv, brief))) => {
+                        let text = v.text.get_or_insert_with(|| {
+                            let text = cx.new(|cx| TextareaState::new(window, cx).rows(4));
+                            text.update(cx, |t, cx| t.set_value(brief, window, cx));
+                            text
+                        });
+                        if v.focus.is_focused(window) {
+                            window.focus(&text.read(cx).focus_handle(cx), cx);
+                        }
+                        v.preview = Some(pv);
+                    }
+                    Ok(None) => match step {
+                        Step::Accept => v.open(window, cx),
+                        Step::Start => {
+                            v.text = None;
+                            v.preview = None;
+                        }
+                        Step::Preview => {}
+                    },
+                    Err(e) => v.error = Some((step, e.to_string())),
+                }
                 cx.notify();
             })
             .ok();
         }));
     }
 
-    fn start(&mut self, cx: &mut Context<Self>) {
-        let Some(Ok((pv, text))) = self.form.take() else {
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
             return;
-        };
-        let brief = text.read(cx).value().to_string();
-        self.act(
-            FixAction::Start {
-                preview: Box::new(pv),
-                brief,
-            },
-            cx,
-        );
+        }
+        self.preview = None;
+        self.error = None;
+        self.text = None;
+        let trigger = self.trigger.clone();
+        window.defer(cx, move |window, cx| window.focus(&trigger, cx));
         cx.notify();
     }
 
@@ -217,37 +280,88 @@ impl FixCard {
     /// The brief to edit, the trust at the head, and Start once its settings are accepted.
     fn form(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let t = theme(cx);
-        let out = card(false, cx).id("council.fix.form").test_support();
-        let (pv, text) = match self.form.as_ref()? {
-            Err(e) => {
-                let out = out
-                    .aria_label(e.clone())
-                    .text_color(t.error)
-                    .child(e.clone());
-                return Some(out.into_any_element());
-            }
-            Ok(f) => f,
-        };
-        let mut out = out
-            .child(
-                div()
-                    .text_size(text::small())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("The Fix's brief"),
-            )
-            .child(
-                div()
-                    .id("council.fix.brief")
-                    .test_support()
-                    .aria_label(text.read(cx).value())
-                    .child(
-                        Textarea::new(text)
-                            .font_family(theme::mono(cx))
-                            .text_size(text::small()),
-                    ),
+        if self.idle() {
+            return None;
+        }
+        let mut out = card(false, cx)
+            .id("council.fix.form")
+            .test_support()
+            .track_focus(&self.focus)
+            .capture_action(cx.listener(|v, _: &Escape, window, cx| {
+                if v.pending.is_none() {
+                    v.close(window, cx);
+                    cx.stop_propagation();
+                }
+            }));
+        if let Some(text) = &self.text {
+            out = out
+                .child(
+                    div()
+                        .text_size(text::small())
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("The Fix's brief"),
+                )
+                .child(
+                    div()
+                        .id("council.fix.brief")
+                        .test_support()
+                        .aria_label(text.read(cx).value())
+                        .child(
+                            Textarea::new(text)
+                                .disabled(self.pending.is_some())
+                                .font_family(theme::mono(cx))
+                                .text_size(text::small()),
+                        ),
+                );
+        }
+        if let Some(step) = self.pending {
+            return Some(
+                out.child(match step {
+                    Step::Preview => "Loading the Fix's brief…",
+                    Step::Accept => "Accepting the Fix's settings…",
+                    Step::Start => "Making the Fix's worktree…",
+                })
+                .into_any_element(),
             );
+        }
+        let cancel = ui::button(
+            "council.fix.cancel",
+            if self.error.is_some() {
+                "Close"
+            } else {
+                "Cancel"
+            },
+            cx,
+        )
+        .test_support()
+        .on_hint_click(cx.listener(|v, _, window, cx| v.close(window, cx)));
+        if let Some((step, error)) = &self.error {
+            let step = *step;
+            return Some(
+                out.child(div().text_color(t.error).child(error.clone()))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(space::SM)
+                            .child(
+                                ui::primary_button("council.fix.retry", "Retry", cx)
+                                    .test_support()
+                                    .on_hint_click(cx.listener(move |v, _, window, cx| {
+                                        v.request(step, window, cx)
+                                    })),
+                            )
+                            .child(cancel),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let pv = self.preview.as_ref()?;
         if !pv.trust.trusted {
-            return Some(out.child(self.untrusted(cx)).into_any_element());
+            return Some(
+                out.child(self.untrusted(cx))
+                    .child(cancel)
+                    .into_any_element(),
+            );
         }
         let branch = &pv.subject.branch;
         let lands = match pv.subject.remote {
@@ -264,7 +378,6 @@ impl FixCard {
         );
         let mut row = div().flex().flex_wrap().gap(space::SM).items_center();
         if !pv.accepted {
-            let shown = pv.clone();
             out = out
                 .child(
                     div()
@@ -279,33 +392,19 @@ impl FixCard {
             row = row.child(
                 ui::button("council.fix.accept", "Accept these settings", cx)
                     .test_support()
-                    .on_hint_click(cx.listener(move |v, _, window, cx| {
-                        let accepted = super::live::current_route(&v.scope, cx)
-                            .accept_council(cx, shown.clone());
-                        v.form = None;
-                        v._tasks.push(cx.spawn_in(window, async move |this, cx| {
-                            let r = accepted.await;
-                            this.update_in(cx, |v, window, cx| match r {
-                                Ok(()) => v.open(window, cx),
-                                Err(e) => v.form = Some(Err(e.to_string())),
-                            })
-                            .ok();
-                        }));
-                    })),
+                    .on_hint_click(
+                        cx.listener(|v, _, window, cx| v.request(Step::Accept, window, cx)),
+                    ),
             );
         } else {
             row = row.child(
                 ui::primary_button("council.fix.start", "Start the Fix", cx)
                     .test_support()
-                    .on_hint_click(cx.listener(|v, _, _, cx| v.start(cx))),
+                    .on_hint_click(
+                        cx.listener(|v, _, window, cx| v.request(Step::Start, window, cx)),
+                    ),
             );
         }
-        let cancel = ui::button("council.fix.cancel", "Cancel", cx)
-            .test_support()
-            .on_hint_click(cx.listener(|v, _, _, cx| {
-                v.form = None;
-                cx.notify();
-            }));
         Some(out.child(row.child(cancel)).into_any_element())
     }
 }
@@ -336,7 +435,9 @@ impl Render for FixCard {
         let busy = matches!(phase, Some(Phase::Making | Phase::Working));
         let Some(fixing) = fixing else {
             let mut out = out;
-            if let Some(Phase::Failed(e)) = &phase {
+            if let Some(Phase::Failed(e)) = &phase
+                && self.error.is_none()
+            {
                 let e = format!("The Fix failed: {e}");
                 out = out.child(
                     div()
@@ -347,6 +448,9 @@ impl Render for FixCard {
                         .child(e),
                 );
             }
+            if let Some(form) = self.form(cx) {
+                return out.child(form);
+            }
             if busy {
                 return out.child(
                     card(false, cx)
@@ -355,9 +459,6 @@ impl Render for FixCard {
                         .child(ui::spinner(t.accent))
                         .child("Making the Fix's worktree…"),
                 );
-            }
-            if let Some(form) = self.form(cx) {
-                return out.child(form);
             }
             if !s.found(&self.finding).is_some_and(record::verified) {
                 return out;
@@ -373,9 +474,6 @@ impl Render for FixCard {
                 );
             } else if !task.is_some_and(|k| k.trusted) {
                 return out.child(self.untrusted(cx));
-            }
-            if self.opening {
-                return out.child(div().text_color(t.muted).child("Loading the Fix's brief…"));
             }
             return out;
         };

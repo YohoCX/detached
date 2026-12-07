@@ -281,6 +281,186 @@ pub fn diff(env: &Env, repo: &Path, base: &str, head: &str, paths: &[&str]) -> R
     Ok(String::from_utf8_lossy(&bare(env, repo, &args, None)?).into_owned())
 }
 
+/// Resolves the commits named in read results.
+pub fn revision(env: &Env, repo: &Path, name: &str) -> Result<String> {
+    let name = format!("{}^{{commit}}", crate::git::arg(name)?);
+    let bytes = bare(
+        env,
+        repo,
+        &["rev-parse", "--verify", "--end-of-options", &name],
+        None,
+    )?;
+    Ok(String::from_utf8_lossy(&bytes).trim().into())
+}
+
+const READ_LIMIT: u64 = 256 * 1024;
+
+fn read_bytes(env: &Env, repo: &Path, rev: Option<&str>, path: &str) -> Result<Option<Vec<u8>>> {
+    use std::io::Read;
+    if !crate::git::files::working_file(repo, path) {
+        return Err(Error::Other(
+            "Use a file path inside the selected repository.".into(),
+        ));
+    }
+    let bytes = if let Some(rev) = rev {
+        let spec = format!("{}:{path}", crate::git::arg(rev)?);
+        let size = match bare(env, repo, &["cat-file", "-s", &spec], None) {
+            Ok(size) => String::from_utf8_lossy(&size)
+                .trim()
+                .parse::<u64>()
+                .unwrap_or(READ_LIMIT + 1),
+            Err(Error::Git { .. }) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        if size > READ_LIMIT {
+            return Err(Error::Other(
+                "File exceeds the read tool's 256 KiB limit.".into(),
+            ));
+        }
+        bare(env, repo, &["cat-file", "blob", &spec], None)?
+    } else {
+        let full_path = repo.join(path);
+        let metadata = match fs::symlink_metadata(&full_path) {
+            Ok(metadata) => metadata,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        if metadata.is_symlink() {
+            fs::read_link(&full_path)?
+                .display()
+                .to_string()
+                .into_bytes()
+        } else if metadata.is_file() {
+            let root = repo.canonicalize()?;
+            let full_path = full_path.canonicalize()?;
+            if !full_path.starts_with(root) {
+                return Err(Error::Other(
+                    "File is outside the selected repository.".into(),
+                ));
+            }
+            let mut bytes = Vec::new();
+            fs::File::open(full_path)?
+                .take(READ_LIMIT + 1)
+                .read_to_end(&mut bytes)?;
+            bytes
+        } else {
+            return Ok(None);
+        }
+    };
+    if bytes.len() as u64 > READ_LIMIT {
+        return Err(Error::Other(
+            "File exceeds the read tool's 256 KiB limit.".into(),
+        ));
+    }
+    Ok(Some(bytes))
+}
+
+pub fn read_text(env: &Env, repo: &Path, rev: Option<&str>, path: &str) -> Result<Option<String>> {
+    read_bytes(env, repo, rev, path)?
+        .map(|bytes| {
+            String::from_utf8(bytes)
+                .map_err(|_| Error::Other("This file is not UTF-8 text.".into()))
+        })
+        .transpose()
+}
+
+/// A patch between raw Git blobs and the working files, without filters or external diff.
+pub fn working_diff(env: &Env, repo: &Path, base: &str, path: Option<&str>) -> Result<String> {
+    let status = crate::git::status::status(env, repo)?;
+    let base = revision(env, repo, base)?;
+    let mut names = std::collections::BTreeSet::new();
+    for file in &status.changes {
+        names.insert(file.path.clone());
+        names.extend(file.orig_path.clone());
+    }
+    if let Some(head) = status.head.filter(|head| head != &base) {
+        let changed = bare(
+            env,
+            repo,
+            &[
+                "diff",
+                "--name-only",
+                "-z",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                &base,
+                &head,
+                "--",
+            ],
+            None,
+        )?;
+        names.extend(
+            String::from_utf8_lossy(&changed)
+                .split_terminator('\0')
+                .map(String::from),
+        );
+    }
+    let selected = Path::new(path.unwrap_or(""));
+    let snapshots = tempfile::tempdir()?;
+    let left = snapshots.path().join("before");
+    let right = snapshots.path().join("after");
+    fs::create_dir(&left)?;
+    fs::create_dir(&right)?;
+    let mut total = 0;
+    for name in names
+        .iter()
+        .filter(|name| Path::new(name).starts_with(selected))
+    {
+        let old = read_bytes(env, repo, Some(&base), name)?;
+        let new = read_bytes(env, repo, None, name)?;
+        for (root, bytes) in [(&left, old), (&right, new)] {
+            if let Some(bytes) = bytes {
+                total += bytes.len();
+                if total > 2 * 1024 * 1024 {
+                    return Err(Error::Other(
+                        "Select a narrower path to read the working diff.".into(),
+                    ));
+                }
+                let file = root.join(name);
+                if let Some(parent) = file.parent() {
+                    fs::create_dir_all(parent)?;
+                }
+                fs::write(file, bytes)?;
+            }
+        }
+    }
+    let patch = runner::run(
+        env,
+        snapshots.path(),
+        &[
+            "diff",
+            "--no-index",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--",
+            "before",
+            "after",
+        ],
+        Kind::Read,
+        Opts::default(),
+    )?;
+    if !matches!(patch.code, 0 | 1) {
+        patch.ok()?;
+        return Ok(String::new());
+    }
+    let text = String::from_utf8_lossy(&patch.stdout);
+    Ok(text
+        .split_inclusive('\n')
+        .map(|line| {
+            if line.starts_with("diff --git ")
+                || line.starts_with("--- ")
+                || line.starts_with("+++ ")
+            {
+                line.replace("a/before/", "a/").replace("b/after/", "b/")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect())
+}
+
 /// The commits of `range`, newest first: sha, author and subject.
 pub fn log(env: &Env, repo: &Path, range: &str, limit: usize) -> Result<Vec<[String; 3]>> {
     let n = format!("-{limit}");
@@ -332,6 +512,60 @@ pub fn search(
         Some((path.into(), line.parse().ok()?, text.into()))
     });
     Ok(rows.collect())
+}
+
+pub fn search_worktree(
+    env: &Env,
+    repo: &Path,
+    pattern: &str,
+    limit: usize,
+) -> Result<Vec<(String, u32, String)>> {
+    let args = [
+        "grep",
+        "-n",
+        "-I",
+        "-z",
+        "--full-name",
+        "--untracked",
+        "--exclude-standard",
+        "--no-textconv",
+        "--no-color",
+        "-e",
+        pattern,
+        "--",
+    ];
+    let bytes = match bare(env, repo, &args, None) {
+        Ok(bytes) => bytes,
+        Err(Error::Git { code: 1, .. }) => return Ok(vec![]),
+        Err(e) => return Err(e),
+    };
+    let mut remaining = bytes.as_slice();
+    let mut rows = Vec::new();
+    while !remaining.is_empty() && rows.len() < limit {
+        let Some(path_end) = remaining.iter().position(|byte| *byte == 0) else {
+            break;
+        };
+        let path = String::from_utf8_lossy(&remaining[..path_end]);
+        remaining = &remaining[path_end + 1..];
+        let Some(line_end) = remaining.iter().position(|byte| *byte == 0) else {
+            break;
+        };
+        let line = String::from_utf8_lossy(&remaining[..line_end]).parse();
+        remaining = &remaining[line_end + 1..];
+        let text_end = remaining
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .unwrap_or(remaining.len());
+        if let Ok(line) = line {
+            rows.push((
+                path.into_owned(),
+                line,
+                String::from_utf8_lossy(&remaining[..text_end]).into_owned(),
+            ));
+        }
+        remaining = &remaining[(text_end + 1).min(remaining.len())..];
+    }
+    Ok(rows)
 }
 
 /// A tree entry: mode, object id, size and path.

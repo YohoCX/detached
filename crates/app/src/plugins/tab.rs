@@ -9,7 +9,7 @@ use gpui_kit::{
     Subscription, Window, div, prelude::FluentBuilder,
 };
 use kernel::blocking;
-use kernel::calls::{HostedPty, Scope, ScopeId, WriteOutcome};
+use kernel::calls::{HostedPty, Machine, Scope, ScopeId, WriteOutcome};
 use kernel::doc::Doc;
 use kernel::plugins::TabRef;
 use kernel::resource::Interest;
@@ -143,6 +143,29 @@ struct View {
     busy: bool,
     actions: Vec<Registration>,
     _sub: Subscription,
+}
+
+pub(super) fn open_tuis(plugin: &Plugin, machine: &Machine, cx: &App) -> Vec<String> {
+    let mut titles: Vec<_> = crate::dock::open_views(cx)
+        .into_iter()
+        .filter_map(|(session, view)| {
+            let view = view.downcast::<View>().ok()?;
+            let view = view.read(cx);
+            let (current, tab) = view.current.as_ref()?;
+            if &view.scope.id().machine != machine
+                || current.dir != plugin.dir
+                || current.scope != plugin.scope
+                || view.terminal.is_none()
+            {
+                return None;
+            }
+            let session = session.as_deref().unwrap_or("Main");
+            Some(format!("{} · session {session} · {}", tab.title, view.cwd))
+        })
+        .collect();
+    titles.sort();
+    titles.dedup();
+    titles
 }
 
 impl View {

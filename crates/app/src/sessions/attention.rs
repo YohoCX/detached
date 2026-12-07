@@ -246,7 +246,7 @@ pub(crate) fn plan_row(scope: &ScopeId, plan: &StepView, cx: &App) -> AnyElement
         let c = c.clone();
         ui::quiet_button(SharedString::from(format!("{id}.stop")), "Stop group", cx)
             .test_support()
-            .on_hint_click(move |_, _, cx| chat::stop(&c, cx))
+            .on_hint_click(move |_, window, cx| chat::stop(&c, window, cx))
     });
     ui::card(div(), cx)
         .id(SharedString::from(id))

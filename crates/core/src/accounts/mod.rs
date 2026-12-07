@@ -42,10 +42,15 @@ fn new_id() -> String {
     )
 }
 
+/// Uses the same normalization as account saving.
+pub fn valid_base_url(url: &str) -> bool {
+    https(url.trim().trim_end_matches('/')).is_some()
+}
+
 /// Creates or updates an account; a `None` token keeps the stored one.
 pub fn save(state: &AppState, input: AccountInput) -> Result<Account> {
     let base_url = input.base_url.trim().trim_end_matches('/').to_string();
-    if https(&base_url).is_none() {
+    if !valid_base_url(&base_url) {
         return Err(Error::Other("Base URL must start with https://".into()));
     }
     let _lock = state.accounts_lock.lock().unwrap();

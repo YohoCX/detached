@@ -46,13 +46,22 @@ pub fn quota_meter(limit: &Limit, layout: QuotaLayout<'_>, cx: &App) -> impl Int
             format!("Resets in {}", span(seconds))
         }
     });
-    let mut tip = format!("{label}, {used:.0}% used");
+    let mut tip = format!("{label}, {left:.0}% left");
     if let Some(reset) = &resets {
         tip += &format!(" · {reset}");
     }
-    if let Some(age) = age {
-        tip += &format!(" · Read {} ago", span(age));
+    let stale = age.map(|age| format!("Data from {} ago", span(age)));
+    if let Some(stale) = &stale {
+        tip += &format!(" · {stale}");
     }
+    let data_age = |cx: &App| {
+        stale.clone().map(|label| {
+            div()
+                .text_size(text::label())
+                .text_color(theme(cx).muted)
+                .child(label)
+        })
+    };
     let aria_label = match layout {
         QuotaLayout::Rail(_) => format!("{label} {left:.0}% left"),
         _ => format!("{} {left:.0}% left", limit.name),
@@ -86,7 +95,6 @@ pub fn quota_meter(limit: &Limit, layout: QuotaLayout<'_>, cx: &App) -> impl Int
         .aria_label(SharedString::from(aria_label))
         .aria_description(SharedString::from(tip.clone()))
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .when(age.is_some(), |el| el.opacity(0.55))
         .flex()
         .flex_none()
         .text_color(t.muted);
@@ -109,21 +117,25 @@ pub fn quota_meter(limit: &Limit, layout: QuotaLayout<'_>, cx: &App) -> impl Int
                             .font_weight(FontWeight::SEMIBOLD),
                     ),
             )
-            .child(track.w_full()),
+            .child(track.w_full())
+            .children(data_age(cx)),
         QuotaLayout::Inline => row
             .items_center()
             .gap(space::XS)
             .text_size(text::small())
             .whitespace_nowrap()
             .child(label)
-            .child(number),
+            .child(number)
+            .children(data_age(cx)),
         QuotaLayout::Menu { shown_inline } => row
             .items_center()
+            .flex_wrap()
             .gap(space::MD)
             .child(label)
             .when(!shown_inline, |row| {
                 row.child(number).child(track.w(quota::WIDTH))
             })
+            .children(data_age(cx))
             .children(resets.map(|text| div().ml_auto().child(text))),
     }
 }

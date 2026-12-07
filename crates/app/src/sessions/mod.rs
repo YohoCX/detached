@@ -1,5 +1,6 @@
 mod archive;
 pub(crate) mod attention;
+pub(crate) mod finish;
 mod overview;
 pub(crate) mod provision;
 mod sheet;
@@ -144,6 +145,17 @@ pub(crate) fn more(window: &mut Window, cx: &mut App) -> impl IntoElement + use<
                 actions::dispatch(w, cx, "session.archiveCurrent")
             });
         }
+    }
+    if !main {
+        let id = w.session_id().to_string();
+        let title = w
+            .sessions()
+            .iter()
+            .find(|set| set.id == id)
+            .map_or_else(|| id.clone(), |set| set.name.clone());
+        menu = menu.item(format!("Finish {title}…"), move |window, cx| {
+            finish::open(Some(id.clone()), window, cx);
+        });
     }
     menu.item("Session archive", open_archive).button(
         "session.actions",

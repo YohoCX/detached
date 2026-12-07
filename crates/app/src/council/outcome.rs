@@ -168,6 +168,7 @@ fn edits(path: &str, run: &Run, cx: &App) -> AnyElement {
     let all: Vec<_> = (run.findings.iter())
         .filter(|f| verified(&f.verdict) && !f.fix.is_empty())
         .collect();
+    let count = all.len();
     let markdown: String = (all.iter())
         .map(|f| format!("- {}:{} — {}\n\n  {}\n\n", f.file, f.line, f.title, f.fix))
         .collect();
@@ -190,14 +191,35 @@ fn edits(path: &str, run: &Run, cx: &App) -> AnyElement {
                 .flex_1()
                 .child(format!("Edits to {path} ({})", all.len())),
         )
-        .child(
-            ui::button("council.edits.copy", "Copy edits", cx)
-                .test_support()
-                .on_hint_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(markdown.clone()))
-                }),
-        );
-    let label = format!("{} edits", all.len());
+        .when(count == 0, |d| {
+            d.child(
+                div()
+                    .text_color(theme(cx).muted)
+                    .child("No verified findings propose an edit."),
+            )
+        })
+        .when(count > 0, |d| {
+            d.child(
+                ui::button("council.edits.copy", "Copy edits", cx)
+                    .test_support()
+                    .on_hint_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(markdown.clone()));
+                        let edits = if count == 1 {
+                            "proposed edit"
+                        } else {
+                            "proposed edits"
+                        };
+                        kernel::activity::Activity::global(cx).update(cx, |a, cx| {
+                            a.say(format!("Copied {count} {edits}"), false, cx);
+                        });
+                    }),
+            )
+        });
+    let label = if count == 0 {
+        "No verified findings propose an edit.".into()
+    } else {
+        format!("{count} edits")
+    };
     block(
         "council.edits",
         label,

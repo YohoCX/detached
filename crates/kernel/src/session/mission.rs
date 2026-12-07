@@ -1,0 +1,107 @@
+use detached_core::backend::{self, Tool};
+use detached_core::host::Act;
+use detached_core::sessions::mission::{self, Proposal};
+use futures::channel::oneshot;
+use gpui::{App, AppContext, Entity, Task};
+use serde_json::{Value, json};
+
+use super::{Answer, Reply, Session};
+use crate::blocking;
+
+pub(super) fn propose(
+    cx: &mut App,
+    session: Entity<Session>,
+    proposal: Proposal,
+) -> Task<Result<Value, String>> {
+    let run = session.read(cx);
+    let (Some(owner), Some(turn)) = (run.who.workset.clone(), run.turn_at()) else {
+        return Task::ready(Err("Open the mission conversation first.".into()));
+    };
+    let core = crate::core(cx).clone();
+    let request = proposal.request_approval;
+    let writing = blocking::run(cx, {
+        let owner = owner.clone();
+        let core = core.clone();
+        move || mission::propose(&core, &owner, proposal.brief)
+    });
+    cx.spawn(async move |cx| {
+        let saved = writing.await.map_err(|error| error.to_string())?;
+        if !request || saved.approved() {
+            return Ok(
+                json!({"mission": saved, "stage": saved.stage(), "nextStep": saved.next_step()}),
+            );
+        }
+        saved.readiness().map_err(|error| error.to_string())?;
+        let decision = backend::random();
+        let answer = cx.update(|cx| {
+            session.update(cx, |run, cx| {
+                if !run.same_turn(Some(turn)) {
+                    return Err("The conversation changed before approval.".to_string());
+                }
+                let (send, receive) = oneshot::channel();
+                let tool = Tool {
+                    id: decision.clone(),
+                    kind: Some("mission".into()),
+                    title: Some(format!(
+                        "Approve mission scope, version {}?",
+                        saved.revision
+                    )),
+                    input: Some(json!({"revision": saved.revision, "brief": saved.brief})),
+                    ..Tool::default()
+                };
+                run.ask_user(
+                    tool,
+                    None,
+                    Reply::new(move |reply| {
+                        let _ = send.send((reply, detached_core::os::now()));
+                    }),
+                    cx,
+                );
+                Ok(receive)
+            })
+        })?;
+        let (answer, at) = answer.await.map_err(|_| "The mission approval ended.")?;
+        if !matches!(answer, Answer::Allow) {
+            return Err("The owner did not approve this scope.".into());
+        }
+        let revision = saved.revision;
+        let committed = cx.update(|cx| {
+            if !session.read(cx).same_turn(Some(turn)) {
+                return Err(
+                    "The conversation changed before the mission scope was recorded.".to_string(),
+                );
+            }
+            Ok(blocking::run(cx, move || {
+                mission::approve(&core, &owner, revision, decision, at)
+            }))
+        })?;
+        let saved = committed.await.map_err(|e| e.to_string())?;
+        Ok(json!({"mission": saved, "stage": saved.stage(), "nextStep": saved.next_step()}))
+    })
+}
+
+/// An approved brief authorizes only its recorded worker and plan requests.
+pub(super) fn authorize(run: &Session, act: &Act, cx: &App) -> Result<Option<u64>, String> {
+    let Some(owner) = run
+        .who
+        .workset
+        .as_ref()
+        .filter(|_| run.who.can.contains(&"mission"))
+    else {
+        return Ok(None);
+    };
+    let current = mission::get(crate::core(cx), owner).map_err(|e| e.to_string())?;
+    current.readiness().map_err(|e| e.to_string())?;
+    if !current.approved() {
+        return Err(current.next_step());
+    }
+    let allowed = match act {
+        Act::Work(work) => current.brief.workers.contains(work),
+        Act::Loop(plan) => current.brief.loops.contains(plan),
+        _ => false,
+    };
+    if !allowed {
+        return Err("This assignment differs from the owner's approved scope. Record the proposed assignment and obtain approval before launching.".into());
+    }
+    Ok(Some(current.revision))
+}
