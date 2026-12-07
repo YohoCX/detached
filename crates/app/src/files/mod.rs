@@ -11,6 +11,7 @@ mod loose;
 mod markdown;
 mod open;
 mod settings;
+pub(crate) use settings::restore_hidden;
 mod tree;
 mod viewer;
 

@@ -49,6 +49,10 @@ pub enum ToastAction {
     Command(String),
     Doc(Doc),
     Session(String),
+    ShowHiddenFile {
+        scope: crate::calls::ScopeId,
+        name: String,
+    },
     RevokeDevice {
         host: Option<String>,
         endpoint: String,

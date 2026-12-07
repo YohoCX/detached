@@ -502,7 +502,7 @@ fn files_that_are_not_text_say_what_they_are(cx: &mut TestAppContext) {
     let cases = [
         ("bin.dat", "Binary file".to_string()),
         ("big.txt", "File too large to show (6.0 MB)".into()),
-        ("nope.txt", "No file here".into()),
+        ("nope.txt", "File not found: nope.txt".into()),
         ("sub", format!("Submodule at {}", &sha[..10])),
     ];
     for (path, want) in cases {
@@ -1404,7 +1404,11 @@ fn a_repo_returned_to_compares_again_before_it_lists_changes(cx: &mut TestAppCon
     let path = lib.display().to_string();
     cx.workspace(|w, cx| w.set_current(Some(path), cx));
     let empty = label(cx, "changes.empty");
-    assert_eq!(empty.as_deref(), Some("Comparing…"), "{:?}", changes(cx));
+    assert!(
+        empty.is_some_and(|text| text.starts_with("Comparing with ")),
+        "{:?}",
+        changes(cx)
+    );
     wait_until(cx, |cx| changes(cx).len() == 4);
     assert_eq!(changes(cx)[0], "Changes since origin/main: 3 files");
 }

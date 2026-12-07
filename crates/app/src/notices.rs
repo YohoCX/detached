@@ -266,6 +266,9 @@ fn run_action(action: ToastAction, window: &mut Window, cx: &mut App) {
             sessions::select(&sid, window, cx);
             dock::open_doc(kernel::doc::Doc::SessionOverview, true, window, cx);
         }
+        ToastAction::ShowHiddenFile { scope, name } => {
+            crate::files::restore_hidden(&scope, name, cx);
+        }
         ToastAction::RevokeDevice {
             host,
             endpoint,

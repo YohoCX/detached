@@ -57,7 +57,6 @@ pub struct Changes {
     key: Option<(ScopeId, String, String)>,
     compare: Option<(Interest<Compared>, Subscription)>,
     /// The compare before, of the same repo, shown until the current one loads.
-    prev: Option<Entity<Resource<Compared>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -94,7 +93,6 @@ impl Changes {
             collapsed: HashSet::new(),
             key: None,
             compare: None,
-            prev: None,
             _subscriptions: subscriptions,
         };
         this.sync(window, cx);
@@ -108,15 +106,7 @@ impl Changes {
         if key == self.key {
             return;
         }
-        let same = key
-            .as_ref()
-            .zip(self.key.as_ref())
-            .is_some_and(|(a, b)| a.0 == b.0 && a.1 == b.1);
-        let prev = self
-            .compare
-            .take()
-            .filter(|(c, _)| same && c.loaded(cx).is_some());
-        self.prev = prev.map(|(c, _)| c.resource().clone());
+        self.compare = None;
         self.key = key;
         if let Some((_, repo, base)) = self.key.clone() {
             self.base.update(cx, |b, cx| b.set_value(&base, window, cx));
@@ -138,15 +128,12 @@ impl Changes {
             .update(cx, |b, cx| b.set_placeholder(&base, window, cx));
     }
 
-    /// In Compare, the current compare once it loaded, else the one before.
     fn shown<'a>(&self, cx: &'a App) -> Option<&'a Resource<Compared>> {
         let current = &self.compare.as_ref()?.0;
         if !Workspace::get(cx).scope().is_connected() && current.read(cx).value.is_some() {
             return Some(current.read(cx));
         }
-        current
-            .loaded(cx)
-            .or_else(|| Some(self.prev.as_ref()?.read(cx)))
+        current.loaded(cx)
     }
 
     fn done<'a>(&self, cx: &'a App) -> Option<&'a Compared> {
@@ -198,12 +185,13 @@ impl Changes {
                 return offline(done.map(|(_, files)| files.is_empty()));
             }
             if compare.read(cx).loading() {
-                let label = if done.is_some() {
-                    "Refreshing comparison…"
-                } else {
-                    "Comparing…"
-                };
-                return Some((label.into(), false));
+                let base = self
+                    .key
+                    .as_ref()
+                    .map(|(_, _, base)| base.as_str())
+                    .filter(|base| !base.is_empty())
+                    .unwrap_or("default branch");
+                return Some((format!("Comparing with {base}…"), false));
             }
             if let Some(error) = &compare.read(cx).error {
                 return Some((error.clone(), true));
@@ -246,7 +234,11 @@ impl Changes {
         let Some(repo) = Workspace::get(cx).current().map(String::from) else {
             return;
         };
-        let left = self.done(cx).map_or(Side::Head, |(info, _)| Side::Rev {
+        let compared = self.done(cx);
+        if self.key.is_some() && compared.is_none() {
+            return;
+        }
+        let left = compared.map_or(Side::Head, |(info, _)| Side::Rev {
             rev: info.merge_base.clone(),
         });
         let scope = Workspace::get(cx).scope().id().clone();
@@ -287,7 +279,11 @@ impl Changes {
                     return;
                 };
                 let repo_name = ws.name_of(&repo).to_string();
-                let left = self.done(cx).map_or(Side::Head, |(info, _)| Side::Rev {
+                let compared = self.done(cx);
+                if self.key.is_some() && compared.is_none() {
+                    return;
+                }
+                let left = compared.map_or(Side::Head, |(info, _)| Side::Rev {
                     rev: info.merge_base.clone(),
                 });
                 let items: Vec<_> = files
