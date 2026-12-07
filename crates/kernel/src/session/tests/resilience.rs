@@ -486,15 +486,31 @@ fn a_restart_preserves_a_quota_wait_and_group_stop_cancels_a_worker_backoff(
     approve_chat_assignments(&conductor, std::slice::from_ref(&act), cx);
     let result: Value = serde_json::from_str(&turn(&conductor, &act_prompt(&act), cx)).unwrap();
     let id = result["worker"].as_str().unwrap();
-    wait_until(cx, |cx| {
-        all(cx).any(|s| s.read(cx).id.as_deref() == Some(id) && s.read(cx).restart_at.is_some())
-    });
+    let in_backoff = |s: &Entity<Session>, cx: &App| {
+        let session = s.read(cx);
+        session.id.as_deref() == Some(id) && session.restart_at.is_some()
+    };
+    wait_until(cx, |cx| all(cx).any(|s| in_backoff(&s, cx)));
+    let worker = cx.read(|cx| all(cx).find(|s| in_backoff(s, cx))).unwrap();
     cx.update(|cx| inbox::stop(cx, &conductor));
     cx.executor().advance_clock(Duration::from_secs(20));
     wait_until(cx, |cx| report(&conductor, cx).is_some());
-    assert!(
-        !cx.read(|cx| report(&conductor, cx))
-            .unwrap()
-            .contains("Should not restart")
-    );
+    cx.read(|cx| {
+        let owner = conductor.read(cx).id.as_ref().unwrap();
+        let message = inbox::Messages::get(cx)
+            .inbox(owner)
+            .iter()
+            .find(|m| m.report && m.from == id)
+            .expect("worker cancellation report");
+        assert_eq!(
+            message.worker.as_ref().map(|worker| worker.outcome),
+            Some(detached_core::inbox::WorkerOutcome::Cancelled)
+        );
+        assert!(message.text.contains(&format!("Brief: {brief}")));
+        let worker = worker.read(cx);
+        assert!(worker.restart_at.is_none());
+        assert!(!worker.items.iter().any(|item| {
+            matches!(item, Item::Text(text) if text.contains("Should not restart"))
+        }));
+    });
 }
