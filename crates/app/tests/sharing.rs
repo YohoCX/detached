@@ -3,7 +3,8 @@ mod common;
 use common::*;
 use detached_app::settings;
 use detached_core::store::{Files, Kind, RepoStore, Scope};
-use gpui_kit::TestAppContext;
+use gpui_kit::test::TestWindowExt;
+use gpui_kit::{ScrollDelta, TestAppContext, point, px};
 use std::path::PathBuf;
 
 fn files(text: &str) -> Files {
@@ -140,6 +141,17 @@ fn a_foreign_local_item_asks_once_and_shared_edits_ask_again(cx: &mut TestAppCon
     cx.click("sharing.modes.review.md.Local.confirm");
     wait_until(cx, |cx| {
         cx.find("sharing.modes.review.md.Local.accept").is_none()
+    });
+    cx.update(|w, cx| {
+        w.scroll(
+            "settings.body",
+            ScrollDelta::Pixels(point(px(0.), px(5000.))),
+            cx,
+        );
+    });
+    wait_until(cx, |cx| {
+        cx.find("sharing.refresh")
+            .is_some_and(|refresh| refresh.visible())
     });
     cx.click("sharing.refresh");
     wait_until(cx, |cx| cx.find("sharing.loading").is_none());
