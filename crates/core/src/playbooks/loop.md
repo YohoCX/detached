@@ -1,12 +1,12 @@
 # Plan loop
 
 Choose the loop when the work has several independently checkable results. Ask the owner
-for the goal, limits, what done looks like, and the gate. Write ordered steps with an item,
+only for missing goal, limits, acceptance or verification. Write ordered steps with an item,
 its check, and any decisions or docs the worker may need. Identify the trusted repository
 and stage branch. Propose the plan and call `loop` with the stage checkout, branch and
 ordered steps. Each step has an `item`, a `check` and optional `paths` for doc lookup.
-Include the owner's token budget as `budget` when they set one. The owner confirms the launch
-in the chat unless you are in Auto or Full mode.
+Include the owner's token budget as `budget` when they set one. Record the exact plan for
+mission scope approval before launch. Auto or Full may skip the separate launch confirmation.
 
 The runner dispatches one step at a time in a fresh worker session, resuming that session
 for retries within the step. The worker commits on the stage branch and returns a typed

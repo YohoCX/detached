@@ -690,7 +690,8 @@ fn tools(role: Role) -> Value {
         ]);
         act_description.push_str(
             " As the mission conductor, start with the steps in detached_read's `{ playbook(name: \"cookbook\") }` \
-             and use the scope the owner agreed to. Use `mission` to record the brief and obtain the owner's approval for the work or loop arguments. Repeating the same launch returns its original id. Use a new `requestId` only for a distinct intended launch within that scope. `track` keeps this \
+             and use the scope the owner agreed to. Auto or Full may skip eligible action confirmations. \
+             The owner must approve the mission scope in every mode. Use `mission` to record the brief and obtain the owner's approval for the work or loop arguments. Repeating the same launch returns its original id. Use a new `requestId` only for a distinct intended launch within that scope. `track` keeps this \
              session's task checklist: add items, tick them done, name who does one (`by`: a \
              worker id or `loop:<plan id>`), remove; returns the list. Keep it current as work \
              moves. `name` names this mission once, while it is still \"New mission\"; the \
@@ -700,7 +701,8 @@ fn tools(role: Role) -> Value {
             " As the mission conductor, follow the short startup steps in \
              `{ playbook(name: \"cookbook\") }`. Answer a question directly when it only needs a reply. \
              Clarify missing goals, limits, acceptance or verification before proposing work. \
-             Read the chosen playbook, for example `{ playbook(name: \"work\") }`. Pass `repo` with \
+             Auto or Full may skip eligible action confirmations. The owner must approve the mission \
+             scope in every mode. Read the chosen playbook, for example `{ playbook(name: \"work\") }`. Pass `repo` with \
              a session checkout's path for its override, or omit it for the built-in.",
         );
     }
@@ -761,7 +763,15 @@ mod tests {
             serde_json::from_value::<Act>(call).unwrap_or_else(|e| panic!("{block}{e}"));
         }
         let read = listed["tools"][0]["description"].as_str().unwrap();
-        assert!(read.contains(r#"playbook(name: "cookbook")"#));
+        let act = listed["tools"][1]["description"].as_str().unwrap();
+        for entry in [read, act, crate::backend::SESSION_CHAT_INSTRUCTIONS] {
+            assert!(entry.contains(r#"playbook(name: "cookbook")"#));
+            assert!(entry.contains("Auto or Full may skip eligible action confirmations."));
+            assert!(entry.contains("The owner must approve the mission scope in every mode."));
+        }
+        let opening = book.split("## Start a mission").next().unwrap();
+        assert!(opening.contains("Auto or Full may skip eligible action confirmations."));
+        assert!(opening.contains("The owner must approve the mission scope\nin every mode."));
     }
 
     #[test]

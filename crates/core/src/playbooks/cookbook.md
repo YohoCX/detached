@@ -3,7 +3,8 @@
 Recipes for Detached's host tools. A `graphql` block is a `detached_read` query; a `json` block is
 `detached_act`'s arguments. Replace `<...>` with values from an earlier answer. Repo paths are
 absolute; take them from the first recipe. An action your session lacks is refused by name.
-In Auto or Full mode the actions the owner would confirm run at once: use them on your own.
+Auto or Full may skip eligible action confirmations. The owner must approve the mission scope
+in every mode. Each recipe describes the action-specific confirmation.
 
 ## Start a mission
 
@@ -208,8 +209,9 @@ and state; read them at once.
 ```json
 {"action": "work", "args": {"repo": "<session worktree path>", "brief": "Goal, allowed changes, expected result, check", "scope": {"items": 1, "files": 3, "repos": 1, "owner_decisions": 0, "fits_context": true}}}
 ```
-Under the Council launch setting, so the owner may confirm first unless you are in Auto or Full
-mode. Returns the worker's id; its final report arrives in `inbox` with `report: true`.
+For a mission, record and obtain approval for the exact assignment through `mission` before
+launch. The separate launch confirmation follows the Council setting and permission mode. Returns
+the worker's id; its final report arrives in `inbox` with `report: true`.
 
 ### Run a multi-step plan
 ```graphql
@@ -218,8 +220,9 @@ mode. Returns the worker's id; its final report arrives in `inbox` with `report:
 ```json
 {"action": "loop", "args": {"repo": "<stage worktree path>", "branch": "<stage branch>", "steps": [{"item": "Add the parser", "check": "Its tests pass", "paths": ["src/parse.rs"]}], "budget": 2000000}}
 ```
-The owner confirms the plan unless you are in Auto or Full mode. Returns its id; progress and
-pauses arrive as inbox reports.
+For a mission, record and obtain approval for the exact plan through `mission` before launch.
+Auto or Full may skip the separate launch confirmation. Returns the plan id; progress and pauses
+arrive as inbox reports.
 
 ### Retry a paused step
 ```json

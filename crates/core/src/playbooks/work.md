@@ -1,8 +1,8 @@
 # Work
 
 Choose one worker when there is one checkable result and the work fits in one agent context.
-Ask the owner for the goal, limits, what done looks like, and how to check it. Resolve open
-decisions before dispatch.
+Ask the owner only for missing goal, limits, acceptance or verification. Resolve open decisions
+and record the exact assignment for mission scope approval before dispatch.
 
 Use the session's worktrees. If the needed repositories are missing, propose their assembly
 through `detached_act` and, unless you are in Auto or Full mode, wait for the owner to confirm. Brief the worker on the checkout,
