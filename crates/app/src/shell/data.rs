@@ -1369,6 +1369,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn main_row_waits_for_every_checkout_before_reporting_clean(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
         let sb = Sandbox::new();
         for repo in ["repos/a", "repos/b"] {
             sb.git(sb.dir.path(), &["init", "-q", repo]);

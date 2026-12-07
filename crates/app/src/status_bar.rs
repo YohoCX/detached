@@ -84,6 +84,15 @@ impl Render for StatusBar {
                                 })
                                 .detach();
                         })
+                })
+                .when(!error, |b| {
+                    b.role(Role::Button)
+                        .aria_label(format!("Dismiss status message: {}", m.text))
+                        .tab_index(0)
+                        .on_hint_click(move |_, _, cx| {
+                            Activity::global(cx)
+                                .update(cx, |a, cx| a.clear_message_if_current(version, cx));
+                        })
                 });
             let message = div()
                 .flex()

@@ -1595,6 +1595,34 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_status_error_opens_its_full_text_and_copies_without_dismissing(cx: &mut TestAppContext) {
+        let (_dir, w) = open_shell(cx);
+        let full = format!(
+            "Could not update the checkout: {}",
+            "Git detail. ".repeat(40)
+        );
+        activity(cx, |a, cx| a.say(full.clone(), true, cx));
+        act(cx, w, |window, cx| window.click("status.message", cx));
+        let (title, detail) = cx.pending_prompt().expect("error details");
+        assert_eq!(title, "Error details");
+        assert_eq!(detail, full);
+
+        activity(cx, |a, cx| a.say("A newer failure", true, cx));
+        cx.simulate_prompt_answer("Copy");
+        cx.run_until_parked();
+        let copied = cx.update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some(full.as_str()));
+        assert_eq!(
+            activity(cx, |a, _| a.message.as_ref().map(|m| m.text.clone())).as_deref(),
+            Some("A newer failure")
+        );
+        act(cx, w, |window, cx| {
+            window.click("status.dismiss_message", cx)
+        });
+        assert!(activity(cx, |a, _| a.message.is_none()));
+    }
+
+    #[gpui_kit::test]
     fn the_message_clears_on_click_and_a_notice_on_close(cx: &mut TestAppContext) {
         let (_dir, w) = open_shell(cx);
         activity(cx, |s, cx| s.say("Fetched 3 of 3 repositories", false, cx));
