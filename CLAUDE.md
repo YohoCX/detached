@@ -42,7 +42,9 @@ make fmt      # cargo fmt over the workspace
 make build    # the packages for this OS under target/package (scripts/package.sh)
 make e2e-app  # macOS: packages Detached.app and runs its --self-test through LaunchServices
 make sign-setup  # once, macOS: the "Detached Dev" signing identity that make build uses
-make release  # tags v<version in Cargo.toml>; release.yml builds, signs and publishes it
+make release  # tags v<version in Cargo.toml> once Check passed on HEAD; release.yml builds, signs and
+              # publishes it. First run Check by hand, and `gh workflow run release.yml` (build only)
+              # when packaging changed
 make adapters-sign  # the owner's fallback to adapters.yml, which signs in CI: signs
                     # adapters/adapters.json (entry=<entry.json> adds one); the first run makes the key
 ```

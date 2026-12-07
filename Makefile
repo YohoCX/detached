@@ -78,6 +78,6 @@ e2e-app:
 adapters-sign:
 	./scripts/adapters-sign.sh $(entry)
 
-# Tags v<version from Cargo.toml>; CI builds every platform and publishes the release.
+# Tags v<version from Cargo.toml> once Check passed on HEAD; CI builds every platform and publishes it.
 release:
 	./scripts/release.sh
