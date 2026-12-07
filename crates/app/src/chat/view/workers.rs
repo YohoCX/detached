@@ -78,8 +78,21 @@ fn rows(chat: &Chat, cx: &App) -> BTreeMap<String, WorkerRow> {
                 Item::Ask {
                     tool,
                     answer: Answer::Waiting,
+                    questions,
                     ..
-                } => tool.title.as_deref(),
+                } => Some(
+                    questions
+                        .iter()
+                        .map(|question| question.question.trim())
+                        .find(|question| !question.is_empty())
+                        .or_else(|| {
+                            tool.title
+                                .as_deref()
+                                .map(str::trim)
+                                .filter(|title| !title.is_empty())
+                        })
+                        .unwrap_or("Waiting for approval"),
+                ),
                 _ => None,
             });
             (
