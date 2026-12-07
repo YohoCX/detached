@@ -880,9 +880,16 @@ fn replies_and_resolves_a_gitlab_thread(cx: &mut TestAppContext) {
         "Escape closes a reply"
     );
     click_in(cx, th, "thread.reply");
-    cx.input("Because");
+    let answer = "Because the seed is shared.\nThe other case remains independent.";
+    cx.input(answer);
+    cx.press("escape");
+    assert_eq!(
+        label_in(cx, th, "thread.reply").as_deref(),
+        Some("Resume reply")
+    );
+    click_in(cx, th, "thread.reply");
     cx.press("secondary-enter");
-    let reply = json!({ "body": "Because" });
+    let reply = json!({ "body": answer });
     wait_until(cx, |_| {
         sent(
             &forge,
@@ -892,7 +899,7 @@ fn replies_and_resolves_a_gitlab_thread(cx: &mut TestAppContext) {
         )
     });
     wait_until(cx, |cx| {
-        label_in(cx, th, ("note", 1usize)).as_deref() == Some("Because")
+        label_in(cx, th, ("note", 1usize)).as_deref() == Some(answer)
     });
     settle(cx);
     assert!(
