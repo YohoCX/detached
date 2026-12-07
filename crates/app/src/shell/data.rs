@@ -635,6 +635,7 @@ fn session_work(id: &str, cx: &App) -> Option<(Signal, String)> {
         match plan.state {
             StepState::Paused(_) => return Some((Signal::Wait, "Plan paused".into())),
             StepState::Sleeping(_) => return Some((Signal::Wait, "Waiting for quota".into())),
+            StepState::Settled(_) => {}
             _ => working = true,
         }
     }
@@ -712,18 +713,14 @@ pub(crate) fn mission_cards(cx: &App) -> (Vec<MissionCard>, Vec<MissionCard>) {
         let merge_summary = acceptance::loaded_preview(cx, set).map(readiness::summary);
 
         if work.is_some() || problems || changed > 0 || !review_ahead {
-            let (signal, pill_signal, pill_label) = if problems {
-                (Signal::Fail, Signal::Fail, "Needs attention".into())
-            } else if let Some((signal, label)) = work {
+            let (signal, pill_signal, pill_label) = if let Some((signal, label)) = work {
                 (signal, signal, label)
+            } else if problems {
+                (Signal::Fail, Signal::Fail, "Needs attention".into())
             } else if changed > 0 {
-                (
-                    Signal::Neutral,
-                    Signal::Neutral,
-                    "Uncommitted changes".into(),
-                )
+                (Signal::Neutral, Signal::Neutral, "Changes present".into())
             } else {
-                (Signal::Neutral, Signal::Neutral, "Idle".into())
+                (Signal::Neutral, Signal::Neutral, "No activity".into())
             };
             working.push(MissionCard {
                 session_id: set.id.clone(),

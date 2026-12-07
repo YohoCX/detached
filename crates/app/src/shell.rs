@@ -1325,6 +1325,8 @@ impl Render for Shell {
                     pane.mr(space::MD).child(rails::full_left(
                         rails::LeftData {
                             view: self.view,
+                            explorer_open: files.is_some(),
+                            narrow: list.is_some_and(|width| width < theme::scale(px(245.))),
                             waiting_count,
                             waiting: &waiting,
                             attention: &attention,
