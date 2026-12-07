@@ -24,6 +24,8 @@ main() {
   curl -fL --progress-bar "$url" -o "$tmp/Detached.zip"
   ditto -x -k "$tmp/Detached.zip" "$tmp"
   codesign --verify --deep --strict "$tmp/Detached.app"
+  codesign -dvv "$tmp/Detached.app" 2>&1 | grep -q 'Authority=Detached Dev' ||
+    { echo "Detached.app is not signed by Detached Dev." >&2; exit 1; }
   # Not notarized: a quarantined copy would be blocked by Gatekeeper.
   xattr -dr com.apple.quarantine "$tmp/Detached.app"
 
