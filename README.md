@@ -19,9 +19,10 @@ curl -fsSL https://github.com/YohoCX/detached/releases/latest/download/install.s
   DETACHED_URL=https://github.com/YohoCX/detached/releases/download/v0.8.0/Detached-macos-x64.zip sh
 ```
 
-On Linux x86-64 with a Vulkan or GL driver, download `Detached-linux-amd64.deb` or
-`Detached-linux-x86_64.AppImage`. Use the `.deb` for the systemd host service. App updates appear
-in Settings › Updates. Update a Debian install with the new package.
+On Linux x86-64 with a Vulkan or GL driver, download `Detached-linux-amd64.deb`,
+`Detached-linux-x86_64.rpm` or `Detached-linux-x86_64.AppImage`. Use the `.deb` or `.rpm` for the
+systemd host service; on Fedora, `sudo dnf install ./Detached-linux-x86_64.rpm`. App updates appear
+in Settings › Updates. Update a deb or rpm install with the new package.
 [Downloads and release notes](https://github.com/YohoCX/detached/releases/latest)
 
 ## Work with your repositories
@@ -77,7 +78,7 @@ at future graphical logins, enable **Settings › Remote › Start at login**. T
 the app’s installed location and the config, data and cache directories selected when enabled.
 
 1. On the host, open **Settings › Remote › Set up remote…** and enable access. On Linux, **Start at login**
-   enables the Debian package's user service and linger so it can run after logout and at boot.
+   enables the deb or rpm package's user service and linger so it can run after logout and at boot.
    If a standalone window is already running, quit it and start the service with
    `systemctl --user start detached.service`. A desktop launch opens the host's window on request.
 2. Choose **Invite device** and copy the one-time invitation. It expires in five minutes.
