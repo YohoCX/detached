@@ -190,8 +190,8 @@ impl Labels {
         !self.labels.is_empty()
     }
 
-    pub(crate) fn open(&mut self, window: &Window, cx: &App) {
-        self.clear();
+    pub(crate) fn open(&mut self, window: &Window, cx: &mut App) {
+        self.clear(cx);
         let Some(registry) = cx.try_global::<Targets>() else {
             return;
         };
@@ -220,11 +220,21 @@ impl Labels {
             })
             .collect();
         self.focus = window.focused(cx);
+        if self.is_open() {
+            kernel::activity::Activity::global(cx).update(cx, |activity, cx| {
+                activity.set_notice_hint_mode(true, cx);
+            });
+        }
     }
 
-    pub(crate) fn clear(&mut self) -> bool {
+    pub(crate) fn clear(&mut self, cx: &mut App) -> bool {
         let was_open = self.is_open();
         *self = Self::default();
+        if was_open {
+            kernel::activity::Activity::global(cx).update(cx, |activity, cx| {
+                activity.set_notice_hint_mode(false, cx);
+            });
+        }
         was_open
     }
 
@@ -233,7 +243,7 @@ impl Labels {
             return;
         }
         if !keymap::navigating(window) || window.focused(cx) != self.focus {
-            self.clear();
+            self.clear(cx);
             window.refresh();
             return;
         }
@@ -241,7 +251,7 @@ impl Labels {
             return;
         }
         if key.modifiers != Modifiers::none() {
-            self.clear();
+            self.clear(cx);
             window.refresh();
             return;
         }
@@ -283,18 +293,18 @@ impl Labels {
                 return;
             }
         }
-        self.clear();
+        self.clear(cx);
         window.refresh();
     }
 
     pub(crate) fn render(
         &mut self,
         window: &Window,
-        cx: &App,
+        cx: &mut App,
         on_scroll: impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static,
     ) -> Option<gpui_kit::Deferred> {
         if window.focused(cx) != self.focus {
-            self.clear();
+            self.clear(cx);
         }
         if !self.is_open() {
             return None;

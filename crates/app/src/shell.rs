@@ -659,8 +659,8 @@ impl Shell {
                     window.defer(cx, dock::restore);
                 }
             }),
-            cx.observe_window_bounds(window, |this, window, _| {
-                this.labels.clear();
+            cx.observe_window_bounds(window, |this, window, cx| {
+                this.labels.clear(cx);
                 window.refresh();
             }),
             cx.observe_window_appearance(window, |_, window, cx| ui::theme::sync(window, cx)),
@@ -672,7 +672,7 @@ impl Shell {
                         dock::sync_chat_visibility(cx);
                     });
                 } else {
-                    if this.labels.clear() {
+                    if this.labels.clear(cx) {
                         window.refresh();
                     }
                     invalidate::deactivated(cx);
@@ -1431,6 +1431,13 @@ impl Render for Shell {
                 })
         });
 
+        let label_scroll = cx.listener(|this, _, w, cx| {
+            if this.labels.clear(cx) {
+                w.refresh();
+            }
+        });
+        let labels = self.labels.render(window, cx, label_scroll);
+
         div()
             .key_context(if review {
                 keymap::REVIEW
@@ -1441,7 +1448,7 @@ impl Render for Shell {
             .on_key_down(cx.listener(Self::overview_key))
             .capture_any_mouse_down(cx.listener(|this, _, w, cx| {
                 keymap::DoubleShift::reset(cx);
-                if this.labels.clear() {
+                if this.labels.clear(cx) {
                     w.refresh();
                 }
             }))
@@ -1488,15 +1495,7 @@ impl Render for Shell {
             .children(self.overlays.iter().cloned())
             .child(self.overlay_layer.clone())
             .child(self.notices.clone())
-            .children(self.labels.render(
-                window,
-                cx,
-                cx.listener(|this, _, w, _| {
-                    if this.labels.clear() {
-                        w.refresh();
-                    }
-                }),
-            ))
+            .children(labels)
             .children(key_hints::which_key(window, cx))
     }
 }

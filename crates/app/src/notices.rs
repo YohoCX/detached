@@ -1,14 +1,14 @@
 //! Action toasts at bottom right on `ui::overlay::toast_stack`: one monochrome primary action
 //! each, auto-dismiss except failures, hover pauses countdown; replaces and feeds `Activity::notices`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use detached_core::error::Result;
 use detached_core::os;
 use gpui_kit::base::{SelectableText, TestSupportExt};
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ClipboardItem, Context, InteractiveElement, IntoElement,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, FocusHandle, InteractiveElement, IntoElement,
     ParentElement, Render, StatefulInteractiveElement, Styled, Subscription, SystemNotification,
     Task, Window, div, relative,
 };
@@ -23,6 +23,7 @@ use crate::{actions, dock, sessions, shell};
 
 pub struct Notices {
     notified: HashSet<u64>,
+    focus: HashMap<u64, (FocusHandle, [Subscription; 2])>,
     _activity: Subscription,
 }
 
@@ -30,6 +31,7 @@ impl Notices {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Notices {
             notified: HashSet::new(),
+            focus: HashMap::new(),
             _activity: cx.observe(&Activity::global(cx), |_, _, cx| cx.notify()),
         }
     }
@@ -62,6 +64,20 @@ impl Render for Notices {
         let activity = Activity::global(cx);
         let notices = activity.read(cx).notices.clone();
         self.mirror_unfocused(&notices, window, cx);
+        self.focus.retain(|id, _| notices.iter().any(|n| n.id == *id));
+        for notice in &notices {
+            self.focus.entry(notice.id).or_insert_with(|| {
+                let id = notice.id;
+                let focus = cx.focus_handle();
+                let enter = cx.on_focus_in(&focus, window, move |_, _, cx| {
+                    Activity::global(cx).update(cx, |a, cx| a.set_notice_keyboard_paused(id, true, cx));
+                });
+                let leave = cx.on_focus_out(&focus, window, move |_, _, _, cx| {
+                    Activity::global(cx).update(cx, |a, cx| a.set_notice_keyboard_paused(id, false, cx));
+                });
+                (focus, [enter, leave])
+            });
+        }
         if notices.is_empty() {
             return div().into_any_element();
         }
@@ -72,7 +88,8 @@ impl Render for Notices {
                     let a = activity.read(cx);
                     (a.remaining(n.id), a.is_paused(n.id))
                 };
-                toast(n, remaining, paused, cx)
+                let focus = &self.focus[&n.id].0;
+                toast(n, remaining, paused, focus, cx)
             })
             .collect();
         toast_stack(items).into_any_element()
@@ -97,6 +114,7 @@ fn toast(
     n: Notice,
     remaining: Option<(u64, u64)>,
     paused: bool,
+    focus: &FocusHandle,
     cx: &App,
 ) -> impl IntoElement + use<> {
     let t = theme(cx);
@@ -110,6 +128,7 @@ fn toast(
         "Dismiss",
     )
     .test_support()
+    .tab_index(0)
     .h(segment::height())
     .min_w(segment::height())
     .on_hint_click(dismiss)
@@ -151,6 +170,7 @@ fn toast(
             ui::primary_button("toast.action", label.clone(), cx)
                 .test_support()
                 .aria_label(label)
+                .tab_index(0)
                 .h(segment::height())
                 .px(space::LG)
                 .on_hint_click(move |_, w, cx| {
@@ -164,6 +184,7 @@ fn toast(
             ui::primary_button("open", "Open file", cx)
                 .test_support()
                 .aria_label("Open file")
+                .tab_index(0)
                 .h(segment::height())
                 .px(space::LG)
                 .on_hint_click(move |_, _, cx| {
@@ -177,6 +198,7 @@ fn toast(
             ui::primary_button("reveal", "Show in folder", cx)
                 .test_support()
                 .aria_label("Show in folder")
+                .tab_index(0)
                 .h(segment::height())
                 .px(space::LG)
                 .on_hint_click(move |_, _, cx| {
@@ -195,6 +217,7 @@ fn toast(
         Some(
             ui::primary_button("copy", "Copy", cx)
                 .test_support()
+                .tab_index(0)
                 .h(segment::height())
                 .px(space::LG)
                 .on_hint_click(move |_, _, cx| {
@@ -208,8 +231,8 @@ fn toast(
 
     let status_text = match remaining {
         None => "Stays until dismissed".to_string(),
-        Some(_) if paused => "Paused on hover".to_string(),
-        Some((rem, _)) => format!("{}s · hover pauses", rem.div_ceil(1000)),
+        Some((rem, _)) if paused => format!("{}s · Paused", rem.div_ceil(1000)),
+        Some((rem, _)) => format!("{}s · Pauses on hover or keyboard focus", rem.div_ceil(1000)),
     };
     let progress = remaining.map(|(rem, total)| {
         let frac = if total == 0 {
@@ -246,6 +269,7 @@ fn toast(
         .children(primary);
 
     let card = toast_card(("notice", id as usize), signal, n.title, Some(close), cx)
+        .track_focus(focus)
         .on_hover(move |hovered: &bool, _, cx| {
             Activity::global(cx).update(cx, |a, cx| a.set_paused(id, *hovered, cx));
         })

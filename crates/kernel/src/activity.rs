@@ -123,6 +123,8 @@ pub struct Activity {
     last_notice: u64,
     timers: HashMap<u64, (u64, u64)>,
     paused: HashSet<u64>,
+    keyboard_paused: HashSet<u64>,
+    hint_mode: bool,
 }
 
 struct GlobalActivity(Entity<Activity>);
@@ -312,10 +314,11 @@ impl Activity {
     }
 
     fn tick_notice(&mut self, id: u64, step: u64, cx: &mut Context<Self>) -> bool {
+        let paused = self.is_paused(id);
         let Some((remaining, _)) = self.timers.get_mut(&id) else {
             return false;
         };
-        if self.paused.contains(&id) {
+        if paused {
             return true;
         }
         *remaining = remaining.saturating_sub(step);
@@ -333,7 +336,7 @@ impl Activity {
     }
 
     pub fn is_paused(&self, id: u64) -> bool {
-        self.paused.contains(&id)
+        self.hint_mode || self.paused.contains(&id) || self.keyboard_paused.contains(&id)
     }
 
     pub fn set_paused(&mut self, id: u64, paused: bool, cx: &mut Context<Self>) {
@@ -343,6 +346,24 @@ impl Activity {
             self.paused.remove(&id)
         };
         if changed {
+            cx.notify();
+        }
+    }
+
+    pub fn set_notice_keyboard_paused(&mut self, id: u64, paused: bool, cx: &mut Context<Self>) {
+        let changed = if paused {
+            self.timers.contains_key(&id) && self.keyboard_paused.insert(id)
+        } else {
+            self.keyboard_paused.remove(&id)
+        };
+        if changed {
+            cx.notify();
+        }
+    }
+
+    pub fn set_notice_hint_mode(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.hint_mode != open {
+            self.hint_mode = open;
             cx.notify();
         }
     }
@@ -385,6 +406,7 @@ impl Activity {
         self.notices.retain(|n| n.id != id);
         self.timers.remove(&id);
         self.paused.remove(&id);
+        self.keyboard_paused.remove(&id);
         cx.notify();
     }
 
