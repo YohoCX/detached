@@ -502,6 +502,31 @@ impl Log {
         cx.notify();
     }
 
+    fn keyboard_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((index, row)) = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| self.sel.contains(&row.sha))
+            .min_by_key(|(index, _)| index.abs_diff(self.anchor))
+        else {
+            return;
+        };
+        let sha = row.sha.clone();
+        let at = {
+            let scroll = self.scroll.0.borrow();
+            let bounds = scroll.base_handle.bounds();
+            let height = theme::scale(px(ROW));
+            let center =
+                bounds.top() + scroll.base_handle.offset().y + height * (index as f32 + 0.5);
+            Point {
+                x: bounds.left() + space::MD,
+                y: center.clamp(bounds.top(), bounds.bottom()),
+            }
+        };
+        self.menu(&sha, at, window, cx);
+    }
+
     fn menu(&mut self, sha: &str, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(repo), Some(i)) = (self.filters.repo.clone(), self.index(sha)) else {
             return;
@@ -852,7 +877,8 @@ impl Log {
                     )
                     .on_hint_click(cx.listener({
                         let sha = sha.clone();
-                        move |this, e: &ClickEvent, _, cx| {
+                        move |this, e: &ClickEvent, window, cx| {
+                            this.focus.focus(window, cx);
                             let m = e.modifiers();
                             let how = match (m.shift, m.secondary(cx)) {
                                 (true, _) => Pick::Range,
@@ -1013,7 +1039,17 @@ impl Render for Log {
                 .child(canvas(measure, |_, _, _, _| {}).absolute().size_full())
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
                     let m = &e.keystroke.modifiers;
-                    if e.keystroke.key == "space"
+                    let key = e.keystroke.key.as_str();
+                    if (key == "menu" || (key == "f10" && m.shift))
+                        && !m.control
+                        && !m.alt
+                        && !m.platform
+                    {
+                        this.keyboard_menu(w, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if key == "space"
                         && !m.control
                         && !m.alt
                         && !m.platform

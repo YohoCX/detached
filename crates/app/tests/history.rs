@@ -1288,6 +1288,23 @@ fn a_taken_branch_name_raises_the_error_notice(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn the_context_menu_keys_use_the_selected_commit(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, layout);
+    let revision = cx.sb.git(&cx.sb.solo(), &["rev-parse", "HEAD~1"]);
+    toggle_log(cx);
+    wait_for_status(cx, "3 commits");
+    click_row(cx, 1, Modifiers::none());
+    let action = format!("Copy revision {}", &revision[..8]);
+    for key in ["shift-f10", "menu"] {
+        cx.press(key);
+        assert!(cx.update(|w, cx| menu::pick(&action, w, cx)), "{key}");
+        settle(cx);
+        assert_eq!(copied(cx).as_ref(), Some(&revision));
+        assert_eq!(selection(cx, 3), [false, true, false]);
+    }
+}
+
+#[gpui_kit::test]
 fn checkout_revision_detaches_head_at_the_row(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
     let solo = cx.sb.solo();
