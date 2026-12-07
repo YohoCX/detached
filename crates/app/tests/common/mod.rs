@@ -18,7 +18,8 @@ use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::platform::{current_headless_renderer, current_platform};
 use gpui_kit::test::{ElementSnapshot, TestWindowExt};
 use gpui_kit::{
-    AnyWindowHandle, App, Context, ElementId, HeadlessAppContext, TestAppContext, VisualTestContext,
+    AnyWindowHandle, App, Context, ElementId, HeadlessAppContext, ScrollDelta, TestAppContext,
+    VisualTestContext, point, px,
 };
 use kernel::activity::Activity;
 use kernel::calls::Pipe;
@@ -553,6 +554,25 @@ pub fn settle(cx: &TestAppContext) {
 #[track_caller]
 pub fn wait_until(cx: &mut VisualTestContext, done: impl FnMut(&mut VisualTestContext) -> bool) {
     wait_for(cx, Duration::from_secs(30), done);
+}
+
+pub fn reveal_setting(cx: &mut VisualTestContext, id: &'static str) {
+    wait_until(cx, |cx| cx.find(id).is_some());
+    let control = cx.find(id).unwrap();
+    if !control.visible() {
+        let body = cx.find("settings.body").unwrap().bounds();
+        let scroll = body.bottom() - control.bounds().bottom() - px(12.);
+        cx.update(|w, cx| {
+            w.scroll(
+                "settings.body",
+                ScrollDelta::Pixels(point(px(0.), scroll)),
+                cx,
+            );
+        });
+    }
+    wait_until(cx, |cx| {
+        cx.find(id).is_some_and(|control| control.visible())
+    });
 }
 
 /// `wait_until` for what the OS's file events deliver, which a loaded machine can hold back.
