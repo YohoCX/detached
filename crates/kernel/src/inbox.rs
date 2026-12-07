@@ -885,7 +885,7 @@ pub fn stop_preview(cx: &App, session: &Session) -> Vec<String> {
         .map(|group| group.members.clone())
         .unwrap_or_default();
     let included = |worker: &str| worker == id || members.iter().any(|member| member == worker);
-    let mut rows: Vec<_> = session::all(cx)
+    let mut rows: Vec<_> = workers(session.workspace(), cx)
         .filter_map(|agent| {
             let agent = agent.read(cx);
             let worker = agent.id.as_deref()?;

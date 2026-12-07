@@ -339,13 +339,15 @@ fn snapshot(cx: &App, scope: &ScopeId, who: &Identity, held: &Held) -> Snap {
             })
             .flatten()
     });
-    let awaiting_repos = workset.map_or_else(Vec::new, |set| {
-        set.members
-            .iter()
-            .filter(|member| member.state != detached_core::sessions::MemberState::Ready)
-            .cloned()
-            .collect()
-    });
+    let awaiting_repos = workset
+        .filter(|_| catalog.is_some())
+        .map_or_else(Vec::new, |set| {
+            set.members
+                .iter()
+                .filter(|member| member.state != detached_core::sessions::MemberState::Ready)
+                .cloned()
+                .collect()
+        });
     let named = who
         .workset
         .as_ref()

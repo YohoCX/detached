@@ -361,9 +361,10 @@ impl RenderOnce for Path {
         let status = window.use_keyed_state(
             SharedString::from(format!("settings.copy-path.{full}")),
             cx,
-            |_, _| None::<Instant>,
+            |_, cx| (None::<Instant>, cx.focus_handle().tab_stop(true)),
         );
-        let copied = status.read(cx).is_some();
+        let (stamp, focus) = status.read(cx);
+        let (copied, focus) = (stamp.is_some(), focus.clone());
         let label = if copied { "Copied" } else { "Copy path" };
         let t = theme(cx);
         div()
@@ -391,11 +392,13 @@ impl RenderOnce for Path {
                     label,
                 )
                 .test_support()
+                .role(Role::Button)
                 .aria_label(label)
+                .track_focus(&focus)
                 .on_hint_click(move |_, window, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(copied_path.to_string()));
                     let now = cx.background_executor().now();
-                    status.update(cx, |stamp, _| *stamp = Some(now));
+                    status.update(cx, |(stamp, _), _| *stamp = Some(now));
                     window.refresh();
                     let status = status.downgrade();
                     let timer = cx.background_executor().timer(Duration::from_secs(2));
@@ -404,9 +407,9 @@ impl RenderOnce for Path {
                             timer.await;
                             let _ = cx.update(|window, cx| {
                                 if let Some(status) = status.upgrade()
-                                    && status.read(cx).as_ref() == Some(&now)
+                                    && status.read(cx).0 == Some(now)
                                 {
-                                    status.update(cx, |stamp, _| *stamp = None);
+                                    status.update(cx, |(stamp, _), _| *stamp = None);
                                     window.refresh();
                                 }
                             });

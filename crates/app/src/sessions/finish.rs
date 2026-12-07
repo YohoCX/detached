@@ -115,6 +115,14 @@ fn selected(target: &Target, session: &str) -> bool {
     }
 }
 
+fn agents(scope: &kernel::calls::ScopeId, cx: &App) -> Vec<Entity<session::Session>> {
+    let mut seen = std::collections::HashSet::new();
+    kernel::inbox::workers(scope, cx)
+        .chain(kernel::chat::all(scope, cx).flat_map(|chat| chat.read(cx).sessions.iter().cloned()))
+        .filter(|entity| seen.insert(entity.entity_id()))
+        .collect()
+}
+
 fn preview(scope: &Scope, workspace_name: &str, target: &Target, cx: &App) -> Preview {
     let workspace = Workspace::get(cx);
     let sets = workspace.sessions_in(scope.id());
@@ -174,7 +182,7 @@ fn preview(scope: &Scope, workspace_name: &str, target: &Target, cx: &App) -> Pr
             title: tab.title(cx).to_string(),
         })
     });
-    let agents = session::all(cx).filter_map(|entity| {
+    let agents = agents(scope.id(), cx).into_iter().filter_map(|entity| {
         let run = entity.read(cx);
         let id = run.who.workset.as_ref().map_or(MAIN, |(_, id)| id.as_str());
         let plan_active = session::plan_loop::plans(scope.id(), cx).any(|p| {
@@ -444,7 +452,7 @@ async fn execute(
         Job::Agent { session, entry, .. } => {
             let running = cx
                 .update(|_, cx| {
-                    session::all(cx).any(|a| {
+                    agents(scope.id(), cx).into_iter().any(|a| {
                         let a = a.read(cx);
                         a.workspace() == scope.id()
                             && a.entry_id() == entry
@@ -466,7 +474,7 @@ async fn execute(
             for _ in 0..20 {
                 let busy = cx
                     .update(|_, cx| {
-                        session::all(cx).any(|a| {
+                        agents(scope.id(), cx).into_iter().any(|a| {
                             let a = a.read(cx);
                             a.workspace() == scope.id() && a.entry_id() == entry && a.busy()
                         })

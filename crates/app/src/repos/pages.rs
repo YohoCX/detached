@@ -801,10 +801,7 @@ impl Model {
                 .child(
                     ui::input(&self.git, cx)
                         .id("settings.gitPath")
-                        .aria_label("Git binary")
-                        .when_some(self.git_errors[0].clone(), |field, error| {
-                            field.aria_description(error)
-                        }),
+                        .aria_label(field_label("Git binary", self.git_errors[0].as_deref())),
                 )
                 .children(
                     self.git_errors[0]
@@ -840,10 +837,10 @@ impl Model {
                 .child(
                     ui::input(&self.auto_fetch, cx)
                         .id("settings.autoFetchSeconds")
-                        .aria_label("Auto-fetch interval")
-                        .aria_description(self.git_errors[1].clone().unwrap_or_else(|| {
-                            "Seconds between fetches. Set to 0 to turn off.".into()
-                        })),
+                        .aria_label(field_label(
+                            "Auto-fetch interval. Seconds between fetches. Set to 0 to turn off.",
+                            self.git_errors[1].as_deref(),
+                        )),
                 )
                 .children(
                     self.git_errors[1]
@@ -883,6 +880,10 @@ impl Model {
         )
         .child(card(None, None, rows, cx))
     }
+}
+
+fn field_label(label: &str, error: Option<&str>) -> String {
+    error.map_or_else(|| label.to_owned(), |error| format!("{label}. {error}"))
 }
 
 fn form_view(
@@ -930,8 +931,7 @@ fn form_view(
                     ui::input(&f.base, cx)
                         .disabled(fixed)
                         .id("accounts.base")
-                        .aria_label("Base URL (required)")
-                        .when_some(required[0], |field, error| field.aria_description(error)),
+                        .aria_label(field_label("Base URL (required)", required[0])),
                 )
                 .children(required[0].map(|e| error("accounts.base.error", e, cx))),
         ))
@@ -941,8 +941,7 @@ fn form_view(
                 .child(
                     ui::input(&f.user, cx)
                         .id("accounts.user")
-                        .aria_label("Username (required)")
-                        .when_some(required[1], |field, error| field.aria_description(error)),
+                        .aria_label(field_label("Username (required)", required[1])),
                 )
                 .children(required[1].map(|e| error("accounts.user.error", e, cx))),
         ))

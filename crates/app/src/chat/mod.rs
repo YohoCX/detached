@@ -729,7 +729,7 @@ pub(crate) fn answer(run: &Entity<Session>, id: String, answer: AskAnswer, cx: &
 }
 
 pub(crate) fn stop(chat: &Entity<Chat>, window: &mut Window, cx: &mut App) {
-    let Some(session) = chat.read(cx).current() else {
+    let Some(session) = chat.read(cx).current().cloned() else {
         return;
     };
     let entry = session.read(cx).entry_id().to_string();
