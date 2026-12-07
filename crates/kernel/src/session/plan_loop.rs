@@ -1594,7 +1594,7 @@ mod tests {
         use detached_core::state::AppState;
 
         use super::super::Answer as SessionAnswer;
-        use super::super::tests::{Fake, boot_fake, plan_room};
+        use super::super::tests::{Fake, act_prompt, approve_fixture_mission, boot_fake, plan_room};
         use crate::calls::{AskAnswer, ChatAction, OpenChat, WriteOutcome};
         use crate::chat;
         use crate::inbox::{MessageAction, Messages};
@@ -1633,7 +1633,12 @@ mod tests {
                 {"item": "Second step", "check": "Check the second result"}
             ]
         }});
-        let prompt = format!("act {}", launch.to_string().replace(';', r"\u003b"));
+        approve_fixture_mission(
+            &f.core,
+            &(workspace.clone(), workset.clone()),
+            std::slice::from_ref(&launch),
+        );
+        let prompt = act_prompt(&launch);
         let chat = executor
             .block_test(cx.read(|cx| {
                 scope.open_chat(

@@ -451,6 +451,52 @@ pub(crate) fn turn(s: &Entity<Session>, prompt: &str, cx: &mut TestAppContext) -
     said(s, from, cx)
 }
 
+pub(super) fn act_prompt(act: &Value) -> String {
+    format!("act {}", act.to_string().replace(';', r"\u003b"))
+}
+
+fn fixture_mission_brief(acts: &[Value]) -> detached_core::sessions::mission::Brief {
+    let mut brief = detached_core::sessions::mission::Brief {
+        goal: "Exercise the synthetic assignment".into(),
+        limits: "Work only in the attached fixture checkout".into(),
+        acceptance: "The assigned worker or plan reports a result".into(),
+        verification: "Inspect the synthetic result and saved records".into(),
+        ..Default::default()
+    };
+    for act in acts {
+        match serde_json::from_value(act.clone()).unwrap() {
+            Act::Work(work) => brief.workers.push(work),
+            Act::Loop(plan) => brief.loops.push(plan),
+            act => panic!("Expected a worker or plan launch, got {act:?}"),
+        }
+    }
+    brief
+}
+
+/// Existing worker and loop scenarios start after the owner has agreed to their exact assignments.
+pub(super) fn approve_fixture_mission(
+    core: &detached_core::state::AppState,
+    owner: &(String, String),
+    acts: &[Value],
+) {
+    use detached_core::sessions::mission;
+
+    let draft = mission::propose(core, owner, fixture_mission_brief(acts)).unwrap();
+    let agreed = mission::approve(core, owner, draft.revision, "fixture-owner".into(), 1).unwrap();
+    assert!(agreed.approved());
+}
+
+pub(super) fn approve_chat_assignments(
+    chat: &Entity<Session>,
+    acts: &[Value],
+    cx: &TestAppContext,
+) {
+    cx.read(|cx| {
+        let owner = chat.read(cx).who.workset.as_ref().unwrap();
+        approve_fixture_mission(crate::core(cx), owner, acts);
+    });
+}
+
 fn said(s: &Entity<Session>, from: usize, cx: &mut TestAppContext) -> String {
     s.read_with(cx, |s, _| {
         let text = s.items[from..].iter().filter_map(|i| match i {
@@ -1034,6 +1080,87 @@ fn a_worker_takes_the_conductor_s_permission_mode(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_mission_requires_the_owners_approval_for_its_recorded_assignments(cx: &mut TestAppContext) {
+    use detached_core::sessions::mission::{self, Proposal};
+
+    let f = boot_fake(cx, Fake::Claude);
+    let (chat, checkout) = resilience::conductor(&f, cx);
+    let owner = chat.read_with(cx, |s, _| s.who.workset.clone().unwrap());
+    let work = resilience::work(&checkout, "fake: say Approved worker.");
+    let loop_act = json!({"action": "loop", "args": {
+        "repo": checkout, "branch": "worker-tree", "steps": [{"item": "Review", "check": "true"}],
+    }});
+    let acts = [work.clone(), loop_act];
+    for value in &acts {
+        let act = serde_json::from_value(value.clone()).unwrap();
+        cx.read(|cx| {
+            let error = super::mission::authorize(chat.read(cx), &act, cx).unwrap_err();
+            assert!(
+                error.contains("Clarify goal, limits, acceptance, verification"),
+                "{error}"
+            );
+        });
+    }
+    let propose = |brief| {
+        act_prompt(
+            &serde_json::to_value(Act::Mission(Proposal {
+                brief,
+                request_approval: true,
+            }))
+            .unwrap(),
+        )
+    };
+    let brief = fixture_mission_brief(&acts);
+    let expect_decision = |cx: &mut TestAppContext, answer| {
+        wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
+        chat.update(cx, |s, cx| {
+            assert!(matches!(
+                s.items.last(),
+                Some(Item::Ask { tool, answer: Answer::Waiting, .. })
+                    if tool.kind.as_deref() == Some("mission")
+            ));
+            let ask = s.replies.keys().next().unwrap().clone();
+            s.answer(&ask, answer, cx).unwrap();
+        });
+        wait_until(cx, |cx| chat.read(cx).state == State::Idle);
+    };
+    chat.update(cx, |s, cx| s.prompt(propose(brief.clone()), cx));
+    expect_decision(cx, Answer::Rejected);
+    assert_eq!(mission::get(&f.core, &owner).unwrap().stage(), "DRAFT");
+    cx.read(|cx| {
+        assert!(!all(cx).any(|s| s.read(cx).is_worker()));
+        assert!(!plan_loop::busy(cx, &checkout));
+    });
+    chat.update(cx, |s, cx| s.prompt(propose(brief.clone()), cx));
+    expect_decision(cx, Answer::Once);
+    assert_eq!(mission::get(&f.core, &owner).unwrap().stage(), "AGREED");
+    for value in &acts {
+        let act = serde_json::from_value(value.clone()).unwrap();
+        cx.read(|cx| {
+            assert_eq!(
+                super::mission::authorize(chat.read(cx), &act, cx),
+                Ok(Some(1))
+            )
+        });
+    }
+    let result: Value = serde_json::from_str(&turn(&chat, &act_prompt(&work), cx)).unwrap();
+    assert!(result["worker"].as_str().is_some());
+    let mut changed = brief;
+    changed.goal = "Changed scope".into();
+    chat.update(cx, |s, cx| s.prompt(propose(changed), cx));
+    expect_decision(cx, Answer::Rejected);
+    assert_eq!(mission::get(&f.core, &owner).unwrap().stage(), "DRAFT");
+    let act = serde_json::from_value(work).unwrap();
+    cx.read(|cx| {
+        let error = super::mission::authorize(chat.read(cx), &act, cx).unwrap_err();
+        assert!(
+            error.contains("approve the current mission brief"),
+            "{error}"
+        );
+    });
+}
+
+#[gpui::test]
 fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut TestAppContext) {
     use detached_core::adapters::CouncilStart;
     use detached_core::council::marks;
@@ -1088,12 +1215,14 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
         fits_context: true,
     };
     let dispatch = |brief| {
-        let act = json!({"action": "work", "args": {
+        json!({"action": "work", "args": {
             "repo": member.path, "brief": brief, "scope": scope
-        }});
-        format!("act {}", act.to_string().replace(';', r"\u003b"))
+        }})
     };
-    let prompt = dispatch("fake: bash echo worker; write result.txt updated; say Worker finished.");
+    let first = dispatch("fake: bash echo worker; write result.txt updated; say Worker finished.");
+    let stop = dispatch("fake: wait never");
+    approve_chat_assignments(&chat, &[first.clone(), stop.clone()], cx);
+    let prompt = act_prompt(&first);
     set_policy(cx, CouncilStart::Never);
     assert!(turn(&chat, &prompt, cx).contains("does not let agents start workers"));
     assert!(!checkout.join("result.txt").exists());
@@ -1137,7 +1266,13 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
     let reports = &saved.inboxes[&conductor].messages;
     assert_eq!(reports.len(), 1);
     assert_eq!(reports[0].from, id);
-    assert!(reports[0].report && reports[0].text.ends_with("Worker finished."));
+    assert!(reports[0].report && reports[0].text.contains("\nWorker finished.\n"));
+    assert!(reports[0].text.contains("Mission revision: 1"));
+    assert!(
+        reports[0]
+            .text
+            .contains("Local changes before dispatch: none")
+    );
     wait_until(cx, |cx| {
         let c = chat.read(cx);
         c.items.contains(&Item::Woken) && c.state == State::Idle && c.wake_due.is_none()
@@ -1163,8 +1298,7 @@ fn a_worker_uses_its_worktree_and_group_and_keeps_its_final_report(cx: &mut Test
             .any(|run| run.session == id && run.scope == Some(scope))
     });
 
-    let result: Value =
-        serde_json::from_str(&turn(&chat, &dispatch("fake: wait never"), cx)).unwrap();
+    let result: Value = serde_json::from_str(&turn(&chat, &act_prompt(&stop), cx)).unwrap();
     let stopped = result["worker"].as_str().unwrap();
     assert_eq!(result["estimate"]["samples"], 1);
     wait_until(cx, |cx| {
@@ -1288,7 +1422,8 @@ fn a_plan_launch_fails_if_its_first_checkpoint_cannot_be_saved(cx: &mut TestAppC
         "repo": checkout, "branch": "loop-tree",
         "steps": [{"item": "fake: wait pending", "check": "true"}]
     }});
-    chat.update(cx, |s, cx| s.prompt(format!("act {plan}"), cx));
+    approve_chat_assignments(&chat, std::slice::from_ref(&plan), cx);
+    chat.update(cx, |s, cx| s.prompt(act_prompt(&plan), cx));
     wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
     let store = run_record::Store::open(&f.core, Path::new(&checkout)).unwrap();
     std::fs::write(store.plan_store().unwrap(), "").unwrap();
@@ -1338,7 +1473,8 @@ test "$(cat result.txt)" = good || { echo 'error: result is not good'; exit 7; }
                 "check": "second.txt exists"},
         ]
     }});
-    let prompt = format!("act {}", launch.to_string().replace(';', r"\u003b"));
+    approve_chat_assignments(&chat, std::slice::from_ref(&launch), cx);
+    let prompt = act_prompt(&launch);
     chat.update(cx, |s, cx| s.prompt(prompt, cx));
     wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
     assert!(!Path::new(checkout).join("result.txt").exists());
@@ -1463,7 +1599,8 @@ fn a_plan_checkpoints_when_a_running_steps_trust_is_revoked(cx: &mut TestAppCont
             "check": "Check the result"
         }]
     }});
-    let prompt = format!("act {}", plan.to_string().replace(';', r"\u003b"));
+    approve_chat_assignments(&chat, std::slice::from_ref(&plan), cx);
+    let prompt = act_prompt(&plan);
     chat.update(cx, |s, cx| s.prompt(prompt, cx));
     wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
     answer_plan(&chat, Answer::Once, cx);
@@ -1546,7 +1683,8 @@ fn a_confirmed_resume_accepts_a_branch_moved_outside_the_plan(cx: &mut TestAppCo
             "check": "Check the result"
         }]
     }});
-    let prompt = format!("act {}", plan.to_string().replace(';', r"\u003b"));
+    approve_chat_assignments(&chat, std::slice::from_ref(&plan), cx);
+    let prompt = act_prompt(&plan);
     chat.update(cx, |s, cx| s.prompt(prompt, cx));
     wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
     answer_plan(&chat, Answer::Once, cx);
@@ -1589,7 +1727,8 @@ fn a_stalled_plan_requires_approval_and_hard_stops_at_five_attempts(cx: &mut Tes
             "check": "Check result.txt"
         }]
     }});
-    let prompt = format!("act {}", plan.to_string().replace(';', r"\u003b"));
+    approve_chat_assignments(&chat, std::slice::from_ref(&plan), cx);
+    let prompt = act_prompt(&plan);
     chat.update(cx, |s, cx| s.prompt(prompt, cx));
     wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
     answer_plan(&chat, Answer::Once, cx);
@@ -1657,7 +1796,8 @@ fn a_plan_waits_for_its_quota_reset_then_yields_to_chat(cx: &mut TestAppContext)
             "check": "result.txt exists"
         }]
     }});
-    let prompt = format!("act {}", plan.to_string().replace(';', r"\u003b"));
+    approve_chat_assignments(&chat, std::slice::from_ref(&plan), cx);
+    let prompt = act_prompt(&plan);
     chat.update(cx, |s, cx| s.prompt(prompt, cx));
     wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
     answer_plan(&chat, Answer::Once, cx);
@@ -1730,7 +1870,8 @@ fn a_plan_does_not_wait_for_a_chat_that_waits_for_the_owner(cx: &mut TestAppCont
             "check": "Check the result"
         }]
     }});
-    let prompt = format!("act {}", plan.to_string().replace(';', r"\u003b"));
+    approve_chat_assignments(&chat, std::slice::from_ref(&plan), cx);
+    let prompt = act_prompt(&plan);
     chat.update(cx, |s, cx| s.prompt(prompt, cx));
     wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
     answer_plan(&chat, Answer::Once, cx);
@@ -1759,7 +1900,8 @@ fn usage_limits_do_not_count_toward_the_hard_limit_of_attempts(cx: &mut TestAppC
             "check": "result.txt exists"
         }]
     }});
-    let prompt = format!("act {}", plan.to_string().replace(';', r"\u003b"));
+    approve_chat_assignments(&chat, std::slice::from_ref(&plan), cx);
+    let prompt = act_prompt(&plan);
     chat.update(cx, |s, cx| s.prompt(prompt, cx));
     wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
     answer_plan(&chat, Answer::Once, cx);
@@ -1819,7 +1961,8 @@ fn a_plan_sleeps_to_a_reset_reported_by_an_earlier_chat(cx: &mut TestAppContext)
             "check": "true"
         }]
     }});
-    chat.update(cx, |s, cx| s.prompt(format!("act {launch}"), cx));
+    approve_chat_assignments(&chat, std::slice::from_ref(&launch), cx);
+    chat.update(cx, |s, cx| s.prompt(act_prompt(&launch), cx));
     wait_until(cx, |cx| !chat.read(cx).replies.is_empty());
     answer_plan(&chat, Answer::Once, cx);
     wait_until(cx, |cx| {

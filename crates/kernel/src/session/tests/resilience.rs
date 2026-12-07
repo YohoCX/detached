@@ -167,9 +167,8 @@ pub(super) fn conductor(f: &Fixture, cx: &mut TestAppContext) -> (Entity<Session
     (chat, member)
 }
 
-pub(super) fn work(checkout: &str, brief: &str) -> String {
-    let act = json!({"action": "work", "args": {"repo": checkout, "brief": brief}});
-    format!("act {}", act.to_string().replace(';', r"\u003b"))
+pub(super) fn work(checkout: &str, brief: &str) -> Value {
+    json!({"action": "work", "args": {"repo": checkout, "brief": brief}})
 }
 
 fn report(conductor: &Entity<Session>, cx: &App) -> Option<String> {
@@ -184,8 +183,9 @@ fn an_auto_worker_restarts_after_a_crash_and_reports(cx: &mut TestAppContext) {
     let f = boot_fake(cx, Fake::Claude);
     let (conductor, checkout) = conductor(&f, cx);
     let brief = "fake: first crashed die\nfake-resume: say Worker done.";
-    let result: Value =
-        serde_json::from_str(&turn(&conductor, &work(&checkout, brief), cx)).unwrap();
+    let act = work(&checkout, brief);
+    approve_chat_assignments(&conductor, std::slice::from_ref(&act), cx);
+    let result: Value = serde_json::from_str(&turn(&conductor, &act_prompt(&act), cx)).unwrap();
     let id = result["worker"].as_str().unwrap().to_owned();
     let crashed = |cx: &App| {
         all(cx).any(|s| {
@@ -197,9 +197,10 @@ fn an_auto_worker_restarts_after_a_crash_and_reports(cx: &mut TestAppContext) {
     assert!(cx.read(|cx| report(&conductor, cx)).is_none());
     cx.executor().advance_clock(Duration::from_secs(5));
     wait_until(cx, |cx| report(&conductor, cx).is_some());
-    assert_eq!(
-        cx.read(|cx| report(&conductor, cx)).unwrap(),
-        "Worker done."
+    assert!(
+        cx.read(|cx| report(&conductor, cx))
+            .unwrap()
+            .contains("\nWorker done.\n")
     );
 }
 
@@ -287,8 +288,9 @@ fn a_worker_keeps_its_report_and_tells_the_conductor_while_storage_is_unavailabl
     let f = boot_fake(cx, Fake::Claude);
     let (conductor, checkout) = conductor(&f, cx);
     let brief = "fake: wait finish; say Worker done.";
-    let result: Value =
-        serde_json::from_str(&turn(&conductor, &work(&checkout, brief), cx)).unwrap();
+    let act = work(&checkout, brief);
+    approve_chat_assignments(&conductor, std::slice::from_ref(&act), cx);
+    let result: Value = serde_json::from_str(&turn(&conductor, &act_prompt(&act), cx)).unwrap();
     let id = result["worker"].as_str().unwrap();
     let store = detached_core::inbox::Store::open(&f.core).unwrap();
     let dispatch = &store.load().unwrap().dispatches[id];
@@ -317,7 +319,7 @@ fn a_worker_keeps_its_report_and_tells_the_conductor_while_storage_is_unavailabl
     std::fs::rename(backup, file).unwrap();
     cx.executor().advance_clock(Duration::from_secs(60));
     wait_until(cx, |cx| {
-        report(&conductor, cx).as_deref() == Some("Worker done.")
+        report(&conductor, cx).is_some_and(|text| text.contains("\nWorker done.\n"))
     });
     assert!(store.load().unwrap().dispatches.is_empty());
 }
@@ -480,8 +482,9 @@ fn a_restart_preserves_a_quota_wait_and_group_stop_cancels_a_worker_backoff(
 
     let (conductor, checkout) = conductor(&f, cx);
     let brief = "fake: first crashed die\nfake-resume: say Should not restart.";
-    let result: Value =
-        serde_json::from_str(&turn(&conductor, &work(&checkout, brief), cx)).unwrap();
+    let act = work(&checkout, brief);
+    approve_chat_assignments(&conductor, std::slice::from_ref(&act), cx);
+    let result: Value = serde_json::from_str(&turn(&conductor, &act_prompt(&act), cx)).unwrap();
     let id = result["worker"].as_str().unwrap();
     wait_until(cx, |cx| {
         all(cx).any(|s| s.read(cx).id.as_deref() == Some(id) && s.read(cx).restart_at.is_some())
