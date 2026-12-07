@@ -2061,6 +2061,7 @@ dependencies = [
  "detached-acp",
  "detached-core",
  "detached-forge-fake",
+ "detached-kernel",
  "futures",
  "getrandom 0.3.4",
  "gpui-pre",

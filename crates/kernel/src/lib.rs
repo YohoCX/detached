@@ -109,9 +109,9 @@ fn boot(cx: &mut gpui::TestAppContext) -> tempfile::TempDir {
 
 /// Runs the executor, letting real time pass for the core threads, until `done` holds; the limit
 /// stretches with the machine's load, which the load average shows only a minute late.
-#[cfg(test)]
+#[cfg(any(test, feature = "testutil"))]
 #[track_caller]
-fn wait_until(cx: &mut gpui::TestAppContext, done: impl Fn(&App) -> bool) {
+pub fn wait_until(cx: &mut gpui::TestAppContext, done: impl Fn(&App) -> bool) {
     wait_for(cx, std::time::Duration::from_secs(30), done)
 }
 
@@ -122,7 +122,7 @@ fn wait_watched(cx: &mut gpui::TestAppContext, done: impl Fn(&App) -> bool) {
     wait_for(cx, std::time::Duration::from_secs(60), done)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "testutil"))]
 #[track_caller]
 fn wait_for(
     cx: &mut gpui::TestAppContext,
@@ -133,7 +133,7 @@ fn wait_for(
 }
 
 /// `wait_for` until `done` holds of `state`, which it returns and a timeout prints.
-#[cfg(test)]
+#[cfg(any(test, feature = "testutil"))]
 #[track_caller]
 fn wait_on<T: std::fmt::Debug>(
     cx: &mut gpui::TestAppContext,

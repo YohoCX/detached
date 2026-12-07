@@ -4,28 +4,15 @@
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::{Arc, RwLock, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use detached_core::api;
 use detached_core::git::testutil::Sandbox;
 use detached_core::testutil::scaled;
 use detached_kernel::settings::Settings;
 use detached_kernel::workspace::Workspace;
-use detached_kernel::{blocking, invalidate};
+use detached_kernel::{blocking, invalidate, wait_until};
 use gpui::{App, TestAppContext};
-
-fn wait_until(cx: &mut TestAppContext, done: impl Fn(&App) -> bool) {
-    cx.executor().allow_parking();
-    let start = Instant::now();
-    while !cx.read(&done) {
-        assert!(
-            start.elapsed() < scaled(Duration::from_secs(30)),
-            "timed out"
-        );
-        let tick = cx.executor().timer(Duration::from_millis(10));
-        cx.foreground_executor().block_test(tick);
-    }
-}
 
 fn listed(cx: &App, name: &str) -> bool {
     let repos = Workspace::get(cx).repos();

@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# `wait_until` for the integration tests.
+testutil = ["detached-core/testutil", "gpui/test-support"]
+
 [dependencies]
 detached-acp.workspace = true
 detached-core.workspace = true
@@ -22,4 +26,5 @@ tempfile.workspace = true
 detached-acp = { workspace = true, features = ["testutil"] }
 detached-core = { workspace = true, features = ["testutil", "e2e"] }
 detached-forge-fake = { path = "../forge-fake" }
+detached-kernel = { path = ".", features = ["testutil"] }
 gpui = { package = "gpui-pre", version = "=0.3.11", default-features = false, features = ["test-support"] }
