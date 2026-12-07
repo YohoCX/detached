@@ -216,7 +216,9 @@ fn first_setup_enables_remote_covers_relay_choices_pairs_own_server_and_invites(
     app.click("remote.setup.addOwn");
     wait_until(&mut app, |cx| cx.find("remote.setup.serverCode").is_some());
 
-    // Docker / .deb install command switch.
+    // Both install commands use the chosen hostname.
+    app.click("remote.setup.install.domain");
+    app.input("tashkent.example.dev");
     assert!(
         label(&mut app, "remote.setup.install.cmd")
             .unwrap_or_default()

@@ -375,6 +375,16 @@ impl ConnectSheet {
         cx.notify();
     }
 
+    fn replace_invitation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.back_to_paste(cx);
+        self.code_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        let input = self.code_input.clone();
+        window.defer(cx, move |window, cx| {
+            input.update(cx, |input, cx| input.focus(window, cx))
+        });
+    }
+
     fn cancel_knock(&mut self, cx: &mut Context<Self>) {
         self._knock_task = None;
         self._remote_sub = None;
@@ -404,6 +414,14 @@ impl ConnectSheet {
         else {
             return;
         };
+        let invitation = (**invitation).clone();
+        let deadline = *deadline;
+        if deadline.is_some_and(|d| d <= cx.background_executor().now()) {
+            self.error =
+                Some("The invitation has expired. Enter a new invitation to continue.".into());
+            cx.notify();
+            return;
+        }
         let device_name = self.name_input.read(cx).value().trim().to_owned();
         if device_name.is_empty() {
             self.error = Some("Enter a name for this device.".into());
@@ -412,23 +430,6 @@ impl ConnectSheet {
         }
         if device_name.len() > 128 {
             self.error = Some("Device name must be 128 characters or fewer.".into());
-            cx.notify();
-            return;
-        }
-        let invitation = (**invitation).clone();
-        let deadline = *deadline;
-        if deadline.is_some_and(|d| d <= cx.background_executor().now()) {
-            self.error = None;
-            self.step = ConnectStep::Waiting {
-                invitation: Box::new(invitation),
-                device_name,
-                deadline,
-                status: WaitStatus::Failed {
-                    heading: "Invitation expired",
-                    detail: "The one-time invitation expired before knocking.".into(),
-                },
-            };
-            self._tick_task = None;
             cx.notify();
             return;
         }
@@ -789,7 +790,14 @@ impl Render for ConnectSheet {
             } => {
                 let host_fp = invitation.fingerprint();
                 let host_fp_label = host_fp.join(" · ");
-                let expiry = deadline.map(|d| format_countdown(d.saturating_duration_since(now)));
+                let expired = deadline.is_some_and(|deadline| deadline <= now);
+                let expiry = deadline.map(|d| {
+                    if expired {
+                        "Invitation expired".into()
+                    } else {
+                        format_countdown(d.saturating_duration_since(now))
+                    }
+                });
                 let body = div()
                     .flex()
                     .flex_col()
@@ -882,15 +890,21 @@ impl Render for ConnectSheet {
                             .aria_label("Back")
                             .on_hint_click(cx.listener(|this, _, _, cx| this.back_to_paste(cx))),
                     )
-                    .child(
+                    .child(if expired {
+                        ui::primary_button("remote.connect.newInvite", "Enter new invitation", cx)
+                            .test_support()
+                            .role(Role::Button)
+                            .aria_label("Enter new invitation")
+                            .on_hint_click(cx.listener(|this, _, window, cx| {
+                                this.replace_invitation(window, cx)
+                            }))
+                    } else {
                         ui::primary_button("remote.connect.knock", "Send pairing request", cx)
                             .test_support()
                             .role(Role::Button)
                             .aria_label("Send pairing request")
-                            .on_hint_click(cx.listener(|this, _, _, cx| {
-                                this.start_knock(cx);
-                            })),
-                    )
+                            .on_hint_click(cx.listener(|this, _, _, cx| this.start_knock(cx)))
+                    })
                     .into_any_element();
                 (body, footer)
             }
@@ -1061,20 +1075,12 @@ impl Render for ConnectSheet {
                                     .child(detail.clone()),
                             )
                             .into_any_element();
+                        let expired = *heading == "Invitation expired";
                         let footer = div()
                             .flex()
                             .items_center()
                             .justify_between()
                             .gap(space::MD)
-                            .child(
-                                ui::quiet_button("remote.connect.back", "← Try another code", cx)
-                                    .test_support()
-                                    .role(Role::Button)
-                                    .aria_label("Try another code")
-                                    .on_hint_click(
-                                        cx.listener(|this, _, _, cx| this.back_to_paste(cx)),
-                                    ),
-                            )
                             .child(
                                 ui::button("remote.connect.close", "Close", cx)
                                     .test_support()
@@ -1084,6 +1090,27 @@ impl Render for ConnectSheet {
                                         shell::close_overlay(window, cx)
                                     }),
                             )
+                            .child(if expired {
+                                ui::primary_button(
+                                    "remote.connect.newInvite",
+                                    "Enter new invitation",
+                                    cx,
+                                )
+                                .test_support()
+                                .role(Role::Button)
+                                .aria_label("Enter new invitation")
+                                .on_hint_click(cx.listener(
+                                    |this, _, window, cx| this.replace_invitation(window, cx),
+                                ))
+                            } else {
+                                ui::quiet_button("remote.connect.back", "Try another code", cx)
+                                    .test_support()
+                                    .role(Role::Button)
+                                    .aria_label("Try another code")
+                                    .on_hint_click(cx.listener(|this, _, window, cx| {
+                                        this.replace_invitation(window, cx)
+                                    }))
+                            })
                             .into_any_element();
                         (body, footer)
                     }
