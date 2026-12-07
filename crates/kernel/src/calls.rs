@@ -1464,9 +1464,7 @@ async fn serve_request(cx: &AsyncApp, mut pipe: Pipe, peer: Option<String>) -> R
 
 fn dispatch_write(call: Call, scope: &ScopeId, remote: bool, cx: &mut App) -> Task<Result<Reply>> {
     match call {
-        Call::SaveFile { source, text, base } => {
-            files::save(source, text, remote.then_some(base), scope, cx)
-        }
+        Call::SaveFile { source, text, base } => files::save(source, text, Some(base), scope, cx),
         Call::EditFileSettings(edit) => files::edit_settings(edit, cx),
         Call::EditSettings(edit) => settings::edit(edit, cx),
         Call::EditSkills { agents } => {

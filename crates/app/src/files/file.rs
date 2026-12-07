@@ -183,7 +183,10 @@ impl FileView {
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let resource = content::tab(cx, self.scope.clone(), self.source(), self.editable());
         let sub = cx.observe_in(&resource, window, |this, r, window, cx| {
-            if let Some(value) = content::tab_value(r.read(cx), &this.scope) {
+            if let Some(value) = this
+                .code
+                .update(cx, |c, cx| c.tab_value(&r, &this.scope, cx))
+            {
                 this.loaded(value.content, value.draft, window, cx);
             }
         });
@@ -321,8 +324,9 @@ impl FileView {
 }
 
 impl Render for FileView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = &self.loc;
+        let resource = self._load.as_ref().map(|(load, _)| load.resource());
         let name = Workspace::get(cx)
             .name_of_in(self.scope.id(), &l.repo)
             .to_string();
@@ -348,6 +352,7 @@ impl Render for FileView {
             .child(
                 viewer::header(&l.path, repo, cx)
                     .child(div().flex_1())
+                    .children(resource.and_then(|r| Code::save_button(&self.code, r, window, cx)))
                     .when(self.is_markdown(), |h| {
                         let this = cx.weak_entity();
                         h.child(viewer::markdown_toggle(
@@ -362,6 +367,7 @@ impl Render for FileView {
             .when(matches!(self.body, Body::Text { conflicted: true }), |d| {
                 d.child(viewer::conflict_bar(cx))
             })
+            .children(resource.and_then(|r| Code::conflict_bar(&self.code, r, window, cx)))
             .child(
                 div()
                     .relative()

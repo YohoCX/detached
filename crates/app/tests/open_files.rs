@@ -262,7 +262,10 @@ fn a_change_on_disk_reloads_a_clean_buffer_and_is_offered_to_a_changed_one(
     cx: &mut TestAppContext,
 ) {
     let cx = &mut open_app(cx);
-    let file = opened(cx, "notes.txt", "first");
+    let file = cx.sb.path("notes.txt");
+    std::fs::write(&file, "first").unwrap();
+    open(cx, &file);
+    wait_until(cx, |cx| editor_text(cx).as_deref() == Some("first"));
     let activate = |cx: &mut VisualTestContext| {
         cx.update(|_, cx| invalidate::activated(cx));
         settle(cx);
@@ -276,9 +279,32 @@ fn a_change_on_disk_reloads_a_clean_buffer_and_is_offered_to_a_changed_one(
     std::fs::write(&file, "third").unwrap();
     activate(cx);
     wait_until(cx, |cx| cx.find("code.changed").is_some());
-    assert_eq!(editor_text(cx).as_deref(), Some("Xsecond"));
+    let refused = |cx: &mut VisualTestContext| {
+        wait_until(cx, |cx| {
+            cx.activity(|a, _| {
+                a.message
+                    .as_ref()
+                    .is_some_and(|m| m.error && m.text.contains("changed on disk"))
+            })
+        });
+        assert!(changed(cx, &file) && cx.find("code.changed").is_some());
+        assert_eq!(std::fs::read(&file).unwrap(), b"third");
+        assert_eq!(editor_text(cx).as_deref(), Some("Xsecond"));
+        cx.activity(|a, cx| a.clear_message(cx));
+    };
+    cx.click("file.save");
+    refused(cx);
+    cx.press("secondary-s");
+    refused(cx);
+    close_tab(cx, &file);
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Save");
+    refused(cx);
+
+    std::fs::write(&file, "latest").unwrap();
     cx.click("code.reload");
-    assert_eq!(editor_text(cx).as_deref(), Some("third"));
+    wait_until(cx, |cx| editor_text(cx).as_deref() == Some("latest"));
+    assert_eq!(std::fs::read(&file).unwrap(), b"latest");
     assert!(!changed(cx, &file) && cx.find("code.changed").is_none());
 
     cx.input("Y");
@@ -290,8 +316,13 @@ fn a_change_on_disk_reloads_a_clean_buffer_and_is_offered_to_a_changed_one(
     activate(cx);
     settle(cx);
     assert!(cx.find("code.changed").is_none());
-    assert_eq!(editor_text(cx).as_deref(), Some("Ythird"));
+    assert_eq!(editor_text(cx).as_deref(), Some("Ylatest"));
     assert!(changed(cx, &file));
+    assert_eq!(std::fs::read(&file).unwrap(), b"fourth");
+    cx.click("file.save");
+    wait_until(cx, |cx| !changed(cx, &file));
+    assert_eq!(editor_text(cx).as_deref(), Some("Ylatest"));
+    assert_eq!(std::fs::read(&file).unwrap(), b"Ylatest");
 }
 
 #[gpui_kit::test]

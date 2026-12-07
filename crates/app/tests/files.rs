@@ -647,6 +647,65 @@ fn a_working_tree_file_is_edited_and_saved_and_a_ref_file_is_read_only(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn a_local_save_checks_the_disk_before_the_file_watch_returns(cx: &mut TestAppContext) {
+    let cx = &mut open_app_with(cx, |sb| {
+        let root = repo(sb, "app");
+        sb.commit_files(
+            &root,
+            "notes",
+            [("a/notes.txt", "base\n"), ("b/notes.txt", "other\n")],
+        );
+    });
+    let root = cx.sb.root().join("repos/app");
+    let file = root.join("a/notes.txt");
+    let tab = "doc.file.a/notes.txt";
+    let dirty = |cx: &mut VisualTestContext| label(cx, tab).is_some_and(|l| l.ends_with('•'));
+    open(cx, &root, None, "a/notes.txt", Some(1));
+    shown(cx, "base");
+    cx.input("my ");
+    wait_until(cx, dirty);
+
+    let repo = root.to_str().unwrap();
+    let (started, release) = detached_core::testutil::hold_file_read(repo, "a/notes.txt");
+    cx.update(|_, cx| invalidate::status(cx, repo).detach());
+    wait_until(cx, |_| started.try_recv().is_ok());
+    std::fs::write(&file, "first external\n").unwrap();
+    assert!(cx.find("code.changed").is_none());
+    cx.click("file.save");
+    wait_until(cx, |cx| cx.find("code.changed").is_some());
+    assert_eq!(label(cx, "code.keep").as_deref(), Some("Keep draft"));
+    assert_eq!(
+        label(cx, "code.reload").as_deref(),
+        Some("Reload from disk")
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), b"first external\n");
+    assert_eq!(editor_text(cx).as_deref(), Some("my base\n"));
+    assert!(dirty(cx));
+
+    std::fs::write(&file, "second external\n").unwrap();
+    cx.click("code.keep");
+    assert!(dirty(cx) && cx.find("code.changed").is_none());
+    assert_eq!(std::fs::read(&file).unwrap(), b"second external\n");
+    cx.press("secondary-s");
+    wait_until(cx, |cx| cx.find("code.changed").is_some());
+    assert_eq!(editor_text(cx).as_deref(), Some("my base\n"));
+    assert_eq!(std::fs::read(&file).unwrap(), b"second external\n");
+    assert!(dirty(cx));
+
+    std::fs::write(&file, "latest external\n").unwrap();
+    cx.click("code.reload");
+    assert!(dirty(cx));
+    assert_eq!(editor_text(cx).as_deref(), Some("my base\n"));
+    release.send(()).unwrap();
+    wait_until(cx, |cx| {
+        editor_text(cx).as_deref() == Some("latest external\n")
+    });
+    assert!(!dirty(cx) && cx.find("code.changed").is_none());
+    assert_eq!(std::fs::read(&file).unwrap(), b"latest external\n");
+    assert_eq!(std::fs::read(root.join("b/notes.txt")).unwrap(), b"other\n");
+}
+
+#[gpui_kit::test]
 fn closing_a_changed_file_tab_asks_and_a_disk_change_is_offered_to_it(cx: &mut TestAppContext) {
     let cx = &mut open_app_with(cx, layout);
     md_source(cx);
