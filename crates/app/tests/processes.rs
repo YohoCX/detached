@@ -64,7 +64,9 @@ fn previewing_and_cancelling_a_check_leaves_its_definition_for_explicit_save_and
     });
     let repo = cx.sb.path("repos/main");
     let path = repo.join(".detached/processes/check.toml");
-    wait_until(cx, |cx| cx.find(("processes.check.preview", 1usize)).is_some());
+    wait_until(cx, |cx| {
+        cx.find(("processes.check.preview", 1usize)).is_some()
+    });
     assert!(cx.find("processes.empty").is_some());
     cx.click(("processes.check.preview", 0usize));
     wait_label(cx, "processes.check.command", "pnpm run lint");
@@ -119,7 +121,9 @@ fn a_failed_process_refresh_replaces_cached_empty_hints_and_retry_recovers(
         )
         .unwrap();
     });
-    wait_until(cx, |cx| cx.find(("processes.check.preview", 0usize)).is_some());
+    wait_until(cx, |cx| {
+        cx.find(("processes.check.preview", 0usize)).is_some()
+    });
     let repo = cx.sb.path("repos/main");
     let store = detached_core::store::RepoStore::open(&core(cx), &repo).unwrap();
     let local = store.local.join("local");
@@ -134,7 +138,9 @@ fn a_failed_process_refresh_replaces_cached_empty_hints_and_retry_recovers(
     assert!(cx.find(("processes.check.preview", 0usize)).is_none());
     std::fs::remove_file(&invalid).unwrap();
     cx.click("processes.retry");
-    wait_until(cx, |cx| cx.find(("processes.check.preview", 0usize)).is_some());
+    wait_until(cx, |cx| {
+        cx.find(("processes.check.preview", 0usize)).is_some()
+    });
     assert!(cx.find("processes.load.error").is_none());
 }
 
