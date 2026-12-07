@@ -115,6 +115,8 @@ fn a_repo_with_no_index_offers_a_chat_that_writes_one(cx: &mut gpui_kit::TestApp
     show_docs(cx, &bare);
     wait_until(cx, |cx| cx.find("docs.no-index").is_some());
     cx.click("docs.write-index");
+    wait_until(cx, |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Send task");
     let repo = bare.display().to_string();
     assert_eq!(
         shown(cx),

@@ -877,7 +877,7 @@ fn the_room_keeps_a_task_list_and_the_row_shows_its_progress(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-fn the_worker_tree_and_paused_plan_open_their_own_conversations(cx: &mut TestAppContext) {
+fn the_workers_panel_and_paused_plan_open_their_own_conversations(cx: &mut TestAppContext) {
     use detached_core::adapters::{self, CouncilStart};
     use detached_core::chat_settings::Preset;
     use kernel::session::plan_loop::{self, StepState};
@@ -939,30 +939,21 @@ fn the_worker_tree_and_paused_plan_open_their_own_conversations(cx: &mut TestApp
         step(app).is_some_and(|p| p.step.worker.is_some())
     });
     let p = step(app).unwrap();
-    let worker = SharedString::from(format!(
-        "sessions.chat.{session}.{}",
-        p.step.worker.unwrap()
-    ));
+    let worker = p.step.worker.unwrap();
     app.click(SharedString::from(format!("sessions.expand.{session}")));
-    wait_until(app, |app| app.find(worker.clone()).is_some());
-    let Some(Doc::Chat { repo, n }) = &conductor else {
-        unreachable!()
-    };
-    let lead = app
-        .find(SharedString::from(format!(
-            "sessions.chat.{session}.{repo}.{n}"
+    assert!(
+        app.find(SharedString::from(format!(
+            "sessions.chat.{session}.{worker}"
         )))
-        .unwrap()
-        .bounds();
-    let nested = app.find(worker.clone()).unwrap().bounds();
-    assert!(nested.top() >= lead.bottom() && nested.left() > lead.left());
-    app.click(worker.clone());
+        .is_none()
+    );
+    app.click("chat.workers.open");
+    let conversation = SharedString::from(format!("chat.workers.conversation.{worker}"));
+    wait_until(app, |app| app.find(conversation.clone()).is_some());
+    app.click(conversation);
     wait_until(app, |app| {
         app.workspace(|w, _| w.shown().cloned()) != conductor
     });
-    let worker_doc = app.workspace(|w, _| w.shown().cloned());
-    app.click(worker);
-    assert_eq!(app.workspace(|w, _| w.shown().cloned()), worker_doc);
     app.click(room);
     let row = scope.ui_key("room.plan", &[&p.step.plan]);
     std::fs::write(app.sb.path("claude/tree-worker"), "").unwrap();

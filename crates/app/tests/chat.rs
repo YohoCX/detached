@@ -2849,22 +2849,29 @@ fn queued_messages_go_one_per_turn_in_order(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_queued_message_is_dropped_or_taken_back(cx: &mut TestAppContext) {
+fn queued_edits_and_removal_undo_preserve_the_composer(cx: &mut TestAppContext) {
     let cx = &mut open(cx);
     queued_two(cx);
+    cx.click("chat.composer");
+    cx.input("the next draft");
+    cx.click("chat.queue.1");
+    wait_until(cx, |cx| cx.find("chat.queue.editor").is_some());
+    assert_eq!(composer(cx).value(), Some("the next draft"));
+    cx.click("chat.queue.cancel");
+    assert_eq!(cx.find("chat.queue.0").unwrap().label(), Some("two"));
+    assert_eq!(cx.find("chat.queue.1").unwrap().label(), Some("three"));
     cx.click("chat.queue.0.remove");
     assert_eq!(cx.find("chat.queue.0").unwrap().label(), Some("three"));
-    assert!(cx.find("chat.queue.1").is_none());
-    cx.click("chat.queue.0");
-    wait_until(cx, |cx| composer(cx).value() == Some("three"));
-    assert!(cx.find("chat.queue.0").is_none());
+    let undo = cx.update(|w, cx| {
+        use gpui_kit::test::TestQueryExt as _;
+        w.render_frame(cx);
+        w.find_by_label("Undo").path().last().unwrap().clone()
+    });
+    cx.click(undo);
+    assert_eq!(cx.find("chat.queue.0").unwrap().label(), Some("two"));
     std::fs::write(cx.sb.path("claude/g1"), "").unwrap();
-    idle(cx);
-    assert!(
-        !items(cx)
-            .iter()
-            .any(|i| i.contains("said two") || i.contains("said three"))
-    );
+    wait_for_item(cx, "said three");
+    assert_eq!(composer(cx).value(), Some("the next draft"));
 }
 
 #[gpui_kit::test]

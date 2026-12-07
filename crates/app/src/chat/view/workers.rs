@@ -88,6 +88,12 @@ fn rows(chat: &Chat, cx: &App) -> BTreeMap<String, WorkerRow> {
             )
         } else if worker.state == State::Starting {
             (Group::Running, "Starting".into())
+        } else if worker.busy() && worker.state != State::Running {
+            let reason = worker
+                .failure
+                .as_ref()
+                .map_or("Waiting to resume", |failure| &failure.text);
+            (Group::Paused, reason.to_owned())
         } else if worker.busy() {
             (Group::Running, "Working".into())
         } else {

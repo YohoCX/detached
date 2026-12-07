@@ -662,13 +662,17 @@ impl ChatView {
                 Some(Icon::File),
                 Some(detail.clone().into()),
                 move |window, cx| {
-                    let _ = window.prompt(
+                    let prompt = window.prompt(
                         gpui_kit::PromptLevel::Info,
                         &open_name,
                         Some(&detail),
                         &["Close"],
                         cx,
                     );
+                    cx.spawn(async move |_| {
+                        let _ = prompt.await;
+                    })
+                    .detach();
                 },
                 move |window, cx| {
                     remove
@@ -2604,31 +2608,31 @@ impl ChatView {
                         b.child(button("chat.always", "Always allow", false, Answer::Always))
                     })
                     .child(button("chat.deny", "Deny", false, Answer::Rejected)),
-                false if paged && !complete => b
-                    .child(
+                false if paged && !complete => {
+                    let (me, ask_id) = (self.me.clone(), id.to_string());
+                    let multi = questions.get(page).is_some_and(|q| q.multi);
+                    b.child(
                         ui::primary_button(("chat.next", i), "Next", cx)
                             .role(Role::Button)
                             .aria_label("Next")
                             .test_support()
                             .tab_index(0)
-                            .on_hint_click(match next {
-                                Some(q) => Box::new(turn(q))
-                                    as Box<dyn Fn(&gpui_kit::ClickEvent, &mut Window, &mut App)>,
-                                None => {
-                                    let me = self.me.clone();
-                                    let ask_id = id.to_string();
-                                    let multi = questions.get(page).is_some_and(|q| q.multi);
-                                    Box::new(move |_, window, cx| {
-                                        me.update(cx, |v, cx| {
-                                            v.ask_needs_answer = Some(ask_id.clone());
-                                            v.edit_other(&ask_id, page, multi, window, cx);
-                                        })
-                                        .ok();
-                                    })
-                                }
+                            .on_hint_click(move |_, window, cx| {
+                                me.update(cx, |v, cx| {
+                                    if let Some(next) = next {
+                                        v.pages.insert(ask_id.clone(), next);
+                                        v.ask_needs_answer = None;
+                                        cx.notify();
+                                    } else {
+                                        v.ask_needs_answer = Some(ask_id.clone());
+                                        v.edit_other(&ask_id, page, multi, window, cx);
+                                    }
+                                })
+                                .ok();
                             }),
                     )
-                    .child(button("chat.deny", skip, false, Answer::Rejected)),
+                    .child(button("chat.deny", skip, false, Answer::Rejected))
+                }
                 false => {
                     let (me, ask_id) = (self.me.clone(), id.to_string());
                     let submit = ui::primary_button(("chat.allow", i), "Send answer", cx)

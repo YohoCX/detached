@@ -343,6 +343,24 @@ pub(crate) fn capture(scope: &ScopeId, transcripts: &mut session::Transcripts, c
     let mut plans: Vec<_> = plan_loop::plans(scope, cx).cloned().collect();
     plans.sort_unstable_by(|a, b| a.step.plan.cmp(&b.step.plan));
     ids.extend(plans.iter().map(|p| p.conductor.clone()));
+    let worksets = Workspace::get(cx).sessions_in(scope);
+    for workset in std::iter::once(detached_core::sessions::MAIN)
+        .chain(worksets.iter().map(|set| set.id.as_str()))
+    {
+        ids.extend(
+            crate::chat::placed(&scope.workspace, workset, cx)
+                .into_iter()
+                .map(|(id, ..)| id)
+                .filter(|id| {
+                    local
+                        .saved
+                        .inboxes
+                        .get(*id)
+                        .is_some_and(|i| i.messages.iter().any(|m| m.report))
+                })
+                .map(str::to_owned),
+        );
+    }
     for group in &local.saved.groups {
         if group.members.iter().any(|id| ids.contains(id)) {
             ids.extend(group.members.iter().cloned());
