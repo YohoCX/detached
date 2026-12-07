@@ -1,4 +1,4 @@
-.PHONY: check app ui-test agent-test codex-live agent-login warm ramdisk smoke drive e2e-app fmt build sign-setup release adapters-sign
+.PHONY: check app ui-test agent-test codex-live agent-login warm ramdisk smoke drive e2e-app fmt build deny sign-setup release adapters-sign
 
 # The tests' sandboxes go on the RAM disk when `make ramdisk` made one: a quarter faster. The build
 # runs first without it, so the linker's temp files stay off it.
@@ -64,6 +64,10 @@ fmt:
 # The native packages for this OS in target/package: Detached.app and its zip per arch, NSIS, or deb, rpm and AppImage.
 build:
 	./scripts/package.sh
+
+# Advisories, bans, licenses and sources by deny.toml; by hand, not in check (`cargo install --locked cargo-deny`).
+deny:
+	cargo deny check advisories bans licenses sources
 
 # One-time: a stable local code-signing identity, so Keychain access survives rebuilds.
 sign-setup:

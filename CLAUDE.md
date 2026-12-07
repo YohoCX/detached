@@ -40,6 +40,7 @@ make drive    # macOS: the app for an agent to drive, headless over temp repos a
               # repos=<n>, DRIVE=<dir> (default $TMPDIR/detached-drive); usage below
 make fmt      # cargo fmt over the workspace
 make build    # the packages for this OS under target/package (scripts/package.sh)
+make deny     # cargo deny over deny.toml (advisories, bans, licenses, sources); by hand, not in CI
 make e2e-app  # macOS: packages Detached.app and runs its --self-test through LaunchServices
 make sign-setup  # once, macOS: the "Detached Dev" signing identity that make build uses
 make release  # tags v<version in Cargo.toml> once Check passed on HEAD; release.yml builds, signs and

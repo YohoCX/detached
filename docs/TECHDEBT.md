@@ -4,6 +4,9 @@ Bugs and shortcuts found after milestone 1, newest first. Features go to [BACKLO
 
 | Issue | Where | Notes |
 | --- | --- | --- |
+| tar 0.4.44 has two advisories | `core::adapters::unpack`, `deny.toml` | RUSTSEC-2026-0067 (`unpack_in` chmods through a symlink) and -0068 (PAX size ignored); 0.4.46 fixes both. `unpack` refuses links and the archives are pinned by the signed catalog, so the risk is low. |
+| url 2.5.8 overflows its stack on nested `blob:` URLs | `crates/app`, gpui-pre, iroh; `deny.toml` | RUSTSEC-2026-0592, in `Url::origin()`, which our code does not call; 2.5.9 fixes it. |
+| chrono is unmaintained | `crates/core`, gpui-pre, gpui-kit; `deny.toml` | RUSTSEC-2026-0543; jiff or time are the suggested replacements, and the kit pulls it in regardless. |
 | A save after settings.json broke while running keeps only defaults and the change | `core::settings` `AppState::update_locked` | Each save reloads the file; `load` moves a broken one to `.bad` and returns defaults, so the save writes defaults plus one change and the live settings in memory are dropped. |
 | Owner to decide: CLAUDE.md's write list vs remote branch deletion | `core::git::branches::delete_remote`, `forge::github` `delete_branch`, GitLab's `should_remove_source_branch` | Delete remote runs `git push <remote> --delete`; a merge with delete-source-branch deletes it through the forge. The list names "branch deletion" without saying remote. |
 | Antigravity's decision and the code disagree on Full's own process | `detached_acp` `adapter` (`lib.rs:301`) | The decision gives a participant started in Full its own process; the code does only with a deadline or exit guard, else Full sessions with the same env share one adapter. Owner to decide which is right. |
