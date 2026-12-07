@@ -575,6 +575,18 @@ pub fn reveal_setting(cx: &mut VisualTestContext, id: &'static str) {
     });
 }
 
+pub fn assert_visible_text(cx: &mut VisualTestContext, expected: &str) {
+    cx.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(
+            gpui_kit::base::test_support::texts(w)
+                .iter()
+                .any(|text| text.visible() && text.text().contains(expected)),
+            "Expected visible text: {expected}"
+        );
+    });
+}
+
 pub fn mission_fixture(acts: &[serde_json::Value]) -> detached_core::sessions::mission::Brief {
     use detached_core::host::Act;
 

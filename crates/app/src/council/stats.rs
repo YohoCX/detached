@@ -130,6 +130,7 @@ impl StatsView {
                                         if expanded { "Hide details" } else { "Details" },
                                         cx,
                                     )
+                                    .test_support()
                                     .aria_label(format!(
                                         "{} details for {key}",
                                         if expanded { "Hide" } else { "Show" }

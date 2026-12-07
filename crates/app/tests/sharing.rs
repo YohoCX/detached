@@ -136,10 +136,7 @@ fn a_foreign_local_item_asks_once_and_shared_edits_ask_again(cx: &mut TestAppCon
     assert!(cx.find("sharing.modes.review.md.Local.accept").is_some());
     cx.click("sharing.modes.review.md.Local.accept");
     reveal_setting(cx, "sharing.modes.review.md.Local.confirm");
-    assert!(
-        cx.find("sharing.preview.content")
-            .is_some_and(|content| content.visible())
-    );
+    assert_visible_text(cx, "foreign");
     cx.click("sharing.modes.review.md.Local.confirm");
     wait_until(cx, |cx| {
         cx.find("sharing.modes.review.md.Local.accept").is_none()
@@ -159,10 +156,7 @@ fn a_foreign_local_item_asks_once_and_shared_edits_ask_again(cx: &mut TestAppCon
     });
     cx.click("sharing.modes.review.md.Shared.accept");
     reveal_setting(cx, "sharing.modes.review.md.Shared.confirm");
-    assert!(
-        cx.find("sharing.preview.content")
-            .is_some_and(|content| content.visible())
-    );
+    assert_visible_text(cx, "changed");
     cx.click("sharing.modes.review.md.Shared.confirm");
     wait_until(cx, |cx| {
         cx.find("sharing.modes.review.md.Shared.accept").is_none()

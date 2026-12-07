@@ -96,10 +96,7 @@ fn previewing_and_cancelling_a_check_leaves_its_definition_for_explicit_save_and
     });
     cx.click("sharing.processes.check.toml.Shared.accept");
     reveal_setting(cx, "sharing.processes.check.toml.Shared.confirm");
-    assert!(
-        cx.find("sharing.preview.content")
-            .is_some_and(|content| content.visible())
-    );
+    assert_visible_text(cx, "pnpm run lint");
     cx.click("sharing.processes.check.toml.Shared.confirm");
     wait_until(cx, |cx| processes::get(&core(cx), &repo, "check").is_ok());
     assert_eq!(fs::read(&path).unwrap(), written);
