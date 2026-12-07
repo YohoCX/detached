@@ -203,18 +203,20 @@ impl Render for Picker {
             } else {
                 "Add this folder"
             };
-            body = body.child(
-                ui::disabled(
-                    ui::primary_button("repos.addHostFolder", title, cx)
-                        .aria_label(format!("{title}: {folder}"))
-                        .when(enabled, |b| {
-                            b.on_click(cx.listener(|this, _, window, cx| this.add(window, cx)))
-                        })
-                        .when(!enabled, |b| b.opacity(0.5)),
-                    !enabled,
-                )
-                .test_support(),
-            );
+            if !self.loading && self.error.is_none() {
+                body = body.child(
+                    ui::disabled(
+                        ui::primary_button("repos.addHostFolder", title, cx)
+                            .aria_label(format!("{title}: {folder}"))
+                            .when(enabled, |b| {
+                                b.on_click(cx.listener(|this, _, window, cx| this.add(window, cx)))
+                            })
+                            .when(!enabled, |b| b.opacity(0.5)),
+                        !enabled,
+                    )
+                    .test_support(),
+                );
+            }
             if !self.loading && !self.saving && self.path.read(cx).value().trim() != self.browsed {
                 body = body.child("Browse the entered path before adding it.");
             }
