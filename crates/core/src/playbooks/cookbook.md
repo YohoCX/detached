@@ -43,7 +43,15 @@ your scope is not listed.
 ```graphql
 { repo(path: "<repo path>") { search(pattern: "fn main", rev: "HEAD", limit: 20) { path line text } } }
 ```
-All three read commits, not the working tree: commit first or use your own shell for uncommitted work.
+These examples read commits. Use WORKTREE for uncommitted and new files.
+An empty search list means no matches in the chosen source.
+```graphql
+{ repo(path: "<checkout path>") { search(source: WORKTREE, pattern: "fn main") { path line text source revision } diffRead(source: WORKTREE, base: "HEAD") { text source revision } } }
+```
+Before attaching, search a main repository from `workspace.available` with the explicit read-only field:
+```graphql
+{ availableSearch(path: "<main repository path>", pattern: "fn main", source: WORKTREE, limit: 20) { path line text source revision } }
+```
 
 ### List open merge requests
 ```graphql

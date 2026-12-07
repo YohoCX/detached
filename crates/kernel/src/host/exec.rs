@@ -168,8 +168,8 @@ enum Node<'a> {
     Query,
     Workspace,
     Repo(&'a RepoSnap),
-    Status(&'a RepoStatus),
-    File(&'a FileChange),
+    Status(&'a RepoStatus, &'a str),
+    File(&'a FileChange, &'a RepoStatus, &'a str),
     Mr(&'a MergeRequest),
     Session(&'a SessionSnap),
     Skill(&'a Skill),
@@ -205,6 +205,14 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     ("Query", "repo", |c, _, a| {
         Ok(c.repo(text(a, "path"))
             .map_or(Out::Value(Value::Null), Out::Node))
+    }),
+    ("Query", "availableSearch", |c, _, a| {
+        let path = text(a, "path").unwrap_or_default();
+        let repo = c
+            .available()?
+            .and_then(|repos| repos.iter().find(|repo| repo.path == path))
+            .ok_or("Select a main repository from workspace.available.")?;
+        c.search(std::path::Path::new(&repo.path), a)
     }),
     ("Query", "playbook", |c, _, a| {
         let repo = if let Some(path) = text(a, "repo") {
@@ -323,28 +331,53 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
         let rows = rows.map_err(|e| e.to_string())?;
         Ok(Out::Rows(rows.into_iter().map(|[sha, author, subject]| json!({"sha": sha, "author": author, "subject": subject})).collect()))
     }),
-    ("Repo", "search", |c, n, a| {
-        let limit = int(a, "limit").map_or(100, |l| l.clamp(0, 1000) as usize);
-        let (rev, pattern) = (
-            text(a, "rev").unwrap_or(""),
-            text(a, "pattern").unwrap_or(""),
-        );
-        let rows =
-            tree::search(c.env()?, c.path(n), rev, pattern, limit).map_err(|e| e.to_string())?;
-        Ok(Out::Rows(
-            rows.into_iter()
-                .map(|(path, line, text)| json!({"path": path, "line": line, "text": text}))
-                .collect(),
-        ))
+    ("Repo", "search", |c, n, a| c.search(c.path(n), a)),
+    ("Repo", "file", |c, n, a| {
+        let path = text(a, "path").unwrap_or_default();
+        let rev = c.read_revision(c.path(n), a, "rev")?;
+        let contents = tree::read_text(c.env()?, c.path(n), rev.as_deref(), path)
+            .map_err(|e| e.to_string())?;
+        Ok(Out::Row(c.read_result(
+            c.path(n),
+            Some(path),
+            rev,
+            contents,
+        )))
     }),
-    ("Commit", "sha", |_, n, _| {
-        Ok(Out::Value(n.row()["sha"].clone()))
+    ("Repo", "diffRead", |c, n, a| {
+        let base = text(a, "base").unwrap_or_default();
+        let path = text(a, "path");
+        let rev = c.read_revision(c.path(n), a, "head")?;
+        let changes = match &rev {
+            Some(head) => tree::diff(c.env()?, c.path(n), base, head, path.as_slice()),
+            None => tree::working_diff(c.env()?, c.path(n), base, path),
+        }
+        .map_err(|e| e.to_string())?;
+        Ok(Out::Row(c.read_result(c.path(n), path, rev, Some(changes))))
     }),
-    ("Commit", "author", |_, n, _| {
-        Ok(Out::Value(n.row()["author"].clone()))
+    ("FileRead", "path", |_, n, _| {
+        Ok(Out::Value(n.row()["path"].clone()))
     }),
-    ("Commit", "subject", |_, n, _| {
-        Ok(Out::Value(n.row()["subject"].clone()))
+    ("FileRead", "text", |_, n, _| {
+        Ok(Out::Value(n.row()["text"].clone()))
+    }),
+    ("FileRead", "repo", |_, n, _| {
+        Ok(Out::Value(n.row()["repo"].clone()))
+    }),
+    ("FileRead", "source", |_, n, _| {
+        Ok(Out::Value(n.row()["source"].clone()))
+    }),
+    ("FileRead", "revision", |_, n, _| {
+        Ok(Out::Value(n.row()["revision"].clone()))
+    }),
+    ("Match", "repo", |_, n, _| {
+        Ok(Out::Value(n.row()["repo"].clone()))
+    }),
+    ("Match", "source", |_, n, _| {
+        Ok(Out::Value(n.row()["source"].clone()))
+    }),
+    ("Match", "revision", |_, n, _| {
+        Ok(Out::Value(n.row()["revision"].clone()))
     }),
     ("Match", "path", |_, n, _| {
         Ok(Out::Value(n.row()["path"].clone()))
@@ -413,7 +446,10 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     ("Repo", "ahead", |c, n, _| val(c.status(n.repo())?.ahead)),
     ("Repo", "behind", |c, n, _| val(c.status(n.repo())?.behind)),
     ("Repo", "status", |c, n, _| {
-        Ok(Out::Node(Node::Status(c.status(n.repo())?)))
+        Ok(Out::Node(Node::Status(
+            c.status(n.repo())?,
+            &n.repo().info.path,
+        )))
     }),
     ("Repo", "mrs", |c, n, a| c.mrs(n.repo(), word(a, "state"))),
     ("Repo", "skills", |c, n, _| c.skills(n.repo())),
@@ -456,11 +492,29 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     }),
     ("Status", "files", |_, n, a| {
         let limit = int(a, "limit").map_or(usize::MAX, |l| l.max(0) as usize);
-        let files = n.status().changes.iter().take(limit);
-        Ok(Out::List(files.map(Node::File).collect()))
+        let Node::Status(status, repo) = n else {
+            unreachable!()
+        };
+        let files = status.changes.iter().take(limit);
+        Ok(Out::List(
+            files.map(|f| Node::File(f, status, repo)).collect(),
+        ))
     }),
     ("FileChange", "path", |_, n, _| val(&n.file().path)),
     ("FileChange", "kind", |_, n, _| val(kind(n.file()))),
+    ("FileChange", "repo", |_, n, _| {
+        let Node::File(_, _, repo) = n else {
+            unreachable!()
+        };
+        val(repo)
+    }),
+    ("FileChange", "source", |_, _, _| val("WORKTREE")),
+    ("FileChange", "revision", |_, n, _| {
+        let Node::File(_, status, _) = n else {
+            unreachable!()
+        };
+        val(&status.head)
+    }),
     ("MergeRequest", "id", |_, n, _| {
         val(n.mr().number.to_string())
     }),
@@ -543,13 +597,15 @@ impl<'a> Node<'a> {
         r
     }
     fn status(self) -> &'a RepoStatus {
-        let Node::Status(s) = self else {
+        let Node::Status(s, _) = self else {
             unreachable!()
         };
         s
     }
     fn file(self) -> &'a FileChange {
-        let Node::File(f) = self else { unreachable!() };
+        let Node::File(f, _, _) = self else {
+            unreachable!()
+        };
         f
     }
     fn mr(self) -> &'a MergeRequest {
@@ -607,6 +663,61 @@ impl<'a> Node<'a> {
 }
 
 impl<'a> Ctx<'a> {
+    fn read_revision(
+        &self,
+        repo: &std::path::Path,
+        args: &Args<'_>,
+        arg: &str,
+    ) -> Result<Option<String>, String> {
+        let revision = text(args, arg);
+        if word(args, "source") == Some("WORKTREE") {
+            if revision.is_some() {
+                return Err(format!("Omit {arg} when reading the working tree."));
+            }
+            return Ok(None);
+        }
+        let revision = revision.ok_or_else(|| format!("Supply {arg} when reading a revision."))?;
+        tree::revision(self.env()?, repo, revision)
+            .map(Some)
+            .map_err(|e| e.to_string())
+    }
+
+    fn read_result(
+        &self,
+        repo: &std::path::Path,
+        path: Option<&str>,
+        rev: Option<String>,
+        text: Option<String>,
+    ) -> Value {
+        let source = if rev.is_some() {
+            "REVISION"
+        } else {
+            "WORKTREE"
+        };
+        let revision = rev.or_else(|| tree::revision(self.env().ok()?, repo, "HEAD").ok());
+        json!({"path": path, "text": text, "repo": repo, "source": source, "revision": revision})
+    }
+
+    fn search(&self, repo: &std::path::Path, args: &Args<'_>) -> Result<Out<'a>, String> {
+        let limit = int(args, "limit").map_or(100, |l| l.clamp(0, 1000) as usize);
+        let pattern = text(args, "pattern").unwrap_or_default();
+        let rev = self.read_revision(repo, args, "rev")?;
+        let matches = match rev.as_deref() {
+            Some(rev) => tree::search(self.env()?, repo, rev, pattern, limit),
+            None => tree::search_worktree(self.env()?, repo, pattern, limit),
+        }
+        .map_err(|e| e.to_string())?;
+        let source = if rev.is_some() {
+            "REVISION"
+        } else {
+            "WORKTREE"
+        };
+        let revision = rev.or_else(|| tree::revision(self.env().ok()?, repo, "HEAD").ok());
+        Ok(Out::Rows(matches.into_iter().map(|(path, line, text)| json!({
+            "path": path, "line": line, "text": text, "repo": repo, "source": source, "revision": revision,
+        })).collect()))
+    }
+
     fn available(&self) -> Result<Option<&[RepoInfo]>, String> {
         let Some(workspace) = &self.snap.catalog else {
             return Ok(None);
