@@ -1,4 +1,6 @@
 mod common;
+#[path = "chat/delivery.rs"]
+mod delivery;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
