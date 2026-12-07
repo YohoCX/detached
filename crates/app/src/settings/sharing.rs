@@ -260,6 +260,8 @@ impl Page {
                         d.child(
                             div()
                                 .id("sharing.preview.content")
+                                .test_support()
+                                .aria_label(text.clone())
                                 .max_h(px(240.))
                                 .overflow_y_scroll()
                                 .font_family(theme::mono(cx))
