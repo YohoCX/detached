@@ -1121,19 +1121,9 @@ impl ChatList {
     ) -> AnyElement {
         let conversation = self.conversation(&key, cx);
         let provider = conversation.as_ref().map(|(.., p)| *p);
-        let cleanup = conversation.as_ref().and_then(|(cwd, ..)| {
-            let w = Workspace::get(cx);
-            w.sessions()
-                .iter()
-                .find(|s| s.id == w.session_id())?
-                .members
-                .iter()
-                .find(|m| &m.path == cwd && m.has_provider() && m.state.usable())
-                .map(|m| m.repo.clone())
-        });
         let ask = match provider.filter(|p| p.delete == DeletePolicy::KeepExternal) {
             Some(p) => format!("Delete here? {} keeps its copy", p.name),
-            None => "Delete for good?".into(),
+            None => "Permanently delete this conversation?".into(),
         };
         let (row, yes, no) = match key {
             Key::Open(..) => (
@@ -1165,15 +1155,6 @@ impl ChatList {
                 small(ui::danger_button((yes, ix), "Delete", cx))
                     .on_hint_click(cx.listener(move |l, _, window, cx| l.delete(&key, window, cx))),
             );
-        let buttons = buttons.children(cleanup.map(|repo| {
-            small(ui::button(("chats.cleanup", ix), "Worktree cleanup…", cx)).on_hint_click(
-                cx.listener(move |l, _, _, cx| {
-                    l.deleting = None;
-                    crate::sessions::provision::remove_member(repo.clone(), cx);
-                    cx.notify();
-                }),
-            )
-        }));
         let row = div()
             .id((row, ix))
             .test_support()

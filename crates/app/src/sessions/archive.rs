@@ -72,7 +72,7 @@ struct Archive {
     expanded: BTreeSet<String>,
     filter: Entity<InputState>,
     _filter: Subscription,
-    summaries: HashMap<String, String>,
+    summaries: HashMap<String, (String, usize)>,
     _inspect: Option<gpui_kit::Task<()>>,
     category: Option<&'static str>,
     confirm_clear: bool,
@@ -139,7 +139,7 @@ impl Archive {
                     let task = cx.update(|cx| scope.inspect_worktrees(cx, set.id.clone()));
                     let description = match task.await {
                         Ok(rows) => summary(&set, &rows),
-                        Err(e) => e.to_string(),
+                        Err(e) => (format!("Could not check worktrees: {e}"), 0),
                     };
                     _ = this.update(cx, |view, cx| {
                         view.summaries.insert(set.id, description);
@@ -274,7 +274,8 @@ impl Archive {
     }
 }
 
-fn summary(set: &Workset, rows: &InspectWorktrees) -> String {
+fn summary(set: &Workset, rows: &InspectWorktrees) -> (String, usize) {
+    let kept: Vec<_> = rows.iter().filter_map(|(_, p)| p.as_ref().ok()).collect();
     if rows.iter().any(|(member, status)| {
         status.is_err()
             && set
@@ -282,10 +283,12 @@ fn summary(set: &Workset, rows: &InspectWorktrees) -> String {
                 .iter()
                 .any(|m| m.repo == member.repo && m.state != MemberState::Missing)
     }) {
-        return "Could not inspect every worktree".into();
+        return (
+            format!("Could not inspect every worktree · {} found", kept.len()),
+            kept.len(),
+        );
     }
-    let kept: Vec<_> = rows.iter().filter_map(|(_, p)| p.as_ref().ok()).collect();
-    match kept.as_slice() {
+    let label = match kept.as_slice() {
         [] => "No worktrees · chats and branches kept".into(),
         [one] => format!("1 worktree kept · {}", super::provision::cleanup_text(one)),
         many if many.iter().all(|p| p.clean()) => format!("{} worktrees kept · clean", many.len()),
@@ -297,7 +300,8 @@ fn summary(set: &Workset, rows: &InspectWorktrees) -> String {
                 many.len()
             )
         }
-    }
+    };
+    (label, kept.len())
 }
 
 fn chat_rows(chats: &[&Past], index: &mut usize, cx: &App) -> impl IntoElement {
@@ -457,10 +461,12 @@ impl Render for Archive {
                 .members
                 .iter()
                 .any(|m| m.stage != Stage::Pending && !m.state.usable());
-            let worktrees = self
+            let (worktrees, kept) = self
                 .summaries
                 .get(&set.id)
-                .map_or("Checking worktrees…", String::as_str);
+                .map_or(("Checking worktrees…", 0), |(label, kept)| {
+                    (label.as_str(), *kept)
+                });
             let when = set
                 .archived
                 .map(|at| crate::util::ago_text(at, detached_core::os::now()));
@@ -533,13 +539,20 @@ impl Render for Archive {
                             super::provision::resume(resume.clone(), window, cx)
                         }),
                     )
-                    .child(
-                        ui::quiet_button(("sessions.archive.remove", i), "Remove worktrees…", cx)
-                            .test_support()
-                            .on_hint_click(move |_, _, cx| {
-                                super::provision::cleanup(cleanup.clone(), cx)
-                            }),
-                    ),
+                    .when(kept > 0, |row| {
+                        let label = if kept == 1 {
+                            "Remove 1 worktree…"
+                        } else {
+                            "Remove worktrees…"
+                        };
+                        row.child(
+                            ui::quiet_button(("sessions.archive.remove", i), label, cx)
+                                .test_support()
+                                .on_hint_click(move |_, _, cx| {
+                                    super::provision::cleanup(cleanup.clone(), cx)
+                                }),
+                        )
+                    }),
             );
             if expanded {
                 page = page.child(chat_rows(&chats, &mut index, cx));
@@ -704,22 +717,43 @@ impl Render for Archive {
 
 struct Transcript {
     title: String,
+    repo: String,
+    provider: &'static Provider,
+    id: String,
+    scope: Scope,
     result: Option<Result<Vec<Item>, String>>,
 }
 
 impl Transcript {
     fn new(
         repo: String,
-        provider: &'static detached_core::adapters::Provider,
+        provider: &'static Provider,
         id: String,
         title: String,
         cx: &mut Context<Self>,
     ) -> Self {
-        let scope = Workspace::get(cx).scope().clone();
-        let read = if scope.id().is_local() {
-            kernel::session::transcript(provider, repo, id, messages, cx)
+        let mut view = Self {
+            title,
+            repo,
+            provider,
+            id,
+            scope: Workspace::get(cx).scope().clone(),
+            result: None,
+        };
+        view.load(cx);
+        view
+    }
+
+    fn load(&mut self, cx: &mut Context<Self>) {
+        self.result = None;
+        let repo = self.repo.clone();
+        let id = self.id.clone();
+        let read = if self.scope.id().is_local() {
+            kernel::session::transcript(self.provider, repo, id, messages, cx)
         } else {
-            let read = scope.chat_transcript(cx, provider.id.into(), repo, id);
+            let read = self
+                .scope
+                .chat_transcript(cx, self.provider.id.into(), repo, id);
             cx.spawn(async move |_, _| read.await.map(messages))
         };
         cx.spawn(async move |this, cx| {
@@ -730,10 +764,7 @@ impl Transcript {
             });
         })
         .detach();
-        Self {
-            title,
-            result: None,
-        }
+        cx.notify();
     }
 }
 
@@ -786,6 +817,15 @@ impl Render for Transcript {
             .size_full()
             .overflow_y_scroll()
             .child(
+                ui::quiet_button("archive.transcript.back", "Back to archive", cx)
+                    .test_support()
+                    .role(gpui_kit::Role::Button)
+                    .tab_index(0)
+                    .on_hint_click(|_, _, cx| {
+                        Workspace::global(cx).update(cx, |w, cx| w.show(Doc::SessionArchive, cx));
+                    }),
+            )
+            .child(
                 div()
                     .text_size(text::title())
                     .font_weight(FontWeight::SEMIBOLD)
@@ -793,7 +833,18 @@ impl Render for Transcript {
             );
         match &self.result {
             None => page.child(div().text_color(t.muted).child("Loading transcript…")),
-            Some(Err(e)) => page.child(div().text_color(t.error).child(e.clone())),
+            Some(Err(e)) => page
+                .child(div().text_color(t.error).child(e.clone()))
+                .child(
+                    ui::button("archive.transcript.retry", "Retry reading transcript", cx)
+                        .test_support()
+                        .role(gpui_kit::Role::Button)
+                        .tab_index(0)
+                        .on_hint_click(cx.listener(|this, _, _, cx| this.load(cx))),
+                ),
+            Some(Ok(messages)) if messages.is_empty() => {
+                page.child(div().text_color(t.muted).child("No saved messages"))
+            }
             Some(Ok(messages)) => {
                 page.children(messages.iter().enumerate().filter_map(|(i, item)| {
                     let (label, body) = match item {
