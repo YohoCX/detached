@@ -1132,7 +1132,7 @@ impl ChatView {
                 .gap(space::SM)
                 .child(Icon::Stop.size(px(12.)))
                 .on_hint_click(cx.listener(|this, _, window, cx| {
-                    super::stop(&this.session, cx);
+                    super::stop(&this.session, window, cx);
                     this.focus(window, cx);
                 }))
                 .into_any_element()

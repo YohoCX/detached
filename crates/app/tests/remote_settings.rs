@@ -290,7 +290,7 @@ fn first_setup_enables_remote_covers_relay_choices_pairs_own_server_and_invites(
     );
     assert_eq!(
         label(&mut app, "remote.setup.summaryDevices").as_deref(),
-        Some("Office MacBook Pro")
+        Some("1 device paired · Office MacBook Pro")
     );
     app.click("remote.setup.done");
     assert!(app.find("remote.setup.sheet").is_none());

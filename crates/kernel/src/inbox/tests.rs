@@ -1047,6 +1047,7 @@ fn startup_reports_an_interrupted_worker_once(cx: &mut TestAppContext) {
                 conductor: "conductor".into(),
                 checkout: "/tree".into(),
                 brief: "finish the fix".into(),
+                ..Dispatch::default()
             },
         )
     });
