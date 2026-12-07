@@ -28,7 +28,6 @@ use kernel::activity::Activity;
 use kernel::calls::ScopeId;
 use kernel::doc::{Doc, Location};
 use kernel::nav;
-use kernel::repo::Repo;
 use kernel::waiting::{Entry, Waiting};
 use kernel::workspace::{Event, Workspace};
 
@@ -322,12 +321,8 @@ impl Palette {
 
     fn ask(&self, cx: &App) -> Ask {
         let all = self.mode == Some(Mode::Everywhere) || cx.global::<Search>().all;
-        let w = Workspace::get(cx);
         let query = self.input.read(cx).value().to_string();
-        let repos: Vec<String> = match all {
-            true => w.session_repos().iter().map(|r| r.path.clone()).collect(),
-            false => w.session_current().into_iter().map(String::from).collect(),
-        };
+        let (repos, rev) = super::source(all, cx);
         let limit = match self.mode {
             Some(Mode::File) => 50,
             Some(Mode::Everywhere) => 10,
@@ -336,10 +331,6 @@ impl Palette {
         if query.is_empty() || repos.is_empty() {
             return None;
         }
-        // One repo browses its tree's ref; across repos, the working trees.
-        let rev = (repos.len() == 1)
-            .then(|| Repo::get(cx, &repos[0]).and_then(|r| r.tree_ref.clone()))
-            .flatten();
         Some((query, repos, rev, limit))
     }
 
@@ -677,6 +668,11 @@ impl Palette {
         if Workspace::get(cx).scope().id() != &self.scope {
             return;
         }
+        if matches!(&item, Item::Action(_, false)) {
+            self.input.update(cx, |input, cx| input.focus(window, cx));
+            cx.notify();
+            return;
+        }
         let checkout = cx.global_mut::<Search>().checkout.take();
         self.history_trigger = None;
         close(cx);
@@ -870,7 +866,11 @@ impl Palette {
                 }
             })
             .role(Role::ListBoxOption)
-            .aria_description(detail.clone())
+            .aria_description(if off {
+                "Unavailable in this view. Open the area where this command applies.".to_string()
+            } else {
+                detail.clone()
+            })
             .aria_selected(on)
             .w_full()
             .flex()
@@ -888,6 +888,9 @@ impl Palette {
                 }
             }))
             .on_hint_click(cx.listener(move |this, _, window, cx| {
+                if matches!(&item, Item::Action(_, false)) {
+                    this.sel = i;
+                }
                 this.choose_item(item.clone(), window, cx);
             }));
         let scoped = self.in_chat_history(cx);
@@ -1006,7 +1009,8 @@ impl Palette {
                         .truncate()
                         .when(off, |d| d.text_color(t.muted)),
                 )
-                .when(!detail.is_empty(), |r| {
+                .when(off && on, |r| r.child(small.child("Unavailable in this view")))
+                .when(!(off && on) && !detail.is_empty(), |r| {
                     r.child(ui::kbd(detail, cx).text_color(t.muted))
                 }),
         };
@@ -1168,6 +1172,10 @@ impl Render for Palette {
                 return self.history_dialog(page, row, window, cx);
             }
         }
+        let source = matches!(mode, Mode::File | Mode::Everywhere).then(|| {
+            let (repos, revision) = super::source(all || mode == Mode::Everywhere, cx);
+            super::source_label(&repos, revision.as_deref(), cx)
+        });
         let n = rows.len();
         let title = match &cx.global::<Search>().chat_session {
             Some((_, id)) if scoped => {
@@ -1328,6 +1336,10 @@ impl Render for Palette {
                 cx.stop_propagation();
             }))
             .child(head)
+            .when_some(source, |d, source| {
+                d.child(div().id("palette.source").test_support().aria_label(source.clone())
+                    .px(space::XL).text_color(t.muted).text_size(text::small()).child(source))
+            })
             .child(div().pt(space::XS).px(space::MD).pb(space::MD).child(query))
             .map(|d| {
                 if n == 0 {

@@ -26,7 +26,6 @@ use crate::util::{base_name, dir_name};
 use kernel::blocking::QueryId;
 use kernel::calls::{FindMatch, ScopeId};
 use kernel::doc::Location;
-use kernel::repo::Repo;
 use kernel::workspace::Workspace;
 
 const DEBOUNCE: Duration = Duration::from_millis(150);
@@ -171,14 +170,7 @@ impl Find {
             regex,
             glob: (!glob.is_empty()).then_some(glob),
         };
-        let repos: Vec<_> = if self.all {
-            w.session_repos().iter().map(|r| r.path.clone()).collect()
-        } else {
-            w.session_current().into_iter().map(String::from).collect()
-        };
-        let rev = (repos.len() == 1)
-            .then(|| Repo::get(cx, &repos[0]).and_then(|r| r.tree_ref.clone()))
-            .flatten();
+        let (repos, rev) = super::source(self.all, cx);
         (q, (w.scope().id().clone(), repos, rev))
     }
 
@@ -458,17 +450,8 @@ impl Render for Find {
             return div();
         }
         let t = theme(cx);
-        let w = Workspace::get(cx);
-        let scope = match (self.all, w.session_current()) {
-            (true, _) if w.session_repos().len() != 1 => w.session_name().to_string(),
-            (_, None) => "No repository".into(),
-            (_, Some(r)) => {
-                let name = w.name_of(r);
-                Repo::get(cx, r)
-                    .and_then(|r| r.tree_ref.as_ref())
-                    .map_or(name.to_string(), |rev| format!("{name} @ {rev}"))
-            }
-        };
+        let (repos, revision) = super::source(self.all, cx);
+        let scope = super::source_label(&repos, revision.as_deref(), cx);
         let n = |k: usize, one, many| format!("{k} {}", if k == 1 { one } else { many });
         let status = match self.running {
             true => format!("Searching… {}", self.count),
