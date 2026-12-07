@@ -10,6 +10,11 @@ mod skills;
 mod updates;
 mod worktrees;
 
+use std::collections::HashMap;
+
+use kernel::calls::ScopeId;
+use kernel::workspace::Workspace;
+
 pub use api::*;
 pub use remote::open_network_check as open_remote_network_check;
 
@@ -92,10 +97,14 @@ fn layer(window: &mut Window, cx: &mut App) -> AnyView {
                 if let Some((dialog, _)) = &host.dialog {
                     return dialog.update(cx, |d, cx| d.show(e.0, cx));
                 }
-                let dialog = cx.new(|cx| Dialog::new(e.0, window, cx));
+                let key = (
+                    Workspace::get(cx).scope().id().clone(),
+                    crate::dock::bound_repo(cx),
+                );
+                let drafts = host.drafts.remove(&key).unwrap_or_default();
+                let dialog = cx.new(|cx| Dialog::new(e.0, key, drafts, window, cx));
                 let closed = cx.subscribe(&dialog, |host: &mut Host, _, _: &DismissEvent, cx| {
-                    host.dialog = None;
-                    cx.notify();
+                    host.close(cx);
                 });
                 host.dialog = Some((dialog, closed));
                 cx.notify();
@@ -103,12 +112,12 @@ fn layer(window: &mut Window, cx: &mut App) -> AnyView {
         );
         let _close = cx.subscribe(&opener, move |host: &mut Host, _, e: &Close, cx| {
             if e.0.is_none_or(|target| target == id) {
-                host.dialog = None;
-                cx.notify();
+                host.close(cx);
             }
         });
         Host {
             dialog: None,
+            drafts: HashMap::new(),
             _open,
             _close,
         }
@@ -116,10 +125,35 @@ fn layer(window: &mut Window, cx: &mut App) -> AnyView {
     .into()
 }
 
+type DraftContext = (ScopeId, Option<String>);
+type Drafts = HashMap<&'static str, AnyView>;
+
 struct Host {
+    drafts: HashMap<DraftContext, Drafts>,
     dialog: Option<(Entity<Dialog>, Subscription)>,
     _open: Subscription,
     _close: Subscription,
+}
+
+impl Host {
+    fn close(&mut self, cx: &mut Context<Self>) {
+        if let Some((dialog, _)) = self.dialog.take() {
+            let dialog = dialog.read(cx);
+            let drafts = dialog
+                .pages
+                .iter()
+                .filter(|(p, _)| {
+                    matches!(
+                        p.id,
+                        "accounts" | "git" | "chat" | "agents" | "env" | "files" | "sharing"
+                    )
+                })
+                .map(|(p, view)| (p.id, view.clone()))
+                .collect();
+            self.drafts.insert(dialog.context.clone(), drafts);
+            cx.notify();
+        }
+    }
 }
 
 impl Render for Host {
@@ -131,6 +165,7 @@ impl Render for Host {
 }
 
 struct Dialog {
+    context: DraftContext,
     focus: FocusHandle,
     scroll: ScrollHandle,
     page: &'static str,
@@ -141,7 +176,13 @@ struct Dialog {
 impl EventEmitter<DismissEvent> for Dialog {}
 
 impl Dialog {
-    fn new(id: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        id: &'static str,
+        context: DraftContext,
+        mut drafts: Drafts,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut pages = cx.default_global::<Pages>().0.clone();
@@ -149,12 +190,13 @@ impl Dialog {
         let pages: Vec<_> = pages
             .into_iter()
             .map(|p| {
-                let view = (p.view)(window, cx);
+                let view = drafts.remove(p.id).unwrap_or_else(|| (p.view)(window, cx));
                 (p, view)
             })
             .collect();
         let known = pages.iter().find(|p| p.0.id == id);
         Dialog {
+            context,
             focus,
             scroll: ScrollHandle::new(),
             page: known.or(pages.first()).map_or(id, |p| p.0.id),
