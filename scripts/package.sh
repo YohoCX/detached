@@ -87,6 +87,8 @@ MINGW* | MSYS* | CYGWIN*)
   mkdir -p "$tools"
   [ -f "$tools/AppRun-x86_64" ] || curl -fsSL -o "$tools/AppRun-x86_64" \
     https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+  echo "f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f  $tools/AppRun-x86_64" |
+    sha256sum -c --quiet || { rm "$tools/AppRun-x86_64"; exit 1; }
   chmod 755 "$tools/AppRun-x86_64"
   # linuxdeploy's old strip cannot read newer distros' .relr.dyn; CI's Ubuntu 22.04 has none.
   [ -n "${CI:-}" ] || export NO_STRIP=1
