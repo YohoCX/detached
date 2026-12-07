@@ -91,6 +91,36 @@ MINGW* | MSYS* | CYGWIN*)
   package -f deb,appimage
   mv "$out"/*.deb "$out/Detached-linux-amd64.deb"
   mv "$out"/*.AppImage "$out/Detached-linux-x86_64.AppImage"
+  # The packager makes no rpm: rpmbuild repackages the deb's files.
+  rpm=$out/rpm
+  mkdir -p "$rpm/root"
+  (cd "$rpm" && ar x "$out/Detached-linux-amd64.deb" && tar xf data.tar.* -C root)
+  cat > "$rpm/detached.spec" <<EOF
+Name: detached
+Version: $(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+Release: 1
+Summary: Multi-repo git client
+License: GPL-3.0-or-later
+URL: https://github.com/YohoCX/detached
+# Opened with dlopen by wgpu; the binaries' other libraries are found by rpm.
+Requires: vulkan-loader
+%global debug_package %{nil}
+%global __os_install_post %{nil}
+%description
+Multi-repo git client, with the headless host's systemd user service.
+%install
+cp -a $rpm/root/. %{buildroot}
+%files
+/usr/bin/detached
+/usr/bin/detached-cli
+/usr/lib/systemd/user/detached.service
+/usr/share/applications/*.desktop
+/usr/share/icons/hicolor/*/apps/*
+/usr/share/doc/detached
+EOF
+  rpmbuild -bb --define "_topdir $rpm" --define "_rpmdir $out" \
+    --define "_build_name_fmt Detached-linux-x86_64.rpm" "$rpm/detached.spec"
+  rm -rf "$rpm"
   ;;
 esac
 ls -l "$out"
