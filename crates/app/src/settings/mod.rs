@@ -40,7 +40,19 @@ struct Pages(Vec<Page>);
 impl Global for Pages {}
 
 /// Asks for the layer at a page, opening it if needed.
-struct Open(&'static str, Option<WindowId>);
+struct Open(&'static str, Option<WindowId>, Option<sharing::CheckLink>);
+
+pub(crate) fn open_sharing_check(repo: String, cx: &mut App) {
+    let window = crate::shell::main_window(cx).map(|w| w.window_id());
+    let scope = kernel::workspace::Workspace::get(cx).scope().id().clone();
+    kernel::workspace::Workspace::global(cx).update(cx, |w, cx| {
+        w.set_current(Some(repo.clone()), cx);
+    });
+    if let Some(o) = cx.try_global::<GlobalOpener>() {
+        let check = sharing::CheckLink { scope, repo };
+        o.0.clone().update(cx, |_, cx| cx.emit(Open("sharing", window, Some(check))));
+    }
+}
 
 struct Close(Option<WindowId>);
 
@@ -90,9 +102,16 @@ fn layer(window: &mut Window, cx: &mut App) -> AnyView {
                     return;
                 }
                 if let Some((dialog, _)) = &host.dialog {
-                    return dialog.update(cx, |d, cx| d.show(e.0, cx));
+                    return dialog.update(cx, |d, cx| {
+                        if let Some(check) = &e.2
+                            && let Some((_, view)) = d.pages.iter_mut().find(|(page, _)| page.id == "sharing")
+                        {
+                            *view = sharing::check_page(check.clone(), window, cx);
+                        }
+                        d.show(e.0, cx);
+                    });
                 }
-                let dialog = cx.new(|cx| Dialog::new(e.0, window, cx));
+                let dialog = cx.new(|cx| Dialog::new(e.0, e.2.as_ref(), window, cx));
                 let closed = cx.subscribe(&dialog, |host: &mut Host, _, _: &DismissEvent, cx| {
                     host.dialog = None;
                     cx.notify();
@@ -141,7 +160,12 @@ struct Dialog {
 impl EventEmitter<DismissEvent> for Dialog {}
 
 impl Dialog {
-    fn new(id: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        id: &'static str,
+        check: Option<&sharing::CheckLink>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let mut pages = cx.default_global::<Pages>().0.clone();
@@ -149,7 +173,10 @@ impl Dialog {
         let pages: Vec<_> = pages
             .into_iter()
             .map(|p| {
-                let view = (p.view)(window, cx);
+                let view = match check {
+                    Some(check) if p.id == "sharing" => sharing::check_page(check.clone(), window, cx),
+                    _ => (p.view)(window, cx),
+                };
                 (p, view)
             })
             .collect();

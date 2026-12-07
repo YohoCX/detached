@@ -11,7 +11,7 @@ use gpui_kit::{
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder,
 };
-use kernel::calls::Scope;
+use kernel::calls::{Scope, ScopeId};
 use kernel::doc::DiffDoc;
 use kernel::resource::Interest;
 use kernel::workset::acceptance::{self, Draft, Run};
@@ -26,12 +26,22 @@ use crate::{keymap, sessions, util};
 
 pub(super) struct Review {
     selected: Option<String>,
+    selected_scope: Option<ScopeId>,
     /// Skipped sessions go to the end of the queue, in the order skipped.
     skipped: Vec<String>,
     current: Option<Current>,
+    selections: HashMap<(ScopeId, String), DiffSelection>,
+    show_table: bool,
     confirm: Option<(Action, Vec<Selection>)>,
     overlaps: HashMap<String, Interest<Vec<Overlap>>>,
     _workspace: Subscription,
+}
+
+#[derive(Clone)]
+struct DiffSelection {
+    repo: String,
+    path: String,
+    split: Option<bool>,
 }
 
 struct Current {
@@ -39,8 +49,9 @@ struct Current {
     id: String,
     rows: Interest<Vec<Row>>,
     run: Entity<Run>,
-    files: Vec<(String, Interest<Compared>)>,
+    files: Vec<(String, String, Interest<Compared>)>,
     diff: Option<(DiffDoc, Entity<DiffView>)>,
+    restore: Option<DiffSelection>,
     _run: Subscription,
 }
 
@@ -52,6 +63,11 @@ impl Current {
         }
         let set = w.sessions().iter().find(|set| set.id == self.id)?;
         acceptance::loaded_preview(cx, set)
+    }
+
+    fn online(&self, cx: &App) -> bool {
+        let scope = Workspace::get(cx).scope();
+        scope.id() == self.scope.id() && scope.is_connected()
     }
 
     fn can_confirm(&self, action: &Action, selected: &[Selection], cx: &App) -> bool {
@@ -74,8 +90,11 @@ impl Review {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             selected: None,
+            selected_scope: None,
             skipped: vec![],
             current: None,
+            selections: HashMap::new(),
+            show_table: false,
             confirm: None,
             overlaps: HashMap::new(),
             _workspace: cx.observe(&Workspace::global(cx), |_, _, cx| cx.notify()),
@@ -83,10 +102,38 @@ impl Review {
     }
 
     pub fn select(&mut self, id: Option<String>, cx: &mut Context<Self>) {
-        self.selected = id;
-        self.current = None;
-        self.confirm = None;
+        let scope = Workspace::get(cx).scope().id().clone();
+        if let Some(id) = id
+            && (self.selected.as_ref() != Some(&id) || self.selected_scope.as_ref() != Some(&scope))
+        {
+            self.release(cx);
+            self.selected = Some(id);
+            self.selected_scope = Some(scope);
+        }
         cx.notify();
+    }
+
+    pub fn release(&mut self, cx: &mut Context<Self>) {
+        if let Some(current) = self.current.take() {
+            let selection = current.restore.or_else(|| {
+                let (doc, view) = current.diff?;
+                Some(DiffSelection {
+                    repo: doc.repo,
+                    path: doc.path,
+                    split: view.read(cx).review_split(),
+                })
+            });
+            if let Some(selection) = selection {
+                self.selections
+                    .insert((current.scope.id().clone(), current.id), selection);
+            }
+        }
+        self.confirm = None;
+    }
+
+    pub fn retained_selection(&self, cx: &App) -> bool {
+        self.selected_scope.as_ref() == Some(Workspace::get(cx).scope().id())
+            && self.selected.as_ref().is_some_and(|id| self.queue(cx).iter().any(|set| set.id == *id))
     }
 
     pub fn active(&self) -> bool {
@@ -124,7 +171,11 @@ impl Review {
         let Some(id) = self.selected.clone() else {
             return;
         };
-        let at = self.queue(cx).iter().position(|s| s.id == id);
+        let sets = self.queue(cx);
+        if sets.len() < 2 {
+            return;
+        }
+        let at = sets.iter().position(|s| s.id == id);
         self.skipped.retain(|s| *s != id);
         self.skipped.push(id.clone());
         let sets = self.queue(cx);
@@ -149,7 +200,7 @@ impl Review {
 
     fn request(&mut self, action: Action, cx: &mut Context<Self>) {
         let Some(current) = &self.current else { return };
-        if self.confirm.is_some() || current.run.read(cx).running {
+        if !current.online(cx) || self.confirm.is_some() || current.run.read(cx).running {
             return;
         }
         let rows = match action {
@@ -182,6 +233,9 @@ impl Review {
 
     pub fn confirm(&mut self, cx: &mut Context<Self>) {
         let Some(current) = &self.current else { return };
+        if !current.online(cx) || current.run.read(cx).running {
+            return;
+        }
         if let Some((action, rows)) = self
             .confirm
             .take_if(|(action, rows)| current.can_confirm(action, rows, cx))
@@ -226,32 +280,56 @@ impl Review {
                 _ => None,
             })
             .collect();
-        if current.files.len() != bases.len() {
+        if !current.files.iter().map(|(repo, sha, _)| (repo, sha))
+            .eq(bases.iter().map(|(repo, sha)| (repo, sha)))
+        {
             current.files = bases
                 .into_iter()
                 .map(|(checkout, sha)| {
                     let compare = Interest::view(compared(cx, &checkout, &sha), cx);
-                    (checkout, compare)
+                    (checkout, sha, compare)
                 })
                 .collect();
         }
         let docs = files(current, cx);
+        let waiting = current.rows.loaded(cx).is_none()
+            || current.files.iter().any(|(_, _, interest)| interest.loaded(cx).is_none());
+        if let Some(restore) = &current.restore {
+            if let Some((doc, _)) = docs
+                .iter()
+                .find(|(doc, _)| doc.repo == restore.repo && doc.path == restore.path)
+            {
+                let restore = current.restore.take().unwrap();
+                show(current, doc.clone(), restore.split, cx);
+                return;
+            }
+            if waiting {
+                return;
+            }
+            current.restore = None;
+        }
         let shown = current.diff.as_ref().map(|(doc, _)| doc);
         match docs.first() {
+            _ if waiting && shown.is_some() => {}
             None => current.diff = None,
             Some(_) if shown.is_some_and(|s| docs.iter().any(|(d, _)| d == s)) => {}
-            Some((doc, _)) => show(current, doc.clone(), cx),
+            Some((doc, _)) => {
+                let preferred = shown
+                    .and_then(|shown| docs.iter().find(|(d, _)| d.repo == shown.repo && d.path == shown.path))
+                    .map_or(doc, |(d, _)| d);
+                show(current, preferred.clone(), None, cx);
+            }
         }
     }
 
-    fn details(&self, set: &Workset, cx: &Context<Self>) -> Div {
+    fn details(&self, set: &Workset, queue_len: usize, narrow: bool, cx: &Context<Self>) -> Div {
         let Some(current) = &self.current else {
             return div();
         };
         let t = theme(cx);
         let run = current.run.read(cx);
         let running = run.running;
-        let online = Workspace::get(cx).scope().is_connected();
+        let online = current.online(cx);
         let meta = data::session_signal(cx, Some(set));
         let overlap = self
             .overlaps
@@ -307,23 +385,52 @@ impl Review {
                     ),
             );
 
+        let resource = current.rows.read(cx);
         let loaded = current.rows.loaded(cx);
-        let Some(rows) = loaded.and_then(|r| r.value.as_deref()) else {
-            let message = loaded.and_then(|r| r.error.as_ref()).map_or_else(
-                || "Loading repository acceptance…".to_owned(),
-                ToString::to_string,
-            );
+        let refresh = |id, label| {
+            ui::quiet_button(id, label, cx)
+                .test_support()
+                .tab_index(0)
+                .on_hint_click(cx.listener(|this, _, _, cx| {
+                    if let Some(current) = &this.current
+                        && !current.rows.read(cx).loading()
+                    {
+                        current.rows.refresh(cx);
+                    }
+                }))
+        };
+        let Some(rows) = resource.value.as_deref() else {
             return div()
                 .flex()
                 .flex_col()
                 .gap(space::LG)
                 .child(head)
-                .child(ui::placeholder(message, cx));
+                .child(match loaded.and_then(|r| r.error.as_ref()) {
+                    Some(error) => div()
+                        .flex()
+                        .items_center()
+                        .gap(space::SM)
+                        .child(ui::placeholder(error.to_string(), cx))
+                        .when(!resource.loading(), |d| d.child(refresh("review.retry", "Retry")))
+                        .when(resource.loading(), |d| d.child("Retrying…")),
+                    None => div().child(ui::placeholder("Loading repository acceptance…", cx)),
+                });
         };
         let merge_rows = current.merge_rows(cx);
-        let merge = merge_rows.map_or(0, |rows| {
-            rows.iter().filter(|r| readiness::can_merge(r)).count()
-        });
+        let merge_targets: Vec<_> = merge_rows
+            .into_iter()
+            .flatten()
+            .filter(|r| readiness::can_merge(r))
+            .collect();
+        let merge = merge_targets.len();
+        let merge_label = match merge_targets.as_slice() {
+            [row] if rows.len() > 1 => format!(
+                "Accept & merge {} · {} excluded",
+                Workspace::get(cx).name_of(&row.repo),
+                rows.len() - 1,
+            ),
+            _ => format!("Accept & merge ({})", repos(merge)),
+        };
         let availability = if !online {
             "Reconnect to check merge availability".into()
         } else if running {
@@ -353,27 +460,21 @@ impl Review {
                 .items_center()
                 .flex_wrap()
                 .gap(space::SM)
-                .child(hinted(
-                    "review.skip",
-                    "Skip",
-                    cx.listener(|this, _, _, cx| this.skip(cx)),
-                    cx,
-                ))
+                .when(queue_len > 1, |d| {
+                    d.child(hinted(
+                        "review.skip",
+                        "Move to end of queue",
+                        cx.listener(|this, _, _, cx| this.skip(cx)),
+                        cx,
+                    ))
+                })
                 .child(hinted(
                     "review.rework",
                     "Rework via Diff Notes",
                     cx.listener(|this, _, w, cx| this.rework(w, cx)),
                     cx,
                 ))
-                .child(
-                    ui::quiet_button("review.refresh", "Refresh", cx)
-                        .test_support()
-                        .on_hint_click(cx.listener(|this, _, _, cx| {
-                            if let Some(current) = &this.current {
-                                current.rows.refresh(cx);
-                            }
-                        })),
-                )
+                .when(!resource.loading(), |d| d.child(refresh("review.refresh", "Refresh")))
                 .child(div().flex_1())
                 .when(running, |d| {
                     d.child(div().text_color(t.muted).child("Working…"))
@@ -408,12 +509,12 @@ impl Review {
                         ),
                     )
                 })
-                .when(merge > 0, |d| {
+                .when(online && !running && merge > 0, |d| {
                     let chord = keymap::chord_for("review.merge", cx);
                     d.child(
                         ui::primary_button(
                             "review.merge",
-                            format!("Accept & merge ({})", repos(merge)),
+                            merge_label,
                             cx,
                         )
                         .test_support()
@@ -474,7 +575,21 @@ impl Review {
             .flex_col()
             .gap(space::LG)
             .child(head)
-            .child(table)
+            .when(narrow, |d| {
+                d.child(
+                    ui::quiet_button(
+                        "review.toggleDetails",
+                        if self.show_table { "Hide repository details" } else { "Show repository details" },
+                        cx,
+                    )
+                    .tab_index(0)
+                    .on_hint_click(cx.listener(|this, _, _, cx| {
+                        this.show_table = !this.show_table;
+                        cx.notify();
+                    })),
+                )
+            })
+            .when(!narrow || self.show_table, |d| d.child(table))
             .child(
                 div()
                     .id("review.availability")
@@ -483,6 +598,9 @@ impl Review {
                     .text_size(text::small())
                     .child(availability),
             )
+            .when(resource.loading(), |d| {
+                d.child(div().text_size(text::small()).text_color(t.muted).child("Refreshing repository details…"))
+            })
             .child(actions)
             .children(diff)
     }
@@ -519,6 +637,7 @@ impl Review {
             Ok(Status::Needed) => ("Check required", Signal::Wait),
             Ok(Status::Passed) => ("Passed", Signal::Ready),
             Ok(Status::Failed(_)) => ("Failed", Signal::Fail),
+            Err(_) if readiness::needs_sharing(row) => ("check.toml needs acceptance", Signal::Fail),
             Err(e) if row.commit.is_ok() && !no_base => (e.as_str(), Signal::Fail),
             Err(_) => ("Unavailable", Signal::Neutral),
         };
@@ -734,13 +853,11 @@ impl Review {
                             let checkout = row.checkout.clone();
                             d.child(
                                 div().child(
-                                    ui::quiet_button(("review.sharing", i), "Open Sharing", cx)
+                                    ui::quiet_button(("review.sharing", i), "Open check.toml in Sharing", cx)
                                         .test_support()
+                                        .tab_index(0)
                                         .on_hint_click(move |_, _, cx| {
-                                            Workspace::global(cx).update(cx, |w, cx| {
-                                                w.set_current(Some(checkout.clone()), cx)
-                                            });
-                                            crate::settings::open(cx, "sharing");
+                                            crate::settings::open_sharing_check(checkout.clone(), cx);
                                         }),
                                 ),
                             )
@@ -780,7 +897,8 @@ impl Review {
                 )
                 .on_hint_click(cx.listener(move |this, _, _, cx| {
                     if let Some(current) = &mut this.current {
-                        show(current, doc.clone(), cx);
+                        current.restore = None;
+                        show(current, doc.clone(), None, cx);
                     }
                 }));
             item.into_any_element()
@@ -812,7 +930,7 @@ fn files(current: &Current, cx: &App) -> Vec<(DiffDoc, FileChange)> {
     current
         .files
         .iter()
-        .filter_map(|(checkout, i)| Some((checkout, i.loaded(cx)?.value.as_ref()?)))
+        .filter_map(|(checkout, _, i)| Some((checkout, i.loaded(cx)?.value.as_ref()?)))
         .flat_map(|(checkout, (info, changes))| {
             changes.iter().map(|c| {
                 let doc = DiffDoc {
@@ -830,7 +948,7 @@ fn files(current: &Current, cx: &App) -> Vec<(DiffDoc, FileChange)> {
         .collect()
 }
 
-fn show(current: &mut Current, doc: DiffDoc, cx: &mut Context<Review>) {
+fn show(current: &mut Current, doc: DiffDoc, split: Option<bool>, cx: &mut Context<Review>) {
     let view = match current.diff.take() {
         Some((_, view)) => {
             view.update(cx, |v, cx| v.show(doc.clone(), cx));
@@ -838,7 +956,11 @@ fn show(current: &mut Current, doc: DiffDoc, cx: &mut Context<Review>) {
         }
         None => {
             let (scope, doc) = (current.scope.clone(), doc.clone());
-            cx.new(|cx| DiffView::in_scope(scope, doc, DiffOptions::default(), cx))
+            cx.new(|cx| {
+                let mut view = DiffView::in_scope(scope, doc, DiffOptions::default(), cx);
+                view.set_review_split(split, cx);
+                view
+            })
         }
     };
     view.read(cx).raise(cx);
@@ -877,7 +999,10 @@ fn confirmation(
         .flex_wrap()
         .gap(space::SM)
         .child(format!("{verb} {names}?"))
-        .when(!enabled && *action == Action::Merge, |d| {
+        .when(!online, |d| {
+            d.child("Connection lost. Reconnect to confirm these repositories.")
+        })
+        .when(online && !enabled && *action == Action::Merge, |d| {
             d.child("Cancel to review the current merge availability.")
         })
         .when(*action == Action::Rebase, |d| {
@@ -892,15 +1017,13 @@ fn confirmation(
                     cx.notify();
                 })),
         )
-        .when(enabled, |d| {
+        .when(online && enabled, |d| {
             d.child(
                 ui::primary_button("review.confirm", "Confirm", cx)
                     .test_support()
                     .gap(space::SM)
                     .when(!chord.is_empty(), |b| b.child(ui::kbd(chord, cx)))
-                    .when(online, |b| {
-                        b.on_hint_click(cx.listener(|this, _, _, cx| this.confirm(cx)))
-                    }),
+                    .on_hint_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
             )
         })
 }
@@ -1103,12 +1226,16 @@ fn field(
 }
 
 impl Render for Review {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let center_width = window.viewport_size().width
+            - super::window_columns(window, cx, crate::dock::minimum_width(cx))[0]
+                .unwrap_or(crate::ui::theme::rail::WIDTH);
+        let narrow = center_width < gpui_kit::px(960.);
         let scope = Workspace::get(cx).scope().clone();
         let sets = self.queue(cx);
         let selected = sets
             .iter()
-            .find(|s| Some(&s.id) == self.selected.as_ref())
+            .find(|s| self.selected_scope.as_ref() == Some(scope.id()) && Some(&s.id) == self.selected.as_ref())
             .or_else(|| sets.first())
             .cloned();
         if let Some(set) = &selected {
@@ -1118,24 +1245,31 @@ impl Render for Review {
                 .as_ref()
                 .is_none_or(|c| c.rows.resource() != &resource)
             {
-                self.confirm = None;
+                self.release(cx);
                 let run = acceptance::run(cx, scope.id(), &set.id);
                 self.current = Some(Current {
-                    scope,
+                    scope: scope.clone(),
                     id: set.id.clone(),
                     rows: Interest::shared_view(resource, cx),
                     files: vec![],
                     diff: None,
+                    restore: self.selections.get(&(scope.id().clone(), set.id.clone())).cloned(),
                     _run: cx.observe(&run, |_, _, cx| cx.notify()),
                     run,
                 });
             }
             self.selected = Some(set.id.clone());
+            self.selected_scope = Some(scope.id().clone());
         } else {
-            self.current = None;
-            self.confirm = None;
+            self.release(cx);
         }
         self.sync_files(cx);
+        if let Some((_, view)) = self.current.as_ref().and_then(|current| current.diff.as_ref()) {
+            let view = view.clone();
+            if view.read(cx).review_narrow() != Some(narrow) {
+                view.update(cx, |view, cx| view.resize_review(narrow, cx));
+            }
+        }
         self.overlaps
             .retain(|id, _| sets.iter().any(|s| s.id == *id));
         for set in &sets {
@@ -1180,6 +1314,7 @@ impl Render for Review {
                     .items_start()
                     .gap(space::XS)
                     .p(space::MD)
+                    .when(narrow, |r| r.flex_none().w(review::QUEUE))
                     .when(selected, |r| r.bg(t.selected))
                     .child(
                         div()
@@ -1247,9 +1382,11 @@ impl Render for Review {
 
         let hints = [
             ("review.rework", "Rework notes"),
-            ("review.skip", "Skip"),
+            ("review.skip", "Move to end"),
             ("review.next", "Queue"),
         ]
+        .into_iter()
+        .filter(|(id, _)| *id != "review.skip" || sets.len() > 1)
         .map(|(id, label)| {
             let mut keys = vec![keymap::chord_for(id, cx)];
             if id == "review.next" {
@@ -1273,12 +1410,12 @@ impl Render for Review {
             .flex()
             .flex_col()
             .flex_none()
-            .w(review::QUEUE)
+            .when(!narrow, |d| d.w(review::QUEUE).overflow_y_scroll())
+            .when(narrow, |d| d.w_full())
             .p(space::SM)
             .gap(space::XS)
             .rounded(radius::PANEL)
             .bg(t.card)
-            .overflow_y_scroll()
             .child(
                 div()
                     .flex()
@@ -1298,10 +1435,19 @@ impl Render for Review {
                             .child("J / K"),
                     ),
             )
-            .children(items);
+            .child(
+                div()
+                    .id("review.queue.items")
+                    .flex()
+                    .gap(space::XS)
+                    .min_w_0()
+                    .when(narrow, |d| d.overflow_x_scroll())
+                    .when(!narrow, |d| d.flex_col())
+                    .children(items),
+            );
 
         let details = match &selected {
-            Some(set) => self.details(set, cx),
+            Some(set) => self.details(set, sets.len(), narrow, cx),
             None => div().child(ui::placeholder("No sessions to review.", cx)),
         };
         div()
@@ -1333,6 +1479,7 @@ impl Render for Review {
                     .flex()
                     .flex_1()
                     .min_h_0()
+                    .when(narrow, |d| d.flex_col())
                     .gap(space::LG)
                     .child(queue)
                     .child(

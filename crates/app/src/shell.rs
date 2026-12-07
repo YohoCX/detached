@@ -455,12 +455,13 @@ pub(crate) fn set_anchored_event(id: Option<String>, window: &Window, cx: &mut A
 }
 
 fn open_review(window: &mut Window, cx: &mut App) {
-    let (ready, _) = data::mission_cards(cx);
-    show_review(
-        ready.first().map(|card| card.session_id.clone()),
-        window,
-        cx,
-    );
+    let retained = shell(window, cx).is_some_and(|s| s.read(cx).review.read(cx).retained_selection(cx));
+    let initial = if retained {
+        None
+    } else {
+        data::mission_cards(cx).0.into_iter().next().map(|card| card.session_id)
+    };
+    show_review(initial, window, cx);
 }
 
 fn show_review(id: Option<String>, window: &mut Window, cx: &mut App) {
@@ -1269,7 +1270,7 @@ impl Render for Shell {
         self.sync_watchers(cx);
         let review = self.view == ShellView::Review;
         if !review && self.review.read(cx).active() {
-            self.review.update(cx, |r, cx| r.select(None, cx));
+            self.review.update(cx, |r, cx| r.release(cx));
         }
         let creating = sessions::provision::page(cx).is_some();
         let [list, files, right_col] = self.columns(window, cx, dock::minimum_width(cx));

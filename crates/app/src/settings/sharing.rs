@@ -20,7 +20,21 @@ use crate::ui::page::{
 };
 use crate::ui::{self, DrawnMenu, text, theme};
 
+#[derive(Clone)]
+pub(super) struct CheckLink {
+    pub(super) scope: ScopeId,
+    pub(super) repo: String,
+}
+
 pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
+    make_page(None, window, cx)
+}
+
+pub(super) fn check_page(check: CheckLink, window: &mut Window, cx: &mut App) -> AnyView {
+    make_page(Some(check), window, cx)
+}
+
+fn make_page(check: Option<CheckLink>, window: &mut Window, cx: &mut App) -> AnyView {
     cx.new(|cx| {
         let scope = Workspace::get(cx).scope().id().clone();
         let mut page = Page {
@@ -29,6 +43,7 @@ pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
                 .map(|value| cx.new(|cx| InputState::new(window, cx).default_value(value))),
             form_machine: scope.machine.clone(),
             target: (scope, None),
+            check,
             data: None,
             busy: false,
             error: None,
@@ -47,6 +62,7 @@ struct Page {
     limits: [Entity<InputState>; 3],
     form_machine: Machine,
     target: (ScopeId, Option<String>),
+    check: Option<CheckLink>,
     data: Option<Interest<Sharing>>,
     busy: bool,
     error: Option<(&'static str, String)>,
@@ -482,7 +498,19 @@ impl Render for Page {
                 input.update(cx, |input, cx| input.set_value(value, window, cx));
             }
         }
+        let linked = self.check.as_ref().filter(|check| {
+            check.scope == self.target.0 && self.target.1.as_ref() == Some(&check.repo)
+        });
         let mut page = layout("settings.sharing", "Sharing", about, refresh, cx);
+        if let Some(check) = linked {
+            let name = Workspace::get(cx).name_of(&check.repo);
+            page = page.child(
+                item(format!("check.toml · {name}"), None, cx)
+                    .child(button("sharing.backToReview", "Back to Review", true, cx, |_, _, cx| {
+                        super::close(cx);
+                    })),
+            );
+        }
         let resource = self.data.as_ref().map(|d| d.read(cx));
         if let Some(error) = resource.and_then(|r| r.error.clone()) {
             page = page.child(labeled("sharing.error", error).text_color(theme(cx).error));
@@ -509,38 +537,11 @@ impl Render for Page {
                 .children(self.marks(&p, &remotes, window, cx))
                 .children(global);
         };
-        let store = item(
-            "Local items",
-            Some("Outside git, on the selected machine".into()),
-            cx,
-        )
-        .child(path("sharing.local", local, cx));
-        let about =
-            "Shared items appear in Changes; commit them when ready. Run records stay local.";
-        page = page.child(card(Some("Store"), Some(about.into()), [store], cx));
-        let defaults = Kind::ALL.map(|kind| {
-            let shared = defaults.get(&kind) == Some(&Scope::Shared);
-            let label = format!("Share new {}", kind.title().to_lowercase());
-            let id = SharedString::from(format!("sharing.default.{}", kind.dir()));
-            item(kind.title(), None, cx).child(toggle(id, shared, label, window, cx).when(
-                !self.busy,
-                |t| {
-                    t.on_click(cx.listener(move |this, _, _, cx| {
-                        let to = if shared { Scope::Local } else { Scope::Shared };
-                        this.edit_repo("defaults", cx, RepoEdit::Default(kind, to));
-                    }))
-                },
-            ))
-        });
-        let about = "New items of a kind turned on here go to the shared folder, in git.";
-        let defaults = defaults.into_iter().map(IntoElement::into_any_element);
-        page = page.child(card(
-            Some("Share new items"),
-            Some(about.into()),
-            defaults.chain(self.error("defaults", cx)),
-            cx,
-        ));
-        let items = items.iter().map(|entry| {
+        let is_linked_check = |entry: &store::Item| {
+            linked.is_some() && entry.kind == Kind::Processes && entry.name == "check.toml" && !entry.overridden
+        };
+        let focused = items.iter().find(|entry| is_linked_check(entry));
+        let render_item = |entry: &store::Item| {
             let id = format!(
                 "sharing.{}.{}.{:?}",
                 entry.kind.dir(),
@@ -602,8 +603,56 @@ impl Render for Page {
                 ));
             }
             line
+        };
+        if linked.is_some() {
+            let reason = match focused {
+                Some(entry) if entry.trusted => Some("This definition is accepted.".into()),
+                Some(_) => None,
+                None => Some("The repository check definition is no longer available.".into()),
+            };
+            page = page.child(card(
+                Some("Repository check"),
+                reason,
+                focused.map(&render_item).into_iter().map(IntoElement::into_any_element)
+                    .chain(self.error("items", cx)),
+                cx,
+            ));
+        }
+        let store = item(
+            "Local items",
+            Some("Outside git, on the selected machine".into()),
+            cx,
+        )
+        .child(path("sharing.local", local, cx));
+        let about =
+            "Shared items appear in Changes; commit them when ready. Run records stay local.";
+        page = page.child(card(Some("Store"), Some(about.into()), [store], cx));
+        let defaults = Kind::ALL.map(|kind| {
+            let shared = defaults.get(&kind) == Some(&Scope::Shared);
+            let label = format!("Share new {}", kind.title().to_lowercase());
+            let id = SharedString::from(format!("sharing.default.{}", kind.dir()));
+            item(kind.title(), None, cx).child(toggle(id, shared, label, window, cx).when(
+                !self.busy,
+                |t| {
+                    t.on_click(cx.listener(move |this, _, _, cx| {
+                        let to = if shared { Scope::Local } else { Scope::Shared };
+                        this.edit_repo("defaults", cx, RepoEdit::Default(kind, to));
+                    }))
+                },
+            ))
         });
-        let items: Vec<_> = items.map(IntoElement::into_any_element).collect();
+        let about = "New items of a kind turned on here go to the shared folder, in git.";
+        let defaults = defaults.into_iter().map(IntoElement::into_any_element);
+        page = page.child(card(
+            Some("Share new items"),
+            Some(about.into()),
+            defaults.chain(self.error("defaults", cx)),
+            cx,
+        ));
+        let items: Vec<_> = items.iter().filter(|entry| !is_linked_check(entry))
+            .map(render_item)
+            .map(IntoElement::into_any_element)
+            .collect();
         if !items.is_empty() {
             let rows = items.into_iter().chain(self.error("items", cx));
             page = page.child(card(Some("Items"), None, rows, cx));

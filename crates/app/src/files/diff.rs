@@ -59,6 +59,8 @@ pub struct DiffView {
     doc: DiffDoc,
     scope: Scope,
     side_by_side: Option<bool>,
+    review_narrow: Option<bool>,
+    review_split: Option<bool>,
     annotations: Vec<Annotation>,
     review_annotations: Vec<(Annotation, String)>,
     on_add: Option<OnAdd>,
@@ -141,6 +143,8 @@ impl DiffView {
             doc,
             scope,
             side_by_side: options.side_by_side,
+            review_narrow: None,
+            review_split: None,
             annotations: options.annotations,
             review_annotations: vec![],
             on_add: options.on_add,
@@ -382,6 +386,32 @@ impl DiffView {
         }
     }
 
+    pub(crate) fn review_narrow(&self) -> Option<bool> {
+        self.review_narrow
+    }
+
+    pub(crate) fn review_split(&self) -> Option<bool> {
+        self.review_split
+    }
+
+    pub(crate) fn set_review_split(&mut self, split: Option<bool>, cx: &mut Context<Self>) {
+        self.review_split = split;
+        if let Some(split) = split {
+            self.state.update(cx, |s, cx| s.set_mode(mode(split), cx));
+        }
+    }
+
+    pub(crate) fn resize_review(&mut self, narrow: bool, cx: &mut Context<Self>) {
+        self.review_narrow = Some(narrow);
+        let split = self.review_split.unwrap_or_else(|| {
+            !narrow && ui_state::get("viewer.sideBySide", cx).unwrap_or(true)
+        });
+        if self.split(cx) != split {
+            self.state.update(cx, |s, cx| s.set_mode(mode(split), cx));
+        }
+        cx.notify();
+    }
+
     fn split(&self, cx: &App) -> bool {
         self.state.read(cx).mode() == DiffMode::Split
     }
@@ -410,9 +440,14 @@ impl DiffView {
                 &options,
                 self.split(cx),
                 move |on, _, cx| {
-                    ui_state::set("viewer.sideBySide", on, cx);
                     this.update(cx, |v, cx| {
-                        v.state.update(cx, |s, cx| s.set_mode(mode(on), cx))
+                        if v.review_narrow.is_some() {
+                            v.set_review_split(Some(on), cx);
+                        } else {
+                            ui_state::set("viewer.sideBySide", on, cx);
+                            v.state.update(cx, |s, cx| s.set_mode(mode(on), cx));
+                        }
+                        cx.notify();
                     })
                     .ok();
                 },
