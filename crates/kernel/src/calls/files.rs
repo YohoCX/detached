@@ -47,6 +47,11 @@ pub enum FileSettingsEdit {
         pattern: String,
         children: Option<Vec<String>>,
     },
+    ChangeNesting {
+        original: Option<String>,
+        pattern: String,
+        children: Vec<String>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -261,20 +266,36 @@ pub(super) fn edit_settings(edit: FileSettingsEdit, cx: &App) -> Task<Result<Rep
             FileSettingsEdit::Hidden { pattern, add } => files::change_hidden(&core, pattern, add)?,
             FileSettingsEdit::HideName(name) => files::hide(&core, &name)?,
             FileSettingsEdit::Nesting { pattern, children } => {
-                if pattern.is_empty()
-                    || std::iter::once(&pattern)
-                        .chain(children.iter().flatten())
-                        .any(|s| s.contains(['/', '\\']))
-                {
-                    return Err(Error::Other(
-                        "Enter file suffixes with no folder separators.".into(),
-                    ));
-                }
+                validate_nesting(&pattern, children.iter().flatten())?;
                 core.set_file_nesting(pattern, children)?;
+            }
+            FileSettingsEdit::ChangeNesting {
+                original,
+                pattern,
+                children,
+            } => {
+                validate_nesting(&pattern, children.iter().chain(original.iter()))?;
+                core.change_file_nesting(original, pattern, children)?;
             }
         };
         Ok(Reply::Written)
     })
+}
+
+fn validate_nesting<'a>(
+    pattern: &'a String,
+    suffixes: impl Iterator<Item = &'a String>,
+) -> Result<()> {
+    if pattern.is_empty()
+        || std::iter::once(pattern)
+            .chain(suffixes)
+            .any(|s| s.contains(['/', '\\']))
+    {
+        return Err(Error::Other(
+            "Enter file suffixes with no folder separators.".into(),
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn tree(

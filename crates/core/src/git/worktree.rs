@@ -695,7 +695,7 @@ pub(crate) fn remove_with_provider(
         } else {
             format!("has ignored files: {}", preview.ignored.join(", "))
         };
-        return Err(Error::Other(format!(
+        return Err(Error::DirtyWorktree(format!(
             "{} {reason}. Remove anyway discards them.",
             path.display()
         )));
@@ -747,7 +747,7 @@ pub(crate) fn remove_with_provider(
         if !force {
             let ignored = ignored_paths(&env, path)?;
             if !ignored.is_empty() {
-                return Err(Error::Other(format!(
+                return Err(Error::DirtyWorktree(format!(
                     "{} has ignored files: {}",
                     path.display(),
                     ignored.join(", ")

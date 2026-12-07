@@ -1,37 +1,60 @@
 //! The Command line page: `detached-cli` and its Install to PATH.
 
 use detached_core::error::{Error, Result};
-use detached_core::owner;
+use detached_core::{os, owner};
 use gpui_kit::{
     AnyView, App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Window,
 };
 use kernel::blocking;
+use std::path::PathBuf;
 
 use crate::ui::page::{card, item, labeled, layout, primary};
 use crate::ui::{text, theme};
 
 pub fn page(_: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|_| Page { said: None }).into()
+    let target = app_folder().and_then(|dir| owner::install_path(&dir, &kernel::core(cx).env()));
+    let device = os::host_name().map_or_else(
+        || "this computer".into(),
+        |name| format!("this computer ({name})"),
+    );
+    cx.new(|_| Page {
+        said: None,
+        target,
+        device,
+        busy: false,
+    })
+    .into()
+}
+
+fn app_folder() -> Result<PathBuf> {
+    std::env::current_exe()?
+        .parent()
+        .map(PathBuf::from)
+        .ok_or_else(|| Error::Other("No app folder.".into()))
 }
 
 struct Page {
     said: Option<Result<String>>,
+    target: Result<PathBuf>,
+    device: String,
+    busy: bool,
 }
 
 impl Page {
     fn install(&mut self, cx: &mut Context<Self>) {
+        if self.busy || self.target.is_err() {
+            return;
+        }
+        self.busy = true;
+        self.said = None;
         let core = kernel::core(cx).clone();
-        let installing = blocking::run(cx, move || {
-            let exe = std::env::current_exe()?;
-            let dir = exe
-                .parent()
-                .ok_or_else(|| Error::Other("No app folder.".into()))?;
-            owner::install(dir, &core.env())
-        });
+        let installing = blocking::run(cx, move || owner::install(&app_folder()?, &core.env()));
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let said = installing.await;
             this.update(cx, |this, cx| {
                 this.said = Some(said);
+                this.busy = false;
                 cx.notify();
             })
         })
@@ -42,15 +65,24 @@ impl Page {
 impl Render for Page {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let said = self.said.as_ref().map(|r| match r {
-            Ok(text) => (text.clone(), false),
+            Ok(text) => (
+                format!("{text} Run detached-cli --version to verify."),
+                false,
+            ),
             Err(e) => (e.to_string(), true),
         });
-        let detail =
-            "`detached-cli q` reads what Detached shows, from a Detached terminal tab only.";
+        let detail = match &self.target {
+            Ok(path) => format!("Target on {}: {}", self.device, path.display()),
+            Err(error) => format!("Target on {}: {error}", self.device),
+        };
         let install = item("detached-cli", Some(detail.into()), cx).child(primary(
             "settings.cli.install",
-            "Install to PATH",
-            true,
+            if self.busy {
+                "Installing…"
+            } else {
+                "Install to PATH on this computer"
+            },
+            !self.busy && self.target.is_ok(),
             cx,
             |this, _, cx| this.install(cx),
         ));

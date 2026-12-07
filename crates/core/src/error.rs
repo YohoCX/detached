@@ -8,6 +8,8 @@ pub enum Error {
     Git { code: i32, stderr: String },
     #[error("A process named \"{0}\" already exists.")]
     ProcessExists(String),
+    #[error("{0}")]
+    DirtyWorktree(String),
     #[error("cancelled")]
     Cancelled,
     #[error("{0}")]

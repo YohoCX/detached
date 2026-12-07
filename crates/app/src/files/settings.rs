@@ -4,7 +4,7 @@ use crate::ui::{
     text, theme,
 };
 use detached_core::git::files::{self, TreeSettings};
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render,
     SharedString, Styled, Subscription, Window, div, px,
@@ -15,24 +15,24 @@ use kernel::settings::Settings;
 use kernel::workspace::Workspace;
 
 pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
-    cx.new(|cx| Page {
-        input: cx.new(|cx| InputState::new(window, cx).placeholder("Name or glob")),
-        pattern: cx.new(|cx| InputState::new(window, cx).placeholder("Parent suffix, e.g. .js")),
-        children: cx.new(|cx| {
-            InputState::new(window, cx).placeholder("Child suffixes, e.g. .js.map, .min.js")
-        }),
-        scope: Workspace::get(cx).scope().id().clone(),
-        busy: false,
-        error: None,
-        _settings: cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
-        _workspace: Workspace::observe(cx, |this: &mut Page, cx| {
-            let scope = Workspace::get(cx).scope().id();
-            if &this.scope != scope {
-                this.scope = scope.clone();
-                this.error = None;
-            }
-            cx.notify();
-        }),
+    cx.new(|cx| {
+        let pattern =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Parent suffix, e.g. .js"));
+        let change = cx.subscribe(&pattern, |_, _, _: &InputEvent, cx| cx.notify());
+        Page {
+            input: cx.new(|cx| InputState::new(window, cx).placeholder("Name or glob")),
+            pattern,
+            original: None,
+            _change: change,
+            children: cx.new(|cx| {
+                InputState::new(window, cx).placeholder("Child suffixes, e.g. .js.map, .min.js")
+            }),
+            scope: Workspace::get(cx).scope().id().clone(),
+            busy: false,
+            error: None,
+            _settings: cx.observe(&Settings::global(cx), |_, _, cx| cx.notify()),
+            _workspace: Workspace::observe(cx, |_: &mut Page, cx| cx.notify()),
+        }
     })
     .into()
 }
@@ -59,6 +59,8 @@ struct Page {
     input: Entity<InputState>,
     pattern: Entity<InputState>,
     children: Entity<InputState>,
+    original: Option<String>,
+    _change: Subscription,
     scope: ScopeId,
     busy: bool,
     error: Option<(&'static str, String)>,
@@ -67,20 +69,38 @@ struct Page {
 }
 
 impl Page {
-    fn write(&mut self, at: &'static str, edit: FileSettingsEdit, cx: &mut Context<Self>) {
+    fn clear_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.original = None;
+        for field in [&self.pattern, &self.children] {
+            field.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    fn write(
+        &mut self,
+        at: &'static str,
+        edit: FileSettingsEdit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let scope = Workspace::get(cx).scope();
         if self.busy || scope.id() != &self.scope {
             return;
         }
+        let clear_rule = matches!(&edit, FileSettingsEdit::ChangeNesting { .. });
         let done = scope.edit_file_settings(cx, edit);
         let scope = self.scope.clone();
         self.busy = true;
         self.error = None;
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let error = edit_error(done.await);
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 this.busy = false;
                 if this.scope == scope {
+                    if error.is_none() && clear_rule {
+                        this.clear_rule(window, cx);
+                    }
                     this.error = error.map(|e| (at, e));
                 }
                 cx.notify();
@@ -97,6 +117,11 @@ impl Page {
         let rules = Settings::in_scope(cx, &self.scope)
             .into_iter()
             .flat_map(|settings| &settings.file_nesting);
+        let label = match &self.original {
+            Some(original) if original != self.pattern.read(cx).value().trim() => "Rename rule",
+            Some(_) => "Save rule",
+            None => "Create rule",
+        };
         let add = item(
             div()
                 .flex()
@@ -117,10 +142,10 @@ impl Page {
         )
         .child(button(
             "files.nesting.save",
-            "Save rule",
+            label,
             !self.busy,
             cx,
-            |this, _, cx| {
+            |this, window, cx| {
                 let pattern = this.pattern.read(cx).value().trim().to_string();
                 let value = this.children.read(cx).value();
                 let children: Vec<_> = value
@@ -141,14 +166,25 @@ impl Page {
                 }
                 this.write(
                     NESTING,
-                    FileSettingsEdit::Nesting {
+                    FileSettingsEdit::ChangeNesting {
+                        original: this.original.clone(),
                         pattern,
-                        children: Some(children),
+                        children,
                     },
+                    window,
                     cx,
                 );
             },
-        ));
+        ))
+        .children(self.original.as_ref().map(|_| {
+            button(
+                "files.nesting.new",
+                "New rule",
+                !self.busy,
+                cx,
+                |this, window, cx| this.clear_rule(window, cx),
+            )
+        }));
         let rows = rules.enumerate().map(|(i, (pattern, children))| {
             let (edit, remove, children) = (pattern.clone(), pattern.clone(), children.join(", "));
             let detail = if children.is_empty() {
@@ -163,10 +199,13 @@ impl Page {
                     !self.busy,
                     cx,
                     move |this, window, cx| {
+                        this.original = Some(edit.clone());
+                        this.error = None;
                         this.pattern
                             .update(cx, |input, cx| input.set_value(&edit, window, cx));
                         this.children
                             .update(cx, |input, cx| input.set_value(&children, window, cx));
+                        cx.notify();
                     },
                 ))
                 .child(button(
@@ -174,7 +213,7 @@ impl Page {
                     "Remove",
                     !self.busy,
                     cx,
-                    move |this, _, cx| {
+                    move |this, window, cx| {
                         let pattern = remove.clone();
                         this.write(
                             NESTING,
@@ -182,6 +221,7 @@ impl Page {
                                 pattern,
                                 children: None,
                             },
+                            window,
                             cx,
                         );
                     },
@@ -217,7 +257,7 @@ impl Render for Page {
             "Add",
             !self.busy,
             cx,
-            |this, _, cx| {
+            |this, window, cx| {
                 let name = this.input.read(cx).value().trim().to_string();
                 this.error = files::rule(&name).err().map(|e| (HIDDEN, e.to_string()));
                 if this.error.is_none() && !name.is_empty() {
@@ -227,6 +267,7 @@ impl Render for Page {
                             pattern: name,
                             add: true,
                         },
+                        window,
                         cx,
                     );
                 }
@@ -246,13 +287,14 @@ impl Render for Page {
                 "Remove",
                 !self.busy,
                 cx,
-                move |this, _, cx| {
+                move |this, window, cx| {
                     this.write(
                         HIDDEN,
                         FileSettingsEdit::Hidden {
                             pattern: name.clone(),
                             add: false,
                         },
+                        window,
                         cx,
                     );
                 },
