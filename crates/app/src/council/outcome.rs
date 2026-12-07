@@ -7,7 +7,7 @@ use detached_core::council::record::{Of, State};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     AnyElement, App, ClipboardItem, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div,
+    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
 };
 
 use crate::ui::key_hints::HintClick;

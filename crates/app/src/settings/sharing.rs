@@ -688,7 +688,7 @@ impl Render for Page {
                 .children(self.marks(&p, &remotes, window, cx))
                 .children(global);
         };
-        let render_item = |entry: &Item| {
+        let render_item = |entry: &Item, cx: &Context<Self>| {
             let id = format!(
                 "sharing.{}.{}.{:?}",
                 entry.kind.dir(),
@@ -777,7 +777,7 @@ impl Render for Page {
                 Some("Repository check"),
                 reason,
                 entry.into_iter()
-                    .map(&render_item)
+                    .map(|entry| render_item(entry, cx))
                     .map(IntoElement::into_any_element)
                     .chain(self.error("items", cx)),
                 cx,
@@ -854,7 +854,7 @@ impl Render for Page {
         let items: Vec<_> = items
             .iter()
             .filter(|entry| !is_linked_check(entry))
-            .map(render_item)
+            .map(|entry| render_item(entry, cx))
             .map(IntoElement::into_any_element)
             .collect();
         if !items.is_empty() {

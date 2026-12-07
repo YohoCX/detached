@@ -8,7 +8,7 @@ use detached_core::error::{Error, Result};
 use detached_core::report::{Manifest, Source};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    App, AppContext, AsyncWindowContext, Context, IntoElement, ParentElement, PathPromptOptions,
+    App, AppContext, AsyncWindowContext, Context, InteractiveElement, IntoElement, ParentElement, PathPromptOptions,
     Render, Styled, Task, Window, div, prelude::FluentBuilder, px,
 };
 use kernel::blocking;

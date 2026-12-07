@@ -299,7 +299,7 @@ impl RunView {
                             .on_hint_click(move |_, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                                 kernel::activity::Activity::global(cx).update(cx, |a, cx| {
-                                    a.say("Copied a docs/TECHDEBT.md row".into(), false, cx);
+                                    a.say("Copied a docs/TECHDEBT.md row", false, cx);
                                 });
                             }),
                     );
