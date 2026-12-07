@@ -151,7 +151,7 @@ fn enter_and_send_show_the_prompt_and_file_in_the_first_frame(cx: &mut TestAppCo
         wait_until(&mut f.app, |app| {
             app.update(|w, cx| {
                 w.render_frame(cx);
-                (0..64).any(|i| {
+                (0usize..64).any(|i| {
                     w.try_find(("chat.item", i))
                         .is_some_and(|e| e.label() == Some(attachment.as_str()))
                         && w.try_find(("chat.delivery", i))
