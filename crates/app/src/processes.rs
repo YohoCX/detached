@@ -465,6 +465,7 @@ impl Processes {
             .overflow_y_scroll()
             .children(rows);
         ui::pane("processes.list", Edge::Right, 240., 160., 400.)
+            .named("Process list divider")
             .border_r_1()
             .border_color(theme(cx).line)
             .child(list)

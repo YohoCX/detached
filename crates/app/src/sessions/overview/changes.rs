@@ -589,6 +589,7 @@ impl WorkingChanges {
                 self.session
             );
             ui::pane(key, ui::Edge::Bottom, files, min, 1400.)
+                .named("Changes files divider")
                 .flex_shrink(1.)
                 .min_h(room::row())
                 .child(list.size_full())

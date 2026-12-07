@@ -858,6 +858,7 @@ impl MrPage {
         };
         div().flex().size_full().child(list).child(
             ui::pane("mr.side", Edge::Left, 420., 260., 1000.)
+                .named("Merge request details divider")
                 .flex()
                 .flex_col()
                 .border_l_1()
@@ -950,6 +951,7 @@ impl MrPage {
             .size_full()
             .child(
                 ui::pane("mr.files", Edge::Right, 280., 180., 700.)
+                    .named("Merge request files divider")
                     .border_r_1()
                     .border_color(t.line)
                     .child(files),

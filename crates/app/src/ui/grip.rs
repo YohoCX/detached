@@ -2,9 +2,9 @@
 
 use gpui_kit::{
     Along, App, AppContext, Axis, Div, DragMoveEvent, ElementId, Empty, Entity, EntityId,
-    InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Render, RenderOnce,
-    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
-    prelude::FluentBuilder, px, relative,
+    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Pixels, Render,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window,
+    accesskit::Orientation, div, prelude::FluentBuilder, px, relative,
 };
 
 use gpui_kit::base::TestSupportExt;
@@ -23,6 +23,7 @@ pub enum Edge {
 #[derive(IntoElement)]
 pub struct Pane {
     key: SharedString,
+    label: SharedString,
     edge: Edge,
     size: f32,
     min: f32,
@@ -35,6 +36,7 @@ pub struct Pane {
 pub fn pane(key: impl Into<SharedString>, edge: Edge, size: f32, min: f32, max: f32) -> Pane {
     Pane {
         key: key.into(),
+        label: "Pane divider".into(),
         edge,
         size,
         min,
@@ -77,6 +79,11 @@ impl Size {
 }
 
 impl Pane {
+    pub(crate) fn named(mut self, label: &'static str) -> Self {
+        self.label = label.into();
+        self
+    }
+
     pub(crate) fn with_size(mut self, state: Entity<Size>, width: Pixels, open: bool) -> Self {
         self.state = Some((state, width, open));
         self
@@ -87,6 +94,7 @@ impl RenderOnce for Pane {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Pane {
             key,
+            label,
             edge,
             size: default,
             min,
@@ -111,48 +119,123 @@ impl RenderOnce for Pane {
             -1.
         };
         let t = theme(cx);
-        let (pressed, saved, reset) = (size.clone(), size.clone(), size.clone());
-        let (saved_key, reset_key) = (key.clone(), key.clone());
+        let (pressed, saved, reset, keyboard, menu) = (
+            size.clone(),
+            size.clone(),
+            size.clone(),
+            size.clone(),
+            size.clone(),
+        );
+        let (saved_key, reset_key, keyboard_key, menu_key) =
+            (key.clone(), key.clone(), key.clone(), key.clone());
+        let grab = theme::scale(px(12.));
+        let line = theme::scale(px(4.));
+        let bar = div()
+            .absolute()
+            .group_hover("pane-divider", |s| s.bg(t.selected_ring));
         let grip = div()
             .id(ElementId::Name(format!("grip.{key}").into()))
             .test_support()
+            .group("pane-divider")
+            .role(Role::Splitter)
+            .aria_label(label)
+            .aria_description("Use arrow keys to resize. Press Home to reset the size.")
+            .aria_orientation(match axis {
+                Axis::Horizontal => Orientation::Vertical,
+                Axis::Vertical => Orientation::Horizontal,
+            })
+            .aria_numeric_value(f32::from(extent) as f64)
+            .aria_min_numeric_value(min.into())
+            .aria_max_numeric_value(max.into())
+            .aria_numeric_value_step(8.)
+            .tab_index(0)
             .absolute()
-            .hover(|s| s.bg(t.selected_ring))
+            .focus_visible(|s| s.border_1().border_color(t.selected_ring))
             .map(|g| match edge {
                 Edge::Top => g
                     .top_0()
                     .left(px(14.))
                     .right(px(14.))
-                    .h(px(4.))
-                    .rounded_b(radius::BADGE)
-                    .cursor_row_resize(),
+                    .h(grab)
+                    .cursor_row_resize()
+                    .child(
+                        bar.top_0()
+                            .left_0()
+                            .right_0()
+                            .h(line)
+                            .rounded_b(radius::BADGE),
+                    ),
                 Edge::Bottom => g
                     .bottom_0()
                     .left(px(14.))
                     .right(px(14.))
-                    .h(px(4.))
-                    .rounded_t(radius::BADGE)
-                    .cursor_row_resize(),
-                _ => g
+                    .h(grab)
+                    .cursor_row_resize()
+                    .child(
+                        bar.bottom_0()
+                            .left_0()
+                            .right_0()
+                            .h(line)
+                            .rounded_t(radius::BADGE),
+                    ),
+                Edge::Left => g
                     .top(px(14.))
                     .bottom(px(14.))
-                    .w(px(4.))
+                    .left_0()
+                    .w(grab)
                     .cursor_col_resize()
-                    .map(|g| match edge {
-                        Edge::Left => g.left_0().rounded_r(radius::BADGE),
-                        _ => g.right_0().rounded_l(radius::BADGE),
-                    }),
+                    .child(
+                        bar.top_0()
+                            .bottom_0()
+                            .left_0()
+                            .w(line)
+                            .rounded_r(radius::BADGE),
+                    ),
+                Edge::Right => g
+                    .top(px(14.))
+                    .bottom(px(14.))
+                    .right_0()
+                    .w(grab)
+                    .cursor_col_resize()
+                    .child(
+                        bar.top_0()
+                            .bottom_0()
+                            .right_0()
+                            .w(line)
+                            .rounded_l(radius::BADGE),
+                    ),
             })
             .on_mouse_down(MouseButton::Left, move |e, _, cx| {
                 pressed.update(cx, |s, _| s.grab = (e.position.along(axis), None));
             })
             .on_click(move |e, _, cx| {
                 if e.click_count() > 1 {
-                    reset.update(cx, |s, cx| {
-                        s.preferred = default;
-                        cx.notify();
-                    });
-                    ui_state::set(&format!("size.{reset_key}"), default, cx);
+                    set_size(&reset, &reset_key, default.clamp(min, max), cx);
+                }
+            })
+            .on_key_down(move |e: &KeyDownEvent, _, cx| {
+                if e.keystroke.modifiers.modified() {
+                    return;
+                }
+                let step = 8. * sign;
+                let at = f32::from(extent);
+                let width = match (axis, e.keystroke.key.as_str()) {
+                    (Axis::Horizontal, "left") | (Axis::Vertical, "up") => at - step,
+                    (Axis::Horizontal, "right") | (Axis::Vertical, "down") => at + step,
+                    (_, "home" | "enter") => default,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                set_size(&keyboard, &keyboard_key, width.clamp(min, max), cx);
+            })
+            .on_aux_click(move |e, window, cx| {
+                if e.is_secondary() {
+                    let (menu, key) = (menu.clone(), menu_key.clone());
+                    crate::ui::Menu::default()
+                        .item("Reset pane size", move |_, cx| {
+                            set_size(&menu, &key, default.clamp(min, max), cx)
+                        })
+                        .show(e.position(), window, cx);
                 }
             })
             .on_drag(Resize(id), move |_, _, _, cx| {
@@ -186,6 +269,15 @@ impl RenderOnce for Pane {
             })
             .children(show_grip.then_some(grip))
     }
+}
+
+fn set_size(size: &Entity<Size>, key: &str, preferred: f32, cx: &mut App) {
+    size.update(cx, |size, cx| {
+        size.preferred = preferred;
+        size.fit_to_room = false;
+        cx.notify();
+    });
+    ui_state::set(&format!("size.{key}"), preferred, cx);
 }
 
 impl Styled for Pane {

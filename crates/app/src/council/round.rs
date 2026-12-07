@@ -630,6 +630,7 @@ impl RunView {
         let line = theme(cx).line;
         let diff = self.diff.clone().map(|diff| {
             ui::pane("council.findings.diff", Edge::Top, 360., 120., 1400.)
+                .named("Finding diff divider")
                 .flex()
                 .flex_col()
                 .gap(space::SM)
@@ -671,6 +672,7 @@ impl RunView {
             .overflow_hidden()
             .child(
                 ui::pane("council.findings.list", Edge::Right, 320., 200., 700.)
+                    .named("Findings list divider")
                     .h_full()
                     .border_r_1()
                     .border_color(line)

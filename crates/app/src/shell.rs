@@ -275,6 +275,11 @@ impl Side {
         let (default, min, max) = self.limits();
         // A zero-width pane still receives drag events after folding.
         ui::pane(self.size_key(), self.edge(), default, min, max)
+            .named(match self {
+                Side::Sessions => "Sessions divider",
+                Side::Explorer => "Explorer divider",
+                Side::Right => "Activity divider",
+            })
             .with_size(size.clone(), width.unwrap_or_default(), width.is_some())
             .h_full()
     }

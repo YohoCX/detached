@@ -570,6 +570,7 @@ impl Overview {
                 w.session_id()
             );
             ui::pane(key, ui::Edge::Right, left, min, 1400.)
+                .named("Session overview divider")
                 .flex_shrink(1.)
                 .min_w(room_size::DIFF_MIN)
                 .h_full()

@@ -258,6 +258,7 @@ impl Dialog {
             );
         }
         ui::pane("settings.nav", Edge::Right, 200., 160., 320.)
+            .named("Settings navigation divider")
             .bg(t.header_bg)
             .border_r_1()
             .border_color(t.line)
