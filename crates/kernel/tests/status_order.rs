@@ -1,7 +1,7 @@
 //! A status load begun before `invalidate::status` is dropped, held open by filling core's pool
 //! of threads; in a binary of its own, since the pool is the process's.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Barrier, RwLock, mpsc};
@@ -48,6 +48,7 @@ fn a_status_load_begun_before_invalidate_cannot_overwrite_a_newer_one(cx: &mut T
             .clone()
     };
     assert_eq!(cx.read(branch).as_deref(), Some("main"));
+    wait_until(cx, |cx| !invalidate::status_loading(cx, &path));
 
     // Hold every pool thread so the stale load cannot finish before its marker is queued.
     let ready = Arc::new(Barrier::new(blocking::THREADS + 1));
@@ -75,6 +76,31 @@ fn a_status_load_begun_before_invalidate_cannot_overwrite_a_newer_one(cx: &mut T
     }
     ready.wait();
 
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let observations = seen.clone();
+    let status_path = path.clone();
+    let repo_entity = cx.read(|cx| Workspace::get(cx).repo(&path).unwrap().clone());
+    let _repo_sub = cx.update(|cx| {
+        cx.observe(&repo_entity, move |r, cx| {
+            let loading = invalidate::status_loading(cx, &status_path);
+            let branch = r.read(cx).status().and_then(|s| s.branch.clone());
+            observations.borrow_mut().push((loading, branch));
+        })
+    });
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let publications = events.clone();
+    let workspace = cx.read(Workspace::global);
+    let _ws_sub = cx.update(|cx| {
+        cx.subscribe(&workspace, move |_, event: &Event, cx| {
+            if let Event::Status(repo) = event {
+                let branch = Repo::get(cx, repo)
+                    .and_then(|repo| repo.status())
+                    .and_then(|status| status.branch.clone());
+                publications.borrow_mut().push((repo.clone(), branch));
+            }
+        })
+    });
+
     let git = |args: &[&str]| out(&env, Path::new(&path), args, Kind::Write).unwrap();
     git(&["switch", "-qc", "old"]);
     let stale = cx.update(|cx| invalidate::status(cx, &path));
@@ -87,26 +113,6 @@ fn a_status_load_begun_before_invalidate_cannot_overwrite_a_newer_one(cx: &mut T
         .expect("the stale load ran");
 
     git(&["switch", "-q", "main"]);
-    let seen = Rc::new(RefCell::new(Vec::new()));
-    let branches = seen.clone();
-    let repo_entity = cx.read(|cx| Workspace::get(cx).repo(&path).unwrap().clone());
-    let _repo_sub = cx.update(|cx| {
-        cx.observe(&repo_entity, move |r, cx| {
-            let branch = r.read(cx).status().and_then(|s| s.branch.clone());
-            branches.borrow_mut().push(branch);
-        })
-    });
-    let events = Rc::new(Cell::new(0usize));
-    let count = events.clone();
-    let workspace = cx.read(Workspace::global);
-    let _ws_sub = cx.update(|cx| {
-        cx.subscribe(&workspace, move |_, e: &Event, _| {
-            if matches!(e, Event::Status(_)) {
-                count.set(count.get() + 1);
-            }
-        })
-    });
-
     let fresh = cx.update(|cx| invalidate::status(cx, &path));
     drop(hold_rest);
     cx.foreground_executor().block_test(stale);
@@ -114,7 +120,15 @@ fn a_status_load_begun_before_invalidate_cannot_overwrite_a_newer_one(cx: &mut T
     cx.foreground_executor().block_test(fresh);
     cx.run_until_parked();
 
-    assert_eq!(*seen.borrow(), [Some("main".to_string())]);
-    assert_eq!(events.get(), 1);
+    let seen = seen.borrow();
+    let mut loading: Vec<_> = seen.iter().map(|(loading, _)| *loading).collect();
+    loading.dedup();
+    assert_eq!(loading, [true, false]);
+    assert!(
+        seen.iter()
+            .all(|(_, branch)| branch.as_deref() == Some("main")),
+        "a repository observer saw a stale branch: {seen:?}"
+    );
+    assert_eq!(*events.borrow(), [(path, Some("main".to_string()))]);
     drop(blocked);
 }
