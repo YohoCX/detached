@@ -11,7 +11,15 @@ type Query {
   inboxPage(after: String, limit: Int, all: Boolean): [Message!]! # up to 32 KiB of text, default 50 rows (1-100). Pass the last cursor to continue.
   group: [Session!]!                         # the sessions `send` reaches: none outside an owner's group
 }
-type Workspace { repos: [Repo!]!  current: Repo }
+type Workspace {
+  repos: [Repo!]! # attached checkouts visible to this session
+  current: Repo
+  available: [WorkspaceRepo!] # main repositories available to attach in this workspace
+  awaitingRepos: [AwaitingRepo!]! # checkouts with provisioning or availability issues
+  nextStep: String
+}
+type WorkspaceRepo { name: String!  path: String! }
+type AwaitingRepo { repo: String!  path: String!  state: String!  error: String }
 type Repo {
   path: String!  name: String!  branch: String  ahead: Int  behind: Int  status: Status
   mrs(state: MrState): [MergeRequest!]       # null: not loaded

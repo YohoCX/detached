@@ -667,22 +667,19 @@ fn tools(role: Role) -> Value {
             object(json!({"name": s("A few words, like a task title")}), &["name"]),
         ]);
         act_description.push_str(
-            " As the mission conductor, use the scope the owner agreed to. `track` keeps this \
+            " As the mission conductor, start with the steps in detached_read's `{ playbook(name: \"cookbook\") }` \
+             and use the scope the owner agreed to. `track` keeps this \
              session's task checklist: add items, tick them done, name who does one (`by`: a \
              worker id or `loop:<plan id>`), remove; returns the list. Keep it current as work \
              moves. `name` names this mission once, while it is still \"New mission\"; the \
              owner's name stays.",
         );
         read_description.push_str(
-            " As the mission conductor, ask the owner for the goal, limits, what done looks like, \
-             and how to check it. Before proposing a way of working, read its playbook, \
-             for example `{ playbook(name: \"work\") }`. Use work for one result, brainstorm for \
-             options, plan-review for a written plan, or loop for several independently checkable \
-             results. Pass `repo` with a session checkout's path for its override, or omit it for \
-             the built-in. Estimate scope only. Leave implementation to workers except for a small \
-             change the owner asks you to make directly. Write the agreed plan into `track` and \
-             tick each item as it finishes. Once the goal is agreed, name the mission with `name`: \
-             a few words in the owner's language, like a task title.",
+            " As the mission conductor, follow the short startup steps in \
+             `{ playbook(name: \"cookbook\") }`. Answer a question directly when it only needs a reply. \
+             Clarify missing goals, limits, acceptance or verification before proposing work. \
+             Read the chosen playbook, for example `{ playbook(name: \"work\") }`. Pass `repo` with \
+             a session checkout's path for its override, or omit it for the built-in.",
         );
     }
     let act = object(

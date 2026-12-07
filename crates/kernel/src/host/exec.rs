@@ -1,6 +1,6 @@
 //! The read tool's executor: a query of the subset, checked against the SDL and run over a snapshot.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
@@ -34,6 +34,9 @@ static SCHEMA: LazyLock<schema::Document<'static, &'static str>> =
 #[derive(Default)]
 pub struct Snap {
     pub repos: Vec<RepoSnap>,
+    pub catalog: Option<String>,
+    pub awaiting_repos: Vec<detached_core::sessions::Member>,
+    pub session_needs_repos: bool,
     pub current: Option<String>,
     pub sessions: Vec<SessionSnap>,
     pub councils: Vec<CouncilSnap>,
@@ -119,6 +122,7 @@ pub fn run(snap: &Snap, query: &str) -> Result<(Value, Vec<Need>, ReadOffsets), 
         snap,
         shadowed,
         needs: RefCell::default(),
+        available: OnceCell::new(),
         errors: RefCell::default(),
         read: RefCell::default(),
         size: Cell::new(r#"{"data":}"#.len()),
@@ -128,6 +132,18 @@ pub fn run(snap: &Snap, query: &str) -> Result<(Value, Vec<Need>, ReadOffsets), 
         return Err(
             "The result is larger than 256 KB: select fewer fields, pass a limit, or read messages with inboxPage.".into(),
         );
+    }
+    if snap.session_needs_repos
+        && let Ok(Some(available)) = c.available()
+    {
+        out["extensions"] = json!({
+            "workspace": {
+                "availableCount": available.len(),
+                "attachedCount": snap.repos.len(),
+                "awaitingCount": snap.awaiting_repos.len(),
+                "nextStep": c.next_step(),
+            },
+        });
     }
     let errors = c.errors.into_inner();
     if !errors.is_empty() {
@@ -139,6 +155,7 @@ pub fn run(snap: &Snap, query: &str) -> Result<(Value, Vec<Need>, ReadOffsets), 
 struct Ctx<'a> {
     snap: &'a Snap,
     needs: RefCell<Vec<Need>>,
+    available: OnceCell<Result<Vec<RepoInfo>, String>>,
     errors: RefCell<Vec<Value>>,
     read: RefCell<ReadOffsets>,
     shadowed: HashSet<Pos>,
@@ -340,6 +357,51 @@ const RESOLVERS: &[(&str, &str, Resolve)] = &[
     }),
     ("Workspace", "repos", |c, _, _| {
         Ok(Out::List(c.snap.repos.iter().map(Node::Repo).collect()))
+    }),
+    ("Workspace", "available", |c, _, _| {
+        Ok(c.available()?.map_or(Out::Value(Value::Null), |repos| {
+            Out::Rows(
+                repos
+                    .iter()
+                    .map(|r| json!({"name": r.name, "path": r.path}))
+                    .collect(),
+            )
+        }))
+    }),
+    ("Workspace", "awaitingRepos", |c, _, _| {
+        Ok(Out::Rows(
+            c.snap
+                .awaiting_repos
+                .iter()
+                .map(|member| {
+                    json!({
+                        "repo": member.repo,
+                        "path": member.path,
+                        "state": member.state.label(),
+                        "error": member.error,
+                    })
+                })
+                .collect(),
+        ))
+    }),
+    ("Workspace", "nextStep", |c, _, _| val(c.next_step())),
+    ("WorkspaceRepo", "name", |_, n, _| {
+        Ok(Out::Value(n.row()["name"].clone()))
+    }),
+    ("WorkspaceRepo", "path", |_, n, _| {
+        Ok(Out::Value(n.row()["path"].clone()))
+    }),
+    ("AwaitingRepo", "repo", |_, n, _| {
+        Ok(Out::Value(n.row()["repo"].clone()))
+    }),
+    ("AwaitingRepo", "path", |_, n, _| {
+        Ok(Out::Value(n.row()["path"].clone()))
+    }),
+    ("AwaitingRepo", "state", |_, n, _| {
+        Ok(Out::Value(n.row()["state"].clone()))
+    }),
+    ("AwaitingRepo", "error", |_, n, _| {
+        Ok(Out::Value(n.row()["error"].clone()))
     }),
     ("Workspace", "current", |c, _, _| {
         let current = c.snap.current.as_deref();
@@ -545,6 +607,42 @@ impl<'a> Node<'a> {
 }
 
 impl<'a> Ctx<'a> {
+    fn available(&self) -> Result<Option<&[RepoInfo]>, String> {
+        let Some(workspace) = &self.snap.catalog else {
+            return Ok(None);
+        };
+        self.available
+            .get_or_init(|| {
+                let core = self
+                    .snap
+                    .core
+                    .as_deref()
+                    .ok_or("Workspace repositories are unavailable")?;
+                detached_core::sessions::assembly_repositories(core, workspace)
+                    .map_err(|e| e.to_string())
+            })
+            .as_deref()
+            .map(Some)
+            .map_err(String::clone)
+    }
+
+    fn next_step(&self) -> Option<&'static str> {
+        let available = self.available().ok().flatten()?;
+        if !self.snap.awaiting_repos.is_empty() {
+            return Some(
+                "Review awaitingRepos and resolve the checkout status before assigning its work.",
+            );
+        }
+        if !self.snap.session_needs_repos {
+            return None;
+        }
+        Some(if available.is_empty() {
+            "Ask the owner to add a repository to this workspace."
+        } else {
+            "Select the needed repository from workspace.available and use assemble when ready to attach it."
+        })
+    }
+
     fn delivered(&self, m: &Message, end: usize) {
         if !m.read && (end > m.read_bytes || end == m.text.len()) {
             let mut read = self.read.borrow_mut();
