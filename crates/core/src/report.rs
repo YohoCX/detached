@@ -1,7 +1,7 @@
 //! Read-only transfer of a selected HTML report and its referenced local illustrations.
 
 use std::collections::BTreeSet;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;

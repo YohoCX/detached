@@ -141,7 +141,7 @@ impl GitSnapshot {
             }
             bytes
         };
-        Some(format!("{:x}", Sha256::digest(bytes)))
+        Some(hex::encode(Sha256::digest(bytes)))
     }
 }
 
