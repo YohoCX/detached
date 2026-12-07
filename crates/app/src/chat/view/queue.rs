@@ -17,12 +17,12 @@ fn title(prompt: &Prompt) -> String {
         .filter(|line| !line.trim().is_empty())
         .map(String::from)
         .unwrap_or_else(|| {
-            prompt
-                .chips()
-                .into_iter()
-                .map(|chip| chip.name)
-                .collect::<Vec<_>>()
-                .join(", ")
+            let chips = prompt.chips();
+            match chips.as_slice() {
+                [] => String::new(),
+                [first] => first.name.clone(),
+                [first, rest @ ..] => format!("{} +{}", first.name, rest.len()),
+            }
         })
 }
 
