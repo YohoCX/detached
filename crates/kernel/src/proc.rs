@@ -330,6 +330,7 @@ pub(crate) fn log_tail(cx: &App, scope: &ScopeId, repo: &str, name: &str) -> Vec
 
 #[derive(Serialize, Deserialize)]
 pub enum Edit {
+    Create { name: String, def: Definition },
     Save { name: String, def: Definition },
     Delete(String),
     Control { name: String, op: Op },
@@ -344,6 +345,11 @@ pub(crate) fn edit(cx: &mut App, scope: &ScopeId, repo: String, edit: Edit) -> T
                 Op::Stop => stop(cx, &repo, &name, false),
                 Op::Restart => restart(cx, &repo, &name, false),
             };
+        }
+        Edit::Create { name, mut def } => {
+            def.name = name;
+            let repo = repo.clone();
+            blocking::run(cx, move || processes::create(&core, Path::new(&repo), &def))
         }
         Edit::Save { name, mut def } => {
             def.name = name;
@@ -704,7 +710,11 @@ pub(crate) fn define(
                 if existing(&core, &repo, &def.name)? != was {
                     return Err(Error::Other(format!("{} changed meanwhile.", def.name)));
                 }
-                processes::save(&core, Path::new(&repo), &def)?;
+                if was.is_none() {
+                    processes::create(&core, Path::new(&repo), &def)?;
+                } else {
+                    processes::save(&core, Path::new(&repo), &def)?;
+                }
                 Ok(processes::get(&core, Path::new(&repo), &def.name).is_ok())
             })
         });
@@ -845,6 +855,18 @@ mod tests {
         });
         let mirror = cx.read(|cx| get_in(cx, scope.id(), &repo, "web").unwrap());
         assert_ne!(mirror, local);
+        let duplicate = Edit::Create {
+            name: def.name.clone(),
+            def: Definition {
+                command: "echo duplicate".into(),
+                ..Default::default()
+            },
+        };
+        assert!(matches!(write(cx, duplicate), Err(Error::ProcessExists(name)) if name == "web"));
+        assert_eq!(
+            host.read(|cx| processes::get(crate::core(cx), &checkout, "web").unwrap()),
+            def
+        );
         let pid = host.read(|cx| {
             get(cx, &repo, "web")
                 .unwrap()

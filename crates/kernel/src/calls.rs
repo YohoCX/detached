@@ -1026,6 +1026,9 @@ impl Scope {
             };
             match until_disconnect(Some(&connection), run).await {
                 Ok(Ok(Reply::Refused(message))) => WriteOutcome::Refused(Error::Other(message)),
+                Ok(Ok(Reply::ProcessExists(name))) => {
+                    WriteOutcome::Refused(Error::ProcessExists(name))
+                }
                 Ok(Ok(Reply::Cancelled)) => WriteOutcome::Refused(Error::Cancelled),
                 Ok(Ok(reply)) => {
                     result(reply).map_or(WriteOutcome::Unknown, WriteOutcome::Confirmed)
@@ -1187,6 +1190,7 @@ pub(crate) enum Reply {
     PluginConsent(Option<Box<detached_core::plugins::Plugin>>),
     EnvOverrides([detached_core::secrets::Profiles; 2]),
     ProcessDefinitions(Vec<detached_core::processes::Entry>),
+    ProcessExists(String),
     ProcessLog(Vec<String>),
     Sharing(Sharing),
     AccountSaved(detached_core::types::Account),
@@ -1222,6 +1226,7 @@ impl From<Error> for Reply {
     fn from(error: Error) -> Self {
         match error {
             Error::Cancelled => Self::Cancelled,
+            Error::ProcessExists(name) => Self::ProcessExists(name),
             error => Self::Refused(error.to_string()),
         }
     }

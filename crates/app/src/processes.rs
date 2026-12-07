@@ -4,19 +4,18 @@
 
 use std::collections::{HashMap, HashSet};
 
-use detached_core::error::Result;
+use detached_core::error::Error;
 use detached_core::host::Op;
 use detached_core::processes::{Agents, Definition, Entry};
 use detached_core::secrets::{self, Profiles};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::IndexPath;
-use gpui_kit::component::input::InputState;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::select::SelectState;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, EntityId, FontWeight, Global,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
-    px,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use kernel::activity::Activity;
 use kernel::calls::{Scope, ScopeId};
@@ -28,7 +27,7 @@ use kernel::workspace::Workspace;
 use crate::actions::{self, Group, Registration};
 use crate::dock::{self, AppSpec, DocKind};
 use crate::ui::key_hints::HintClick;
-use crate::ui::page::{Opt, Pick, button, labeled, muted, row, select};
+use crate::ui::page::{Opt, Pick, button, labeled, muted, primary, row, select};
 use crate::ui::{self, Edge, space, text, theme};
 use kernel::doc::Doc;
 
@@ -160,6 +159,8 @@ struct Form {
     /// The definition it changes; None defines a new one.
     editing: Option<Definition>,
     name: Entity<InputState>,
+    conflict: Option<String>,
+    _name_changes: Subscription,
     command: Entity<InputState>,
     folder: Entity<InputState>,
     ready: Entity<InputState>,
@@ -258,14 +259,26 @@ impl Processes {
         rows
     }
 
-    /// Shows what `task` failed with, or closes the form it started from, and the definitions as
-    /// they are after it.
-    fn after(&mut self, task: Task<Result<()>>, refresh: bool, cx: &mut Context<Self>) {
+    fn edit_process(&mut self, edit: Edit, refresh: bool, cx: &mut Context<Self>) {
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        let select = match &edit {
+            Edit::Create { name, .. } => Some(name.clone()),
+            _ => None,
+        };
+        let task = self.scope.edit_process(cx, repo, edit);
         self.job += 1;
         let job = self.job;
         self.busy = true;
         self.error = None;
-        let form = self.form.as_ref().map(|f| f.name.entity_id());
+        let form = self.form.as_mut().map(|f| {
+            f.conflict = None;
+            f.name.entity_id()
+        });
         cx.spawn(async move |this, cx| {
             let done = task.await;
             this.update(cx, |this, cx| {
@@ -276,11 +289,23 @@ impl Processes {
                     return;
                 }
                 this.busy = false;
+                let same_form = this.form.as_ref().map(|f| f.name.entity_id()) == form;
                 match done {
-                    Ok(()) if this.form.as_ref().map(|f| f.name.entity_id()) == form => {
-                        this.form = None
+                    Ok(()) if same_form => {
+                        if let Some(name) = select {
+                            this.selected = Some(name);
+                        }
+                        this.form = None;
                     }
                     Ok(()) => {}
+                    Err(Error::ProcessExists(name)) => {
+                        if same_form
+                            && let Some(f) = &mut this.form
+                            && f.name.read(cx).value().trim() == name
+                        {
+                            f.conflict = Some(name);
+                        }
+                    }
                     Err(e) => this.error = Some(e.to_string()),
                 }
                 if refresh && let Some(d) = &this.defs {
@@ -294,21 +319,9 @@ impl Processes {
         cx.notify();
     }
 
-    /// Saves `def` and selects it.
     fn save(&mut self, def: Definition, cx: &mut Context<Self>) {
         let name = def.name.clone();
-        self.selected = Some(name.clone());
         self.edit_process(Edit::Save { name, def }, true, cx);
-    }
-
-    fn edit_process(&mut self, edit: Edit, refresh: bool, cx: &mut Context<Self>) {
-        let Some(repo) = self.repo.clone() else {
-            return;
-        };
-        if !self.busy {
-            let task = self.scope.edit_process(cx, repo, edit);
-            self.after(task, refresh, cx);
-        }
     }
 
     fn profiles(&self, cx: &App) -> Profiles {
@@ -329,6 +342,9 @@ impl Processes {
     }
 
     fn edit(&mut self, def: Option<Definition>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(d) = &def {
+            self.selected = Some(d.name.clone());
+        }
         let d = def.clone().unwrap_or_default();
         let mut field = |value: &str, hint: &'static str, cx: &mut Context<Self>| {
             let value = value.to_string();
@@ -342,9 +358,20 @@ impl Processes {
         }
         opts.extend(profiles.into_keys().map(|p| Opt(p.clone(), p.into())));
         let ix = opts.iter().position(|o| o.0 == current).map(IndexPath::new);
+        let name = field(&d.name, "Name", cx);
+        let name_changes = cx.subscribe(&name, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change)
+                && let Some(f) = &mut this.form
+                && f.conflict.take().is_some()
+            {
+                cx.notify();
+            }
+        });
         self.form = Some(Form {
             editing: def,
-            name: field(&d.name, "Name", cx),
+            name,
+            conflict: None,
+            _name_changes: name_changes,
             command: field(&d.command, "Command, such as npm run dev", cx),
             folder: field(&d.folder, "Folder in the repo, empty for its root", cx),
             ready: field(
@@ -362,18 +389,21 @@ impl Processes {
         let Some(f) = &self.form else { return };
         let text = |i: &Entity<InputState>| i.read(cx).value().trim().to_string();
         let some = |s: String| Some(s).filter(|s| !s.is_empty());
-        let old = f.editing.clone();
+        let old = f.editing.as_ref();
         let def = Definition {
-            name: old
-                .as_ref()
-                .map_or_else(|| text(&f.name), |d| d.name.clone()),
+            name: old.map_or_else(|| text(&f.name), |d| d.name.clone()),
             command: text(&f.command),
             folder: text(&f.folder),
             profile: f.profile.read(cx).selected_value().cloned().and_then(some),
             ready: some(text(&f.ready)),
             agents: old.map_or(Agents::Off, |d| d.agents),
         };
-        self.save(def, cx);
+        if old.is_some() {
+            self.save(def, cx);
+        } else {
+            let name = def.name.clone();
+            self.edit_process(Edit::Create { name, def }, true, cx);
+        }
     }
 
     fn list(&self, entries: &[Row], cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -614,6 +644,35 @@ impl Processes {
                     .child(name)
                     .child(field(&f.command, "processes.command")),
             )
+            .when_some(f.conflict.as_ref(), |d, name| {
+                let existing = self.defs.as_ref().and_then(|defs| {
+                    let defs = defs.read(cx);
+                    if defs.loading() || defs.error.is_some() {
+                        return None;
+                    }
+                    let entry = defs.value.as_ref()?.iter().find(|e| &e.name == name)?;
+                    entry.def.as_ref().ok().cloned()
+                });
+                let message =
+                    format!("A process named \"{name}\" already exists. Choose another name.");
+                let notice = labeled("processes.name-conflict", message)
+                    .text_size(text::small())
+                    .text_color(theme(cx).warning);
+                d.child(
+                    row()
+                        .flex_wrap()
+                        .child(notice)
+                        .when_some(existing, |r, def| {
+                            r.child(button(
+                                "processes.edit-existing",
+                                "Edit existing",
+                                !self.busy,
+                                cx,
+                                move |this, w, cx| this.edit(Some(def.clone()), w, cx),
+                            ))
+                        }),
+                )
+            })
             .child(
                 row()
                     .child(field(&f.folder, "processes.folder"))
@@ -626,7 +685,7 @@ impl Processes {
             )
             .child(
                 row()
-                    .child(button(
+                    .child(primary(
                         "processes.save",
                         "Save",
                         !self.busy,

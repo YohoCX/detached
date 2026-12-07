@@ -126,6 +126,104 @@ fn define(sb: &Sandbox, checkout: &str, name: &str) {
     processes::save(&sb.state, &repo(sb, checkout), &def).unwrap();
 }
 
+fn dev_process() -> Definition {
+    Definition {
+        name: "dev".into(),
+        command: "make serve".into(),
+        folder: "server".into(),
+        profile: Some("development".into()),
+        ready: Some("listening".into()),
+        agents: Agents::Read,
+    }
+}
+
+#[gpui_kit::test]
+fn a_duplicate_process_keeps_the_draft_for_a_different_name(cx: &mut TestAppContext) {
+    let original = dev_process();
+    let cx = &mut open(cx, |sb, main| {
+        processes::save(&sb.state, main, &original).unwrap();
+        secrets::save(&sb.state, "preview", &[("PORT".into(), "3001".into())]).unwrap();
+    });
+    let state = core(cx);
+    let main = cx.sb.path("repos/main");
+    wait_label(cx, "processes.row.dev", "dev · Stopped");
+    cx.click("processes.new");
+    type_in(cx, "processes.name", "dev");
+    type_in(cx, "processes.command", "make watch");
+    type_in(cx, "processes.folder", "client");
+    type_in(cx, "processes.ready", "watching");
+    cx.click("processes.profile");
+    cx.click("option:preview");
+    cx.click("processes.save");
+    wait_until(cx, |cx| cx.find("processes.edit-existing").is_some());
+    assert!(label(cx, "processes.name-conflict").contains("\"dev\" already exists"));
+    for (id, value) in [
+        ("processes.name", "dev"),
+        ("processes.command", "make watch"),
+        ("processes.folder", "client"),
+        ("processes.ready", "watching"),
+    ] {
+        assert_eq!(cx.find(id).unwrap().value(), Some(value));
+    }
+    assert_eq!(processes::get(&state, &main, "dev").unwrap(), original);
+
+    cx.click("processes.name");
+    cx.press("secondary-a");
+    cx.input("preview-dev");
+    assert!(cx.find("processes.name-conflict").is_none());
+    cx.click("processes.save");
+    wait_label(cx, "processes.row.preview-dev", "preview-dev · Stopped");
+    assert_eq!(processes::get(&state, &main, "dev").unwrap(), original);
+    assert_eq!(
+        processes::get(&state, &main, "preview-dev").unwrap(),
+        Definition {
+            name: "preview-dev".into(),
+            command: "make watch".into(),
+            folder: "client".into(),
+            profile: Some("preview".into()),
+            ready: Some("watching".into()),
+            agents: Agents::Off,
+        }
+    );
+}
+
+#[gpui_kit::test]
+fn edit_existing_opens_the_process_created_while_new_was_open(cx: &mut TestAppContext) {
+    let cx = &mut open(cx, |_, _| {});
+    let state = core(cx);
+    let main = cx.sb.path("repos/main");
+    cx.click("processes.new");
+    type_in(cx, "processes.name", "dev");
+    type_in(cx, "processes.command", "make watch");
+    let original = dev_process();
+    processes::create(&state, &main, &original).unwrap();
+    cx.click("processes.save");
+    wait_until(cx, |cx| cx.find("processes.edit-existing").is_some());
+    assert_eq!(
+        cx.find("processes.command").unwrap().value(),
+        Some("make watch")
+    );
+    assert_eq!(processes::get(&state, &main, "dev").unwrap(), original);
+    cx.click("processes.edit-existing");
+    wait_label(cx, "processes.editing", "dev");
+    assert_eq!(
+        cx.find("processes.command").unwrap().value(),
+        Some("make serve")
+    );
+    cx.click("processes.command");
+    cx.press("secondary-a");
+    cx.input("make test");
+    cx.click("processes.save");
+    wait_until(cx, |cx| cx.find("processes.save").is_none());
+    assert_eq!(
+        processes::get(&state, &main, "dev").unwrap(),
+        Definition {
+            command: "make test".into(),
+            ..original
+        }
+    );
+}
+
 #[gpui_kit::test]
 fn a_defined_process_runs_to_ready_stops_and_another_shows_its_exit_and_error(
     cx: &mut TestAppContext,

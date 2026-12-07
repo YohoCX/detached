@@ -299,6 +299,17 @@ impl RepoStore {
     pub fn write(&self, state: &AppState, kind: Kind, name: &str, files: &Files) -> Result<()> {
         let lock = state.locks.get(&self.local);
         let _guard = lock.lock().unwrap();
+        self.write_locked(state, kind, name, files)
+    }
+
+    /// The caller holds the lock for `self.local`.
+    pub(crate) fn write_locked(
+        &self,
+        state: &AppState,
+        kind: Kind,
+        name: &str,
+        files: &Files,
+    ) -> Result<()> {
         let scope = self.defaults()?.get(&kind).copied().unwrap_or(Scope::Local);
         writable(scope)?;
         let path = self.path(state, kind, scope, name)?;
