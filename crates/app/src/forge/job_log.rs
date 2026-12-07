@@ -38,6 +38,10 @@ pub struct JobLog {
     /// Its status and steps, from Pipelines, read again as the log grows.
     job: Option<Job>,
     following: bool,
+    retrying: bool,
+    received: Option<i64>,
+    next: u64,
+    tail: String,
     cut: bool,
     error: Option<String>,
     scroll: UniformListScrollHandle,
@@ -72,6 +76,10 @@ impl JobLog {
             widest: 0,
             job: None,
             following: true,
+            retrying: false,
+            received: None,
+            next: 0,
+            tail: String::new(),
             cut: false,
             error: None,
             scroll: UniformListScrollHandle::new(),
@@ -84,9 +92,17 @@ impl JobLog {
     }
 
     pub(super) fn start(&mut self, cx: &mut Context<Self>) {
-        (self.parser, self.rows, self.widest) = (LogParser::default(), vec![], 0);
-        (self.following, self.cut, self.error) = (true, false, None);
-        (self.scroll, self.stick, self.offset) = (UniformListScrollHandle::new(), true, px(0.));
+        self.fetch(true, cx);
+    }
+
+    fn fetch(&mut self, restart: bool, cx: &mut Context<Self>) {
+        let mut offset = if restart { 0 } else { self.next };
+        let mut replacing = restart && !self.rows.is_empty();
+        let mut raw = if restart { String::new() } else { self.tail.clone() };
+        self.retrying = self.error.is_some();
+        if !replacing && self.error.is_none() {
+            self.following = true;
+        }
         let (scope, repo, project, id) = (
             self.scope.clone(),
             self.repo.clone(),
@@ -94,7 +110,7 @@ impl JobLog {
             self.id,
         );
         let pipeline = self.pipeline;
-        self.job = pipeline.and_then(|pipeline| {
+        let job = pipeline.and_then(|pipeline| {
             let jobs = forge::jobs(cx, scope.clone(), &repo, &project, pipeline);
             jobs.read(cx)
                 .value
@@ -104,11 +120,19 @@ impl JobLog {
                 .find(|job| job.id == id)
                 .cloned()
         });
+        if job.is_some() {
+            self.job = job;
+        }
         cx.notify();
         self._fetch = cx.spawn(async move |this, cx| {
-            let (mut offset, mut raw) = (0, String::new());
             loop {
                 if !scope.is_connected() {
+                    let _ = this.update(cx, |this, cx| {
+                        this.error = Some("Connection lost while reading the job log.".into());
+                        this.retrying = true;
+                        this.following = false;
+                        cx.notify();
+                    });
                     cx.background_executor().timer(Duration::from_secs(3)).await;
                     continue;
                 }
@@ -117,13 +141,12 @@ impl JobLog {
                 let chunk = match log.await {
                     Ok(chunk) => chunk,
                     Err(e) => {
-                        if scope.is_connected() {
-                            this.update(cx, |this, cx| {
-                                (this.error, this.following) = (Some(e.to_string()), false);
-                                cx.notify();
-                            })
-                            .ok();
-                        }
+                        let _ = this.update(cx, |this, cx| {
+                            this.error = Some(e.to_string());
+                            this.following = false;
+                            this.retrying = !scope.id().is_local();
+                            cx.notify();
+                        });
                         if scope.id().is_local() {
                             return;
                         }
@@ -134,19 +157,34 @@ impl JobLog {
                 offset = chunk.next;
                 raw += &chunk.text;
                 let cut = offset > 20 * MB as u64;
-                if cut && chunk.more {
-                    let mut from = raw.len().saturating_sub(MB);
+                if cut || !replacing {
+                    let mut from = raw.len().saturating_sub(2 * MB);
                     while !raw.is_char_boundary(from) {
                         from += 1;
                     }
                     raw.drain(..from);
+                }
+                if (replacing || cut) && chunk.more {
                     continue;
                 }
                 let Ok(live) = this.update(cx, |this, cx| {
-                    this.parse(&chunk, cut.then_some(raw.as_str()), cx)
+                    this.next = offset;
+                    this.tail = raw.clone();
+                    this.received = Some(super::now());
+                    this.retrying = false;
+                    if replacing && !cut {
+                        let mut full = chunk.clone();
+                        full.text = raw.clone();
+                        this.parser = LogParser::default();
+                        this.cut = false;
+                        this.parse(&full, None, cx)
+                    } else {
+                        this.parse(&chunk, cut.then_some(raw.as_str()), cx)
+                    }
                 }) else {
                     return;
                 };
+                replacing = false;
                 if cut {
                     return;
                 }
@@ -254,15 +292,28 @@ impl JobLog {
             .child(labeled("job.at", at).text_color(t.muted))
             .child(div().flex_1())
             .when(self.following, |d| {
-                d.child(labeled("job.following", "Following…").text_color(t.muted))
+                let label = if self.job.as_ref().is_some_and(|job| !job.live_log) {
+                    "Refreshing job steps…"
+                } else {
+                    "Following live output…"
+                };
+                d.child(labeled("job.following", label).text_color(t.muted))
             })
             .when(self.cut, |d| {
-                let cut = "Over 20 MB: showing the end only";
-                d.child(labeled("job.cut", cut).text_color(t.warning))
+                let stamp = self.received.map(crate::util::when).unwrap_or_default();
+                d.child(labeled("job.cut", format!("Log snapshot · last 1 MB · {stamp}")).text_color(t.warning))
+                    .child(ui::quiet_button("job.refresh", "Refresh log", cx)
+                        .test_support()
+                        .tab_index(0)
+                        .on_hint_click(cx.listener(|this, _, _, cx| this.fetch(true, cx))))
             })
             .when_some(url, |d, url| {
                 d.child(
-                    ui::button("job.open", "Open in Browser", cx)
+                    ui::button("job.open", if self.cut && self.job.as_ref().is_some_and(|job| job.live_log) {
+                        "Open live log"
+                    } else {
+                        "Open in Browser"
+                    }, cx)
                         .test_support()
                         .on_hint_click(move |_, _, cx| cx.open_url(&url)),
                 )
@@ -358,9 +409,7 @@ impl Render for JobLog {
         }
         let t = theme(cx);
         let github = self.job.as_ref().filter(|j| self.following && !j.live_log);
-        let body = if let Some(e) = self.error.as_ref().filter(|_| self.rows.is_empty()) {
-            note("job.error", e.clone(), t.error)
-        } else if let Some(j) = github {
+        let body = if let Some(j) = github.filter(|_| self.error.is_none()) {
             self.steps(&j.steps, cx)
         } else if self.rows.is_empty() {
             let empty = if self.following {
@@ -368,7 +417,11 @@ impl Render for JobLog {
             } else {
                 "Empty log"
             };
-            note("job.empty", empty, t.muted)
+            if self.error.is_some() {
+                gpui_kit::Empty.into_any_element()
+            } else {
+                note("job.empty", empty, t.muted)
+            }
         } else {
             self.lines(cx)
         };
@@ -377,12 +430,19 @@ impl Render for JobLog {
             .flex_col()
             .size_full()
             .child(self.header(cx))
-            .children(
-                self.error
-                    .as_ref()
-                    .filter(|_| !self.rows.is_empty())
-                    .map(|e| note("job.error", e.clone(), t.error)),
-            )
+            .when_some(self.error.as_ref(), |d, error| {
+                d.child(
+                    div().flex().flex_wrap().items_center().gap(ui::space::SM)
+                        .child(note("job.error", error.clone(), t.error))
+                        .when(self.retrying, |d| {
+                            d.child(labeled("job.retrying", "Retrying on the host…").text_color(t.muted))
+                        })
+                        .child(ui::quiet_button("job.retry", "Retry", cx)
+                            .test_support()
+                            .tab_index(0)
+                            .on_hint_click(cx.listener(|this, _, _, cx| this.fetch(this.cut, cx)))),
+                )
+            })
             .child(body)
     }
 }
