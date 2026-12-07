@@ -150,7 +150,7 @@ pub(crate) fn recover(cx: &mut App) {
                     spec.model.clone_from(&launch.model);
                     spec.effort.clone_from(&launch.effort);
                     spec.validate_choices = true;
-                    drop(launch_run(cx, id, launch, spec, store, progress));
+                    drop(launch_run(cx, id, launch, spec, store, progress, None));
                 } else {
                     notice(
                         cx,
@@ -213,25 +213,32 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
         }
         Ok(())
     };
-    if let Err(e) = allowed(cx, &me, &plan.repo) {
+    if let Err(e) = work::policy(cx) {
         return Task::ready(Err(e));
     }
-    let mission_revision = match super::mission::authorize(s, &Act::Loop(plan.clone()), cx) {
+    let act = Act::Loop(plan.clone());
+    let mission_revision = match super::mission::authorize(s, &act, cx) {
         Ok(revision) => revision,
         Err(error) => return Task::ready(Err(error)),
     };
     let spec = work::spec(s, &plan.repo);
-    let prepared = {
-        let (core, owner, plan) = (crate::core(cx).clone(), owner.clone(), plan.clone());
-        let provider = spec.provider;
-        blocking::run(cx, move || {
-            let base = plan.prepare(&core, &owner)?;
-            let guard = plan.guard(&core, &owner, provider)?;
-            let store = Store::open(&core, Path::new(&plan.repo))?;
-            Ok::<_, Error>((base, guard, Arc::new(store)))
-        })
-    };
+    let reservation = super::mission::reserve(cx, owner.clone(), mission_revision, act.clone());
     cx.spawn(async move |cx| {
+        let receipt = match reservation.await? {
+            super::mission::Launch::Started(result) => return Ok(result),
+            super::mission::Launch::Start(receipt) => receipt,
+        };
+        let prepared = cx.update(|cx| {
+            allowed(cx, &me, &plan.repo)?;
+            let (core, owner, plan) = (crate::core(cx).clone(), owner.clone(), plan.clone());
+            let provider = spec.provider;
+            Ok::<_, String>(blocking::run(cx, move || {
+                let base = plan.prepare(&core, &owner)?;
+                let guard = plan.guard(&core, &owner, provider)?;
+                let store = Store::open(&core, Path::new(&plan.repo))?;
+                Ok::<_, Error>((base, guard, Arc::new(store)))
+            }))
+        })?;
         let (base, guard, store) = prepared.await.map_err(|e| e.to_string())?;
         let answer = cx.update(|cx| {
             allowed(cx, &me, &plan.repo)?;
@@ -257,14 +264,13 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
             Ok(Answer::Reject) => return Err("Declined by the user.".into()),
             _ => return Err("The turn ended before the plan started.".into()),
         }
-        let act = Act::Loop(plan.clone());
         let (result, saved) = cx.update(|cx| {
             allowed(cx, &me, &plan.repo)?;
             if super::mission::authorize(me.read(cx), &act, cx)? != mission_revision {
                 return Err("The mission scope changed before the loop opened.".into());
             }
             let id = backend::random();
-            let result = json!({"plan": id, "steps": plan.steps.len(), "repo": plan.repo});
+            let result = launch_result(&id, &plan);
             let launch = Launch {
                 plan,
                 owner,
@@ -273,15 +279,46 @@ pub(super) fn start(cx: &mut App, me: Entity<Session>, plan: Plan) -> Task<Resul
                 model: spec.model.clone(),
                 effort: spec.effort.clone(),
                 start: base,
+                mission_revision,
             };
             let mut progress = Progress::first(&id, &launch);
             progress.baseline = Some(guard);
-            Ok::<_, String>((result, launch_run(cx, id, launch, spec, store, progress)))
+            Ok::<_, String>((
+                result,
+                launch_run(cx, id, launch, spec, store, progress, receipt),
+            ))
         })?;
         saved.await.map_err(|_| STOPPED)??;
         cx.update(|cx| me.update(cx, |s, cx| s.acted(act, cx)));
         Ok(result)
     })
+}
+
+fn launch_result(id: &str, plan: &Plan) -> Value {
+    json!({"plan": id, "steps": plan.steps.len(), "repo": plan.repo})
+}
+
+fn restore_launch_receipt(
+    core: &detached_core::state::AppState,
+    launch: &Launch,
+    revision: u64,
+    id: &str,
+) -> Result<(), Error> {
+    use detached_core::sessions::mission::{Launch as Reservation, reserve_launch};
+
+    let result = launch_result(id, &launch.plan);
+    match reserve_launch(
+        core,
+        &launch.owner,
+        revision,
+        &Act::Loop(launch.plan.clone()),
+    )? {
+        Reservation::Started(saved) if saved == result => Ok(()),
+        Reservation::Started(_) => Err(Error::Other(format!(
+            "Plan {id} conflicts with the recorded mission request."
+        ))),
+        Reservation::Reserved(receipt) => receipt.save(result),
+    }
 }
 
 fn launch_run(
@@ -291,6 +328,7 @@ fn launch_run(
     mut spec: Spec,
     store: Arc<Store>,
     progress: Progress,
+    receipt: Option<detached_core::sessions::mission::LaunchReceipt>,
 ) -> oneshot::Receiver<Result<(), String>> {
     spec.mode = Mode::Full.as_str().into();
     spec.local_git = true;
@@ -314,7 +352,38 @@ fn launch_run(
     };
     let (started, saved) = oneshot::channel();
     let task = cx.spawn(async move |cx| {
-        let result = run.save(cx, &progress).await;
+        let mut result = run.save(cx, &progress).await;
+        if result.is_ok()
+            && let Some(receipt) = receipt
+        {
+            let id = run.id.clone();
+            let launched = launch_result(&id, &run.launch.plan);
+            let store = run.store.clone();
+            result = cx
+                .update(|cx| {
+                    blocking::run(cx, move || {
+                        if let Err(error) = receipt.save(launched) {
+                            store.finish_plan(&id)?;
+                            return Err(error);
+                        }
+                        Ok(())
+                    })
+                })
+                .await;
+        } else if result.is_ok()
+            && let Some(revision) = run.launch.mission_revision
+        {
+            let launch = run.launch.clone();
+            let id = run.id.clone();
+            result = cx
+                .update(|cx| {
+                    let core = crate::core(cx).clone();
+                    blocking::run(cx, move || {
+                        restore_launch_receipt(&core, &launch, revision, &id)
+                    })
+                })
+                .await;
+        }
         _ = started.send(result.as_ref().map(|_| ()).map_err(ToString::to_string));
         let result = match result {
             Ok(()) => run.execute(progress, cx).await,
@@ -438,6 +507,8 @@ struct Launch {
     model: Option<String>,
     effort: Option<String>,
     start: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mission_revision: Option<u64>,
 }
 
 struct Run {
@@ -1833,6 +1904,7 @@ mod tests {
                     check: "Check the result".into(),
                     paths: vec![],
                 }],
+                request_id: None,
                 budget: None,
             },
             owner,
@@ -1841,6 +1913,7 @@ mod tests {
             model: None,
             effort: None,
             start: start.clone(),
+            mission_revision: None,
         };
         let store = Store::open(&f.core, Path::new(&repo)).unwrap();
         let mut p = Progress::first("plan", &launch);

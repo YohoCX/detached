@@ -96,12 +96,45 @@ pub(super) fn authorize(run: &Session, act: &Act, cx: &App) -> Result<Option<u64
         return Err(current.next_step());
     }
     let allowed = match act {
-        Act::Work(work) => current.brief.workers.contains(work),
-        Act::Loop(plan) => current.brief.loops.contains(plan),
+        Act::Work(work) => current.brief.workers.iter().any(|approved| {
+            approved.repo == work.repo
+                && approved.brief == work.brief
+                && approved.scope == work.scope
+        }),
+        Act::Loop(plan) => current.brief.loops.iter().any(|approved| {
+            approved.repo == plan.repo
+                && approved.branch == plan.branch
+                && approved.steps == plan.steps
+                && approved.budget == plan.budget
+        }),
         _ => false,
     };
     if !allowed {
         return Err("This assignment differs from the owner's approved scope. Record the proposed assignment and obtain approval before launching.".into());
     }
     Ok(Some(current.revision))
+}
+
+pub(super) enum Launch {
+    Started(Value),
+    Start(Option<mission::LaunchReceipt>),
+}
+
+pub(super) fn reserve(
+    cx: &App,
+    owner: (String, String),
+    revision: Option<u64>,
+    action: Act,
+) -> Task<Result<Launch, String>> {
+    let Some(revision) = revision else {
+        return Task::ready(Ok(Launch::Start(None)));
+    };
+    let core = crate::core(cx).clone();
+    blocking::run(cx, move || {
+        match mission::reserve_launch(&core, &owner, revision, &action) {
+            Ok(mission::Launch::Started(result)) => Ok(Launch::Started(result)),
+            Ok(mission::Launch::Reserved(receipt)) => Ok(Launch::Start(Some(receipt))),
+            Err(error) => Err(error.to_string()),
+        }
+    })
 }

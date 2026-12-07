@@ -171,7 +171,8 @@ pub(super) fn start(
     if act.brief.trim().is_empty() {
         return Task::ready(Err("Give the worker a brief.".into()));
     }
-    let mission_revision = match super::mission::authorize(s, &Act::Work(act.clone()), cx) {
+    let operation = Act::Work(act.clone());
+    let mission_revision = match super::mission::authorize(s, &operation, cx) {
         Ok(revision) => revision,
         Err(error) => return Task::ready(Err(error)),
     };
@@ -186,25 +187,30 @@ pub(super) fn start(
             let resolved = Model::find(&s.models, id).and_then(|m| m.resolved.as_deref());
             Some(resolved.unwrap_or(id).into())
         });
-    let checkout = {
-        let core = crate::core(cx).clone();
-        let (ws, id) = owner.clone();
-        let repo = act.repo.clone();
-        let (scope, provider, effort) = (act.scope, asked.provider.id, asked.effort.clone());
-        blocking::run(cx, move || {
-            let checkout = sessions::worker_checkout(&core, &ws, &id, &repo)?;
-            let estimate = scope
-                .zip(model)
-                .map(|(scope, model)| {
-                    let effort = effort.as_deref().filter(|s| !s.is_empty());
-                    run_record::Store::open(&core, Path::new(&repo))?
-                        .estimate(scope, provider, &model, effort)
-                })
-                .transpose();
-            Ok::<_, Error>((checkout, estimate))
-        })
-    };
+    let reservation = super::mission::reserve(cx, owner.clone(), mission_revision, operation);
     cx.spawn(async move |cx| {
+        let receipt = match reservation.await? {
+            super::mission::Launch::Started(result) => return Ok(result),
+            super::mission::Launch::Start(receipt) => receipt,
+        };
+        let checkout = cx.update(|cx| {
+            let core = crate::core(cx).clone();
+            let (ws, id) = owner.clone();
+            let repo = act.repo.clone();
+            let (scope, provider, effort) = (act.scope, asked.provider.id, asked.effort.clone());
+            blocking::run(cx, move || {
+                let checkout = sessions::worker_checkout(&core, &ws, &id, &repo)?;
+                let estimate = scope
+                    .zip(model)
+                    .map(|(scope, model)| {
+                        let effort = effort.as_deref().filter(|s| !s.is_empty());
+                        run_record::Store::open(&core, Path::new(&repo))?
+                            .estimate(scope, provider, &model, effort)
+                    })
+                    .transpose();
+                Ok::<_, Error>((checkout, estimate))
+            })
+        });
         let (checkout, estimate) = checkout.await.map_err(|e| e.to_string())?;
         let estimate = estimate.unwrap_or_else(|e| {
             cx.update(|cx| {
@@ -272,9 +278,16 @@ pub(super) fn start(
         })?;
         joined.await.map_err(|e| e.to_string())?;
         cx.update(|cx| {
-            let ready = policy(&me, cx).and_then(|_| match worker.session.read(cx).state {
-                State::Idle => Ok(()),
-                _ => Err("The worker closed before it received its brief.".into()),
+            let ready = policy(&me, cx).and_then(|_| {
+                if super::mission::authorize(me.read(cx), &Act::Work(act.clone()), cx)?
+                    != mission_revision
+                {
+                    return Err("The mission scope changed before the worker started.".into());
+                }
+                match worker.session.read(cx).state {
+                    State::Idle => Ok(()),
+                    _ => Err("The worker closed before it received its brief.".into()),
+                }
             });
             if let Err(e) = ready {
                 inbox::forget(cx, id).detach();
@@ -286,11 +299,17 @@ pub(super) fn start(
                  for the conductor.",
                 act.brief
             );
-            worker.begin(prompt, act.scope, cx);
             let mut result = json!({"worker": id, "repo": act.repo});
             if act.scope.is_some() {
                 result["estimate"] = json!(estimate);
             }
+            if let Some(receipt) = receipt
+                && let Err(error) = receipt.save(result.clone())
+            {
+                inbox::forget(cx, id).detach();
+                return Err(error.to_string());
+            }
+            worker.begin(prompt, act.scope, cx);
             me.update(cx, |s, cx| s.acted(Act::Work(act), cx));
             cx.spawn(async move |cx| {
                 worker.finish(cx).await;

@@ -1,13 +1,16 @@
 //! A mission's versioned brief and the owner's approval, independent of its checklist.
 
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
+use std::io::ErrorKind;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::plan_loop::Plan;
 use crate::error::{Error, Result};
-use crate::host::WorkAct;
+use crate::host::{Act, WorkAct};
 use crate::state::AppState;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -44,6 +47,107 @@ pub struct Approval {
     pub at: i64,
     /// The owner-facing approval card, for the same revision.
     pub decision: String,
+}
+
+pub enum Launch {
+    Started(Value),
+    Reserved(LaunchReceipt),
+}
+
+/// The per-request lock stays held until the host can return the original launch result.
+pub struct LaunchReceipt {
+    _lock: File,
+    path: PathBuf,
+    fingerprint: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedLaunch {
+    fingerprint: String,
+    result: Value,
+}
+
+impl LaunchReceipt {
+    pub fn save(&self, result: Value) -> Result<()> {
+        let receipt = SavedLaunch {
+            fingerprint: self.fingerprint.clone(),
+            result,
+        };
+        crate::store::atomic(&self.path, &serde_json::to_vec(&receipt)?)
+    }
+}
+
+/// A stable request ID can distinguish two launches of the same approved assignment. Without
+/// one, the complete action determines its identity within the current approved revision.
+pub fn reserve_launch(
+    core: &AppState,
+    owner: &(String, String),
+    revision: u64,
+    action: &Act,
+) -> Result<Launch> {
+    let request = match action {
+        Act::Work(work) => work.request_id.as_deref(),
+        Act::Loop(plan) => plan.request_id.as_deref(),
+        _ => {
+            return Err(Error::Other(
+                "Only a worker or plan can be launched.".into(),
+            ));
+        }
+    };
+    if request.is_some_and(|id| {
+        id.is_empty()
+            || id.len() > 64
+            || !id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'))
+    }) {
+        return Err(Error::Other(
+            "Use a requestId of 1–64 letters, digits, hyphens, underscores or periods.".into(),
+        ));
+    }
+    let fingerprint = hex::encode(Sha256::digest(serde_json::to_vec(action)?));
+    let key = match request {
+        Some(id) => format!("{revision}-{}-named-{id}", action.name()),
+        None => format!("{revision}-automatic-{fingerprint}"),
+    };
+    let dir = file(core, owner)?.with_file_name("launches");
+    crate::store::no_links(&dir)?;
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{key}.json"));
+    let lock_path = dir.join(format!("{key}.lock"));
+    crate::store::no_links(&path)?;
+    crate::store::no_links(&lock_path)?;
+    let lock = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(lock_path)?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            return Err(Error::Other(
+                "This mission request is already starting. Retry the same request to read its result.".into(),
+            ));
+        }
+        Err(TryLockError::Error(error)) => return Err(error.into()),
+    }
+    match fs::read(&path) {
+        Ok(bytes) => {
+            let receipt: SavedLaunch = serde_json::from_slice(&bytes)?;
+            if receipt.fingerprint != fingerprint {
+                return Err(Error::Other(
+                    "This requestId was already used for different launch parameters.".into(),
+                ));
+            }
+            Ok(Launch::Started(receipt.result))
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Launch::Reserved(LaunchReceipt {
+            _lock: lock,
+            path,
+            fingerprint,
+        })),
+        Err(error) => Err(error.into()),
+    }
 }
 
 impl Mission {
@@ -197,4 +301,96 @@ pub fn approve(
         });
         Ok(true)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::accounts::store::MemoryStore;
+    use crate::git::testutil::Sandbox;
+
+    fn work(request_id: Option<&str>, brief: &str) -> Act {
+        Act::Work(WorkAct {
+            repo: "/fixture".into(),
+            brief: brief.into(),
+            request_id: request_id.map(str::to_owned),
+            scope: None,
+        })
+    }
+
+    #[test]
+    fn a_launch_receipt_serializes_concurrent_requests_and_survives_reopen() {
+        let sb = Sandbox::new();
+        let (workspace, set) = super::super::new_mission(&sb.state, None).unwrap();
+        let owner = (workspace, set.id);
+        let action = work(None, "Check the result");
+        let Launch::Reserved(receipt) = reserve_launch(&sb.state, &owner, 1, &action).unwrap()
+        else {
+            panic!("A new request must be reserved");
+        };
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let error = reserve_launch(&sb.state, &owner, 1, &action).err().unwrap();
+                assert!(error.to_string().contains("already starting"));
+            })
+            .join()
+            .unwrap();
+        });
+        let result = json!({"worker": "only-worker"});
+        receipt.save(result.clone()).unwrap();
+        drop(receipt);
+        let reopened = AppState::new(
+            sb.state.config_dir.clone(),
+            crate::settings::Settings::load(&sb.state.config_dir),
+            sb.state.env(),
+            Arc::new(MemoryStore::default()),
+        );
+        let Launch::Started(saved) = reserve_launch(&reopened, &owner, 1, &action).unwrap() else {
+            panic!("The repeated request already has a launch result");
+        };
+        assert_eq!(saved, result);
+    }
+
+    #[test]
+    fn a_new_explicit_request_has_its_own_receipt_and_failed_starts_can_retry() {
+        let sb = Sandbox::new();
+        let (workspace, set) = super::super::new_mission(&sb.state, None).unwrap();
+        let owner = (workspace, set.id);
+        let reserve = |action| match reserve_launch(&sb.state, &owner, 1, &action).unwrap() {
+            Launch::Reserved(receipt) => receipt,
+            Launch::Started(result) => panic!("Expected an unused request, got {result}"),
+        };
+        drop(reserve(work(Some("first"), "Check the result")));
+        reserve(work(Some("first"), "Check the result"))
+            .save(json!({"worker": "first"}))
+            .unwrap();
+        reserve(work(Some("follow-up"), "Check the result"))
+            .save(json!({"worker": "second"}))
+            .unwrap();
+        let error = reserve_launch(
+            &sb.state,
+            &owner,
+            1,
+            &work(Some("first"), "Change the result"),
+        )
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains("different launch parameters"));
+        for (request, id) in [("first", "first"), ("follow-up", "second")] {
+            let Launch::Started(result) = reserve_launch(
+                &sb.state,
+                &owner,
+                1,
+                &work(Some(request), "Check the result"),
+            )
+            .unwrap() else {
+                panic!("The named request already has a launch result");
+            };
+            assert_eq!(result["worker"], id);
+        }
+    }
 }

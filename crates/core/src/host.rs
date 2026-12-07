@@ -279,6 +279,8 @@ pub struct GateAct {
 pub struct WorkAct {
     pub repo: String,
     pub brief: String,
+    #[serde(default, rename = "requestId", skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<Scope>,
 }
@@ -619,6 +621,9 @@ fn tools(role: Role) -> Value {
     );
     if role != Role::Chat {
         actions.extend(["work", "loop", "resume_loop"]);
+        let request = s(
+            "Optional mission request ID. Reuse it for retries; use a new ID for a distinct launch within the approved scope.",
+        );
         let step = object(
             json!({"item": s("The change to make"), "check": s("The step's acceptance check"),
                 "paths": {"type": "array", "items": {"type": "string"},
@@ -628,12 +633,14 @@ fn tools(role: Role) -> Value {
         args.extend([
             object(
                 json!({"repo": s("The session worktree's absolute path"),
-                    "brief": s("Goal, allowed changes, expected result and check"), "scope": scope}),
+                    "brief": s("Goal, allowed changes, expected result and check"),
+                    "scope": scope, "requestId": request}),
                 &["repo", "brief"],
             ),
             object(
                 json!({"repo": s("The stage worktree's absolute path"), "branch": s("Its stage branch"),
                     "steps": {"type": "array", "items": step, "minItems": 1},
+                    "requestId": request,
                     "budget": {"type": "integer", "minimum": 1,
                         "description": "Reported input plus output tokens after which the plan pauses for approval"}}),
                 &["repo", "branch", "steps"],
@@ -683,7 +690,7 @@ fn tools(role: Role) -> Value {
         ]);
         act_description.push_str(
             " As the mission conductor, start with the steps in detached_read's `{ playbook(name: \"cookbook\") }` \
-             and use the scope the owner agreed to. Use `mission` to record the brief and obtain the owner's approval for the exact work or loop arguments. `track` keeps this \
+             and use the scope the owner agreed to. Use `mission` to record the brief and obtain the owner's approval for the work or loop arguments. Repeating the same launch returns its original id. Use a new `requestId` only for a distinct intended launch within that scope. `track` keeps this \
              session's task checklist: add items, tick them done, name who does one (`by`: a \
              worker id or `loop:<plan id>`), remove; returns the list. Keep it current as work \
              moves. `name` names this mission once, while it is still \"New mission\"; the \

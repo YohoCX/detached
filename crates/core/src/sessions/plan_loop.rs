@@ -20,6 +20,8 @@ pub struct Plan {
     pub repo: String,
     pub branch: String,
     pub steps: Vec<Step>,
+    #[serde(default, rename = "requestId", skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<u64>,
 }
@@ -370,6 +372,7 @@ mod tests {
                 check: "Read the result".into(),
                 paths: vec![],
             }],
+            request_id: None,
             budget: None,
         };
         let tree = Path::new(&plan.repo);
@@ -561,6 +564,7 @@ mod tests {
                 };
                 2
             ],
+            request_id: None,
             budget: None,
         };
         let report = StepReport {
