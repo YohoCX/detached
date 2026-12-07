@@ -9,7 +9,8 @@ use detached_core::report::{Manifest, Source};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
     App, AppContext, AsyncWindowContext, Context, InteractiveElement, IntoElement, ParentElement,
-    PathPromptOptions, Render, Styled, Task, Window, div, prelude::FluentBuilder, px,
+    PathPromptOptions, Render, StatefulInteractiveElement, Styled, Task, Window, div,
+    prelude::FluentBuilder, px,
 };
 use kernel::blocking;
 use kernel::calls::Scope;
