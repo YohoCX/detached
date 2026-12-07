@@ -3,7 +3,7 @@ mod common;
 use std::time::Duration;
 
 use common::*;
-use detached_app::{actions, chat, dock};
+use detached_app::{actions, chat, dock, ui::menu};
 use detached_core::sessions;
 use gpui_kit::base::dock::{DockAreaState, PanelInfo, PanelState};
 use gpui_kit::base::test_support::texts;
@@ -26,6 +26,86 @@ fn adopted(sb: &Sandbox) -> sessions::Workset {
     sb.git(&sb.solo(), &["worktree", "add", "-b", "topic", &path]);
     let workspace = &sb.state.get_settings().workspaces[0].id;
     sessions::adopt(&sb.state, workspace, "Topic", &[path]).unwrap()
+}
+
+#[gpui_kit::test]
+fn session_row_actions_create_a_chat_in_their_own_session(cx: &mut TestAppContext) {
+    let mut session = String::new();
+    let app = &mut open_app_with(cx, |sb| session = adopted(sb).id);
+    let row = SharedString::from(format!("sessions.row.{session}"));
+    let new_chat = SharedString::from(format!("sessions.newChat.{session}"));
+    app.click("sessions.row.main");
+    let top = app.find(row.clone()).unwrap().bounds().top();
+    app.click("sessions.expand.main");
+    assert_eq!(
+        app.find(row.clone()).unwrap().bounds().top(),
+        top,
+        "empty group takes no extra row"
+    );
+    app.click(SharedString::from(format!("sessions.expand.{session}")));
+    app.click("rail.overview");
+    app.update(|w, cx| {
+        w.hover("sessions.new", cx);
+        let button = w.within(row.clone()).find(new_chat.clone());
+        assert_eq!(button.label(), Some("New chat in Topic"));
+        assert!(!button.visible());
+        assert_eq!(w.find("sessions.new").label(), Some("New session"));
+    });
+
+    let mut visited = Vec::new();
+    while !app.find(new_chat.clone()).unwrap().visible() {
+        let focus = app.update(|w, cx| w.focused(cx));
+        assert!(!visited.contains(&focus), "Tab must reveal the chat button");
+        visited.push(focus);
+        app.press("tab");
+    }
+    app.press("space");
+    assert!(app.find("mission.peek").is_none());
+    let Some(doc @ Doc::Chat { .. }) = app.workspace(|w, _| w.shown().cloned()) else {
+        panic!("Space should open the named session's chat");
+    };
+    assert!(app.workspace(|w, _| w.session_id() == session));
+    app.update(|_, cx| {
+        let chats = chat::open(cx);
+        assert_eq!(chats.len(), 1);
+        assert_eq!(chats[0].2.read(cx).owner().unwrap().1, session);
+    });
+
+    app.update(|w, cx| {
+        w.hover("sessions.row.main", cx);
+        let button = w.within("sessions.row.main").find("sessions.newChat.main");
+        assert!(button.visible());
+        assert_eq!(button.label(), Some("New chat in Main checkouts"));
+        w.click("sessions.newChat.main", cx);
+    });
+    settle(app);
+    assert!(app.find("palette").unwrap().visible());
+    app.input("solo");
+    app.press("enter");
+    let repo = app.sb.solo().display().to_string();
+    assert!(app.workspace(|w, _| w.session_id() == sessions::MAIN));
+    assert_eq!(
+        app.workspace(|w, _| w.shown().cloned()),
+        Some(Doc::Chat { repo, n: 0 })
+    );
+    assert_eq!(app.update(|_, cx| chat::open(cx).len()), 2);
+
+    app.update(|w, cx| w.right_click(row, cx));
+    app.update(|w, cx| assert!(menu::pick("New chat", w, cx)));
+    settle(app);
+    assert!(app.workspace(|w, _| w.session_id() == session && w.shown() == Some(&doc)));
+    assert_eq!(
+        app.update(|_, cx| chat::open(cx).len()),
+        2,
+        "reuse the blank chat"
+    );
+
+    app.update(|w, cx| w.right_click("sessions.row.main", cx));
+    app.update(|w, cx| assert!(menu::pick("New chat", w, cx)));
+    settle(app);
+    assert!(app.workspace(|w, _| w.session_id() == sessions::MAIN));
+    assert!(app.find("palette").unwrap().visible());
+    app.press("escape");
 }
 
 #[gpui_kit::test]

@@ -1050,6 +1050,7 @@ fn session_row(
         .iter()
         .filter(|c| c.past_only && !c.conductor && c.worker.is_none())
         .count();
+    let has_chats = !chats.is_empty();
     let mut chat_rows: Vec<(AnyElement, Vec<AnyElement>)> = vec![];
     for (nested, row) in chats
         .into_iter()
@@ -1156,6 +1157,42 @@ fn session_row(
     let id = id.to_string();
     let history_id = id.clone();
     let new_id = id.clone();
+    let new_chat = move |window: &mut Window, cx: &mut App| {
+        sessions::select(&new_id, window, cx);
+        if Workspace::get(cx).session_id() == new_id {
+            chat::choose_chat(window, cx);
+        }
+    };
+    let menu_chat = new_chat.clone();
+    let chat_button = ui::titled(
+        ui::icon_button(
+            SharedString::from(format!("sessions.newChat.{id}")),
+            Icon::Chat.size(control::SMALL_ICON),
+            cx,
+        )
+        .h_auto()
+        .min_w_0()
+        .p(space::XS),
+        format!("New chat in {name}"),
+    )
+    .test_support()
+    .tab_index(0)
+    // Keep the button in the tab order while its row is idle.
+    .opacity(0.)
+    .group_hover(ui::HOVER, |s| s.opacity(1.))
+    .focus(|s| s.opacity(1.))
+    .on_key_down(|e, _, cx| {
+        // Overview handles the same keys while the button waits for key-up.
+        if !e.keystroke.modifiers.modified()
+            && matches!(e.keystroke.key.as_str(), "enter" | "space")
+        {
+            cx.stop_propagation();
+        }
+    })
+    .on_hint_click(move |_, window, cx| {
+        cx.stop_propagation();
+        new_chat(window, cx);
+    });
     let label_id = id.clone();
     let action_id = id.clone();
     let editable = set.is_some();
@@ -1164,7 +1201,6 @@ fn session_row(
         actions::dispatch(window, cx, "session.rename");
     };
     let context = rename.clone();
-    let context_id = id.clone();
     let operations = set.cloned();
     let title = name.to_string();
 
@@ -1239,6 +1275,7 @@ fn session_row(
         .child(
             ui::pressable(SharedString::from(format!("sessions.row.{id}")))
                 .test_support()
+                .group(ui::HOVER)
                 .role(Role::ListItem)
                 .aria_label(title.clone())
                 .aria_selected(selected)
@@ -1251,13 +1288,18 @@ fn session_row(
                 .when(selected, |d| d.bg(t.active_bg).shadow(vec![ui::marker(cx)]))
                 .when(!selected, |d| d.hover(|d| d.bg(t.hover)))
                 .on_hint_click(move |_, window, cx| sessions::open_room(&id, window, cx))
-                .when(editable, |d| {
-                    d.on_aux_click(move |e, window, cx| {
-                        let rename = context.clone();
-                        let add = context_id.clone();
-                        let archive = context_id.clone();
-                        let mut menu = ui::Menu::default()
-                            .item("Rename…", rename)
+                .on_aux_click(move |e, window, cx| {
+                    if !e.is_secondary() {
+                        return;
+                    }
+                    let mut menu = ui::Menu::default().item("New chat", menu_chat.clone());
+                    if let Some(set) = operations.clone() {
+                        let add = set.id.clone();
+                        let archive = set.id.clone();
+                        let cleanup = set.clone();
+                        menu = menu
+                            .separator()
+                            .item("Rename…", context.clone())
                             .item("Add repository…", move |window, cx| {
                                 sessions::select(&add, window, cx);
                                 sessions::provision::add(window, cx);
@@ -1265,24 +1307,21 @@ fn session_row(
                             .item("Archive…", move |window, cx| {
                                 sessions::select(&archive, window, cx);
                                 sessions::provision::archive(window, cx);
-                            });
-                        if let Some(set) = operations.clone() {
-                            let cleanup = set.clone();
-                            menu = menu.item("Remove worktrees…", move |_, cx| {
+                            })
+                            .item("Remove worktrees…", move |_, cx| {
                                 sessions::provision::cleanup(cleanup.clone(), cx)
                             });
-                            if set
-                                .members
-                                .iter()
-                                .any(|m| !m.state.usable() || m.stage != Stage::Ready)
-                            {
-                                menu = menu.item("Provisioning details…", move |window, cx| {
-                                    sessions::provision::recover(set.clone(), window, cx)
-                                });
-                            }
+                        if set
+                            .members
+                            .iter()
+                            .any(|m| !m.state.usable() || m.stage != Stage::Ready)
+                        {
+                            menu = menu.item("Provisioning details…", move |window, cx| {
+                                sessions::provision::recover(set.clone(), window, cx)
+                            });
                         }
-                        menu.show(e.position(), window, cx);
-                    })
+                    }
+                    menu.show(e.position(), window, cx);
                 })
                 .child(
                     div()
@@ -1340,7 +1379,8 @@ fn session_row(
                                 )
                                 .test_support(),
                             )
-                        }),
+                        })
+                        .child(chat_button),
                 )
                 .child(
                     div()
@@ -1358,7 +1398,7 @@ fn session_row(
                         .child(sub_right),
                 ),
         )
-        .when(expanded, |d| {
+        .when(expanded && (has_chats || !members.is_empty()), |d| {
             d.child(
                 div()
                     .flex()
@@ -1378,19 +1418,7 @@ fn session_row(
                                 crate::search::session_chats(&history_id, cx)
                             }),
                         )
-                    })
-                    .child(
-                        ui::quiet_button(
-                            SharedString::from(format!("sessions.newChat.{new_id}")),
-                            "New chat",
-                            cx,
-                        )
-                        .test_support()
-                        .on_hint_click(move |_, window, cx| {
-                            sessions::select(&new_id, window, cx);
-                            chat::choose_chat(window, cx);
-                        }),
-                    ),
+                    }),
             )
         })
         .into_any_element()
