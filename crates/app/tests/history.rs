@@ -1299,7 +1299,10 @@ fn the_context_menu_keys_use_the_selected_commit(cx: &mut TestAppContext) {
         cx.press(key);
         assert!(cx.update(|w, cx| menu::pick(&action, w, cx)), "{key}");
         settle(cx);
-        assert_eq!(copied(cx).as_ref(), Some(&revision));
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|v| v.text()).as_ref(),
+            Some(&revision)
+        );
         assert_eq!(selection(cx, 3), [false, true, false]);
     }
 }
