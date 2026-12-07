@@ -147,6 +147,10 @@ impl DocTab {
         }
         let kind = self.kind.clone();
         let view = kind.view(&mut self.doc, self.archived, window, cx);
+        if let Ok(stub) = view.clone().downcast::<super::ToolStub>() {
+            let owner = cx.weak_entity();
+            stub.update(cx, |stub, _| stub.owner = Some(owner));
+        }
         if let Some(at) = self.position {
             kind.restore_position(&view, at, cx);
         }

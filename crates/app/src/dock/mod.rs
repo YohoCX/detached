@@ -21,11 +21,13 @@ use gpui_kit::base::dock::{
 use gpui_kit::{
     AnyView, App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
     Global, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Task, Window, WindowId, div, px,
+    StatefulInteractiveElement, Styled, Task, WeakEntity, Window, WindowId, div,
+    prelude::FluentBuilder, px,
 };
 
 use crate::actions::{self, Group, Registration};
 use crate::files::{ExplorerMode, choose_explorer};
+use crate::ui::key_hints::HintClick;
 use crate::ui::{self, space, theme};
 use kernel::doc::Doc;
 use kernel::ui_state;
@@ -167,10 +169,12 @@ impl DocKind for ToolDocs {
     }
 
     fn view(&self, doc: &mut Doc, read_only: bool, _: &mut Window, cx: &mut App) -> AnyView {
-        if !read_only && let Some(app) = tool(doc, cx) {
+        let app = tool(doc, cx);
+        if !read_only && let Some(app) = app {
             return Tab::new(app, cx).into();
         }
-        cx.new(|_| Unavailable).into()
+        let name = self.title(doc, None, cx);
+        cx.new(|_| ToolStub { name, app, owner: None }).into()
     }
     fn activated(&self, view: &AnyView, w: &mut Window, cx: &mut App) {
         if let Ok(tab) = view.clone().downcast::<Tab>()
@@ -181,14 +185,65 @@ impl DocKind for ToolDocs {
     }
 }
 
-struct Unavailable;
+struct ToolStub {
+    name: SharedString,
+    app: Option<AppSpec>,
+    owner: Option<WeakEntity<DocTab>>,
+}
 
-impl Render for Unavailable {
+impl ToolStub {
+    fn live_tool(&self, cx: &App) -> Option<&'static str> {
+        let app = self.app?;
+        let tab = self.owner.as_ref()?.upgrade()?;
+        let w = Workspace::get(cx);
+        (tab.read(cx).machine == w.scope().id().machine
+            && tab.read(cx).workspace.as_deref() == w.id()
+            && !w.session_tab_only()
+            && w.scope().is_connected())
+            .then_some(app.name)
+    }
+}
+
+impl Render for ToolStub {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let reason = if self.app.is_some() {
+            "This tool is read-only in a saved session."
+        } else {
+            "This tool is unavailable in this build."
+        };
         div()
-            .p(crate::ui::GAP)
-            .text_color(theme(cx).muted)
-            .child("This tool is unavailable.")
+            .id("dock.toolUnavailable")
+            .test_support()
+            .aria_label(format!("{}: {reason}", self.name))
+            .p(space::XL)
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(space::MD)
+            .child(self.name.clone())
+            .child(div().text_color(theme(cx).muted).child(reason))
+            .when_some(self.live_tool(cx), |d, name| {
+                d.child(
+                    ui::button("dock.tool.openLive", "Open in live session", cx)
+                        .test_support()
+                        .tab_index(0)
+                        .on_hint_click(cx.listener(move |this, _, w, cx| {
+                            if this.live_tool(cx) == Some(name) {
+                                open(name, w, cx);
+                            }
+                        })),
+                )
+            })
+            .child(
+                ui::quiet_button("dock.tool.close", "Close saved tab", cx)
+                    .test_support()
+                    .tab_index(0)
+                    .on_hint_click(cx.listener(|this, _, w, cx| {
+                        if let Some(tab) = this.owner.as_ref().and_then(WeakEntity::upgrade) {
+                            close_doc(tab, w, cx);
+                        }
+                    })),
+            )
     }
 }
 
@@ -248,12 +303,25 @@ impl Render for Missing {
             .aria_label(text.clone())
             .track_focus(&self.focus)
             .flex()
+            .flex_col()
             .size_full()
             .items_center()
             .justify_center()
+            .gap(space::MD)
             .p(space::XL)
             .text_color(theme(cx).muted)
             .child(text)
+            .child(
+                ui::quiet_button("dock.missing.close", "Close saved tab", cx)
+                    .test_support()
+                    .tab_index(0)
+                    .on_hint_click(cx.listener(|_, _, window, cx| {
+                        if let Some(area) = current_area(cx) {
+                            let missing = cx.entity();
+                            panes::confirm_close(area, vec![missing.panel_id(cx)], None, window, cx);
+                        }
+                    })),
+            )
     }
 }
 
