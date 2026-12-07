@@ -900,7 +900,32 @@ fn a_host_folder_and_checkout_change_only_the_host_and_show_a_notice(cx: &mut Te
     let host_path = path(&host_repo);
     wait_until(cx, |cx| cx.find(host_path.clone()).is_some());
     cx.click(host_path.clone());
-    wait_until(cx, |cx| cx.find("repos.addHostFolder").is_some());
+    wait_until(cx, |cx| {
+        cx.find("repos.addHostFolder").is_some_and(|button| {
+            button.disabled().is_none()
+                && button
+                    .label()
+                    .is_some_and(|label| label.ends_with(&host_path))
+        })
+    });
+    cx.update(|w, cx| w.within("repos.folderPath").click("input", cx));
+    cx.press("secondary-a");
+    cx.input(&format!("{host_path}/does-not-exist"));
+    assert_eq!(
+        cx.find("repos.addHostFolder").unwrap().disabled(),
+        Some(true)
+    );
+    cx.click("repos.addHostFolder");
+    assert!(api::list_repos(&core, &work).is_empty());
+    cx.click("repos.browseHostFolder");
+    assert!(cx.find("repos.addHostFolder").is_none());
+    assert!(api::list_repos(&core, &work).is_empty());
+
+    cx.click(host_path.clone());
+    wait_until(cx, |cx| {
+        cx.find("repos.addHostFolder")
+            .is_some_and(|button| button.disabled().is_none())
+    });
     cx.click("repos.addHostFolder");
     wait_until(cx, |cx| paths(cx) == [host_path.as_str()]);
     let project = row(cx, &host_path).id;

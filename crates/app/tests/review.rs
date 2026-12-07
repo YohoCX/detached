@@ -278,6 +278,13 @@ fn review_explains_both_blockers_in_overview_and_keeps_a_from_merging(cx: &mut T
             .is_some()
     });
     assert!(app.workspace(|w, _| w.current() == Some(checkout.as_str())));
+    app.click("sharing.backToReview");
+    wait_until(app, |app| app.find(("review.sharing", 0usize)).is_some());
+    assert!(app.find("sharing.backToReview").is_none());
+    assert_eq!(
+        assert_availability(app, 0),
+        "0/2 repos can merge · Accept the check in Settings → Sharing"
+    );
 }
 
 #[gpui_kit::test]

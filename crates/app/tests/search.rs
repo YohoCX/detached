@@ -510,6 +510,41 @@ fn find_action_runs_the_chosen_one_and_reopens_at_the_top(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn unavailable_find_action_retains_the_query_and_focus(cx: &mut TestAppContext) {
+    let (mut app, _) = open(cx);
+    app.press("secondary-shift-a");
+    app.input("fo");
+    let entries = rows(&mut app);
+    let forward = entries
+        .iter()
+        .position(|(name, _)| name == "Forward")
+        .unwrap();
+    let neighbor = entries
+        .iter()
+        .position(|(name, _)| name == "Focus Pane Left")
+        .unwrap();
+    assert_eq!(app.find(row(forward)).unwrap().disabled(), Some(true));
+    assert_eq!(app.find(row(neighbor)).unwrap().disabled(), None);
+    for _ in 0..forward {
+        app.press("down");
+    }
+    assert_eq!(selected(&mut app), Some((forward, "Forward".into())));
+    app.press("enter");
+    assert_eq!(rows(&mut app), entries);
+    assert_eq!(app.find("palette.query").unwrap().value(), Some("fo"));
+    assert!(focused(&mut app, "palette.query"));
+    assert!(
+        app.find(row(forward))
+            .unwrap()
+            .description()
+            .unwrap()
+            .contains("Unavailable in this view")
+    );
+    app.click(row(neighbor));
+    assert_eq!(title(&mut app), None);
+}
+
+#[gpui_kit::test]
 fn find_action_stays_inside_the_window_and_scrolls_its_list(cx: &mut TestAppContext) {
     let (mut app, _) = open(cx);
     let cx = &mut app;

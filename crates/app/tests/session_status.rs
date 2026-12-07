@@ -384,7 +384,7 @@ fn a_failed_forge_refresh_keeps_the_failed_badge_until_fresh_success(cx: &mut Te
     let badge = app
         .find("pipeline.badge")
         .expect("last known failed pipeline");
-    assert!(badge.label().unwrap().contains("Failed · stale"));
+    assert!(badge.label().unwrap().contains("failed · stale"));
     assert!(
         badge
             .description()

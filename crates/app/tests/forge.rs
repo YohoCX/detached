@@ -1169,7 +1169,23 @@ fn gitlab_line_comments_go_under_their_lines_and_into_activity(cx: &mut TestAppC
 
     comment_at(cx, "new", 7, "Dropped");
     cx.press("escape");
-    assert!(!draft(cx), "Escape drops the draft");
+    assert!(!draft(cx), "Escape hides the saved draft");
+    assert_eq!(said(cx).as_deref(), Some("Discussion draft saved"));
+    hover(cx, "new", 7);
+    cx.click("diff.add");
+    assert_eq!(
+        label_in(cx, "mr.diff", "thread.cancel").as_deref(),
+        Some("Discard draft")
+    );
+    click_in(cx, "mr.diff", "thread.cancel");
+    hover(cx, "new", 7);
+    cx.click("diff.add");
+    assert_eq!(
+        label_in(cx, "mr.diff", "thread.cancel").as_deref(),
+        Some("Cancel")
+    );
+    cx.press("escape");
+    assert!(!draft(cx));
     comment_at(cx, "old", 5, "Unchanged line");
     click_in(cx, "mr.diff", "thread.send");
     let body = json!({ "body": "Unchanged line", "position": position(Some(5), 5) });
