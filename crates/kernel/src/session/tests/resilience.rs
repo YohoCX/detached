@@ -507,6 +507,13 @@ fn a_restart_preserves_a_quota_wait_and_group_stop_cancels_a_worker_backoff(
             Some(detached_core::inbox::WorkerOutcome::Cancelled)
         );
         assert!(message.text.contains(&format!("Brief: {brief}")));
+        assert!(
+            message
+                .text
+                .contains("The worker stopped before it completed."),
+            "{}",
+            message.text
+        );
         let worker = worker.read(cx);
         assert!(worker.restart_at.is_none());
         assert!(!worker.items.iter().any(|item| {

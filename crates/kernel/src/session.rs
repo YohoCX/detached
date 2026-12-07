@@ -2342,6 +2342,9 @@ impl Session {
         if self.is_mirror() {
             return;
         }
+        if self.is_worker() && self.restart_at.is_some() {
+            self.cancelled = true;
+        }
         self.wind_up(End::Closed, cx);
     }
 
