@@ -88,6 +88,8 @@ MINGW* | MSYS* | CYGWIN*)
   [ -f "$tools/AppRun-x86_64" ] || curl -fsSL -o "$tools/AppRun-x86_64" \
     https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
   chmod 755 "$tools/AppRun-x86_64"
+  # linuxdeploy's old strip cannot read newer distros' .relr.dyn; CI's Ubuntu 22.04 has none.
+  [ -n "${CI:-}" ] || export NO_STRIP=1
   package -f deb,appimage
   mv "$out"/*.deb "$out/Detached-linux-amd64.deb"
   mv "$out"/*.AppImage "$out/Detached-linux-x86_64.AppImage"
