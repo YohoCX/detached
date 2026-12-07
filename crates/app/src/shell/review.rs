@@ -569,7 +569,7 @@ impl Review {
                 )
             }));
 
-        let diff = Self::diff(current, cx);
+        let diff = Self::diff(current, narrow, cx);
         div()
             .flex()
             .flex_col()
@@ -867,7 +867,7 @@ impl Review {
             })
     }
 
-    fn diff(current: &Current, cx: &Context<Self>) -> Option<Div> {
+    fn diff(current: &Current, narrow: bool, cx: &Context<Self>) -> Option<Div> {
         let docs = files(current, cx);
         let (shown, view) = current.diff.clone()?;
         let t = theme(cx);
@@ -910,7 +910,14 @@ impl Review {
                 .flex_col()
                 .flex_1()
                 .gap(space::XS)
-                .children(rows)
+                .child(
+                    div()
+                        .id("review.files")
+                        .flex()
+                        .flex_col()
+                        .when(narrow, |d| d.max_h(gpui_kit::px(88.)).overflow_y_scroll())
+                        .children(rows),
+                )
                 .child(
                     div()
                         .id("review.diff")

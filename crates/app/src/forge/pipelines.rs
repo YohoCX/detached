@@ -317,9 +317,10 @@ impl Pipelines {
         menu.show(e.position(), window, cx);
     }
 
-    fn start(&mut self, cx: &mut Context<Self>) {
+    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = &self.run else { return };
-        if f.vars.iter().any(|var| var.missing_key(cx)) {
+        if let Some(var) = f.vars.iter().find(|var| var.missing_key(cx)) {
+            var.key.clone().update(cx, |field, cx| field.focus(window, cx));
             return;
         }
         let value = |s: &Entity<InputState>| s.read(cx).value().to_string();
@@ -453,8 +454,8 @@ impl Pipelines {
     fn form(&self, f: &RunForm, cx: &Context<Self>) -> impl IntoElement + use<> {
         let t = theme(cx);
         let blank = f.branch.read(cx).value().trim().is_empty();
-        let can_run = !self.busy && !blank && (!f.github || !f.workflows.is_empty())
-            && !f.vars.iter().any(|var| var.missing_key(cx));
+        let can_submit = !self.busy && !blank && (!f.github || !f.workflows.is_empty());
+        let has_invalid_key = f.vars.iter().any(|var| var.missing_key(cx));
         let field = |label: &'static str, e: AnyElement| {
             div()
                 .flex()
@@ -545,9 +546,11 @@ impl Pipelines {
             .child(
                 ui::primary_button("run.start", "Run", cx)
                     .test_support()
-                    .when(!can_run, |b| b.opacity(0.5))
-                    .when(can_run, |b| {
-                        b.on_hint_click(cx.listener(|this, _, _, cx| this.start(cx)))
+                    .when(!can_submit || has_invalid_key, |b| b.opacity(0.5))
+                    .when(can_submit, |b| {
+                        b.tab_index(0).on_hint_click(cx.listener(|this, _, window, cx| {
+                            this.start(window, cx);
+                        }))
                     }),
             )
             .child(

@@ -95,7 +95,7 @@ fn the_marker_shows_the_percent_and_opens_the_updates_page(cx: &mut TestAppConte
     set(cx, |u| u.state = State::Ready);
     assert_eq!(
         label(cx, "update").as_deref(),
-        Some("Restart to update to 9.9.9")
+        Some("Update to 9.9.9 ready")
     );
     cx.click("update");
     let tab = cx.find("settings.nav.updates").unwrap();

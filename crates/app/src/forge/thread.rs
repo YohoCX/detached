@@ -123,11 +123,10 @@ impl Thread {
         };
         let saved = self.saved_draft(cx);
         let text = cx.new(|cx| {
-            let mut text = TextareaState::new(window, cx).rows(3).placeholder(hint);
-            if let Some(saved) = saved {
-                text.set_value(saved, window, cx);
-            }
-            text
+            TextareaState::new(window, cx)
+                .rows(3)
+                .placeholder(hint)
+                .default_value(saved.unwrap_or_default())
         });
         if focus {
             text.update(cx, |s, cx| s.focus(window, cx));

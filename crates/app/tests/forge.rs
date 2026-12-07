@@ -404,7 +404,7 @@ fn gitlab_job_log_colours_follows_and_stops(cx: &mut TestAppContext) {
     );
     cx.executor().advance_clock(Duration::from_secs(3));
     wait_until(cx, |cx| label(cx, line(0)).as_deref() == Some("step one"));
-    assert_eq!(label(cx, "job.following").as_deref(), Some("Following…"));
+    assert_eq!(label(cx, "job.following").as_deref(), Some("Following live output…"));
     forge.append(gitlab, app, 101, "step two\n", Some(Status::Success));
     cx.executor().advance_clock(Duration::from_secs(3));
     wait_until(cx, |cx| label(cx, line(1)).as_deref() == Some("step two"));
@@ -784,6 +784,7 @@ fn gitlab_overview_comment_approve_squash_merge(cx: &mut TestAppContext) {
     );
     pick(cx);
     cx.click("merge.submit");
+    cx.simulate_prompt_answer("Merge and delete");
     let merge = json!({ "squash": true, "should_remove_source_branch": true, "sha": head });
     let path = format!("{GL_MR}/merge");
     wait_until(cx, |_| sent(&forge, "PUT", &path, merge.clone()));

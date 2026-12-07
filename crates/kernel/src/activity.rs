@@ -113,6 +113,7 @@ pub struct Activity {
     pub ops: Vec<Op>,
     pub notices: Vec<Notice>,
     pub message: Option<Message>,
+    message_version: u64,
     /// Events, oldest first.
     pub log: Vec<Logged>,
     /// Retained entries the Events app has yet to show.
@@ -187,16 +188,15 @@ impl Activity {
     }
 
     fn set_message(&mut self, text: String, error: bool, cx: &mut Context<Self>) {
-        let said = Message { text, error };
-        self.message = Some(said.clone());
+        self.message = Some(Message { text, error });
+        self.message_version += 1;
+        let version = self.message_version;
         cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_secs(10))
                 .await;
             this.update(cx, |a, cx| {
-                if a.message.as_ref() == Some(&said) {
-                    a.clear_message(cx);
-                }
+                a.clear_message_if_current(version, cx);
             })
             .ok();
         })
@@ -250,6 +250,16 @@ impl Activity {
         if self.log.len() != before {
             self.unread = self.log.iter().filter(|entry| entry.unread).count();
             cx.notify();
+        }
+    }
+
+    pub fn message_version(&self) -> u64 {
+        self.message_version
+    }
+
+    pub fn clear_message_if_current(&mut self, version: u64, cx: &mut Context<Self>) {
+        if self.message_version == version && self.message.is_some() {
+            self.clear_message(cx);
         }
     }
 

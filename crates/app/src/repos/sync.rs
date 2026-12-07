@@ -385,11 +385,11 @@ impl Render for SyncButtons {
         let button = |kind, id: &'static str, icon: Icon, verb: &str, action: &str| {
             let progress = bulk.filter(|b| b.kind == kind);
             let title = match progress {
-                Some(b) => format!("{verb}: {} of {} repositories", b.done, b.total).into(),
+                Some(b) => format!("{verb}: {} of {} repositories", b.done, b.total),
                 None => crate::keymap::tip(&format!("{verb} the session's repositories"), action, cx),
             };
             let label = match progress {
-                Some(b) => format!("{verb} {} of {}", b.done, b.total),
+                Some(b) => format!("{}/{}", b.done, b.total),
                 None if kind == Kind::Pull => "Pull…".into(),
                 None => verb.into(),
             };

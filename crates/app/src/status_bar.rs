@@ -5,8 +5,8 @@ use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
     App, ClipboardItem, Context, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    PromptLevel, Render, Role,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    PromptLevel, Render, Role, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Window, div,
     prelude::FluentBuilder, px, relative,
 };
 
@@ -47,6 +47,7 @@ impl Render for StatusBar {
         let activity = Activity::global(cx);
         let a = activity.read(cx);
         let message = a.message.as_ref().map(|m| {
+            let version = a.message_version();
             let full = m.text.clone();
             let error = m.error;
             let content = div()
@@ -99,8 +100,8 @@ impl Render for StatusBar {
                     )
                     .test_support()
                     .tab_index(0)
-                    .on_hint_click(|_, _, cx| {
-                        Activity::global(cx).update(cx, |a, cx| a.clear_message(cx))
+                    .on_hint_click(move |_, _, cx| {
+                        Activity::global(cx).update(cx, |a, cx| a.clear_message_if_current(version, cx))
                     }),
                 );
             ui::appear(m.text.clone(), message, 3., ui::motion::BASE)
@@ -273,7 +274,8 @@ fn update(cx: &App) -> Option<impl IntoElement + use<>> {
             .test_support()
             .gap(space::XS)
             .role(Role::Button)
-            .aria_label(format!("{label}. Open updates"))
+            .aria_label(label.clone())
+            .aria_description("Open updates")
             .tooltip(|window, cx| Tooltip::new("Open updates").build(window, cx))
             .tab_index(0)
             .text_color(t.accent)

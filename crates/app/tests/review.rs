@@ -87,12 +87,13 @@ fn assert_availability(app: &mut VisualTestContext, available: usize) -> String 
         assert!(app.find("review.merge").is_none());
         assert!(app.find("review.merge.hint").is_none());
     } else {
-        let noun = if available == 1 { "repo" } else { "repos" };
-        assert!(
-            label(app, "review.merge")
-                .unwrap()
-                .contains(&format!("Accept & merge ({available} {noun})"))
-        );
+        let action = label(app, "review.merge").unwrap();
+        if available == 1 {
+            assert!(action.starts_with("Accept & merge "));
+            assert!(action.contains("1 excluded"));
+        } else {
+            assert!(action.contains("Accept & merge (2 repos)"));
+        }
         assert_eq!(label(app, "review.merge.hint").as_deref(), Some("A"));
     }
     summary
@@ -240,7 +241,7 @@ fn review_explains_both_blockers_in_overview_and_keeps_a_from_merging(cx: &mut T
     for i in 0..2usize {
         assert_eq!(
             label(app, ("review.gate", i)).as_deref(),
-            Some("Accept it on the Sharing page first.")
+            Some("check.toml needs acceptance")
         );
         assert_eq!(
             label(app, ("review.result", i)).as_deref(),
