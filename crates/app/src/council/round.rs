@@ -33,6 +33,9 @@ impl DocKind for CouncilDocs {
             confirm: None,
             reason: None,
             fixes: HashMap::new(),
+            timeline_events: false,
+            flow_focus: HashMap::new(),
+            flow_selection: None,
             rounds: Interest::view(kernel::council::rounds_view(cx, &repo, read_only), cx),
             mode: kernel::ui_state::get("council.mode", cx).unwrap_or(2),
             repo,
@@ -89,6 +92,9 @@ pub(super) struct RunView {
     reason: Option<(String, Entity<InputState>)>,
     /// Drafts are retained per finding when the selected card changes.
     fixes: HashMap<String, (Entity<super::fix::FixCard>, Subscription)>,
+    pub(super) timeline_events: bool,
+    flow_focus: HashMap<usize, gpui_kit::FocusHandle>,
+    pub(super) flow_selection: Option<usize>,
     pub repo: String,
     task: String,
     round: String,
@@ -103,6 +109,13 @@ pub(super) struct RunView {
 }
 
 impl RunView {
+    pub(super) fn flow_focus(&mut self, node: usize, cx: &App) -> gpui_kit::FocusHandle {
+        self.flow_focus
+            .entry(node)
+            .or_insert_with(|| cx.focus_handle().tab_stop(true))
+            .clone()
+    }
+
     /// The run: as the live council has it, else as its record or archive reads, with the findings a
     /// dismissal covers set aside.
     fn run(&self, cx: &App) -> Option<Run> {
@@ -342,6 +355,7 @@ impl RunView {
     }
 
     pub fn select(&mut self, f: &Finding, cx: &mut Context<Self>) {
+        self.flow_selection = None;
         let run = self.run(cx);
         let run = run.as_ref();
         let range = run.and_then(|r| r.reviewed_range.clone());
@@ -1020,7 +1034,7 @@ impl Render for RunView {
                     .child(if self.mode == 0 {
                         super::flow::render(&run, cx)
                     } else {
-                        super::timeline::render(&run, cx)
+                        super::timeline::render(&run, self.timeline_events, cx)
                     })
                     .into_any_element(),
                 _ => div()
