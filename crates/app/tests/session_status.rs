@@ -312,7 +312,7 @@ fn the_base_label_keeps_the_creation_error_when_the_ref_is_restored(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-fn a_failed_forge_refresh_shows_why_and_hides_cached_results(cx: &mut TestAppContext) {
+fn a_failed_forge_refresh_keeps_the_failed_badge_until_fresh_success(cx: &mut TestAppContext) {
     let (mut app, forge, mut seed) = open_forge(cx);
     seed.projects[0].pipelines[0].status = Status::Failed;
     forge.reset(seed.clone());
@@ -346,7 +346,7 @@ fn a_failed_forge_refresh_shows_why_and_hides_cached_results(cx: &mut TestAppCon
     wait_until(&mut app, |app| loaded_at(app).is_some());
     let (mr_at, pipeline_at) = loaded_at(&mut app).unwrap();
     // The title bar can load pipelines for the main checkout during boot.
-    forge.reset(seed);
+    forge.reset(seed.clone());
     app.executor().advance_clock(Duration::from_secs(30));
     app.update(|_, cx| invalidate::activated(cx));
     wait_until(&mut app, |app| {
@@ -367,6 +367,7 @@ fn a_failed_forge_refresh_shows_why_and_hides_cached_results(cx: &mut TestAppCon
         .into_iter()
         .find(|a| a.label == "Fake GitLab")
         .unwrap();
+    let token = core.tokens.get(&account.id).unwrap().unwrap();
     core.tokens.delete(&account.id).unwrap();
     app.executor().advance_clock(Duration::from_secs(30));
     app.update(|_, cx| invalidate::activated(cx));
@@ -379,6 +380,25 @@ fn a_failed_forge_refresh_shows_why_and_hides_cached_results(cx: &mut TestAppCon
     assert!(app.find(mr).is_none());
     assert!(app.find(("overview.repo.createMr", 0usize)).is_none());
     assert!(app.find(pipeline).is_none());
-    assert!(app.find("pipeline.badge").is_none());
     assert!(app.find("mr.chip").is_none());
+    let badge = app
+        .find("pipeline.badge")
+        .expect("last known failed pipeline");
+    assert!(badge.label().unwrap().contains("Failed · stale"));
+    assert!(
+        badge
+            .description()
+            .unwrap()
+            .contains("Could not refresh: No token stored for Fake GitLab")
+    );
+
+    core.tokens.set(&account.id, &token).unwrap();
+    seed.projects[0].pipelines[0].status = Status::Success;
+    forge.reset(seed);
+    app.executor().advance_clock(Duration::from_secs(30));
+    app.update(|_, cx| invalidate::activated(cx));
+    wait_until(&mut app, |cx| {
+        label(cx, pipeline).as_deref() == Some("Pipeline #100 · success")
+            && cx.find("pipeline.badge").is_none()
+    });
 }

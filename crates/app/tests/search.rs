@@ -751,7 +751,7 @@ fn find_in_files_groups_by_file_highlights_and_a_new_query_replaces_the_old_one(
     );
     cx.click("find.all");
     let scope = cx.find("find.scope").unwrap();
-    assert_eq!(scope.label(), Some("solo"));
+    assert_eq!(scope.label(), Some("solo · Working tree"));
     let text = cx.find("find.text").unwrap();
     assert_eq!(text.placeholder(), Some("Text to find"));
     assert_eq!(text.focused(), Some(true));
@@ -948,7 +948,9 @@ fn find_options_mask_all_repositories_errors_and_the_cap(cx: &mut TestAppContext
     assert_eq!(cx.find("find.all").unwrap().checked(), Some(true));
     assert!(focused(cx, "find.text"));
     let scope = cx.find("find.scope").unwrap();
-    assert_eq!(scope.label(), Some("Main checkouts"));
+    let repository_count = cx.workspace(|w, _| w.session_repos().len());
+    let all_scope = format!("Working trees · {repository_count} repositories");
+    assert_eq!(scope.label(), Some(all_scope.as_str()));
     retype(cx, "upstream");
     let mut want: Vec<String> = cx.workspace(|w, _| {
         let has = |r: &&RepoInfo| Path::new(&r.path).join("CHANGELOG.md").exists();
@@ -961,7 +963,10 @@ fn find_options_mask_all_repositories_errors_and_the_cap(cx: &mut TestAppContext
     wait_status(cx, &format!("{n} matches in {n} files"));
     assert_eq!(counts(cx), want, "each header names its repo");
     cx.click("find.all");
-    assert_eq!(cx.find("find.scope").unwrap().label(), Some("solo"));
+    assert_eq!(
+        cx.find("find.scope").unwrap().label(),
+        Some("solo · Working tree")
+    );
 
     cx.click("find.regex");
     retype(cx, "(");
