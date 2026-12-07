@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::*;
 use crate::files::{Links, Markdown};
 use crate::ui::Edge;
@@ -30,7 +32,7 @@ impl DocKind for CouncilDocs {
             ),
             confirm: None,
             reason: None,
-            fix: None,
+            fixes: HashMap::new(),
             rounds: Interest::view(kernel::council::rounds_view(cx, &repo, read_only), cx),
             mode: kernel::ui_state::get("council.mode", cx).unwrap_or(2),
             repo,
@@ -85,8 +87,8 @@ pub(super) struct RunView {
     confirm: Option<String>,
     /// The finding being dismissed, and its reason's field.
     reason: Option<(String, Entity<InputState>)>,
-    /// The selected finding's Fix, on a live run's card, observed for the action bar.
-    fix: Option<(Entity<super::fix::FixCard>, Subscription)>,
+    /// Drafts are retained per finding when the selected card changes.
+    fixes: HashMap<String, (Entity<super::fix::FixCard>, Subscription)>,
     pub repo: String,
     task: String,
     round: String,
@@ -180,8 +182,7 @@ impl RunView {
         if self.read_only {
             return false;
         }
-        let idle = self.selected.as_deref() != Some(id)
-            || self.fix.as_ref().is_some_and(|(c, _)| c.read(cx).idle());
+        let idle = self.fixes.get(id).is_none_or(|(c, _)| c.read(cx).idle());
         let task = (self.rounds.read(cx).value.as_ref()).and_then(|r| r.tasks.get(&self.task));
         let ids = [&*self.repo, &self.task, &self.round, id];
         idle && (self.record(cx))
@@ -189,7 +190,10 @@ impl RunView {
     }
 
     fn open_fix(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((c, _)) = &self.fix {
+        if let Some(id) = self.selected.as_deref()
+            && self.can_fix(id, cx)
+            && let Some((c, _)) = self.fixes.get(id)
+        {
             c.update(cx, |c, cx| c.open(window, cx));
         }
     }
@@ -227,10 +231,13 @@ impl RunView {
         if self.read_only {
             return Some(row.into_any_element());
         }
-        if self.can_fix(&f.id, cx) {
+        if self.can_fix(&f.id, cx)
+            && let Some((card, _)) = self.fixes.get(&f.id)
+        {
             row = row.child(
                 ui::primary_button("council.fix", "Fix…", cx)
                     .test_support()
+                    .track_focus(&card.read(cx).trigger)
                     .on_hint_click(cx.listener(|v, _, window, cx| v.open_fix(window, cx))),
             );
         }
@@ -260,24 +267,30 @@ impl RunView {
                     ),
                 };
                 if verified {
-                    let (row_text, id) = (track::techdebt(f, &self.round), f.id.clone());
+                    let id = f.id.clone();
                     row = row.child(
                         ui::button("council.defer", "Defer", cx)
                             .test_support()
-                            .tooltip(|window, cx| {
-                                Tooltip::new("Copies a docs/TECHDEBT.md row").build(window, cx)
-                            })
                             .on_hint_click(cx.listener(move |v, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(row_text.clone()));
-                                let a = kernel::activity::Activity::global(cx);
-                                let said = "Copied a docs/TECHDEBT.md row".to_string();
-                                a.update(cx, |a, cx| a.say(said, false, cx));
                                 v.dispose(&id, Disposition::Deferred, None, cx);
                             })),
                     );
                 }
             }
             Fate::Dismissed(_) | Fate::Deferred => {
+                if matches!(fate, Fate::Deferred) {
+                    let text = track::techdebt(f, &self.round);
+                    row = row.child(
+                        ui::button("council.defer.copy", "Copy TECHDEBT.md row", cx)
+                            .test_support()
+                            .on_hint_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                                kernel::activity::Activity::global(cx).update(cx, |a, cx| {
+                                    a.say("Copied a docs/TECHDEBT.md row".into(), false, cx);
+                                });
+                            }),
+                    );
+                }
                 row = row.child(
                     ui::button("council.reopen", "Reopen", cx)
                         .test_support()
@@ -335,20 +348,18 @@ impl RunView {
         if run.is_some_and(|r| r.set_aside.iter().any(|a| a.id == f.id)) {
             self.show_aside = true;
         }
-        if self.selected.as_ref() != Some(&f.id) {
-            self.fix = (!self.read_only && self.record(cx).is_some()).then(|| {
-                let ids = [&*self.repo, &self.task, &self.round, &f.id];
-                let card = cx.new(|cx| {
-                    super::fix::FixCard::new(
-                        self.scope.clone(),
-                        ids,
-                        self.rounds.resource().clone(),
-                        cx,
-                    )
-                });
-                let watch = cx.observe(&card, |_, _, cx| cx.notify());
-                (card, watch)
+        if !self.read_only && self.record(cx).is_some() && !self.fixes.contains_key(&f.id) {
+            let ids = [&*self.repo, &self.task, &self.round, &f.id];
+            let card = cx.new(|cx| {
+                super::fix::FixCard::new(
+                    self.scope.clone(),
+                    ids,
+                    self.rounds.resource().clone(),
+                    cx,
+                )
             });
+            let watch = cx.observe(&card, |_, _, cx| cx.notify());
+            self.fixes.insert(f.id.clone(), (card, watch));
         }
         self.selected = Some(f.id.clone());
         self.selected_data = Some(f.clone());
@@ -615,7 +626,7 @@ impl RunView {
                         }),
                 )
                 .children(self.actions(f, cx))
-                .children(self.fix.as_ref().map(|(c, _)| c.clone()))
+                .children(self.fixes.get(&f.id).map(|(c, _)| c.clone()))
             })
             .when_some(self.markdown.clone(), |d, m| {
                 d.child(
