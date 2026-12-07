@@ -594,6 +594,7 @@ impl Render for Sheet {
                 button("work.finish.reload", "Retry", true, cx, |sheet, _, cx| {
                     sheet.read(cx)
                 })
+                .into_any_element()
             } else {
                 muted("Reading work history…", cx).into_any_element()
             });
