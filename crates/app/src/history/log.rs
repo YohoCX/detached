@@ -413,6 +413,15 @@ impl Log {
         self.graph = graph;
     }
 
+    fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.timers = Default::default();
+        let filters = self.edit_filters(cx);
+        filters.refs = LogRefs::All;
+        filters.fields = Default::default();
+        self.sync(window, cx);
+        self.focus.focus(window, cx);
+    }
+
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if let Some(repo) = self.filters.repo.clone() {
             Repo::update_in(cx, self.scope.id(), &repo, |r, cx| r.load_branch_names(cx));
@@ -501,6 +510,7 @@ impl Log {
             self.choose(i, Pick::One, false, cx);
         }
         let sha = sha.to_string();
+        let short: String = sha.chars().take(8).collect();
         let scope = self.scope.id().clone();
         let log = cx.weak_entity();
         let item = move |f: Item| {
@@ -516,12 +526,12 @@ impl Log {
             }
         };
         ui::Menu::default()
-            .item("Copy Revision Number", item(Self::copy))
-            .item("New Branch…", item(Self::new_branch))
-            .item("Checkout Revision", item(Self::checkout))
-            .item("Compare with Local", item(Self::compare))
+            .item(format!("Copy revision {short}"), item(Self::copy))
+            .item(format!("New branch from {short}…"), item(Self::new_branch))
+            .item(format!("Checkout {short}"), item(Self::checkout))
+            .item(format!("Compare {short} with local"), item(Self::compare))
             .separator()
-            .item("Open in Browser", item(Self::browse))
+            .item(format!("Open {short} in browser"), item(Self::browse))
             .show(at, window, cx);
     }
 
@@ -937,12 +947,38 @@ impl Render for Log {
                     .test_support()
                     .on_hint_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
             );
+        let active_filters = match &self.filters.refs {
+            LogRefs::Head => Some("Revision: HEAD".into()),
+            LogRefs::Branch { name } => Some(format!("Branch: {name}")),
+            LogRefs::All => None,
+        }.into_iter().chain(FIELDS.iter().zip(&self.filters.fields).filter_map(
+            |((_, label, _), value)| {
+                let value = value.trim();
+                (!value.is_empty()).then(|| format!("{label}: {value}"))
+            },
+        )).collect::<Vec<_>>();
         let body: AnyElement = if let Some(e) = &self.error {
             message("log.message", e.clone(), t.error).into_any_element()
         } else if self.rows.is_empty() && self.loading {
             ui::loading(cx).id("log.loading").into_any_element()
+        } else if self.rows.is_empty() && active_filters.is_empty() {
+            message("log.message", "No commits in this repository", t.muted).into_any_element()
         } else if self.rows.is_empty() {
-            message("log.message", "No commits", t.muted).into_any_element()
+            let label = format!("No commits match · {}", active_filters.join(" · "));
+            div()
+                .track_focus(&self.focus)
+                .flex()
+                .flex_1()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(space::MD)
+                .child(message("log.message", label, t.muted))
+                .child(ui::button("log.clearFilters", "Clear filters", cx)
+                    .test_support()
+                    .tab_index(0)
+                    .on_hint_click(cx.listener(|this, _, window, cx| this.clear_filters(window, cx))))
+                .into_any_element()
         } else {
             let list = cx.processor(|this, range, window, cx| this.rows(range, window, cx));
             let this = cx.weak_entity();
