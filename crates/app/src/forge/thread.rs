@@ -65,13 +65,14 @@ impl Thread {
         page: WeakEntity<MrPage>,
         start: impl Fn(String) -> MrAction + 'static,
         key: DraftKey,
+        saved: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let mut this = Self::empty(page, true);
         this.start = Some(Box::new(start));
         this.line_draft = Some(key);
-        this.open(true, window, cx);
+        this.open_with(saved, true, window, cx);
         this
     }
 
@@ -129,12 +130,22 @@ impl Thread {
     }
 
     fn open(&mut self, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let saved = self.saved_draft(cx);
+        self.open_with(saved, focus, window, cx);
+    }
+
+    fn open_with(
+        &mut self,
+        saved: Option<String>,
+        focus: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let hint = if self.thread.is_some() {
             "Reply"
         } else {
             "Write a comment"
         };
-        let saved = self.saved_draft(cx);
         let text = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(3)

@@ -92,6 +92,12 @@ impl JobLog {
     }
 
     pub(super) fn start(&mut self, cx: &mut Context<Self>) {
+        (self.parser, self.rows, self.widest) = (LogParser::default(), vec![], 0);
+        (self.following, self.cut, self.error) = (true, false, None);
+        (self.scroll, self.stick, self.offset) = (UniformListScrollHandle::new(), true, px(0.));
+        self.next = 0;
+        self.tail.clear();
+        self.received = None;
         self.fetch(true, cx);
     }
 

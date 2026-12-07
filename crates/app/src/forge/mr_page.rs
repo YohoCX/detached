@@ -386,7 +386,8 @@ impl MrPage {
             original: side == DiffSide::Original,
             line,
         };
-        let view = cx.new(|cx| Thread::draft(page, start, key, window, cx));
+        let saved = self.discussion_drafts.get(&key).cloned();
+        let view = cx.new(|cx| Thread::draft(page, start, key, saved, window, cx));
         self.draft = Some((side, line, view));
         self.annotate(cx);
     }
