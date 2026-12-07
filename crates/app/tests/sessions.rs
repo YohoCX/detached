@@ -2161,6 +2161,10 @@ fn a_remote_workset_is_created_selected_renamed_and_archived_on_the_host(cx: &mu
     });
     assert!(app.find("sessions.archive.clear").is_none());
 
+    wait_until(app, |app| {
+        app.find(("sessions.archive.remove", 0usize))
+            .is_some_and(|button| button.visible())
+    });
     app.click(("sessions.archive.remove", 0usize));
     wait_until(app, |app| {
         app.find("sessions.remove.clean")
