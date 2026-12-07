@@ -1,6 +1,6 @@
 # The rail's form is the owner's choice, missions without repos are listed
 
-2026-12-03, a default from the navigation review; the owner may change it. Replaces the rail that
+2026-12-03, a default from the navigation review; confirmed by the owner 2026-12-07. Replaces the rail that
 shrank inside a session ([2026-11-27-design-stillness.md](2026-11-27-design-stillness.md)).
 
 - The left rail no longer shrinks on its own when a session opens. Full or slim is the owner's

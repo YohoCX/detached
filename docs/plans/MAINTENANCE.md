@@ -144,7 +144,7 @@ Windows code neither built nor checked.
 12. **A release dry run before tagging.** Run `release.yml` by hand on the release commit, or on
     any change to `package.sh`, `release.yml` or `crates/app/Cargo.toml`'s packager metadata.
     Risk none. Owner: yes (a habit, or a path-triggered build-only run).
-13. **Split the relay's protocol types.** Move `server/src/lib.rs` into a small crate (or into
+13. **Split the relay's protocol types.** Deferred by the owner 2026-12-07. Move `server/src/lib.rs` into a small crate (or into
     remote) so the app stops compiling the server's binary deps. Why: build time and binary scope.
     Risk medium (crate moves, paths in docs). Check: `make check`, `make build` with the relay.
     Owner: yes.
