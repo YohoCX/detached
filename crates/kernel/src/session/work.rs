@@ -264,8 +264,11 @@ pub(super) fn start(
             me.update(cx, |s, cx| s.acted(Act::Work(act), cx));
             cx.spawn(async move |cx| {
                 worker.finish(cx).await;
-                let text = cx.update(|cx| report(worker.session.read(cx)));
-                inbox::save_report(cx, &id, &conductor, text).await;
+                let (text, outcome) = cx.update(|cx| {
+                    let worker = worker.session.read(cx);
+                    (report(worker), worker.worker_outcome())
+                });
+                inbox::save_report(cx, &id, &conductor, text, outcome).await;
                 cx.update(|cx| worker.session.update(cx, Session::end));
             })
             .detach();

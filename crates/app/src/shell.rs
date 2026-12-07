@@ -275,6 +275,11 @@ impl Side {
         let (default, min, max) = self.limits();
         // A zero-width pane still receives drag events after folding.
         ui::pane(self.size_key(), self.edge(), default, min, max)
+            .named(match self {
+                Side::Sessions => "Sessions divider",
+                Side::Explorer => "Explorer divider",
+                Side::Right => "Activity divider",
+            })
             .with_size(size.clone(), width.unwrap_or_default(), width.is_some())
             .h_full()
     }
@@ -1326,6 +1331,8 @@ impl Render for Shell {
                     pane.mr(space::MD).child(rails::full_left(
                         rails::LeftData {
                             view: self.view,
+                            explorer_open: files.is_some(),
+                            narrow: list.is_some_and(|width| width < theme::scale(px(245.))),
                             waiting_count,
                             waiting: &waiting,
                             attention: &attention,

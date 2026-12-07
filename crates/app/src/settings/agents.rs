@@ -21,7 +21,15 @@ use crate::ui::page::{Tone, button, card, item, labeled, layout, path, primary, 
 use crate::ui::{self, text, theme};
 
 pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
-    let scope = Workspace::get(cx).scope().clone();
+    provider_page(Workspace::get(cx).scope().clone(), None, window, cx)
+}
+
+pub(super) fn provider_page(
+    scope: Scope,
+    target: Option<&'static str>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyView {
     let agents = Agents::in_scope(cx, scope.id());
     cx.new(|cx| {
         let paths = PROVIDERS.map(|p| {
@@ -35,6 +43,7 @@ pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
             _settings: settings,
             agents,
             scope,
+            target,
             paths,
             loaded: false,
         }
@@ -44,6 +53,7 @@ pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
 
 struct Page {
     scope: Scope,
+    target: Option<&'static str>,
     agents: Entity<Agents>,
     paths: [Entity<InputState>; PROVIDERS.len()],
     loaded: bool,
@@ -333,7 +343,9 @@ impl Render for Page {
             },
             cx,
         ));
-        page = page.child(card(None, None, [awake], cx));
+        if self.target.is_none() {
+            page = page.child(card(None, None, [awake], cx));
+        }
         let switches: Vec<_> = PROVIDERS
             .iter()
             .map(|&p| {
@@ -348,6 +360,9 @@ impl Render for Page {
             .collect();
         let a = agents.read(cx);
         for ((i, r), switch) in a.rows.iter().enumerate().zip(switches) {
+            if self.target.is_some_and(|target| r.provider.id != target) {
+                continue;
+            }
             if r.provider.id == CODEX.id {
                 let scope = self.scope.clone();
                 let fallback = item("Codex backend", None, cx).child(ui::segmented(

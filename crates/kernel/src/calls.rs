@@ -241,6 +241,10 @@ pub enum Call {
         run: RunWorkset,
     },
     ChatQuery(ChatQuery),
+    PromptReceipt {
+        chat: String,
+        receipt: String,
+    },
     OpenChat(OpenChat),
     StopAgent(String),
     ChatAction {
@@ -352,6 +356,7 @@ impl Call {
             | Self::PreviewAcceptance(_)
             | Self::WorksetQuery(_)
             | Self::ChatQuery(_)
+            | Self::PromptReceipt { .. }
             | Self::CouncilHistory { .. } => false,
             Self::SaveFile { .. }
             | Self::EditFileSettings(_)
@@ -1222,6 +1227,7 @@ pub(crate) enum Reply {
     FixPreview(Box<(detached_core::council::run::Preview, String)>),
     ChatOpened(ChatRef),
     ChatHistory(Vec<detached_core::backend::Past>),
+    PromptReceipt(Option<crate::session::PromptState>),
     ChatArchive(ArchiveHistory),
     ChatTranscript(Vec<detached_core::backend::Update>),
     ChatAttachments(Vec<std::result::Result<Attachment, String>>),
@@ -1640,6 +1646,17 @@ fn dispatch(
             Err(_) => Reply::Cancelled,
         });
         return (op, rx.chain(stream::once(done)));
+    }
+    if let Call::PromptReceipt { chat, receipt } = &call {
+        core.ops.finish(id);
+        let reply = if cancelled {
+            Reply::Cancelled
+        } else if let Some(chat) = crate::chat::by_id(scope, chat, cx) {
+            Reply::PromptReceipt(chat.read(cx).prompt_state(receipt, cx))
+        } else {
+            Reply::Refused("The conversation is no longer open on the host".into())
+        };
+        return (op, rx.chain(stream::once(Task::ready(reply))));
     }
     let cancel = core.ops.start(id);
     let host_status = matches!(&call, Call::HostUpdateStatus).then(|| update::host_status(cx));

@@ -929,6 +929,7 @@ pub(super) fn participants(council: &Entity<Council>, cx: &App) -> AnyElement {
         })
         .children(rows);
     ui::pane("council.participants", Edge::Right, 260., 180., 440.)
+        .named("Participants divider")
         .child(list)
         .into_any_element()
 }

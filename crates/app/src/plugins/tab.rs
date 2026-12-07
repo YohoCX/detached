@@ -360,6 +360,10 @@ impl View {
             super::say("Select a row first".into(), false, cx);
             return;
         }
+        let target = row
+            .as_ref()
+            .filter(|_| action.needs_row())
+            .map(|row| row_label(row, &tab.columns));
         let tab = self.target(p);
         let id = id.to_owned();
         let scope = self.scope.clone();
@@ -369,7 +373,15 @@ impl View {
             let result = async {
                 let preview = prep.await?;
                 if let Some(message) = &preview.confirmation {
-                    let detail = format!("{message}\n\n{:?} {:?}", preview.program, preview.args);
+                    let detail = target.as_ref().map_or_else(
+                        || format!("{message}\n\n{:?} {:?}", preview.program, preview.args),
+                        |target| {
+                            format!(
+                                "{message}\n\nSelected row: {target}\n\n{:?} {:?}",
+                                preview.program, preview.args
+                            )
+                        },
+                    );
                     let prompt = view
                         .update_in(cx, |_, window, cx| {
                             window.prompt(
@@ -483,7 +495,8 @@ impl gpui_kit::Render for View {
             .aria_label(action.title.clone())
             .when(!enabled, |b| b.opacity(0.5))
             .when(enabled, |b| {
-                b.on_hint_click(cx.listener(move |v, _, w, cx| v.act(&id, w, cx)))
+                b.tab_index(0)
+                    .on_hint_click(cx.listener(move |v, _, w, cx| v.act(&id, w, cx)))
             });
             toolbar = toolbar.child(ui::disabled(button, !enabled).test_support());
         }
@@ -495,6 +508,26 @@ impl gpui_kit::Render for View {
             return content.child("Loading rows…");
         };
         let columns = &tab.columns;
+        let selected = self.selected(cx).map(|row| {
+            let label = row_label(row, columns);
+            let copy = label.clone();
+            div()
+                .flex()
+                .min_w_0()
+                .items_center()
+                .gap(space::SM)
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .child(
+                    ui::titled(
+                        ui::quiet_button("plugin.row.copy", "Copy selected row", cx).tab_index(0),
+                        format!("Copy selected row: {copy}"),
+                    )
+                    .test_support()
+                    .on_hint_click(move |_, _, cx| {
+                        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copy.clone()));
+                    }),
+                )
+        });
         let cell = |text: String| {
             div()
                 .flex_1()
@@ -509,27 +542,35 @@ impl gpui_kit::Render for View {
             .children(columns.iter().map(|(_, title)| cell(title.clone())));
         let color = theme(cx).selected;
         let hover = theme(cx).hover;
-        content.child(heading).child(
+        content.children(selected).child(heading).child(
             div()
                 .id("plugin.rows")
+                .test_support()
+                .role(Role::List)
+                .aria_label("Plugin rows")
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
                 .children(rows.iter().enumerate().map(|(i, row)| {
                     let value = row.clone();
-                    let label = columns
-                        .iter()
-                        .filter_map(|(key, _)| row.get(key))
-                        .map(cell_text)
-                        .collect::<Vec<_>>()
-                        .join(" · ");
+                    let label = row_label(row, columns);
+                    let selected = self.selected.as_ref() == Some(row);
+                    let tip = label.clone();
                     ui::pressable(SharedString::from(format!("plugin.row.{i}")))
                         .test_support()
+                        .role(Role::ListItem)
                         .aria_label(label)
+                        .aria_selected(selected)
+                        .tab_index(0)
+                        .tooltip(move |window, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(tip.clone())
+                                .build(window, cx)
+                        })
                         .w_full()
                         .gap(space::MD)
                         .p(space::SM)
-                        .when(self.selected.as_ref() == Some(row), |d| d.bg(color))
+                        .when(selected, |d| d.bg(color))
+                        .focus_visible(|d| d.bg(hover))
                         .hover(|d| d.bg(hover))
                         .on_hint_click(cx.listener(move |v, _, _, cx| {
                             v.selected = Some(value.clone());
@@ -544,6 +585,23 @@ impl gpui_kit::Render for View {
                 .when(rows.is_empty(), |d| d.child("No rows")),
         )
     }
+}
+
+fn row_label(row: &Row, columns: &[(String, String)]) -> String {
+    let primary = if columns.iter().any(|(key, _)| key == "id") {
+        None
+    } else {
+        row.get("id")
+            .map(|value| format!("ID {}", cell_text(value)))
+    };
+    primary
+        .into_iter()
+        .chain(columns.iter().filter_map(|(key, heading)| {
+            row.get(key)
+                .map(|value| format!("{heading} {}", cell_text(value)))
+        }))
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 fn cell_text(value: &serde_json::Value) -> String {

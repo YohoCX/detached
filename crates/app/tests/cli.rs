@@ -376,17 +376,19 @@ fn q_refuses_a_double_fork_or_setsid_outside_and_setsid_inside_a_tab(cx: &mut Te
 }
 
 #[gpui_kit::test]
-fn env_run_asks_the_owner_once_per_tab_and_runs_with_the_profile(cx: &mut TestAppContext) {
+fn env_run_asks_the_owner_once_per_profile_in_each_tab(cx: &mut TestAppContext) {
     let (mut app, _) = open(cx);
     let run = format!("env run dev -- {GREET}");
     cli_in_tab(&mut app, &run);
     wait_until(&mut app, |cx| cx.has_pending_prompt());
-    app.simulate_prompt_answer("Allow");
+    app.simulate_prompt_answer("Allow this profile");
     wait_until(&mut app, |cx| greeted(cx) == 1);
     cli_in_tab(&mut app, &run);
     wait_until(&mut app, |cx| greeted(cx) == 2);
     assert!(!app.has_pending_prompt());
     cli_in_tab(&mut app, "env run nope -- true");
+    wait_until(&mut app, |cx| cx.has_pending_prompt());
+    app.simulate_prompt_answer("Allow this profile");
     wait_for_row(&mut app, |r| r.contains("No env profile \"nope\""));
     app.update(|w, cx| detached_app::dock::open("terminal", w, cx));
     settle(&app);
@@ -428,7 +430,7 @@ fn env_run_twice_at_once_asks_once(cx: &mut TestAppContext) {
         &format!("env run dev -- {GREET} >'{one}' & '{CLI}' env run dev -- {GREET} >'{two}'"),
     );
     wait_until(&mut app, |cx| cx.has_pending_prompt());
-    app.simulate_prompt_answer("Allow");
+    app.simulate_prompt_answer("Allow this profile");
     let greeted = |p| std::fs::read_to_string(p).is_ok_and(|s| s.trim() == "got-hello");
     wait_until(&mut app, |_| said.iter().all(greeted));
     assert!(!app.has_pending_prompt());

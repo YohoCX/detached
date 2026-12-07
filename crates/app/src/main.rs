@@ -305,6 +305,19 @@ mod mac {
             KeyBinding::new("alt-cmd-h", HideOthers, None),
             KeyBinding::new("cmd-m", Minimize, None),
         ]);
+        let state = std::rc::Rc::new(std::cell::Cell::new([false, false]));
+        let refresh = move |cx: &mut App| {
+            let current = [false, true].map(|forward| detached_app::nav::can_travel(forward, cx));
+            if state.replace(current) != current {
+                menus(cx);
+            }
+        };
+        let on_history = refresh.clone();
+        kernel::nav::observe(cx, on_history).detach();
+        cx.observe(&kernel::workspace::Workspace::global(cx), move |_, cx| {
+            refresh(cx)
+        })
+        .detach();
         // Menus show the chords bound when they are built.
         cx.spawn(async move |cx| {
             keys.await;
@@ -323,7 +336,10 @@ mod mac {
         let all = actions::all(cx);
         let group = |name: &'static str, g: Group| {
             let items = all.iter().filter(|(a, _)| a.group == g);
-            Menu::new(name).items(items.map(|(a, _)| MenuItem::action(a.title, Run(a.id))))
+            Menu::new(name).items(items.map(|(a, available)| {
+                MenuItem::action(a.title, Run(a.id))
+                    .disabled(matches!(a.id, "nav.back" | "nav.forward") && !available)
+            }))
         };
         cx.set_menus([
             Menu::new("Detached").items([

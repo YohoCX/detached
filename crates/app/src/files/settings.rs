@@ -9,7 +9,7 @@ use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, IntoElement, ParentElement, Render,
     SharedString, Styled, Subscription, Window, div, px,
 };
-use kernel::activity::Activity;
+use kernel::activity::{Activity, Notice, ToastAction};
 use kernel::calls::{FileSettingsEdit, Scope, ScopeId, WriteOutcome};
 use kernel::settings::Settings;
 use kernel::workspace::Workspace;
@@ -38,10 +38,48 @@ pub fn page(window: &mut Window, cx: &mut App) -> AnyView {
 }
 
 pub fn hide(scope: &Scope, name: String, cx: &mut App) {
-    let done = scope.edit_file_settings(cx, FileSettingsEdit::HideName(name));
+    let done = scope.edit_file_settings(cx, FileSettingsEdit::HideName(name.clone()));
+    let scope = scope.id().clone();
     cx.spawn(async move |cx| {
-        if let Some(e) = edit_error(done.await) {
-            cx.update(|cx| Activity::global(cx).update(cx, |a, cx| a.say(e, true, cx)));
+        let error = edit_error(done.await);
+        cx.update(|cx| {
+            Activity::global(cx).update(cx, |a, cx| {
+                if let Some(error) = error {
+                    a.say(error, true, cx);
+                } else {
+                    a.notify(
+                        Notice {
+                            title: format!("{name} hidden in every repository"),
+                            action: Some((
+                                "Undo".into(),
+                                ToastAction::ShowHiddenFile { scope, name },
+                            )),
+                            duration_ms: Some(10_000),
+                            ..Notice::default()
+                        },
+                        cx,
+                    );
+                }
+            })
+        });
+    })
+    .detach();
+}
+
+pub(crate) fn restore_hidden(scope: &ScopeId, name: String, cx: &mut App) {
+    let Some(scope) = crate::chat::route(scope, cx) else {
+        return crate::chat::say("Host workspace is unavailable", cx);
+    };
+    let done = scope.edit_file_settings(
+        cx,
+        FileSettingsEdit::Hidden {
+            pattern: name,
+            add: false,
+        },
+    );
+    cx.spawn(async move |cx| {
+        if let Some(error) = edit_error(done.await) {
+            cx.update(|cx| crate::chat::say(error, cx));
         }
     })
     .detach();
@@ -241,9 +279,9 @@ impl Render for Page {
                 .font_family(theme::mono(cx))
                 .text_size(text::small())
                 .child(name.clone());
-            item(shown, None, cx).child(button(
+            item(shown, Some("Hidden in every repository".into()), cx).child(button(
                 SharedString::from(format!("files.hidden.remove.{i}")),
-                "Remove",
+                "Show again",
                 !self.busy,
                 cx,
                 move |this, _, cx| {
@@ -269,7 +307,7 @@ impl Render for Page {
             cx,
         )
         .child(card(
-            Some("Hidden in every repository"),
+            Some("Hidden in every repository".into()),
             Some(about.into()),
             rows,
             cx,

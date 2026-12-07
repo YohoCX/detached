@@ -21,6 +21,7 @@ use super::markdown::is_markdown;
 use super::viewer;
 use crate::actions::{self, Group, Registration};
 use crate::ui;
+use crate::ui::key_hints::HintClick;
 use kernel::calls::{FileSource, Scope};
 use kernel::doc::Location;
 use kernel::resource::Interest;
@@ -41,6 +42,7 @@ pub(super) struct FileView {
     read_only: bool,
     code: Entity<Code>,
     body: Body,
+    load_error: Option<String>,
     /// A markdown file's preview, in place of its source.
     preview: Option<Entity<Markdown>>,
     /// Put the cursor on the location's line once loaded.
@@ -99,6 +101,7 @@ impl FileView {
             scope,
             code: cx.new(|cx| Code::new(window, cx)),
             body: Body::Loading,
+            load_error: None,
             preview: None,
             reveal: true,
             restored: None,
@@ -202,15 +205,22 @@ impl FileView {
     ) {
         let editable = self.editable();
         let unsaved = self.code.read(cx).unsaved();
+        self.load_error = content.as_ref().err().cloned();
         let (observed, conflicted) = match content {
             Ok(Loaded::File(Content::Text { text })) => (Some(Some(text)), false),
             Ok(Loaded::File(Content::Conflicted { text })) => (Some(Some(text)), true),
             Ok(Loaded::File(Content::Missing)) if unsaved || draft.is_some() => (Some(None), false),
-            _ if unsaved => return,
+            _ if unsaved => {
+                cx.notify();
+                return;
+            }
             _ if draft.is_some() => (None, false),
             Ok(Loaded::Image(image)) => return self.show_body(Body::Image(image), cx),
+            Ok(Loaded::File(Content::Missing)) => {
+                return self.placeholder(format!("File not found: {}", self.loc.path), cx);
+            }
             Ok(Loaded::File(c)) => return self.placeholder(describe(&c), cx),
-            Err(e) => return self.placeholder(e, cx),
+            Err(_) => return self.placeholder(format!("Could not read {}", self.loc.path), cx),
         };
         let reveal = std::mem::take(&mut self.reveal);
         let (path, line) = (&self.loc.path, self.loc.line.unwrap_or(1));
@@ -368,6 +378,32 @@ impl Render for FileView {
                 d.child(viewer::conflict_bar(cx))
             })
             .children(resource.and_then(|r| Code::conflict_bar(&self.code, r, window, cx)))
+            .when_some(
+                self.load_error.as_ref().zip(resource),
+                |d, (error, resource)| {
+                    let resource = resource.clone();
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(ui::space::SM)
+                            .p(ui::space::SM)
+                            .text_size(ui::text::small())
+                            .text_color(ui::theme(cx).error)
+                            .child(error.clone())
+                            .child(
+                                ui::button("file.retry", "Retry reading file", cx)
+                                    .test_support()
+                                    .role(gpui_kit::Role::Button)
+                                    .tab_index(0)
+                                    .on_hint_click(move |_, _, cx| {
+                                        resource.update(cx, |r, cx| r.refresh(cx))
+                                    }),
+                            ),
+                    )
+                },
+            )
             .child(
                 div()
                     .relative()

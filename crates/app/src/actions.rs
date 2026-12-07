@@ -172,12 +172,13 @@ pub struct Run(pub &'static str);
 pub(crate) struct JumpRecent(pub usize);
 
 type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
+type Available = fn(&App) -> bool;
 
 #[derive(Default)]
 struct Handlers {
     last: u64,
     /// Latest last; the latest registration of an id is the one that runs.
-    stack: Vec<(Action, u64, Handler)>,
+    stack: Vec<(Action, u64, Handler, Available)>,
 }
 
 #[derive(Default)]
@@ -195,7 +196,7 @@ pub struct Registration {
 impl Drop for Registration {
     fn drop(&mut self) {
         if let Some(h) = self.handlers.upgrade() {
-            h.borrow_mut().stack.retain(|(_, key, _)| *key != self.key);
+            h.borrow_mut().stack.retain(|(_, key, ..)| *key != self.key);
         }
     }
 }
@@ -208,6 +209,17 @@ pub fn register(
     group: Group,
     handler: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Registration {
+    register_when(cx, id, title, group, |_| true, handler)
+}
+
+pub(crate) fn register_when(
+    cx: &mut App,
+    id: &'static str,
+    title: &'static str,
+    group: Group,
+    available: Available,
+    handler: impl Fn(&mut Window, &mut App) + 'static,
+) -> Registration {
     assert!(
         find(id).is_some() || group == Group::Plugins && plugin_id(id).is_some(),
         "unknown action {id}"
@@ -216,8 +228,12 @@ pub fn register(
     let mut h = handlers.borrow_mut();
     h.last += 1;
     let key = h.last;
-    h.stack
-        .push((Action { id, title, group }, key, Rc::new(handler)));
+    h.stack.push((
+        Action { id, title, group },
+        key,
+        Rc::new(handler),
+        available,
+    ));
     Registration {
         key,
         handlers: Rc::downgrade(&handlers),
@@ -231,22 +247,24 @@ pub fn raise(regs: &[Registration], cx: &App) {
     };
     let mut h = r.0.borrow_mut();
     for reg in regs {
-        if let Some(i) = h.stack.iter().position(|(_, key, _)| *key == reg.key) {
+        if let Some(i) = h.stack.iter().position(|(_, key, ..)| *key == reg.key) {
             let entry = h.stack.remove(i);
             h.stack.push(entry);
         }
     }
 }
 
-fn registered(cx: &App, id: &str) -> Option<(Action, Handler)> {
+fn registered(cx: &App, id: &str) -> Option<(Action, Handler, Available)> {
     let h = cx.try_global::<Registry>()?.0.borrow();
-    let (a, _, f) = h.stack.iter().rev().find(|(a, ..)| a.id == id)?;
-    Some((*a, f.clone()))
+    let (a, _, f, available) = h.stack.iter().rev().find(|(a, ..)| a.id == id)?;
+    Some((*a, f.clone(), *available))
 }
 
 /// Every action in list order, as its latest registration titles it, and whether one is registered.
 pub fn all(cx: &App) -> Vec<(Action, bool)> {
-    let shown = |a: &Action| registered(cx, a.id).map_or((*a, false), |(r, _)| (r, true));
+    let shown = |a: &Action| {
+        registered(cx, a.id).map_or((*a, false), |(r, _, available)| (r, available(cx)))
+    };
     let mut all: Vec<_> = ACTIONS.iter().map(shown).collect();
     if let Some(r) = cx.try_global::<Registry>() {
         let mut seen = BTreeSet::new();
@@ -256,7 +274,7 @@ pub fn all(cx: &App) -> Vec<(Action, bool)> {
                 .iter()
                 .rev()
                 .filter(|(a, ..)| a.group == Group::Plugins && seen.insert(a.id))
-                .map(|(a, ..)| (*a, true)),
+                .map(|(a, _, _, available)| (*a, available(cx))),
         );
     }
     all
@@ -264,7 +282,7 @@ pub fn all(cx: &App) -> Vec<(Action, bool)> {
 
 /// Whether a handler ran.
 pub fn run(window: &mut Window, cx: &mut App, id: &str) -> bool {
-    registered(cx, id).map(|(_, f)| f(window, cx)).is_some()
+    registered(cx, id).map(|(_, f, _)| f(window, cx)).is_some()
 }
 
 /// Runs `id`, or says in the status bar that it is not available.

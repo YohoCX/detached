@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use gpui::{App, Global, Task};
+use gpui::{App, Global, Subscription, Task};
 
 use crate::calls::ScopeId;
 use crate::doc::{Doc, Location};
@@ -149,6 +149,28 @@ pub fn forward(cx: &mut App) {
     if let Some(loc) = step(cx, true) {
         show(loc, cx);
     }
+}
+
+pub fn observe(cx: &mut App, changed: impl FnMut(&mut App) + 'static) -> Subscription {
+    cx.observe_global::<Histories>(changed)
+}
+
+pub fn has_step(cx: &App, forward: bool, valid: impl Fn(&Location) -> bool) -> bool {
+    let scope = Workspace::get(cx).scope().id();
+    let Some(nav) = cx
+        .try_global::<Histories>()
+        .and_then(|histories| histories.0.get(scope))
+    else {
+        return false;
+    };
+    let range = if forward {
+        (nav.index + 1)..nav.history.len()
+    } else {
+        0..nav.index
+    };
+    nav.history
+        .get(range)
+        .is_some_and(|items| items.iter().any(valid))
 }
 
 pub fn step(cx: &mut App, forward: bool) -> Option<Location> {

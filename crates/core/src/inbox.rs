@@ -21,6 +21,21 @@ pub struct Message {
     pub read_bytes: usize,
     #[serde(default)]
     pub report: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker: Option<WorkerReport>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorkerReport {
+    pub brief: String,
+    pub outcome: WorkerOutcome,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum WorkerOutcome {
+    Completed,
+    Failed,
+    Cancelled,
 }
 
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -117,6 +132,7 @@ mod tests {
                 read: true,
                 read_bytes: 0,
                 report: true,
+                worker: None,
             });
         store.save(&saved).unwrap();
 

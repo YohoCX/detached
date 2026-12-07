@@ -3,8 +3,9 @@ use std::collections::HashMap;
 use detached_core::backend::Question;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::{
-    AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement, Role,
-    SharedString, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder,
+    AnyElement, App, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, Role, SharedString, StatefulInteractiveElement, Styled, div,
+    prelude::FluentBuilder,
 };
 use kernel::calls::Machine;
 use kernel::session::{Answer, Item};
@@ -22,6 +23,7 @@ use crate::{actions, chat, keymap, sessions, util, waiting};
 pub(super) struct OverviewState {
     picked: HashMap<String, String>,
     pub machine_filter: Option<Machine>,
+    needs_focus: Option<FocusHandle>,
     pub focused_card: Option<String>,
     pub anchored_event: Option<String>,
 }
@@ -148,9 +150,14 @@ pub(super) fn render(
                     ui::quiet_button("overview.needs.showAll", "Show all machines", cx)
                         .test_support()
                         .h(segment::height())
-                        .on_click(move |_, _, cx| {
+                        .role(Role::Button)
+                        .aria_label("Show all machines")
+                        .tab_index(0)
+                        .on_hint_click(move |_, window, cx| {
                             state.update(cx, |s, cx| {
                                 s.machine_filter = None;
+                                let focus = s.needs_focus.get_or_insert_with(|| cx.focus_handle());
+                                focus.focus(window, cx);
                                 cx.notify();
                             });
                         }),
@@ -211,6 +218,11 @@ pub(super) fn render(
         div()
             .id("overview.needs")
             .test_support()
+            .role(Role::Group)
+            .aria_label(heading.clone())
+            .when_some(state.read(cx).needs_focus.as_ref(), |d, focus| {
+                d.track_focus(focus)
+            })
             .flex()
             .flex_col()
             .gap(space::MD)
@@ -274,7 +286,10 @@ pub(super) fn render(
             .flex()
             .flex_col()
             .gap(space::MD)
-            .child(section_label(format!("Working · {}", working.len()), cx))
+            .child(section_label(
+                format!("Open sessions · {}", working.len()),
+                cx,
+            ))
             .child(div().grid().grid_cols(cols).gap(space::MD).children(
                 working.iter().enumerate().map(|(i, c)| {
                     let focused = focused_card.as_deref() == Some(c.session_id.as_str());

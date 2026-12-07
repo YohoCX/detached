@@ -28,6 +28,8 @@ use crate::{actions, chat, dock, files, keymap, processes, sessions, settings, u
 
 pub(super) struct LeftData<'a> {
     pub view: ShellView,
+    pub explorer_open: bool,
+    pub narrow: bool,
     pub waiting_count: usize,
     pub waiting: &'a [Entry],
     pub attention: &'a [sessions::attention::MissionAttention],
@@ -88,7 +90,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
                     |_, w, cx| actions::dispatch(w, cx, "panel.overview"),
                     cx,
                 )))
-                .child(explorer_fold_button("rail.files", cx))
+                .child(explorer_fold_button("rail.files", d.explorer_open, cx))
                 .child(fold),
         )
         .child(nav_item(
@@ -129,7 +131,13 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .flex()
         .flex_col()
         .gap(space::XXS)
-        .child(session_row(None, selected_session, selected_chat, cx))
+        .child(session_row(
+            None,
+            selected_session,
+            selected_chat,
+            d.narrow,
+            cx,
+        ))
         .when_some(provisional, |list, (name, _)| {
             list.child(
                 div()
@@ -152,7 +160,7 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
             w.sessions()
                 .iter()
                 .filter(|s| s.visible())
-                .map(|set| session_row(Some(set), selected_session, selected_chat, cx)),
+                .map(|set| session_row(Some(set), selected_session, selected_chat, d.narrow, cx)),
         );
 
     let enabled_plugins: Vec<_> = d
@@ -378,6 +386,37 @@ pub(super) fn full_left(d: LeftData<'_>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+fn initials(names: &[&str], at: usize, seen: &mut std::collections::HashSet<String>) -> String {
+    let name = names[at];
+    let first = name.chars().next().unwrap_or('?');
+    let shared = names
+        .iter()
+        .enumerate()
+        .filter(|&(i, other)| i != at && other.starts_with(first));
+    let mut label = first.to_string();
+    if shared.clone().next().is_some() {
+        let prefix = shared
+            .map(|(_, other)| {
+                name.chars()
+                    .zip(other.chars())
+                    .take_while(|(a, b)| a == b)
+                    .count()
+            })
+            .max()
+            .unwrap_or(1);
+        if let Some(suffix) = name.chars().nth(prefix) {
+            label.push(suffix);
+        }
+    }
+    if seen.insert(label.clone()) {
+        return label;
+    }
+    (2..)
+        .map(|i| format!("{first}{i}"))
+        .find(|candidate| seen.insert(candidate.clone()))
+        .unwrap_or(label)
+}
+
 pub(super) fn slim_left(
     view: ShellView,
     waiting_count: usize,
@@ -431,19 +470,26 @@ pub(super) fn slim_left(
     )
     .on_hint_click(|_, w, cx| actions::dispatch(w, cx, "panel.review"));
 
-    let explorer = explorer_folded.then(|| explorer_fold_button("explorer.fold", cx));
+    let explorer = explorer_folded.then(|| explorer_fold_button("explorer.fold", false, cx));
     let sets = w.sessions().iter().filter(|s| s.visible());
+    let labels: Vec<_> = sets.clone().map(|s| s.name.trim()).collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut at = 0;
     let session_buttons = std::iter::once(None).chain(sets.map(Some)).map(|set| {
         let (id, name) = set.map_or((MAIN, "Main checkouts"), |s| (&s.id, &s.name));
         let active = selected_session == Some(id);
         let signal = data::session_signal(cx, set).signal;
         let signal = (signal != Signal::Neutral).then_some(signal);
         let face = match set {
-            Some(set) => div()
-                .text_size(text::small())
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(set.name.chars().take(1).collect::<String>())
-                .into_any_element(),
+            Some(_) => {
+                let label = initials(&labels, at, &mut seen);
+                at += 1;
+                div()
+                    .text_size(text::small())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(label)
+                    .into_any_element()
+            }
             None => Icon::Home.size(rail::ICON).into_any_element(),
         };
         let id = id.to_string();
@@ -455,6 +501,7 @@ pub(super) fn slim_left(
         .size(rail::SLIM_ICON)
         .test_support()
         .aria_selected(active)
+        .tab_index(0)
         .when(active, |b| {
             b.bg(t.active_bg)
                 .text_color(t.fg)
@@ -950,16 +997,20 @@ fn pip(signal: Signal, cx: &App) -> Div {
         .child(ui::signal_dot(signal, cx))
 }
 
-fn explorer_fold_button(id: &'static str, cx: &App) -> AnyElement {
-    let (icon, title, action) = match files::explorer_mode(cx) {
-        files::ExplorerMode::Files => (Icon::Folder, "Show files", Some("panel.project")),
-        files::ExplorerMode::Changes => (Icon::Changes, "Show changes", Some("panel.changes")),
+fn explorer_fold_button(id: &'static str, shown: bool, cx: &App) -> AnyElement {
+    let (icon, title, action) = match (files::explorer_mode(cx), shown) {
+        (files::ExplorerMode::Files, false) => (Icon::Folder, "Show files", "panel.project"),
+        (files::ExplorerMode::Files, true) => (Icon::Folder, "Hide files", "panel.project"),
+        (files::ExplorerMode::Changes, false) => (Icon::Changes, "Show changes", "panel.changes"),
+        (files::ExplorerMode::Changes, true) => (Icon::Changes, "Hide changes", "panel.changes"),
     };
-    let button = ui::icon_button(id, icon.size(rail::ICON), cx);
-    let button = match action {
-        Some(action) => ui::titled_action(button, title, action),
-        None => ui::titled(button, title),
-    };
+    let button = ui::titled_action(
+        ui::icon_button(id, icon.size(rail::ICON), cx),
+        title,
+        action,
+    )
+    .aria_expanded(shown)
+    .aria_toggled(shown.into());
     button
         .test_support()
         .on_hint_click(|_, w, cx| {
@@ -1011,6 +1062,7 @@ fn session_row(
     set: Option<&Workset>,
     selected_session: Option<&str>,
     selected_chat: Option<&Doc>,
+    narrow: bool,
     cx: &App,
 ) -> AnyElement {
     let w = Workspace::get(cx);
@@ -1020,10 +1072,11 @@ fn session_row(
     });
     let scope = w.scope().id();
     let mut chats = chat::chats_of(scope, id, cx);
+    let reports = chat::worker_reports(scope, &chats, cx);
     chats.retain(|c| {
-        c.conductor
-            || c.worker.is_some()
-            || !c.tab.chat.as_ref().is_some_and(|m| m.read(cx).is_new(cx))
+        c.worker.is_none()
+            && !reports.contains_key(&c.key(cx))
+            && (c.conductor || !c.tab.chat.as_ref().is_some_and(|m| m.read(cx).is_new(cx)))
     });
     let meta = data::session_signal(cx, set);
     let badge = [
@@ -1042,39 +1095,27 @@ fn session_row(
     let active_chat = |c: &chat::SessionChat| {
         selected_session == Some(id)
             && !c.past_only
-            && (c.worker.is_none() || c.tab.chat.is_some())
             && matches!(selected_chat, Some(Doc::Chat { repo, n }) if repo == &c.tab.repo && *n == c.tab.n)
     };
     let selected = selected_session == Some(id) && !(expanded && chats.iter().any(active_chat));
-    let earlier = chats
-        .iter()
-        .filter(|c| c.past_only && !c.conductor && c.worker.is_none())
-        .count();
+    let earlier = chats.iter().filter(|c| c.past_only && !c.conductor).count();
     let has_chats = !chats.is_empty();
-    let mut chat_rows: Vec<(AnyElement, Vec<AnyElement>)> = vec![];
-    for (nested, row) in chats
+    let chat_rows = chats
         .into_iter()
-        .filter(|c| !c.past_only || c.conductor || c.worker.is_some())
+        .filter(|c| !c.past_only || c.conductor)
         .map(|c| {
             let active = active_chat(&c);
-            let nested = c.nested;
             let state = c.state(cx);
             let title = c.title(cx);
-            let role = if c.conductor {
-                "Conductor · "
-            } else if c.worker.is_some() {
-                "Worker · "
-            } else {
-                ""
-            };
+            let role = if c.conductor { "Conductor · " } else { "" };
             let title = format!("{role}{title}");
-            let row_id = if c.worker.is_some() || c.past_only {
+            let row_id = if c.past_only {
                 format!("sessions.chat.{id}.{}", c.key(cx))
             } else {
                 format!("sessions.chat.{id}.{}.{}", c.tab.repo, c.tab.n)
             };
             let context = c.clone();
-            let row = ui::pressable(SharedString::from(row_id))
+            ui::pressable(SharedString::from(row_id))
                 .test_support()
                 .role(Role::ListItem)
                 .aria_label(title.clone())
@@ -1098,22 +1139,9 @@ fn session_row(
                 .on_hint_click(move |_, w, cx| {
                     super::enter_session(w, cx);
                     c.open(cx);
-                });
-            (nested, row.into_any_element())
-        })
-    {
-        match chat_rows.last_mut() {
-            Some((_, workers)) if nested => workers.push(row),
-            _ => chat_rows.push((row, vec![])),
-        }
-    }
-    let chat_rows = chat_rows.into_iter().map(|(row, workers)| {
-        div()
-            .flex()
-            .flex_col()
-            .child(row)
-            .child(div().flex().flex_col().pl(space::LG).children(workers))
-    });
+                })
+                .into_any_element()
+        });
 
     let status = |path: &str| Repo::get(cx, path).and_then(Repo::status);
     let needs_look = |path: &str, state: MemberState| {
@@ -1212,20 +1240,37 @@ fn session_row(
             .child(chat::state_icon(state, cx))
     });
 
-    let progress = set
-        .and_then(|set| kernel::workset::tasks::progress(cx, &set.id))
-        .map(|(done, total)| {
-            let label = format!("{done}/{total}");
-            div()
-                .id(SharedString::from(format!("sessions.row.{id}.tasks")))
-                .test_support()
-                .aria_label(label.clone())
-                .flex_none()
-                .font_family(mono(cx))
-                .text_size(text::label())
-                .text_color(t.muted)
-                .child(label)
-        });
+    let tasks = set.and_then(|set| kernel::workset::tasks::progress(cx, &set.id));
+    let task_summary = tasks.map(|(done, total)| format!("Tasks: {done} of {total} complete"));
+    let detail = [
+        task_summary.clone(),
+        badge.map(|state| format!("Chat: {state:?}")),
+        Some(format!(
+            "Repository: {} · {}",
+            meta.sub_left, meta.sub_right
+        )),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(
+        "
+",
+    );
+    let progress = tasks.filter(|_| !narrow).map(|(done, total)| {
+        let label = format!("{done}/{total}");
+        let summary = format!("Tasks: {done} of {total} complete");
+        div()
+            .id(SharedString::from(format!("sessions.row.{id}.tasks")))
+            .test_support()
+            .aria_label(summary.clone())
+            .tooltip(move |window, cx| Tooltip::new(summary.clone()).build(window, cx))
+            .flex_none()
+            .font_family(mono(cx))
+            .text_size(text::label())
+            .text_color(t.muted)
+            .child(label)
+    });
 
     let sub_right_color = match meta.sub_right_signal {
         Some(Signal::Wait) => t.wait,
@@ -1278,6 +1323,8 @@ fn session_row(
                 .group(ui::HOVER)
                 .role(Role::ListItem)
                 .aria_label(title.clone())
+                .aria_description(detail.clone())
+                .tooltip(move |window, cx| Tooltip::new(detail.clone()).build(window, cx))
                 .aria_selected(selected)
                 .flex_col()
                 .items_start()
@@ -1345,7 +1392,7 @@ fn session_row(
                                 cx.stop_propagation();
                             }),
                         )
-                        .child(leading)
+                        .children((!narrow || badge.is_none()).then_some(leading))
                         .child(
                             div()
                                 .flex_1()
@@ -1361,7 +1408,7 @@ fn session_row(
                         )
                         .children(progress)
                         .children(badge_el)
-                        .when(editable && selected, |d| {
+                        .when(editable && selected && !narrow, |d| {
                             d.child(
                                 ui::titled(
                                     ui::icon_button(

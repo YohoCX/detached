@@ -1071,6 +1071,7 @@ impl Render for Log {
             None => message("log.select", "Select a commit", t.muted).into_any_element(),
         };
         let side = ui::pane("log.side", Edge::Left, 420., 260., 1000.)
+            .named("Commit details divider")
             .flex()
             .flex_col()
             .border_l_1()

@@ -1,6 +1,6 @@
 //! A named session's task checklist, in `tasks.json` beside its manifest.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -36,6 +36,8 @@ pub struct Edit {
 #[serde(default, deny_unknown_fields)]
 pub struct Item {
     pub id: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<String>,
     pub title: Option<String>,
     pub done: Option<bool>,
     pub by: Option<String>,
@@ -46,6 +48,8 @@ pub struct Item {
 struct Saved {
     next: u32,
     tasks: Vec<Task>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    receipts: BTreeSet<String>,
 }
 
 fn read(path: &Path) -> Result<Saved> {
@@ -112,6 +116,11 @@ pub fn edit(core: &AppState, workspace: &str, session: &str, edit: &Edit) -> Res
     };
     for item in &edit.items {
         let Some(id) = item.id else {
+            if let Some(receipt) = &item.receipt
+                && !saved.receipts.insert(receipt.clone())
+            {
+                continue;
+            }
             saved.next += 1;
             saved.tasks.push(Task {
                 id: saved.next,

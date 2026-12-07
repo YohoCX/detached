@@ -1074,6 +1074,7 @@ mod tests {
                 read: false,
                 read_bytes: 0,
                 report: false,
+                worker: None,
             });
         }
         assert!(run(&snap, "{ inbox { text } }").is_err());

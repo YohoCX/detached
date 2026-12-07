@@ -327,6 +327,27 @@ impl Chat {
         self.submit(prompt.into().into(), cx)
     }
 
+    pub fn can_requeue(&self, cx: &App) -> bool {
+        !self.is_mirror()
+            && !self.terminal
+            && self.live(cx).is_none_or(|s| !s.read(cx).is_worker())
+            && (!self.is_new(cx)
+                || (Settings::ready(cx) && provider_config(cx).shows(self.provider)))
+    }
+
+    pub fn requeue(&mut self, submission: Submission, cx: &mut Context<Self>) -> bool {
+        if !self.can_requeue(cx) {
+            return false;
+        }
+        if let Some(run) = self.live(cx).filter(|run| run.read(cx).can_reinsert()) {
+            run.update(cx, |run, cx| run.reinsert_queued(submission, cx));
+            cx.notify();
+            true
+        } else {
+            self.submit(submission, cx)
+        }
+    }
+
     pub(crate) fn submit(&mut self, mut submission: Submission, cx: &mut Context<Self>) -> bool {
         if self.is_mirror()
             || self.terminal
@@ -1461,14 +1482,25 @@ fn has_messages(items: &[Item]) -> bool {
     })
 }
 
+fn preferred_provider(preset: &Preset, config: &Config) -> Option<&'static Provider> {
+    let mut providers = PROVIDERS.into_iter().filter(|p| config.shows(p));
+    providers
+        .clone()
+        .find(|p| p.id == preset.provider)
+        .or_else(|| providers.next())
+}
+
+pub fn default_provider_in(scope: &ScopeId, cx: &App) -> Option<&'static Provider> {
+    let settings = Settings::in_scope(cx, scope)?;
+    if scope.is_local() && !Settings::ready(cx) {
+        return None;
+    }
+    preferred_provider(&Preset::read(settings), &provider_config_in(scope, cx))
+}
+
 fn defaults(cx: &App) -> Option<(&'static Provider, Choices)> {
     let preset = Preset::read(Settings::get(cx));
-    let providers = providers(cx);
-    let p = providers
-        .iter()
-        .copied()
-        .find(|p| p.id == preset.provider)
-        .or_else(|| providers.first().copied())?;
+    let p = preferred_provider(&preset, &provider_config(cx))?;
     Some((p, choices(&preset, p)))
 }
 
