@@ -1594,7 +1594,9 @@ mod tests {
         use detached_core::state::AppState;
 
         use super::super::Answer as SessionAnswer;
-        use super::super::tests::{Fake, act_prompt, approve_fixture_mission, boot_fake, plan_room};
+        use super::super::tests::{
+            Fake, act_prompt, approve_fixture_mission, boot_fake, plan_room,
+        };
         use crate::calls::{AskAnswer, ChatAction, OpenChat, WriteOutcome};
         use crate::chat;
         use crate::inbox::{MessageAction, Messages};

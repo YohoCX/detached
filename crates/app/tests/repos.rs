@@ -921,7 +921,10 @@ fn a_host_folder_and_checkout_change_only_the_host_and_show_a_notice(cx: &mut Te
     assert!(cx.find("repos.addHostFolder").is_none());
     assert!(api::list_repos(&core, &work).is_empty());
 
-    cx.click(host_path.clone());
+    cx.update(|w, cx| w.within("repos.folderPath").click("input", cx));
+    cx.press("secondary-a");
+    cx.input(&host_path);
+    cx.click("repos.browseHostFolder");
     wait_until(cx, |cx| {
         cx.find("repos.addHostFolder")
             .is_some_and(|button| button.disabled().is_none())
