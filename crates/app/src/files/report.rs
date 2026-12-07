@@ -306,6 +306,7 @@ fn publish(stage: TempDir, folder: &Path, manifest: &Manifest) -> Result<PathBuf
 
 impl Render for Sheet {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let source = format!("Source · {}", self.host);
         let mut out = div()
             .id("report.save.sheet")
             .test_support()
@@ -314,12 +315,20 @@ impl Render for Sheet {
             .gap(space::MD)
             .p(space::LG)
             .child(div().child(self.name.clone()))
-            .child(muted(format!("Source · {}", self.host), cx))
+            .child(
+                muted(source.clone(), cx)
+                    .id("report.save.source")
+                    .test_support()
+                    .aria_label(source),
+            )
             .when_some(self.destination.as_ref(), |d, destination| {
-                d.child(muted(
-                    format!("Destination · {}", destination.display()),
-                    cx,
-                ))
+                let caption = format!("Destination · {}", destination.display());
+                d.child(
+                    muted(caption.clone(), cx)
+                        .id("report.save.destination")
+                        .test_support()
+                        .aria_label(caption),
+                )
             });
         match &self.state {
             State::Idle => {}
