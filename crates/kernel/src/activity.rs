@@ -74,13 +74,22 @@ pub struct Notice {
     pub duration_ms: Option<u64>,
 }
 
-/// An error or a warning, kept for the Events app.
+/// An entry in the in-memory Events log.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Logged {
+    /// Increases across clears for the lifetime of the log.
+    pub id: u64,
     /// Unix seconds.
     pub at: i64,
     pub level: Level,
     pub text: String,
+    pub unread: bool,
+}
+
+impl Logged {
+    pub fn matches(&self, filter: Option<Level>) -> bool {
+        filter.is_none_or(|level| self.level == level)
+    }
 }
 
 /// What the Events app keeps at most.
@@ -103,10 +112,11 @@ pub struct Activity {
     pub ops: Vec<Op>,
     pub notices: Vec<Notice>,
     pub message: Option<Message>,
-    /// Errors and warnings, oldest first.
+    /// Events, oldest first.
     pub log: Vec<Logged>,
-    /// Log entries since the Events app was last on screen.
+    /// Retained entries the Events app has yet to show.
     pub unread: usize,
+    last_event: u64,
     op_scopes: HashMap<u64, ScopeId>,
     host_ops: HashMap<ScopeId, (String, Vec<Op>)>,
     last_notice: u64,
@@ -193,29 +203,51 @@ impl Activity {
 
     /// Keeps an error or warning for the Events app.
     pub fn record(&mut self, level: Level, text: impl Into<String>, cx: &mut Context<Self>) {
+        self.last_event += 1;
         self.log.push(Logged {
+            id: self.last_event,
             at: detached_core::os::now(),
             level,
             text: text.into(),
+            unread: true,
         });
         if self.log.len() > LOG {
-            self.log.remove(0);
+            self.unread -= usize::from(self.log.remove(0).unread);
         }
         self.unread += 1;
         cx.notify();
     }
 
     pub fn read_log(&mut self, cx: &mut Context<Self>) {
-        if self.unread > 0 {
-            self.unread = 0;
+        self.read_log_through(None, self.last_event, cx);
+    }
+
+    pub fn read_log_through(&mut self, filter: Option<Level>, last: u64, cx: &mut Context<Self>) {
+        let before = self.unread;
+        for entry in &mut self.log {
+            if entry.unread && entry.id <= last && entry.matches(filter) {
+                entry.unread = false;
+                self.unread -= 1;
+            }
+        }
+        if self.unread != before {
             cx.notify();
         }
     }
 
     pub fn clear_log(&mut self, cx: &mut Context<Self>) {
-        self.log.clear();
-        self.unread = 0;
-        cx.notify();
+        self.clear_log_through(None, self.last_event, cx);
+    }
+
+    /// Entries arriving after the displayed count survive the clear.
+    pub fn clear_log_through(&mut self, filter: Option<Level>, last: u64, cx: &mut Context<Self>) {
+        let before = self.log.len();
+        self.log
+            .retain(|entry| entry.id > last || !entry.matches(filter));
+        if self.log.len() != before {
+            self.unread = self.log.iter().filter(|entry| entry.unread).count();
+            cx.notify();
+        }
     }
 
     pub fn clear_message(&mut self, cx: &mut Context<Self>) {
@@ -622,10 +654,71 @@ mod tests {
     fn the_log_keeps_500_and_drops_the_oldest(cx: &mut TestAppContext) {
         let (_dir, activity) = boot(cx);
         record(LOG + 1, &activity, cx);
-        activity.read_with(cx, |a, _| {
+        activity.update(cx, |a, cx| {
             assert_eq!(a.log.len(), LOG);
+            assert_eq!(a.unread, LOG);
             assert_eq!(a.log[0].text, "1");
             assert_eq!(a.log[LOG - 1].text, LOG.to_string());
+
+            let last = a.log[LOG - 1].id;
+            a.read_log(cx);
+            a.record(Level::Error, "new", cx);
+            assert_eq!(a.unread, 1);
+            a.clear_log_through(None, last, cx);
+            assert_eq!(a.log.len(), 1);
+            assert_eq!(a.log[0].text, "new");
+            assert_eq!(a.unread, 1);
+        });
+    }
+
+    #[gpui::test]
+    fn a_filtered_clear_preserves_read_state_and_later_entries(cx: &mut TestAppContext) {
+        let (_dir, activity) = boot(cx);
+        let last = activity.update(cx, |a, cx| {
+            a.say("read error", true, cx);
+            a.read_log(cx);
+            a.notify(
+                Notice {
+                    level: Level::Warn,
+                    title: "warning".into(),
+                    duration_ms: Some(250),
+                    ..Notice::default()
+                },
+                cx,
+            );
+            a.record(Level::Error, "unread error", cx);
+            a.log.last().unwrap().id
+        });
+        cx.executor().advance_clock(Duration::from_secs(1));
+        activity.update(cx, |a, cx| {
+            assert!(a.notices.is_empty());
+            assert_eq!(a.log.len(), 3, "the warning outlives its toast");
+            a.record(Level::Warn, "warning", cx);
+            a.read_log_through(Some(Level::Warn), last, cx);
+            a.clear_log_through(Some(Level::Warn), last, cx);
+            assert_eq!(a.unread, 2);
+            assert_eq!(
+                a.log
+                    .iter()
+                    .map(|e| (e.text.as_str(), e.unread))
+                    .collect::<Vec<_>>(),
+                [
+                    ("read error", false),
+                    ("unread error", true),
+                    ("warning", true)
+                ]
+            );
+            assert!(a.log[2].id > last);
+
+            a.read_log_through(Some(Level::Warn), a.log[2].id, cx);
+            assert_eq!(a.unread, 1);
+            assert!(a.log[1].unread);
+            assert!(!a.log[2].unread);
+            a.clear_log(cx);
+            assert_eq!(a.message.as_ref().unwrap().text, "read error");
+            a.record(Level::Warn, "warning", cx);
+            a.clear_log_through(None, last, cx);
+            assert_eq!((a.log.len(), a.unread), (1, 1));
         });
     }
 

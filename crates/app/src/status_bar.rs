@@ -143,12 +143,7 @@ impl Render for StatusBar {
         });
         let events = (!a.log.is_empty()).then(|| {
             let unread = a.unread;
-            let errors = a
-                .log
-                .iter()
-                .rev()
-                .take(unread)
-                .any(|e| e.level == Level::Error);
+            let errors = unread > 0 && a.log.iter().any(|e| e.unread && e.level == Level::Error);
             let tip = match unread {
                 0 => "Events".to_string(),
                 n => format!("Events: {n} new"),
