@@ -575,6 +575,42 @@ pub fn reveal_setting(cx: &mut VisualTestContext, id: &'static str) {
     });
 }
 
+pub fn mission_fixture(acts: &[serde_json::Value]) -> detached_core::sessions::mission::Brief {
+    use detached_core::host::Act;
+
+    let mut brief = detached_core::sessions::mission::Brief {
+        goal: "Exercise the synthetic assignment".into(),
+        limits: "Only use the attached fixture checkout".into(),
+        acceptance: "The assignment produces a result".into(),
+        verification: "Inspect the synthetic result and owner decisions".into(),
+        ..Default::default()
+    };
+    for act in acts {
+        match serde_json::from_value(act.clone()).unwrap() {
+            Act::Work(work) => brief.workers.push(work),
+            Act::Loop(plan) => brief.loops.push(plan),
+            act => panic!("Expected a worker or plan launch, got {act:?}"),
+        }
+    }
+    brief
+}
+
+pub fn approve_mission_fixture(cx: &mut TestApp, acts: &[serde_json::Value]) {
+    use detached_core::sessions::mission;
+
+    let owner = cx.workspace(|w, _| (w.scope().id().workspace.clone(), w.session_id().into()));
+    let draft = mission::propose(&cx.sb.state, &owner, mission_fixture(acts)).unwrap();
+    let agreed = mission::approve(
+        &cx.sb.state,
+        &owner,
+        draft.revision,
+        "fixture-owner".into(),
+        1,
+    )
+    .unwrap();
+    assert!(agreed.approved());
+}
+
 /// `wait_until` for what the OS's file events deliver, which a loaded machine can hold back.
 #[track_caller]
 pub fn wait_watched(cx: &mut VisualTestContext, done: impl FnMut(&mut VisualTestContext) -> bool) {

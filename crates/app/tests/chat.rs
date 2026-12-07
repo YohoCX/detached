@@ -4833,6 +4833,26 @@ fn a_mission_asks_to_start_a_worker_and_shows_its_report_in_the_inbox(cx: &mut T
     let work = json!({"action": "work", "args": {
         "repo": checkout, "brief": brief, "scope": scope
     }});
+    let proposal = json!({"action": "mission", "args": {
+        "brief": mission_fixture(std::slice::from_ref(&work)),
+        "requestApproval": true
+    }});
+    say(
+        cx,
+        &format!("act {}", proposal.to_string().replace(';', r"\u003b")),
+    );
+    let approval = index_of(cx, "Approve mission scope");
+    assert!(
+        cx.find(("chat.ask.input", approval))
+            .unwrap()
+            .label()
+            .unwrap()
+            .contains("Exercise the synthetic assignment")
+    );
+    cx.click(("chat.allow", approval));
+    wait_for_item(cx, r#""stage":"AGREED""#);
+    idle(cx);
+
     let prompt = format!("act {}", work.to_string().replace(';', r"\u003b"));
     say(cx, &prompt);
     let i = index_of(cx, "asks to start a worker");
@@ -4958,10 +4978,14 @@ fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
     wait_until(cx, |cx| cx.find("doc.session-overview").is_some());
     idle(cx);
     let checkout = cx.workspace(|w, _| w.session_repos()[0].path.clone());
-    let mut plan = json!({"action": "loop", "args": {
+    let plan = json!({"action": "loop", "args": {
         "repo": checkout, "branch": "plan-stage", "budget": 500,
         "steps": [{"item": "Add a result file", "check": "Read the new file"}]
     }});
+    let mut next_plan = plan.clone();
+    next_plan["args"]["budget"] = json!(50);
+    next_plan["args"]["steps"][0]["item"] = json!("fake: fail budget fixture");
+    approve_mission_fixture(cx, &[plan.clone(), next_plan.clone()]);
     say(cx, &format!("act {plan}"));
     let i = index_of(cx, "asks to start a plan loop");
     let input = cx.find(("chat.ask.input", i)).unwrap();
@@ -4981,9 +5005,7 @@ fn plan_loop_confirmation(cx: &mut TestAppContext, revoke_trust: bool) {
     assert!(store.steps().unwrap().is_empty());
     idle(cx);
 
-    plan["args"]["budget"] = json!(50);
-    plan["args"]["steps"][0]["item"] = json!("fake: fail budget fixture");
-    say(cx, &format!("act {plan}"));
+    say(cx, &format!("act {next_plan}"));
     let next_ask = |cx: &mut VisualTestContext| {
         items(cx)
             .iter()

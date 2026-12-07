@@ -921,6 +921,7 @@ fn the_workers_panel_and_paused_plan_open_their_own_conversations(cx: &mut TestA
     app.click(room.clone());
     let plan = serde_json::json!({"action":"loop","args":{"repo":checkout,"branch":"topic","budget":50,
         "steps":[{"item":"fake: wait tree-worker; fail fixture","check":"check result"}]}});
+    approve_mission_fixture(app, std::slice::from_ref(&plan));
     app.click("room.prompt.input");
     app.input(&format!("act {}", plan.to_string().replace(';', r"\u003b")));
     app.click("room.prompt.send");
