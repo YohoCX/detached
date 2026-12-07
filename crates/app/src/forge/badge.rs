@@ -77,7 +77,6 @@ impl Render for PipelineBadge {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let latest = self.latest.as_ref().map(|l| l.read(cx));
         let Some(p) = latest
-            .filter(|l| l.error.is_none())
             .and_then(|l| l.value.as_ref()?.first())
         else {
             return div().hidden().into_any_element();
@@ -87,11 +86,21 @@ impl Render for PipelineBadge {
         }
         let t = theme(cx);
         let (glyph, status) = (glyph(&p.status), name(&p.status));
-        let tip = format!("Pipeline #{}: {status}", p.id);
+        let stale = latest.and_then(|resource| resource.error.as_ref());
+        let label = if stale.is_some() {
+            format!("{status} · stale")
+        } else {
+            status.to_string()
+        };
+        let tip = stale.map_or_else(
+            || format!("Pipeline #{}: {status}", p.id),
+            |error| format!("Last known pipeline #{}: {status}. Could not refresh: {error}", p.id),
+        );
         ui::pressable("pipeline.badge")
             .test_support()
             .role(Role::Button)
-            .aria_label(format!("{glyph}{status}"))
+            .aria_label(label.clone())
+            .tab_index(0)
             .gap(space::SM)
             .h(ui::theme::control::height())
             .px(space::MD)
@@ -101,7 +110,7 @@ impl Render for PipelineBadge {
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .on_hint_click(|_, window, cx| dock::open("pipelines", window, cx))
             .child(div().text_color(color(&p.status, cx)).child(glyph))
-            .child(status)
+            .child(label)
             .into_any_element()
     }
 }

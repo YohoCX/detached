@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 
 use super::mr::{bare_title, location, number};
-use super::{color, name, note, now, setup_note};
+use super::{color, glyph, name, note, now, setup_note};
 use crate::ui::key_hints::HintClick;
 use crate::ui::{self, Icon, radius, text, theme};
 use crate::util::{ago, fuzzy};
@@ -44,7 +44,7 @@ pub struct MrList {
 
 impl MrList {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Number, title, author or branch"));
         let labels = SearchableVec::new(FILTERS.map(|f| f.1).to_vec());
         let pick = cx.new(|cx| SelectState::new(labels, Some(IndexPath::new(0)), window, cx));
         let subscriptions = vec![
@@ -133,28 +133,31 @@ impl MrList {
         let when = ago(m.updated, now());
         let draft = m.draft.then_some("Draft");
         let opt = |s: Option<&str>| s.map(|s| format!(" {s}")).unwrap_or_default();
+        let pipeline_status = m.pipeline.as_ref().map(|s| format!("CI {}", name(s)));
         let label = format!(
-            "{num} {title}{}{} {branch} {}{} {when}",
+            "{num} {title}{}{} {branch} {}{} {when}{}",
             opt(draft),
             opt(state.map(|s| s.0)),
             m.author,
-            opt(approvals.as_deref())
+            opt(approvals.as_deref()),
+            opt(pipeline_status.as_deref()),
         );
-        let (repo, n, tip) = (
-            self.repo.clone().unwrap_or_default(),
-            m.number,
-            m.title.clone(),
-        );
+        let (repo, n) = (self.repo.clone().unwrap_or_default(), m.number);
+        let tooltip = match &pipeline_status {
+            Some(status) => format!("{} · {status}", m.title),
+            None => m.title.clone(),
+        };
         let approved = format!("Approved by {}", m.approved_by.join(", "));
-        let pipeline = m.pipeline.as_ref().map(|s| {
-            let tip = format!("Pipeline {}", name(s));
+        let pipeline = m.pipeline.as_ref().zip(pipeline_status).map(|(s, label)| {
             div()
                 .id("pipeline")
+                .test_support()
+                .aria_label(label.clone())
                 .flex_none()
-                .size(px(8.))
-                .rounded_full()
-                .bg(color(s, cx))
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .text_color(color(s, cx))
+                .text_size(text::label())
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(format!("{} {label}", glyph(s)))
         });
         let tag = |(text, ink, edge): (&'static str, Hsla, Hsla)| {
             div()
@@ -173,6 +176,8 @@ impl MrList {
             .test_support()
             .role(Role::ListItem)
             .aria_label(label)
+            .tab_index(0)
+            .focus_visible(|s| s.border_color(t.selected_ring))
             .aria_selected(shown)
             .flex_col()
             .items_stretch()
@@ -186,7 +191,7 @@ impl MrList {
             } else {
                 transparent_black()
             })
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .on_hint_click(move |_, w, cx| {
                 let loc = location(repo.clone(), n);
                 nav::visit(cx, &loc);
@@ -253,7 +258,7 @@ impl Render for MrList {
                     .iter()
                     .map(|m| {
                         let text =
-                            format!("{} {} {} {}", m.number, m.title, m.author, m.source_branch);
+                            format!("{} {} {} {} {}", number(m), m.title, m.author, m.source_branch, m.target_branch);
                         (text, m)
                     })
                     .collect();
